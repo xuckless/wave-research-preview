@@ -29,7 +29,7 @@ to version 0.2, which is everything that runs on one thread. There are no tasks,
 tried on an Apple Silicon Mac. The syntax will change.
 
 The first real program is [`examples/jq.wave`](examples/jq.wave), a JSON query tool in the style of `jq`. On one 40 MB file it
-was faster than `jq` 1.7.1 on all five queries timed, and slower than Node on four of them. It covers a small part of what `jq`
+was faster than `jq` 1.7.1 on all five queries timed, and slower than Node, whose parser is hand-tuned native code, on four of them. It covers a small part of what `jq`
 does. [What it showed about the language](experiments/jq/LOG.md) is written down, complaints included.
 
 **The name might change too.** An unrelated language called [Wave](https://github.com/wavefnd/Wave) already exists.

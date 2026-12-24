@@ -15,7 +15,7 @@ All three have one cause: `read_name(r: mut reader) -> str from r` returns a wor
 | `read_word` | 4 | `let word = read_name(mut r)`, then `match word` whose arms read on with `mut r`, and whose last arm sets `r.at` and names `word` in its error | No, the last arm uses `word` | 2 of 4, if a `match` on text keeps no hold | 1 of 4 | **A copy**: `let word = copy read_name(mut r)` |
 | Total | 7 | | **0** | **3** | **3** | |
 
-The three middle columns are worked out by reading. No changed checker was built to confirm them.
+The middle columns are worked out by reading. The read hold was built later, see the end.
 
 - *Textual last use*: the hold ends after the last line that names it. *Last use on each path*: it ends where no path from here
   names it, as in Rust since 2018.
@@ -167,6 +167,8 @@ in normal use, at a load of about 5, so trust the ratios more than the numbers.
 | `.[] \| .place.lat` | 0.46 s, 308 MB | 0.70 s, 464 MB | **0.34 s**, 372 MB |
 | `map({id, n: (.tags \| length)})` | 0.56 s, 364 MB | 0.96 s, 573 MB | **0.41 s**, 376 MB |
 
+- These numbers decide nothing. Node's parser is hand-tuned native code inside V8, and this tool is plain Wave. The test that
+  counts sets a Wave kernel against the same algorithm in plain C: `experiments/backend/run.py`.
 - Node wins four of five. It ran the same work as a script of one line, with `JSON.parse`, which does not keep digits.
 - `.` flatters this tool. It prints numbers and texts as they came, while `jq` decodes and formats each one.
 - `jaq` and `gojq`, which are faster than `jq`, are not on the machine. No comparison with them was made.
@@ -189,10 +191,18 @@ decision.
 
 None of those callbacks ever pauses, so the marks say nothing. The type can say it too, by listing its effects without
 `suspend`, and the tool does that: 12 lines changed and no `await` outside file io. The price is that `answer` and five others
-now declare `io.term`, though only their caller prints. **There is no way to say "whatever `f` needs, but it does not pause".**
+now declared `io.term`, though only their caller prints. There was no way to say "whatever `f` needs, but it does not pause".
 
 ## After the library gained text functions
 
 `parse_f64`, `starts_with`, `string.from_code` and `string.from_bytes` came from the table above. With them the tool prints
 `"\u00e9"` as `"é"`, as `jq` does, and is about 100 lines shorter, since its own arithmetic for rounding went.
 `starts_with` did not replace `has_word`: that one may be asked about a place inside a character, where a slice of text traps.
+
+## After the two rules changed
+
+- **A read-only result holds its source for reading only.** `proofs/Roots.lean` and `experiments/roots_fuzz.py` had it so from the
+  start; the checker was stricter than both. `word_ok`, `read_beside_result` and `no_write_beside_result` now state the case.
+  The copy in `read_word` stays, since its arms change `r` while the word is used.
+- **What is passed in does not pause, unless `needs` says `await f`.** The five callbacks here say only `needs { out }`,
+  `needs { print }` or `needs { each }` again. No function but `main` claims `io.term`, and no `await` is left outside file io.
