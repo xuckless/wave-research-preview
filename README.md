@@ -1,15 +1,18 @@
 # Wave (working name)
 
-The 0.1 checker and interpreter, in Rust with no dependencies:
+The 0.2 checker and interpreter, in Rust with no dependencies. Version 0.2 is every planned feature that runs on one thread:
 
 ```sh
 cargo run -- check examples/graph.wave              # every rule, then its examples and tests
 cargo run -- run examples/calc.wave "2 + 3 * 4"     # the same, then main
+cargo run -- check --mutate examples/words.wave     # also: which clauses and examples notice a broken body
+cargo run -- check --fuzz examples/account.wave     # also: calls that `requires` allows and that trap; --seed N for others
 cargo test                                          # everything
 ```
 
-Of version 0.1 in `SPEC.md`, still missing: JSON diagnostics with fixes, `explain`, `edit`, `fmt`, the C backend and
-calling C, vacuity checks that run inputs, and the ban on lending a field that an invariant mentions.
+Still missing: JSON diagnostics with fixes, `explain`, `edit`, `fmt`, the C backend and calling C. Tasks, channels,
+atomics, locks, isolates, interrupts, networking, exports, `hook`, packages and grants come later and are refused by
+name.
 
 | Path | What it is |
 |---|---|
@@ -31,10 +34,10 @@ calling C, vacuity checks that run inputs, and the ban on lending a field that a
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
 | `src/` | The checker and interpreter; `src/std.wave` declares the library |
-| `tests/` | Programs that must pass, and one or more per rule that must be refused |
+| `tests/` | Programs that must pass, one or more per rule that must be refused, and what `check` remarks on without refusing |
 | `tools/parse.py` | Second parser for the published grammar |
 | `tools/mutate.py` | Switches off each check in turn; every one must be noticed |
-| `examples/` | Programs written from the spec; `blink`, `client`, `echo` and `hashmap` use features after 0.1 and are refused by name |
+| `examples/` | Programs written from the spec; `blink`, `client` and `echo` use features after 0.2 and are refused by name |
 
 ```
 for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries

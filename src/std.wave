@@ -1,4 +1,4 @@
-// What the library offers in 0.1. Each interface is a module; `view[k]` is `str` for `string` and `k` otherwise.
+// What the library offers in 0.2. Each interface is a module; `view[k]` is `str` for `string` and `k` otherwise.
 // `items[t]` can only be looped over, and `two[t]` only opened by `with`.
 
 type file = linear struct { fd: i64 }

@@ -286,7 +286,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("array", "filled") => {
             let Ty::Named(_, parts) = &e.ty else { unreachable!() };
-            let Ty::Int(n) = parts[1] else { return cx.trap(at, "`filled` needs a written length in 0.1".into()) };
+            let Ty::Int(n) = parts[1] else { return cx.trap(at, "`filled` needs a written length in 0.2".into()) };
             cx.spend(n as usize, at)?;
             Value::List(vec![own(cx, 0); n as usize])
         }

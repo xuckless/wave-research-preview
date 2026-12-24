@@ -1,2 +1,2 @@
-// E0001 nothing in 0.1 suspends
+// E0001 nothing in 0.2 suspends
 fn f() needs { suspend } { }

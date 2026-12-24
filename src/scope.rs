@@ -10,7 +10,7 @@ enum Next {
 
 /// A keyword, what must follow it to mean the later feature, and what to say.
 const LATER: &[(&str, Next, &str)] = &[
-    ("await", Next::Anything, "`await`: file and terminal io block in 0.1, so call them without it"),
+    ("await", Next::Anything, "`await`: file and terminal io block in 0.2, so call them without it"),
     ("nursery", Next::Anything, "tasks"),
     ("interrupt", Next::Anything, "interrupts"),
     ("par", Next::Anything, "`par`"),
@@ -27,7 +27,7 @@ pub fn later(toks: &[Token]) -> Vec<Diag> {
                     Next::Sym(s) => w[1].tok == Tok::Sym(s),
                 }
         })?;
-        Some(Diag::new("E0001", toks[i].at, format!("not in 0.1: {what}")))
+        Some(Diag::new("E0001", toks[i].at, format!("not in 0.2: {what}")))
     };
     LATER.iter().filter_map(hit).collect()
 }

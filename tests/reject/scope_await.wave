@@ -1,2 +1,2 @@
-// E0001 0.1 has no tasks
+// E0001 0.2 has no tasks
 fn f() needs {} { await g() }

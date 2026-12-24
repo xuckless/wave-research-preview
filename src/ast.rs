@@ -1,4 +1,4 @@
-//! The tree the parser builds. It covers the whole grammar, including what 0.1 refuses later.
+//! The tree the parser builds. It covers the whole grammar, including what 0.2 refuses later.
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {

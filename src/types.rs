@@ -84,7 +84,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("conn", 0, Builtin::Later),
 ];
 
-/// Effect, and whether 0.1 has it.
+/// Effect, and whether 0.2 has it.
 const EFFECTS: &[(&str, bool)] = &[
     ("alloc", true),
     ("suspend", false),
@@ -206,7 +206,7 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
     for path in &file.imports {
         let name = path.text();
         if LATER_MODULES.contains(&name.as_str()) {
-            diags.push(Diag::new("E0001", path.at, format!("not in 0.1: the module `{name}`")));
+            diags.push(Diag::new("E0001", path.at, format!("not in 0.2: the module `{name}`")));
         } else if !w.modules.contains(&name) {
             diags.push(Diag::new("E0101", path.at, format!("there is no module `{name}`")));
         }
@@ -410,7 +410,7 @@ impl World {
                 }
                 let arity = if let Some((_, n, b)) = BUILTIN.iter().find(|b| b.0 == name) {
                     match b {
-                        Builtin::Later => diags.push(Diag::new("E0001", t.at, format!("not in 0.1: the type `{name}`"))),
+                        Builtin::Later => diags.push(Diag::new("E0001", t.at, format!("not in 0.2: the type `{name}`"))),
                         Builtin::Is(_) | Builtin::Holds(_) => {}
                     }
                     *n
@@ -446,7 +446,7 @@ impl World {
                 None
             }
             false => {
-                diags.push(Diag::new("E0001", p.at, format!("not in 0.1: the effect `{name}`")));
+                diags.push(Diag::new("E0001", p.at, format!("not in 0.2: the effect `{name}`")));
                 None
             }
         }
