@@ -1,0 +1,16 @@
+// Calls C, so only the compiled program can run.
+extern "c" fn labs(n: i64) -> i64 needs { ffi }
+extern "c" fn toupper(c: i32) -> i32 needs { ffi }
+extern "c" fn memcmp(a: slice[u8], b: slice[u8], n: u64) -> i32 needs { ffi }
+extern "c" fn memset(a: mut slice[u8], c: i32, n: u64) needs { ffi }
+extern "c" fn pow(a: f64, b: f64) -> f64 needs { ffi }
+import term
+fn same(a: str, b: str) -> bool needs { ffi } { len(a) == len(b) and memcmp(bytes(a), bytes(b), u64(len(a))) == 0 }
+fn main() -> i64 needs { ffi, alloc, io.term } {
+    var data: array[u8, 4] = [1, 2, 3, 4]
+    memset(mut data[1..3], 7, 2)
+    let yes = same("ab", "ab")
+    let no = same("ab", "ac")
+    term.print("{labs(-5)} {toupper(97)} {yes} {no} {pow(2.0, 10.0)} {data}")
+    3
+}

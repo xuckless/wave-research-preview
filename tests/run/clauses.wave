@@ -1,0 +1,102 @@
+import fs
+import math
+type err = enum { bad } derives eq, show
+type bag = struct { items: vec[i64], cap: i64 } invariant len(items) <= cap invariant cap >= 0
+fn is_sorted(v: slice[i64]) -> bool needs {} { for i in 1..len(v) { if v[i - 1] > v[i] { return false } }
+    true }
+fn asks(v: i64, f: fn(i64) -> bool) -> bool needs { f } { f(v) }
+fn put(b: mut bag, x: i64) fails err needs { alloc }
+    requires b.cap > 0
+    requires asks(b.cap, fn(n: i64) { n + b.cap > 0 })
+    ensures len(b.items) == old(len(b.items)) + 1
+    ensures b.items[len(b.items) - 1] == x
+{
+    if len(b.items) == b.cap { fail bad }
+    push(mut b.items, x)
+}
+pub fn make(cap: i64) -> bag needs { alloc }
+    requires match cap { 0 => false, n => n * 1000000000000 >= n * -1 }
+    ensures result.cap == cap and len(result.items) == 0
+{ bag(items: vec.new[i64](), cap: cap) }
+pub fn maybe(n: i64) -> option[bag] needs { alloc } { if n == 0 { return none }
+    some(make(n)) }
+fn tidy(v: mut vec[i64]) needs {}
+    ensures len(v) == old(len(v)) and min(len(v) * 9223372036854775807, 4) <= 4
+{ sort(mut v) }
+fn mean(a: i64, b: i64) -> i64 needs {}
+    ensures result * 2 <= a + b and a + b - result * 2 < 2 and (a + b) >> 1 == result
+{ (a & b) + ((a ^ b) >> 1) }
+fn size(s: str) -> i64 needs {} { len(s) }
+fn name(s: mut string) needs { alloc }
+    ensures len(s) == old(len(s)) + 1 and old(size(s)) == size(s) - 1
+{ append(mut s, "x") }
+test "clauses" {
+    var b = make(2)
+    put(mut b, 5) catch e { assert false }
+    put(mut b, 6) catch e { assert false }
+    assert (catch put(mut b, 7)) == err(bad)
+    let o = maybe(3)
+    assert is_some(o)
+    var v = vec.new[i64]()
+    for i in 0..20 { push(mut v, i * 7 % 20 - 5) }
+    tidy(mut v)
+    assert v[0] == -5 and is_sorted(v)
+    assert mean(9223372036854775807, 9223372036854775805) == 9223372036854775806
+    assert mean(-9223372036854775808, 9223372036854775807) == -1
+    var s = "ab"
+    name(mut s)
+    assert s == "abx"
+}
+fn save(path: str, text: str, bad: bool) fails fs_err needs { io.fs.write } {
+    var f = try fs.create_temp(path)
+    errdefer fs.discard(move f)
+    try fs.write(mut f, bytes(text))
+    if bad { fail io_failed(5) }
+    try fs.persist(move f, path)
+}
+fn load(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
+    var f = try fs.open(path)
+    defer fs.close(move f)
+    try fs.read_all(mut f)
+}
+test "files" {
+    save("a", "hé", false) catch e { assert false }
+    save("a", "bad", true) catch e { assert e == io_failed(5) }
+    let r = load("a") catch e { "{e}" }
+    assert r == "hé"
+    assert (load("b") catch e { "{e}" }) == "not_found"
+    var f = fs.open("a") catch e { return }
+    fs.close(move f)
+}
+test "numbers" {
+    let a: u8 = 200
+    assert a +% 100 == 44 and a -% 201 == 255 and a *% 3 == 88
+    assert ~a == 55 and trunc[i8](a) == -56 and (a ^ 255) & 15 == 7
+    let m: i64 = -9223372036854775808
+    assert m *% -1 == m and m +% m == 0
+    assert -7 / 2 == -3 and -7 % 2 == -1 and -8 >> 1 == -4 and 1 << 63 == m
+    let f: f32 = 0.1
+    assert "{f} {f64(f)} {f32(16777217)} {f * 3.0}" == "0.1 0.10000000149011612 16777216.0 0.3"
+    assert "{1e16} {1e15} {1e-5} {0.0001} {-0.0} {1.0 / 0.0} {5e-324} {1.7976931348623157e308}" == "1e16 1000000000000000.0 1e-5 0.0001 -0.0 inf 5e-324 1.7976931348623157e308"
+    assert max(1.5, 2.5) == 2.5 and min(-0.0, 0.0) == 0.0 and abs(-2.5) == 2.5
+    assert not (0.0 / 0.0 == 0.0 / 0.0) and 0.0 / 0.0 != 1.0
+    assert checked_add(a, 100) == none and checked_sub(a, 1) == some(199) and is_some(checked_mul(2.0, 3.0))
+    assert i64(math.round(2.5)) == 3 and i64(math.floor(-2.5)) == -3 and u32(7.0) == 7
+    assert u64(18446744073709551615) / 3 == 6148914691236517205
+    let xs: array[f32, 10] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    assert "{sum(xs)} {dot(xs, xs)}" == "5.5 3.85"
+    let ys = array.filled[f64, 9](0.1)
+    assert "{sum(ys)}" == "0.9"
+}
+test "text" {
+    let s = "  a,b  çé\t"
+    assert trim(s) == "a,b  çé"
+    assert find(s, "b") == some(4) and find(s, "zz") == none and find(s, "") == some(0)
+    assert parse_i64("-9223372036854775808") == some(-9223372036854775808) and parse_i64("9223372036854775808") == none
+    assert parse_i64("+5") == some(5) and parse_i64("") == none and parse_i64("-") == none and parse_i64(" 1") == none
+    assert "a" < "ab" and "b" > "ab" and "" < "a" and s[2] == 'a'
+    var n = 0
+    for w in words(s) { n += len(w) }
+    assert n == 7
+    assert "q\{\"\\\n?" != "" and len("\u{1F600}") == 4
+}
