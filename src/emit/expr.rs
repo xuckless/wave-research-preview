@@ -1012,18 +1012,11 @@ impl<'a> Emit<'a> {
             Callee::Method(interface, name, sig) => {
                 let own = types.last().unwrap();
                 let f = self.fns[&(impl_module(interface, number(own)).as_str(), name.as_str())];
-                // What the `impl` calls its own parameters is found by laying its types over the interface's.
-                let map = sig.generics.iter().map(|g| g.name.text.clone()).zip(types.iter().cloned()).collect();
-                let fresh = f.sig.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect();
-                let mut solved = HashMap::new();
-                for (mine, declared) in f.sig.params.iter().zip(&sig.params) {
-                    solve(&mine.2.with(&fresh), &self.plain(&declared.2.with(&map)), &mut solved);
-                }
-                let bound: Option<Vec<Ty>> = f.sig.generics.iter().map(|g| solved.remove(&format!("${}", g.name.text))).collect();
-                let Some(bound) = bound else {
+                let Some(bound) = impl_types(sig, &types, &f.sig) else {
                     self.refuse(e.at, format!("a call of `{name}` whose arguments do not name every type parameter of its `impl`"));
                     return Done { got: Got { c: "0".into(), ty: Ty::Never, form: Form::Value }, failed: None };
                 };
+                let bound: Vec<Ty> = bound.iter().map(|t| self.plain(t)).collect();
                 let (name, sig) = self.instance(f, &bound, &given, self.clause);
                 (Target::Name(name), sig)
             }

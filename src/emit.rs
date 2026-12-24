@@ -4,7 +4,7 @@
 //! shown that moves agree on all paths, so drops and defers are placed while walking it once, exit by exit.
 
 use crate::ast::{BinOp, FnKind, Mode, Span};
-use crate::check::{peel, solve};
+use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
 use crate::types::{Class, FnTy, ShapeTy, Sig, Ty, World, impl_module, int_range, is_float, unit};

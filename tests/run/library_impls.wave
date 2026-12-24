@@ -1,0 +1,53 @@
+// An `impl` for types of the library, and functions that ask what their type parameters stand for.
+interface sized { fn size(x: self) -> i64 needs {} }
+
+impl[t: sized] sized for vec[t] {
+    fn size(v: vec[t]) -> i64 needs {} {
+        var n = 0
+        for x in v { n += size(x) }
+        n
+    }
+}
+impl[t: sized, n: int] sized for array[t, n] { fn size(a: array[t, n]) -> i64 needs {} { 100 + len(a) } }
+impl[k: hash + eq, v] sized for map[k, v] { fn size(m: map[k, v]) -> i64 needs {} { 1000 + len(m) } }
+impl sized for string { fn size(s: string) -> i64 needs {} { len(s) } }
+impl sized for i64 { fn size(n: i64) -> i64 needs {} { n } }
+
+fn total[a: sized, b: sized](x: a, y: b) -> i64 needs {} { size(x) + size(y) }
+
+// A list and an array look the same when they run, so only their types tell which `size` is meant.
+test "the type of a value decides" {
+    var v = vec.new[string]()
+    push(mut v, "ab")
+    push(mut v, "cde")
+    let a = [7, 8]
+    assert size(v) == 5 and size(a) == 102
+    assert total(v, a) == 107 and total(a, v) == 107
+    var m = map.new[string, i64]()
+    insert(mut m, "x", 1)
+    assert total(m, 5) == 1006
+    var vs = vec.new[vec[string]]()
+    push(mut vs, move v)
+    assert size(vs) == 5
+}
+
+fn same[n: int](x: i64) -> array[i64, n] needs {} { array.filled[i64, n](x) }
+
+fn twice[n: int](x: i64) -> i64 needs {} {
+    let a = same[n](x)
+    let b = same[3](x)
+    sum(a) + sum(b) + call(fn(k: i64) { sum(array.filled[i64, n](k)) })
+}
+
+fn call(f: fn(i64) -> i64) -> i64 needs { f } { inner[9](f) }
+fn inner[n: int](f: fn(i64) -> i64) -> i64 needs { f } { f(1) + sum(array.filled[i64, n](1)) }
+
+fn none_of[t: number]() -> t needs { alloc } { sum(vec.new[t]()) }
+
+test "a length may be a parameter" {
+    assert len(same[4](0)) == 4
+    assert twice[5](2) == 10 + 6 + 5 + 9
+    assert none_of[f64]() + 0.5 == 0.5
+    let small: u8 = none_of[u8]()
+    assert small == 0
+}

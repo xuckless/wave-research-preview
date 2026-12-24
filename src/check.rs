@@ -1916,8 +1916,20 @@ fn unsolved(ty: &Ty) -> bool {
     }
 }
 
+/// What an `impl` calls its own parameters is found by laying its method's types over the interface's. `None` when they
+/// do not name each of them.
+pub fn impl_types(declared: &Sig, types: &[Ty], mine: &Sig) -> Option<Vec<Ty>> {
+    let map = declared.generics.iter().map(|g| g.name.text.clone()).zip(types.iter().cloned()).collect();
+    let fresh = mine.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect();
+    let mut solved = HashMap::new();
+    for (m, d) in mine.params.iter().zip(&declared.params) {
+        solve(&m.2.with(&fresh), &d.2.with(&map), &mut solved);
+    }
+    mine.generics.iter().map(|g| solved.remove(&format!("${}", g.name.text))).collect()
+}
+
 /// Learns type parameters by laying the parameter's type over the argument's.
-pub fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
+fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
     match (param, got) {
         (_, Ty::Never) => {}
         (Ty::Param(p), _) if p.starts_with('$') => {

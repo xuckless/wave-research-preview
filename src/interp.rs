@@ -2,6 +2,7 @@
 //! up as an internal error here, never as a read of dead memory.
 
 use crate::ast::{BinOp, FnKind, Mode, Span};
+use crate::check::impl_types;
 use crate::hir::*;
 use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range};
 use std::cmp::Ordering;
@@ -144,6 +145,8 @@ pub struct Interp<'a> {
     slots: Vec<Option<Value>>,
     base: usize,
     calls: Vec<&'a str>,
+    /// Where the frame of each running generic function starts, and what its type parameters stand for.
+    types: Vec<(usize, HashMap<String, Ty>)>,
     /// Who waits for a `yield`, innermost last.
     resumes: Vec<Resume>,
     olds: HashMap<*const Ex, Value>,
@@ -163,7 +166,7 @@ impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
         let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
-        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), in_clause: false, steps_left, files, open: vec![] }
+        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), in_clause: false, steps_left, files, open: vec![] }
     }
 
     /// Runs `main` and returns the exit code.
@@ -173,7 +176,7 @@ impl<'a> Interp<'a> {
             0 => vec![],
             _ => vec![Value::List(args.into_iter().map(Value::Str).collect())],
         };
-        match self.enter(f, args) {
+        match self.enter(f, vec![], args) {
             Ok(Ok(Value::Int(n, _))) => Ok(n as u8),
             Ok(Ok(_)) => Ok(0),
             Ok(Err(_)) => unreachable!("main does not fail"),
@@ -187,6 +190,7 @@ impl<'a> Interp<'a> {
         self.slots = vec![None; locals];
         self.base = 0;
         self.calls = vec![name];
+        self.types.clear();
         run(self)
     }
 
@@ -1174,7 +1178,7 @@ impl<'a> Interp<'a> {
         self.resumes.extend(resume);
         let out = match callee {
             Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
-                Some(f) => self.enter(f, values),
+                Some(f) => self.enter(f, self.given(e), values),
                 None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
                 None => {
                     let in_clause = self.in_clause;
@@ -1184,12 +1188,17 @@ impl<'a> Interp<'a> {
                     out
                 }
             },
-            Callee::Method(interface, name, _) => {
+            Callee::Method(interface, name, sig) => {
+                let given = self.given(e);
                 let this = self.own(values[0].clone());
-                let owners = self.w.impls.iter().filter(|i| i.0 == *interface && self.may_be(&this, &i.1));
+                let owners = self.w.impls.iter().filter(|i| i.0 == *interface).filter(|i| match given.last() {
+                    Some(Ty::Named(own, _)) if own != "dyn" => *own == i.1,
+                    _ => self.may_be(&this, &i.1),
+                });
                 let fns: Vec<&'a Func> = owners.map(|i| self.fns[&(impl_module(interface, &i.1).as_str(), name.as_str())]).collect();
                 match fns[..] {
-                    [f] => self.enter(f, values),
+                    // What is inside a `dyn` has forgotten its type.
+                    [f] => self.enter(f, impl_types(sig, &given, &f.sig).unwrap_or_default(), values),
                     [] => panic!("internal error: `{name}` was called on a type without it"),
                     _ => self.exhausted(e.at, format!("the interpreter cannot tell which `{name}` this is: two types with it look the same when they run")),
                 }
@@ -1197,6 +1206,17 @@ impl<'a> Interp<'a> {
             Callee::Value(_) => self.apply(&callee_value.unwrap(), values),
         }?;
         Ok((out, if opens { self.resumes.pop() } else { None }))
+    }
+
+    /// A type as it is where the program runs now.
+    fn real(&self, ty: &Ty) -> Ty {
+        self.types.iter().rfind(|t| t.0 == self.base).map_or_else(|| ty.clone(), |t| ty.with(&t.1))
+    }
+
+    /// The type arguments of a call.
+    fn given(&self, e: &Ex) -> Vec<Ty> {
+        let ExKind::Call { types, .. } = &e.kind else { unreachable!("a call") };
+        types.iter().map(|t| self.real(t)).collect()
     }
 
     /// Whether a value can be of the type called `name`. Lists and ids do not know their type.
@@ -1222,7 +1242,7 @@ impl<'a> Interp<'a> {
     /// Calls a function held in a value.
     fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
         let (base, closure, moved) = match f {
-            Value::Fn(name) => return self.enter(self.fns[&("", name.as_str())], args),
+            Value::Fn(name) => return self.enter(self.fns[&("", name.as_str())], vec![], args),
             Value::Closure(base, closure, moved) => (*base, *closure, moved.clone()),
             _ => unreachable!("only functions are called"),
         };
@@ -1252,7 +1272,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn enter(&mut self, f: &'a Func, args: Vec<Value>) -> Run<Result<Value, Value>> {
+    fn enter(&mut self, f: &'a Func, types: Vec<Ty>, args: Vec<Value>) -> Run<Result<Value, Value>> {
         if self.calls.len() >= MAX_CALLS {
             return self.exhausted(f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
         }
@@ -1263,11 +1283,17 @@ impl<'a> Interp<'a> {
             self.slots[self.base + i] = Some(v);
         }
         self.calls.push(&f.name);
+        if !types.is_empty() {
+            self.types.push((self.base, f.sig.generics.iter().map(|g| g.name.text.clone()).zip(types.iter().cloned()).collect()));
+        }
         let out = self.body(f);
         if out.is_err() {
             return out;
         }
         self.calls.pop();
+        if !types.is_empty() {
+            self.types.pop();
+        }
         // A lent literal lives in this frame, so it leaves as a value.
         let out = out.map(|r| r.map(|v| self.out_of(v, self.base)));
         self.base = outer.0;

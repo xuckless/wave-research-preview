@@ -293,8 +293,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("array", "filled") => {
-            let Ty::Named(_, parts) = &e.ty else { unreachable!() };
-            let Ty::Int(n) = parts[1] else { return cx.trap(at, "`filled` needs a written length in 0.2".into()) };
+            let Ty::Named(_, parts) = cx.real(&e.ty) else { unreachable!() };
+            let Ty::Int(n) = parts[1] else { return cx.exhausted(at, "the interpreter does not know the length of this array: it is part of the type inside a `dyn`".into()) };
             cx.spend(n as usize, at)?;
             Value::List(vec![own(cx, 0); n as usize])
         }
@@ -447,8 +447,9 @@ impl Interp<'_> {
 
     /// Fractions are added in eight lanes, so compiled code can use vectors and still give the same bits.
     fn add_up(&self, first: Option<&Value>, mut items: impl Iterator<Item = Run<Value>>, e: &Ex) -> Run<Value> {
-        let zero = if crate::types::is_float(&e.ty) || matches!(first, Some(Value::Float(..))) {
-            let single = matches!(first, Some(Value::Float(_, true))) || e.ty.is("f32");
+        let ty = self.real(&e.ty);
+        let zero = if crate::types::is_float(&ty) || matches!(first, Some(Value::Float(..))) {
+            let single = matches!(first, Some(Value::Float(_, true))) || ty.is("f32");
             let mut lanes = vec![Value::Float(0.0, single); 8];
             for (i, v) in items.enumerate() {
                 lanes[i % 8] = self.binary(BinOp::Add, &lanes[i % 8], &v?, e.at)?;
@@ -460,7 +461,7 @@ impl Interp<'_> {
         } else {
             let kind = match first {
                 Some(Value::Int(_, k)) => *k,
-                _ => INTS.iter().position(|i| e.ty.is(i.0)).unwrap_or_else(|| int_kind("i64")),
+                _ => INTS.iter().position(|i| ty.is(i.0)).unwrap_or_else(|| int_kind("i64")),
             };
             Value::Int(0, kind)
         };

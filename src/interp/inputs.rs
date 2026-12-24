@@ -163,6 +163,7 @@ impl<'a> Interp<'a> {
         self.slots = args.iter().cloned().map(Some).collect();
         (self.base, self.in_clause, self.steps_left) = (0, false, steps);
         self.calls = vec!["a trial"];
+        self.types.clear();
         self.open.clear();
         self.olds.clear();
         self.resumes.clear();
@@ -176,7 +177,8 @@ impl<'a> Interp<'a> {
             (Mode::Read, Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Unit) => v.clone(),
             (Mode::Read | Mode::Mut, _) => lent(i),
         });
-        match self.enter(f, values.collect()) {
+        let types = self.stand_ins(f).map_or(vec![], |map| f.sig.generics.iter().map(|g| map[&g.name.text].clone()).collect());
+        match self.enter(f, types, values.collect()) {
             Err(Leave::Trap(t)) if t.exhausted => Outcome::Exhausted,
             Err(Leave::Trap(t)) if f.all_requires().any(|c| t.broke(c)) => Outcome::Refused,
             Err(Leave::Trap(t)) => Outcome::Trapped(t),
