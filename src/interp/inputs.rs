@@ -217,7 +217,7 @@ impl<'a> Interp<'a> {
         Some(trap)
     }
 
-    /// Whether the invariants inside a value hold.
+    /// Whether a value is still one of its type: its invariants hold, and its arrays are whole.
     fn sound(&mut self, v: &Value, ty: &Ty) -> bool {
         let ty = crate::check::peel(ty);
         let Ty::Named(_, args) = ty else { return true };
@@ -225,6 +225,7 @@ impl<'a> Interp<'a> {
             return true;
         }
         match v {
+            Value::List(vs) if ty.is("array") && args[1] != Ty::Int(vs.len() as i128) => false,
             Value::Struct(_, vs) => {
                 let fields = self.w.fields(ty).unwrap_or_default();
                 vs.iter().zip(&fields).all(|(v, f)| self.sound(v, &f.1)) && matches!(self.breaks(v, ty), Ok(None))
