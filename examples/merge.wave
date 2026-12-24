@@ -69,37 +69,37 @@ fn numbers(text: str, into: mut vec[i64]) fails merge_err needs { alloc } {
     }
 }
 
-fn close_all(files: move vec[file]) needs {} {
-    drain(move files, fn(f: move file) { fs.close(move f) })
+fn close_all(files: move vec[file]) needs { suspend } {
+    await drain(move files, fn(f: move file) { await fs.close(move f) })
 }
 
 // All of them, or none.
-fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { io.fs.read, alloc } {
+fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { suspend, io.fs.read, alloc } {
     var files = vec.new[file]()
-    errdefer close_all(move files)
-    for p in paths { push(mut files, try fs.open(p)) }
+    errdefer await close_all(move files)
+    for p in paths { push(mut files, try await fs.open(p)) }
     files
 }
 
 // Writes with `fill`, and puts the file in place only if that went well.
-fn replace_file(path: str, fill: fn(mut temp_file) fails fs_err) fails fs_err needs { io.fs.write, fill } {
-    var tmp = try fs.create_temp(path)
-    errdefer fs.discard(move tmp)
-    try fill(mut tmp)
-    try fs.persist(move tmp, path)
+fn replace_file(path: str, fill: fn(mut temp_file) fails fs_err) fails fs_err needs { suspend, io.fs.write, fill } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fill(mut tmp)
+    try await fs.persist(move tmp, path)
 }
 
-fn merge_files(to: str, from: slice[string]) -> i64 fails fs_err | merge_err needs { io.fs, alloc } {
-    var files = try open_all(from)
-    defer close_all(move files)
+fn merge_files(to: str, from: slice[string]) -> i64 fails fs_err | merge_err needs { suspend, io.fs, alloc } {
+    var files = try await open_all(from)
+    defer await close_all(move files)
     var all_numbers = vec.new[i64]()
     for mut f in files {
-        let text = try fs.read_all(mut f)
+        let text = try await fs.read_all(mut f)
         try numbers(text, mut all_numbers)
     }
     sort_all(mut all_numbers)
-    try replace_file(to, fn(out: mut temp_file) {
-        for block in blocks(all_numbers, 100) { try fs.write(mut out, bytes(block)) }
+    try await replace_file(to, fn(out: mut temp_file) {
+        for block in blocks(all_numbers, 100) { try await fs.write(mut out, bytes(block)) }
     })
     len(all_numbers)
 }
@@ -116,43 +116,43 @@ iter fn blocks(v: slice[i64], size: i64) -> string needs { alloc }
     if len(text) > 0 { yield replace(mut text, "") }
 }
 
-pub fn main(args: vec[string]) needs { io.fs, io.term, alloc } {
+pub fn main(args: vec[string]) needs { suspend, io.fs, io.term, alloc } {
     if len(args) < 3 {
         term.print("usage: merge <to> <from> ...")
         return
     }
-    let n = merge_files(args[1], args[2..len(args)]) catch e {
+    let n = await merge_files(args[1], args[2..len(args)]) catch e {
         term.print("nothing written: {e}")
         return
     }
     term.print("{n} numbers")
 }
 
-fn write_text(path: str, text: str) fails fs_err needs { io.fs.write } {
-    try replace_file(path, fn(out: mut temp_file) { try fs.write(mut out, bytes(text)) })
+fn write_text(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
+    try await replace_file(path, fn(out: mut temp_file) { try await fs.write(mut out, bytes(text)) })
 }
 
-fn read_text(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
-    var f = try fs.open(path)
-    defer fs.close(move f)
-    try fs.read_all(mut f)
+fn read_text(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
 }
 
-fn merged(a: str, b: str) -> string fails fs_err | merge_err needs { io.fs, alloc } {
-    try write_text("a", a)
-    try write_text("b", b)
-    _ = try merge_files("out", ["a", "b"])
-    try read_text("out")
+fn merged(a: str, b: str) -> string fails fs_err | merge_err needs { suspend, io.fs, alloc } {
+    try await write_text("a", a)
+    try await write_text("b", b)
+    _ = try await merge_files("out", ["a", "b"])
+    try await read_text("out")
 }
 
 test "files are merged in order" {
-    assert catch merged("1 4 9", "2 3 10 11") == ok("1\n2\n3\n4\n9\n10\n11\n")
-    assert catch merged("", "") == ok("")
+    assert catch await merged("1 4 9", "2 3 10 11") == ok("1\n2\n3\n4\n9\n10\n11\n")
+    assert catch await merged("", "") == ok("")
 }
 
 test "nothing is written when one file is bad" {
-    assert catch merged("1 2", "3 x") == err(bad_number(2))
-    assert catch merged("1 2", "3 2") == err(unsorted(2))
-    assert catch read_text("out") == err(not_found)
-    assert catch merge_files("out", ["a", "nowhere"]) == err(not_found)
+    assert catch await merged("1 2", "3 x") == err(bad_number(2))
+    assert catch await merged("1 2", "3 2") == err(unsorted(2))
+    assert catch await read_text("out") == err(not_found)
+    assert catch await merge_files("out", ["a", "nowhere"]) == err(not_found)
 }

@@ -8,7 +8,7 @@ impl scale for point[i64] { fn scaled(s: point[i64], by: i64) -> point[i64] need
     fn joined(a: point[i64], b: move point[i64]) -> point[i64] needs {} { move b } }
 fn twice[s: scale](x: s) -> s needs {} { joined(x, scaled(x, 2)) }
 fn check(f: fn(i64) -> bool, n: i64) -> i64 needs { f }
-{ if f(n) { n } else { 0 } }
+{ if await f(n) { n } else { 0 } }
 fn positive(n: i64) -> bool needs {} { n > 0 }
 fn at(b: big, i: i64, j: i64) -> i64 needs {} { b.a[i][j] }
 fn set(b: mut big, i: i64) needs {} { b.a[i][i] = 7

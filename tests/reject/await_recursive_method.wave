@@ -1,0 +1,6 @@
+// E0703 get may lead back to f
+import fs
+interface source { fn get(s: self) needs { suspend } }
+type nested = struct { depth: i64 }
+impl source for nested { fn get(s: nested) needs { suspend } { if s.depth > 0 { await f(nested(depth: s.depth - 1)) } } }
+fn f[s: source](x: s) needs { s.get } { await get(x) }

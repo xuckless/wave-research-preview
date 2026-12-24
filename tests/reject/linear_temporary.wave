@@ -1,4 +1,4 @@
 // E0402 the file has no name to close it by
 import fs
 fn look(f: file) needs {} { }
-fn f() fails fs_err needs { io.fs.read } { look(try fs.open("x")) }
+fn f() fails fs_err needs { suspend, io.fs.read } { look(try await fs.open("x")) }

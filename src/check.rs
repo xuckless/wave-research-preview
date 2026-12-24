@@ -34,6 +34,9 @@ const HABITS: &[(&str, &str)] = &[
     ("String", "string"), ("Vec", "vec.new[t]()"), ("elif", "else if"),
 ];
 
+/// Functions of later versions, which need no import.
+const LATER: &[&str] = &["spawn"];
+
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "insert_at"),
@@ -120,6 +123,66 @@ struct Cx<'a> {
     opened: Option<(Span, FnKind)>,
 }
 
+/// What is written in front of a call.
+#[derive(Clone, Copy)]
+struct Marks {
+    /// `try` or `catch`.
+    handled: bool,
+    wait: Wait,
+}
+
+/// Takes the `await` off a call.
+fn awaited(e: &Expr) -> (Wait, &Expr) {
+    let ExprKind::Unary(UnOp::Await, inner) = &e.kind else { return (Wait::No, e) };
+    match &inner.kind {
+        ExprKind::Unary(UnOp::Box, call) => (Wait::Boxed, call),
+        _ => (Wait::Inside, inner),
+    }
+}
+
+/// Every function whose frame lies inside the one that `e` runs in, with the call that puts it there.
+fn inside(p: &Program, e: &Ex, out: &mut Vec<(usize, Span)>) {
+    let mut parts = Vec::new();
+    e.parts(&mut parts);
+    if let ExKind::Call { callee, args, wait, .. } = &e.kind {
+        let is = |f: &Func, module: &str, name: &str| f.name == name && f.module == module;
+        let named = |x: &(Mode, Ex)| if let ExKind::FnName(n) = &x.1.kind { Some(n.clone()) } else { None };
+        let passed: Vec<String> = args.iter().filter_map(named).collect();
+        match wait {
+            Wait::No => {}
+            Wait::Inside => out.extend(p.fns.iter().enumerate().filter(|(_, f)| match callee {
+                Callee::Fn(module, name, _) => is(f, module, name),
+                // Any of its implementations may be the one.
+                Callee::Method(interface, name, _) => f.name == *name && f.module.starts_with(&format!("{interface} for ")),
+                Callee::Value(_) => false,
+            } || passed.iter().any(|n| is(f, "", n))).map(|(i, _)| (i, e.at))),
+            // Closures run inside the frame that is on the heap.
+            Wait::Boxed => parts.retain(|x| !matches!(x.kind, ExKind::Closure { .. })),
+        }
+    }
+    parts.into_iter().for_each(|x| inside(p, x, out));
+}
+
+/// Calls that would put a function's frame inside itself.
+fn endless_frames(p: &Program) -> Vec<(usize, Span)> {
+    let holds: Vec<Vec<(usize, Span)>> = p.fns.iter().map(|f| {
+        let (mut parts, mut out) = (Vec::new(), Vec::new());
+        f.body.parts(&mut parts);
+        parts.into_iter().for_each(|e| inside(p, e, &mut out));
+        out
+    }).collect();
+    let reaches = |from: usize, to: usize| {
+        let (mut seen, mut todo) = (vec![false; holds.len()], vec![from]);
+        while let Some(i) = todo.pop() {
+            if !std::mem::replace(&mut seen[i], true) {
+                todo.extend(holds[i].iter().map(|h| h.0));
+            }
+        }
+        seen[to]
+    };
+    holds.iter().enumerate().flat_map(|(i, calls)| calls.iter().filter(move |c| reaches(c.0, i)).map(move |c| (i, c.1))).collect()
+}
+
 /// What a call through a signature builds.
 enum Make {
     Fn(String),
@@ -183,7 +246,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             }
             ItemKind::Test(name, body) => {
                 // A test may do anything; it runs on the simulated runtime.
-                let all = ["alloc", "io", "ffi"].map(String::from).to_vec();
+                let all = ["alloc", "suspend", "io", "ffi"].map(String::from).to_vec();
                 cx.open(&format!("test \"{name}\""), &[], Some(unit()), None, vec![], all);
                 let body = cx.block(body, Some(&unit()));
                 p.tests.push((name.clone(), item.at, cx.close(), body));
@@ -198,6 +261,10 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 cx.say("E0602", c.at, format!("a plain clause runs on every call, so it must take constant time; this one {why}")).fix = Some("mark it `audit`: then it runs in `check` and tests only".into());
             }
         }
+    }
+    for (i, at) in endless_frames(&p) {
+        cx.def = p.fns[i].name.clone();
+        cx.say("E0703", at, "this can lead back to the function it is in, so the size of its frame is not known".into()).fix = Some("write `await box`".into());
     }
     (p, cx.diags)
 }
@@ -514,11 +581,16 @@ impl Cx<'_> {
                     self.say("E0114", stmt.at, "a deferred statement cannot leave, declare or defer".into());
                 }
                 // What it may fail with is hidden while it is checked, so a `try` inside is refused.
-                let f = self.frame();
-                let (fails, infer) = (std::mem::take(&mut f.fails), std::mem::replace(&mut f.infer, false));
+                let fails = std::mem::take(&mut self.frame().fails);
+                let at = stmt.at;
                 let stmt = Box::new(self.stmt(stmt));
                 let f = self.frame();
-                (f.fails, f.infer, f.yields) = (fails, infer, yields);
+                f.yields = yields;
+                let own = std::mem::replace(&mut f.fails, fails);
+                // A function has said so already; a closure only collects.
+                for ty in own {
+                    self.say("E0122", at, format!("this can fail with `{ty}`, and a deferred statement may not fail")).fix = Some("handle it with `catch e { … }`".into());
+                }
                 StKind::Defer { on_error: *on_error, stmt }
             }
             StmtKind::Return(value) => {
@@ -652,6 +724,7 @@ impl Cx<'_> {
             ExprKind::Unary(UnOp::Try, call) | ExprKind::Catch(call, ..) => call,
             _ => e,
         };
+        let (_, call) = awaited(call);
         let outer = self.opened.replace((call.at, kind));
         let value = self.expr(e, None);
         self.opened = outer;
@@ -848,14 +921,15 @@ impl Cx<'_> {
                 }
             }
             ExprKind::Index(base, items) => self.index(base, items, at),
-            ExprKind::Call(callee, args) => self.call(callee, args, want, at, false),
-            ExprKind::Unary(op, inner) => self.unary(*op, inner, want, at),
+            ExprKind::Call(callee, args) => self.call(callee, args, want, at, Marks { handled: false, wait: Wait::No }),
+            ExprKind::Unary(op, inner) => self.unary(*op, e, inner, want, at),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, at),
             ExprKind::Catch(inner, name, body) => {
-                let ExprKind::Call(callee, args) = &inner.kind else {
+                let (wait, call) = awaited(inner);
+                let ExprKind::Call(callee, args) = &call.kind else {
                     return self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
                 };
-                let mut value = self.call(callee, args, want, inner.at, true);
+                let mut value = self.call(callee, args, want, call.at, Marks { handled: true, wait });
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
                     self.own(&mut value, false);
                 }
@@ -977,7 +1051,7 @@ impl Cx<'_> {
             return Ex { at, ty: want.unwrap().clone(), kind: ExKind::NoRef };
         }
         match self.constructor(n, want, at) {
-            Ok(Some((sig, make))) if sig.params.is_empty() => return self.through(&sig, make, vec![], &[], None, want, at, false),
+            Ok(Some((sig, make))) if sig.params.is_empty() => return self.through(&sig, make, vec![], &[], None, want, at, Marks { handled: false, wait: Wait::No }),
             Ok(Some((sig, _))) => return self.bad("E0105", at, format!("`{n}` carries {} values: `{n}(…)`", sig.params.len())),
             Err(bad) => return bad,
             Ok(None) => {}
@@ -994,6 +1068,9 @@ impl Cx<'_> {
     }
 
     fn unknown(&mut self, n: &str, at: Span) -> Ex {
+        if LATER.contains(&n) {
+            return self.bad("E0001", at, format!("not in 0.2: `{n}`"));
+        }
         let habit = HABITS.iter().find(|h| h.0 == n).map(|h| format!("here it is `{}`", h.1));
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
         self.diags.last_mut().unwrap().fix = habit;
@@ -1083,7 +1160,7 @@ impl Cx<'_> {
         Ex { at, ty: elem, kind: ExKind::Index(Box::new(base), Box::new(key)) }
     }
 
-    fn unary(&mut self, op: UnOp, inner: &Expr, want: Option<&Ty>, at: Span) -> Ex {
+    fn unary(&mut self, op: UnOp, whole: &Expr, inner: &Expr, want: Option<&Ty>, at: Span) -> Ex {
         let ex = |ty: Ty, kind: ExKind| Ex { at, ty, kind };
         match op {
             UnOp::Neg => {
@@ -1102,7 +1179,8 @@ impl Cx<'_> {
             }
             UnOp::Try | UnOp::Catch => {
                 let word = if op == UnOp::Try { "try" } else { "catch" };
-                let ExprKind::Call(callee, args) = &inner.kind else {
+                let (wait, call) = awaited(inner);
+                let ExprKind::Call(callee, args) = &call.kind else {
                     return self.bad("E0120", inner.at, format!("`{word}` goes in front of one call that can fail"));
                 };
                 let hint = match want {
@@ -1110,7 +1188,7 @@ impl Cx<'_> {
                     Some(w) if op == UnOp::Try => Some(w.clone()),
                     _ => None,
                 };
-                let mut call = self.call(callee, args, hint.as_ref(), inner.at, true);
+                let mut call = self.call(callee, args, hint.as_ref(), call.at, Marks { handled: true, wait });
                 if op == UnOp::Catch {
                     self.own(&mut call, false);
                     let error = self.error_of(&call);
@@ -1159,7 +1237,16 @@ impl Cx<'_> {
                     _ => self.bad("E0213", at, "`move` names a variable; this value is already free to take".into()),
                 }
             }
-            UnOp::Await => unreachable!("refused by scope"),
+            UnOp::Await => {
+                let (wait, call) = awaited(whole);
+                let ExprKind::Call(callee, args) = &call.kind else {
+                    let tries = matches!(call.kind, ExprKind::Unary(UnOp::Try, _));
+                    let bad = self.bad("E0702", inner.at, "`await` goes in front of one call that can pause".into());
+                    self.diags.last_mut().unwrap().fix = tries.then(|| "write `try await`, in this order".into());
+                    return bad;
+                };
+                self.call(callee, args, want, call.at, Marks { handled: false, wait })
+            }
         }
     }
 
@@ -1289,7 +1376,7 @@ impl Cx<'_> {
         Ex { at, ty, kind: ExKind::Dyn(Box::new(e)) }
     }
 
-    fn call(&mut self, callee: &Expr, args: &[ast::Arg], want: Option<&Ty>, at: Span, marked: bool) -> Ex {
+    fn call(&mut self, callee: &Expr, args: &[ast::Arg], want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
         if let Some(t) = expr_type(callee).filter(|t| matches!(&t.kind, TypeKind::Path(p, of) if p[0] == "dyn" && !of.is_empty())) {
             let ty = self.w.ty(&t, &self.generics, &mut self.diags);
             return self.boxed(ty, args, at);
@@ -1313,7 +1400,7 @@ impl Cx<'_> {
                         self.say("E0101", module.at, format!("`{m}` is not imported")).fix = Some(format!("add `import {m}`"));
                     }
                     return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
-                        Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marked),
+                        Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
                         None => self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text)),
                     };
                 }
@@ -1325,7 +1412,7 @@ impl Cx<'_> {
             return self.bad("E0105", callee.at, "only a named function can be called".into());
         };
         if let Some(i) = self.find(n) {
-            return self.call_value(i, args, head.at, at, marked);
+            return self.call_value(i, args, head.at, at, marks);
         }
         match (n.as_str(), args) {
             ("old", [a]) if self.moved_in.is_some() => {
@@ -1365,7 +1452,7 @@ impl Cx<'_> {
             _ => {}
         }
         match self.constructor(n, want, at) {
-            Ok(Some((sig, make))) => return self.through(&sig, make, types, args, None, want, at, marked),
+            Ok(Some((sig, make))) => return self.through(&sig, make, types, args, None, want, at, marks),
             Err(bad) => return bad,
             Ok(None) => {}
         }
@@ -1407,13 +1494,13 @@ impl Cx<'_> {
             return self.bad("E0107", head.at, format!("`{n}` is both a function here and one of the argument's type; rename yours"));
         }
         match found.pop() {
-            Some((sig, make)) => self.through(&sig, make, types, args, first, want, at, marked),
+            Some((sig, make)) => self.through(&sig, make, types, args, first, want, at, marks),
             None => self.unknown(n, head.at),
         }
     }
 
     /// Calls a function held in a parameter.
-    fn call_value(&mut self, i: usize, args: &[ast::Arg], name_at: Span, at: Span, marked: bool) -> Ex {
+    fn call_value(&mut self, i: usize, args: &[ast::Arg], name_at: Span, at: Span, marks: Marks) -> Ex {
         let Local { name, ty, .. } = self.locals[i].clone();
         let Ty::Fn(f) = &ty else {
             if ty == Ty::Never {
@@ -1431,12 +1518,12 @@ impl Cx<'_> {
             from: vec![],
             fails: f.fails.clone(),
             fails_like: vec![],
-            needs: f.needs.clone().unwrap_or_default(),
+            // An open function type stands for whatever the caller passes in.
+            needs: f.needs.clone().unwrap_or_else(|| vec![name.clone()]),
         };
-        let mut call = self.through(&sig, Make::Fn(String::new()), vec![], args, None, None, at, true);
-        // An open function type stands for whatever the caller passes in.
-        if f.needs.is_none() {
-            self.need(&name, at, &format!("calling `{name}`"));
+        let mut call = self.through(&sig, Make::Fn(String::new()), vec![], args, None, None, at, Marks { handled: true, ..marks });
+        if f.pointer {
+            self.unsized_frame(&call, "this goes through a `fnptr`");
         }
         if let ExKind::Call { callee, fails, .. } = &mut call.kind {
             let held = Ex { at: name_at, ty: ty.clone(), kind: ExKind::Local(i) };
@@ -1447,7 +1534,7 @@ impl Cx<'_> {
             if self.frames[0].fails.contains(&open) {
                 fails.push(open);
             }
-            if !marked && !fails.is_empty() {
+            if !marks.handled && !fails.is_empty() {
                 self.say("E0119", at, format!("`{name}` can fail")).fix = Some("put `try` in front, or handle it with `catch e { … }`".into());
             }
         }
@@ -1456,7 +1543,7 @@ impl Cx<'_> {
 
     /// Checks a call against a signature, working out its type parameters on the way.
     #[allow(clippy::too_many_arguments)]
-    fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marked: bool) -> Ex {
+    fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
         let name = &sig.name;
         if sig.kind != FnKind::Plain && self.opened.take() != Some((at, sig.kind)) {
             let how = if sig.kind == FnKind::Access { "an `access fn`, so only `with` can open it" } else { "an `iter fn`, so only `for` can run it" };
@@ -1537,6 +1624,13 @@ impl Cx<'_> {
                 }
             }
         }
+        let pauses = needs.iter().any(|n| self.may_pause(n));
+        match (pauses, marks.wait) {
+            (true, Wait::No) => self.say("E0701", at, format!("`{name}` can pause")).fix = Some("put `await` in front".into()),
+            (false, Wait::Inside | Wait::Boxed) => drop(self.say("E0702", at, format!("`{name}` cannot pause, so it takes no `await`"))),
+            (true, Wait::Boxed) => self.need("alloc", at, "`await box`"),
+            (true, Wait::Inside) | (false, Wait::No) => {}
+        }
         // Through a type parameter, `s.area` stands for whatever the real type does.
         if let (Make::Method(_), Some(Ty::Param(p))) = (&make, solved.get("$self")) {
             let like = format!("{p}.{name}");
@@ -1549,7 +1643,7 @@ impl Cx<'_> {
             }
         }
         for n in &needs {
-            self.need(n, at, &format!("`{name}`"));
+            self.need(n, at, &if n == name { format!("calling `{name}`") } else { format!("`{name}`") });
         }
         let mut out = Vec::new();
         for ((mut e, a), (pname, mode, ty)) in done.into_iter().flatten().zip(args).zip(&sig.params) {
@@ -1580,7 +1674,7 @@ impl Cx<'_> {
             debug_assert!(!stores || *mode == Mode::Move);
             out.push((*mode, e));
         }
-        if !marked && !fails.is_empty() {
+        if !marks.handled && !fails.is_empty() {
             self.say("E0119", at, format!("`{name}` can fail")).fix = Some("put `try` in front, or handle it with `catch e { … }`".into());
         }
         let ty = ret.with(&solved);
@@ -1591,10 +1685,30 @@ impl Cx<'_> {
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
-            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails },
-            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails },
+            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait },
+            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait },
         };
-        Ex { at, ty, kind }
+        let call = Ex { at, ty, kind };
+        if matches!(solved.get("$self"), Some(t) if t.is("dyn")) {
+            self.unsized_frame(&call, "this goes through a `dyn`");
+        }
+        call
+    }
+
+    /// Whether a call that needs this may pause. For what is not known yet, the worst case counts.
+    fn may_pause(&self, need: &str) -> bool {
+        if let Some((g, method)) = need.split_once('.') {
+            let bounds = self.generics.iter().filter(|x| x.name.text == g).flat_map(|x| &x.bounds);
+            return bounds.filter_map(|b| self.w.interfaces.get(&b.text())).flatten().any(|s| s.name == method && s.needs.iter().any(|n| n == "suspend"));
+        }
+        need == "suspend" || self.locals.iter().any(|l| l.name == need && matches!(&l.ty, Ty::Fn(f) if f.needs.is_none()))
+    }
+
+    /// A frame of unknown size cannot lie inside the caller's.
+    fn unsized_frame(&mut self, call: &Ex, why: &str) {
+        if matches!(call.kind, ExKind::Call { wait: Wait::Inside, .. }) {
+            self.say("E0703", call.at, format!("{why}, so the size of its frame is not known")).fix = Some("write `await box`".into());
+        }
     }
 
     fn fit_exact(&mut self, e: &Ex, ty: &Ty) {

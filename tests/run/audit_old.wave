@@ -1,5 +1,5 @@
 // A clause may hand on a closure that asks what was there on entry.
-fn holds(f: fn(i64) -> bool) -> bool needs { f } { f(1) }
+fn holds(f: fn(i64) -> bool) -> bool needs { f } { await f(1) }
 
 fn above(x: mut i64) needs {}
     audit requires holds(fn(n: i64) { x > n and x < 100 })

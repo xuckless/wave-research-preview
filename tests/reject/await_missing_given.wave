@@ -1,0 +1,2 @@
+// E0701 the caller may pass a function that pauses
+fn f(g: fn()) needs { g } { g() }

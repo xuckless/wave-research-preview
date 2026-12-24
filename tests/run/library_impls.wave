@@ -39,8 +39,8 @@ fn twice[n: int](x: i64) -> i64 needs {} {
     sum(a) + sum(b) + call(fn(k: i64) { sum(array.filled[i64, n](k)) })
 }
 
-fn call(f: fn(i64) -> i64) -> i64 needs { f } { inner[9](f) }
-fn inner[n: int](f: fn(i64) -> i64) -> i64 needs { f } { f(1) + sum(array.filled[i64, n](1)) }
+fn call(f: fn(i64) -> i64) -> i64 needs { f } { await inner[9](f) }
+fn inner[n: int](f: fn(i64) -> i64) -> i64 needs { f } { await f(1) + sum(array.filled[i64, n](1)) }
 
 fn none_of[t: number]() -> t needs { alloc } { sum(vec.new[t]()) }
 

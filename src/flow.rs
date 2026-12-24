@@ -3,7 +3,7 @@
 //! Every way out of a scope runs that scope's deferred statements in simulation, on a copy of the state. Leaks, moved
 //! values and held places are then found by the same checks as in ordinary code.
 
-use crate::ast::{FnKind, Generic, Mode, Span};
+use crate::ast::{FnKind, Generic, Mode, Span, Wait};
 use crate::diag::Diag;
 use crate::hir::*;
 use crate::types::{Class, Sig, Ty, World};
@@ -47,6 +47,8 @@ enum Access {
 enum Exit {
     Normal,
     Error,
+    /// The task was cancelled while it paused.
+    Cancelled,
 }
 
 struct Scope {
@@ -72,6 +74,17 @@ struct Body {
     captures: Vec<(Mode, usize)>,
     used: Vec<usize>,
     loops: Vec<Loop>,
+}
+
+/// What a pause may turn into here.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    /// The end of the task.
+    Task,
+    /// Nothing: this closure was given to `drain`, which finishes what it began.
+    Shielded,
+    /// Nothing: this is a deferred statement.
+    Cleanup,
 }
 
 /// What has happened by one point of the code.
@@ -102,6 +115,7 @@ struct Walk<'a> {
     holds: Vec<Hold>,
     scopes: Vec<Scope>,
     bodies: Vec<Body>,
+    ends: Ends,
     /// Linear operands already evaluated and not yet handed over.
     pending: Vec<Span>,
     /// The fields that each type's invariants mention.
@@ -166,6 +180,7 @@ impl<'a> Walk<'a> {
             holds: Vec::new(),
             scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0 }],
             bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
+            ends: Ends::Task,
             pending: Vec::new(),
             changed: Vec::new(),
             diags: Vec::new(),
@@ -196,10 +211,22 @@ impl<'a> Walk<'a> {
     }
 
     /// Nobody is left to take a failure once the caller's block has run.
-    fn may_still_fail(&mut self, at: Span) {
+    fn may_still(&mut self, what: &str, at: Span) {
         let yielded = self.state.as_ref().and_then(|s| s.yielded);
         if let (Some(first), 1) = (yielded, self.bodies.len()) {
-            self.say("E0408", at, "an `access fn` may not fail after its `yield`".into(), vec![(first, "the caller's block runs here".into())], Some("do this before the `yield`"));
+            self.say("E0408", at, format!("an `access fn` may not {what} after its `yield`"), vec![(first, "the caller's block runs here".into())], Some("do this before the `yield`"));
+        }
+    }
+
+    /// A task may be cancelled wherever it pauses, except in cleanup.
+    fn paused(&mut self, at: Span) {
+        self.may_still("pause", at);
+        match self.ends {
+            Ends::Task => self.exit(Exit::Cancelled, self.bodies.last().unwrap().depth, &[], at),
+            Ends::Cleanup if self.kind() == FnKind::Iter && self.bodies.len() == 1 => {
+                self.say("E0408", at, "a deferred statement of an `iter fn` may not pause, because it runs when the loop is left".into(), vec![], Some("do this before the last `yield`, or let the caller own what needs cleaning up"));
+            }
+            Ends::Shielded | Ends::Cleanup => {}
         }
     }
 
@@ -377,13 +404,17 @@ impl<'a> Walk<'a> {
             return roots;
         }
         if class == Class::Linear {
-            self.leak(e.at, "this value", vec![]);
+            self.leak(e.at, "this value", "", vec![]);
         }
         vec![Root::Temporary(e.at)]
     }
 
-    fn leak(&mut self, at: Span, what: &str, because: Vec<(Span, String)>) {
-        self.say("E0402", at, format!("{what} must be used up on every path, and this one drops it"), because, Some("hand it to the function that ends it, or `defer` that call"));
+    fn leak(&mut self, at: Span, what: &str, when: &str, because: Vec<(Span, String)>) {
+        // A variable that nobody uses up is one mistake, however many ways out there are.
+        if !because.is_empty() && self.diags.iter().any(|d| d.code == "E0402" && d.because == because) {
+            return;
+        }
+        self.say("E0402", at, format!("{what} must be used up on every path{when}, and this one drops it"), because, Some("hand it to the function that ends it, or `defer` that call"));
     }
 
     // ---- expressions
@@ -467,15 +498,21 @@ impl<'a> Walk<'a> {
                 self.holds.truncate(mark);
                 vec![]
             }
-            ExKind::Call { callee, args, .. } => {
+            ExKind::Call { callee, args, wait, .. } => {
                 let roots = self.call(callee, args, e.at);
+                if *wait != Wait::No && !self.drains(callee) {
+                    self.paused(e.at);
+                }
                 // A small value is read out at once, so nothing is left to hold.
                 if reference || self.class(&e.ty) != Class::Copy { roots } else { vec![] }
             }
             ExKind::Try(call) => {
                 let roots = self.value(call, lend);
-                self.may_still_fail(e.at);
-                self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
+                self.may_still("fail", e.at);
+                // A pause has left here already, in the same state.
+                if self.ends != Ends::Task || !matches!(call.kind, ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }) {
+                    self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
+                }
                 roots
             }
             ExKind::CatchResult(call) => {
@@ -592,7 +629,7 @@ impl<'a> Walk<'a> {
             }
             ExKind::Fail(v) => {
                 self.value(v, false);
-                self.may_still_fail(e.at);
+                self.may_still("fail", e.at);
                 self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
                 self.state = None;
                 vec![]
@@ -610,6 +647,10 @@ impl<'a> Walk<'a> {
                 vec![]
             }
         }
+    }
+
+    fn drains(&self, callee: &Callee) -> bool {
+        matches!(callee, Callee::Fn(module, name, _) if name == "drain" && self.w.modules.contains(module))
     }
 
     /// Value operands first, left to right. Then places are resolved and held, left to right. Then the call runs.
@@ -634,7 +675,12 @@ impl<'a> Walk<'a> {
                 }
                 vec![]
             } else {
+                let outer = self.ends;
+                if outer == Ends::Task && self.drains(callee) {
+                    self.ends = Ends::Shielded;
+                }
                 let found = self.value(e, !self.copied(&e.ty));
+                self.ends = outer;
                 self.hold(&found, e.at);
                 found
             });
@@ -669,7 +715,7 @@ impl<'a> Walk<'a> {
     fn pattern(&mut self, p: &Pat, ty: &Ty, mode: Mode, at: Span, binds: &mut Vec<usize>) {
         match p {
             Pat::Bind(i) if !binds.contains(i) => binds.push(*i),
-            Pat::Any if mode == Mode::Move && self.class(ty) == Class::Linear => self.leak(at, "the part matched by `_`", vec![]),
+            Pat::Any if mode == Mode::Move && self.class(ty) == Class::Linear => self.leak(at, "the part matched by `_`", "", vec![]),
             Pat::Variant(owner, i, parts) => {
                 let tys = self.w.variants(crate::check::peel(ty)).into_iter().find(|v| v.0 == *owner && v.1 == *i).map_or(vec![], |v| v.3);
                 parts.iter().zip(&tys).for_each(|(p, t)| self.pattern(p, t, mode, at, binds));
@@ -722,7 +768,7 @@ impl<'a> Walk<'a> {
             StKind::Discard(e) => {
                 self.value(e, false);
                 if self.class(&e.ty) == Class::Linear && e.lends(self.w).is_none() {
-                    self.leak(e.at, "this result", vec![]);
+                    self.leak(e.at, "this result", "", vec![]);
                 }
             }
             StKind::Yield(e) => self.yielded(e, s.at),
@@ -919,7 +965,7 @@ impl<'a> Walk<'a> {
         if self.state.is_none() {
             return;
         }
-        if let Some(lost) = self.pending.last().copied().filter(|_| how == Exit::Error || depth + 1 < self.scopes.len()) {
+        if let Some(lost) = self.pending.last().copied().filter(|_| how != Exit::Normal || depth + 1 < self.scopes.len()) {
             self.say("E0405", at, "leaving here would lose a value that is already on its way into this call".into(), vec![(lost, "that value".into())], Some("do this step first, in its own `let`"));
         }
         let mut leaving = leaving.to_vec();
@@ -939,7 +985,9 @@ impl<'a> Walk<'a> {
                 if *on_error && (how == Exit::Normal || self.disarmed(stmt)) {
                     continue;
                 }
+                let outer = std::mem::replace(&mut self.ends, Ends::Cleanup);
                 self.stmt(stmt);
+                self.ends = outer;
             }
             self.scopes[i].defers = defers;
             for l in self.scopes[i].locals.clone() {
@@ -947,7 +995,8 @@ impl<'a> Walk<'a> {
                 let live = self.state.as_ref().is_some_and(|s| s.moved[l].is_none());
                 if live && local.origin.owns() && self.must_end(&local.ty) {
                     let (name, born) = (local.name.clone(), local.at);
-                    self.leak(at, &format!("`{name}`"), vec![(born, format!("`{name}` is declared here"))]);
+                    let lost = if how == Exit::Cancelled { ", also when the task is cancelled here" } else { "" };
+                    self.leak(at, &format!("`{name}`"), lost, vec![(born, format!("`{name}` is declared here"))]);
                 }
             }
             self.holds.truncate(until);

@@ -8,7 +8,7 @@ fn longest(a: str, b: str) -> str from a, b needs {} {
 }
 
 fn each[t](v: slice[t], f: fn(t)) fails f needs { f } {
-    for x in v { try f(x) }
+    for x in v { try await f(x) }
 }
 
 fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {

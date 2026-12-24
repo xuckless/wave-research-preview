@@ -121,7 +121,7 @@ fn choose(word: str, number: str) -> option[dyn[filter]] needs { alloc } {
     }
 }
 
-pub fn main(args: vec[string]) needs { io.fs.read, io.term, alloc } {
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
     if len(args) != 4 {
         term.print("usage: usage <listing> size|depth <number>")
         return
@@ -129,12 +129,12 @@ pub fn main(args: vec[string]) needs { io.fs.read, io.term, alloc } {
     match choose(args[2], args[3]) {
         none => term.print("no such filter: {args[2]} {args[3]}"),
         some(wanted) => {
-            var f = fs.open(args[1]) catch e {
+            var f = await fs.open(args[1]) catch e {
                 term.print("cannot read {args[1]}: {e}")
                 return
             }
-            defer fs.close(move f)
-            let text = fs.read_all(mut f) catch e {
+            defer await fs.close(move f)
+            let text = await fs.read_all(mut f) catch e {
                 term.print("cannot read {args[1]}: {e}")
                 return
             }

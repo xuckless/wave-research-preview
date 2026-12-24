@@ -1,0 +1,8 @@
+// E0703 the closure runs inside f, and holds a frame of f
+import fs
+fn f(a: move file, again: bool) needs { suspend, io.fs.read } {
+    if again { await run(fn() { let b = await fs.open("a") catch e { return }
+        await f(move b, false) }) }
+    await fs.close(move a)
+}
+fn run(g: fn()) needs { g } { await g() }

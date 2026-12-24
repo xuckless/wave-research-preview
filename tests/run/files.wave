@@ -2,21 +2,21 @@
 import fs
 import term
 
-fn load(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
-    var f = try fs.open(path)
-    defer fs.close(move f)
-    try fs.read_all(mut f)
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
 }
 
-fn save(path: str, data: slice[u8]) fails fs_err needs { io.fs } {
-    var tmp = try fs.create_temp(path)
-    errdefer fs.discard(move tmp)
-    try fs.write(mut tmp, data)
-    try fs.persist(move tmp, path)
+fn save(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, data)
+    try await fs.persist(move tmp, path)
 }
 
-pub fn main(args: vec[string]) needs { io.fs.read, io.term, alloc } {
-    let src = load(args[1]) catch e {
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    let src = await load(args[1]) catch e {
         term.print("cannot read {args[1]}: {e}")
         return
     }

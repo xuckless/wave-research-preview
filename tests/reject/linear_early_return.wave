@@ -1,7 +1,7 @@
 // E0402 the early return skips the close
 import fs
-fn f(c: bool) fails fs_err needs { io.fs } {
-    let a = try fs.open("x")
+fn f(c: bool) fails fs_err needs { suspend, io.fs } {
+    let a = try await fs.open("x")
     if c { return }
-    fs.close(move a)
+    await fs.close(move a)
 }

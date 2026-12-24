@@ -218,6 +218,16 @@ pub struct Bind {
     pub name: Name,
 }
 
+/// Whether a call may pause, and where its frame then lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    No,
+    /// `await f()`: inside the caller's frame.
+    Inside,
+    /// `await box f()`: on the heap, since its size is not known.
+    Boxed,
+}
+
 /// `id` indexes what the checker learns about each expression.
 #[derive(Clone, Debug)]
 pub struct Expr {

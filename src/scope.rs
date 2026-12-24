@@ -10,7 +10,6 @@ enum Next {
 
 /// A keyword, what must follow it to mean the later feature, and what to say.
 const LATER: &[(&str, Next, &str)] = &[
-    ("await", Next::Anything, "`await`: file and terminal io block in 0.2, so call them without it"),
     ("nursery", Next::Anything, "tasks"),
     ("interrupt", Next::Anything, "interrupts"),
     ("par", Next::Anything, "`par`"),

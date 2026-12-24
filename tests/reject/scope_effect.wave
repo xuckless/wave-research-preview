@@ -1,2 +1,2 @@
-// E0001 nothing in 0.2 suspends
-fn f() needs { suspend } { }
+// E0001 nothing in 0.2 opens a connection
+fn f() needs { io.net.connect } { }

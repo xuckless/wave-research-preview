@@ -87,7 +87,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 /// Effect, and whether 0.2 has it.
 const EFFECTS: &[(&str, bool)] = &[
     ("alloc", true),
-    ("suspend", false),
+    ("suspend", true),
     ("par", false),
     ("lock", false),
     ("io.fs.read", true),

@@ -1,5 +1,5 @@
 // E0606 the invariant mentions cents inside a closure
 type purse = struct { cents: i64 }
     invariant check(fn(n: i64) { cents > n })
-fn check(f: fn(i64) -> bool) -> bool needs { f } { f(0) }
+fn check(f: fn(i64) -> bool) -> bool needs { f } { await f(0) }
 fn cents(p: mut purse) -> mut i64 from p needs {} { mut p.cents }

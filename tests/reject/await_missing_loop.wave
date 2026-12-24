@@ -1,0 +1,14 @@
+// E0701 each round of the loop may pause
+import fs
+iter fn sizes(paths: slice[string]) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+    for p in paths {
+        let f = try await fs.open(p)
+        await fs.close(move f)
+        yield len(p)
+    }
+}
+fn total(paths: slice[string]) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+    var sum = 0
+    for n in try sizes(paths) { sum += n }
+    sum
+}
