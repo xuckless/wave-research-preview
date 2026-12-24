@@ -1,0 +1,4 @@
+// E0609 v is gone when the function returns
+fn take(v: move vec[i64]) -> i64 needs {}
+    ensures result == len(v)
+{ len(v) }

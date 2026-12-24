@@ -576,12 +576,19 @@ impl<'a> Interp<'a> {
         if let Some(v) = self.consts.get(name) {
             return Ok(v.clone());
         }
-        let (name, e) = self.p.consts.iter().find(|c| c.0 == name).expect("a checked name");
+        let i = self.p.consts.iter().position(|c| c.0 == name).expect("a checked name");
+        let (name, e) = &self.p.consts[i];
         if self.calls.len() > MAX_CALLS {
             return self.trap(e.at, format!("`{name}` is defined by itself"));
         }
         self.calls.push(name);
+        let outer = (self.base, self.slots.len(), std::mem::take(&mut self.in_clause));
+        self.base = outer.1;
+        self.slots.resize(self.base + self.p.const_locals[i].len(), None);
         let v = self.eval(e)?;
+        let v = self.own(v);
+        (self.base, self.in_clause) = (outer.0, outer.2);
+        self.slots.truncate(outer.1);
         self.calls.pop();
         self.consts.insert(name, v.clone());
         Ok(v)

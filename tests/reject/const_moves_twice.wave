@@ -1,0 +1,8 @@
+// E0214 a constant's own blocks follow the same rules
+fn size(v: move vec[i64]) -> i64 needs {} { len(v) }
+fn none_at_all() -> option[vec[i64]] needs {} { none }
+const n: i64 = {
+    let o = none_at_all()
+    let p = move o
+    match move o { some(v) => size(move v), none => 0 }
+}

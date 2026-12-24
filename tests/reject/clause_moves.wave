@@ -1,0 +1,5 @@
+// E0608 the clause would use v up before the body starts
+fn empty(v: move vec[i64]) -> bool needs {} { len(v) == 0 }
+fn take(v: move vec[i64]) -> i64 needs {}
+    requires empty(move v)
+{ len(v) }

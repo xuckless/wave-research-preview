@@ -91,36 +91,67 @@ struct Walk<'a> {
     bodies: Vec<Body>,
     /// Linear operands already evaluated and not yet handed over.
     pending: Vec<Span>,
+    /// Locals below this are only read here: a clause may not change what it describes.
+    fixed: usize,
     diags: Vec<Diag>,
 }
 
 pub fn check(w: &World, p: &Program) -> Vec<Diag> {
-    let fns = p.fns.iter().map(|f| (f.name.clone(), Some(&*f.sig), f.changes.as_deref(), &f.locals, &f.body));
-    let tests = p.tests.iter().map(|(name, _, locals, body)| (format!("test \"{name}\""), None, None, locals, body));
-    fns.chain(tests).flat_map(|(def, sig, changes, locals, body)| {
-        let mut walk = Walk {
+    let mut out = Vec::new();
+    for f in &p.fns {
+        out.extend(Walk { changes: f.changes.as_deref(), ..Walk::new(w, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) }.body(&f.body));
+        let clause = |e, gone| Walk { fixed: f.result + 1, ..Walk::new(w, &f.name, &f.sig.generics, &f.locals, None) }.clause(e, gone);
+        let moved: Vec<usize> = (0..f.result).filter(|i| f.sig.params[*i].1 == Mode::Move).collect();
+        out.extend(f.requires.iter().chain(f.examples.iter().map(|e| &e.value)).flat_map(|e| clause(e, &[])));
+        out.extend(f.ensures.iter().flat_map(|e| clause(e, &moved)));
+    }
+    for (name, _, locals, body) in &p.tests {
+        out.extend(Walk::new(w, &format!("test \"{name}\""), &[], locals, None).body(body));
+    }
+    for ((name, e), locals) in p.consts.iter().zip(&p.const_locals) {
+        out.extend(Walk::new(w, name, &[], locals, None).clause(e, &[]));
+    }
+    for (name, locals, e) in &p.invariants {
+        let fields = w.fields(&locals[0].ty).map_or(0, |f| f.len());
+        out.extend(Walk { fixed: 1 + fields, ..Walk::new(w, name, &w.types[name].generics, locals, None) }.clause(e, &[]));
+    }
+    out
+}
+
+impl<'a> Walk<'a> {
+    fn new(w: &'a World, def: &str, generics: &'a [Generic], locals: &'a [Local], sig: Option<&'a Sig>) -> Walk<'a> {
+        Walk {
             w,
-            generics: sig.map_or(&[], |s| &s.generics),
+            generics,
             locals,
             sig,
-            def,
-            changes,
+            def: def.into(),
+            changes: None,
             state: Some(vec![None; locals.len()]),
             roots: vec![Vec::new(); locals.len()],
             holds: Vec::new(),
             scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![] }],
             bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             pending: Vec::new(),
+            fixed: 0,
             diags: Vec::new(),
-        };
-        let roots = walk.block(body, walk.lends());
-        walk.returned(&roots, body.end);
-        walk.exit(Exit::Normal, 0, &[], body.end);
-        walk.diags
-    }).collect()
-}
+        }
+    }
 
-impl Walk<'_> {
+    fn body(mut self, body: &Block) -> Vec<Diag> {
+        let roots = self.block(body, self.lends());
+        self.returned(&roots, body.end);
+        self.exit(Exit::Normal, 0, &[], body.end);
+        self.diags
+    }
+
+    /// `gone` holds the parameters that the body has used up by now.
+    fn clause(mut self, e: &Ex, gone: &[usize]) -> Vec<Diag> {
+        gone.iter().for_each(|i| self.state.as_mut().unwrap()[*i] = Some(self.locals[*i].at));
+        self.value(e, false);
+        self.diags
+    }
+
     fn say(&mut self, code: &'static str, at: Span, message: String, because: Vec<(Span, String)>, fix: Option<&str>) {
         // A deferred statement is walked once per exit, and one mistake there is one message.
         if !self.diags.iter().any(|d| d.code == code && d.at == at) {
@@ -186,7 +217,15 @@ impl Walk<'_> {
                 self.say("E0605", at, format!("this changes a part of `{name}` that `changes` does not list"), vec![], Some("list it, or leave it alone"));
             }
         }
+        if access != Access::Read && p.local < self.fixed {
+            self.say("E0608", at, format!("a clause only looks, and this changes or takes `{name}`"), vec![], None);
+            return;
+        }
         let Some(state) = &self.state else { return };
+        if state[p.local].is_some() && p.local < self.fixed {
+            self.say("E0609", at, format!("`{name}` is moved in, so it is gone when the function returns"), vec![], Some(&format!("`old({name})` is what it was on entry")));
+            return;
+        }
         if let Some(moved) = state[p.local] {
             self.say("E0214", at, format!("`{name}` was moved away"), vec![(moved, "it is moved here".into())], Some("use it before the move, or move a `copy` of it"));
             return;
@@ -267,8 +306,15 @@ impl Walk<'_> {
                 self.value(key, false);
                 if reference { roots } else { vec![] }
             }
-            ExKind::Neg(a) | ExKind::Not(a) | ExKind::BitNot(a) | ExKind::Convert(a) | ExKind::Truncate(a) | ExKind::Box(a) | ExKind::Copy(a) | ExKind::Old(a) => {
+            ExKind::Neg(a) | ExKind::Not(a) | ExKind::BitNot(a) | ExKind::Convert(a) | ExKind::Truncate(a) | ExKind::Box(a) | ExKind::Copy(a) => {
                 self.value(a, false);
+                vec![]
+            }
+            // Worked out on entry, when every parameter is still there.
+            ExKind::Old(a) => {
+                let now = self.state.replace(vec![None; self.locals.len()]);
+                self.value(a, false);
+                self.state = now;
                 vec![]
             }
             ExKind::Join(parts) => {

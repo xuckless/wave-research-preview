@@ -1,0 +1,4 @@
+// E0101 an example is a call from outside, where v has no value
+fn same(v: i64) -> i64 needs {}
+    example v == v
+{ v }

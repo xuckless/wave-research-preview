@@ -21,8 +21,6 @@ test "a closure that changes something is passed on" {
     assert sum == 2
 }
 
-fn once_each(f: mut fn(mut fn()) needs {}) needs {} { }
-
 test "a closure takes a closure that changes something" {
     var n = 0
     let twice: fn(mut fn() needs {}) needs {} = fn(f: mut fn() needs {}) {

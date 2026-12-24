@@ -163,6 +163,8 @@ pub enum Pat {
 pub struct Program {
     pub fns: Vec<Func>,
     pub consts: Vec<(String, Ex)>,
+    /// What each constant declares inside its own blocks, in the same order.
+    pub const_locals: Vec<Vec<Local>>,
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
     pub invariants: Vec<(String, Vec<Local>, Ex)>,

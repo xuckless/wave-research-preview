@@ -1,0 +1,4 @@
+// E0101 there is no result on entry
+fn same(v: i64) -> i64 needs {}
+    ensures old(result) == v
+{ v }

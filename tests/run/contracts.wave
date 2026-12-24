@@ -44,3 +44,22 @@ test "contracts hold" {
     var v = vec.new[i64]()
     add_all(mut v, 1)
 }
+
+const twelve: i64 = {
+    let a = 3
+    a * 4
+}
+
+fn joined(a: move string, b: str) -> string needs { alloc }
+    ensures len(result) == old(len(a)) + len(b)
+    ensures len(result) >= twelve - 12
+{
+    var out = move a
+    append(mut out, b)
+    out
+}
+
+test "old keeps what is moved in" {
+    let a = 1
+    assert joined("ab", "c") == "abc" and a + twelve == 13
+}

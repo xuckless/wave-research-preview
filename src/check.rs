@@ -140,7 +140,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Const(name, _, value) => {
                 cx.open(&name.text, &[], unit(), None, vec![], vec![]);
                 let value = cx.owned_as(value, &w.consts[&name.text]);
-                cx.close();
+                p.const_locals.push(cx.close());
                 p.consts.push((name.text.clone(), value));
             }
             ItemKind::Fn(f) => {
@@ -294,7 +294,10 @@ impl Cx<'_> {
                     if mine.iter().any(|n| n != "alloc") {
                         self.say("E0603", c.at, "only a function that needs at most `alloc` can have examples; write a `test`".into());
                     }
+                    // An example calls the function from outside, where its parameters mean nothing.
+                    let inside = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
                     let value = if traps { self.expr(e, None) } else { self.expr_as(e, &bool) };
+                    self.scopes = inside;
                     examples.push(hir::Example { at: c.at, traps, value });
                 }
                 ClauseKind::Changes(paths) => {
@@ -1178,7 +1181,16 @@ impl Cx<'_> {
         }
         match (n.as_str(), args) {
             ("old", [a]) if self.in_ensures => {
+                // Only the parameters exist on entry.
+                let later = self.scopes.split_off(1);
+                self.in_ensures = false;
                 let e = self.expr(&a.value, want);
+                self.in_ensures = true;
+                self.scopes.extend(later);
+                let text = e.ty.is("str") || e.ty.is("slice");
+                if self.w.class_in(&e.ty, &self.generics) >= Class::Linear && !text {
+                    return self.bad("E0204", at, format!("`old` keeps a copy, and a `{}` cannot be copied", e.ty));
+                }
                 return Ex { at, ty: e.ty.clone(), kind: ExKind::Old(Box::new(e)) };
             }
             ("some", [a]) if want.is_some_and(|w| w.is("maybe")) => {
