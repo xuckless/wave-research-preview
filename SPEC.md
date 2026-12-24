@@ -1110,7 +1110,7 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 | `term` | `print`, `print_error`, `read_line` |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
-| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close` |
+| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed |
 | `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close` |
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
@@ -1319,7 +1319,7 @@ Three things must be settled before 0.3 starts: what the copy costs next to lent
 
 ### Order inside the real programs
 
-The JSON tool comes first because it needs only text, enums and stores. A text processor in the style of `awk` is next, for the same reason. Search, file finding and disk usage wait for 0.3, since they need directories and every core. Each is compared with the fastest existing tool, not only with the best known one, on published inputs, with its losses shown.
+The JSON tool comes first because it needs only text, enums and stores. A text processor in the style of `awk` is next, for the same reason. Search, file finding and disk usage wait for 0.3, since they need every core. Each is compared with the fastest existing tool, not only with the best known one, on published inputs, with its losses shown.
 
 ## Limits, costs and what is still open
 
