@@ -556,10 +556,17 @@ impl Cx<'_> {
             },
         };
         match want {
-            Some(want) if want.is("unit") && !e.ty.is("unit") && e.ty != Ty::Never => self.bad("E0115", e.at, format!("this `{}` is not used; discard it with `_ = …`", e.ty)),
+            Some(want) if want.is("unit") && !e.ty.is("unit") && e.ty != Ty::Never => {
+                self.unused(&e);
+                Ex { ty: Ty::Never, kind: ExKind::Bad, ..e }
+            }
             Some(want) if !self.fit(&e.ty, want, e.at) => Ex { ty: Ty::Never, ..e },
             _ => e,
         }
+    }
+
+    fn unused(&mut self, e: &Ex) {
+        self.say("E0115", e.at, format!("nothing uses this `{}`", e.ty)).put(e.at, "_ = ", "discard it with `_ = …`");
     }
 
     fn stmt(&mut self, s: &Stmt) -> St {
@@ -735,7 +742,7 @@ impl Cx<'_> {
             StmtKind::Expr(e) => {
                 let e = self.expr(e, None);
                 if !e.ty.is("unit") && e.ty != Ty::Never {
-                    self.say("E0115", e.at, format!("this `{}` is not used; discard it with `_ = …`", e.ty));
+                    self.unused(&e);
                 }
                 StKind::Do(e)
             }
@@ -1671,7 +1678,8 @@ impl Cx<'_> {
             Some(Ty::Named(n, of)) if n == "maybe" => matches!(sig.lends, Some((_, true))).then(|| &of[0]),
             want => want,
         };
-        if let Some(want) = want {
+        // Where nothing is wanted, the arguments still decide the type, and the value is reported as unused.
+        if let Some(want) = want.filter(|w| !w.is("unit")) {
             solve(&ret, want, &mut solved);
         }
         let mut done: Vec<Option<Ex>> = args.iter().map(|_| None).collect();

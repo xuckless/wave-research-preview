@@ -1,0 +1,4 @@
+// E0115 what pop gives back is dropped without a word
+fn f(v: mut vec[i64]) needs {} {
+    if len(v) > 0 { pop(mut v) }
+}
