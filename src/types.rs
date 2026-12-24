@@ -268,10 +268,11 @@ impl World {
     /// Types may refer to each other in any order, so names go in before shapes.
     fn declare(&mut self, file: &File, diags: &mut Vec<Diag>) {
         let defs: Vec<&TypeDef> = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None }).collect();
+        // The library is declared first, so what is there already is its own.
+        for t in defs.iter().filter(|t| BUILTIN.iter().any(|b| b.0 == t.name.text) || self.types.contains_key(&t.name.text)) {
+            diags.push(Diag::new("E0102", t.name.at, format!("`{}` is a type of the library", t.name.text)));
+        }
         for t in &defs {
-            if BUILTIN.iter().any(|b| b.0 == t.name.text) {
-                diags.push(Diag::new("E0102", t.name.at, format!("`{}` is a built-in type", t.name.text)));
-            }
             let derives = t.derives.iter().map(|d| d.text.clone()).collect();
             self.types.insert(t.name.text.clone(), TypeInfo { generics: t.generics.clone(), kind: t.kind, shape: ShapeTy::Id, derives });
         }
