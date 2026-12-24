@@ -587,8 +587,12 @@ impl<'a> Interp<'a> {
                 }
             }
             ExKind::Match { mode, value, arms } => {
-                let v = self.eval(value)?;
-                let p = self.keep(v);
+                let p = if *mode == Mode::Mut {
+                    self.lent(value)?
+                } else {
+                    let v = self.eval(value)?;
+                    self.keep(v)
+                };
                 let hit = arms.iter().find_map(|a| a.patterns.iter().find(|q| self.matches(q, &p)).map(|q| (q, &a.body)));
                 let (pattern, body) = hit.expect("internal error: no arm matches");
                 self.bind(pattern, &p, *mode);

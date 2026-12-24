@@ -40,3 +40,13 @@ test "words of a literal outlive the call" {
     for w in fixed_words("q") { append(mut out, w) }
     assert out == "ab"
 }
+
+test "match mut changes small values where they are" {
+    var v = vec.new[option[i64]]()
+    push(mut v, some(1))
+    match mut v[0] {
+        some(x) => { x = 7 },
+        none => { },
+    }
+    assert v[0] == some(7)
+}
