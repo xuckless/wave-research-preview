@@ -58,6 +58,7 @@ fn errors_show_the_line_and_its_repair() {
         ("root_returned_optional", &["    fix: `string?` only lends; return `option[string]` to give a value away"]),
         ("try_and_catch", &["    >     g(n) catch e { return }"]),
         ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string) needs {}` (in `f`)"]),
+        ("closure_signature", &["    fix: what a closure gives, how it fails and what it needs follow from where it is passed, so it is `fn(x: i64) { … }`"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];

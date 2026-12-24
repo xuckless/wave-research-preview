@@ -654,6 +654,12 @@ impl Parser<'_> {
         } else if self.opt("fn") {
             let captures = if self.opt("[") { self.list("]", |p| Ok((p.mode(), p.name()?)))? } else { Vec::new() };
             let params = if self.opt("(") { self.list(")", |p| p.param())? } else { Vec::new() };
+            if self.one_of(&["->", "fails", "needs"]) {
+                return self.fail("`{`").map_err(|mut d| {
+                    d.hint("what a closure gives, how it fails and what it needs follow from where it is passed, so it is `fn(x: i64) { … }`");
+                    d
+                });
+            }
             ExprKind::Closure { captures, params, body: self.block()? }
         } else if self.opt("nursery") {
             if self.opt("[") {
