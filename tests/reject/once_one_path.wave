@@ -1,2 +1,2 @@
 // E0207 g must run on both paths
-fn f(g: move fn(), c: bool) needs { g } { if c { g() } }
+fn f(g: move fn(), c: bool) needs { g } { if c { await g() } }

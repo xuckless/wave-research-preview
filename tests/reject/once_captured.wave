@@ -1,3 +1,3 @@
 // E0206 a closure that may run again cannot use g up
-fn f(g: move fn()) needs { g } { h(fn() { g() }) }
-fn h(g: fn()) needs { g } { g() }
+fn f(g: move fn() needs {}) needs {} { h(fn() { g() }) }
+fn h(g: fn() needs {}) needs {} { g() }

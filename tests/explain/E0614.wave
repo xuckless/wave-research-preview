@@ -1,0 +1,4 @@
+fn share(total: i64, n: i64) -> i64 needs {}
+    requires total >= 0 and n > 0
+    ensures result <= total
+{ total / n }

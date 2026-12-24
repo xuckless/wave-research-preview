@@ -1,9 +1,9 @@
 // `move fn`: takes what it needs, and is called exactly once.
 import fs
 
-fn run(f: move fn() -> string) -> string needs { f } { f() }
+fn run(f: move fn() -> string) -> string needs { f } { await f() }
 
-fn either(c: bool, f: move fn(string), g: move fn(string)) needs { f, g } {
+fn either(c: bool, f: move fn(string) needs { alloc }, g: move fn(string) needs {}) needs { alloc } {
     if c {
         f("f")
         g("g")
@@ -16,11 +16,11 @@ fn either(c: bool, f: move fn(string), g: move fn(string)) needs { f, g } {
 fn later(f: move fn() -> string) -> string needs { f } {
     let once: move fn() needs {} = fn() { }
     once()
-    run(move f)
+    await run(move f)
 }
 
 fn finish(f: move fn(), fast: bool) needs { f } {
-    defer f()
+    defer await f()
     if fast { return }
 }
 
@@ -47,19 +47,19 @@ test "each is called once" {
     assert n == 2
 }
 
-fn close_later(f: move file) needs {} {
-    run_unit(fn[move f]() { fs.close(move f) })
+fn close_later(f: move file) needs { suspend } {
+    await run_unit(fn[move f]() { await fs.close(move f) })
 }
 
-fn run_unit(f: move fn()) needs { f } { f() }
+fn run_unit(f: move fn()) needs { f } { await f() }
 
-fn plain_too(f: fn()) needs { f } { run_unit(f) }
+fn plain_too(f: fn()) needs { f } { await run_unit(f) }
 
-fn closes(f: move file) needs {} { defer fs.close(move f) }
+fn closes(f: move file) needs { suspend } { defer await fs.close(move f) }
 
-fn closes_inside(f: move file) needs {} {
+fn closes_inside(f: move file) needs { suspend } {
     {
-        defer fs.close(move f)
+        defer await fs.close(move f)
         _ = 1 + 1
     }
 }
@@ -93,9 +93,9 @@ test "an errdefer runs until what it takes is gone" {
     assert log == "naa"
 }
 
-fn hold(f: move fn(i64) -> string, n: i64) -> string needs { f } {
-    if n == 0 { return f(0) }
-    hold(move f, n - 1)
+fn hold(f: move fn(i64) -> string, n: i64) -> string needs { alloc, f } {
+    if n == 0 { return await f(0) }
+    await box hold(move f, n - 1)
 }
 
 iter fn three() -> i64 needs {} { for i in 0..3 { yield i } }
@@ -120,7 +120,7 @@ test "it may be chosen, handed down, and made in every round" {
 
 type other = enum { other }
 
-fn try_once(f: move fn(i64) -> i64 fails broken | other, n: i64) -> i64 fails broken | other needs { f } { try f(n) }
+fn try_once(f: move fn(i64) -> i64 fails broken | other, n: i64) -> i64 fails broken | other needs { f } { try await f(n) }
 
 test "one that fails less stands in for it" {
     let c = len("a") == 1
@@ -132,4 +132,13 @@ test "one that fails less stands in for it" {
     let f: move fn(i64) -> i64 fails broken | other needs {} = if c { less } else { fn(n: i64) { n } }
     let got = try_once(move f, 4) catch e { 0 }
     assert got == 11
+}
+
+test "a closure may defer something that has an effect" {
+    var log = ""
+    run_unit(fn[mut log]() {
+        defer append(mut log, "b")
+        append(mut log, "a")
+    })
+    assert log == "ab"
 }

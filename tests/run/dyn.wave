@@ -1,4 +1,5 @@
 // `dyn[shape]`: values of different types behind one interface.
+import fs
 import term
 
 interface shape {
@@ -72,3 +73,21 @@ impl sink for screen {
 
 fn fill[s: sink](out: mut s) needs { s.put } { put(mut out, "x") }
 fn report(out: mut dyn[sink]) needs { io.term, alloc } { fill(mut out) }
+
+// Nobody knows how large the frame of such a call is, so it lives on the heap.
+interface source { fn get(s: self) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } }
+type on_disk = struct { path: string }
+type known = struct { n: i64 }
+impl source for on_disk {
+    fn get(s: on_disk) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+        await fs.close(try await fs.open(s.path))
+        1
+    }
+}
+impl source for known { fn get(s: known) -> i64 needs {} { s.n } }
+fn of_any(x: dyn[source]) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } { try await box get(x) }
+
+test "a source may wait" {
+    assert catch await of_any(dyn[source](known(n: 3))) == ok(3)
+    assert catch await of_any(dyn[source](on_disk(path: "nowhere"))) == err(not_found)
+}

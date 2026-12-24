@@ -1,0 +1,79 @@
+// Calls that can pause. Nothing pauses in this version, and all of it is written as if it did.
+import fs
+
+type oops = enum { no } derives eq, show
+
+fn write_file(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
+    var f = try await fs.create_temp(path)
+    errdefer await fs.discard(move f)
+    try await fs.write(mut f, bytes(text))
+    try await fs.persist(move f, path)
+}
+
+fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    len(try await fs.read_all(mut f))
+}
+
+// Two files at once: the first is closed on every way out, also while the second is being opened.
+fn both(a: str, b: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(a)
+    defer await fs.close(move f)
+    var g = try await fs.open(b)
+    defer await fs.close(move g)
+    len(try await fs.read_all(mut f)) * 10 + len(try await fs.read_all(mut g))
+}
+
+// Values before the call, one of which waits itself.
+fn joined(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } { add_three(1, try await size(path), 3) }
+fn add_three(a: i64, b: i64, c: i64) -> i64 needs {} { a * 100 + b * 10 + c }
+
+// What is passed in may pause, or not.
+fn twice(f: mut fn()) fails f needs { f } {
+    try await f()
+    try await f()
+}
+
+// Frames of unknown size live on the heap.
+fn through(f: fnptr(str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc }, path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    try await box f(path)
+}
+// The closure given to `once` lies in the frame that is on the heap, so it holds no frame of its own size.
+fn down(n: i64) needs { suspend, alloc } {
+    if n == 0 { return }
+    await box once(fn() { await down(n - 1) })
+}
+fn once(f: fn()) needs { f } { await f() }
+
+interface source { fn get(s: self) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } }
+type on_disk = struct { path: string }
+type known = struct { n: i64 }
+impl source for on_disk { fn get(s: on_disk) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } { try await size(s.path) } }
+impl source for known { fn get(s: known) -> i64 needs {} { s.n } }
+
+fn doubled[s: source](x: s) -> i64 fails s.get needs { s.get } { 2 * try await get(x) }
+
+fn checks() fails fs_err needs { suspend, io.fs, alloc } {
+    try await write_file("a", "four")
+    try await write_file("b", "it")
+    assert try await both("a", "b") == 42
+    assert try await joined("b") == 123
+    assert (await size("c") catch e { -1 }) == -1
+    assert catch await size("c") == err(not_found)
+    assert try await through(size, "a") == 4
+    assert try await doubled(on_disk(path: "a")) == 8
+    assert doubled(known(n: 3)) == 6
+    await down(3)
+}
+
+test "everything that may pause" { await checks() catch e { assert false } }
+
+test "what does not pause takes no mark" {
+    var n = 0
+    twice(fn[mut n]() {
+        n += 1
+        if n > 5 { fail no }
+    }) catch e { assert false }
+    assert n == 2
+}

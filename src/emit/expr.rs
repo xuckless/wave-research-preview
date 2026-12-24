@@ -106,7 +106,7 @@ impl<'a> Emit<'a> {
             ExKind::Closure { captures, params, body, .. } => self.closure(captures, params, body, want),
             ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
                 (Some(f), Ty::Fn(to)) => {
-                    let (name, from) = self.instance(f, &[], &[], false);
+                    let (name, from) = self.instance(f, &[], &[], self.clause);
                     let thunk = self.bridge(&from, "", &format!("{name}(depth"), to);
                     let c = self.c(want);
                     if to.pointer { thunk } else { format!("(({c}){{{thunk}, 0}})") }
@@ -980,8 +980,9 @@ impl<'a> Emit<'a> {
             return "0".into();
         }
         let (name, sig) = (self.name("closure"), Signature::of_type(f));
-        // It runs later, in its own time: outside any clause, and leaving what is known here as it is.
-        let (before, clause) = (self.state.clone(), std::mem::take(&mut self.clause));
+        // It runs later, in its own time: outside any clause, though contracts rest in it, and leaving what is known here.
+        let (before, clause, bare) = (self.state.clone(), std::mem::take(&mut self.clause), self.bare);
+        self.bare |= clause;
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let mut list = String::new();
@@ -999,7 +1000,7 @@ impl<'a> Emit<'a> {
             cx.give(&v);
         });
         let captures = self.bodies.pop().unwrap().captures;
-        (self.state, self.clause) = (before, clause);
+        (self.state, self.clause, self.bare) = (before, clause, bare);
         moved.iter().for_each(|m| self.state.live[m.0] = false);
         let (first, env) = self.surroundings(&name, captures);
         self.function(&format!("static {ret} {name}(void *env_, int64_t depth{list})"), &format!("{first}{ret} ret;\n{code}return ret;\n"));
@@ -1247,7 +1248,7 @@ impl<'a> Emit<'a> {
                     Target::Name(name) => format!("{name}({depth}{list})"),
                     Target::Slot(name) => {
                         let it = format!("({}{})", if sig.params[0].0 == Mode::Move { "" } else { "*" }, values[0]);
-                        format!("{it}.of->m_{name}[{}]({it}.self, {depth}{list})", usize::from(self.clause))
+                        format!("{it}.of->m_{name}[{}]({it}.self, {depth}{list})", usize::from(self.clause || self.bare))
                     }
                     Target::Library(..) | Target::C(_) => unreachable!("done above"),
                 };

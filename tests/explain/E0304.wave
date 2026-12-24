@@ -1,0 +1,3 @@
+fn f(s: str) -> str from s needs {} {
+    trim(s)
+}

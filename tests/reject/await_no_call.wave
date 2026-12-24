@@ -1,0 +1,2 @@
+// E0702 only a call can pause
+fn f(a: i64) -> i64 needs { suspend } { await a }

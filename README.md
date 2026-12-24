@@ -26,8 +26,7 @@ network, no clock.
 
 This is an early experiment, not something to build on. The checker and the interpreter cover the language up to version
 0.2, which is everything that runs on one thread. The C backend compiles 0.1, and refuses the rest by name. It has only been
-tried on an Apple Silicon Mac, and nothing in it is tuned yet. Planned tools such as `fmt`, `explain` and errors as JSON do
-not exist yet. The syntax will change.
+tried on an Apple Silicon Mac, and nothing in it is tuned yet. The syntax will change.
 
 **The name might change too.** An unrelated language called [Wave](https://github.com/wavefnd/Wave) already exists.
 
@@ -41,6 +40,10 @@ cargo run -- build examples/calc.wave -o calc       # a native program: ./calc "
 cargo run -- check examples/graph.wave              # checks every rule, then runs its examples and tests
 cargo run -- check --mutate examples/words.wave     # also says which broken bodies no contract or example notices
 cargo run -- check --fuzz examples/account.wave     # also looks for calls that `requires` allows and that trap
+cargo run -- check --json FILE                      # one JSON record per problem, with fixes; --fix makes the safe ones
+cargo run -- explain E0312                          # the rule behind a code, a program it refuses and one that is fine
+cargo run -- fmt FILE                               # the one layout
+cargo run -- edit FILE < request.json               # changes by definition and hash, refused when they are out of date
 cargo test
 ```
 

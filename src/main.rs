@@ -1,27 +1,39 @@
 mod ast;
 mod check;
+mod defs;
 mod diag;
+mod edit;
 mod emit;
+mod explain;
 mod flow;
+mod format;
 mod hir;
 mod interp;
+mod json;
 mod lex;
 mod mutants;
 mod parse;
+mod report;
 mod scope;
 mod trial;
 mod types;
 
-use diag::Diag;
+use diag::{Class, Diag};
+use json::Json;
 use interp::{Files, Interp, Trap, Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: wave check [--mutate] [--fuzz [--seed N]] FILE
+const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--seed N]] FILE
        wave run FILE [ARGS]
        wave build FILE [-o OUT] [--sanitize] [--tests]
+       wave explain CODE
+       wave fmt FILE
+       wave edit FILE
 
+`check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
+`fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
@@ -39,47 +51,54 @@ fn main() -> ExitCode {
 fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["explain", code] = words[..] {
+        return explained(code);
+    }
     let Some((todo, path)) = Todo::read(&words) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let src = match std::fs::read_to_string(path) {
+    let mut src = match std::fs::read_to_string(path) {
         Ok(src) => src,
         Err(e) => {
             eprintln!("cannot read {path}: {e}");
             return ExitCode::from(2);
         }
     };
-    let checked = check(&src).and_then(|(world, program, mut diags)| {
-        diags.extend(try_examples(&world, &program));
-        let extra: &[Extra] = if let Todo::Check(extra) = &todo { extra } else { &[] };
-        if !diags.iter().any(Diag::refuses) || matches!(todo, Todo::Check(_)) {
-            diags.extend(trial::vacuity(&world, &program));
-        }
-        // What does not hold already needs no further search.
-        if !diags.iter().any(Diag::refuses) {
-            for e in extra {
-                let found = match e {
-                    Extra::Mutate => trial::mutate(&world, &program),
-                    Extra::Fuzz(seed) => trial::fuzz(&world, &program, *seed),
-                };
-                // Each tries the contracts for itself, and may find the same.
-                let known = |d: &Diag| diags.iter().any(|k| (k.code, k.at, &k.message) == (d.code, d.at, &d.message));
-                let new: Vec<Diag> = found.into_iter().filter(|d| !known(d)).collect();
-                diags.extend(new);
+    let module = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
+    if let Todo::Edit = todo {
+        return edit(path, module, &src);
+    }
+    if let Todo::Fmt = todo {
+        return match format::format(&src) {
+            Ok(done) if done == src => ExitCode::SUCCESS,
+            Ok(done) => written(std::fs::write(path, done), path),
+            Err(d) => {
+                report::people(path, &d);
+                ExitCode::FAILURE
             }
+        };
+    }
+    let options = if let Todo::Check(options) = &todo { options.as_slice() } else { &[] };
+    if options.contains(&Extra::Fix) {
+        let fixed = fixed(&src);
+        if fixed != src {
+            if let Err(e) = std::fs::write(path, &fixed) {
+                return written(Err(e), path);
+            }
+            src = fixed;
         }
-        if diags.iter().any(Diag::refuses) { Err(diags) } else { Ok((world, program, diags)) }
-    });
-    let (world, program, remarks) = match checked {
-        Ok(checked) => checked,
-        Err(diags) => {
-            diags.iter().for_each(|d| report(path, d));
-            return ExitCode::FAILURE;
-        }
-    };
+    }
+    let (checked, mut diags) = examined(&src, &todo);
+    if options.contains(&Extra::Json) {
+        settle(&src, &mut diags);
+        let defs = parse::parse(&src).map_or_else(|_| Vec::new(), |(file, _)| defs::all(module, &file));
+        diags.iter().for_each(|d| println!("{}", report::json(&src, &defs, d)));
+    } else if checked.is_none() || matches!(todo, Todo::Check(_)) {
+        diags.iter().for_each(|d| report::people(path, d));
+    }
+    let Some((world, program)) = checked else { return ExitCode::FAILURE };
     if matches!(todo, Todo::Check(_)) {
-        remarks.iter().for_each(|d| report(path, d));
         return ExitCode::SUCCESS;
     }
     let tests = matches!(&todo, Todo::Build(b) if b.tests);
@@ -101,14 +120,46 @@ fn command() -> ExitCode {
     }
 }
 
+/// Makes the changes that standard input asks for, or none of them.
+fn edit(path: &str, module: &str, src: &str) -> ExitCode {
+    let request = std::io::read_to_string(std::io::stdin()).ok().and_then(|r| Json::read(&r)).unwrap_or(Json::Null);
+    match edit::edited(module, src, &request) {
+        Ok(new) => {
+            if let Err(e) = std::fs::write(path, &new) {
+                return written(Err(e), path);
+            }
+            println!("{}", edit::reply(module, &new, &request, None));
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            println!("{}", edit::reply(module, src, &request, Some(why)));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn explained(code: &str) -> ExitCode {
+    let Some(e) = explain::ENTRIES.iter().find(|e| e.code == code) else {
+        eprintln!("there is no code `{code}`");
+        return ExitCode::from(2);
+    };
+    println!("{}: {}\n\nRefused or remarked on:\n\n{}\nFine:\n\n{}", e.code, e.rule, e.refused, e.accepted);
+    ExitCode::SUCCESS
+}
+
 enum Todo {
     Check(Vec<Extra>),
     Run,
     Build(Build),
+    Fmt,
+    Edit,
 }
 
 /// What `check` does on request.
+#[derive(PartialEq)]
 enum Extra {
+    Json,
+    Fix,
     Mutate,
     Fuzz(u64),
 }
@@ -117,6 +168,8 @@ impl Todo {
     /// What to do, and the path of the program.
     fn read<'a>(words: &[&'a str]) -> Option<(Todo, &'a str)> {
         let mut rest = match words {
+            ["fmt", path] => return Some((Todo::Fmt, path)),
+            ["edit", path] => return Some((Todo::Edit, path)),
             ["run", path, ..] => return Some((Todo::Run, path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
             ["check", rest @ ..] => rest,
@@ -125,6 +178,14 @@ impl Todo {
         let mut extra = Vec::new();
         loop {
             rest = match rest {
+                ["--json", rest @ ..] => {
+                    extra.push(Extra::Json);
+                    rest
+                }
+                ["--fix", rest @ ..] => {
+                    extra.push(Extra::Fix);
+                    rest
+                }
                 ["--mutate", rest @ ..] => {
                     extra.push(Extra::Mutate);
                     rest
@@ -203,36 +264,118 @@ fn written(done: std::io::Result<()>, what: &str) -> ExitCode {
     }
 }
 
-fn report(path: &str, d: &Diag) {
-    let def = if d.def.is_empty() { String::new() } else { format!(" (in `{}`)", d.def) };
-    println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, d.message);
-    if let Some(fix) = &d.fix {
-        println!("    fix: {fix}");
-    }
-    for (at, why) in &d.because {
-        println!("    {path}:{}:{}: {why}", at.line, at.col);
-    }
+/// How far a program got. A mistake hides every later stage.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Parse,
+    Scope,
+    Declarations,
+    Bodies,
+}
+
+struct Refused {
+    stage: Stage,
+    diags: Vec<Diag>,
 }
 
 /// The checked program, with the remarks that refuse nothing.
-fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Vec<Diag>> {
-    let (file, toks) = parse::parse(src).map_err(|d| vec![d])?;
+fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> {
+    let refused = |stage| move |diags| Refused { stage, diags };
+    let (file, toks) = parse::parse(src).map_err(|d| refused(Stage::Parse)(vec![d]))?;
     let later = scope::later(&toks);
     if !later.is_empty() {
-        return Err(later);
+        return Err(refused(Stage::Scope)(later));
     }
     let (world, diags) = types::collect(&file);
     if !diags.is_empty() {
-        return Err(diags);
+        return Err(refused(Stage::Declarations)(diags));
     }
     let (mut program, mut diags) = check::check(&world, &file);
     // A body with a type error hides its own later checks, and nobody else's.
-    let sound: Vec<hir::Func> = std::mem::take(&mut program.fns).into_iter().filter(|f| !diags.iter().any(|d| d.def == f.name)).collect();
-    program.fns = sound;
+    program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| d.def == format!("test \"{}\"", t.0)));
     diags.extend(flow::check(&world, &program));
+    diags.extend(scope::unused(&file, &toks));
     diags.sort_by_key(|d| d.at.start);
-    if diags.iter().any(Diag::refuses) { Err(diags) } else { Ok((world, program, diags)) }
+    if diags.iter().any(Diag::refuses) { Err(refused(Stage::Bodies)(diags)) } else { Ok((world, program, diags)) }
+}
+
+/// Every check that `todo` asks for. There is no program when one of them refuses it.
+fn examined(src: &str, todo: &Todo) -> (Option<(types::World, hir::Program)>, Vec<Diag>) {
+    let (world, program, mut diags) = match check(src) {
+        Ok(checked) => checked,
+        Err(refused) => return (None, refused.diags),
+    };
+    diags.extend(try_examples(&world, &program));
+    let extra: &[Extra] = if let Todo::Check(extra) = todo { extra } else { &[] };
+    if !diags.iter().any(Diag::refuses) || matches!(todo, Todo::Check(_)) {
+        diags.extend(trial::vacuity(&world, &program));
+    }
+    // What does not hold already needs no further search.
+    if !diags.iter().any(Diag::refuses) {
+        for e in extra {
+            let found = match e {
+                Extra::Mutate => trial::mutate(&world, &program),
+                Extra::Fuzz(seed) => trial::fuzz(&world, &program, *seed),
+                Extra::Json | Extra::Fix => continue,
+            };
+            // Each tries the contracts for itself, and may find the same.
+            let known = |d: &Diag| diags.iter().any(|k| (k.code, k.at, &k.message) == (d.code, d.at, &d.message));
+            let new: Vec<Diag> = found.into_iter().filter(|d| !known(d)).collect();
+            diags.extend(new);
+        }
+    }
+    ((!diags.iter().any(Diag::refuses)).then_some((world, program)), diags)
+}
+
+/// How far `src` gets, and what stands in its way there.
+fn standing(src: &str) -> (Stage, Vec<(&'static str, String)>) {
+    let (stage, diags) = check(src).map_or_else(|r| (r.stage, r.diags), |(_, _, diags)| (Stage::Bodies, diags));
+    let mut found: Vec<_> = diags.into_iter().map(|d| (d.code, d.message)).collect();
+    found.sort();
+    (stage, found)
+}
+
+/// Whether `after` is `before` with one thing less, or got further.
+fn better(before: &str, after: &str) -> bool {
+    let ((old, mut left), (new, found)) = (standing(before), standing(after));
+    // A syntax error hides the next one, so that one must lie further down.
+    let further = old == Stage::Parse && new == Stage::Parse && {
+        let place = |src: &str| parse::parse(src).err().map_or(0, |d| src.len() - d.at.start);
+        place(after) < place(before)
+    };
+    let fewer = found.len() < left.len() && found.iter().all(|d| left.iter().position(|l| l == d).map(|i| left.remove(i)).is_some());
+    new > old || further || new == old && fewer
+}
+
+/// Tries every fix. One that the tool may make must leave the program better. Any other must rid it of this error, though
+/// it may bring up the next one; a change that does not is left out, and only the advice stays.
+fn settle(src: &str, diags: &mut [Diag]) {
+    let before = standing(src);
+    for d in diags {
+        let same = |found: &[(&str, String)]| found.iter().filter(|f| (f.0, &f.1) == (d.code, &d.message)).count();
+        for f in d.fixes.iter_mut().filter(|f| !f.edits.is_empty()) {
+            let after = diag::applied(src, &f.edits);
+            if f.class == Class::Mechanical && !better(src, &after) {
+                f.class = Class::Semantic;
+            }
+            let now = standing(&after);
+            if f.class == Class::Semantic && (now.0 < before.0 || same(&now.1) >= same(&before.1)) {
+                f.edits.clear();
+            }
+        }
+    }
+}
+
+/// `src` with every mechanical fix made, one after the other, and laid out.
+fn fixed(src: &str) -> String {
+    let mut src = src.to_string();
+    loop {
+        let mut diags = check(&src).map_or_else(|r| r.diags, |(_, _, diags)| diags);
+        settle(&src, &mut diags);
+        let Some(f) = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical) else { return format::format(&src).unwrap_or(src) };
+        src = diag::applied(&src, &f.edits);
+    }
 }
 
 /// Runs every `example`, `traps` and `test`, on files that exist only in memory.

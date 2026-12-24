@@ -3,8 +3,8 @@ import fs
 
 pub fn read(p: pool[i64], h: handle[i64]) -> i64 needs {} { p[h] }
 
-pub fn size(path: str) -> i64 fails fs_err needs { io.fs, alloc } {
-    var f = try fs.open(path)
-    defer fs.close(move f)
-    len(try fs.read_all(mut f))
+pub fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    len(try await fs.read_all(mut f))
 }

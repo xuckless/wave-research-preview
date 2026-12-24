@@ -104,3 +104,13 @@ fn middle(a: i64, b: i64) -> i64 needs {}
 {
     half(a) + half(b)
 }
+
+// Contracts rest all the way down while one is checked, so this ends.
+fn opposite(b: bool) -> bool needs {}
+    ensures is_opposite(result, b)
+    example opposite(true) == false
+{
+    not b
+}
+
+fn is_opposite(a: bool, b: bool) -> bool needs {} { a == opposite(b) }

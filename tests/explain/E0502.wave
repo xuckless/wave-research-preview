@@ -1,0 +1,2 @@
+import term
+fn f() needs { io.term } { term.print("x") }

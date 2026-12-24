@@ -184,6 +184,8 @@ pub struct Emit<'a> {
     out: String,
     /// Inside a contract clause, where sums have 128 bits.
     clause: bool,
+    /// Whether the function being written is called from a clause, however far up. Contracts rest in all it calls.
+    bare: bool,
     count: usize,
     refused: Vec<(Span, String)>,
 }
@@ -253,6 +255,7 @@ pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, V
         state: State::default(),
         out: String::new(),
         clause: false,
+        bare: false,
         count: 0,
         refused: vec![],
     };
@@ -349,7 +352,11 @@ impl<'a> Emit<'a> {
 
     fn job(&mut self, job: Job<'a>) {
         match job {
-            Job::Function { name, f, map, sig, bare } => self.write(&name, f, map, sig, bare),
+            Job::Function { name, f, map, sig, bare } => {
+                self.bare = bare;
+                self.write(&name, f, map, sig);
+                self.bare = false;
+            }
             Job::Invariant { name, which, ty } => {
                 let (_, locals, clause) = &self.p.invariants[which];
                 if !self.has_c([clause]) {
@@ -540,7 +547,7 @@ impl<'a> Emit<'a> {
             self.refuse(f.at, format!("type arguments of `{}` that nest more than {MAX_NESTING} deep", f.name));
             return (f.name.clone(), sig);
         }
-        let bare = bare && (checks_types(f) || !self.requires(f).is_empty() || !self.ensures(f).is_empty());
+        let bare = bare || self.bare;
         let mut sorted: Vec<_> = map.iter().collect();
         sorted.sort_by_key(|m| m.0);
         let key = format!("{} {} {sorted:?} {bare}", f.module, f.name);
@@ -612,7 +619,7 @@ impl<'a> Emit<'a> {
         list
     }
 
-    fn write(&mut self, name: &str, f: &'a Func, map: HashMap<String, Ty>, sig: Signature, bare: bool) {
+    fn write(&mut self, name: &str, f: &'a Func, map: HashMap<String, Ty>, sig: Signature) {
         let (requires, ensures) = (self.requires(f), self.ensures(f));
         let mut parts: Vec<&Ex> = requires.iter().chain(&ensures).copied().collect();
         f.body.parts(&mut parts);
@@ -628,14 +635,14 @@ impl<'a> Emit<'a> {
         let mut code = self.body(sig.clone(), "depth + 1", |cx| {
             let all: Vec<usize> = (0..sig.params.len()).collect();
             list = cx.receive(&sig.params, &all);
-            if !bare {
+            if !cx.bare {
                 cx.clauses(&requires, "requires", &f.name);
                 before = cx.keep_olds(&ensures);
             }
             let v = cx.block(&f.body, &sig.ret, sig.how);
             cx.give(&v);
         });
-        if !bare {
+        if !self.bare {
             // Clauses run after everything the body owns is gone.
             self.state.dead = false;
             let ((), after) = self.nested(|cx| {

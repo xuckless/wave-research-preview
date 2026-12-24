@@ -69,55 +69,62 @@ test "a buf is as long as it was made" {
 }
 
 // A table with holes.
-fn put(t: mut buf[option[file]], i: i64, f: move file) needs {} {
+fn put(t: mut buf[option[file]], i: i64, f: move file) needs { suspend } {
     match move replace(mut t[i], some(move f)) {
-        some(old) => fs.close(move old),
+        some(old) => await fs.close(move old),
         none => { },
     }
 }
 
-fn close_all(files: move vec[file]) needs {} {
-    drain(move files, fn(f: move file) { fs.close(move f) })
+fn close_all(files: move vec[file]) needs { suspend } {
+    await drain(move files, fn(f: move file) { await fs.close(move f) })
 }
 
-fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { io.fs, alloc } {
+fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { suspend, io.fs, alloc } {
     var files = vec.new[file]()
-    errdefer close_all(move files)
-    for p in paths { push(mut files, try fs.open(p)) }
+    errdefer await close_all(move files)
+    for p in paths { push(mut files, try await fs.open(p)) }
     files
 }
 
-fn make(path: str) fails fs_err needs { io.fs } {
-    var t = try fs.create_temp(path)
-    errdefer fs.discard(move t)
-    try fs.write(mut t, bytes(path))
-    try fs.persist(move t, path)
+fn make(path: str) fails fs_err needs { suspend, io.fs } {
+    var t = try await fs.create_temp(path)
+    errdefer await fs.discard(move t)
+    try await fs.write(mut t, bytes(path))
+    try await fs.persist(move t, path)
 }
 
 test "drain uses up every file" {
-    make("a") catch e { assert false }
-    make("b") catch e { assert false }
-    let files = open_all(["a", "b"]) catch e { return }
-    close_all(move files)
-    assert catch count_open(["a", "c"]) == err(not_found)
-    let a = fs.open("a") catch e { return }
-    let b = fs.open("b") catch e {
-        fs.close(move a)
+    await make("a") catch e { assert false }
+    await make("b") catch e { assert false }
+    let files = await open_all(["a", "b"]) catch e { return }
+    await close_all(move files)
+    assert catch await count_open(["a", "c"]) == err(not_found)
+    let a = await fs.open("a") catch e { return }
+    errdefer await fs.close(move a)
+    let b = await fs.open("b") catch e {
+        await fs.close(move a)
         return
     }
+    errdefer await fs.close(move b)
     var table = buf.new[option[file]](2)
+    errdefer await close_table(move table)
     push(mut table, none)
-    put(mut table, 0, move a)
-    put(mut table, 0, move b)
-    drain(move table, fn(f: move option[file]) {
-        match move f { some(g) => fs.close(move g), none => { } }
+    await put(mut table, 0, move a)
+    await put(mut table, 0, move b)
+    await close_table(move table)
+}
+
+fn close_table(t: move buf[option[file]]) needs { suspend } {
+    await drain(move t, fn(f: move option[file]) {
+        match move f { some(g) => await fs.close(move g), none => { } }
     })
 }
 
-fn count_open(paths: slice[string]) -> i64 fails fs_err needs { io.fs, alloc } {
-    let files = try open_all(paths)
+fn count_open(paths: slice[string]) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+    let files = try await open_all(paths)
     let n = len(files)
-    close_all(move files)
+    await close_all(move files)
     n
 }
 
@@ -147,3 +154,22 @@ test "chunks longer than what is left" {
     for mut c in chunks(mut v[3..3], 1) { n += 100 + len(c) }
     assert n == 3
 }
+
+fn close_from(files: mut vec[file]) needs { suspend, alloc } {
+    if len(files) == 0 { return }
+    await fs.close(pop(mut files))
+    await box close_from(mut files)
+}
+fn close_two() fails fs_err needs { suspend, io.fs, alloc } {
+    try await make("a")
+    try await make("b")
+    var files = vec.new[file]()
+    defer await drain(move files, fn(f: move file) { await fs.close(move f) })
+    push(mut files, try await fs.open("a"))
+    push(mut files, try await fs.open("b"))
+    await close_from(mut files)
+    push(mut files, try await fs.open("a"))
+    assert len(files) == 1
+}
+
+test "recursion that may pause" { await close_two() catch e { assert false } }

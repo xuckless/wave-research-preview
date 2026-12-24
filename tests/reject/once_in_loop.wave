@@ -1,2 +1,2 @@
 // E0208 the next round has no g
-fn f(g: move fn()) needs { g } { for i in 0..2 { g() } }
+fn f(g: move fn() needs {}) needs {} { for i in 0..2 { g() } }

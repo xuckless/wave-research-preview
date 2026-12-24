@@ -1,0 +1,5 @@
+fn f(s: mut string) -> i64 needs { alloc } {
+    let size = len(trim(s))
+    append(mut s, "x")
+    size
+}

@@ -48,6 +48,17 @@ iter fn deeper(n: i64) -> i64 needs {} {
 }
 iter fn below(n: i64) -> i64 needs {} { for i in 0..n { yield i } }
 
+// The clause is the first to need the table of `grade` for `i64`. Its contracts rest there, and not in the body.
+// No input is made for a function, so the checker does not find the trap itself.
+interface grade { fn mark(t: self) -> i64 needs {} }
+impl grade for i64 { fn mark(t: i64) -> i64 needs {}
+        requires t > 5
+    { t } }
+fn boxed(n: i64) -> i64 needs { alloc } { mark(dyn[grade](n)) }
+fn graded(_untried: fn(), n: i64) -> i64 needs { alloc }
+    requires boxed(n) == n
+{ boxed(n) }
+
 fn many(at: i64, x: i64) -> vec[i64] needs { alloc } {
     var v = vec.new[i64]()
     for i in 0..3000 { push(mut v, if i == at { x } else { 3 }) }
@@ -59,7 +70,7 @@ fn added(v: slice[i64], from: i64) -> i64 needs {} {
     total
 }
 
-fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(f(x)) }
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { await f(await f(x)) }
 
 fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     let big = 9223372036854775807
@@ -119,6 +130,7 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
         push(mut v, big)
         return sum(v)
     }
+    if name == "dyn_after_clause" { return graded(fn() {}, 1) }
     // Sums are checked in blocks of 1,024, and still say where it went wrong.
     if name == "sum_block" { return sum(many(2047, big)) }
     if name == "loop_block" { return added(many(1024, -big), -4000) }

@@ -1,0 +1,6 @@
+// E0101 a failure starts with `fail`
+type err = enum { bad(i64) }
+fn f(n: i64) -> i64 fails err needs {} {
+    if n < 0 { return Err(bad(n)) }
+    n
+}

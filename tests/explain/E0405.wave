@@ -1,0 +1,9 @@
+import fs
+type e = enum { no }
+fn g() -> i64 fails e needs {} { fail no }
+fn h(a: move file, n: i64) needs { suspend } { await fs.close(move a) }
+fn f(a: move file) fails e needs { suspend } {
+    errdefer await fs.close(move a)
+    let n = try g()
+    await h(move a, n)
+}

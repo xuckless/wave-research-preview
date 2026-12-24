@@ -63,19 +63,19 @@ fn leaves_after_move(s: move string) -> string needs {} {
     while true { return s }
 }
 
-fn copy_file(from_path: str, to: str) fails fs_err needs { io.fs, alloc } {
-    var a = try fs.open(from_path)
-    defer fs.close(move a)
-    var b = try fs.create_temp(to)
-    errdefer fs.discard(move b)
-    let text = try fs.read_all(mut a)
-    try fs.write(mut b, bytes(text))
-    try fs.persist(move b, to)
+fn copy_file(from_path: str, to: str) fails fs_err needs { suspend, io.fs, alloc } {
+    var a = try await fs.open(from_path)
+    defer await fs.close(move a)
+    var b = try await fs.create_temp(to)
+    errdefer await fs.discard(move b)
+    let text = try await fs.read_all(mut a)
+    try await fs.write(mut b, bytes(text))
+    try await fs.persist(move b, to)
 }
 
-fn close_each(a: move option[file]) needs {} {
+fn close_each(a: move option[file]) needs { suspend } {
     match move a {
-        some(f) => fs.close(move f),
+        some(f) => await fs.close(move f),
         none => { },
     }
 }

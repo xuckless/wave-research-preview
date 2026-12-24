@@ -1,0 +1,3 @@
+fn f(v: mut vec[i64]) needs {}
+    changes v
+{ clear(mut v) }

@@ -1,6 +1,6 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
-use crate::ast::{BinOp, FnKind, Mode, Span};
+use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::types::{Sig, Ty};
 use std::rc::Rc;
 
@@ -108,7 +108,7 @@ pub enum ExKind {
     Index(Box<Ex>, Box<Ex>),
     Range(Box<Ex>, Box<Ex>),
     /// `types` stand for the type parameters of the callee, in order.
-    Call { callee: Callee, types: Vec<Ty>, args: Vec<(Mode, Ex)>, fails: Vec<Ty> },
+    Call { callee: Callee, types: Vec<Ty>, args: Vec<(Mode, Ex)>, fails: Vec<Ty>, wait: Wait },
     Struct(Vec<Ex>),
     Variant(usize, Vec<Ex>),
     /// `some(place)` where a reference that may be absent is returned.

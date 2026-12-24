@@ -1,0 +1,1 @@
+fn f() needs {} { let a: array[i64, 0] = [] }

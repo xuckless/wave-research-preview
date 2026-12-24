@@ -1,7 +1,7 @@
 // E0402 a loop that ends at the yield loses the file
 import fs
-iter fn f(a: str) -> i64 fails fs_err needs { io.fs } {
-    let x = try fs.open(a)
+iter fn f(a: str) -> i64 fails fs_err needs { suspend, io.fs } {
+    let x = try await fs.open(a)
     yield 1
-    fs.close(move x)
+    await fs.close(move x)
 }

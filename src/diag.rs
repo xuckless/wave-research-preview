@@ -12,15 +12,117 @@ pub struct Diag {
     pub def: String,
     /// Other places that explain it.
     pub because: Vec<(Span, String)>,
-    pub fix: Option<String>,
+    pub fixes: Vec<Fix>,
 }
+
+/// Who may apply a fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// The tool: there is one way to do it, and it was tried.
+    Mechanical,
+    /// The author, who has to choose.
+    Semantic,
+    /// Nobody but the owner of the program. The tool never writes such an edit itself.
+    Authority,
+}
+
+#[derive(Debug, Clone)]
+pub struct Fix {
+    pub class: Class,
+    /// What to do, in words.
+    pub note: String,
+    /// The same as changes to the source. Empty where only the author can tell.
+    pub edits: Vec<Edit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    Replace(Span, String),
+    AddImport(String),
+    RemoveImport(String),
+}
+
+impl Edit {
+    pub fn before(at: Span, text: &str) -> Edit {
+        Edit::Replace(Span { end: at.start, ..at }, text.into())
+    }
+
+    pub fn after(at: Span, text: &str) -> Edit {
+        Edit::Replace(Span { start: at.end, ..at }, text.into())
+    }
+
+    /// Everything between the start of `from` and the start of `to`.
+    pub fn up_to(from: Span, to: Span, text: &str) -> Edit {
+        Edit::Replace(Span { end: to.start, ..from }, text.into())
+    }
+
+    pub fn around(at: Span, open: &str, close: &str) -> Vec<Edit> {
+        vec![Edit::before(at, open), Edit::after(at, close)]
+    }
+}
+
+/// Words from other languages, how they are spelled here, and the word to put in their place where that is all.
+const HABITS: &[(&str, &str, Option<&str>)] = &[
+    ("Some", "some(x)", Some("some")), ("None", "none", Some("none")), ("Ok", "ok(x)", Some("ok")),
+    ("Err", "err(e), or `fail e` to leave the function", Some("err")), ("null", "none", Some("none")), ("nil", "none", Some("none")),
+    ("True", "true", Some("true")), ("False", "false", Some("false")), ("println", "term.print(s)", None), ("print", "term.print(s)", None),
+    ("self", "a named parameter", None), ("String", "string", Some("string")), ("Vec", "vec", Some("vec")), ("Option", "option", Some("option")),
+    ("Result", "result", Some("result")), ("Box", "box", Some("box")), ("HashMap", "map", Some("map")), ("int", "i64", Some("i64")),
+    ("float", "f64", Some("f64")), ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
+];
 
 impl Diag {
     pub fn new(code: &'static str, at: Span, message: String) -> Diag {
-        Diag { code, at, message, def: String::new(), because: Vec::new(), fix: None }
+        Diag { code, at, message, def: String::new(), because: Vec::new(), fixes: Vec::new() }
     }
 
     pub fn refuses(&self) -> bool {
         self.code.starts_with('E')
     }
+
+    pub fn fix(&mut self, class: Class, note: impl Into<String>, edits: Vec<Edit>) -> &mut Diag {
+        self.fixes.push(Fix { class, note: note.into(), edits });
+        self
+    }
+
+    /// Advice that only the author can turn into a change.
+    pub fn hint(&mut self, note: impl Into<String>) -> &mut Diag {
+        self.fix(Class::Semantic, note, Vec::new())
+    }
+
+    /// Something to write in front.
+    pub fn put(&mut self, at: Span, word: &str, note: impl Into<String>) -> &mut Diag {
+        self.fix(Class::Semantic, note, vec![Edit::before(at, word)])
+    }
+
+    /// The local spelling of a word that is not one here.
+    pub fn habit(&mut self, word: &str) -> &mut Diag {
+        let Some((_, here, plain)) = HABITS.iter().find(|h| h.0 == word) else { return self };
+        let note = format!("here it is `{here}`");
+        match plain {
+            Some(plain) => self.fix(Class::Mechanical, note, vec![Edit::Replace(self.at, plain.to_string())]),
+            None => self.hint(note),
+        }
+    }
+}
+
+/// `src` with the edits made. They may not overlap; those at one place are made in order.
+pub fn applied(src: &str, edits: &[Edit]) -> String {
+    let imports = || src.split_inclusive('\n').scan(0, |at, line| {
+        *at += line.len();
+        Some((*at - line.len(), *at, line.strip_prefix("import ").map(str::trim)))
+    }).filter_map(|(from, to, name)| Some((from, to, name?)));
+    let mut spans: Vec<(usize, usize, String)> = edits.iter().filter_map(|e| match e {
+        Edit::Replace(at, text) => Some((at.start, at.end, text.clone())),
+        Edit::AddImport(name) => Some(imports().last().map_or((0, 0, format!("import {name}\n\n")), |(_, to, _)| (to, to, format!("import {name}\n")))),
+        Edit::RemoveImport(name) => imports().find(|i| i.2 == name).map(|(from, to, _)| (from, to, String::new())),
+    }).collect();
+    spans.sort_by_key(|s| s.0);
+    let (mut out, mut done) = (String::new(), 0);
+    for (from, to, text) in spans {
+        out += &src[done..from];
+        out += &text;
+        done = to;
+    }
+    out + &src[done..]
 }

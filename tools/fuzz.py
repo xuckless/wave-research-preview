@@ -26,9 +26,9 @@ fn many(a: str, n: i64) -> vec[string] needs { alloc } { var v = vec.new[string]
     move v }
 fn eat[t: show](log: mut string, x: move t) needs { alloc } { note(mut log, "ate {x}") }
 fn pass[t](_n: i64, x: move t) -> t needs {} { move x }
-fn each[t: any](v: slice[t], f: mut fn(t)) needs { f } { for x in v { f(x) } }
+fn each[t: any](v: slice[t], f: mut fn(t)) needs { f } { for x in v { await f(x) } }
 fn made[t](n: i64, f: fn(i64) -> t) -> vec[t] fails f needs { alloc, f } { var v = vec.new[t]()
-    for i in 0..n { push(mut v, try f(i)) }
+    for i in 0..n { push(mut v, try await f(i)) }
     move v }
 fn risky(n: i64) -> string fails e1 needs { alloc } { if n % 3 == 1 { fail bad("r{n}") }
     if n % 5 == 4 { fail odd(n) }
@@ -94,7 +94,7 @@ fn nested(x: move dyn[thing], y: move dyn[thing], n: i64) -> dyn[thing] needs { 
     push(mut v, move x)
     push(mut v, move y)
     dyn[thing](heap(inner: move v, n: n)) }
-fn once(f: move fn(i64) -> string, n: i64) -> string needs { f } { if n % 2 == 0 { f(n) } else { once(move f, n - 1) } }
+fn once(f: move fn(i64) -> string, n: i64) -> string needs { alloc, f } { if n % 2 == 0 { await f(n) } else { await box once(move f, n - 1) } }
 """
 # What to write when an expression has grown long enough.
 LEAF = {"i64": "n", "u8": "9", "bool": "true", "dot": "dot(x: n, at: [1, 2, 3])", "option[i64]": "some(n)", "string": '"s"', "kind": "empty",

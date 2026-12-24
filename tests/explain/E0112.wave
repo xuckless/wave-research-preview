@@ -1,0 +1,1 @@
+fn f(x: i64) -> i64 needs {} { match x { 2 => 2, _ => 1 } }

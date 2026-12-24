@@ -1,10 +1,14 @@
 import fs
 import math
 type err = enum { bad } derives eq, show
-type bag = struct { items: vec[i64], cap: i64 } invariant len(items) <= cap invariant cap >= 0
-fn is_sorted(v: slice[i64]) -> bool needs {} { for i in 1..len(v) { if v[i - 1] > v[i] { return false } }
-    true }
-fn asks(v: i64, f: fn(i64) -> bool) -> bool needs { f } { f(v) }
+type bag = struct { items: vec[i64], cap: i64 }
+    invariant len(items) <= cap
+    invariant cap >= 0
+fn is_sorted(v: slice[i64]) -> bool needs {} {
+    for i in 1..len(v) { if v[i - 1] > v[i] { return false } }
+    true
+}
+fn asks(v: i64, f: fn(i64) -> bool) -> bool needs { f } { await f(v) }
 fn put(b: mut bag, x: i64) fails err needs { alloc }
     requires b.cap > 0
     audit requires asks(b.cap, fn(n: i64) { n + b.cap > 0 })
@@ -18,8 +22,10 @@ pub fn make(cap: i64) -> bag needs { alloc }
     requires match cap { 0 => false, n => n * 1000000000000 >= n * -1 }
     ensures result.cap == cap and len(result.items) == 0
 { bag(items: vec.new[i64](), cap: cap) }
-pub fn maybe(n: i64) -> option[bag] needs { alloc } { if n == 0 { return none }
-    some(make(n)) }
+pub fn maybe(n: i64) -> option[bag] needs { alloc } {
+    if n == 0 { return none }
+    some(make(n))
+}
 fn tidy(v: mut vec[i64]) needs {}
     ensures len(v) == old(len(v)) and min(len(v) * 9223372036854775807, 4) <= 4
 { sort(mut v) }
@@ -47,26 +53,26 @@ test "clauses" {
     name(mut s)
     assert s == "abx"
 }
-fn save(path: str, text: str, bad: bool) fails fs_err needs { io.fs.write } {
-    var f = try fs.create_temp(path)
-    errdefer fs.discard(move f)
-    try fs.write(mut f, bytes(text))
+fn save(path: str, text: str, bad: bool) fails fs_err needs { suspend, io.fs.write } {
+    var f = try await fs.create_temp(path)
+    errdefer await fs.discard(move f)
+    try await fs.write(mut f, bytes(text))
     if bad { fail io_failed(5) }
-    try fs.persist(move f, path)
+    try await fs.persist(move f, path)
 }
-fn load(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
-    var f = try fs.open(path)
-    defer fs.close(move f)
-    try fs.read_all(mut f)
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
 }
 test "files" {
-    save("a", "hé", false) catch e { assert false }
-    save("a", "bad", true) catch e { assert e == io_failed(5) }
-    let r = load("a") catch e { "{e}" }
+    await save("a", "hé", false) catch e { assert false }
+    await save("a", "bad", true) catch e { assert e == io_failed(5) }
+    let r = await load("a") catch e { "{e}" }
     assert r == "hé"
-    assert (load("b") catch e { "{e}" }) == "not_found"
-    var f = fs.open("a") catch e { return }
-    fs.close(move f)
+    assert (await load("b") catch e { "{e}" }) == "not_found"
+    var f = await fs.open("a") catch e { return }
+    await fs.close(move f)
 }
 test "numbers" {
     let a: u8 = 200
@@ -99,4 +105,25 @@ test "text" {
     for w in words(s) { n += len(w) }
     assert n == 7
     assert "q\{\"\\\n?" != "" and len("\u{1F600}") == 4
+}
+fn strict(n: i64) -> i64 needs {}
+    requires n > 5
+{ n }
+interface grade { fn mark(t: self) -> i64 needs {} }
+impl grade for i64 {
+    fn mark(t: i64) -> i64 needs {}
+        requires t > 5
+    { t }
+}
+fn boxed(n: i64) -> i64 needs { alloc } { mark(dyn[grade](n)) }
+fn handed(n: i64) -> i64 needs {} { twice(n, fn(x: i64) { strict(x) }) }
+fn twice(n: i64, f: fn(i64) -> i64) -> i64 needs { f } { await f(n) + await f(n) }
+fn rests(n: i64) -> i64 needs { alloc }
+    requires boxed(n) == n
+    audit requires handed(n) == n * 2
+    audit requires twice(n, fn(x: i64) { strict(x) }) == n * 2
+{ n }
+test "contracts rest in all that a clause reaches, through a dyn and a closure too" {
+    assert rests(1) == 1
+    assert boxed(6) == 6 and handed(6) == 12
 }

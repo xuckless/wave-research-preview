@@ -1,0 +1,3 @@
+// E0002 a failure starts with `fail`
+type err = enum { bad }
+fn f(e: move err) fails err needs {} { raise e }

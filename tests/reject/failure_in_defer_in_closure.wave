@@ -1,0 +1,5 @@
+// E0122 a deferred statement may not fail in a closure either
+type e = enum { no }
+fn g() fails e needs {} { fail no }
+fn run(f: fn() needs {}) needs {} { f() }
+fn f() fails e needs {} { run(fn() { defer try g() }) }

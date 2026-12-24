@@ -126,10 +126,20 @@ enum Open {
     Closed,
 }
 
+/// Whether the code that runs now is part of a contract.
+#[derive(Clone, Copy, PartialEq)]
+enum Contracts {
+    Checked,
+    /// A clause itself, where sums are done in 128 bits.
+    Clause,
+    /// What a clause calls, however deep. Contracts rest there, so one may mention its own function.
+    Resting,
+}
+
 /// The block that a `yield` runs, in the function that called this one.
 struct Resume {
     base: usize,
-    in_clause: bool,
+    contracts: Contracts,
     binds: *const [usize],
     /// `None` in a trial, where nobody waits for the place.
     body: Option<*const Block>,
@@ -151,8 +161,7 @@ pub struct Interp<'a> {
     resumes: Vec<Resume>,
     olds: HashMap<*const Ex, Value>,
     consts: HashMap<&'a str, Value>,
-    /// Inside a clause, sums are done in 128 bits and other contracts rest.
-    in_clause: bool,
+    contracts: Contracts,
     steps_left: u64,
     files: Files,
     open: Vec<Open>,
@@ -166,7 +175,7 @@ impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
         let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
-        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), in_clause: false, steps_left, files, open: vec![] }
+        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left, files, open: vec![] }
     }
 
     /// Runs `main` and returns the exit code.
@@ -200,7 +209,7 @@ impl<'a> Interp<'a> {
 
     /// Evaluates an example. `None` as an error means it left some other way.
     pub fn example(&mut self, e: &Ex) -> Result<Value, Option<Box<Trap>>> {
-        self.in_clause = false;
+        self.contracts = Contracts::Checked;
         self.eval(e).map_err(trap_only)
     }
 
@@ -695,12 +704,12 @@ impl<'a> Interp<'a> {
             return self.trap(e.at, format!("`{name}` is defined by itself"));
         }
         self.calls.push(name);
-        let outer = (self.base, self.slots.len(), std::mem::take(&mut self.in_clause));
+        let outer = (self.base, self.slots.len(), std::mem::replace(&mut self.contracts, Contracts::Checked));
         self.base = self.slots.len();
         self.slots.resize(self.base + locals.len(), None);
         let v = self.eval(e)?;
         let v = self.own(v);
-        (self.base, self.in_clause) = (outer.0, outer.2);
+        (self.base, self.contracts) = (outer.0, outer.2);
         self.slots.truncate(outer.1);
         self.calls.pop();
         self.consts.insert(name, v.clone());
@@ -735,7 +744,7 @@ impl<'a> Interp<'a> {
             _ => (value, None),
         };
         let ExKind::Call { callee, args, .. } = &call.kind else { unreachable!("`opens` found a call") };
-        let resume = Resume { base: self.base, in_clause: self.in_clause, binds, body: Some(body), loops, left: None };
+        let resume = Resume { base: self.base, contracts: self.contracts, binds, body: Some(body), loops, left: None };
         let (out, resume) = self.call_open(callee, args, call, Some(resume))?;
         if let Some(left) = resume.and_then(|r| r.left) {
             return left.map(Some);
@@ -755,18 +764,18 @@ impl<'a> Interp<'a> {
     fn give(&mut self, e: &Ex) -> Run<()> {
         let place = self.lent(e)?;
         let mut resume = self.resumes.pop().expect("somebody waits for each `yield`");
-        let here = (self.base, self.slots.len(), self.in_clause);
+        let here = (self.base, self.slots.len(), self.contracts);
         if let Some(body) = resume.body {
             // SAFETY: as in `apply`, both point into the program.
             let (body, binds) = unsafe { (&*body, &*resume.binds) };
-            (self.base, self.in_clause) = (resume.base, resume.in_clause);
+            (self.base, self.contracts) = (resume.base, resume.contracts);
             binds.iter().for_each(|b| self.slots[self.base + b] = Some(Value::Ref(place.clone())));
             let out = match self.block(body) {
                 Ok(v) => Ok(self.out_of(v, here.0)),
                 Err(Leave::Return(v)) => Err(Leave::Return(self.out_of(v, here.0))),
                 out => out,
             };
-            (self.base, self.in_clause) = (here.0, here.2);
+            (self.base, self.contracts) = (here.0, here.2);
             match out {
                 Err(Leave::Trap(t)) => return Err(Leave::Trap(t)),
                 Ok(_) | Err(Leave::Continue) if resume.loops => {}
@@ -816,7 +825,7 @@ impl<'a> Interp<'a> {
 
     fn fit(&self, n: i128, kind: usize, at: Span, what: impl Fn() -> String) -> Run<Value> {
         let (name, lo, hi) = INTS[kind];
-        if !self.in_clause && (n < lo || n > hi) {
+        if self.contracts != Contracts::Clause && (n < lo || n > hi) {
             return self.trap(at, format!("{} does not fit in `{name}`", what()));
         }
         Ok(Value::Int(n, kind))
@@ -874,7 +883,7 @@ impl<'a> Interp<'a> {
                 };
                 match exact {
                     Some(n) => self.fit(n, k, at, what),
-                    None => self.trap(at, format!("{} does not fit in `{}`", what(), if self.in_clause { "128 bits" } else { INTS[k].0 })),
+                    None => self.trap(at, format!("{} does not fit in `{}`", what(), if self.contracts == Contracts::Clause { "128 bits" } else { INTS[k].0 })),
                 }
             }
             (Value::Float(x, single), Value::Float(y, _)) => Ok(float(match op {
@@ -1181,10 +1190,12 @@ impl<'a> Interp<'a> {
                 Some(f) => self.enter(f, self.given(e), values),
                 None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
                 None => {
-                    let in_clause = self.in_clause;
-                    self.in_clause = in_clause && wide;
+                    let contracts = self.contracts;
+                    if contracts == Contracts::Clause && !wide {
+                        self.contracts = Contracts::Resting;
+                    }
                     let out = library::call(self, module, name, values, e);
-                    self.in_clause = in_clause;
+                    self.contracts = contracts;
                     out
                 }
             },
@@ -1302,12 +1313,12 @@ impl<'a> Interp<'a> {
     }
 
     fn body(&mut self, f: &'a Func) -> Run<Result<Value, Value>> {
-        // A contract may mention its own function, so contracts rest while one is being checked.
-        if self.in_clause {
-            self.in_clause = false;
+        let contracts = self.contracts;
+        if contracts != Contracts::Checked {
+            self.contracts = Contracts::Resting;
             let out = self.block(&f.body);
             let out = self.finish(out, f.sig.lends.is_some());
-            self.in_clause = true;
+            self.contracts = contracts;
             return out;
         }
         // A real run is a release build, where `audit` clauses rest.
@@ -1323,13 +1334,13 @@ impl<'a> Interp<'a> {
             });
         }
         let mut kept = Vec::new();
-        self.in_clause = true;
+        self.contracts = Contracts::Clause;
         for old in olds {
             // SAFETY: as in `apply`, this points into the program.
             let v = self.eval(unsafe { &*old })?;
             kept.push((old, self.own(v)));
         }
-        self.in_clause = false;
+        self.contracts = Contracts::Checked;
         let out = self.block(&f.body);
         let stopped = matches!(out, Err(Leave::Stop));
         let out = self.finish(out, f.sig.lends.is_some())?;
@@ -1348,10 +1359,10 @@ impl<'a> Interp<'a> {
 
     fn clauses<'e>(&mut self, clauses: impl IntoIterator<Item = &'e Ex>, word: &str, name: &str) -> Run<()> {
         for c in clauses {
-            self.in_clause = true;
+            self.contracts = Contracts::Clause;
             let clause = Some((c.at, self.calls.len()));
             let (holds, sides) = self.judged(c).map_err(|l| in_clause(l, clause))?;
-            self.in_clause = false;
+            self.contracts = Contracts::Checked;
             if !holds {
                 return self.trap(c.at, format!("this `{word}` of `{name}` is false{sides}")).map_err(|l| in_clause(l, clause));
             }
@@ -1380,9 +1391,9 @@ impl<'a> Interp<'a> {
             self.slots.push(None);
             self.slots.extend(fields.into_iter().map(Some));
             self.slots.resize(self.base + locals.len(), None);
-            self.in_clause = true;
+            self.contracts = Contracts::Clause;
             let ok = self.truth(clause)?;
-            self.in_clause = false;
+            self.contracts = Contracts::Checked;
             self.base = outer.0;
             self.slots.truncate(outer.1);
             if !ok {

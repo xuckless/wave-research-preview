@@ -1,3 +1,3 @@
 // E0402 a file cannot be discarded
 import fs
-fn f() fails fs_err needs { io.fs } { _ = try fs.open("x") }
+fn f() fails fs_err needs { suspend, io.fs } { _ = try await fs.open("x") }

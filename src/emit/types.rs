@@ -597,11 +597,14 @@ impl<'a> Emit<'a> {
         self.function(&format!("static void *{copy}(const void *x)"), &format!("{c} *y = wave_alloc(1, sizeof *y);\n*y = {one};\nreturn y;\n"));
         let drop = if self.needs_drop(ty) { self.glue(Glue::Drop, ty) } else { "wave_nothing".into() };
         let mut row = format!("{drop}, {copy}");
+        // The function that first needs the table may be one where contracts rest.
+        let rests = std::mem::take(&mut self.bare);
         for (sig, (method, to)) in self.w.interfaces[&interface].clone().iter().zip(self.slots(&interface)) {
             let f = self.fns[&(impl_module(&interface, number(ty)).as_str(), method.as_str())];
             let both: Vec<String> = [false, true].map(|bare| self.method(sig, f, ty, bare, span).map(|(first, call, from)| self.bridge(&from, &first, &call, &to)).unwrap_or_default()).into();
             row.push_str(&format!(", {{{}}}", both.join(", ")));
         }
+        self.bare = rests;
         self.data.push_str(&format!("static const struct {d}_table {name} = {{{row}}};\n"));
         name
     }

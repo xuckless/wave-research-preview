@@ -1,4 +1,6 @@
 // `access fn` and `iter fn`: what they lend, when the rest of their body runs, and how a block may leave.
+import fs
+
 type node_id = id
 type node = struct { name: string, children: vec[node_id] }
 type log = struct { text: string, count: i64 }
@@ -175,3 +177,56 @@ test "a loop may end an iter fn early" {
     for mut x in bumps(mut v) { x += 1 }
     assert "{v}" == "[20, 30]"
 }
+
+iter fn counted(n: i64) -> i64 needs {}
+    audit requires total(n) >= 0
+{
+    for i in 0..n { yield i }
+}
+
+fn total(n: i64) -> i64 needs {} {
+    var sum = 0
+    for i in counted(n) { sum += i }
+    sum
+}
+
+test "a contract of an iter fn may loop over it" { assert total(4) == 6 }
+fn write_file(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
+    var f = try await fs.create_temp(path)
+    errdefer await fs.discard(move f)
+    try await fs.write(mut f, bytes(text))
+    try await fs.persist(move f, path)
+}
+
+fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    len(try await fs.read_all(mut f))
+}
+
+// Opening a place and stepping a loop may pause; what follows a `yield` may not.
+access fn emptied(v: mut vec[i64], path: str) -> mut vec[i64] from v fails fs_err needs { suspend, io.fs.read, alloc } {
+    push(mut v, try await size(path))
+    yield mut v
+    clear(mut v)
+}
+iter fn sizes(paths: slice[string]) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    for p in paths { yield try await size(p) }
+}
+
+fn all_of(paths: slice[string]) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var sum = 0
+    for n in try await sizes(paths) { sum += n }
+    sum
+}
+
+fn waits() fails fs_err needs { suspend, io.fs, alloc } {
+    try await write_file("a", "four")
+    try await write_file("b", "it")
+    var v = vec.new[i64]()
+    with mut inside = try await emptied(mut v, "a") { assert inside[0] == 4 }
+    assert len(v) == 0
+    assert try await all_of(["a", "b"]) == 6
+}
+
+test "opening and stepping may pause" { await waits() catch e { assert false } }
