@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{Class, Diag, Edit};
-use crate::lex::{Tok, Token, brace_meant, character, lex, value};
+use crate::lex::{RAW_HINT, Tok, Token, brace_meant, character, lex, value};
 
 type Res<T> = Result<T, Diag>;
 
@@ -717,13 +717,16 @@ impl Parser<'_> {
             let inner = Span { end: inner.start + len - 1, ..inner };
             // `"{" + x + "}"` would be the text ` + x + `. Nobody means that.
             let begins = rest[1..len].trim_start();
-            if begins.starts_with(['"', '\\']) {
+            if begins.is_empty() || begins.starts_with(['"', '\\']) {
                 return Err(brace_meant(written, at, from));
             }
             let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), slips: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
-                return sub.fail("the end of the interpolation");
+                return sub.fail("the end of the interpolation").map_err(|mut d| {
+                    d.hint("write `\\{` for a brace that starts no value").hint(RAW_HINT);
+                    d
+                });
             }
             self.ids = sub.ids;
             self.slips.append(&mut sub.slips);

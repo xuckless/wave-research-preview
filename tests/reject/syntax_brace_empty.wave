@@ -1,0 +1,2 @@
+// E0002 there is no value between these braces
+fn f() -> string needs {} { "[1, {}]" }

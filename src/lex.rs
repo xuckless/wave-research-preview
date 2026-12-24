@@ -53,6 +53,9 @@ const CONTINUES_BEFORE: &[&str] = &[
     "and", "or", "catch", "else",
 ];
 
+/// The way out for text that is full of braces and quotes.
+pub const RAW_HINT: &str = "or write the whole text raw, where nothing is special: `r#\"…\"#`";
+
 const ESCAPES: &[(char, char)] = &[('n', '\n'), ('t', '\t'), ('r', '\r'), ('\\', '\\'), ('"', '"'), ('\'', '\''), ('{', '{')];
 
 /// Lexes `src[from.start..from.end]`, with positions counted from `from`.
@@ -222,7 +225,27 @@ fn closing(rest: &str, quote: char) -> Result<usize, Unclosed> {
 pub fn brace_meant(rest: &str, at: Span, brace: usize) -> Diag {
     let mut d = Diag::new("E0002", here(at.past(&rest[..brace]), 1), "a `{` in a string starts a value, up to its `}`".into());
     d.fix(Class::Semantic, "write `\\{` for a brace", vec![Edit::before(d.at, "\\")]);
+    let raw = as_raw(rest).map(|(len, raw)| Edit::Replace(here(at, len), raw));
+    d.fix(Class::Semantic, RAW_HINT, raw.into_iter().collect());
     d
+}
+
+/// The length of the text that `rest` begins with, and the same as a raw text. Only where each `{` stands before a `\"`, so
+/// that none can begin a value, and where nothing was written as an escape because it cannot be seen.
+fn as_raw(rest: &str) -> Option<(usize, String)> {
+    let mut chars = rest[1..].chars();
+    let mut text = String::new();
+    while !chars.as_str().starts_with('"') {
+        let left = chars.as_str();
+        let value = left.strip_prefix('{').is_some_and(|inside| !inside.trim_start().starts_with("\\\""));
+        let c = character(&mut chars, Span::default()).ok()?;
+        if value || left.starts_with("\\u") || c.is_control() {
+            return None;
+        }
+        text.push(c);
+    }
+    let marks = (1..).map(|n| "#".repeat(n)).find(|marks| !text.contains(&format!("\"{marks}")))?;
+    Some((rest.len() - chars.as_str().len() + 1, format!("r{marks}\"{text}\"{marks}")))
 }
 
 /// Length of a `{ }` inside a string. What is between may hold braces and strings of its own.

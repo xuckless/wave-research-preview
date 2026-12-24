@@ -1,0 +1,2 @@
+// E0002 a text full of braces is better written raw
+fn f() -> string needs {} { "{\"a\": {\"b\": \"\\n\"}}" }

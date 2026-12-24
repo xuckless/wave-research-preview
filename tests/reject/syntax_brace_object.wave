@@ -1,0 +1,2 @@
+// E0002 what goes on behind the value was meant as text
+fn f(a: i64) -> string needs { alloc } { "{a: 1}" }
