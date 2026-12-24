@@ -115,6 +115,17 @@ pub struct TypeInfo {
     pub derives: Vec<String>,
 }
 
+impl TypeInfo {
+    /// The types of its fields, or of what its variants carry.
+    pub fn parts(&self) -> Vec<Ty> {
+        match &self.shape {
+            ShapeTy::Struct(fields) => fields.iter().map(|f| f.1.clone()).collect(),
+            ShapeTy::Enum(variants) => variants.iter().flat_map(|v| v.1.clone()).collect(),
+            ShapeTy::Id => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ShapeTy {
     Struct(Vec<(String, Ty)>),
@@ -313,11 +324,7 @@ impl World {
     }
 
     fn parts(&self, name: &str) -> Vec<Ty> {
-        match self.types.get(name).map(|t| &t.shape) {
-            Some(ShapeTy::Struct(fields)) => fields.iter().map(|f| f.1.clone()).collect(),
-            Some(ShapeTy::Enum(variants)) => variants.iter().flat_map(|v| v.1.clone()).collect(),
-            Some(ShapeTy::Id) | None => Vec::new(),
-        }
+        self.types.get(name).map_or(Vec::new(), TypeInfo::parts)
     }
 
     fn holds_inline(&self, name: &str, target: &str, seen: &mut Vec<String>) -> bool {

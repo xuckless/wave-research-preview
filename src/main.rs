@@ -1,5 +1,6 @@
 mod ast;
 mod check;
+mod context;
 mod defs;
 mod diag;
 mod edit;
@@ -32,11 +33,13 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
        wave explain CODE
        wave fmt FILE
        wave edit FILE
+       wave context FILE DEF [--budget TOKENS]
        wave facts FILE DEF
 
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
 `fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
-`facts` lists where a definition such as `calc.eval` in calc.wave may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
+`context` gives what one needs to know to change a definition, which is named as in `check --json`: `calc.eval` in calc.wave.
+`facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
@@ -44,6 +47,8 @@ pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-a
 const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
 const TRAPPED: u8 = 101;
+/// How many tokens a reply to `context` may take when nobody says.
+const BUDGET: usize = 4000;
 /// The interpreter recurses with the program, and stops it at a fixed depth before this runs out.
 const STACK: usize = 4 << 30;
 
@@ -74,6 +79,9 @@ fn command() -> ExitCode {
     }
     if let Todo::Facts(def) = &todo {
         return answered(def, facts(module, &src, def));
+    }
+    if let Todo::Context(def, budget) = &todo {
+        return answered(def, context(module, &src, def, *budget));
     }
     if let Todo::Fmt = todo {
         return match format::format(&src) {
@@ -162,6 +170,23 @@ fn facts(module: &str, src: &str, def: &str) -> Result<Json, String> {
     facts::facts(&world, &program, src, &defs::all(module, &file), def)
 }
 
+/// An agent asks this while it repairs a program, so bodies may be wrong. Names and signatures must be known.
+fn context(module: &str, src: &str, def: &str, budget: usize) -> Result<Json, String> {
+    let (file, _) = parse::parse(src).map_err(|d| first_error(&[d]))?;
+    let defs = defs::all(module, &file);
+    match check(src) {
+        Ok((world, program, _)) => {
+            let failed = try_examples(&world, &program);
+            context::context(&world, &program, src, module, &defs, def, budget, Some(&|at| !failed.iter().any(|d| d.at == at)))
+        }
+        Err(refused) if refused.stage == Stage::Bodies => {
+            let world = types::collect(&file).0;
+            context::context(&world, &check::check(&world, &file).0, src, module, &defs, def, budget, None)
+        }
+        Err(refused) => Err(first_error(&refused.diags)),
+    }
+}
+
 /// What Clang prints for this input: its result and its remarks.
 fn clang(args: &[&str], input: &str) -> Result<(String, String), String> {
     let run = || {
@@ -190,6 +215,7 @@ enum Todo {
     Fmt,
     Edit,
     Facts(String),
+    Context(String, usize),
 }
 
 /// What `check` does on request.
@@ -207,6 +233,8 @@ impl Todo {
         let mut rest = match words {
             ["fmt", path] => return Some((Todo::Fmt, path)),
             ["facts", path, def] => return Some((Todo::Facts(def.to_string()), path)),
+            ["context", path, def] => return Some((Todo::Context(def.to_string(), BUDGET), path)),
+            ["context", path, def, "--budget", n] => return Some((Todo::Context(def.to_string(), n.parse().ok()?), path)),
             ["edit", path] => return Some((Todo::Edit, path)),
             ["run", path, ..] => return Some((Todo::Run, path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),

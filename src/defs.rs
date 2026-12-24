@@ -14,6 +14,11 @@ impl Def {
     pub fn source<'a>(&self, src: &'a str) -> &'a str {
         &src[self.at.start..self.at.end]
     }
+
+    /// Everything but the body.
+    pub fn head<'a>(&self, src: &'a str) -> &'a str {
+        src[self.at.start..self.body.map_or(self.at.end, |b| b.start)].trim_end()
+    }
 }
 
 /// Every definition in a file. A method lies inside its `impl`, and follows it.

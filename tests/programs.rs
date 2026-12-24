@@ -246,6 +246,22 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["facts", "shop.limit"], &[r#""why": "`shop.limit` is neither"#]),
     ("shop", &["facts", "shop.gone"], &[r#""why": "there is not exactly one `shop.gone` here"#]),
     ("broken", &["facts", "broken.half"], &[r#""why": "the program is refused, first at line 2: E0101"#]),
+    // Signatures and clauses without bodies, whole types, the nearest tests that pass, and the line of each call.
+    ("shop", &["context", "shop.sell"], &[r#""base": "h:"#, r#""checked": true"#, r#"{"def": "shop.item", "text": "type item = struct { name: string, count: i64 }\n    invariant count >= 0"}"#, r#""examples": [{"def": "shop.test \"a sale\"""#, r#"{"def": "shop.test \"all sales\"""#, r#""callers": [{"def": "shop.sell_all", "text": "for mut i in s.items { try sell(mut i) }"}], "omitted": []"#]),
+    ("shop", &["context", "shop.average"], &[r#""uses": [{"def": "shop.total", "text": "fn total(v: slice[i64]) -> i64 needs {}"}, {"def": "slice.len", "text": "fn len[t: any](v: slice[t]) -> i64 needs {}"}]"#]),
+    ("shop", &["context", "shop.halves"], &[r#"{"def": "shop.share", "text": "fn share(n: i64, of: i64) -> i64 needs {}\n    requires of > 0 and of < limit\n    example share(7, 2) == 3\n    traps share(7, 0)"}"#]),
+    // Two examples of its own are enough. One that fails is no example.
+    ("shop", &["context", "shop.share"], &[r#""examples": []"#, r#"{"def": "shop.limit", "text": "const limit: i64 = 100"}"#]),
+    ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
+    ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { fd: i64 }"}"#, r#"{"def": "fs.open""#]),
+    ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
+    ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
+    ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
+    // What there is no room for is named.
+    ("shop", &["context", "shop.sell", "--budget", "200"], &[r#""types": [{"def": "shop.item""#, r#""omitted": ["shop.shop_err", "shop.test \"a sale\"", "shop.test \"all sales\""]"#]),
+    ("shop", &["context", "shop.gone"], &[r#""why": "there is not exactly one `shop.gone` here"#]),
+    // A wrong body still has a context. Nothing ran, so there are no examples.
+    ("broken", &["context", "broken.half"], &[r#""checked": false"#, r#""uses": [{"def": "broken.one", "text": "fn one() -> i64 needs {}"}]"#, r#""examples": []"#, r#""callers": [{"def": "broken.test \"half\"""#]),
 ];
 
 #[test]
@@ -296,6 +312,17 @@ fn every_kind_of_trap_is_listed() {
         (Json::read(&answer).unwrap().get("checks") != Some(&want)).then(|| format!("{name}: {answer}{}", String::from_utf8_lossy(&run.stderr)))
     });
     report(wrong.collect());
+}
+
+/// An agent sees a definition, changes it with the hashes it was shown, and needs nothing else.
+#[test]
+fn a_context_is_enough_for_an_edit() {
+    let path = copy(&wave("tests/ask/shop"), "context");
+    let (_, seen) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("context").arg(&path).arg("shop.half"));
+    let seen = Json::read(&seen).unwrap();
+    let op = map([("op", text("replace_body")), ("def", text("shop.half")), ("expect", text(seen.str("hash").unwrap())), ("text", text("n / 2"))]);
+    let reply = edit(&path, &map([("base", text(seen.str("base").unwrap())), ("ops", list([op]))]).to_string());
+    assert_eq!(reply.get("done"), Some(&Json::Bool(true)), "{reply}");
 }
 
 /// `tools/parse.py` was written separately from the same grammar.
