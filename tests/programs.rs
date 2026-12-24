@@ -301,7 +301,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/blocks", &["4"], "<\n(\nf\ns\n0\n)\n,\n>\ne\nd\nbad\n", 0),
     ("tests/run/blocks", &["5"], "<\n(\ns\n0\n)\n,\n>\nd\nouter\n", 0),
     ("tests/run/blocks", &["6"], "<\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk0\n,\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk1\n,\n>\nr\n<\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk0\n,\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk1\n,\n>\nr\nd\n[aokokokok, bokokokok] 8\n", 0),
-    ("examples/jq", &["-c", ".[] | select(.born < 1900)", PEOPLE], "{\"name\":\"Ann\",\"born\":1815.0,\"tags\":[\"maths\",\"caf\\u00e9\"]}\n", 0),
+    ("examples/jq", &["-c", ".[] | select(.born < 1900)", PEOPLE], "{\"name\":\"Ann\",\"born\":1815.0,\"tags\":[\"maths\",\"café\"]}\n", 0),
     ("examples/jq", &["{oldest: .[0].name, n: length}", PEOPLE], "{\n  \"oldest\": \"Ann\",\n  \"n\": 2\n}\n", 0),
     ("examples/jq", &[".[].name.x", PEOPLE], "", 5),
     ("examples/jq", &[".[", PEOPLE], "", 3),

@@ -32,8 +32,8 @@ const LATER: &[&str] = &["spawn"];
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "insert_at"),
-    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "trim"), ("str", "find"), ("str", "parse_i64"),
-    ("string", "append"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
+    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "trim"), ("str", "find"), ("str", "starts_with"), ("str", "parse_i64"), ("str", "parse_f64"),
+    ("string", "append"), ("string", "from_bytes"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
 /// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.

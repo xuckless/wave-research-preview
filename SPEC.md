@@ -1101,7 +1101,7 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 | `vec`, `slice` | `len`, `push`, `pop`, `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count` |
 | `map` | `insert`, `lookup`, `entry`, `remove`, `contains`, `len` |
 | `store`, `pool` | `add`, `len`; for `pool` also `remove`, `is_live`, `pair` |
-| `str`, `string` | `len`, `bytes`, `words`, `trim`, `find`, `append`, `parse_i64` |
+| `str`, `string` | `len`, `bytes`, `words`, `trim`, `find`, `starts_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number and `string.from_bytes` checks UTF-8. All four that can miss give an `option` |
 | `array` | `filled`, `from_fn`, `len` |
 | `term` | `print`, `print_error`, `read_line` |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |

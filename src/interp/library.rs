@@ -20,6 +20,14 @@ fn whole(n: i128) -> Value {
     Value::Int(n, int_kind("i64"))
 }
 
+/// Digits, then perhaps a point with more of them, then perhaps an exponent. Rust also reads `inf`, `.5` and `5.`.
+fn is_decimal(s: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = |s: &str| digits(s.strip_prefix(['+', '-']).unwrap_or(s));
+    let (number, exponent) = s.split_once(['e', 'E']).map_or((s, None), |(n, e)| (n, Some(e)));
+    let (whole, part) = number.split_once('.').map_or((number, None), |(w, p)| (w, Some(p)));
+    unsigned(whole) && part.is_none_or(digits) && exponent.is_none_or(unsigned)
+}
 fn option(v: Option<Value>) -> Value {
     match v {
         None => Value::Variant("option".into(), 0, vec![]),
@@ -285,6 +293,18 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("str", "find") => option(cx.text(&args[0]).find(cx.text(&args[1])).map(|i| whole(i as i128))),
         ("str", "parse_i64") => option(cx.text(&args[0]).parse::<i64>().ok().map(|n| whole(n.into()))),
+        ("str", "starts_with") => Value::Bool(cx.text(&args[0]).starts_with(cx.text(&args[1]))),
+        ("str", "parse_f64") => {
+            let s = cx.text(&args[0]);
+            let number = if is_decimal(s) { s.parse::<f64>().ok().filter(|x| x.is_finite()) } else { None };
+            option(number.map(|x| Value::Float(x, false)))
+        }
+        ("string", "from_code") => option(char::from_u32(index_of(&args[0]) as u32).map(|c| Value::Str(c.to_string()))),
+        ("string", "from_bytes") => {
+            let data: Vec<u8> = cx.items(&args[0]).iter().map(|v| index_of(v) as u8).collect();
+            cx.spend(data.len(), at)?;
+            option(String::from_utf8(data).ok().map(Value::Str))
+        }
         ("string", "append") => {
             let more = cx.text(&args[1]).to_string();
             cx.spend(more.len(), at)?;

@@ -80,7 +80,9 @@ interface str {
     fn words(s: str) -> items[str] from s needs {}
     fn trim(s: str) -> str from s needs {}
     fn find(s: str, what: str) -> option[i64] needs {}
+    fn starts_with(s: str, what: str) -> bool needs {}
     fn parse_i64(s: str) -> option[i64] needs {}
+    fn parse_f64(s: str) -> option[f64] needs {}
 }
 interface blob {
     fn new(data: slice[u8]) -> blob needs { alloc }
@@ -89,6 +91,8 @@ interface blob {
 }
 interface string {
     fn append(s: mut string, more: str) needs { alloc }
+    fn from_code(code: u32) -> option[string] needs { alloc }
+    fn from_bytes(data: slice[u8]) -> option[string] needs { alloc }
 }
 interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}
