@@ -271,9 +271,15 @@ static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
   enum { BLOCK = 1024 };
   for (int64_t start = 0; start < n; start += BLOCK) {
     int64_t end = n - start < BLOCK ? n : start + BLOCK;
-    uint64_t sum = 0, bits = 0;
-    for (int64_t i = start; i < end; i++) sum += (uint64_t)v[i], bits |= (uint64_t)(v[i] ^ (v[i] >> 63));
-    if (bits < 1ull << 52 && (uint64_t)t + (1ull << 62) < 1ull << 63) t += (int64_t)sum;
+    uint64_t sum = 0;
+    int32_t least = 0, most = 0; // of the upper halves, so every number lies in -2^52 .. 2^52
+    for (int64_t i = start; i < end; i++) {
+      int32_t upper = (int32_t)(v[i] >> 32);
+      sum += (uint64_t)v[i];
+      least = upper < least ? upper : least;
+      most = upper > most ? upper : most;
+    }
+    if (least >= -(1 << 20) && most < 1 << 20 && (uint64_t)t + (1ull << 62) < 1ull << 63) t += (int64_t)sum;
     else for (int64_t i = start; i < end; i++) t = add_i64(t, v[i], at);
   }
   return t;
