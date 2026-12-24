@@ -1,0 +1,4 @@
+// E0108 nothing could catch what `main` fails with.
+type oops = enum { bad }
+
+pub fn main() fails oops needs {} { fail bad }

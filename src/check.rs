@@ -145,7 +145,10 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             }
             ItemKind::Fn(f) => {
                 let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();
-                p.fns.push(cx.func(item.public, String::new(), sig, f));
+                p.fns.push(cx.func(item.public, String::new(), sig.clone(), f));
+                if sig.name == "main" && !starts(&sig) {
+                    cx.say("E0108", f.head.name.at, "`main` takes nothing or one `vec[string]`, gives nothing or a whole number, and cannot fail".into());
+                }
             }
             ItemKind::Impl { interface, target, fns, .. } => {
                 let TypeKind::Path(parts, _) = &target.kind else { continue };
@@ -1652,6 +1655,13 @@ impl Cx<'_> {
             Some([vec![text], tail].concat())
         })
     }
+}
+
+/// Whether a program can start here.
+fn starts(sig: &Sig) -> bool {
+    let args = Ty::Named("vec".into(), vec![Ty::named("string")]);
+    let takes = sig.params.iter().all(|p| p.1 == Mode::Read && p.2 == args) && sig.params.len() < 2;
+    takes && (sig.ret == unit() || int_range(&sig.ret).is_some()) && sig.lends.is_none() && sig.fails.is_empty() && sig.generics.is_empty()
 }
 
 fn same_ctor(a: &Pat, b: &Pat) -> bool {
