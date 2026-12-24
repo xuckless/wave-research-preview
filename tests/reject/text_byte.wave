@@ -1,0 +1,2 @@
+// E0205 one byte of text cannot be changed, since the rest might no longer be text
+fn shout(s: mut string) needs {} { s[0] = 65 }

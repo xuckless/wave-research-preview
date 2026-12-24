@@ -678,6 +678,9 @@ impl Cx<'_> {
     /// Whether the place may be changed: it starts at a `var`, a `mut` reference or a call that lends one.
     fn writable(&mut self, e: &Ex) {
         match &e.kind {
+            ExKind::Index(base, _) if peel(&base.ty).is("string") || peel(&base.ty).is("str") => {
+                self.say("E0205", e.at, "text is not changed byte by byte, since it could stop being UTF-8".into());
+            }
             ExKind::Field(base, _) | ExKind::Index(base, _) => self.writable(base),
             ExKind::Local(i) => {
                 let l = &self.locals[*i];
