@@ -1,0 +1,2 @@
+// E0312 f would run again while it is running
+fn go(f: mut fn(mut fn() needs {}) needs {}) needs {} { f(fn[mut f]() { f(fn() { }) }) }

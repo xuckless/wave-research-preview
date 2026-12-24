@@ -393,10 +393,9 @@ impl Walk<'_> {
                 self.holds.truncate(mark);
                 roots
             }
-            ExKind::Closure { captures, params, body } => {
-                let first = params.first().copied().unwrap_or_else(|| self.next_local());
+            ExKind::Closure { captures, params, locals: (first, _), body } => {
                 let before = self.state.clone();
-                self.bodies.push(Body { depth: self.scopes.len(), first, captures: captures.clone(), used: vec![], loops: vec![] });
+                self.bodies.push(Body { depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
                 self.scopes.push(Scope { locals: params.clone(), defers: vec![] });
                 params.iter().for_each(|p| self.live(*p));
                 self.block(body, false);
@@ -446,11 +445,6 @@ impl Walk<'_> {
         }
     }
 
-    /// The number the next closure's locals start from: every visible local is below it.
-    fn next_local(&self) -> usize {
-        self.scopes.iter().flat_map(|s| &s.locals).max().map_or(0, |m| m + 1)
-    }
-
     /// Value operands first, left to right. Then places are resolved and held, left to right. Then the call runs.
     fn call(&mut self, callee: &Callee, args: &[(Mode, Ex)], at: Span) -> Vec<Root> {
         let (mark, pending) = (self.holds.len(), self.pending.len());
@@ -478,7 +472,11 @@ impl Walk<'_> {
             });
         }
         if let Callee::Value(f) = callee {
-            self.value(f, false);
+            match (self.place(f), &f.ty) {
+                // Running it changes what it captured, so it runs once at a time.
+                (Some(p), Ty::Fn(ty)) if ty.mode == Mode::Mut => self.touch(&p, Access::Change, f.at),
+                _ => drop(self.value(f, false)),
+            }
         }
         for (i, (mode, e)) in args.iter().enumerate() {
             if let Some(p) = waits(self, *mode, e) {

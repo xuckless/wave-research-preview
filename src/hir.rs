@@ -126,7 +126,8 @@ pub enum ExKind {
     If(Box<Ex>, Block, Option<Box<Ex>>),
     With { binds: Vec<usize>, value: Box<Ex>, body: Block, other: Option<Block> },
     Match { mode: Mode, value: Box<Ex>, arms: Vec<Arm> },
-    Closure { captures: Vec<(Mode, usize)>, params: Vec<usize>, body: Block },
+    /// `locals` is where the locals declared inside start and end. Parameters come first.
+    Closure { captures: Vec<(Mode, usize)>, params: Vec<usize>, locals: (usize, usize), body: Block },
     Return(Option<Box<Ex>>),
     Fail(Box<Ex>),
     Break,

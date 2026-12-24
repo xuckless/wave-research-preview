@@ -1,0 +1,6 @@
+// E0206 f changes what it captured, so a closure that may run several at a time cannot call it
+fn go(f: mut fn(i64)) needs { f } { twice(fn(x: i64) { f(x) }) }
+fn twice(f: fn(i64)) needs { f } {
+    f(1)
+    f(2)
+}

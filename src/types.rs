@@ -169,7 +169,8 @@ impl std::fmt::Display for Ty {
                     (false, Mode::Mut) => "mut fn",
                     (false, Mode::Move) => "move fn",
                 };
-                write!(f, "{word}({}) -> {}", list(&params), t.ret)
+                write!(f, "{word}({}) -> {}", list(&params), t.ret)?;
+                t.needs.as_ref().map_or(Ok(()), |n| write!(f, " needs {{ {} }}", n.join(", ")))
             }
         }
     }
@@ -370,7 +371,7 @@ impl World {
             TypeKind::Int(n) => Ty::Int(*n),
             TypeKind::Fn(f) => {
                 let mut one = |t: &Type| self.ty(t, generics, diags);
-                let params = f.params.iter().map(|(m, t)| (*m, one(t))).collect();
+                let params = f.params.iter().map(|(m, t)| (*m, one(t).passed(*m))).collect();
                 let ret = f.ret.as_ref().map_or_else(unit, one);
                 if self.class(&ret) == Class::View {
                     diags.push(Diag::new("E0201", t.at, "a function type may not return a reference".into()));
@@ -436,12 +437,7 @@ impl World {
                 diags.push(Diag::new("E0101", b.at, format!("there is no interface `{name}`")));
             }
         }
-        let mut param = |p: &Param| match self.ty(&p.ty, &h.generics, diags) {
-            // `f: mut fn(t)` reads as a mode, and it is also part of the function type.
-            Ty::Fn(f) if p.mode != Mode::Read => Ty::Fn(Rc::new(FnTy { mode: p.mode, ..(*f).clone() })),
-            ty => ty,
-        };
-        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, param(p))).collect();
+        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, self.ty(&p.ty, &h.generics, diags).passed(p.mode))).collect();
         for (i, p) in h.params.iter().enumerate().filter(|(i, p)| h.params[..*i].iter().any(|q| q.name.text == p.name.text)) {
             diags.push(Diag::new("E0102", p.name.at, format!("parameter {} is also called `{}`", i + 1, p.name.text)));
         }
@@ -621,6 +617,14 @@ impl Ty {
 
     pub fn is(&self, name: &str) -> bool {
         matches!(self, Ty::Named(n, _) if n == name)
+    }
+
+    /// `f: mut fn(t)` reads as a mode, and it is also part of the function type.
+    pub fn passed(self, mode: Mode) -> Ty {
+        match self {
+            Ty::Fn(f) if mode != Mode::Read => Ty::Fn(Rc::new(FnTy { mode, ..(*f).clone() })),
+            ty => ty,
+        }
     }
 
     /// Replaces type parameters. `view[string]` becomes `str`, and `view` of anything else that thing.

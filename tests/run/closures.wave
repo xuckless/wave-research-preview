@@ -1,0 +1,34 @@
+// Closures that run inside each other, and what each kind may do.
+fn again(f: mut fn(i64)) needs { f } {
+    f(1)
+    each_of(2, fn[mut f](x: i64) { f(x) })
+}
+
+fn each_of(n: i64, f: mut fn(i64)) needs { f } { for i in 0..n { f(i) } }
+
+test "a closure that runs inside itself keeps its own names" {
+    let f: fn(fn() -> i64 needs {}) -> i64 needs {} = fn(h: fn() -> i64 needs {}) {
+        let p = h()
+        p * 10 + h()
+    }
+    let g: fn() -> i64 needs {} = fn() { f(fn() { 1 }) }
+    assert f(g) == 121
+}
+
+test "a closure that changes something is passed on" {
+    var sum = 0
+    again(fn[mut sum](x: i64) { sum += x })
+    assert sum == 2
+}
+
+fn once_each(f: mut fn(mut fn()) needs {}) needs {} { }
+
+test "a closure takes a closure that changes something" {
+    var n = 0
+    let twice: fn(mut fn() needs {}) needs {} = fn(f: mut fn() needs {}) {
+        f()
+        f()
+    }
+    twice(fn[mut n]() { n += 1 })
+    assert n == 2
+}

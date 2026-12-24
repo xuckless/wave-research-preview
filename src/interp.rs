@@ -1013,13 +1013,17 @@ impl<'a> Interp<'a> {
             _ => unreachable!("only functions are called"),
         };
         // SAFETY: closures point into the program, which outlives the interpreter and never changes.
-        let ExKind::Closure { params, body, .. } = &unsafe { &*closure }.kind else { unreachable!() };
+        let ExKind::Closure { params, locals, body, .. } = &unsafe { &*closure }.kind else { unreachable!() };
         let before = std::mem::replace(&mut self.base, base);
+        // It may be running already, further out, and that run keeps its own locals.
+        let mine = base + locals.0..base + locals.1;
+        let outer: Vec<Option<Value>> = self.slots[mine.clone()].iter_mut().map(Option::take).collect();
         for (p, v) in params.iter().zip(args) {
             self.slots[base + p] = Some(v);
         }
         let out = self.block(body);
         let out = self.finish(out, false);
+        self.slots.splice(mine, outer);
         self.base = before;
         out
     }

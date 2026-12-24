@@ -1484,9 +1484,10 @@ impl Cx<'_> {
         let ret = if unsolved(&f.ret) { Ty::Never } else { f.ret.clone() };
         self.frames.push(Frame { ret: ret.clone(), lends: None, fails: vec![], needs: vec![], infer: true, loops: vec![] });
         self.scopes.push(Vec::new());
+        let first = self.locals.len();
         let mut locals = Vec::new();
         for p in params {
-            let ty = self.w.ty(&p.ty, &self.generics, &mut self.diags);
+            let ty = self.w.ty(&p.ty, &self.generics, &mut self.diags).passed(p.mode);
             let origin = match p.mode {
                 Mode::Read => Origin::Ref { mutable: false },
                 Mode::Mut => Origin::Ref { mutable: true },
@@ -1507,7 +1508,7 @@ impl Cx<'_> {
             fails: frame.fails,
             needs: Some(frame.needs),
         };
-        Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::Closure { captures: listed, params: locals, body } }
+        Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::Closure { captures: listed, params: locals, locals: (first, self.locals.len()), body } }
     }
 
     // ---- match
