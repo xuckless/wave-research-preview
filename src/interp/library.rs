@@ -579,7 +579,8 @@ impl Interp<'_> {
 
     fn order_numbers(&self, args: &[Value]) -> Ordering {
         match (self.own(args[0].clone()), self.own(args[1].clone())) {
-            (Value::Float(x, _), Value::Float(y, _)) => x.total_cmp(&y),
+            // The sign of what is not a number depends on the chip.
+            (Value::Float(x, _), Value::Float(y, _)) => x.is_nan().cmp(&y.is_nan()).then(x.total_cmp(&y)),
             (x, y) => self.order(&x, &y),
         }
     }

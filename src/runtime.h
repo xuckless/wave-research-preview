@@ -229,9 +229,11 @@ static inline big shr_big(big a, big b, int bits, wave_at at) { if (UNLIKELY(b <
 static inline big min_big(big a, big b) { return b < a ? b : a; }
 static inline big max_big(big a, big b) { return b > a ? b : a; }
 
-/// Every double has a place in this order, also a zero with a sign and what is not a number.
+/// Every double has a place in this order, also a zero with a sign. What is not a number comes last, whatever its sign:
+/// 0.0 / 0.0 has one on x86-64 and none on ARM64.
 static inline int64_t wave_total(double x) {
   int64_t bits;
+  if (x != x) return INT64_MAX;
   memcpy(&bits, &x, 8);
   return bits ^ (int64_t)((uint64_t)(bits >> 63) >> 1);
 }

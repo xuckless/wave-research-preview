@@ -85,6 +85,9 @@ test "numbers" {
     assert "{f} {f64(f)} {f32(16777217)} {f * 3.0}" == "0.1 0.10000000149011612 16777216.0 0.3"
     assert "{1e16} {1e15} {1e-5} {0.0001} {-0.0} {1.0 / 0.0} {5e-324} {1.7976931348623157e308}" == "1e16 1000000000000000.0 1e-5 0.0001 -0.0 inf 5e-324 1.7976931348623157e308"
     assert max(1.5, 2.5) == 2.5 and min(-0.0, 0.0) == 0.0 and abs(-2.5) == 2.5
+    let none_left = 0.0
+    let nan = none_left / none_left
+    assert min(nan, 1.5) == 1.5 and min(-nan, 1.5) == 1.5 and min(1.5, -nan) == 1.5
     assert not (0.0 / 0.0 == 0.0 / 0.0) and 0.0 / 0.0 != 1.0
     assert checked_add(a, 100) == none and checked_sub(a, 1) == some(199) and is_some(checked_mul(2.0, 3.0))
     assert i64(math.round(2.5)) == 3 and i64(math.floor(-2.5)) == -3 and u32(7.0) == 7
