@@ -1,0 +1,34 @@
+// Texts of every short length are compared and hashed in a way of their own, so each byte must count.
+fn first(n: i64) -> string needs { alloc } {
+    var s = ""
+    for i in 0..n { append(mut s, "{i % 10}") }
+    move s
+}
+
+fn changed(n: i64, at: i64) -> string needs { alloc } {
+    var s = ""
+    for i in 0..n { append(mut s, "{if i == at { "x" } else { "{i % 10}" }}") }
+    move s
+}
+
+test "every byte counts" {
+    var seen = map.new[string, i64]()
+    var all_texts = 0
+    for n in 0..34 {
+        assert first(n) == first(n)
+        insert(mut seen, first(n), n)
+        all_texts += 1
+        for at in 0..n {
+            assert first(n) != changed(n, at)
+            insert(mut seen, changed(n, at), n * 100 + at)
+            all_texts += 1
+        }
+    }
+    assert len(seen) == all_texts
+    for n in 0..34 {
+        with v = lookup(seen, first(n)) { assert v == n } else { assert false }
+        for at in 0..n {
+            with v = lookup(seen, changed(n, at)) { assert v == n * 100 + at } else { assert false }
+        }
+    }
+}

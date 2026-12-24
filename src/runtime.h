@@ -304,7 +304,16 @@ static str text_in(str s, big a, big b, wave_at at) {
 static inline str str_of(string s) { return (str){s.data, s.len}; }
 /// A view in the shape of a `string`. It owns nothing, so it is never dropped.
 static inline string string_lent(str s) { return (string){(uint8_t *)s.data, s.len, 0}; }
-static inline bool str_eq(str a, str b) { return a.len == b.len && memcmp(a.data, b.data, (size_t)a.len) == 0; }
+static inline uint32_t load_4(const uint8_t *p) { uint32_t x; memcpy(&x, p, 4); return x; }
+static inline uint64_t load_8(const uint8_t *p) { uint64_t x; memcpy(&x, p, 8); return x; }
+/// Short texts, such as most keys of maps, are compared by two loads that may overlap, which saves a call.
+static inline bool str_eq(str a, str b) {
+  int64_t n = a.len;
+  if (n != b.len) return false;
+  if (n >= 4 && n < 8) return load_4(a.data) == load_4(b.data) && load_4(a.data + n - 4) == load_4(b.data + n - 4);
+  if (n >= 8 && n <= 16) return load_8(a.data) == load_8(b.data) && load_8(a.data + n - 8) == load_8(b.data + n - 8);
+  return memcmp(a.data, b.data, (size_t)n) == 0;
+}
 static inline int str_order(str a, str b) {
   int by_bytes = memcmp(a.data, b.data, (size_t)(a.len < b.len ? a.len : b.len));
   return by_bytes ? (by_bytes > 0) - (by_bytes < 0) : (a.len > b.len) - (a.len < b.len);
@@ -500,12 +509,11 @@ static inline uint64_t wave_mix(uint64_t h, uint64_t x) {
 static inline uint64_t hash_text(uint64_t h, str s) {
   int64_t n = s.len;
   const uint8_t *p = s.data;
-  uint64_t word;
   h = wave_mix(h, (uint64_t)n);
-  for (; n >= 8; n -= 8, p += 8) memcpy(&word, p, 8), h = wave_mix(h, word);
-  word = 0;
-  for (int64_t i = 0; i < n; i++) word |= (uint64_t)p[i] << (8 * i);
-  return n ? wave_mix(h, word) : h;
+  for (; n >= 8; n -= 8, p += 8) h = wave_mix(h, load_8(p));
+  // The rest in loads that may overlap. Every byte is in one of them.
+  if (n >= 4) return wave_mix(h, (uint64_t)load_4(p) << 32 | load_4(p + n - 4));
+  return n ? wave_mix(h, (uint64_t)p[0] << 16 | (uint64_t)p[n / 2] << 8 | p[n - 1]) : h;
 }
 
 // ---- lists
