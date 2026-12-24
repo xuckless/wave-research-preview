@@ -1,0 +1,5 @@
+// E0603 a printing function has no examples
+import term
+fn f(a: i64) -> i64 needs { io.term }
+    example f(1) == 1
+{ a }

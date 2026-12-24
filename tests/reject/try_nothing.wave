@@ -1,0 +1,3 @@
+// E0120 this cannot fail
+fn g() needs {} { }
+fn f() needs {} { try g() }

@@ -1,0 +1,5 @@
+// E0212 a string is not copied silently
+fn f() needs {} {
+    let a = "x"
+    let b = a
+}

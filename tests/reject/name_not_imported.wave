@@ -1,0 +1,2 @@
+// E0101 term needs an import
+fn f() needs { io.term } { term.print("x") }

@@ -1,0 +1,2 @@
+// E0210 the call says mut too
+fn f(v: mut vec[i64]) needs { alloc } { push(v, 1) }

@@ -1,0 +1,2 @@
+// E0111 some(false) is not covered
+fn f(x: option[bool]) -> i64 needs {} { match x { none => 0, some(true) => 1 } }

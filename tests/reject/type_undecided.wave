@@ -1,0 +1,2 @@
+// E0116 nothing decides t
+fn f() needs { alloc } { let v = vec.new() }

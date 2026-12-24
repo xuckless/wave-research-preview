@@ -1,0 +1,4 @@
+// E0502 each takes on what the closure does
+import term
+fn each(v: slice[i64], g: fn(i64)) needs { g } { for x in v { g(x) } }
+fn f(v: vec[i64]) needs { alloc } { each(v, fn(x: i64) { term.print("{x}") }) }

@@ -1,0 +1,2 @@
+// E0211 len changes nothing
+fn f(v: mut vec[i64]) -> i64 needs {} { len(mut v) }

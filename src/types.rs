@@ -16,7 +16,7 @@ pub enum Ty {
     Never,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FnTy {
     pub pointer: bool,
     pub mode: Mode,
@@ -121,7 +121,7 @@ pub enum ShapeTy {
     Id,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Sig {
     pub name: String,
     pub generics: Vec<Generic>,
@@ -144,6 +144,8 @@ pub struct World {
     pub consts: HashMap<String, Ty>,
     pub interfaces: HashMap<String, Vec<Rc<Sig>>>,
     pub modules: Vec<String>,
+    /// Interface and type name of every `impl`.
+    pub impls: Vec<(String, String)>,
 }
 
 pub fn unit() -> Ty {
@@ -161,7 +163,13 @@ impl std::fmt::Display for Ty {
             Ty::Never => write!(f, "never"),
             Ty::Fn(t) => {
                 let params: Vec<Ty> = t.params.iter().map(|p| p.1.clone()).collect();
-                write!(f, "{}({}) -> {}", if t.pointer { "fnptr" } else { "fn" }, list(&params), t.ret)
+                let word = match (t.pointer, t.mode) {
+                    (true, _) => "fnptr",
+                    (false, Mode::Read) => "fn",
+                    (false, Mode::Mut) => "mut fn",
+                    (false, Mode::Move) => "move fn",
+                };
+                write!(f, "{word}({}) -> {}", list(&params), t.ret)
             }
         }
     }
@@ -227,8 +235,8 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
                 let sig = w.sig(head, &mut diags);
                 w.fns.insert((String::new(), head.name.text.clone()), Rc::new(sig));
             }
-            // The body checker compares these with their interface.
-            ItemKind::Impl { .. } | ItemKind::Test(..) => {}
+            ItemKind::Impl { generics, interface, target, fns } => w.implement(generics, interface, target, fns, &mut diags),
+            ItemKind::Test(..) => {}
         }
     }
     (w, diags)
@@ -413,7 +421,12 @@ impl World {
                 diags.push(Diag::new("E0101", b.at, format!("there is no interface `{name}`")));
             }
         }
-        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, self.ty(&p.ty, &h.generics, diags))).collect();
+        let mut param = |p: &Param| match self.ty(&p.ty, &h.generics, diags) {
+            // `f: mut fn(t)` reads as a mode, and it is also part of the function type.
+            Ty::Fn(f) if p.mode != Mode::Read => Ty::Fn(Rc::new(FnTy { mode: p.mode, ..(*f).clone() })),
+            ty => ty,
+        };
+        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, param(p))).collect();
         for (i, p) in h.params.iter().enumerate().filter(|(i, p)| h.params[..*i].iter().any(|q| q.name.text == p.name.text)) {
             diags.push(Diag::new("E0102", p.name.at, format!("parameter {} is also called `{}`", i + 1, p.name.text)));
         }
@@ -448,6 +461,174 @@ impl World {
             fails,
             fails_like: like.iter().map(|p| p.text()).collect(),
             needs: h.needs.iter().filter_map(|p| self.effect(p, &callable, diags)).collect(),
+        }
+    }
+}
+
+impl World {
+    fn implement(&mut self, generics: &[Generic], interface: &Path, target: &Type, fns: &[FnDef], diags: &mut Vec<Diag>) {
+        let name = interface.text();
+        let ty = self.ty(target, generics, diags);
+        let Ty::Named(type_name, _) = &ty else { return };
+        let Some(wanted) = self.interfaces.get(&name).cloned() else {
+            diags.push(Diag::new("E0101", interface.at, format!("there is no interface `{name}`")));
+            return;
+        };
+        let key = (name.clone(), type_name.clone());
+        if self.impls.contains(&key) {
+            diags.push(Diag::new("E0102", interface.at, format!("`{name}` is already implemented for `{type_name}`")));
+        }
+        self.impls.push(key);
+        let this = HashMap::from([("self".to_string(), ty.clone())]);
+        for want in &wanted {
+            let Some(def) = fns.iter().find(|f| f.head.name.text == want.name) else {
+                diags.push(Diag::new("E0108", interface.at, format!("`{name}` also needs `fn {}`", want.name)));
+                continue;
+            };
+            let head = Head { generics: generics.iter().chain(&def.head.generics).cloned().collect(), ..def.head.clone() };
+            let sig = self.sig(&head, diags);
+            let same = sig.params.len() == want.params.len()
+                && sig.params.iter().zip(&want.params).all(|(a, b)| a.1 == b.1 && a.2 == b.2.with(&this))
+                && sig.ret == want.ret.with(&this)
+                && sig.fails.iter().all(|f| want.fails.contains(f));
+            if !same {
+                diags.push(Diag::new("E0108", def.head.name.at, format!("`{}` does not match its declaration in `{name}`", want.name)));
+            }
+            for n in sig.needs.iter().filter(|n| !want.needs.iter().any(|w| covers(w, n))) {
+                diags.push(Diag::new("E0503", def.head.name.at, format!("`{}` needs `{n}`, which `{name}` does not allow", want.name)));
+            }
+            self.fns.insert((impl_module(&name, type_name), want.name.clone()), Rc::new(sig));
+        }
+        for f in fns.iter().filter(|f| !wanted.iter().any(|w| w.name == f.head.name.text)) {
+            diags.push(Diag::new("E0108", f.head.name.at, format!("`{name}` has no `fn {}`", f.head.name.text)));
+        }
+    }
+
+    /// The variants of an enum, an option, a result or a union of errors, with their owner.
+    pub fn variants(&self, ty: &Ty) -> Vec<(String, usize, String, Vec<Ty>)> {
+        let Ty::Named(name, args) = ty else { return Vec::new() };
+        let own = |i, n: &str, tys: Vec<Ty>| (name.clone(), i, n.to_string(), tys);
+        match name.as_str() {
+            "option" | "maybe" => vec![own(0, "none", vec![]), own(1, "some", vec![args[0].clone()])],
+            "result" => vec![own(0, "ok", vec![args[0].clone()]), own(1, "err", vec![args[1].clone()])],
+            "one_of" => args.iter().flat_map(|a| self.variants(a)).collect(),
+            _ => {
+                let Some(TypeInfo { generics, shape: ShapeTy::Enum(vs), .. }) = self.types.get(name) else { return Vec::new() };
+                let map = bind_args(generics, args);
+                vs.iter().enumerate().map(|(i, (n, tys))| own(i, n, tys.iter().map(|t| t.with(&map)).collect())).collect()
+            }
+        }
+    }
+
+    pub fn fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
+        let Ty::Named(name, args) = ty else { return None };
+        let TypeInfo { generics, shape: ShapeTy::Struct(fs), .. } = self.types.get(name)? else { return None };
+        let map = bind_args(generics, args);
+        Some(fs.iter().map(|(n, t)| (n.clone(), t.with(&map))).collect())
+    }
+
+    /// Whether `ty` meets `bound`. `generics` are the parameters in scope.
+    pub fn meets(&self, ty: &Ty, bound: &str, generics: &[Generic]) -> bool {
+        let (name, args) = match ty {
+            Ty::Never => return true,
+            Ty::Int(_) => return bound == "int",
+            Ty::Fn(_) => return bound == "any",
+            Ty::Param(p) => {
+                let has = |b: &str| generics.iter().any(|g| g.name.text == *p && g.bounds.iter().any(|x| x.text() == b));
+                return has(bound) || bound == "any" || (["eq", "order", "show", "hash"].contains(&bound) && has("number") && bound != "hash");
+            }
+            Ty::Named(name, args) => (name.as_str(), args),
+        };
+        let all = |ts: &[Ty]| ts.iter().all(|t| self.meets(t, bound, generics));
+        let float = name == "f32" || name == "f64";
+        match bound {
+            "any" => true,
+            "number" => is_number(ty),
+            "int" => false,
+            "eq" | "hash" | "order" | "show" => match name {
+                "bool" | "string" | "str" => true,
+                "handle" => bound != "order" && bound != "show",
+                "unit" | "file" | "temp_file" => false,
+                "option" | "result" | "array" | "box" | "vec" | "slice" | "one_of" => all(args),
+                _ if is_number(ty) => !float || bound == "show",
+                _ => match self.types.get(name) {
+                    Some(TypeInfo { shape: ShapeTy::Id, .. }) => bound != "show",
+                    Some(info) => info.derives.iter().any(|d| d == bound) && all(args),
+                    None => false,
+                },
+            },
+            interface => self.impls.iter().any(|(i, t)| i == interface && t == name),
+        }
+    }
+}
+
+pub fn impl_module(interface: &str, ty: &str) -> String {
+    format!("{interface} for {ty}")
+}
+
+pub fn bind_args(generics: &[Generic], args: &[Ty]) -> HashMap<String, Ty> {
+    generics.iter().map(|g| g.name.text.clone()).zip(args.iter().cloned()).collect()
+}
+
+/// Integer types with their smallest and largest value.
+pub const INTS: &[(&str, i128, i128)] = &[
+    ("i8", i8::MIN as i128, i8::MAX as i128),
+    ("i16", i16::MIN as i128, i16::MAX as i128),
+    ("i32", i32::MIN as i128, i32::MAX as i128),
+    ("i64", i64::MIN as i128, i64::MAX as i128),
+    ("u8", 0, u8::MAX as i128),
+    ("u16", 0, u16::MAX as i128),
+    ("u32", 0, u32::MAX as i128),
+    ("u64", 0, u64::MAX as i128),
+];
+
+pub fn int_range(ty: &Ty) -> Option<(i128, i128)> {
+    let Ty::Named(name, _) = ty else { return None };
+    INTS.iter().find(|i| i.0 == name).map(|i| (i.1, i.2))
+}
+
+pub fn is_float(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(n, _) if n == "f32" || n == "f64")
+}
+
+pub fn is_number(ty: &Ty) -> bool {
+    int_range(ty).is_some() || is_float(ty)
+}
+
+impl Ty {
+    pub fn named(name: &str) -> Ty {
+        Ty::Named(name.into(), Vec::new())
+    }
+
+    pub fn of(name: &str, arg: Ty) -> Ty {
+        Ty::Named(name.into(), vec![arg])
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        matches!(self, Ty::Named(n, _) if n == name)
+    }
+
+    /// Replaces type parameters. `view[string]` becomes `str`, and `view` of anything else that thing.
+    pub fn with(&self, map: &HashMap<String, Ty>) -> Ty {
+        match self {
+            Ty::Param(p) => map.get(p).cloned().unwrap_or_else(|| self.clone()),
+            Ty::Named(n, args) => {
+                let args: Vec<Ty> = args.iter().map(|a| a.with(map)).collect();
+                match (n.as_str(), args.first()) {
+                    ("view", Some(Ty::Named(s, _))) if s == "string" => Ty::named("str"),
+                    ("view", Some(Ty::Named(..))) => args[0].clone(),
+                    _ => Ty::Named(n.clone(), args),
+                }
+            }
+            Ty::Fn(f) => Ty::Fn(Rc::new(FnTy {
+                pointer: f.pointer,
+                mode: f.mode,
+                params: f.params.iter().map(|(m, t)| (*m, t.with(map))).collect(),
+                ret: f.ret.with(map),
+                fails: f.fails.iter().map(|t| t.with(map)).collect(),
+                needs: f.needs.clone(),
+            })),
+            Ty::Int(_) | Ty::Never => self.clone(),
         }
     }
 }

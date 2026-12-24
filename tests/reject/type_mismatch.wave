@@ -1,0 +1,2 @@
+// E0110 a string is no number
+fn f() -> i64 needs {} { "x" }

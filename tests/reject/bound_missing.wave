@@ -1,0 +1,2 @@
+// E0113 t has no order
+fn f[t](a: t, b: t) -> bool needs {} { a < b }

@@ -1,0 +1,6 @@
+// E0115 a result is used or discarded
+fn g() -> i64 needs {} { 1 }
+fn f() needs {} {
+    g()
+    return
+}

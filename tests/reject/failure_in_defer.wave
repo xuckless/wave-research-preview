@@ -1,0 +1,4 @@
+// E0122 a deferred statement may not fail
+type e = enum { no }
+fn g() fails e needs {} { fail no }
+fn f() fails e needs {} { defer try g() }

@@ -1,0 +1,2 @@
+// E0502 building a string allocates
+fn f(a: i64) -> string needs {} { "{a}" }

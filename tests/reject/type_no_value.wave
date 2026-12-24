@@ -1,0 +1,2 @@
+// E0110 a path without a value
+fn f(a: bool) -> i64 needs {} { if a { return 1 } }

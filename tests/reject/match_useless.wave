@@ -1,0 +1,2 @@
+// E0112 the first arm takes everything
+fn f(x: i64) -> i64 needs {} { match x { _ => 1, 2 => 2 } }

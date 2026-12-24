@@ -1,0 +1,4 @@
+// E0601 compares a thing with itself
+fn f(a: i64) -> i64 needs {}
+    ensures result == result
+{ a }

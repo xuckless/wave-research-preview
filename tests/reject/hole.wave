@@ -1,0 +1,2 @@
+// E0190 a hole reports what fits
+fn f(a: i64) -> i64 needs {} { a + ? }

@@ -1,0 +1,5 @@
+// E0123 nothing runs after return
+fn f() -> i64 needs {} {
+    return 1
+    2
+}

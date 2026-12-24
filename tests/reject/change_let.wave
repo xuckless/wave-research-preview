@@ -1,0 +1,5 @@
+// E0205 let does not change
+fn f() needs {} {
+    let a = 1
+    a = 2
+}

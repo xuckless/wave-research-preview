@@ -1,0 +1,2 @@
+// E0114 the key may be absent
+fn f(m: map[string, i64]) -> i64 needs {} { with x = lookup(m, "a") { x } }

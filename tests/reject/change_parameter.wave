@@ -1,0 +1,2 @@
+// E0205 a is only read
+fn f(a: vec[i64]) needs { alloc } { push(mut a, 1) }

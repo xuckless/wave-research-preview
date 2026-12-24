@@ -12,6 +12,7 @@ interface core {
     fn checked_add[t: number](a: t, b: t) -> option[t] needs {}
     fn checked_sub[t: number](a: t, b: t) -> option[t] needs {}
     fn checked_mul[t: number](a: t, b: t) -> option[t] needs {}
+    fn dbg[t: show](x: t) needs {}
     fn replace[t: any](place: mut t, new: move t) -> t needs {}
 }
 interface option {

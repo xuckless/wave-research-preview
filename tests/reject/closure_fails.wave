@@ -1,0 +1,4 @@
+// E0122 sort_by takes no failing function
+type e = enum { no }
+fn g(a: i64) -> bool fails e needs {} { fail no }
+fn f(v: mut vec[i64]) fails e needs {} { sort_by(mut v, fn(a: i64, b: i64) { try g(a) }) }

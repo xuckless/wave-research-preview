@@ -1,0 +1,28 @@
+// An interface, two implementations, and a function that takes on their effects.
+import term
+
+interface shape {
+    fn area(s: self) -> f64 needs { io.term }
+}
+
+type square = struct { side: f64 }
+type circle = struct { radius: f64 }
+
+impl shape for square {
+    fn area(s: square) -> f64 needs {} { s.side * s.side }
+}
+
+impl shape for circle {
+    fn area(c: circle) -> f64 needs { io.term } {
+        term.print("round")
+        3.0 * c.radius * c.radius
+    }
+}
+
+fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {
+    var sum = 0.0
+    for x in v { sum += area(x) }
+    sum
+}
+
+fn quiet(v: vec[square]) -> f64 needs {} { total(v) }

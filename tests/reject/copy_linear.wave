@@ -1,0 +1,2 @@
+// E0204 a file cannot be copied
+fn f(a: file) -> file needs { alloc } { copy a }

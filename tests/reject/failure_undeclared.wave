@@ -1,0 +1,4 @@
+// E0122 f does not say it fails
+type e = enum { no }
+fn g() fails e needs {} { fail no }
+fn f() needs {} { try g() }

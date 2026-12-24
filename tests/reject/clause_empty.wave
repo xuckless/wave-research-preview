@@ -1,0 +1,4 @@
+// E0601 says nothing
+fn f(a: i64) -> i64 needs {}
+    requires 1 < 2
+{ a }

@@ -1,0 +1,4 @@
+// E0604 v is only read
+fn f(v: vec[i64]) needs {}
+    changes v
+{ }

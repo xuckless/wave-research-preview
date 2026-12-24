@@ -1,0 +1,2 @@
+// E0121 no loop here
+fn f() needs {} { break }

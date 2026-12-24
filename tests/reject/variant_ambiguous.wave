@@ -1,0 +1,4 @@
+// E0107 red is in two enums
+type a = enum { red, blue }
+type b = enum { red, green }
+fn f() needs {} { let x = red }

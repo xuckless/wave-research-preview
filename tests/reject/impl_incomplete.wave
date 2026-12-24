@@ -1,0 +1,4 @@
+// E0108 area is missing
+interface shape { fn area(s: self) -> f64 needs {} }
+type sq = struct { side: f64 }
+impl shape for sq { }

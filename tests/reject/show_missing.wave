@@ -1,0 +1,3 @@
+// E0113 p cannot be shown
+type p = struct { x: i64 }
+fn f(a: p) -> string needs { alloc } { "{a}" }

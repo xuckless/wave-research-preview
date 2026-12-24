@@ -1,0 +1,2 @@
+// E0212 a is only lent
+fn f(a: string) -> string needs {} { a }

@@ -65,3 +65,13 @@ fn both_parsers_agree() {
     });
     report(wrong.collect());
 }
+
+/// An error code nobody can trigger is either untested or dead.
+#[test]
+fn every_code_has_a_bad_program() {
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+    let tested: String = programs("tests/reject").into_iter().map(|p| read(p).lines().next().unwrap().to_string() + "\n").collect();
+    let source: String = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().map(|f| read(f.unwrap().path())).collect();
+    let codes = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
+    report(codes.filter(|c| !tested.contains(&format!("E{c}"))).map(|c| format!("E{c} has no program in tests/reject")).collect());
+}

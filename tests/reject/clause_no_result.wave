@@ -1,0 +1,4 @@
+// E0601 says nothing about the outcome
+fn f(a: i64) -> i64 needs {}
+    ensures a > 0
+{ a }

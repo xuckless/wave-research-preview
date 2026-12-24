@@ -1,5 +1,7 @@
 mod ast;
+mod check;
 mod diag;
+mod hir;
 mod lex;
 mod parse;
 mod scope;
@@ -25,7 +27,11 @@ fn main() -> ExitCode {
     };
     let diags = check(&src);
     for d in &diags {
-        println!("{path}:{}:{}: {} {}", d.at.line, d.at.col, d.code, d.message);
+        let def = if d.def.is_empty() { String::new() } else { format!(" (in `{}`)", d.def) };
+        println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, d.message);
+        if let Some(fix) = &d.fix {
+            println!("    fix: {fix}");
+        }
         for (at, why) in &d.because {
             println!("    {path}:{}:{}: {why}", at.line, at.col);
         }
@@ -43,5 +49,9 @@ fn check(src: &str) -> Vec<diag::Diag> {
     if !later.is_empty() {
         return later;
     }
-    types::collect(&file).1
+    let (world, diags) = types::collect(&file);
+    if !diags.is_empty() {
+        return diags;
+    }
+    check::check(&world, &file).1
 }

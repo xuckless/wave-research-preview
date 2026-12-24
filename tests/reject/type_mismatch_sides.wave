@@ -1,0 +1,2 @@
+// E0110 i64 and u8 do not mix
+fn f(a: i64, b: u8) -> i64 needs {} { a + b }

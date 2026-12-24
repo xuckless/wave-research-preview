@@ -1,0 +1,3 @@
+// E0105 two arguments for one
+fn g(a: i64) needs {} { }
+fn f() needs {} { g(1, 2) }
