@@ -243,7 +243,9 @@ class Parser:
         k, s, line = self.cur
         if k == "str":
             self.adv()
-            for part in re.findall(r"\{([^{}]*)\}", re.sub(r"\\u\{[^}]*\}|\\.", "", s)): p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
+            bare = re.sub(r"\\u\{[^}]*\}|\\.", "", s)
+            if "{" in re.sub(r"\{[^{}]*\}", "", bare): raise SyntaxErr(f"line {line}: `{{` in a string is never closed")
+            for part in re.findall(r"\{([^{}]*)\}", bare): p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
             return ("str", s)
         if k in ("num", "chr", "name"): self.adv(); return (k, s)
         if self.at("true", "false", "?"): self.adv(); return ("lit", s)
