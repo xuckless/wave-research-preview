@@ -273,7 +273,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
 - `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
 - `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.
-- `blob` is immutable shared bytes counted by the runtime. It is the only shared ownership.
+- `blob` is immutable shared bytes counted by the runtime. It is the only shared ownership. `blob.new(data)` copies the bytes in, `bytes(b)` lends them as a `slice[u8]`, and `len(b)` counts them.
 
 ### Every implicit action
 
@@ -324,7 +324,7 @@ fn depth(t: tree) -> i64 needs {}
 - An interface is implemented once, in the module of the type or of the interface.
 - Type arguments may nest at most 64 deep, which stops polymorphic recursion.
 - A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
-- `dyn[shape]` is an owned box plus a method table. The boxed type may not be linear.
+- `dyn[shape]` is an owned box plus a method table, built with `dyn[shape](x)`, which needs `alloc`. The boxed type may not be linear. A call needs the effects that the interface declares.
 
 ### Functions as values
 
@@ -343,7 +343,7 @@ A `linear` value must be consumed on every path. Files, sockets and transactions
 
 - A struct or enum that holds a linear value must be declared `linear` itself, so a new private field can never change what callers must do. A generic type is linear when its argument is, which the caller wrote: `option[file]`, `vec[file]`.
 - Assigning over a linear value is an error.
-- `drain(move c, f)` empties a container of linear values. `f` may not fail, and the whole drain is shielded from cancellation.
+- `drain(move c, f)` empties a container of linear values, and `f` takes each by `move`. `f` may not fail, and the whole drain is shielded from cancellation.
 - Error types may not be linear, because a nursery keeps one of several errors.
 - Every type with a linear value names its consumers in `facts`, so a diagnostic can list them.
 
@@ -1365,6 +1365,8 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Question | How it gets decided |
 |---|---|
 | Should a `let` hold end at the last use of its name, instead of at the end of the block? Today `let a = trim(s)` blocks every change to `s` until the block ends, even when `a` is finished with. A parser that keeps its text and position in one struct meets this at once | Before 0.2 ships, by writing the JSON tool. Count each `E0312` that ending at the last use would have accepted, and how it was avoided: an extra block, a copy, or a struct split in two. Change the rule if that is more than 1 in 100 lines, or if any copy was made only to satisfy the checker. Only `let` would change, no signature would, and the proofs would have to be extended first |
+| Can a function fail before it calls a `move fn` it was given? Today it must call it on every path, because the closure may hold a linear value and its type does not say so | Count the cases in the JSON tool and the 0.3 programs. The candidates are a second type for closures that hold nothing linear, or keeping the rule |
+| Can an `iter fn` wrap another one and keep scratch state of its own? | Write the JSON tool's reader as iterators and see whether it needs this |
 | Is the name Wave usable? | Check trademarks, package names and the existing project, then keep or change it |
 | Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
