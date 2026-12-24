@@ -643,6 +643,8 @@ impl Cx<'_> {
             if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) {
                 let d = self.say("E0212", e.at, format!("a `{}` cannot be taken out of where it is stored", e.ty));
                 d.fix = Some("`copy` it, lend it with `with x = … { }`, or swap it out with `replace`".into());
+            } else if e.lends(self.w).is_some() {
+                self.say("E0212", e.at, format!("this call only lends its `{}`, so it cannot be given away", e.ty)).fix = Some("`copy` it".into());
             }
             return;
         };
@@ -968,8 +970,9 @@ impl Cx<'_> {
                     Some(w) if op == UnOp::Try => Some(w.clone()),
                     _ => None,
                 };
-                let call = self.call(callee, args, hint.as_ref(), inner.at, true);
+                let mut call = self.call(callee, args, hint.as_ref(), inner.at, true);
                 if op == UnOp::Catch {
+                    self.own(&mut call, false);
                     let error = self.error_of(&call);
                     return ex(Ty::Named("result".into(), vec![call.ty.clone(), error]), ExKind::CatchResult(Box::new(call)));
                 }

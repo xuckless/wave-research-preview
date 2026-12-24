@@ -1,0 +1,4 @@
+// E0212 what a call lends still belongs to someone else.
+fn first(v: vec[string]) -> string from v needs {} { v[0] }
+
+fn keep(v: vec[string], out: mut vec[string]) needs { alloc } { push(mut out, first(v)) }
