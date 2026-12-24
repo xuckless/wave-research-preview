@@ -24,9 +24,10 @@ network, no clock.
 
 ## Where it is
 
-This is an early experiment, not something to build on. Everything planned up to version 0.2, which is all that runs
-on one thread, is checked and interpreted. The C backend compiles 0.1, and refuses the rest by name. It has only been tried on an Apple
-Silicon Mac, and nothing in it is tuned yet. The syntax will change.
+This is an early experiment, not something to build on. The checker and the interpreter cover the language up to version
+0.2, which is everything that runs on one thread. The C backend compiles 0.1, and refuses the rest by name. It has only been
+tried on an Apple Silicon Mac, and nothing in it is tuned yet. Planned tools such as `fmt`, `explain` and errors as JSON do
+not exist yet. The syntax will change.
 
 **The name might change too.** An unrelated language called [Wave](https://github.com/wavefnd/Wave) already exists.
 
