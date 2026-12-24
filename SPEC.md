@@ -68,6 +68,8 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
 | Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
+| Tasks mean the same as state machines and as one thread per task | Tested on one program lowered to C by hand, not on compiler output | `experiments/async/agree.c`: 2,000 seeds and 62,934 events with equal traces, on simulated time. No iterator or closure that waits is in it |
+| Tasks add little to the cost of io | Measured on hand-written C | 1 to 8% on a round trip of up to 4 KB, next to the same by hand on libratev, which is inside the spread; 5 to 6 ns for a wait that another task ends (`experiments/async`, Apple M2 Pro) |
 | Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
 
 The grammar is also checked: every code block here parses with two parsers written separately, `tools/parse.py` and the compiler's own. A mid-size model wrote six of the programs in `examples/` from this spec alone, and all six parsed on its first attempt. The same exercise found that the language had no way to raise a failure.
@@ -430,8 +432,10 @@ There are three ways out of a function besides returning. A failure is expected 
 
 - Every `await` may end the task. That is part of the meaning of `suspend`, so the signature already says it.
 - It is not a failure and cannot be caught. `defer` and `errdefer` run, and the task ends.
-- Cleanup may await, shielded from cancellation, but each cancelled scope has a deadline, five seconds unless set. Overrunning it traps.
-- A runtime operation either commits or is cancelled, never both. A cancelled read returns only when the kernel has released the buffer.
+- It is noticed when an operation of the runtime starts or waits. One operation either happens or is cancelled, never both. If it happened, its result is delivered, and the task ends at its next one. A cancelled read returns only when the kernel has released the buffer.
+- `read_all` and `write` are several operations, so a cancelled one may have done a part. The file or connection is then fit only to be closed or discarded.
+- `defer`, `errdefer` and `drain` may await and are shielded from cancellation. So are `close`, `discard` and `persist`, because they consume a linear value. A nursery inside is shielded too, and can still be cancelled by its own `within` or by a task that fails.
+- A cancelled scope has five seconds for what is shielded, counted from the first moment after the cancel when it waits there. Overrunning them traps.
 
 ### Cleanup
 
@@ -477,22 +481,37 @@ fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
 
 ### Tasks and frames
 
-- A callee's frame is embedded in its caller's, so `await` allocates nothing. A recursive one, or one through `fnptr` or `dyn`, has no fixed size and is written `await box f()`.
+- A callee's frame is embedded in its caller's, so `await` allocates nothing. A recursive one, or one through `fnptr` or `dyn`, has no fixed size and is written `await box f()`. A chain of those has the same limit on its depth as other recursion.
+- The body of a `for` over an `iter fn`, or of a `with` on an `access fn`, may not wait if that function recurses without `await box`, because the frames under the body have no fixed size. This is `E0703`. The checker does not refuse it yet.
+- Several tasks may run one closure at once, each in a frame of its own.
 - A frame is its own live locals plus the largest callee frame, not the sum: callees that never overlap share space.
-- Frames never move. A heap nursery grows by adding segments.
+- Frames never move. A heap nursery grows by adding segments, and uses the memory of finished tasks again.
 - `facts` lists each function's states and frame size, and warns above 4 KB.
 
 ### Nurseries
 
-- `nursery n` grows on the heap. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
+- The tasks of a nursery take turns on the thread that opened it, so `spawn` does not need `par`. Only `par for` uses other cores.
+- `nursery n` grows on the heap, so its `spawn` needs `alloc`. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
 - A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
 - A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
 - A task spawned inside a loop may not capture by `mut`. Its read captures are held for the whole loop, including the condition and the statements before the `spawn`.
 - A nursery's name is not a value. It cannot be passed, stored or captured by a closure.
 - A nursery's value may not be linear, and a linear value may not be returned from inside one.
 - Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task.
-- When a task fails, its siblings are cancelled and the nursery fails with the first error.
-- `within d` cancels the nursery, including code in its own block, after `d` and fails with `timed_out`. One slow call needs no extra task: put it directly in the block.
+- Leaving the block waits for the tasks, also by `return` or `break`. The block's own `defer`s run before that wait.
+- When a task ends in a failure, its siblings are cancelled and waited for, and the nursery fails with the first error. The block counts as a task here.
+- Nothing else stops a nursery from inside. A task that should end the others fails with a declared error, and the caller catches it.
+- `within d` cancels the nursery, including code in its own block, after `d`, and needs `io.clock`. The nursery fails with `timed_out` if the timer fires before the last task has ended and before any has failed. One slow call needs no extra task: put it directly in the block.
+
+### Turns
+
+The tasks of a thread share one queue, and each runs until it must wait or ends.
+
+- `spawn` puts the new task at the end of the queue, and the parent goes on. A task whose wait is over goes to the end too.
+- An operation that need not wait goes on at once, and counts as a turn. After 64 turns the runtime looks at io and timers, and a task that is still running goes to the end.
+- Timers fire by due time, and by age when that is the same.
+- In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same.
+- Outside a test the system decides which io ends first.
 
 ### Data parallelism
 
@@ -539,16 +558,16 @@ Only these can change through a read reference.
 | `signal` | `notify` it, `await wait` for it | `suspend` to wait |
 
 - `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender.
-- `recv` returns an `option`, which is none once every sender is gone.
+- `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`.
 - A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
-- `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
+- `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
 - Inside a `lock` block, `await`, `yield` and any call that needs `lock` are errors. So is a call to a function value or interface method whose effects are not spelled out, because it might do either. `with mut a, mut b = lock(m1, m2) { }` takes several in one global order, and traps if two are the same mutex. Mutexes therefore cannot deadlock.
 
 ### Atomics
 
 `atomic[t]` holds a `bool`, an integer or an id. It offers `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and` and `cas(a, expected, new)`, which returns the value it found.
 
-- **One memory order.** Every atomic operation is sequentially consistent. There is no `relaxed` or `acquire` to choose. Ordinary data cannot race, so every real run matches some interleaving of whole steps, and the simulated runtime can switch tasks at each atomic to search for bad ones. Weaker orders would break that, so only the runtime uses them. The price is an uncontended add at 3.8 ns where a relaxed one takes 2.0 ns; loads and stores measured the same.
+- **One memory order.** Every atomic operation is sequentially consistent. There is no `relaxed` or `acquire` to choose. Ordinary data cannot race, so every real run matches some interleaving of whole steps, and the simulated runtime can switch between the items of a `par for` at each atomic to search for bad ones. Weaker orders would break that, so only the runtime uses them. The price is an uncontended add at 3.8 ns where a relaxed one takes 2.0 ns; loads and stores measured the same.
 - **Only what the chip can do.** An atomic the target cannot perform without a hidden lock is a compile error. Small microcontrollers have no `cas`.
 - **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. `facts` warns about an array of unpadded atomics used from `par`.
 - **No spinning.** Wait with a `signal` or a channel. A loop that only re-reads an atomic is an error, since it can hang its thread.
@@ -608,9 +627,9 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 - Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
 - A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, keep the map in one isolate, run requests in others, and pay for the copied messages.
-- Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, isolate or other thread can wake it, the executor traps and lists every task.
+- Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C, isolate or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
 - A task that computes without awaiting blocks its thread until its isolate's deadline.
-- Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it interleaves in the same order.
+- Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts
 
@@ -658,7 +677,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
 - An `invariant` may mention only private fields. It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
 - `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
-- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network.
+- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network. They may use any effect.
 
 ### Vacuity
 
@@ -803,7 +822,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 - **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.
 - **Null is never hidden.** If C gives back null where the result is no `option`, the program stops. Text from C is not a `string`: it may be null, may not be UTF-8, and belongs to C.
 - **What an extern may not say.** It has no type parameters, `fails`, `from` or `changes`, since nothing could check them.
-- **C that waits.** An extern that needs `suspend` runs on a separate thread and is called with `await`, so it cannot stall other tasks. It cannot be cancelled until it returns. The `core` profile has no spare thread, so such an extern is an error there.
+- **C that waits.** An extern that needs `suspend` is called with `await` and runs on a helper thread, so it cannot stall other tasks. There are at most 64 of those, and further calls queue for one. A call that has begun cannot be cancelled: the task waits until it returns, and what it lent to C stays in place. The `core` profile has no spare thread, so such an extern is an error there.
 - **C that keeps a pointer** after the call breaks the rules. Nothing can detect that, so it is the binding author's duty.
 - Macros and variadic functions need a small C file in the package.
 
@@ -846,7 +865,7 @@ The hook owns the state. The first parameter of the handler is that state, and i
 - **Closing.** `hook` is linear, and `hook.close(move h)` ends it. It never waits. If a callback is running, the last one out frees the state. C may keep the number for ever: every later call is refused.
 - **Numbers are not reused.** Each holds a slot and a generation. The table of slots is never returned to the system, so an old number reads a valid slot, finds a newer generation and is refused.
 - **Types.** `s` ties the function to the state in the extern's signature, so a handler cannot be registered with another handler's state. This is the only type parameter an extern may have.
-- **What the state may be.** Anything a task on another thread could be given: no references, no linear values. A handler captures nothing, may not `suspend`, and touches only its state and arguments. A buffer that C passes in is a `slice` that lasts for the call.
+- **What the state may be.** Anything another thread could be given: no references, no linear values. A handler captures nothing, may not `suspend`, and touches only its state and arguments. A buffer that C passes in is a `slice` that lasts for the call.
 - **Lost events.** An event that arrives while a `mut` state is in use is dropped. So `check` warns about a `mut` handler with no result, and suggests a `sender`. `offer` never waits, and returns false when the channel is full.
 - **When an isolate ends,** its hooks are closed first, and its heap is freed after the last callback has left.
 - **Cost.** About 10 ns a call, for one atomic step on entry and one on exit.
@@ -1136,7 +1155,7 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
-| `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close` |
+| `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close`. `net_err` has `exhausted` for when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
@@ -1201,11 +1220,10 @@ Each function body is an independent unit of work.
 
 1. **Parse** each file into a flat tree in a `store`.
 2. **Collect** types, signatures, contracts and interfaces in import order.
-3. **Check** each body alone and in parallel: types, modes and holds, initialisation, linear exits at every `try`, `await` and `yield`, effects, contract cost and vacuity.
-4. **Lower** to an IR where drops, defers, checks and suspension points are explicit.
-5. **Interpret** examples and tests on the IR.
-6. **Lower suspension** to state machines, or to one thread per task passing a baton.
-7. **Emit** C11 in units of about 250 functions. Clang compiles them, with `-O0` for development and `-O3` for release.
+3. **Check** each body alone and in parallel: types, modes and holds, initialisation, linear exits at every `try`, `await` and `yield`, effects, contract cost and vacuity. The result is a typed tree with every name resolved.
+4. **Interpret** examples and tests on that tree.
+5. **Find what is alive** across each pause, from 0.3 on. State machines keep it in their frames. The other lowering, one thread per task passing a baton, does not need this step.
+6. **Emit** C11 in units of about 250 functions, straight from the tree. Drops, defers, checks and pauses are written out in that walk, and there is no other IR. Clang compiles them, with `-O0` for development and `-O3` for release.
 
 ### Abstractions without cost
 
@@ -1286,7 +1304,7 @@ Best of 11 runs on one Apple M2 Pro. Rust release builds do not check overflow.
 - **Branching code** should run 10 to 20% slower than unchecked C.
 - **Simple integer loops** should run about 2× slower than unchecked C with block checks, and 5 to 11× slower without them. Block checks are therefore part of the first release backend, not a later optimisation.
 - **Three rows flatter the design.** Count and dot win through library algorithms that C and Rust could also use. The map uses a cheap seeded hash, while Rust's default resists deliberate collisions better. The tree is built once and freed at once, which is the best case for `store`.
-- **Not measured:** x86 run time, tasks, isolates, message copies, io, and scaling across cores. Clang does vectorise the block loops at 256 and 512 bits for x86.
+- **Not measured:** x86 run time, tasks from the compiler, isolates, message copies, io, and scaling across cores. Clang does vectorise the block loops at 256 and 512 bits for x86.
 
 ## Roadmap
 
@@ -1332,7 +1350,7 @@ There is one language, built in order. Every version is the same language with m
 
 ### The runtime under tasks
 
-Tasks run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C.
+Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. A change of its licence to MIT or Apache-2.0, as the user chooses, is in preparation.
 
 | This language says | libratev does |
 |---|---|
@@ -1340,7 +1358,10 @@ Tasks run on [libratev](https://github.com/xuckless/libratev), a C driver that o
 | A cancelled read returns only when the kernel has let go of the buffer | The driver owns every byte the kernel touches, and copies out on request |
 | The bookkeeping under tasks must be trusted as little as possible | Its shared bookkeeping is proved. Its code for each operating system is tested, not proved |
 
-Three things must be settled before 0.3 starts: what the copy costs next to lent buffers, how a cancelled operation maps to a finished one, and what happens on Linux older than 6.10, where it falls back to epoll.
+- **Files** run on the helper threads that waiting calls into C use, and so do name lookups. libratev would block the thread on kqueue and epoll, and has no files on Windows.
+- **Buffers are copied**, never lent to the kernel. Up to 4 KB the difference was inside the spread. At 64 KB lending would save about a third, and it can come later without a change to the language.
+- **Cancelling** calls the operation back and waits for its one answer: cancelled, or what happened. An echo server written by hand in C did this on macOS, clean under the address, undefined-behaviour and thread sanitizers (`experiments/async`).
+- **Linux older than 6.10** gets epoll, which by libratev's own text keeps the same contract. Nothing here has been tried on Linux or Windows.
 
 ### Order inside the real programs
 
@@ -1356,6 +1377,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
 | Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
 | Standard library names and signatures | Draft |
+| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. `await par for`, the count of 64 turns and the five seconds are neither proved nor tried |
 | Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype. Each waits for its version |
 | `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
 | The questions under Open | Undecided |
@@ -1387,7 +1409,8 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | How does a function say that what it is given never pauses? | It is so unless `needs` says `await f`. Assuming the worst put 43 marks on the JSON tool, for callbacks that never pause |
 | Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
 | Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
-| How large do task frames get? | Bounded by the overlay rule and reported per function. The echo server supplies the first real numbers |
+| How large do task frames get? | Bounded by the overlay rule and reported per function. By hand, a session of the echo server with a deadline and a `defer` takes 360 bytes, and a task adds 64. What the compiler reaches is not known yet |
+| Do the tasks of a nursery run on several cores? | No. Only `par for` does, and `await par for` when its body waits |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
 | Which effect does using an open file or socket need? | Only `suspend`, since the parameter shows it. In `examples/echo.wave` this leaves `io.net.listen` on the two functions that do listen |
 | How are packages versioned? | Content hashes and minimum versions, with no solver. A registry waits for a second package author |
@@ -1409,6 +1432,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Do hooks cover a real user interface framework? | Bind one window, one hit test and one audio stream through hooks, and count the C written by hand |
 | Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
+| Does a nursery need a way to end its tasks that is no failure? | Count the errors that the HTTP server of 0.3 declares only for that |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### The evaluation that could kill it
