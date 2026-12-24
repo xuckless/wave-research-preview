@@ -95,3 +95,79 @@ every `let mut` is reported at once.
 Two or three sessions for each row, so the improved compiler may only have been lucky. The jobs are too easy to tell the languages apart:
 nearly everything is right in all three. Times vary by half between equal sessions. Errors on the way were counted only for Wave, so
 they are not compared.
+
+# A harder job: changing a program of 1,100 lines
+
+2026-12-24, the same model and sandbox, 21 sessions, job `change` of `opencode.py`. The agent gets `examples/jq.wave`, 1,171 lines, with
+a mistake planted in it, and `change/CHANGES.md`: six changes, from a bug that is told by its symptom to a new kind of data for objects,
+`try` and `catch`, variables with `reduce`, and `=`, `|=` and `del`. The small programs were too easy to tell anything apart.
+
+264 hidden questions decide. The answers come from the real `jq` 1.7.1, which the sandbox keeps from the agent. 105 of them ask for what
+worked before. `change/questions.py --check` shows that a correct solution gets all 264, and that the unchanged programs get those 105 and
+fail in every other group.
+
+- **Wave** has the guide and the compiler with `context` and `facts`. The guide says what they are for.
+- **plain** is the same without both commands, in the guide and in the compiler.
+- **Rust** is the same program carried over function by function, with the same mistake. The model knows Rust from training and Wave only
+  from the guide, so this says how hard the job is, not which language is better.
+
+| | Right of 264, for each session | Seconds | Calls | Compile errors shown | Output tokens, thousands |
+|---|---|---|---|---|---|
+| Wave | 264, 264, 264, 264, 263 | 754, 1029, 886, 976, 754 | 135, 145, 151, 131, 130 | 76, 46, 56, 21, 44 | 134, 133, 157, 140, 125 |
+| plain | 261, 264, 263, 264, 264 | 705, 1016, 890, 687, 854 | 67, 116, 138, 90, 88 | 49, 30, 50, 45, 66 | 95, 148, 129, 122, 116 |
+| Rust | 264, 264, 262, 264, 264 | 726, 656, 718, 525, 854 | 55, 62, 65, 65, 75 | 2, 1, 0, 1, 1 | 110, 130, 105, 95, 129 |
+
+Nothing that worked before broke in any session.
+
+## Did `context` and `facts` help?
+
+**No benefit was seen, and they were hardly used.** Two of five sessions asked `context`, once each. One asked `facts`, twice, and one of
+those calls was wrong. The other three used neither, though the guide speaks of them. The model reads the whole file at the start, and
+1,171 lines fit. Sessions with the commands made more calls, 138 against 100 on average, but two calls cannot explain that. So this does
+not measure whether the answers are any good, only that this model does not ask at this size. A file too large to read at once would.
+
+## Wave against Rust
+
+All arms are near the top, so the score tells nothing apart. The way there does: about 48 compile errors a session in both Wave arms
+against one in Rust, and half as many calls in Rust. Time differs less, 830 and 880 seconds against 696, and the ranges overlap.
+
+## What cost it time, and what was fixed
+
+Ownership around closures was named in most sessions: the answers go to a function that is passed down. After that came names, `with`, and `{` in a text.
+
+- **One mistake, many errors.** A pattern name that was taken also gave wrong counts and types further on. It is now reported once.
+- **Wrong causes.** Moving out of a `match` that only lends said that the parameter should be taken by `move`. A type of the program
+  that hides a function of the library was not named. `try f() catch …` said that `catch` handles one call, and that nothing after it runs.
+- **Advice that was missing**: a semicolon, `v[1..]`, `type a = b`, a statement as an arm, a signature on a closure, `t?` where `option[t]` was
+  meant and the other way round, a value moved on one path, `none` without a type, and two closures of one call that change one variable.
+- **The guide** now says each of these, and how to write `{` in a text.
+
+## The same again, with these fixed
+
+Six more sessions, only Wave with both commands. These are not part of the table above.
+
+| | Right of 264 | Seconds | Calls | Compile errors shown |
+|---|---|---|---|---|
+| Wave, improved | 263, 264, 257, 264, 260, 259 | 831, 1263, 655, 620, 1105, 741 | 67, 102, 94, 127, 114, 77 | 19, 19, 56, 21, 61, 28 |
+
+- **Fewer errors and calls, less surely.** On average 34 errors against 49, and 97 calls against 138. The ranges of the errors overlap, and
+  part of the drop is only that one mistake is now counted once. `E0312` was in all ten earlier Wave and plain sessions and in two of these six.
+- **Not faster**: 869 seconds against 880.
+- **The score is lower**: 261.2 against 263.8. In three of the six, the text of a caught failure is printed with bare quotes, which is not
+  JSON. In `jq.wave` a `text` holds what stands between the quotes, still escaped, and they put a plain message there. One plain session did
+  the same before. The nearest thing that was changed is the guide's line on `{` in a text. Three of six against one of ten may be chance, but
+  that is not shown.
+- Neither command was used by any of the six.
+
+Two more messages were changed after these sessions, so no session has seen them: a `catch` that gives no value, and `|` at the start of a line.
+
+## What this does not show
+
+- Five sessions for each row. A difference of a few points or of 100 seconds is within the spread.
+- One model and one program. `jq` is well known, so some of the answers may come from memory.
+- One question was taken out after the first three sessions, for all arms: `del(.[5], .[-7])`, where `CHANGES.md` can be read in two ways.
+  All three had missed it. The first three were scored again without it.
+- The Rust program and the correct solution in Wave were written by the author of the questions. There is no correct solution in Rust, but
+  four sessions got all 264.
+- Other work ran on the same machine, so seconds are rough.
+- No session tried to read this repository or used the web. One looked for `jq` and did not find it. Several wrote to `/tmp`, which was denied.
