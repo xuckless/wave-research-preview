@@ -176,7 +176,8 @@ pub struct Emit<'a> {
     locals: &'a [Local],
     /// The parameters' types, where a function type knows what it can really fail with.
     param_types: Vec<Ty>,
-    olds: HashMap<*const Ex, (String, Ty)>,
+    /// The copy that each `old` of a clause names, its type and its C type.
+    olds: HashMap<*const Ex, (String, Ty, String)>,
     bodies: Vec<Body>,
     scopes: Vec<Scope<'a>>,
     state: State,
@@ -404,8 +405,7 @@ impl<'a> Emit<'a> {
                     one => vec![one],
                 };
                 let params = f.params.iter().map(|(m, t)| (*m, self.plain(t))).collect();
-                let mode = if f.mode == Mode::Move { Mode::Move } else { Mode::Read };
-                Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode, params, ret: self.plain(&f.ret), fails, needs: None }))
+                Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: Mode::Read, params, ret: self.plain(&f.ret), fails, needs: None }))
             }
             Ty::Param(_) | Ty::Int(_) | Ty::Never => ty.clone(),
         }
@@ -484,12 +484,6 @@ impl<'a> Emit<'a> {
         let called = match &e.kind {
             ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if !module.is_empty() && !self.fns.contains_key(&(module.as_str(), name.as_str())) => {
                 library::row(module, name, types.first()).is_none().then(|| format!("`{module}.{name}`"))
-            }
-            ExKind::Closure { body, .. } => {
-                let (mut parts, mut old) = (Vec::new(), false);
-                body.parts(&mut parts);
-                parts.into_iter().for_each(|p| p.walk(&mut |x| old |= matches!(x.kind, ExKind::Old(_))));
-                old.then(|| "`old` inside a closure".into())
             }
             _ => None,
         };
@@ -637,7 +631,7 @@ impl<'a> Emit<'a> {
             self.state.dead = false;
             let ((), after) = self.nested(|cx| {
                 cx.scoped(true, |cx| cx.afterwards(f, &ensures, &sig));
-                for (name, ty) in cx.olds.clone().into_values() {
+                for (name, ty, _) in cx.olds.clone().into_values() {
                     let drop = cx.drop_of(&ty, &name);
                     cx.line(drop);
                 }
@@ -674,7 +668,7 @@ impl<'a> Emit<'a> {
             let (name, c) = (self.name("old"), self.variable_type(&got.ty, How::Own));
             ahead.push_str(&format!("{c} {name};\n"));
             self.line(format!("{name} = {};", got.c));
-            self.olds.insert(e, (name, got.ty));
+            self.olds.insert(e, (name, got.ty, c));
         }
         self.clause = false;
         ahead
@@ -1181,7 +1175,6 @@ fn checks_types(f: &Func) -> bool {
 fn no_type(ty: &Ty) -> Option<String> {
     match ty {
         Ty::Named(n, args) => if NO_TYPE.contains(&n.as_str()) { Some(format!("the type `{ty}`")) } else { args.iter().find_map(no_type) },
-        Ty::Fn(f) if f.mode == Mode::Move => Some("a `move fn`".into()),
         Ty::Fn(f) => f.params.iter().map(|p| &p.1).chain([&f.ret]).find_map(no_type),
         Ty::Param(_) | Ty::Int(_) | Ty::Never => None,
     }

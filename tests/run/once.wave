@@ -92,3 +92,44 @@ test "an errdefer runs until what it takes is gone" {
     _ = catch undo(mut log, 2)
     assert log == "naa"
 }
+
+fn hold(f: move fn(i64) -> string, n: i64) -> string needs { f } {
+    if n == 0 { return f(0) }
+    hold(move f, n - 1)
+}
+
+iter fn three() -> i64 needs {} { for i in 0..3 { yield i } }
+
+test "it may be chosen, handed down, and made in every round" {
+    let c = len("a") == 1
+    let x = "x"
+    let y = "y"
+    let g: move fn() -> string needs { alloc } = if c { fn[move x]() { "{x}{len(y)}" } } else { fn[move x]() { x } }
+    assert run(move g) == "x1"
+    let z = "z"
+    assert hold(fn[move z](n: i64) { "{z}{n}{y}" }, 5) == "z0y"
+    var out = ""
+    for i in three() {
+        let t = "{i}"
+        append(mut out, run(fn[move t]() { "{t}{y}" }))
+        let k = "k"
+        append(mut out, run(fn[move k]() { "{k}{i}" }))
+    }
+    assert out == "0yk01yk12yk2"
+}
+
+type other = enum { other }
+
+fn try_once(f: move fn(i64) -> i64 fails broken | other, n: i64) -> i64 fails broken | other needs { f } { try f(n) }
+
+test "one that fails less stands in for it" {
+    let c = len("a") == 1
+    let m = 7
+    let less: fn(i64) -> i64 fails broken needs {} = fn(n: i64) {
+        if n == 5 { fail broken }
+        n + m
+    }
+    let f: move fn(i64) -> i64 fails broken | other needs {} = if c { less } else { fn(n: i64) { n } }
+    let got = try_once(move f, 4) catch e { 0 }
+    assert got == 11
+}

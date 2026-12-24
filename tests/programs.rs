@@ -160,9 +160,7 @@ fn wave(program: &str) -> PathBuf {
 /// Programs that are correct and use something of 0.2 that has no C yet, with the first thing that is refused for it.
 const UNBUILT: &[(&str, &str)] = &[
     ("examples/usage", "the type `dyn[filter]`"),
-    ("tests/run/audit_old", "`old` inside a closure"),
     ("tests/run/dyn", "the type `dyn[shape]`"),
-    ("tests/run/once", "a `move fn`"),
 ];
 
 fn is_built(p: &Path) -> bool {

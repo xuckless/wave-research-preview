@@ -103,7 +103,7 @@ impl<'a> Emit<'a> {
                 self.data.push_str(&format!("static string {name} = {{{}}};\n", text(s)));
                 format!("(&{name})")
             }
-            ExKind::Closure { params, body, .. } => self.closure(params, body, want),
+            ExKind::Closure { captures, params, body, .. } => self.closure(captures, params, body, want),
             ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
                 (Some(f), Ty::Fn(to)) => {
                     let (name, from) = self.instance(f, &[], &[], false);
@@ -257,9 +257,9 @@ impl<'a> Emit<'a> {
                 let (from, c) = (from.clone(), self.c(&got.ty));
                 let call = if from.pointer { "f(0, depth" } else { "f.call(f.env, depth" };
                 let thunk = self.bridge(&Signature::of_type(&from), &format!("{c} f = *({c} *)env; "), call, to);
-                let env = self.pointer(got);
-                let c = self.c(want);
-                format!("(({c}){{{thunk}, {env}}})")
+                let (env, star) = (self.room("bridged", &c), if let Form::Pointer = got.form { "*" } else { "" });
+                self.line(format!("{env} = {star}{};", got.c));
+                format!("(({}){{{thunk}, &{env}}})", self.c(want))
             }
             (Ty::Named(n, inner), _) if n == "box" => {
                 let inner = inner[0].clone();
@@ -639,8 +639,13 @@ impl<'a> Emit<'a> {
                 got
             }
             ExKind::Old(a) => {
-                let (name, ty) = self.olds[&(&**a as *const Ex)].clone();
-                if int_range(&ty).is_some() { small(name, ty) } else { self.lent(name, ty) }
+                let (name, ty, c) = self.olds[&(&**a as *const Ex)].clone();
+                let place = self.reach(self.bodies.len() - 1, 0, &name, &c);
+                match int_range(&ty) {
+                    None => self.lent(place, ty),
+                    // Kept as wide as the clause counts, which a closure in it does not.
+                    Some(_) => small(if self.clause { place } else { format!("fit_{}({place}, {})", number(&ty), at(e.at)) }, ty),
+                }
             }
             ExKind::Return(v) => {
                 let Signature { ret, how, .. } = self.bodies.last().unwrap().sig.clone();
@@ -957,8 +962,9 @@ impl<'a> Emit<'a> {
 
     // ---- functions
 
-    /// Writes the closure as a function of its own, and returns it with a pointer to what it uses from here.
-    fn closure(&mut self, params: &'a [usize], body: &'a Block, want: &Ty) -> String {
+    /// Writes the closure as a function of its own, and returns it with a pointer to what it uses from here. What is moved
+    /// in waits there for the one call, which takes it over. So a `move fn` needs no room of its own and nothing drops it.
+    fn closure(&mut self, captures: &'a [(Mode, usize)], params: &'a [usize], body: &'a Block, want: &Ty) -> String {
         let Ty::Fn(f) = want else { unreachable!("a closure is a function") };
         if self.state.dead {
             return "0".into();
@@ -969,13 +975,22 @@ impl<'a> Emit<'a> {
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let mut list = String::new();
+        let moved: Vec<(usize, String)> = captures.iter().filter(|c| c.0 == Mode::Move).map(|c| (c.1, self.local(c.1))).collect();
+        let (given, inner) = params.split_at(sig.params.len());
         let code = self.body(sig.clone(), "depth", |cx| {
-            list = cx.receive(&sig.params, params);
+            list = cx.receive(&sig.params, given);
+            for ((_, from), to) in moved.iter().zip(inner) {
+                let (ty, field) = (cx.local_type(*to), format!("{}_{to}", cx.locals[*to].name));
+                let declared = format!("{} {field};", cx.c(&ty));
+                cx.bodies.last_mut().unwrap().captures.push((declared, from.clone()));
+                cx.bind(*to, &format!("env->{field}"), cx.scopes.len() - 1);
+            }
             let v = cx.block(body, &sig.ret, sig.how);
             cx.give(&v);
         });
         let captures = self.bodies.pop().unwrap().captures;
         (self.state, self.clause) = (before, clause);
+        moved.iter().for_each(|m| self.state.live[m.0] = false);
         let (first, env) = self.surroundings(&name, captures);
         self.function(&format!("static {ret} {name}(void *env_, int64_t depth{list})"), &format!("{first}{ret} ret;\n{code}return ret;\n"));
         format!("(({}){{{name}, {env}}})", self.c(want))
@@ -989,12 +1004,17 @@ impl<'a> Emit<'a> {
         let c = format!("struct {name}_env");
         let (fields, values): (Vec<String>, Vec<String>) = captures.into_iter().unzip();
         self.functions.push_str(&format!("{c} {{ {} }};\n", fields.join(" ")));
-        // A closure may outlive the block that makes it, so this belongs to the whole function.
-        let (home, here) = (self.home(), format!("{name}_here"));
-        self.bodies[home].ahead.push_str(&format!("{c} {here};\n"));
-        let here = self.reach(self.bodies.len() - 1, home, &here, &c);
+        let here = self.room("here", &c);
         self.line(format!("{here} = ({c}){{{}}};", values.join(", ")));
         (format!("{c} *env = env_;\n"), format!("&{here}"))
+    }
+
+    /// A new variable for what a function value points to. It may outlive the block and the statement that make it, so
+    /// this lasts as long as the whole function.
+    fn room(&mut self, hint: &str, c: &str) -> String {
+        let (home, name) = (self.home(), self.name(hint));
+        self.bodies[home].ahead.push_str(&format!("{c} {name};\n"));
+        self.reach(self.bodies.len() - 1, home, &name, c)
     }
 
     // ---- `access fn` and `iter fn`
@@ -1127,7 +1147,9 @@ impl<'a> Emit<'a> {
         }
         let (target, sig) = match callee {
             Callee::Value(f) => {
-                let ExKind::Local(i) = f.kind else { unreachable!("only a named function is called") };
+                // A `move fn` is moved into its call.
+                let named = if let ExKind::Move(f) = &f.kind { f } else { f };
+                let ExKind::Local(i) = named.kind else { unreachable!("only a named function is called") };
                 let ty = self.local_type(i);
                 let Ty::Fn(t) = &ty else { unreachable!("a function") };
                 let sig = Signature::of_type(t);
