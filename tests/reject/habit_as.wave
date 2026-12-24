@@ -1,0 +1,2 @@
+// E0002 a conversion is written like a call
+fn f(n: u8) -> i64 needs {} { n as i64 + 1 }

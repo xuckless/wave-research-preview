@@ -1,0 +1,2 @@
+fn g() needs {} { }
+fn f() needs {} { g() }

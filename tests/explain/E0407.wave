@@ -1,0 +1,4 @@
+access fn f(a: mut i64) -> mut i64 from a needs {} {
+    yield mut a
+    a += 1
+}

@@ -1,0 +1,2 @@
+type p = struct { x: i64 }
+fn f() -> p needs {} { p(x: 1) }

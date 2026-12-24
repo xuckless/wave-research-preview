@@ -4,4 +4,4 @@ fn f() needs {} {
     let g: move fn() needs {} = fn() { _ = n + 1 }
     h(move g, mut n)
 }
-fn h(g: move fn(), n: mut i64) needs { g } { g() }
+fn h(g: move fn(), n: mut i64) needs { g } { await g() }

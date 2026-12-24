@@ -1,9 +1,9 @@
 // `move fn`: takes what it needs, and is called exactly once.
 import fs
 
-fn run(f: move fn() -> string) -> string needs { f } { f() }
+fn run(f: move fn() -> string) -> string needs { f } { await f() }
 
-fn either(c: bool, f: move fn(string), g: move fn(string)) needs { f, g } {
+fn either(c: bool, f: move fn(string) needs { alloc }, g: move fn(string) needs {}) needs { alloc } {
     if c {
         f("f")
         g("g")
@@ -16,11 +16,11 @@ fn either(c: bool, f: move fn(string), g: move fn(string)) needs { f, g } {
 fn later(f: move fn() -> string) -> string needs { f } {
     let once: move fn() needs {} = fn() { }
     once()
-    run(move f)
+    await run(move f)
 }
 
 fn finish(f: move fn(), fast: bool) needs { f } {
-    defer f()
+    defer await f()
     if fast { return }
 }
 
@@ -47,19 +47,19 @@ test "each is called once" {
     assert n == 2
 }
 
-fn close_later(f: move file) needs {} {
-    run_unit(fn[move f]() { fs.close(move f) })
+fn close_later(f: move file) needs { suspend } {
+    await run_unit(fn[move f]() { await fs.close(move f) })
 }
 
-fn run_unit(f: move fn()) needs { f } { f() }
+fn run_unit(f: move fn()) needs { f } { await f() }
 
-fn plain_too(f: fn()) needs { f } { run_unit(f) }
+fn plain_too(f: fn()) needs { f } { await run_unit(f) }
 
-fn closes(f: move file) needs {} { defer fs.close(move f) }
+fn closes(f: move file) needs { suspend } { defer await fs.close(move f) }
 
-fn closes_inside(f: move file) needs {} {
+fn closes_inside(f: move file) needs { suspend } {
     {
-        defer fs.close(move f)
+        defer await fs.close(move f)
         _ = 1 + 1
     }
 }
@@ -91,4 +91,13 @@ test "an errdefer runs until what it takes is gone" {
     assert log == "naa"
     _ = catch undo(mut log, 2)
     assert log == "naa"
+}
+
+test "a closure may defer something that has an effect" {
+    var log = ""
+    run_unit(fn[mut log]() {
+        defer append(mut log, "b")
+        append(mut log, "a")
+    })
+    assert log == "ab"
 }

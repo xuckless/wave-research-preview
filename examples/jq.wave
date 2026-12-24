@@ -360,7 +360,7 @@ fn order_text(a: str, b: str) -> i64 needs { alloc }
 
 fn order_of[t: order](a: t, b: t) -> i64 needs {} { if a < b { -1 } else if a > b { 1 } else { 0 } }
 
-fn order_lists[t](a: slice[t], b: slice[t], each: fn(t, t) -> i64) -> i64 needs { each } {
+fn order_lists[t](a: slice[t], b: slice[t], each: fn(t, t) -> i64 needs { alloc }) -> i64 needs { alloc } {
     for i in 0..min(len(a), len(b)) {
         let first = each(a[i], b[i])
         if first != 0 { return first }
@@ -927,7 +927,7 @@ fn read_entry(r: mut reader) -> entry fails syntax_err needs { alloc } {
 // ---- Answering
 // A query may give many answers. Each is lent to `out`, so nothing is copied on the way.
 
-fn answer(q: query, v: json, out: mut fn(json) fails query_err) fails query_err needs { alloc, out } {
+fn answer(q: query, v: json, out: mut fn(json) fails query_err needs { alloc, io.term }) fails query_err needs { alloc, io.term } {
     match q {
         here => try out(v),
         always(x) => try out(x),
@@ -954,7 +954,7 @@ fn answer(q: query, v: json, out: mut fn(json) fails query_err) fails query_err 
     }
 }
 
-fn answer_join(o: op, a: query, b: query, v: json, out: mut fn(json) fails query_err) fails query_err needs { alloc, out } {
+fn answer_join(o: op, a: query, b: query, v: json, out: mut fn(json) fails query_err needs { alloc, io.term }) fails query_err needs { alloc, io.term } {
     match o {
         op_pipe => try answer(a, v, fn[mut out](x: json) { try answer(b, x, mut out) }),
         op_comma => {
@@ -973,7 +973,7 @@ fn answer_join(o: op, a: query, b: query, v: json, out: mut fn(json) fails query
 }
 
 // One object for each way to choose an answer for every entry.
-fn answer_object(entries: slice[entry], v: json, made: move vec[member], out: mut fn(json) fails query_err) fails query_err needs { alloc, out } {
+fn answer_object(entries: slice[entry], v: json, made: move vec[member], out: mut fn(json) fails query_err needs { alloc, io.term }) fails query_err needs { alloc, io.term } {
     if len(entries) == 0 { return try out(object(without_doubles(move made))) }
     try answer(entries[0].name, v, fn[mut out](k: json) {
         try answer(entries[0].value, v, fn[mut out](x: json) {
@@ -1110,13 +1110,13 @@ fn write_break(out: mut string, how: layout, depth: i64) needs { alloc } {
 
 // ---- The program
 
-fn load(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
-    var f = try fs.open(path)
-    defer fs.close(move f)
-    try fs.read_all(mut f)
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
 }
 
-fn answer_all(q: query, src: move string, how: layout, print: mut fn(str)) fails syntax_err | query_err needs { alloc, print } {
+fn answer_all(q: query, src: move string, how: layout, print: mut fn(str) needs { alloc, io.term }) fails syntax_err | query_err needs { alloc, io.term } {
     var r = reader_of(move src)
     for v in try values(mut r) {
         try answer(q, v, fn[mut print](x: json) { print(written(x, how)) })
@@ -1127,7 +1127,7 @@ const bad_usage: u8 = 2
 const bad_query: u8 = 3
 const bad_input: u8 = 5
 
-pub fn main(args: vec[string]) -> u8 needs { io.fs.read, io.term, alloc } {
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
     let how = if len(args) > 1 and args[1] == "-c" { compact } else { indented }
     let first = if how == compact { 2 } else { 1 }
     if len(args) != first + 2 {
@@ -1138,7 +1138,7 @@ pub fn main(args: vec[string]) -> u8 needs { io.fs.read, io.term, alloc } {
         match e { misread(_, col, why) => term.print_error("query, column {col}: {why}") }
         return bad_query
     }
-    let src = load(args[first + 1]) catch e {
+    let src = await load(args[first + 1]) catch e {
         term.print_error("cannot read {args[first + 1]}: {e}")
         return bad_usage
     }
@@ -1154,7 +1154,7 @@ pub fn main(args: vec[string]) -> u8 needs { io.fs.read, io.term, alloc } {
 
 // ---- Tests
 
-fn try_out(q: str, src: str) -> string needs { alloc } {
+fn try_out(q: str, src: str) -> string needs { alloc, io.term } {
     var out = ""
     let parsed = parse_query(copy q) catch e {
         return match e { misread(_, col, why) => "query {col}: {why}" }
@@ -1168,7 +1168,7 @@ fn try_out(q: str, src: str) -> string needs { alloc } {
     copy trim(out)
 }
 
-fn expect_all(cases: slice[array[string, 3]]) needs { alloc } {
+fn expect_all(cases: slice[array[string, 3]]) needs { alloc, io.term } {
     for c in cases { assert try_out(c[0], c[1]) == c[2] }
 }
 

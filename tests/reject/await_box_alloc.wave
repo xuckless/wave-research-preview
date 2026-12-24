@@ -1,0 +1,2 @@
+// E0502 a frame on the heap is allocated
+fn f(g: fnptr() needs { suspend }) needs { suspend } { await box g() }

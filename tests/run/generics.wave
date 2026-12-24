@@ -38,29 +38,29 @@ fn grown[t: order](node: move tree[t], x: move t) -> tree[t] needs { alloc } {
         },
     }
 }
-fn walk[t: any](node: tree[t], f: mut fn(t)) needs { f } {
+fn walk[t: any](node: tree[t], f: mut fn(t)) needs { alloc, f } {
     match node {
         leaf => {},
         branch(l, v, r) => {
-            walk(l, mut f)
-            f(v)
-            walk(r, mut f)
+            await box walk(l, mut f)
+            await f(v)
+            await box walk(r, mut f)
         },
     }
 }
 
 fn apply[t, u](xs: slice[t], f: fn(t) -> u) -> vec[u] fails f needs { alloc, f } {
     var out = vec.new[u]()
-    for x in xs { push(mut out, try f(x)) }
+    for x in xs { push(mut out, try await f(x)) }
     move out
 }
 fn count_if[t: any](xs: slice[t], f: fn(t) -> bool) -> i64 needs { f } {
     var n = 0
-    for x in xs { if f(x) { n += 1 } }
+    for x in xs { if await f(x) { n += 1 } }
     n
 }
 fn each_pair(xs: mut slice[i64], f: mut fn(mut i64, i64)) needs { f } {
-    for i in 0..len(xs) { f(mut xs[i], i) }
+    for i in 0..len(xs) { await f(mut xs[i], i) }
 }
 fn strict(n: i64) -> i64 fails oops needs {} { if n > 2 { fail small(n) }
     n * 2 }

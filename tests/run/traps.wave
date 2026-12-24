@@ -41,7 +41,7 @@ fn forever(n: i64) -> i64 needs {} { forever(n + 1) + 1 }
 fn even(n: i64) -> bool needs {} { if n == 0 { true } else { odd(n - 1) } }
 fn odd(n: i64) -> bool needs {} { if n == 0 { false } else { even(n - 1) } }
 
-fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(f(x)) }
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { await f(await f(x)) }
 
 fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     let big = 9223372036854775807

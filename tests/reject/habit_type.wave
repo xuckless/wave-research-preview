@@ -1,0 +1,2 @@
+// E0101 names of types are written in small letters
+fn f(v: Vec[String]) -> i64 needs {} { len(v) }

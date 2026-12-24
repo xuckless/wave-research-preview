@@ -182,3 +182,14 @@ python3 experiments/jq/time.py /tmp/jq-wave /tmp/big.json
 python3 experiments/jq/compare.py 60 1 /tmp/jq-wave       # seconds, seed
 python3 experiments/jq/floats.py /tmp/jq-wave
 ```
+
+## After `await` came to file io
+
+`SPEC.md` writes a call to a passed function for the worst case, `try await f(x)`, and a recursive one needs `await box`. The
+tool was written before the checker knew that. It then reported 43 places here, one after the other: 36 `E0701`, 6 `E0703` and
+1 `E0502`. All 43 went away with the change the compiler itself offered. `main` was left, since more authority is a person's
+decision.
+
+None of those callbacks ever pauses, so the marks say nothing. The type can say it too, by listing its effects without
+`suspend`, and the tool does that: 12 lines changed and no `await` outside file io. The price is that `answer` and five others
+now declare `io.term`, though only their caller prints. **There is no way to say "whatever `f` needs, but it does not pause".**

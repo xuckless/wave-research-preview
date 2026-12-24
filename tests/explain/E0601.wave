@@ -1,0 +1,3 @@
+fn f(a: i64) -> i64 needs {}
+    requires a < 2
+{ a }

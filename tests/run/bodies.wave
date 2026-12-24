@@ -34,7 +34,7 @@ fn describe(s: str) -> string needs { alloc } {
 }
 
 fn apply[t](v: mut vec[t], f: fn(t) -> t) fails f needs { f } {
-    for i in 0..len(v) { v[i] = try f(v[i]) }
+    for i in 0..len(v) { v[i] = try await f(v[i]) }
 }
 
 fn total(v: slice[i64]) -> i64 needs {} {
@@ -44,7 +44,7 @@ fn total(v: slice[i64]) -> i64 needs {} {
 }
 
 fn each[t](v: slice[t], f: mut fn(t)) needs { f } {
-    for x in v { f(x) }
+    for x in v { await f(x) }
 }
 
 fn sorted(points: move vec[point]) -> vec[point] needs {} {

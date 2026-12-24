@@ -25,6 +25,10 @@ Wave (working name) is a programming language for agents to write and people to 
 cargo test                          # everything
 cargo run -- check FILE             # check, then run its examples and tests
 cargo run -- run FILE [ARGS]        # check, then run main
+cargo run -- check --json FILE      # one record per finding; --fix applies the mechanical fixes
+cargo run -- explain CODE           # the rule, a refused program and an accepted one
+cargo run -- fmt FILE               # the one layout
+cargo run -- edit FILE              # definition edits, as JSON on stdin
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed

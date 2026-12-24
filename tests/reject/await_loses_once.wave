@@ -1,0 +1,5 @@
+// E0402 the task may be cancelled in g, and h is then never called
+fn f(g: move fn(), h: move fn()) needs { g, h } {
+    await g()
+    await h()
+}

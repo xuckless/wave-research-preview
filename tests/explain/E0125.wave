@@ -1,0 +1,3 @@
+interface next { fn next(a: self) -> i64 needs {} }
+impl next for i64 { fn next(a: i64) -> i64 needs {} { a + 1 } }
+fn f() -> dyn[next] needs { alloc } { dyn[next](1) }

@@ -26,9 +26,9 @@ fn many(a: str, n: i64) -> vec[string] needs { alloc } { var v = vec.new[string]
     move v }
 fn eat[t: show](log: mut string, x: move t) needs { alloc } { note(mut log, "ate {x}") }
 fn pass[t](_n: i64, x: move t) -> t needs {} { move x }
-fn each[t: any](v: slice[t], f: mut fn(t)) needs { f } { for x in v { f(x) } }
+fn each[t: any](v: slice[t], f: mut fn(t)) needs { f } { for x in v { await f(x) } }
 fn made[t](n: i64, f: fn(i64) -> t) -> vec[t] fails f needs { alloc, f } { var v = vec.new[t]()
-    for i in 0..n { push(mut v, try f(i)) }
+    for i in 0..n { push(mut v, try await f(i)) }
     move v }
 fn risky(n: i64) -> string fails e1 needs { alloc } { if n % 3 == 1 { fail bad("r{n}") }
     if n % 5 == 4 { fail odd(n) }

@@ -1,0 +1,2 @@
+import fs
+fn f(path: str) -> file fails fs_err needs { suspend, io.fs.read } { try await fs.open(path) }

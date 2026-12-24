@@ -1,0 +1,2 @@
+// E0703 nobody knows which function it is
+fn f(g: fnptr() needs { suspend }) needs { suspend } { await g() }

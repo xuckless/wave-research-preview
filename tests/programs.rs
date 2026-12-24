@@ -1,7 +1,12 @@
 //! Every program under `tests/` and `examples/`, through the built `wave` command.
 
+#[path = "../src/json.rs"]
+mod json;
+
+use json::{Json, map, text};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn programs(dir: &str) -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
@@ -39,7 +44,7 @@ fn later_examples_are_refused_as_later() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    let all = ["tests/run", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some(check(&p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display()))).collect());
 }
 
@@ -62,16 +67,145 @@ fn remarks_are_made_where_due() {
         let src = std::fs::read_to_string(&p).unwrap();
         let word = src.split_whitespace().nth(1).unwrap().to_string();
         let (ok, text) = check(&p);
-        let right = if word == "nothing" { text.is_empty() } else { !text.is_empty() && text.lines().all(|l| l.contains(&format!(": {word} "))) };
+        let right = if word == "nothing" { text.is_empty() } else { !text.is_empty() && text.lines().filter(|l| !l.starts_with(' ')).all(|l| l.contains(&format!(": {word} "))) };
         (!ok || !right).then(|| format!("{}: wanted {word}, got: {text}", p.display()))
     });
     report(wrong.collect());
 }
 
+/// What `--fix` may do without asking leaves the program without the error, and without a new one.
+#[test]
+fn mechanical_fixes_cure_what_they_are_for() {
+    let mut cured = 0;
+    let wrong = programs("tests/reject").into_iter().filter_map(|p| {
+        let records = |p: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(p)).1;
+        let before = records(&p);
+        let safe = |l: &&str| l.contains(r#""class": "mechanical""#);
+        let left = before.lines().filter(|l| l.contains(r#""code": "E"#) && !safe(l)).count();
+        if before.lines().filter(safe).count() == 0 {
+            return None;
+        }
+        cured += 1;
+        let copy = copy(&p, "fixed");
+        let (ok, _) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--fix"]).arg(&copy));
+        let after = records(&copy);
+        (ok != (left == 0) || after.lines().filter(safe).count() > 0 || after.lines().count() > left).then(|| format!("{}: {before}became\n{after}", p.display()))
+    });
+    report(wrong.collect());
+    assert!(cured > 9, "only {cured} programs have a mechanical fix");
+}
+
+/// A copy of a program that a test may change.
+fn copy(of: &Path, purpose: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose);
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join(of.file_name().unwrap());
+    std::fs::copy(of, &to).unwrap();
+    to
+}
+
+fn edit(path: &Path, request: &str) -> Json {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_wave")).arg("edit").arg(path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    run.stdin.take().unwrap().write_all(request.as_bytes()).unwrap();
+    let out = run.wait_with_output().unwrap();
+    let reply = Json::read(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(reply.get("done"), Some(&Json::Bool(out.status.success())));
+    reply
+}
+
+fn items(of: Option<&Json>) -> &[Json] {
+    if let Some(Json::List(items)) = of { items } else { panic!("not a list: {of:?}") }
+}
+
+/// Operations on `tests/edit/bank.wave`, and what is wrong with them, or the file they make of it. In a request `BASE` is
+/// the hash of the file, `PAY`, `AREA`, `ACCOUNT` and `SUMS` are those of definitions, and `OLD` is one of nothing.
+const EDITS: &[(&str, Result<&str, &str>)] = &[
+    (r#"{"base": "BASE", "ops": []}"#, Ok("bank.wave")),
+    (r#"{"base": "BASE", "ops": [
+        {"op": "replace_body", "def": "bank.pay", "expect": "PAY", "text": "if n>9{return}\na.cents-=n // all of it"},
+        {"op": "replace_text", "def": "bank.shape for square.area", "expect": "AREA", "old": "s.side * 1", "new": "s.side*s.side"},
+        {"op": "replace_text", "def": "bank.account", "expect": "ACCOUNT", "old": "cents: i64", "new": "cents:i64,name:string"},
+        {"op": "replace_text", "def": "bank.account", "expect": "ACCOUNT", "old": "type account", "new": "type  account"},
+        {"op": "replace_body", "def": "bank.test \"sums\"", "expect": "SUMS", "text": "assert 1+1==2"},
+        {"op": "remove_import", "name": "term"}, {"op": "add_import", "name": "fs"}]}"#, Ok("bank.txt")),
+    ("nonsense", Err("a request is")),
+    (r#"{"base": "OLD", "ops": []}"#, Err("`base` is not the hash")),
+    (r#"{"ops": []}"#, Err("`base` is not the hash")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.pay", "expect": "OLD", "text": ""}]}"#, Err("has changed since")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.pay", "text": ""}]}"#, Err("needs `expect`")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.pay", "expect": "PAY", "text": "a.cents -="}]}"#, Err("does not parse")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.pay", "expect": "PAY", "text": "}\nfn more() needs {} {"}]}"#, Err("neither add nor remove")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.account", "expect": "ACCOUNT", "text": ""}]}"#, Err("has no body")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_text", "def": "bank.pay", "expect": "PAY", "old": "n", "new": "m"}]}"#, Err("times in `bank.pay`, not once")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_text", "def": "bank.pay", "expect": "PAY", "old": "nothing", "new": "m"}]}"#, Err("stands 0 times")),
+    (r#"{"base": "BASE", "ops": [
+        {"op": "replace_body", "def": "bank.pay", "expect": "PAY", "text": ""},
+        {"op": "replace_text", "def": "bank.pay", "expect": "PAY", "old": "-=", "new": "+="}]}"#, Err("change the same text")),
+    // The first is fine, and is not made either.
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.pay", "expect": "PAY", "text": ""}, {"op": "add_import", "name": "term"}]}"#, Err("already imported")),
+    (r#"{"base": "BASE", "ops": [{"op": "remove_import", "name": "fs"}]}"#, Err("is not imported")),
+    (r#"{"base": "BASE", "ops": [{"op": "replace_body", "def": "bank.gone", "expect": "PAY", "text": ""}]}"#, Err("not exactly one `bank.gone`")),
+    (r#"{"base": "BASE", "ops": [{"op": "rename", "def": "bank.pay"}]}"#, Err("no operation `rename`")),
+];
+
+#[test]
+fn edits_are_made_whole_or_not_at_all() {
+    let bank = wave("tests/edit/bank");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    // A stale request is how an agent learns the hashes.
+    let names = [("PAY", "bank.pay"), ("AREA", "bank.shape for square.area"), ("ACCOUNT", "bank.account"), ("SUMS", "bank.test \"sums\"")];
+    let ask = Json::List(names.iter().map(|n| map([("def", text(n.1))])).collect());
+    let now = edit(&bank, &map([("base", text("OLD")), ("ops", ask)]).to_string());
+    let hash = |name: &str| items(now.get("defs")).iter().find(|d| d.str("def") == Some(name)).unwrap().str("hash").unwrap().to_string();
+    let wrong = EDITS.iter().filter_map(|(request, want)| {
+        let path = copy(&bank, "edit");
+        let request = names.iter().fold(request.replace("BASE", now.str("base").unwrap()), |r, (short, name)| r.replace(&format!("\"{short}\""), &format!("\"{}\"", hash(name))));
+        let reply = edit(&path, &request);
+        let (file, right) = match want {
+            Ok(file) => (*file, reply.get("why") == Some(&Json::Null)),
+            Err(why) => ("bank.wave", reply.str("why").is_some_and(|w| w.contains(why))),
+        };
+        (!right || read(&path) != read(&bank.with_file_name(file))).then(|| format!("{request}\n{reply}\n{}", read(&path)))
+    });
+    report(wrong.collect());
+}
+
+/// What `check --json` offers is what `edit` takes, once a definition and its hash are filled in, and it cures the error.
+#[test]
+fn offered_fixes_can_be_made_by_edit() {
+    let records = |p: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(p)).1.lines().map(|l| Json::read(l).unwrap()).collect::<Vec<_>>();
+    let mut made = 0;
+    let mut wrong = Vec::new();
+    for p in programs("tests/reject") {
+        let found = records(&p);
+        for d in &found {
+            let same = |all: &[Json]| all.iter().filter(|o| (o.str("code"), o.str("message")) == (d.str("code"), d.str("message"))).count();
+            for f in items(d.get("fixes")).iter().filter(|f| d.str("def").is_some() && !items(f.get("ops")).is_empty()) {
+                let path = copy(&p, "offered");
+                let ops = items(f.get("ops")).iter().map(|op| {
+                    let Json::Map(mut op) = op.clone() else { panic!("{op}") };
+                    if !op.iter().any(|o| o.0 == "def") {
+                        op.extend([("def".to_string(), text(d.str("def").unwrap())), ("expect".to_string(), text(d.str("def_hash").unwrap()))]);
+                    }
+                    Json::Map(op)
+                });
+                let base = edit(&path, "").str("base").unwrap().to_string();
+                let reply = edit(&path, &map([("base", text(base)), ("ops", Json::List(ops.collect()))]).to_string());
+                made += 1;
+                if reply.get("done") != Some(&Json::Bool(true)) || same(&records(&path)) >= same(&found) {
+                    wrong.push(format!("{}: {f}\n{reply}", p.display()));
+                }
+            }
+        }
+    }
+    report(wrong);
+    assert!(made > 45, "only {made} fixes with a change");
+}
+
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/reject", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/explain", "tests/reject", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&p));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -79,15 +213,40 @@ fn both_parsers_agree() {
     report(wrong.collect());
 }
 
+/// Every error code that the source can report.
+fn codes() -> Vec<String> {
+    let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
+    let source: String = files.map(|f| f.unwrap().path()).filter(|p| p.is_file()).map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    let numbers = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
+    let mut codes: Vec<String> = numbers.map(|n| format!("E{n}")).collect();
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// The code or word in the first line of each program: `// CODE why`.
+fn first_words(dir: &str) -> Vec<String> {
+    programs(dir).into_iter().map(|p| std::fs::read_to_string(p).unwrap().split_whitespace().nth(1).unwrap().to_string()).collect()
+}
+
 /// An error code nobody can trigger is either untested or dead.
 #[test]
 fn every_code_has_a_bad_program() {
-    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
-    let tested: String = programs("tests/reject").into_iter().map(|p| read(p).lines().next().unwrap().to_string() + "\n").collect();
-    let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
-    let source: String = files.map(|f| f.unwrap().path()).filter(|p| p.is_file()).map(read).collect();
-    let codes = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
-    report(codes.filter(|c| !tested.contains(&format!("E{c}"))).map(|c| format!("E{c} has no program in tests/reject")).collect());
+    let tested = first_words("tests/reject");
+    report(codes().into_iter().filter(|c| !tested.contains(c)).map(|c| format!("{c} has no program in tests/reject")).collect());
+}
+
+/// The accepted program lies in `tests/explain`, and the refused one comes from the tests of that code.
+#[test]
+fn every_code_is_explained() {
+    let remarks = first_words("tests/remark").into_iter().filter(|w| w != "nothing");
+    let options = OPTIONS.iter().flat_map(|o| o.3).map(|w| w.to_string());
+    let wrong = codes().into_iter().chain(remarks).chain(options).filter_map(|c| {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", &c]));
+        let shown = !c.starts_with('E') || text.contains(&format!("\n// {c} ")) && text.contains(&std::fs::read_to_string(wave(&format!("tests/explain/{c}"))).unwrap());
+        (!ok || !shown).then(|| format!("{c}: {text}"))
+    });
+    report(wrong.collect());
 }
 
 /// Options, a program under `tests/options`, whether it passes, and the code of each remark in order.

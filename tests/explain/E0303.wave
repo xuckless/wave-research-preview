@@ -1,0 +1,6 @@
+fn make() -> string needs {} { " x " }
+fn f() -> i64 needs {} {
+    let made = make()
+    let a = trim(made)
+    len(a)
+}

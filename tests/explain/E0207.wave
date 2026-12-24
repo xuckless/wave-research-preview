@@ -1,0 +1,2 @@
+fn g(s: move string) needs {} { }
+fn f(s: move string, c: bool) needs {} { if c { g(move s) } else { g(move s) } }

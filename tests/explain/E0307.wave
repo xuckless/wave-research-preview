@@ -1,0 +1,6 @@
+type purse = struct { cents: i64, version: i64 }
+access fn cents(p: mut purse) -> mut i64 from p needs {} {
+    yield mut p.cents
+    p.version += 1
+}
+fn f(p: mut purse) -> i64 needs {} { with c = cents(mut p) { copy c } }

@@ -1,0 +1,2 @@
+fn g(a: move string) needs {} { }
+fn f(a: move string) needs {} { g(move a) }

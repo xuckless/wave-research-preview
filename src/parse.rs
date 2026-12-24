@@ -1,7 +1,7 @@
 //! Tokens to tree: recursive descent, two tokens of lookahead, no backtracking.
 
 use crate::ast::*;
-use crate::diag::Diag;
+use crate::diag::{Class, Diag, Edit};
 use crate::lex::{Tok, Token, character, lex};
 
 type Res<T> = Result<T, Diag>;
@@ -36,11 +36,12 @@ struct Parser<'a> {
     toks: Vec<Token>,
     i: usize,
     ids: usize,
+    lists: Vec<Span>,
 }
 
 /// Parses a whole file, and keeps its tokens for the check on later features.
 pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
-    let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0 };
+    let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0, lists: Vec::new() };
     let file = p.file()?;
     Ok((file, p.toks))
 }
@@ -115,7 +116,8 @@ impl Parser<'_> {
             }
             self.newlines();
         }
-        self.eat(close)?;
+        let at = self.eat(close)?;
+        self.lists.push(at);
         Ok(out)
     }
     /// One or more, with `sep` between.
@@ -159,7 +161,7 @@ impl Parser<'_> {
             }
             self.newlines();
         }
-        Ok(File { imports, items })
+        Ok(File { lists: std::mem::take(&mut self.lists), imports, items })
     }
 
     fn item(&mut self) -> Res<ItemKind> {
@@ -256,6 +258,7 @@ impl Parser<'_> {
     }
 
     fn fn_def(&mut self, kind: FnKind) -> Res<FnDef> {
+        let at = self.at();
         let head = self.head()?;
         let clauses = self.clauses()?;
         if self.is("else") && kind != FnKind::Extern {
@@ -263,7 +266,8 @@ impl Parser<'_> {
         }
         let fallback = if self.opt("else") { Some(self.expr()?) } else { None };
         self.newlines();
-        Ok(FnDef { kind, head, clauses, fallback, body: self.block()? })
+        let body = self.block()?;
+        Ok(FnDef { at: self.since(at), kind, head, clauses, fallback, body })
     }
 
     fn clauses(&mut self) -> Res<Vec<Clause>> {
@@ -294,21 +298,24 @@ impl Parser<'_> {
         let generics = self.generics()?;
         self.eat("(")?;
         let params = self.list(")", |p| p.param())?;
+        let at = self.at();
         let ret = if self.opt("->") {
             let mutable = self.opt("mut");
             let ty = self.ty()?;
             let optional = self.opt("?");
+            let at = self.since(at);
             // `from` is an ordinary name everywhere else
             let has_from = matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "from");
             self.i += usize::from(has_from);
             let from = if has_from { self.chain(",", |p| p.name())? } else { Vec::new() };
-            Some(Ret { mutable, ty, optional, from })
+            Some(Ret { at, mutable, ty, optional, from })
         } else {
             None
         };
         let fails = self.fails()?;
+        let at = self.at();
         let needs = self.needs()?;
-        Ok(Head { name, generics, params, ret, fails, needs })
+        Ok(Head { name, generics, params, ret, fails, needs, needs_at: self.since(at) })
     }
 
     fn param(&mut self) -> Res<Param> {
@@ -376,7 +383,13 @@ impl Parser<'_> {
     }
 
     fn stmt_kind(&mut self) -> Res<StmtKind> {
+        let at = self.at();
         if let Some(mutable) = self.pick(&[("let", false), ("var", true)]) {
+            if self.is("mut") {
+                let mut d = Diag::new("E0002", self.since(at), "`let mut x` is written `var x`".into());
+                d.fix(Class::Mechanical, "write `var`", vec![Edit::up_to(at, self.toks[self.i + 1].at, "var ")]);
+                return Err(d);
+            }
             let name = self.name()?;
             if self.opt("(") {
                 let names = self.list(")", |p| p.name())?;
@@ -421,6 +434,13 @@ impl Parser<'_> {
         }
         if self.opt("while") {
             return Ok(StmtKind::While(self.expr()?, self.block()?));
+        }
+        if let (Tok::Name(word), Tok::Name(_)) = (&self.toks[self.i].tok, &self.toks[self.i + 1].tok) {
+            if ["raise", "throw"].contains(&word.as_str()) {
+                let mut d = Diag::new("E0002", at, format!("`{word} e` is written `fail e`"));
+                d.fix(Class::Mechanical, "write `fail`", vec![Edit::Replace(at, "fail".into())]);
+                return Err(d);
+            }
         }
         let place = self.expr()?;
         match self.pick(ASSIGN) {
@@ -499,6 +519,13 @@ impl Parser<'_> {
                     Ok(Arg { label, mutable: p.opt("mut"), value: p.expr()? })
                 })?;
                 ExprKind::Call(Box::new(e), args)
+            } else if matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "as") && matches!(self.toks[self.i + 1].tok, Tok::Name(_)) {
+                let from = self.at();
+                self.i += 1;
+                let ty = self.path()?;
+                let mut d = Diag::new("E0002", from, format!("`x as {0}` is written `{0}(x)`, which traps when the value does not fit", ty.text()));
+                d.fix(Class::Semantic, format!("write `{}(…)`", ty.text()), vec![Edit::before(e.at, &format!("{}(", ty.text())), Edit::Replace(Span { start: e.at.end, end: ty.at.end, ..from }, ")".into())]);
+                return Err(d);
             } else {
                 return Ok(e);
             };
@@ -607,7 +634,7 @@ impl Parser<'_> {
             let col = at.col + 1 + raw[..from].chars().count() as u32;
             let start = at.start + 1 + from;
             let inner = Span { line: at.line, col, start, end: start + len - 1 };
-            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids };
+            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
                 return sub.fail("the end of the interpolation");

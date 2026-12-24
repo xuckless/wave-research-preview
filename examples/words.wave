@@ -20,18 +20,18 @@ fn tally(src: str) -> map[string, u32] needs { alloc }
     counts
 }
 
-fn load(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
-    var f = try fs.open(path)
-    defer fs.close(move f)
-    try fs.read_all(mut f)
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
 }
 
-pub fn main(args: vec[string]) needs { io.fs.read, io.term, alloc } {
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
     if len(args) < 2 {
         term.print("usage: wc <file>")
         return
     }
-    let src = load(args[1]) catch e {
+    let src = await load(args[1]) catch e {
         term.print("cannot read {args[1]}: {e}")
         return
     }

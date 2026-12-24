@@ -3,4 +3,4 @@ fn f() needs {} {
     var n = 1
     h(fn() { _ = n + 1 }, mut n)
 }
-fn h(g: move fn(), n: mut i64) needs { g } { g() }
+fn h(g: move fn(), n: mut i64) needs { g } { await g() }

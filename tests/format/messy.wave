@@ -1,0 +1,56 @@
+
+
+// first
+import   term // why
+type t=struct{pub a:i64,b : option[ box[i64] ],
+  c:fn (i64)->bool needs{}
+  } derives eq,
+  show invariant a>=0
+
+
+pub type kind = enum { red , blue(i64,), }
+
+
+
+access fn f[k:order+hash](a:mut i64,s : str,)->mut i64 ? from a needs{}
+{
+yield mut a }
+fn g(a: i64,
+     b: i64) -> i64 fails e|x.y
+  needs { alloc , io.term }
+  requires a<b and
+  b > - 1 // spoken
+  // and a word
+  audit ensures all i in 0 .. 9:result!=i
+{
+
+  // inside
+
+  let x = [ 1 , -2, ~ 3,
+   4, 5 ][0]
+  var y=a- 1
+  y+=(a +
+     b)*2
+
+
+  if a==b{return}
+  else if a>b { y = - y } else {
+
+
+    match mut y {
+      1|2=>{ },
+      n=>fail e(n)
+      // last
+    }
+  }
+  each (v, fn[ mut n ] (x :i64){ n+=x
+  }, ? )
+  let t = trim(s)
+    .len
+    or try  await box q()
+    catch e{ }
+  v [ 1 ] . a
+  // end
+}
+interface i { }
+// very last

@@ -1,0 +1,21 @@
+import fs
+
+type account = struct { cents: i64, name: string }
+
+// Not laid out, and left alone.
+fn  untouched( a:i64 )->i64 needs {} { a+1 }
+
+pub fn pay(a: mut account, n: i64) needs {}
+    requires n > 0
+{
+    if n > 9 { return }
+    a.cents -= n // all of it
+}
+
+interface shape { fn area(s: self) -> i64 needs {} }
+type square = struct { side: i64 }
+impl shape for square {
+    fn area(s: square) -> i64 needs {} { s.side * s.side }
+}
+
+test "sums" { assert 1 + 1 == 2 }

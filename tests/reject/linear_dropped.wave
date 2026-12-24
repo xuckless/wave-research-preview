@@ -1,3 +1,3 @@
 // E0402 the file is never closed
 import fs
-fn f() fails fs_err needs { io.fs.read } { let a = try fs.open("x") }
+fn f() fails fs_err needs { suspend, io.fs.read } { let a = try await fs.open("x") }

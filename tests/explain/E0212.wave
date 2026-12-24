@@ -1,0 +1,4 @@
+fn f() needs {} {
+    let a = "x"
+    let b = move a
+}

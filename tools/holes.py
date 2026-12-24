@@ -51,12 +51,12 @@ fn first_mut(v: mut vec[string]) -> mut string from v needs {} { mut v[0] }
 fn found(v: vec[string], n: i64) -> string? from v needs {} { if n < len(v) { some(v[n]) } else { none } }
 fn either(a: string, b: string, n: i64) -> string from a, b needs {} { if n > 1 { a } else { b } }
 fn name_of(p: mut purse) -> mut string from p needs {} { mut p.name }
-fn run(f: fn(i64) -> i64) -> i64 needs { f } { f(1) + f(2) }
+fn run(f: fn(i64) -> i64) -> i64 needs { f } { await f(1) + await f(2) }
 fn change(f: mut fn(i64)) needs { f } {
-    f(1)
-    f(2)
+    await f(1)
+    await f(2)
 }
-fn once(f: move fn(i64)) needs { f } { f(1) }
+fn once(f: move fn(i64)) needs { f } { await f(1) }
 
 access fn items_of(p: mut purse, open: mut i64) -> mut vec[string] from p needs { alloc } {
     open += 1
