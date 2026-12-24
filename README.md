@@ -20,21 +20,22 @@ network, no clock.
 - **Memory safe, with no garbage collector and no lifetimes.** References are never stored, so there is nothing to annotate.
 - **No hidden state or authority.** There are no global variables, and every effect is in the signature.
 - **Contracts and examples are part of the code**, and are checked with it.
-- **It will compile to C**, and call C at no extra cost.
+- **It compiles to C**, through Clang.
 
 ## Where it is
 
-This is an early experiment, not something to build on. A checker and an interpreter for version 0.1 work. The C backend is
-being written, so there are no native programs yet. The syntax will change.
+This is an early experiment, not something to build on. For version 0.1, a checker, an interpreter and a C backend
+work. The backend has only been tried on an Apple Silicon Mac, and nothing in it is tuned yet. The syntax will change.
 
 **The name might change too.** An unrelated language called [Wave](https://github.com/wavefnd/Wave) already exists.
 
 ## Try it
 
-You need a recent stable [Rust](https://rustup.rs).
+You need a recent stable [Rust](https://rustup.rs), and Clang to build native programs.
 
 ```sh
 cargo run -- run examples/calc.wave "2 + 3 * 4"     # prints 14
+cargo run -- build examples/calc.wave -o calc       # a native program: ./calc "2 + 3 * 4"
 cargo run -- check examples/graph.wave              # checks every rule, then runs its examples and tests
 cargo test
 ```
