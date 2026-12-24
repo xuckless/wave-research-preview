@@ -299,7 +299,7 @@ class Gen:
         self.say(f"note(mut log, {self.shown(self.num(1))})")
 
     def attempt(self):
-        r, k = self.r, self.r.randrange(36)
+        r, k = self.r, self.r.randrange(37)
         if k < 5 or self.depth > 3:
             ty = r.choice(COPY + OWNED)
             return self.declare(ty, self.own(ty))
@@ -453,6 +453,11 @@ class Gen:
         if k == 34 and not self.lent and (v := self.pick("dyn[thing]")) and v.owned and v.depth == self.depth:
             v.live = False
             return self.say(f"eat(mut log, finish(move {v.name}))")
+        if k == 36:
+            a, b, code = self.look("string", 1), self.look("string", 1), r.choice(["65", "0x7ff", "0x800", "0xd800", "0xffff", "0x10ffff", "0x110000"])
+            x, call = self.fresh(), r.choice([f"starts_with({a}, {b})", f"parse_f64({a})", f"string.from_code({code})", f"string.from_bytes(bytes({a}))"])
+            self.say(f"let {x} = {call}")
+            return self.say(f'note(mut log, "{{{x}}}")')
         if k == 35 and (v := self.pick(r.choice(["string", "rec", "blob"]))) and v.owned and v.depth == self.depth and not self.lent:
             v.live = False
             a = self.fresh()
