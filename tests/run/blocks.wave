@@ -115,7 +115,7 @@ test "one block in another" {
     assert got == "or" and "{b.items}" == "[aword, b]" and b.opened == 1
 }
 
-fn apply(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { await f(x) }
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(x) }
 
 test "a block uses, moves and changes what is around it" {
     var b = some_box()

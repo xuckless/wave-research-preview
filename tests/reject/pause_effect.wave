@@ -1,0 +1,2 @@
+// E0501 only a function that is passed in can take an await here
+fn f() needs { await alloc } { }

@@ -1,0 +1,4 @@
+// E0503 f promises that g never pauses, and h lets it pause
+fn h(g: fn()) needs { await g } { await g() }
+fn k(a: fn()) needs { a } { h(fn() { a() }) }
+fn f(g: fn() needs { suspend }) needs { suspend } { k(g) }

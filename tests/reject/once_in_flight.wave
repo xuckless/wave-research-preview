@@ -1,6 +1,6 @@
 // E0405 the closure holds the file when the open fails
 import fs
-fn g(f: move fn(), h: move file) needs { suspend, f } {
+fn g(f: move fn(), h: move file) needs { suspend, await f } {
     defer await fs.close(move h)
     await f()
 }

@@ -1,4 +1,4 @@
 // E0602 nobody knows how long f takes
 fn g(f: fn() -> i64) needs { f }
-    requires await f() > 0
+    requires f() > 0
 { }

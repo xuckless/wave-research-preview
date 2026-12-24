@@ -370,15 +370,16 @@ A prefix covers its members: `io.fs` means both file effects. Failure is separat
 - Every named function writes `needs { … }`, public or private, even when empty. A private clause is where a new effect shows up when the public callers already hold it.
 - A body's effects must be a subset of its declaration.
 - A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing.
-- A call to such a parameter is written for the worst case, `try await f(x)`. Instances that cannot fail or pause drop the marks. Declare `f: fn(t) needs {}` to rule them out.
+- What is passed in may not pause, unless the function says `needs { await f }`. It then calls `await f(x)`, and its own callers write `await` only when what they pass can pause. `fails f` does the same for failure and `try`.
+- A method is named as its interface declares it: `needs { await s.get }` if `get` may pause, `needs { s.get }` if not.
 - Interface methods carry effect sets. An implementation may declare less, never more.
 
 ```lang
-fn each[t](v: slice[t], f: fn(t)) fails f needs { f } {
+fn each[t](v: slice[t], f: fn(t)) fails f needs { await f } {
     for x in v { try await f(x) }
 }
 
-fn lookup[s: kv](db: s, key: str) -> option[blob] fails s.get needs { s.get } {
+fn lookup[s: kv](db: s, key: str) -> option[blob] fails s.get needs { await s.get } {
     try await get(db, key)
 }
 ```
@@ -1043,7 +1044,7 @@ param    = name ":" [ "mut" | "move" ] type
 ret      = [ "mut" ] type [ "?" ] [ "from" name { "," name } ]
 fail     = path
 needs    = "needs" "{" [ effect { "," effect } ] "}"
-effect   = path | "par"
+effect   = [ "await" ] path | "par"
 clause   = [ "audit" ] ( "requires" | "ensures" ) expr | "example" expr | "traps" expr
          | "changes" path { "," path }
 type     = ( path | "box" ) [ "[" ( type | int ) { "," ( type | int ) } "]" ]
@@ -1355,9 +1356,9 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Do solvers discharge enough to matter? | Yes for index, range and call checks in code without loops. A function with a loop usually needs a loop fact first, and `audit` clauses often need lemmas. The gain is finding missing preconditions more than speed |
 | Do the hold rules stay sound with tasks inside functions that return references? | Yes for the joined core, proved |
 | Do linear values survive cancellation and early exit? | Yes for the core calculus, proved, given that an armed `errdefer` is an error at a normal exit |
-| Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
 | Should a `let` hold end at the last use of its name? | No. In the JSON tool, 1,279 lines, it would have accepted none of the 7 refused places by position, and 3 when followed along each path. The holds were too strong rather than too long: letting a read-only result leave its source readable accepts 3 as well, and the proof already covered it. One copy made only for the checker remains, which neither rule removes |
 | How does a function say that what it is given never pauses? | It is so unless `needs` says `await f`. Assuming the worst put 43 marks on the JSON tool, for callbacks that never pause |
+| Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
 | Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
 | How large do task frames get? | Bounded by the overlay rule and reported per function. The echo server supplies the first real numbers |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |

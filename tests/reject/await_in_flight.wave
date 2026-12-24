@@ -1,5 +1,5 @@
 // E0405 a is on its way into both when the task is cancelled
 import fs
 fn both(a: move file, n: i64) needs { suspend } { await fs.close(move a) }
-fn count(g: fn() -> i64) -> i64 needs { g } { await g() }
-fn f(a: move file, g: fn() -> i64) needs { suspend, g } { await both(move a, await count(g)) }
+fn count(g: fn() -> i64) -> i64 needs { await g } { await g() }
+fn f(a: move file, g: fn() -> i64) needs { suspend, await g } { await both(move a, await count(g)) }

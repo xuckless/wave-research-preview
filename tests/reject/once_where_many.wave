@@ -1,6 +1,6 @@
 // E0110 h may call it twice
 fn f(s: move string) needs {} { h(fn[move s]() { }) }
 fn h(g: fn()) needs { g } {
-    await g()
-    await g()
+    g()
+    g()
 }

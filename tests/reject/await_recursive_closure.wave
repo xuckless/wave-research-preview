@@ -5,4 +5,4 @@ fn f(a: move file, again: bool) needs { suspend, io.fs.read } {
         await f(move b, false) }) }
     await fs.close(move a)
 }
-fn run(g: fn()) needs { g } { await g() }
+fn run(g: fn()) needs { await g } { await g() }

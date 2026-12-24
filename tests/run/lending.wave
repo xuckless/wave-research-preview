@@ -16,11 +16,11 @@ fn both(a: i64, b: i64, log: mut string) -> i64 fails e needs { alloc } {
     y.n - x.n
 }
 fn swap_name(h: mut holder, s: move string) -> string needs {} { replace(mut h.r.name, move s) }
-fn call_ptr(f: fnptr(i64, i64) -> i64, a: i64) -> i64 needs { alloc, f } { await box f(a, 2) }
-fn call_fn(f: fn(i64, i64) -> i64, a: i64) -> i64 needs { f } { await call_again(f, a) }
-fn call_again(f: fn(i64, i64) -> i64 fails e, a: i64) -> i64 needs { f } { await f(a, 3) catch q { 0 } }
+fn call_ptr(f: fnptr(i64, i64) -> i64, a: i64) -> i64 needs { alloc, f } { f(a, 2) }
+fn call_fn(f: fn(i64, i64) -> i64, a: i64) -> i64 needs { f } { call_again(f, a) }
+fn call_again(f: fn(i64, i64) -> i64 fails e, a: i64) -> i64 needs { f } { f(a, 3) catch q { 0 } }
 fn mul(a: i64, b: i64) -> i64 needs {} { a * b }
-fn pass_ptr(f: fnptr(i64, i64) -> i64) -> i64 needs { alloc, f } { await call_fn(f, 7) + await call_ptr(f, 7) }
+fn pass_ptr(f: fnptr(i64, i64) -> i64) -> i64 needs { alloc, f } { call_fn(f, 7) + call_ptr(f, 7) }
 fn keep_max[t: order](best: mut option[t], x: move t) needs {} {
     let better = match best { none => true, some(b) => b < x }
     if not better { return }

@@ -1,10 +1,10 @@
 // Closures that run inside each other, and what each kind may do.
 fn again(f: mut fn(i64)) needs { f } {
-    await f(1)
-    await each_of(2, fn[mut f](x: i64) { await f(x) })
+    f(1)
+    each_of(2, fn[mut f](x: i64) { f(x) })
 }
 
-fn each_of(n: i64, f: mut fn(i64)) needs { f } { for i in 0..n { await f(i) } }
+fn each_of(n: i64, f: mut fn(i64)) needs { f } { for i in 0..n { f(i) } }
 
 test "a closure that runs inside itself keeps its own names" {
     let f: fn(fn() -> i64 needs {}) -> i64 needs {} = fn(h: fn() -> i64 needs {}) {

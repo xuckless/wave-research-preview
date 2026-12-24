@@ -159,7 +159,7 @@ class Parser:
         f = [self.path()]
         while self.opt("|"): f.append(self.path())
         return f
-    def needs(self): self.eat("needs"); self.eat("{"); return self.sep("}", lambda: [self.adv()[1]] if self.at("par") else self.path())
+    def needs(self): self.eat("needs"); self.eat("{"); return self.sep("}", lambda: [self.adv()[1]] if self.at("par") else (self.opt("await"), self.path()))
     def type(self):
         m = self.opt("mut", "move")
         if self.at("fn", "fnptr"):

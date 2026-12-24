@@ -1,7 +1,7 @@
 // `move fn`: takes what it needs, and is called exactly once.
 import fs
 
-fn run(f: move fn() -> string) -> string needs { f } { await f() }
+fn run(f: move fn() -> string) -> string needs { f } { f() }
 
 fn either(c: bool, f: move fn(string) needs { alloc }, g: move fn(string) needs {}) needs { alloc } {
     if c {
@@ -16,11 +16,11 @@ fn either(c: bool, f: move fn(string) needs { alloc }, g: move fn(string) needs 
 fn later(f: move fn() -> string) -> string needs { f } {
     let once: move fn() needs {} = fn() { }
     once()
-    await run(move f)
+    run(move f)
 }
 
 fn finish(f: move fn(), fast: bool) needs { f } {
-    defer await f()
+    defer f()
     if fast { return }
 }
 
@@ -51,9 +51,9 @@ fn close_later(f: move file) needs { suspend } {
     await run_unit(fn[move f]() { await fs.close(move f) })
 }
 
-fn run_unit(f: move fn()) needs { f } { await f() }
+fn run_unit(f: move fn()) needs { await f } { await f() }
 
-fn plain_too(f: fn()) needs { f } { await run_unit(f) }
+fn plain_too(f: fn()) needs { f } { run_unit(f) }
 
 fn closes(f: move file) needs { suspend } { defer await fs.close(move f) }
 
@@ -94,8 +94,8 @@ test "an errdefer runs until what it takes is gone" {
 }
 
 fn hold(f: move fn(i64) -> string, n: i64) -> string needs { alloc, f } {
-    if n == 0 { return await f(0) }
-    await box hold(move f, n - 1)
+    if n == 0 { return f(0) }
+    hold(move f, n - 1)
 }
 
 iter fn three() -> i64 needs {} { for i in 0..3 { yield i } }
@@ -120,7 +120,7 @@ test "it may be chosen, handed down, and made in every round" {
 
 type other = enum { other }
 
-fn try_once(f: move fn(i64) -> i64 fails broken | other, n: i64) -> i64 fails broken | other needs { f } { try await f(n) }
+fn try_once(f: move fn(i64) -> i64 fails broken | other, n: i64) -> i64 fails broken | other needs { f } { try f(n) }
 
 test "one that fails less stands in for it" {
     let c = len("a") == 1

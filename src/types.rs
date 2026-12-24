@@ -449,10 +449,14 @@ impl World {
     }
 
     /// An effect, or the name of something whose effects are meant: a parameter `f` or a method `s.get`.
-    fn effect(&self, p: &Path, callable: &[&str], diags: &mut Vec<Diag>) -> Option<String> {
-        let name = p.text();
+    fn effect(&self, e: &Effect, callable: &[&str], diags: &mut Vec<Diag>) -> Option<String> {
+        let (p, name) = (&e.path, e.path.text());
         if callable.contains(&p.parts[0].as_str()) {
-            return Some(name);
+            return Some(if e.wait { format!("{WAITS}{name}") } else { name });
+        }
+        if e.wait {
+            diags.push(Diag::new("E0501", p.at, format!("`await` in `needs` goes in front of a function that is passed in, and `{name}` is none")));
+            return None;
         }
         let covered: Vec<_> = EFFECTS.iter().filter(|(e, _)| covers(&name, e)).collect();
         match covered.iter().any(|(_, now)| *now) {
@@ -766,8 +770,17 @@ impl Ty {
     }
 }
 
+/// How an effect starts that comes from a function that is passed in and may pause.
+pub const WAITS: &str = "await ";
+/// The function or method behind such an effect.
+pub fn passed(effect: &str) -> &str {
+    effect.strip_prefix(WAITS).unwrap_or(effect)
+}
+
 /// `io.fs` covers `io.fs.read`.
 pub fn covers(have: &str, need: &str) -> bool {
+    // `await f` allows all that `f` does.
+    let have = if need.starts_with(WAITS) { have } else { passed(have) };
     need.strip_prefix(have).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 

@@ -328,10 +328,13 @@ impl Parser<'_> {
         if self.opt("fails") { self.chain("|", |p| p.path()) } else { Ok(Vec::new()) }
     }
 
-    fn needs(&mut self) -> Res<Vec<Path>> {
+    fn needs(&mut self) -> Res<Vec<Effect>> {
         self.eat("needs")?;
         self.eat("{")?;
-        self.list("}", |p| p.path_or("par"))
+        self.list("}", |p| {
+            let wait = p.opt("await");
+            Ok(Effect { wait, path: if wait { p.path()? } else { p.path_or("par")? } })
+        })
     }
 
     fn ty(&mut self) -> Res<Type> {

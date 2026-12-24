@@ -82,7 +82,7 @@ fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { suspend, io.
 }
 
 // Writes with `fill`, and puts the file in place only if that went well.
-fn replace_file(path: str, fill: fn(mut temp_file) fails fs_err) fails fs_err needs { suspend, io.fs.write, fill } {
+fn replace_file(path: str, fill: fn(mut temp_file) fails fs_err) fails fs_err needs { suspend, io.fs.write, await fill } {
     var tmp = try await fs.create_temp(path)
     errdefer await fs.discard(move tmp)
     try await fill(mut tmp)

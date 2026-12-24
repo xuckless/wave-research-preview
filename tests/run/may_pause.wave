@@ -1,0 +1,20 @@
+// `await f` in `needs` lets what is passed in pause. A caller writes `await` only when it can.
+import fs
+
+interface part { fn each(p: self, f: mut fn(i64)) needs { await f } }
+impl part for i64 { fn each(p: i64, f: mut fn(i64)) needs { f } { f(p) } }
+
+// Whether `each` pauses depends on the type, so here it may.
+fn go[p: part](x: p, f: mut fn(i64)) needs { await p.each, await f } { await each(x, fn[mut f](n: i64) { await f(n) }) }
+
+fn quiet(f: mut fn(i64)) needs { f } { loud(mut f) }
+fn loud(f: mut fn(i64)) needs { await f } { await f(1) }
+
+test "the mark follows what is passed" {
+    var n = 0
+    quiet(fn[mut n](x: i64) { n += x })
+    loud(fn[mut n](x: i64) { n += x })
+    each(5, fn[mut n](x: i64) { n += x })
+    await loud(fn(_x: i64) { await fs.close(await fs.open("a") catch e { return }) })
+    assert n == 7
+}

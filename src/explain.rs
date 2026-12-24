@@ -137,11 +137,11 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0409", "reject/iter_takes_linear", "explain/E0409",
         "A loop may leave an `iter fn` at any `yield`, so it can neither take nor give out what must be used up. `drain` does that.";
     "E0501", "reject/effect_unknown", "explain/E0501",
-        "The effects are a fixed list: `alloc`, `suspend`, `par`, `lock`, `ffi` and the ones under `io`. `needs` may also name a parameter that is a function, or a method such as `s.get`.";
+        "The effects are a fixed list: `alloc`, `suspend`, `par`, `lock`, `ffi` and the ones under `io`. `needs` may also name a parameter that is a function, or a method such as `s.get`; `await` in front lets it pause.";
     "E0502", "reject/effect_undeclared", "explain/E0502",
         "A function declares every effect of its body in `needs`. Adding one to a public function is for the owner of the program to decide.";
     "E0503", "reject/effect_not_allowed", "explain/E0503",
-        "A function passed as an argument may do what the parameter's type allows. An `impl` may do less than its interface says, and never more.";
+        "A function passed as an argument may do what the parameter's type allows, and may pause only where `needs` says `await f`. An `impl` may do less than its interface says, and never more.";
     "E0601", "reject/clause_empty", "explain/E0601",
         "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing.";
     "E0602", "reject/clause_loops", "explain/E0602",
@@ -167,7 +167,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0614", "reject/allowed_input_traps", "explain/E0614",
         "What `requires` allows must work. `check` makes up inputs, and shows the smallest one it found that traps or breaks a clause.";
     "E0701", "reject/await_missing", "explain/E0701",
-        "A call that can pause says so with `await`. That covers file io, and a call to a function that was passed in, unless its type says `needs {}` or lists effects without `suspend`.";
+        "A call that can pause says so with `await`. That covers file io, and a call to a function that was passed in, where `needs` says `await f`.";
     "E0702", "reject/await_nothing", "explain/E0702",
         "`await` goes in front of one call that can pause, after `try`: `try await f()`.";
     "E0703", "reject/await_recursive", "explain/E0703",

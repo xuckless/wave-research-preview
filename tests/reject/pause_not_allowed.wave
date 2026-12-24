@@ -1,0 +1,6 @@
+// E0503 each says needs { g }, without await, so g may not pause
+import fs
+fn each(v: vec[string], g: fn(str)) needs { g } { for x in v { g(x) } }
+fn f(v: vec[string]) needs { suspend, io.fs.read } {
+    each(v, fn(x: str) { with a = fs.open(x) { } })
+}

@@ -8,7 +8,7 @@ fn is_sorted(v: slice[i64]) -> bool needs {} {
     for i in 1..len(v) { if v[i - 1] > v[i] { return false } }
     true
 }
-fn asks(v: i64, f: fn(i64) -> bool) -> bool needs { f } { await f(v) }
+fn asks(v: i64, f: fn(i64) -> bool) -> bool needs { f } { f(v) }
 fn put(b: mut bag, x: i64) fails err needs { alloc }
     requires b.cap > 0
     audit requires asks(b.cap, fn(n: i64) { n + b.cap > 0 })
@@ -117,7 +117,7 @@ impl grade for i64 {
 }
 fn boxed(n: i64) -> i64 needs { alloc } { mark(dyn[grade](n)) }
 fn handed(n: i64) -> i64 needs {} { twice(n, fn(x: i64) { strict(x) }) }
-fn twice(n: i64, f: fn(i64) -> i64) -> i64 needs { f } { await f(n) + await f(n) }
+fn twice(n: i64, f: fn(i64) -> i64) -> i64 needs { f } { f(n) + f(n) }
 fn rests(n: i64) -> i64 needs { alloc }
     requires boxed(n) == n
     audit requires handed(n) == n * 2

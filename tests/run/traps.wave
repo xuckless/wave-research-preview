@@ -70,7 +70,7 @@ fn added(v: slice[i64], from: i64) -> i64 needs {} {
     total
 }
 
-fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { await f(await f(x)) }
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(f(x)) }
 
 fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     let big = 9223372036854775807

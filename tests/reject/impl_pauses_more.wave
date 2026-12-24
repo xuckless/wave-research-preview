@@ -1,0 +1,3 @@
+// E0503 the interface promises that f never pauses
+interface part { fn each(p: self, f: fn(i64)) needs { f } }
+impl part for i64 { fn each(p: i64, f: fn(i64)) needs { await f } { await f(p) } }

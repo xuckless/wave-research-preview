@@ -1,5 +1,5 @@
 // E0206 total is changed but not listed
-fn each(v: slice[i64], g: mut fn(i64)) needs { g } { for x in v { await g(x) } }
+fn each(v: slice[i64], g: mut fn(i64)) needs { g } { for x in v { g(x) } }
 fn f(v: vec[i64]) -> i64 needs {} {
     var total = 0
     each(v, fn(x: i64) { total += x })

@@ -20,7 +20,7 @@ impl part for i64 {
         "stepped"
     }
     fn end(p: move i64) -> string needs { alloc } { "{p}" }
-    fn each(p: i64, f: fn(i64) -> i64) -> i64 needs { f } { await f(p) }
+    fn each(p: i64, f: fn(i64) -> i64) -> i64 needs { f } { f(p) }
 }
 
 type both[t] = struct { a: t, b: string, n: i64 }
@@ -37,7 +37,7 @@ impl[t] part for both[t] {
         let both(a, b, n) = move p
         "{b}{n}"
     }
-    fn each(p: both[t], f: fn(i64) -> i64) -> i64 needs { f } { await f(p.n) + await f(1) }
+    fn each(p: both[t], f: fn(i64) -> i64) -> i64 needs { f } { f(p.n) + f(1) }
 }
 
 type outer = struct { inner: option[dyn[part]], depth: i64 }
@@ -52,7 +52,7 @@ impl part for outer {
         let outer(inner, depth) = move p
         match move inner { some(q) => "({end(move q)})", none => "" }
     }
-    fn each(p: outer, f: fn(i64) -> i64) -> i64 needs { f } { await f(p.depth) }
+    fn each(p: outer, f: fn(i64) -> i64) -> i64 needs { f } { f(p.depth) }
 }
 
 fn some_parts() -> vec[dyn[part]] needs { alloc } {

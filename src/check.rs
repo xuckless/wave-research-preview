@@ -80,6 +80,11 @@ fn walks(w: &World, p: &Program, f: &Func, open: &mut Vec<(String, String)>) -> 
     found
 }
 
+/// Whether a call that needs this may pause.
+fn pauses(need: &str) -> bool {
+    need == "suspend" || need.starts_with(WAITS)
+}
+
 /// What a function or closure may do, and what it has done so far.
 struct Frame {
     /// `None` in a clause or a constant, where there is nothing to return from.
@@ -354,7 +359,8 @@ impl Cx<'_> {
                 // Granting an effect is the owner's business wherever others rely on its absence.
                 Some((public, _)) if public || effect == "ffi" => d.fix(Fixer::Authority, note, vec![]),
                 Some((_, h)) => d.fix(Fixer::Semantic, note, vec![match h.needs.last() {
-                    Some(last) => Edit::after(last.at, &format!(", {effect}")),
+                    _ if let Some(have) = h.needs.iter().find(|e| !e.wait && e.path.text() == passed(effect)) => Edit::before(have.path.at, WAITS),
+                    Some(last) => Edit::after(last.path.at, &format!(", {effect}")),
                     None => Edit::Replace(h.needs_at, format!("needs {{ {effect} }}")),
                 }]),
             };
@@ -1594,7 +1600,7 @@ impl Cx<'_> {
             fails: f.fails.clone(),
             fails_like: vec![],
             // An open function type stands for whatever the caller passes in.
-            needs: f.needs.clone().unwrap_or_else(|| vec![name.clone()]),
+            needs: f.needs.clone().unwrap_or_else(|| vec![self.as_allowed(&name)]),
         };
         let mut call = self.through(&sig, Make::Fn(String::new()), vec![], args, None, None, at, Marks { handled: true, ..marks });
         if f.pointer {
@@ -1686,8 +1692,11 @@ impl Cx<'_> {
         let mut fails: Vec<Ty> = sig.fails.iter().map(|f| f.with(&fresh).with(&solved)).collect();
         let mut needs = Vec::new();
         for n in &sig.needs {
-            if sig.params.iter().any(|p| p.0 == n.split('.').next().unwrap()) || n.split_once('.').is_some_and(|(g, _)| sig.generics.iter().any(|x| x.name.text == g)) {
-                needs.extend(self.borrowed(sig, n, &done, &solved).1);
+            let like = passed(n);
+            if sig.params.iter().any(|p| p.0 == like.split('.').next().unwrap()) || like.split_once('.').is_some_and(|(g, _)| sig.generics.iter().any(|x| x.name.text == g)) {
+                // One that may not pause here is reported where it is passed.
+                let does = self.borrowed(sig, like, &done, &solved).1;
+                needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || !pauses(x)));
             } else {
                 needs.push(n.clone());
             }
@@ -1699,10 +1708,15 @@ impl Cx<'_> {
                 }
             }
         }
-        let pauses = needs.iter().any(|n| self.may_pause(n));
-        match (pauses, marks.wait) {
+        match (needs.iter().any(|n| pauses(n)), marks.wait) {
             (true, Wait::No) => drop(self.say("E0701", at, format!("`{name}` can pause")).put(at, "await ", "put `await` in front")),
-            (false, Wait::Inside | Wait::Boxed) => drop(self.say("E0702", at, format!("`{name}` cannot pause, so it takes no `await`"))),
+            (false, Wait::Inside | Wait::Boxed) => {
+                let given = self.frames[0].needs.contains(name);
+                let d = self.say("E0702", at, format!("`{name}` cannot pause, so it takes no `await`"));
+                if given {
+                    d.hint(format!("leave the `await` out, or say `needs {{ await {name} }}` if it may pause"));
+                }
+            }
             (true, Wait::Boxed) => self.need("alloc", at, "`await box`"),
             (true, Wait::Inside) | (false, Wait::No) => {}
         }
@@ -1714,7 +1728,7 @@ impl Cx<'_> {
                 fails = vec![Ty::Param(like.clone())];
             }
             if !needs.iter().all(|n| f.needs.iter().any(|have| covers(have, n))) {
-                needs = vec![like];
+                needs = vec![if needs.iter().any(|n| pauses(n)) { format!("{WAITS}{like}") } else { like }];
             }
         }
         for n in &needs {
@@ -1771,13 +1785,17 @@ impl Cx<'_> {
         call
     }
 
-    /// Whether a call that needs this may pause. For what is not known yet, the worst case counts.
-    fn may_pause(&self, need: &str) -> bool {
-        if let Some((g, method)) = need.split_once('.') {
-            let bounds = self.generics.iter().filter(|x| x.name.text == g).flat_map(|x| &x.bounds);
-            return bounds.filter_map(|b| self.w.interfaces.get(&b.text())).flatten().any(|s| s.name == method && s.needs.iter().any(|n| n == "suspend"));
-        }
-        need == "suspend" || self.locals.iter().any(|l| l.name == need && matches!(&l.ty, Ty::Fn(f) if f.needs.is_none()))
+    /// What a function passed to this one may do here: `await f` if the signature lets it pause.
+    fn as_allowed(&self, name: &str) -> String {
+        let waits = format!("{WAITS}{name}");
+        if self.frames[0].needs.contains(&waits) { waits } else { name.into() }
+    }
+
+    /// What a method of a type parameter may do: whether it pauses is up to its interface, not to who calls it.
+    fn as_declared(&self, param: &str, method: &str) -> String {
+        let mut bounds = self.generics.iter().filter(|g| g.name.text == param).flat_map(|g| &g.bounds);
+        let waits = bounds.any(|b| self.w.interfaces.get(&b.text()).into_iter().flatten().any(|s| s.name == method && s.needs.iter().any(|n| pauses(n))));
+        format!("{}{param}.{method}", if waits { WAITS } else { "" })
     }
 
     /// A frame of unknown size cannot lie inside the caller's.
@@ -1797,7 +1815,7 @@ impl Cx<'_> {
     fn borrowed(&self, sig: &Sig, like: &str, args: &[Option<Ex>], solved: &HashMap<String, Ty>) -> (Vec<Ty>, Vec<String>) {
         if let Some((g, method)) = like.split_once('.') {
             return match solved.get(&format!("${g}")) {
-                Some(Ty::Param(p)) => (vec![Ty::Param(format!("{p}.{method}"))], vec![format!("{p}.{method}")]),
+                Some(Ty::Param(p)) => (vec![Ty::Param(format!("{p}.{method}"))], vec![self.as_declared(p, method)]),
                 // What is inside is not known, so it counts as doing all that the interface allows.
                 Some(Ty::Named(t, of)) if t == "dyn" => {
                     let hit = self.w.interfaces.get(&of[0].to_string()).and_then(|sigs| sigs.iter().find(|s| s.name == method));
@@ -1818,7 +1836,7 @@ impl Cx<'_> {
                 (None, ExKind::Local(l)) => {
                     let name = self.locals[*l].name.clone();
                     let open = Ty::Param(name.clone());
-                    (f.fails.iter().cloned().chain(self.frames[0].fails.contains(&open).then_some(open)).collect(), vec![name])
+                    (f.fails.iter().cloned().chain(self.frames[0].fails.contains(&open).then_some(open)).collect(), vec![self.as_allowed(&name)])
                 }
                 (needs, _) => (f.fails.clone(), needs.clone().unwrap_or_default()),
             },
@@ -1833,7 +1851,11 @@ impl Cx<'_> {
                 self.say("E0122", at, format!("this function can fail with `{f}`, which `{}` does not allow", sig.name));
             }
         }
-        if !sig.needs.iter().any(|n| n == param) {
+        if let Some(own) = sig.needs.iter().find(|n| passed(n) == param) {
+            if own == param && got.needs.iter().flatten().any(|n| pauses(n)) {
+                self.say("E0503", at, format!("this function can pause, which `{}` does not allow", sig.name)).hint(format!("only one that says `needs {{ await {param} }}` takes a function that pauses"));
+            }
+        } else {
             let allowed = declared.needs.clone().unwrap_or_default();
             for n in got.needs.iter().flatten().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
                 self.say("E0503", at, format!("this function needs `{n}`, which `{}` does not allow", sig.name));

@@ -57,10 +57,10 @@ fn signed(p: mut purse) -> str from p needs { alloc } {
 }
 fn run(f: fn(i64) -> i64) -> i64 needs { f } { f(1) + f(2) }
 fn change(f: mut fn(i64)) needs { f } {
-    await f(1)
-    await f(2)
+    f(1)
+    f(2)
 }
-fn once(f: move fn(i64)) needs { f } { await f(1) }
+fn once(f: move fn(i64)) needs { f } { f(1) }
 
 access fn items_of(p: mut purse, open: mut i64) -> mut vec[string] from p needs { alloc } {
     open += 1

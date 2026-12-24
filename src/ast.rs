@@ -47,6 +47,13 @@ pub enum TypeKind {
     Fn(Box<FnType>),
 }
 
+/// One entry of `needs`. `await f` allows for `f` to pause; `f` alone says that it never does.
+#[derive(Clone, Debug)]
+pub struct Effect {
+    pub wait: bool,
+    pub path: Path,
+}
+
 #[derive(Clone, Debug)]
 pub struct FnType {
     /// `fnptr`, or `fn` with the mode it is called by.
@@ -55,7 +62,7 @@ pub struct FnType {
     pub params: Vec<(Mode, Type)>,
     pub ret: Option<Type>,
     pub fails: Vec<Path>,
-    pub needs: Option<Vec<Path>>,
+    pub needs: Option<Vec<Effect>>,
 }
 
 #[derive(Clone, Debug)]
@@ -160,7 +167,7 @@ pub struct Head {
     pub params: Vec<Param>,
     pub ret: Option<Ret>,
     pub fails: Vec<Path>,
-    pub needs: Vec<Path>,
+    pub needs: Vec<Effect>,
     /// From the word `needs` to its closing brace.
     pub needs_at: Span,
 }

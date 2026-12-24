@@ -1,5 +1,5 @@
 // E0214 a move fn runs once
 fn f(g: move fn()) needs { g } {
-    await g()
-    await g()
+    g()
+    g()
 }
