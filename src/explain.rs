@@ -1,0 +1,187 @@
+//! What each code means, with a program that is refused for it and one that is not. The programs are tests.
+
+pub struct Entry {
+    pub code: &'static str,
+    pub rule: &'static str,
+    pub refused: &'static str,
+    pub accepted: &'static str,
+}
+
+/// Code, rule, a program under `tests/` that shows it, and one that is fine.
+macro_rules! entries {
+    ($($code:literal, $refused:literal, $accepted:literal, $rule:literal;)*) => {
+        &[$(Entry {
+            code: $code,
+            rule: $rule,
+            refused: include_str!(concat!("../tests/", $refused, ".wave")),
+            accepted: include_str!(concat!("../tests/", $accepted, ".wave")),
+        }),*]
+    };
+}
+
+pub const ENTRIES: &[Entry] = entries! {
+    "E0001", "reject/scope_nursery", "explain/E0001",
+        "A feature of a later version is refused by name, and never half works. The roadmap in SPEC.md says which version has it.";
+    "E0002", "reject/syntax_missing_needs", "explain/E0002",
+        "The text does not follow the grammar. Reading stops at the first mistake, so there may be more after it.";
+    "E0101", "reject/name_not_imported", "explain/E0101",
+        "Every name is a parameter, a variable, something this file defines, or something from the library. A library module is imported before it is used, and names are written in small letters.";
+    "E0102", "reject/type_builtin_name", "explain/E0102",
+        "A name is defined once in a file, and a built-in type keeps its name.";
+    "E0103", "reject/type_arity", "explain/E0103",
+        "A type or function takes exactly as many type arguments as it declares.";
+    "E0104", "reject/type_endless", "explain/E0104",
+        "A type cannot hold itself directly, because it would have no size. Put a `box`, a `vec` or an id in between.";
+    "E0105", "reject/call_method", "explain/E0105",
+        "A call names a function and gives one argument for each parameter. There are no methods: the value is the first argument. A variant with values is always written with them.";
+    "E0106", "reject/literal_range", "explain/E0106",
+        "A number must fit the type that is wanted where it stands. Without one it is an `i64`.";
+    "E0107", "reject/variant_ambiguous", "explain/E0107",
+        "A name that could mean two things is an error. The type that is wanted decides between variants of the same name.";
+    "E0108", "reject/impl_differs", "explain/E0108",
+        "An `impl` has exactly the functions of its interface, with the same parameters, result and failures. `main` takes nothing or one `vec[string]`, gives nothing or a whole number, and cannot fail.";
+    "E0109", "reject/pattern_catches_all", "explain/E0109",
+        "A bare name in a pattern is a variant of the matched type, or a new name that matches everything. A name that is a variant or constant of something else is refused, and alternatives bind the same names.";
+    "E0110", "reject/type_mismatch", "explain/E0110",
+        "A value has the type that is wanted where it stands. Nothing is converted silently except a `string` read as `str`, a `vec` or `array` read as `slice`, and a `box` read as what is in it.";
+    "E0111", "reject/match_incomplete_number", "explain/E0111",
+        "A `match` covers every case. The message names one that is missing.";
+    "E0112", "reject/match_useless", "explain/E0112",
+        "Every arm of a `match` can be reached: what the arms above it cover is not written again.";
+    "E0113", "reject/bound_missing", "explain/E0113",
+        "An operator or a generic function asks something of a type, such as `eq`, `order` or `show`. A type of your own `derives` it or has an `impl`, and a type parameter names it as a bound.";
+    "E0114", "reject/with_needs_else", "explain/E0114",
+        "A thing is used in a way it does not have. What may be absent is opened by `with … else`, a map is read with `lookup`, and only a vector, a range or something like them can be looped over.";
+    "E0115", "reject/unused_result", "explain/E0115",
+        "A value that nobody uses is a mistake. Write `_ = …` to drop it on purpose.";
+    "E0116", "reject/array_empty", "explain/E0116",
+        "A type that nothing decides is written down.";
+    "E0117", "reject/field_unnamed", "explain/E0117",
+        "A struct is built with every field named, in order, and only the fields it has can be read.";
+    "E0118", "reject/shadow", "explain/E0118",
+        "A name means one thing. A second variable with the same name is refused while the first can be seen.";
+    "E0119", "reject/failure_unmarked", "explain/E0119",
+        "A call that can fail is marked: `try` passes the failure on, and `catch` handles it.";
+    "E0120", "reject/try_nothing", "explain/E0120",
+        "`try` and `catch` go in front of one call that can fail, and nowhere else.";
+    "E0121", "reject/break_outside", "explain/E0121",
+        "`break` and `continue` stand inside a loop of the same function.";
+    "E0122", "reject/failure_undeclared", "explain/E0122",
+        "A function lists every failure it passes on after `fails`. A deferred statement may not fail at all.";
+    "E0123", "reject/unreachable", "explain/E0123",
+        "No statement follows one that always leaves.";
+    "E0124", "reject/yield_plain", "explain/E0124",
+        "`yield` lends to the caller's block, so only an `access fn` or an `iter fn` has it, outside its closures and deferred statements.";
+    "E0125", "reject/dyn_gives_self", "explain/E0125",
+        "A `dyn` hides which type is inside. So each method of its interface takes `self` first, names it nowhere else, and has no type parameters.";
+    "E0190", "reject/hole", "explain/E0190",
+        "A `?` stands for code that is not written yet. The message says what type goes there and which names fit.";
+    "E0201", "reject/view_in_field", "explain/E0201",
+        "A reference such as `str`, `slice` or a closure is passed down or named, and never stored, returned by a function type or moved into a closure. Store an owned value, an id or a span.";
+    "E0202", "reject/copy_of_owned", "explain/E0202",
+        "A `copy struct` holds only what is copied by copying its bytes: numbers, ids, handles and other `copy` types.";
+    "E0203", "reject/linear_in_generic", "explain/E0203",
+        "A value that must be used up cannot go where it might be dropped: into a `dyn`, or into a type parameter without the bound `any`.";
+    "E0204", "reject/copy_linear", "explain/E0204",
+        "A value that must be used up exists once, so neither `copy` nor `old` can make a second one.";
+    "E0205", "reject/change_let", "explain/E0205",
+        "Only a `var`, a `mut` parameter and a `mut` name in a `with`, `for` or `match mut` can be changed.";
+    "E0206", "reject/capture_unlisted", "explain/E0206",
+        "A closure reads the variables around it freely, and lists what it changes or takes: `fn[mut n, move s](…)`.";
+    "E0207", "reject/move_one_path", "explain/E0207",
+        "Where two paths meet, a variable is moved on both or on neither.";
+    "E0208", "reject/move_in_loop", "explain/E0208",
+        "A loop leaves every variable from outside as it found it, since the next round needs it too.";
+    "E0209", "reject/view_reassigned", "explain/E0209",
+        "A reference points at one thing for as long as it has a name. Another thing gets another name.";
+    "E0210", "reject/mut_missing", "explain/E0210",
+        "What a call may change is marked at the call, and what a function lends to be changed is marked where it is lent: both say `mut`.";
+    "E0211", "reject/move_to_reader", "explain/E0211",
+        "`mut` and `move` stand only where the parameter has the same mode.";
+    "E0212", "reject/copy_silent", "explain/E0212",
+        "A value that owns memory changes hands only by `move`, and is doubled only by `copy`. What is merely lent can be copied and not moved.";
+    "E0213", "reject/move_borrowed", "explain/E0213",
+        "Only a whole variable that owns its value can be moved. A parameter owns its value when it is declared `move`.";
+    "E0214", "reject/move_used", "explain/E0214",
+        "A variable that was moved away is gone, until all of it is assigned again.";
+    "E0301", "reject/from_missing", "explain/E0301",
+        "A function that returns a reference says `from` which parameter it comes from. Callers then know what stays held.";
+    "E0302", "reject/from_moved", "explain/E0302",
+        "Nothing can refer into a parameter that was moved in, because it dies with the call.";
+    "E0303", "reject/root_temporary", "explain/E0303",
+        "A value without a name ends with its statement, so no reference into it may outlive that. Name the value first.";
+    "E0304", "reject/root_returned_local", "explain/E0304",
+        "A reference may not leave the block that declares what it refers into.";
+    "E0306", "reject/root_not_named", "explain/E0306",
+        "A returned reference points only into the parameters that `from` names.";
+    "E0307", "reject/access_leaves_block", "explain/E0307",
+        "What an `access fn` lends ends with the block that opened it, because the rest of the function runs then. The same holds for what an `iter fn` with a `mut` parameter gives to a loop.";
+    "E0308", "reject/access_let", "explain/E0308",
+        "An `access fn` is opened only by `with`, and an `iter fn` only by `for`. If a `catch` takes its failure, that must leave.";
+    "E0312", "reject/hold_let", "explain/E0312",
+        "While something is lent, its owner is held: a reader keeps it from being changed or moved, and a `mut` keeps it from being touched. A call holds until it returns, a `with`, `for` or `match` until it ends, and a `let` until the end of its block.";
+    "E0401", "reject/fails_linear", "explain/E0401",
+        "A failure may be dropped by whoever catches it, so it cannot be a value that must be used up.";
+    "E0402", "reject/linear_early_return", "explain/E0402",
+        "A value of a `linear` type is used up exactly once on every way out: a `return`, a failure, and a cancellation at an `await`. `defer` the call that ends it, or `errdefer` it until it is handed on.";
+    "E0403", "reject/linear_overwritten", "explain/E0403",
+        "Assigning to a variable would drop what is in it, so a value that must be used up is used up first.";
+    "E0405", "reject/linear_in_flight", "explain/E0405",
+        "Once an argument that must be used up is on its way into a call, no later argument may fail, pause or leave. Do that step first.";
+    "E0406", "reject/linear_undeclared", "explain/E0406",
+        "A type that holds something that must be used up is itself declared `linear`, so that everyone who has one can see it.";
+    "E0407", "reject/access_never", "explain/E0407",
+        "An `access fn` yields exactly once on every path, or leaves with `return none` before that when its result is a `t?`.";
+    "E0408", "reject/access_fails_late", "explain/E0408",
+        "What runs after the caller's block may neither fail nor pause: everything after the `yield` of an `access fn`, and the deferred statements of an `iter fn`.";
+    "E0409", "reject/iter_takes_linear", "explain/E0409",
+        "A loop may leave an `iter fn` at any `yield`, so it can neither take nor give out what must be used up. `drain` does that.";
+    "E0501", "reject/effect_unknown", "explain/E0501",
+        "The effects are a fixed list: `alloc`, `suspend`, `par`, `lock`, `ffi` and the ones under `io`. `needs` may also name a parameter that is a function, or a method such as `s.get`.";
+    "E0502", "reject/effect_undeclared", "explain/E0502",
+        "A function declares every effect of its body in `needs`. Adding one to a public function is for the owner of the program to decide.";
+    "E0503", "reject/effect_not_allowed", "explain/E0503",
+        "A function passed as an argument may do what the parameter's type allows. An `impl` may do less than its interface says, and never more.";
+    "E0601", "reject/clause_empty", "explain/E0601",
+        "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing.";
+    "E0602", "reject/clause_loops", "explain/E0602",
+        "A plain clause runs on every call, so it takes the same short time for every input. Mark a slower one `audit`, and it runs in `check` and tests only.";
+    "E0603", "reject/example_with_effects", "explain/E0603",
+        "An example gives the same answer on every run, so its function needs at most `alloc`. Anything else is tried in a `test`.";
+    "E0604", "reject/changes_unknown", "explain/E0604",
+        "`changes` lists parts of `mut` parameters.";
+    "E0605", "reject/changes_unlisted", "explain/E0605",
+        "With a `changes` clause, the body changes nothing else in its `mut` parameters.";
+    "E0606", "reject/lend_guarded_field", "explain/E0606",
+        "A plain function cannot lend a field that an invariant mentions, since nobody would check the invariant afterwards. An `access fn` can.";
+    "E0607", "reject/quant_plain", "explain/E0607",
+        "`all` and `any` walk a range, so they stand in `audit` clauses only.";
+    "E0610", "reject/example_false", "explain/E0610",
+        "Every `example` is run, and must be true.";
+    "E0611", "reject/example_traps", "explain/E0611",
+        "Every `example` finishes: it neither traps nor runs without an end.";
+    "E0612", "reject/traps_returns", "explain/E0612",
+        "What `traps` names is run, and must stop the program.";
+    "E0613", "reject/test_fails", "explain/E0613",
+        "Every `test` finishes with all its assertions true.";
+    "E0614", "reject/allowed_input_traps", "explain/E0614",
+        "What `requires` allows must work. `check` makes up inputs, and shows the smallest one it found that traps or breaks a clause.";
+    "E0701", "reject/await_missing", "explain/E0701",
+        "A call that can pause says so with `await`. That covers file io, and a call to a function that was passed in, unless its type says `needs {}` or lists effects without `suspend`.";
+    "E0702", "reject/await_nothing", "explain/E0702",
+        "`await` goes in front of one call that can pause, after `try`: `try await f()`.";
+    "E0703", "reject/await_recursive", "explain/E0703",
+        "The frame of a call that can pause lies inside its caller's, so its size must be known. Recursion, a `fnptr` and a `dyn` have no fixed size, and are written `await box f()`, which needs `alloc`.";
+    "unsaid", "remark/unsaid_field", "remark/nothing",
+        "A public function changes something that none of its clauses mentions, so callers cannot tell.";
+    "untested", "remark/untested_ensures", "remark/nothing",
+        "`check` tries each contract on made-up inputs and changed bodies. This clause was never tried, or nothing made it false, so it may say less than it seems to.";
+    "unused", "remark/unused_import", "explain/E0101",
+        "An import that nothing needs.";
+    "unspecified", "options/clamp", "remark/nothing",
+        "Only with `--mutate`. No clause or example says what this function does.";
+    "survived", "options/clamp", "remark/nothing",
+        "Only with `--mutate`. This change to the body went past every clause and example, so none of them says that it matters.";
+    "notices", "options/clamp", "remark/nothing",
+        "Only with `--mutate`. How many of the small changes to this body its clauses and examples noticed.";
+};

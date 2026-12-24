@@ -1,0 +1,1 @@
+type t = copy struct { size: i64 }

@@ -1,0 +1,1 @@
+type log = linear struct { out: file, lines: i64 }

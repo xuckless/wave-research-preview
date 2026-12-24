@@ -1,0 +1,3 @@
+interface shape { fn area(s: self) -> f64 needs {} }
+type sq = struct { side: f64 }
+impl shape for sq { fn area(s: sq) -> f64 needs {} { s.side * s.side } }

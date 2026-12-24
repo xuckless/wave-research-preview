@@ -34,7 +34,9 @@ def instrument(text):
 
 
 def build():
-    shutil.copytree(ROOT / "src", COPY / "src", dirs_exist_ok=True)
+    # `explain` holds programs from the tests.
+    for d in ("src", "tests"):
+        shutil.copytree(ROOT / d, COPY / d, dirs_exist_ok=True)
     shutil.copy(ROOT / "Cargo.toml", COPY)
     for f in FILES:
         (COPY / "src" / f).write_text(instrument((ROOT / "src" / f).read_text()))

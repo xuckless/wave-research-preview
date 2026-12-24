@@ -39,7 +39,7 @@ fn later_examples_are_refused_as_later() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    let all = ["tests/run", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some(check(&p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display()))).collect());
 }
 
@@ -94,7 +94,7 @@ fn mechanical_fixes_cure_what_they_are_for() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/reject", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/explain", "tests/reject", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&p));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -102,15 +102,40 @@ fn both_parsers_agree() {
     report(wrong.collect());
 }
 
+/// Every error code that the source can report.
+fn codes() -> Vec<String> {
+    let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
+    let source: String = files.map(|f| f.unwrap().path()).filter(|p| p.is_file()).map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    let numbers = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
+    let mut codes: Vec<String> = numbers.map(|n| format!("E{n}")).collect();
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// The code or word in the first line of each program: `// CODE why`.
+fn first_words(dir: &str) -> Vec<String> {
+    programs(dir).into_iter().map(|p| std::fs::read_to_string(p).unwrap().split_whitespace().nth(1).unwrap().to_string()).collect()
+}
+
 /// An error code nobody can trigger is either untested or dead.
 #[test]
 fn every_code_has_a_bad_program() {
-    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
-    let tested: String = programs("tests/reject").into_iter().map(|p| read(p).lines().next().unwrap().to_string() + "\n").collect();
-    let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
-    let source: String = files.map(|f| f.unwrap().path()).filter(|p| p.is_file()).map(read).collect();
-    let codes = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
-    report(codes.filter(|c| !tested.contains(&format!("E{c}"))).map(|c| format!("E{c} has no program in tests/reject")).collect());
+    let tested = first_words("tests/reject");
+    report(codes().into_iter().filter(|c| !tested.contains(c)).map(|c| format!("{c} has no program in tests/reject")).collect());
+}
+
+/// The accepted program lies in `tests/explain`, and the refused one comes from the tests of that code.
+#[test]
+fn every_code_is_explained() {
+    let remarks = first_words("tests/remark").into_iter().filter(|w| w != "nothing");
+    let options = OPTIONS.iter().flat_map(|o| o.3).map(|w| w.to_string());
+    let wrong = codes().into_iter().chain(remarks).chain(options).filter_map(|c| {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", &c]));
+        let shown = !c.starts_with('E') || text.contains(&format!("\n// {c} ")) && text.contains(&std::fs::read_to_string(wave(&format!("tests/explain/{c}"))).unwrap());
+        (!ok || !shown).then(|| format!("{c}: {text}"))
+    });
+    report(wrong.collect());
 }
 
 /// Options, a program under `tests/options`, whether it passes, and the code of each remark in order.

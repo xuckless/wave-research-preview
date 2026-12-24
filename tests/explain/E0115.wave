@@ -1,0 +1,4 @@
+fn g() -> i64 needs {} { 1 }
+fn f() needs {} {
+    _ = g()
+}

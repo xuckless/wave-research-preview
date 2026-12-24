@@ -1,0 +1,1 @@
+fn f(a: str, b: str) -> str from a, b needs {} { b }

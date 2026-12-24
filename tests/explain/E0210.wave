@@ -1,0 +1,1 @@
+fn f(v: mut vec[i64]) needs { alloc } { push(mut v, 1) }

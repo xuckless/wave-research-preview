@@ -1,0 +1,6 @@
+fn g(s: move string) needs {} { }
+fn f(s: move string) -> i64 needs {} {
+    let n = len(s)
+    g(move s)
+    n
+}

@@ -3,6 +3,7 @@ mod check;
 mod defs;
 mod diag;
 mod emit;
+mod explain;
 mod flow;
 mod hir;
 mod interp;
@@ -24,6 +25,7 @@ use std::process::{Command, ExitCode, Stdio};
 const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--seed N]] FILE
        wave run FILE [ARGS]
        wave build FILE [-o OUT] [--sanitize] [--tests]
+       wave explain CODE
 
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
@@ -43,6 +45,9 @@ fn main() -> ExitCode {
 fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["explain", code] = words[..] {
+        return explained(code);
+    }
     let Some((todo, path)) = Todo::read(&words) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -94,6 +99,15 @@ fn command() -> ExitCode {
             ExitCode::from(TRAPPED)
         }
     }
+}
+
+fn explained(code: &str) -> ExitCode {
+    let Some(e) = explain::ENTRIES.iter().find(|e| e.code == code) else {
+        eprintln!("there is no code `{code}`");
+        return ExitCode::from(2);
+    };
+    println!("{}: {}\n\nRefused or remarked on:\n\n{}\nFine:\n\n{}", e.code, e.rule, e.refused, e.accepted);
+    ExitCode::SUCCESS
 }
 
 enum Todo {

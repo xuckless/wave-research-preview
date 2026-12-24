@@ -1,0 +1,6 @@
+import fs
+fn f(c: bool) fails fs_err needs { suspend, io.fs } {
+    let a = try await fs.open("x")
+    defer await fs.close(move a)
+    if c { return }
+}

@@ -1,0 +1,2 @@
+type err = enum { lost }
+fn f() fails err needs {} { fail lost }
