@@ -12,6 +12,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
+| `tools/mutate.py` | Finds checks that no test would miss |
 | `proofs/` | Lean proofs of the core rules |
 | `experiments/`, `EVIDENCE.md` | Measurements behind the design |
 
@@ -22,6 +23,7 @@ cargo test                          # everything
 cargo run -- check FILE             # check, then run its examples and tests
 cargo run -- run FILE [ARGS]        # check, then run main
 python3 tools/parse.py SPEC.md examples/*.wave
+python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
 ```
 
 ## Scope of 0.1
