@@ -1,0 +1,11 @@
+; What a hired agent may touch: its own folder, OpenCode's own files, and the compilers. Not the rest of the home folder.
+(version 1)
+(allow default)
+(deny file-read* (subpath (param "HOME")) (subpath (param "HIDDEN")))
+(allow file-read-metadata (subpath (param "HOME")) (subpath (param "HIDDEN")))
+(allow file-read* (subpath (string-append (param "HOME") "/.config/opencode")) (subpath (string-append (param "HOME") "/.local/share/opencode"))
+    (subpath (string-append (param "HOME") "/.local/state/opencode")) (subpath (string-append (param "HOME") "/.cache/opencode"))
+    (subpath (string-append (param "HOME") "/.rustup")) (subpath (string-append (param "HOME") "/.cargo/bin")) (subpath (param "BOX")))
+(deny file-write*)
+(allow file-write* (subpath (param "BOX")) (subpath (string-append (param "HOME") "/.local/share/opencode"))
+    (subpath (string-append (param "HOME") "/.local/state/opencode")) (subpath (string-append (param "HOME") "/.cache/opencode")) (subpath "/dev"))

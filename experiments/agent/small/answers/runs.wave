@@ -1,0 +1,15 @@
+import term
+
+fn runs(s: str) -> string needs { alloc } {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var j = i
+        while j < len(s) and s[j] == s[i] { j += 1 }
+        append(mut out, "{j - i}{s[i..i + 1]}")
+        i = j
+    }
+    out
+}
+
+pub fn main(args: vec[string]) needs { io.term, alloc } { term.print(runs(args[1])) }

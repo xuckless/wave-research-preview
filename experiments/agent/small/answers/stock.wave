@@ -1,0 +1,57 @@
+import term
+
+type trouble = enum { malformed, too_few(string) } derives eq, show
+
+fn show_all(stock: map[string, i64]) -> string needs { alloc } {
+    if len(stock) == 0 { return "empty" }
+    var out = ""
+    for name, n in stock {
+        if len(out) > 0 { append(mut out, " ") }
+        append(mut out, "{name}={n}")
+    }
+    out
+}
+
+fn act(stock: mut map[string, i64], command: str) fails trouble needs { io.term, alloc } {
+    var parts = vec.new[string]()
+    for w in words(command) { push(mut parts, copy w) }
+    if len(parts) == 1 and parts[0] == "show" {
+        term.print(show_all(stock))
+        return
+    }
+    if len(parts) != 3 { fail malformed }
+    let n = match parse_i64(parts[2]) {
+        some(n) => n,
+        none => fail malformed,
+    }
+    if parts[0] == "add" {
+        with mut have = entry(mut stock, parts[1], 0) { have += n }
+    } else if parts[0] == "take" {
+        let have = with have = lookup(stock, parts[1]) { have } else { 0 }
+        if n > have { fail too_few(copy parts[1]) }
+        with mut left = entry(mut stock, parts[1], 0) { left -= n }
+    } else {
+        fail malformed
+    }
+}
+
+fn act_all(commands: str) fails trouble needs { io.term, alloc } {
+    var stock = map.new[string, i64]()
+    var at = 0
+    while at <= len(commands) {
+        let end = match find(commands[at..len(commands)], ";") {
+            some(i) => at + i,
+            none => len(commands),
+        }
+        try act(mut stock, commands[at..end])
+        at = end + 1
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
+    act_all(args[1]) catch e {
+        term.print_error("cannot do that: {e}")
+        return if e == malformed { 2 } else { 3 }
+    }
+    0
+}

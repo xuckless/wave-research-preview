@@ -1,0 +1,33 @@
+import term
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
+    let across = [0, 1, 0, -1]
+    let up = [1, 0, -1, 0]
+    var x = 0
+    var y = 0
+    var facing = 0
+    var seen = map.new[string, bool]()
+    insert(mut seen, "0 0", true)
+    for c in bytes(args[1]) {
+        match c {
+            'F' => {
+                x += across[facing]
+                y += up[facing]
+            },
+            'B' => {
+                x -= across[facing]
+                y -= up[facing]
+            },
+            'R' => { facing = (facing + 1) % 4 },
+            'L' => { facing = (facing + 3) % 4 },
+            _ => {
+                term.print_error("unknown command")
+                return 2
+            },
+        }
+        insert(mut seen, "{x} {y}", true)
+    }
+    let names = "NESW"
+    term.print("{x} {y} {names[facing..facing + 1]} {len(seen)}")
+    0
+}

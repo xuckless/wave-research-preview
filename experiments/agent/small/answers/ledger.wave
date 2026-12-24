@@ -1,0 +1,47 @@
+import term
+
+type bad = enum { malformed } derives eq, show
+
+fn part_at(s: str, from: i64, mark: str) -> i64 needs {} {
+    match find(s[from..len(s)], mark) {
+        some(i) => from + i,
+        none => len(s),
+    }
+}
+
+fn transfer(balances: mut map[string, i64], s: str) fails bad needs { alloc } {
+    let arrow = part_at(s, 0, ">")
+    let colon = part_at(s, arrow, ":")
+    if arrow == 0 or colon >= len(s) or colon == arrow + 1 { fail malformed }
+    let amount = match parse_i64(s[colon + 1..len(s)]) {
+        some(n) => n,
+        none => fail malformed,
+    }
+    with mut b = entry(mut balances, s[0..arrow], 0) { b -= amount }
+    with mut b = entry(mut balances, s[arrow + 1..colon], 0) { b += amount }
+}
+
+fn settle(s: str) -> map[string, i64] fails bad needs { alloc } {
+    var balances = map.new[string, i64]()
+    var at = 0
+    while at <= len(s) {
+        let end = part_at(s, at, ",")
+        try transfer(mut balances, s[at..end])
+        at = end + 1
+    }
+    balances
+}
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
+    let balances = settle(args[1]) catch e {
+        term.print_error("bad ledger: {e}")
+        return 2
+    }
+    var names = vec.new[string]()
+    for name, _n in balances { push(mut names, copy name) }
+    sort(mut names)
+    for name in names {
+        with n = lookup(balances, name) { term.print("{name}: {n}") } else { }
+    }
+    0
+}

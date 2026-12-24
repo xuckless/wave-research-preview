@@ -137,6 +137,8 @@ test "modes" {
 - A parameter is read by default. `mut` lets the function change it, `move` hands it over. The caller writes the same word.
 - Building a struct, an enum or a `box`, `push` and `insert` all take what they are given: `leaf(move x)`, `box move x`,
   `push(mut v, move x)`. A value that a call has just returned needs no `move`.
+- Taking something out of a place needs a copy: `let path = copy args[1]`. Or hand it on as it is, `load(args[1])`.
+- A value that nothing uses is an error. Drop it with `_ = pop(mut v)`.
 - Something moved cannot be used again. `copy x` makes a second one.
 - Nothing is copied silently, except numbers, `bool` and types declared `copy`.
 
@@ -261,7 +263,7 @@ Functions are called by name, `len(v)`, with no dot. Only `term`, `fs` and `math
 | `vec` | `vec.new[t]()`, `push(mut v, x)`, `pop(mut v)`, `insert_at(mut v, i, x)`, `remove_at(mut v, i)`, `clear(mut v)` |
 | `slice`, and so `vec` | `len(v)`, `v[i]`, `v[a..b]`, `swap(mut v, i, j)`, `sort(mut v)`, `sort_by(mut v, fn(a: t, b: t) { … })`, `sum(v)` |
 | `map` | `map.new[k, v]()`, `insert(mut m, key, value)`, `lookup(m, key)`, `entry(mut m, key, first)`, `remove(mut m, key)`, `contains(m, key)`, `len(m)` |
-| `str` | `len(s)`, `bytes(s)`, `trim(s)`, `words(s)`, `find(s, what) -> option[i64]`, `starts_with(s, what)`, `parse_i64(s)`, `parse_f64(s)`, both `option` |
+| `str` | `len(s)`, `bytes(s)`, `trim(s)`, `for w in words(s)` (only in a loop; push a `copy w` to keep it), `find(s, what) -> option[i64]`, `starts_with(s, what)`, `parse_i64(s)`, `parse_f64(s)`, both `option` |
 | `string` | `append(mut s, more)`, `string.from_code(u32) -> option[string]`, `string.from_bytes(slice[u8]) -> option[string]` |
 | `option` | `is_some(o)`, `unwrap_or(move o, other)` |
 | any | `replace(mut place, new)` puts a new value there and gives back the old one |

@@ -1,0 +1,30 @@
+import term
+
+fn opener(c: u8) -> u8 needs {} {
+    match c {
+        ')' => '(',
+        ']' => '[',
+        _ => '\{',
+    }
+}
+
+fn problem(s: str) -> option[i64] needs { alloc } {
+    var open = vec.new[i64]()
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '(' or c == '[' or c == '\{' {
+            push(mut open, i)
+        } else if c == ')' or c == ']' or c == '}' {
+            if len(open) == 0 { return some(i) }
+            if s[pop(mut open)] != opener(c) { return some(i) }
+        }
+    }
+    if len(open) > 0 { some(pop(mut open)) } else { none }
+}
+
+pub fn main(args: vec[string]) needs { io.term, alloc } {
+    match problem(args[1]) {
+        some(i) => term.print("{i}"),
+        none => term.print("ok"),
+    }
+}
