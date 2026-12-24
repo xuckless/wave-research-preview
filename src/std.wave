@@ -82,6 +82,11 @@ interface str {
     fn find(s: str, what: str) -> option[i64] needs {}
     fn parse_i64(s: str) -> option[i64] needs {}
 }
+interface blob {
+    fn new(data: slice[u8]) -> blob needs { alloc }
+    fn len(b: blob) -> i64 needs {}
+    fn bytes(b: blob) -> slice[u8] from b needs {}
+}
 interface string {
     fn append(s: mut string, more: str) needs { alloc }
 }

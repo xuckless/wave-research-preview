@@ -19,11 +19,12 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("store", &["store"]),
     ("pool", &["pool"]),
     ("option", &["option"]),
+    ("blob", &["blob"]),
     ("file", &["fs"]),
     ("temp_file", &["fs"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob"];
 
 /// Words from other languages, and how they are spelled here.
 const HABITS: &[(&str, &str)] = &[
@@ -37,7 +38,7 @@ const HABITS: &[(&str, &str)] = &[
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "insert_at"),
     ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "trim"), ("str", "find"), ("str", "parse_i64"),
-    ("string", "append"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
+    ("string", "append"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
 /// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.
@@ -45,8 +46,8 @@ fn grows(w: &World, p: &Program, e: &Ex, open: &mut Vec<(String, String)>) -> Op
     let mut why = None;
     e.walk(&mut |x| {
         let found = match &x.kind {
-            ExKind::Copy(inner) if w.class(&inner.ty) != Class::Copy => Some(format!("copies a `{}`", inner.ty)),
-            ExKind::Old(inner) if w.class(&inner.ty) != Class::Copy => Some(format!("copies a `{}`", inner.ty)),
+            ExKind::Copy(inner) if !w.copies_at_once(&inner.ty) => Some(format!("copies a `{}`", inner.ty)),
+            ExKind::Old(inner) if !w.copies_at_once(&inner.ty) => Some(format!("copies a `{}`", inner.ty)),
             ExKind::Join(_) => Some("builds a string".into()),
             ExKind::Call { callee: Callee::Value(_), .. } => Some("calls a function it was given".into()),
             ExKind::Call { callee: Callee::Method(interface, name, _), .. } => {
@@ -1096,7 +1097,7 @@ impl Cx<'_> {
                     }
                     t => t.clone(),
                 };
-                if class != Class::Copy && e.ty != Ty::Never {
+                if !self.w.copies_at_once(&e.ty) && e.ty != Ty::Never {
                     self.need("alloc", at, "`copy`");
                 }
                 ex(ty, ExKind::Copy(Box::new(e)))

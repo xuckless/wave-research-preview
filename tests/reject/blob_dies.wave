@@ -1,0 +1,5 @@
+// E0304 its bytes end with the last copy
+fn f(b: blob) -> slice[u8] from b needs {} {
+    let c = copy b
+    bytes(c)
+}

@@ -63,6 +63,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("result", 2, Builtin::Holds(Class::Copy)),
     ("array", 2, Builtin::Holds(Class::Copy)),
     ("string", 0, Builtin::Is(Class::Owned)),
+    ("blob", 0, Builtin::Is(Class::Owned)),
     ("box", 1, Builtin::Holds(Class::Owned)),
     // Its argument is an interface, and what is inside is never linear.
     ("dyn", 1, Builtin::Is(Class::Owned)),
@@ -76,7 +77,6 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("items", 1, Builtin::Is(Class::View)),
     ("two", 1, Builtin::Is(Class::View)),
     ("view", 1, Builtin::Is(Class::View)),
-    ("blob", 0, Builtin::Later),
     ("atomic", 1, Builtin::Later),
     ("signal", 0, Builtin::Later),
     ("channel", 1, Builtin::Later),
@@ -337,6 +337,11 @@ impl World {
         let any = generics.iter().filter(|g| g.bounds.iter().any(|b| b.text() == "any"));
         // `file` stands in for the worst such type.
         self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("file"))).collect()))
+    }
+
+    /// Whether a copy takes the same time, and no memory, whatever is inside. A `blob` is only counted once more.
+    pub fn copies_at_once(&self, ty: &Ty) -> bool {
+        self.class(ty) == Class::Copy || ty.is("blob")
     }
 
     pub fn class(&self, ty: &Ty) -> Class {
@@ -606,7 +611,7 @@ impl World {
             "number" => is_number(ty),
             "int" => false,
             "eq" | "hash" | "order" | "show" => match name {
-                "bool" | "string" | "str" | "unit" => true,
+                "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
                 "file" | "temp_file" => false,
                 "option" | "result" | "array" | "box" | "vec" | "slice" | "one_of" => all(args),

@@ -146,7 +146,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).clear();
             Value::Unit
         }
-        ("slice" | "store" | "array" | "buf", "len") => whole(cx.items(&args[0]).len() as i128),
+        ("slice" | "store" | "array" | "buf" | "blob", "len") => whole(cx.items(&args[0]).len() as i128),
         ("slice" | "buf", "swap") => {
             let len = cx.items(&args[0]).len();
             let (i, j) = (index_of(&args[1]), index_of(&args[2]));
@@ -262,6 +262,9 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("pool", "len") => whole(cx.pool(&place(0)).iter().filter(|s| s.1.is_some()).count() as i128),
         ("str", "len") => whole(cx.text(&args[0]).len() as i128),
         ("str", "bytes") => Value::List(cx.text(&args[0]).bytes().map(|b| Value::Int(b.into(), int_kind("u8"))).collect()),
+        // Nothing changes a blob, so a copy cannot be told from sharing.
+        ("blob", "new") => own(cx, 0),
+        ("blob", "bytes") => args[0].clone(),
         ("str", "words") => {
             let (p, s) = (place(0), cx.text(&args[0]));
             let start = |w: &str| w.as_ptr() as usize - s.as_ptr() as usize;

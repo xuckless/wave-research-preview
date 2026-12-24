@@ -1,0 +1,2 @@
+// E0212 the count is shared by copy only
+fn f(b: blob) -> blob needs {} { b }

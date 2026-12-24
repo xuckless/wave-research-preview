@@ -23,7 +23,7 @@ pub enum Value {
     Id(usize),
     Handle(usize, u32),
     File(usize),
-    /// Also arrays and stores. A box is not seen here at all.
+    /// Also arrays, stores and blobs. A box is not seen here at all.
     List(Vec<Value>),
     /// What it holds, and how much it can.
     Buf(Vec<Value>, usize),
@@ -1160,7 +1160,7 @@ impl<'a> Interp<'a> {
             Value::Bool(_) => name == "bool",
             Value::Unit => name == "unit",
             Value::Str(_) => ["string", "str"].contains(&name),
-            Value::List(_) => ["vec", "array", "store", "slice"].contains(&name),
+            Value::List(_) => ["vec", "array", "store", "slice", "blob"].contains(&name),
             Value::Buf(..) => name == "buf",
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",

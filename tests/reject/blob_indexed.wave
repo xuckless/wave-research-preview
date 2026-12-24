@@ -1,0 +1,2 @@
+// E0114 the bytes are read through bytes
+fn f(b: mut blob) needs {} { b[0] = 1 }

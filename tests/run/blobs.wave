@@ -1,0 +1,29 @@
+// `blob`: bytes that nobody changes, shared by copying.
+type message = struct { body: blob, to: string } derives eq, hash, show
+
+fn first(b: blob) -> u8 needs {}
+    requires len(b) > 0
+    ensures bytes(old(b))[0] == result
+    example first(blob.new([7, 8])) == 7
+{
+    bytes(b)[0]
+}
+
+fn share(b: blob) -> blob needs {} { copy b }
+
+fn checksum(data: slice[u8]) -> u32 needs {} {
+    var sum = 0
+    for b in data { sum = sum *% 31 +% i64(b) }
+    trunc[u32](sum)
+}
+
+test "copies are the same bytes" {
+    let word = "hello"
+    let b = blob.new(bytes(word))
+    let c = share(b)
+    assert b == c and len(c) == 5 and checksum(bytes(b)) == checksum(bytes(word))
+    let m = message(body: move c, to: "x")
+    var seen = map.new[blob, i64]()
+    insert(mut seen, copy m.body, 1)
+    assert contains(seen, b) and "{blob.new(bytes(b)[0..2])}" == "[104, 101]"
+}

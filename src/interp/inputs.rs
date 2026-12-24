@@ -63,6 +63,7 @@ impl Interp<'_> {
                 let n = rng.below(LONGEST + 1);
                 Some(Value::List((0..n).map_while(|_| self.input(&args[0], rng, depth + 1)).collect()))
             }
+            "blob" => self.input(&Ty::of("vec", Ty::named("u8")), rng, depth),
             "buf" => {
                 let Value::List(vs) = self.input(&Ty::of("vec", args[0].clone()), rng, depth)? else { unreachable!() };
                 let room = rng.below(LONGEST);
@@ -218,6 +219,9 @@ impl<'a> Interp<'a> {
     fn sound(&mut self, v: &Value, ty: &Ty) -> bool {
         let ty = crate::check::peel(ty);
         let Ty::Named(_, args) = ty else { return true };
+        if args.is_empty() && matches!(v, Value::List(_)) {
+            return true;
+        }
         match v {
             Value::Struct(_, vs) => {
                 let fields = self.w.fields(ty).unwrap_or_default();
