@@ -648,9 +648,13 @@ impl World {
             // What is moved in dies with the call, and a small value has no part to point at.
             let could = |p: &&(String, Mode, Ty)| p.1 != Mode::Move && self.class(&p.2) != Class::Copy && (p.1 == Mode::Mut || !matches!(lends, Some((true, _))));
             let could: Vec<_> = params.iter().filter(could).collect();
-            let class = if could.len() == 1 { Fixer::Mechanical } else { Fixer::Semantic };
+            let own = h.ret.as_ref().filter(|r| r.optional && !r.mutable);
+            let class = if could.len() == 1 && own.is_none() { Fixer::Mechanical } else { Fixer::Semantic };
             for (name, ..) in could {
                 d.fix(class, format!("write `from {name}` after the result's type"), vec![Edit::after(h.ret.as_ref().unwrap().at, &format!(" from {name}"))]);
+            }
+            if let Some(r) = own {
+                d.fix(Fixer::Semantic, format!("`{ret}?` only lends; write `option[{ret}]` to give a value away"), vec![Edit::Replace(r.at, format!("-> option[{ret}]"))]);
             }
             diags.push(d);
         }

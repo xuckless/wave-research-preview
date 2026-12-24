@@ -1,0 +1,4 @@
+// E0114 what may be absent is given to a function that takes an `option`, which is said once
+fn get(m: map[string, i64], n: str) -> i64? from m needs {} { lookup(m, n) }
+fn has(o: option[i64]) -> bool needs {} { is_some(o) }
+fn f(m: map[string, i64]) -> bool needs {} { has(get(m, "a")) }

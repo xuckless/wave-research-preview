@@ -1,0 +1,2 @@
+// E0303 a new value cannot be lent, and `option[string]` would own it
+fn first(s: string) -> string? from s needs { alloc } { if len(s) > 0 { some("a{s}") } else { none } }

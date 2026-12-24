@@ -883,7 +883,8 @@ impl Cx<'_> {
         let ok = self.fits(got, want);
         // `vec[never]` comes from the name of a type that was refused already.
         let known = !(got.holds_never() || want.holds_never()) || !self.diags.iter().any(Diag::refuses);
-        if !ok && known {
+        let opened = self.diags.iter().any(|d| d.code == "E0114" && d.at == at);
+        if !ok && known && !opened {
             let fix = match (got, want) {
                 (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
                 (Ty::Named(g, _), Ty::Named(w, a)) if g == "items" && w == "vec" && a[0].is("string") => Some((PIECES.to_string(), Edit::around(at, "collect(", ")"))),

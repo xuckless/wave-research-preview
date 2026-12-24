@@ -1,0 +1,2 @@
+// E0301 `string?` is meant as an optional value, and it is a reference that may be absent
+fn first(n: i64) -> string? needs { alloc } { if n > 0 { some("a") } else { none } }

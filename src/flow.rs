@@ -916,7 +916,8 @@ impl<'a> Walk<'a> {
             seen.push(root.clone());
             let p = match root {
                 Root::Temporary(born) => {
-                    self.say("E0303", at, "this refers into a value that ends with the statement".into(), vec![(born, "the value without a name".into())], None);
+                    let own = self.sig.filter(|s| matches!(s.lends, Some((false, true)))).map(|s| format!("`{0}?` only lends; return `option[{0}]` to give a value away", s.ret));
+                    self.say("E0303", at, "this refers into a value that ends with the statement".into(), vec![(born, "the value without a name".into())], own.as_deref());
                     continue;
                 }
                 Root::Place(p, mutable) => {
