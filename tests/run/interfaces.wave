@@ -26,3 +26,15 @@ fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {
 }
 
 fn quiet(v: vec[square]) -> f64 needs {} { total(v) }
+
+interface big { fn big(x: self) -> bool needs {} }
+impl[t: order] big for vec[t] { fn big(v: vec[t]) -> bool needs {} { len(v) > 1 } }
+fn is_big[t: big](x: t) -> bool needs {} { big(x) }
+
+test "a list finds the methods of its type" {
+    var v = vec.new[i64]()
+    assert not is_big(v)
+    push(mut v, 1)
+    push(mut v, 2)
+    assert is_big(v)
+}

@@ -1,0 +1,4 @@
+// E0203 nobody could tell that this holds a file
+interface named { fn name(s: self) -> i64 needs {} }
+impl named for file { fn name(f: file) -> i64 needs {} { 1 } }
+fn f(a: move file) -> dyn[named] needs { alloc } { dyn[named](move a) }

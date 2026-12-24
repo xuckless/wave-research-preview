@@ -117,6 +117,8 @@ pub enum ExKind {
     Convert(Box<Ex>),
     Truncate(Box<Ex>),
     Box(Box<Ex>),
+    /// `dyn[shape](x)`: boxes a value together with its methods.
+    Dyn(Box<Ex>),
     Copy(Box<Ex>),
     Move(Box<Ex>),
     Old(Box<Ex>),
@@ -228,7 +230,7 @@ impl Ex {
             }
             ExKind::Index(a, b) | ExKind::Range(a, b) | ExKind::Binary(_, a, b) => out.extend([&**a, &**b]),
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e)
-            | ExKind::Truncate(e) | ExKind::Box(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e)
+            | ExKind::Truncate(e) | ExKind::Box(e) | ExKind::Dyn(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e)
             | ExKind::Try(e) | ExKind::CatchResult(e) | ExKind::Fail(e) => out.push(e),
             ExKind::Return(e) => out.extend(e.as_deref()),
             ExKind::CatchBlock(e, _, b) => {

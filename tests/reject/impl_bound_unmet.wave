@@ -1,0 +1,6 @@
+// E0113 a file cannot be shown
+interface size { fn size(x: self) -> i64 needs {} }
+type pic = struct { a: i64 }
+impl[t: show] size for vec[t] { fn size(v: vec[t]) -> i64 needs { } { len(v) } }
+fn g[t: size](x: t) -> i64 needs {} { size(x) }
+fn f(v: vec[pic]) -> i64 needs {} { g(v) }

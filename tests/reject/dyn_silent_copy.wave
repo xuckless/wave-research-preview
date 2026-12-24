@@ -1,0 +1,5 @@
+// E0212 s must be moved in
+interface shape { fn area(s: self) -> i64 needs {} }
+type square = struct { side: i64 }
+impl shape for square { fn area(s: square) -> i64 needs {} { s.side } }
+fn f(s: move square) -> dyn[shape] needs { alloc } { dyn[shape](s) }

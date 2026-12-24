@@ -48,21 +48,16 @@ fn grows(w: &World, p: &Program, e: &Ex, open: &mut Vec<(String, String)>) -> Op
             ExKind::Copy(inner) if w.class(&inner.ty) != Class::Copy => Some(format!("copies a `{}`", inner.ty)),
             ExKind::Old(inner) if w.class(&inner.ty) != Class::Copy => Some(format!("copies a `{}`", inner.ty)),
             ExKind::Join(_) => Some("builds a string".into()),
+            ExKind::Call { callee: Callee::Value(_), .. } => Some("calls a function it was given".into()),
+            ExKind::Call { callee: Callee::Method(interface, name, _), .. } => {
+                let mut all = p.fns.iter().filter(|f| f.name == *name && f.module.strip_prefix(interface.as_str()).is_some_and(|m| m.starts_with(" for ")));
+                all.find_map(|f| walks(w, p, f, open))
+            }
             ExKind::Call { callee: Callee::Fn(module, name, _), .. } => {
-                let key = (module.clone(), name.clone());
                 if GROWS.contains(&(module, name)) {
                     Some(format!("calls `{name}`, which walks its input"))
-                } else if open.contains(&key) {
-                    Some(format!("`{name}` calls itself"))
-                } else if let Some(f) = p.fns.iter().find(|f| f.module == *module && f.name == *name) {
-                    open.push(key);
-                    let mut parts = Vec::new();
-                    f.body.parts(&mut parts);
-                    let inner = if f.body.loops() { Some(format!("`{name}` loops")) } else { parts.into_iter().find_map(|x| grows(w, p, x, open)) };
-                    open.pop();
-                    inner
                 } else {
-                    None
+                    p.fns.iter().find(|f| f.module == *module && f.name == *name).and_then(|f| walks(w, p, f, open))
                 }
             }
             _ => None,
@@ -70,6 +65,23 @@ fn grows(w: &World, p: &Program, e: &Ex, open: &mut Vec<(String, String)>) -> Op
         why = why.take().or(found);
     });
     why
+}
+
+/// The same for calling `f`.
+fn walks(w: &World, p: &Program, f: &Func, open: &mut Vec<(String, String)>) -> Option<String> {
+    let key = (f.module.clone(), f.name.clone());
+    if open.contains(&key) {
+        return Some(format!("`{}` calls itself", f.name));
+    }
+    if f.body.loops() {
+        return Some(format!("`{}` loops", f.name));
+    }
+    open.push(key);
+    let mut parts = Vec::new();
+    f.body.parts(&mut parts);
+    let found = parts.into_iter().find_map(|x| grows(w, p, x, open));
+    open.pop();
+    found
 }
 
 /// What a function or closure may do, and what it has done so far.
@@ -1209,7 +1221,34 @@ impl Cx<'_> {
 
     // ---- calls
 
+    /// `dyn[shape](x)`.
+    fn boxed(&mut self, ty: Ty, args: &[ast::Arg], at: Span) -> Ex {
+        let ([ast::Arg { value, .. }], Ty::Named(_, of)) = (args, &ty) else {
+            return self.bad("E0105", at, format!("`{ty}(…)` boxes one value, and here are {}", args.len()));
+        };
+        let interface = of[0].to_string();
+        let gone = HashMap::from([("self".to_string(), Ty::Never)]);
+        let mentions = |t: &Ty| t.with(&gone) != *t;
+        let fixed = |s: &Rc<Sig>| s.generics.len() == 1 && s.params.first().is_some_and(|p| p.2 == Ty::Param("self".into())) && !s.params[1..].iter().any(|p| mentions(&p.2)) && !mentions(&s.ret);
+        if let Some(open) = self.w.interfaces.get(&interface).and_then(|sigs| sigs.iter().find(|s| !fixed(s))).cloned() {
+            self.say("E0125", at, format!("`{interface}` cannot be a `dyn`: `{}` must take `self` first, mention it nowhere else, and have no type parameters", open.name));
+        }
+        let mut e = self.expr(value, None);
+        self.own(&mut e, false);
+        if e.ty != Ty::Never && !self.w.meets(&e.ty, &interface, &self.generics) {
+            self.say("E0113", e.at, format!("`{}` does not implement `{interface}`", e.ty));
+        } else if self.w.class_in(&e.ty, &self.generics) >= Class::Linear {
+            self.say("E0203", e.at, format!("a `{}` must be used up, and a `dyn` would let it be dropped", e.ty));
+        }
+        self.need("alloc", at, "`dyn`");
+        Ex { at, ty, kind: ExKind::Dyn(Box::new(e)) }
+    }
+
     fn call(&mut self, callee: &Expr, args: &[ast::Arg], want: Option<&Ty>, at: Span, marked: bool) -> Ex {
+        if let Some(t) = expr_type(callee).filter(|t| matches!(&t.kind, TypeKind::Path(p, of) if p[0] == "dyn" && !of.is_empty())) {
+            let ty = self.w.ty(&t, &self.generics, &mut self.diags);
+            return self.boxed(ty, args, at);
+        }
         let (head, types) = match &callee.kind {
             ExprKind::Index(base, items) if matches!(base.kind, ExprKind::Name(_) | ExprKind::Field(..)) => {
                 let as_type = |b: &Bracket| match b {
@@ -1296,6 +1335,11 @@ impl Cx<'_> {
         }
         match first.as_ref().map(|f| peel(&f.ty)) {
             Some(Ty::Never) if found.is_empty() => return Ex { at, ty: Ty::Never, kind: ExKind::Bad },
+            Some(Ty::Named(t, of)) if t == "dyn" => {
+                let i = of[0].to_string();
+                let method = self.w.interfaces.get(&i).and_then(|sigs| sigs.iter().find(|s| s.name == *n));
+                found.extend(method.map(|s| (s.clone(), Make::Method(i))));
+            }
             Some(Ty::Named(t, _)) => {
                 let spaces = NAMESPACES.iter().find(|s| s.0 == t).map_or(&[][..], |s| s.1);
                 let hit = spaces.iter().find_map(|m| Some((self.w.fns.get(&(m.to_string(), n.clone()))?.clone(), Make::Fn(m.to_string()))));
@@ -1518,8 +1562,15 @@ impl Cx<'_> {
         if let Some((g, method)) = like.split_once('.') {
             return match solved.get(&format!("${g}")) {
                 Some(Ty::Param(p)) => (vec![Ty::Param(format!("{p}.{method}"))], vec![format!("{p}.{method}")]),
+                // What is inside is not known, so it counts as doing all that the interface allows.
+                Some(Ty::Named(t, of)) if t == "dyn" => {
+                    let hit = self.w.interfaces.get(&of[0].to_string()).and_then(|sigs| sigs.iter().find(|s| s.name == method));
+                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.needs.clone()))
+                }
                 Some(Ty::Named(t, _)) => {
-                    let hit = self.w.impls.iter().filter(|i| i.1 == *t).find_map(|(i, _)| self.w.fns.get(&(impl_module(i, t), method.to_string())));
+                    // Another interface of the same type may have a method of this name too.
+                    let asked = |i: &str| sig.generics.iter().filter(|x| x.name.text == g).flat_map(|x| &x.bounds).any(|b| b.text() == i);
+                    let hit = self.w.impls.iter().filter(|i| i.1 == *t && asked(&i.0)).find_map(|(i, _)| self.w.fns.get(&(impl_module(i, t), method.to_string())));
                     hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.needs.clone()))
                 }
                 _ => (vec![], vec![]),

@@ -1,0 +1,5 @@
+// E0502 the same through a type parameter
+import term
+interface sink { fn put(s: self) needs { io.term } }
+fn g[s: sink](x: s) needs { s.put } { put(x) }
+fn f(s: dyn[sink]) needs {} { g(s) }

@@ -1,0 +1,5 @@
+// E0110 a square is boxed by name only
+interface shape { fn area(s: self) -> i64 needs {} }
+type square = struct { side: i64 }
+impl shape for square { fn area(s: square) -> i64 needs {} { s.side } }
+fn f() -> dyn[shape] needs { alloc } { square(side: 1) }

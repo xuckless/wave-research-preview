@@ -1,0 +1,5 @@
+// E0113 the impl is for lists of numbers
+interface size { fn size(x: self) -> i64 needs {} }
+impl size for vec[i64] { fn size(v: vec[i64]) -> i64 needs {} { sum(v) } }
+fn g[t: size](x: t) -> i64 needs {} { size(x) }
+fn f(v: vec[string]) -> i64 needs {} { g(v) }

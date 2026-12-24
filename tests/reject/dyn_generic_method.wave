@@ -1,0 +1,4 @@
+// E0125 a table cannot hold every version of it
+interface feed { fn feed[t: show](a: self, x: t) needs {} }
+impl feed for i64 { fn feed[t: show](a: i64, x: t) needs {} { } }
+fn f() -> dyn[feed] needs { alloc } { dyn[feed](1) }

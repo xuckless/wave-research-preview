@@ -542,7 +542,7 @@ impl<'a> Interp<'a> {
                 _ => unreachable!(),
             },
             // A box is where a value lives, not another value.
-            ExKind::Box(a) => {
+            ExKind::Box(a) | ExKind::Dyn(a) => {
                 let v = self.eval(a)?;
                 self.own(v)
             }
@@ -1137,20 +1137,38 @@ impl<'a> Interp<'a> {
                 None => library::call(self, module, name, values, e),
             },
             Callee::Method(interface, name, _) => {
-                let owner = match self.own(values[0].clone()) {
-                    Value::Struct(n, _) | Value::Variant(n, _, _) => n.to_string(),
-                    Value::Int(_, k) => INTS[k].0.into(),
-                    Value::Str(_) => "string".into(),
-                    Value::Bool(_) => "bool".into(),
-                    Value::Float(_, single) => if single { "f32" } else { "f64" }.into(),
-                    _ => unreachable!("no other type has an `impl` yet"),
-                };
-                let f = self.fns[&(impl_module(interface, &owner).as_str(), name.as_str())];
-                self.enter(f, values)
+                let this = self.own(values[0].clone());
+                let owners = self.w.impls.iter().filter(|i| i.0 == *interface && self.may_be(&this, &i.1));
+                let fns: Vec<&'a Func> = owners.map(|i| self.fns[&(impl_module(interface, &i.1).as_str(), name.as_str())]).collect();
+                match fns[..] {
+                    [f] => self.enter(f, values),
+                    [] => panic!("internal error: `{name}` was called on a type without it"),
+                    _ => self.exhausted(e.at, format!("the interpreter cannot tell which `{name}` this is: two types with it look the same when they run")),
+                }
             }
             Callee::Value(_) => self.apply(&callee_value.unwrap(), values),
         }?;
         Ok((out, if opens { self.resumes.pop() } else { None }))
+    }
+
+    /// Whether a value can be of the type called `name`. Lists and ids do not know their type.
+    fn may_be(&self, v: &Value, name: &str) -> bool {
+        match v {
+            Value::Struct(n, _) | Value::Variant(n, _, _) => &**n == name,
+            Value::Int(_, k) => INTS[*k].0 == name,
+            Value::Float(_, single) => name == if *single { "f32" } else { "f64" },
+            Value::Bool(_) => name == "bool",
+            Value::Unit => name == "unit",
+            Value::Str(_) => ["string", "str"].contains(&name),
+            Value::List(_) => ["vec", "array", "store", "slice"].contains(&name),
+            Value::Buf(..) => name == "buf",
+            Value::Map(_) => name == "map",
+            Value::Pool(_) => name == "pool",
+            Value::Handle(..) => name == "handle",
+            Value::File(_) => ["file", "temp_file"].contains(&name),
+            Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),
+            Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,
+        }
     }
 
     /// Calls a function held in a value.

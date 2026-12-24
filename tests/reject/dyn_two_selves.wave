@@ -1,0 +1,4 @@
+// E0125 the two could be of different types
+interface same { fn same(a: self, b: self) -> bool needs {} }
+impl same for i64 { fn same(a: i64, b: i64) -> bool needs {} { a == b } }
+fn f() -> dyn[same] needs { alloc } { dyn[same](1) }

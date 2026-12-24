@@ -64,6 +64,8 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("array", 2, Builtin::Holds(Class::Copy)),
     ("string", 0, Builtin::Is(Class::Owned)),
     ("box", 1, Builtin::Holds(Class::Owned)),
+    // Its argument is an interface, and what is inside is never linear.
+    ("dyn", 1, Builtin::Is(Class::Owned)),
     ("vec", 1, Builtin::Holds(Class::Owned)),
     ("buf", 1, Builtin::Holds(Class::Owned)),
     ("map", 2, Builtin::Holds(Class::Owned)),
@@ -75,7 +77,6 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("two", 1, Builtin::Is(Class::View)),
     ("view", 1, Builtin::Is(Class::View)),
     ("blob", 0, Builtin::Later),
-    ("dyn", 1, Builtin::Later),
     ("atomic", 1, Builtin::Later),
     ("signal", 0, Builtin::Later),
     ("channel", 1, Builtin::Later),
@@ -147,6 +148,8 @@ pub struct World {
     pub modules: Vec<String>,
     /// Interface and type name of every `impl`.
     pub impls: Vec<(String, String)>,
+    /// The parameters and the whole type of each of those, in the same order.
+    targets: Vec<(Vec<Generic>, Ty)>,
 }
 
 pub fn unit() -> Ty {
@@ -193,6 +196,12 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
         }
     }
     assert!(diags.is_empty(), "std.wave: {diags:?}");
+    // A type or a bound may name an interface declared further down.
+    for item in &file.items {
+        if let ItemKind::Interface(name, _) = &item.kind {
+            w.interfaces.insert(name.text.clone(), Vec::new());
+        }
+    }
     w.declare(file, &mut diags);
     for path in &file.imports {
         let name = path.text();
@@ -210,12 +219,6 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
             diags.push(d);
         }
     };
-    // A bound may name an interface declared further down.
-    for item in &file.items {
-        if let ItemKind::Interface(name, _) = &item.kind {
-            w.interfaces.insert(name.text.clone(), Vec::new());
-        }
-    }
     for item in &file.items {
         match &item.kind {
             ItemKind::Type(t) => define(&t.name, &mut diags),
@@ -389,6 +392,13 @@ impl World {
             }
             TypeKind::Path(parts, args) => {
                 let name = parts.join(".");
+                if let ("dyn", [Type { at, kind: TypeKind::Path(interface, inner) }]) = (name.as_str(), &args[..]) {
+                    let interface = interface.join(".");
+                    if !self.interfaces.contains_key(&interface) || !inner.is_empty() {
+                        diags.push(Diag::new("E0101", *at, format!("there is no interface `{interface}`")));
+                    }
+                    return Ty::of("dyn", Ty::named(&interface));
+                }
                 let args: Vec<Ty> = args.iter().map(|a| self.ty(a, generics, diags)).collect();
                 if generics.iter().any(|g| g.name.text == name) && args.is_empty() {
                     return Ty::Param(name);
@@ -521,6 +531,7 @@ impl World {
             diags.push(Diag::new("E0102", interface.at, format!("`{name}` is already implemented for `{type_name}`")));
         }
         self.impls.push(key);
+        self.targets.push((generics.to_vec(), ty.clone()));
         let this = HashMap::from([("self".to_string(), ty.clone())]);
         for want in &wanted {
             let Some(def) = fns.iter().find(|f| f.head.name.text == want.name) else {
@@ -529,9 +540,16 @@ impl World {
             };
             let head = Head { generics: generics.iter().chain(&def.head.generics).cloned().collect(), ..def.head.clone() };
             let sig = self.sig(FnKind::Plain, &head, diags);
+            // Which parameter each lent result comes from, whatever it is called here.
+            let from = |s: &Sig| s.from.iter().map(|n| s.params.iter().position(|p| p.0 == *n)).collect::<Vec<_>>();
+            let asks = |g: &Generic| g.bounds.iter().map(Path::text).collect::<Vec<_>>();
+            let own = |s: &Sig| s.generics.iter().filter(|g| g.name.text != "self" && !generics.iter().any(|h| h.name.text == g.name.text)).map(asks).collect::<Vec<_>>();
             let same = sig.params.len() == want.params.len()
                 && sig.params.iter().zip(&want.params).all(|(a, b)| a.1 == b.1 && a.2 == b.2.with(&this))
                 && sig.ret == want.ret.with(&this)
+                && sig.lends == want.lends
+                && from(&sig) == from(want)
+                && own(&sig) == own(want)
                 && sig.fails.iter().all(|f| want.fails.contains(f));
             if !same {
                 diags.push(Diag::new("E0108", def.head.name.at, format!("`{}` does not match its declaration in `{name}`", want.name)));
@@ -599,8 +617,24 @@ impl World {
                     None => false,
                 },
             },
-            interface => self.impls.iter().any(|(i, t)| i == interface && t == name),
+            interface => {
+                let built = name == "dyn" && args[0].is(interface);
+                built || self.impls.iter().zip(&self.targets).any(|(i, (of, target))| i.0 == interface && i.1 == name && self.is_a(ty, target, of, generics))
+            }
         }
+    }
+
+    /// Whether `ty` is `target` with something allowed in place of each parameter in `of`.
+    fn is_a(&self, ty: &Ty, target: &Ty, of: &[Generic], generics: &[Generic]) -> bool {
+        let (Ty::Named(_, args), Ty::Named(_, params)) = (ty, target) else { return false };
+        let named = |t: &Ty| if let Ty::Param(p) = t { of.iter().find(|g| g.name.text == *p) } else { None };
+        // `pair[t, t]` takes one type twice.
+        let map = params.iter().zip(args).filter_map(|(p, a)| Some((named(p)?.name.text.clone(), a.clone()))).collect();
+        *ty == target.with(&map) && params.iter().zip(args).all(|(p, a)| {
+            let Some(g) = named(p) else { return true };
+            let any = g.bounds.iter().any(|b| b.text() == "any");
+            (any || self.class_in(a, generics) != Class::Linear) && g.bounds.iter().all(|b| self.meets(a, &b.text(), generics))
+        })
     }
 }
 

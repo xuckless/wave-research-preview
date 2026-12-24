@@ -1,0 +1,4 @@
+// E0125 the caller does not know how big the result is
+interface next { fn next(a: self) -> self needs {} }
+impl next for i64 { fn next(a: i64) -> i64 needs {} { a + 1 } }
+fn f() -> dyn[next] needs { alloc } { dyn[next](1) }

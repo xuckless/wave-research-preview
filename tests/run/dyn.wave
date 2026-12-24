@@ -1,0 +1,74 @@
+// `dyn[shape]`: values of different types behind one interface.
+import term
+
+interface shape {
+    fn area(s: self) -> i64 needs {}
+    fn grow(s: mut self, by: i64) needs {}
+    fn label(s: self) -> str from s needs {}
+}
+type square = struct { side: i64, name: string } derives eq
+type dot = enum { dot } derives eq
+type wide = struct { inner: vec[dyn[shape]] }
+
+impl shape for square {
+    fn area(s: square) -> i64 needs {} { s.side * s.side }
+    fn grow(s: mut square, by: i64) needs {} { s.side += by }
+    fn label(s: square) -> str from s needs {} { s.name }
+}
+impl shape for dot {
+    fn area(s: dot) -> i64 needs {} { 0 }
+    fn grow(s: mut dot, by: i64) needs {} { }
+    fn label(s: dot) -> str from s needs {} { "dot" }
+}
+impl shape for wide {
+    fn area(w: wide) -> i64 needs {} {
+        var sum = 0
+        for s in w.inner { sum += area(s) }
+        sum
+    }
+    fn grow(w: mut wide, by: i64) needs {} { for mut s in w.inner { grow(mut s, by) } }
+    fn label(w: wide) -> str from w needs {} { "wide" }
+}
+
+fn total(shapes: slice[dyn[shape]]) -> i64 needs {} {
+    var sum = 0
+    for s in shapes { sum += area(s) }
+    sum
+}
+
+fn twice[s: shape](x: s) -> i64 needs {} { area(x) * 2 }
+fn some_shape(big: bool) -> dyn[shape] needs { alloc } {
+    if big { dyn[shape](square(side: 9, name: "nine")) } else { dyn[shape](dot) }
+}
+
+test "each value finds its own methods" {
+    var shapes = vec.new[dyn[shape]]()
+    push(mut shapes, dyn[shape](square(side: 2, name: "two")))
+    push(mut shapes, dyn[shape](dot))
+    push(mut shapes, some_shape(true))
+    assert total(shapes) == 85
+    grow(mut shapes[0], 1)
+    assert area(shapes[0]) == 9 and twice(shapes[0]) == 18 and label(shapes[1]) == "dot"
+    let kept = copy shapes
+    grow(mut shapes[0], 1)
+    assert area(kept[0]) == 9 and area(shapes[0]) == 16
+    var w = dyn[shape](wide(inner: move shapes))
+    grow(mut w, 1)
+    assert area(w) == 25 + 100
+}
+
+interface sink { fn put(s: mut self, line: str) needs { io.term, alloc } }
+type memory = struct { text: string }
+type screen = struct { lines: i64 }
+impl sink for memory {
+    fn put(m: mut memory, line: str) needs { alloc } { append(mut m.text, line) }
+}
+impl sink for screen {
+    fn put(s: mut screen, line: str) needs { io.term } {
+        term.print(line)
+        s.lines += 1
+    }
+}
+
+fn fill[s: sink](out: mut s) needs { s.put } { put(mut out, "x") }
+fn report(out: mut dyn[sink]) needs { io.term, alloc } { fill(mut out) }

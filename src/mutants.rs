@@ -171,7 +171,7 @@ impl Site {
             ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => es.iter_mut().for_each(|e| self.ex(e)),
             ExKind::Call { args, .. } => args.iter_mut().for_each(|a| self.ex(&mut a.1)),
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e) | ExKind::Truncate(e)
-            | ExKind::Box(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e) | ExKind::Try(e) | ExKind::CatchResult(e)
+            | ExKind::Box(e) | ExKind::Dyn(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e) | ExKind::Try(e) | ExKind::CatchResult(e)
             | ExKind::Fail(e) => self.ex(e),
             ExKind::CatchBlock(e, _, b) => {
                 self.ex(e);

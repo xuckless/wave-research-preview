@@ -416,7 +416,7 @@ impl<'a> Walk<'a> {
                 self.value(key, false);
                 if reference { roots } else { vec![] }
             }
-            ExKind::Neg(a) | ExKind::Not(a) | ExKind::BitNot(a) | ExKind::Convert(a) | ExKind::Truncate(a) | ExKind::Box(a) | ExKind::Copy(a) => {
+            ExKind::Neg(a) | ExKind::Not(a) | ExKind::BitNot(a) | ExKind::Convert(a) | ExKind::Truncate(a) | ExKind::Box(a) | ExKind::Dyn(a) | ExKind::Copy(a) => {
                 self.value(a, false);
                 vec![]
             }

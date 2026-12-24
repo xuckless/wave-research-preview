@@ -1,0 +1,4 @@
+// E0502 it may do all that the interface allows
+import term
+interface sink { fn put(s: self) needs { io.term } }
+fn f(s: dyn[sink]) needs {} { put(s) }

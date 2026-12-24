@@ -1,0 +1,5 @@
+// E0113 two values behind an interface may differ in type
+interface shape { fn area(s: self) -> i64 needs {} }
+type square = struct { side: i64 }
+impl shape for square { fn area(s: square) -> i64 needs {} { s.side } }
+fn f(a: dyn[shape], b: dyn[shape]) -> bool needs {} { a == b }

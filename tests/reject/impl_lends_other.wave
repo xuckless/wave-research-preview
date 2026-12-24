@@ -1,0 +1,3 @@
+// E0108 callers only hold a
+interface pick { fn pick(s: self, a: str, b: str) -> str from a needs {} }
+impl pick for i64 { fn pick(s: i64, a: str, b: str) -> str from b needs {} { b } }
