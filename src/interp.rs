@@ -559,7 +559,22 @@ impl<'a> Interp<'a> {
     }
 
     fn owned(&mut self, parts: &[Ex]) -> Run<Vec<Value>> {
-        parts.iter().map(|p| self.eval(p).map(|v| self.own(v))).collect()
+        parts.iter().map(|p| self.stored(p)).collect()
+    }
+
+    /// Only arithmetic in a clause has 128 bits. A number that is stored or passed on has to fit its type.
+    fn stored(&mut self, e: &Ex) -> Run<Value> {
+        let v = self.eval(e)?;
+        let v = self.own(v);
+        self.fits(&v, e.at)?;
+        Ok(v)
+    }
+
+    fn fits(&self, v: &Value, at: Span) -> Run<()> {
+        match v {
+            Value::Int(n, k) if *n < INTS[*k].1 || *n > INTS[*k].2 => self.trap(at, format!("{n} does not fit in `{}`", INTS[*k].0)),
+            _ => Ok(()),
+        }
     }
 
     /// A small value, even when a call lent it.
@@ -841,6 +856,7 @@ impl<'a> Interp<'a> {
         match &s.kind {
             StKind::Let(i, e) => {
                 let v = self.eval(e)?;
+                self.fits(&v, e.at)?;
                 let reference = matches!(v, Value::Ref(_)) && self.w.class(&e.ty) == Class::View || e.lends(self.w).is_some();
                 self.slots[self.base + i] = Some(if reference { v } else { self.own(v) });
                 if reference {
@@ -858,8 +874,7 @@ impl<'a> Interp<'a> {
             StKind::Assign(op, place, value) => {
                 let mut keys = vec![];
                 self.keys(place, &mut keys)?;
-                let new = self.eval(value)?;
-                let new = self.own(new);
+                let new = self.stored(value)?;
                 if let (ExKind::Local(i), None) = (&place.kind, op) {
                     let slot = self.base + i;
                     if !matches!(self.slots[slot], Some(Value::Ref(_))) {
@@ -993,11 +1008,22 @@ impl<'a> Interp<'a> {
                 }
             });
         }
+        // `min`, `max` and `abs` work on the wide numbers of a clause. Everything else gets what its signature says.
+        let wide = matches!(callee, Callee::Fn(m, n, _) if m == "core" && ["min", "max", "abs"].contains(&n.as_str()));
+        if !wide {
+            values.iter().zip(args).try_for_each(|(v, (_, a))| self.fits(v, a.at))?;
+        }
         match callee {
             Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
                 Some(f) => self.enter(f, values),
                 None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
-                None => library::call(self, module, name, values, e),
+                None => {
+                    let in_clause = self.in_clause;
+                    self.in_clause = in_clause && wide;
+                    let out = library::call(self, module, name, values, e);
+                    self.in_clause = in_clause;
+                    out
+                }
             },
             Callee::Method(interface, name, _) => {
                 let owner = match self.own(values[0].clone()) {
