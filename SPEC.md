@@ -1282,7 +1282,7 @@ There is one language, built in order. Every version is the same language with m
 ### Rules for every version
 
 1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.
-2. **Versions add.** A program that one version accepts means the same in the next. The exception is a hole in the checker, which is closed at once and listed.
+2. **Versions add.** A program that one version accepts means the same in the next. There are two exceptions. A hole in the checker is closed at once and listed. And a new library function may have the name and the first argument of one in the program. A call of either is then an error until the program renames its own, and never changes its meaning.
 3. **One spelling from the start.** Where a later version changes how something runs, its final form is already required. File io is the case that matters: it is written with `await` and needs `suspend` in every version, and before 0.3 it simply never pauses.
 4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release.
 5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
