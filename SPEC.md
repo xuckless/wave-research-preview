@@ -1364,6 +1364,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 
 | Question | How it gets decided |
 |---|---|
+| Should a `let` hold end at the last use of its name, instead of at the end of the block? Today `let a = trim(s)` blocks every change to `s` until the block ends, even when `a` is finished with. A parser that keeps its text and position in one struct meets this at once | Before 0.2 ships, by writing the JSON tool. Count each `E0312` that ending at the last use would have accepted, and how it was avoided: an extra block, a copy, or a struct split in two. Change the rule if that is more than 1 in 100 lines, or if any copy was made only to satisfy the checker. Only `let` would change, no signature would, and the proofs would have to be extended first |
 | Is the name Wave usable? | Check trademarks, package names and the existing project, then keep or change it |
 | Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
