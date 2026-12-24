@@ -1,0 +1,329 @@
+//! The tree the parser builds. It covers the whole grammar, including what 0.1 refuses later.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Span {
+    pub line: u32,
+    pub col: u32,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// How a value is passed or bound. `Read` is the default and is never written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Read,
+    Mut,
+    Move,
+}
+
+#[derive(Clone, Debug)]
+pub struct Type {
+    pub at: Span,
+    pub kind: TypeKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeKind {
+    Path(Vec<String>, Vec<Type>),
+    Int(i128),
+    Fn(Box<FnType>),
+}
+
+#[derive(Clone, Debug)]
+pub struct FnType {
+    /// `fnptr`, or `fn` with the mode it is called by.
+    pub pointer: bool,
+    pub mode: Mode,
+    pub params: Vec<(Mode, Type)>,
+    pub ret: Option<Type>,
+    pub fails: Vec<Path>,
+    pub needs: Option<Vec<Path>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub at: Span,
+    pub parts: Vec<String>,
+}
+
+impl Path {
+    pub fn text(&self) -> String {
+        self.parts.join(".")
+    }
+}
+
+#[derive(Debug)]
+pub struct File {
+    pub imports: Vec<Path>,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug)]
+pub struct Item {
+    pub at: Span,
+    pub public: bool,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug)]
+pub enum ItemKind {
+    Type(TypeDef),
+    Const(Name, Type, Expr),
+    Interface(Name, Vec<Head>),
+    Impl { generics: Vec<Generic>, interface: Path, target: Type, fns: Vec<FnDef> },
+    Fn(FnDef),
+    ExternC(Head),
+    Test(String, Block),
+}
+
+#[derive(Clone, Debug)]
+pub struct Name {
+    pub at: Span,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Generic {
+    pub name: Name,
+    pub bounds: Vec<Path>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Plain,
+    Copy,
+    Linear,
+    Extern,
+}
+
+#[derive(Debug)]
+pub struct TypeDef {
+    pub name: Name,
+    pub generics: Vec<Generic>,
+    pub kind: Kind,
+    pub shape: Shape,
+    pub derives: Vec<Name>,
+    pub invariants: Vec<Expr>,
+}
+
+#[derive(Debug)]
+pub enum Shape {
+    Struct(Vec<(Name, Type)>),
+    Enum(Vec<(Name, Vec<Type>)>),
+    Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FnKind {
+    Plain,
+    Access,
+    Iter,
+    Interrupt,
+    Extern,
+}
+
+#[derive(Debug)]
+pub struct FnDef {
+    pub kind: FnKind,
+    pub head: Head,
+    pub clauses: Vec<Clause>,
+    pub fallback: Option<Expr>,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct Head {
+    pub name: Name,
+    pub generics: Vec<Generic>,
+    pub params: Vec<Param>,
+    pub ret: Option<Ret>,
+    pub fails: Vec<Path>,
+    pub needs: Vec<Path>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: Name,
+    pub mode: Mode,
+    pub ty: Type,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ret {
+    pub mutable: bool,
+    pub ty: Type,
+    /// `t?`: may return nothing.
+    pub optional: bool,
+    pub from: Vec<Name>,
+}
+
+#[derive(Debug)]
+pub struct Clause {
+    pub at: Span,
+    pub audit: bool,
+    pub kind: ClauseKind,
+}
+
+#[derive(Debug)]
+pub enum ClauseKind {
+    Requires(Expr),
+    Ensures(Expr),
+    Example(Expr),
+    Traps(Expr),
+    Changes(Vec<Path>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub at: Span,
+    /// The closing brace, where the value leaves and owned locals end.
+    pub end: Span,
+    pub stmts: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stmt {
+    pub at: Span,
+    pub kind: StmtKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum StmtKind {
+    Let { mutable: bool, name: Name, ty: Option<Type>, value: Expr },
+    Destructure { mutable: bool, path: Name, names: Vec<Name>, value: Expr },
+    Assign { op: Option<BinOp>, place: Expr, value: Expr },
+    Defer { on_error: bool, stmt: Box<Stmt> },
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    Fail(Expr),
+    Yield(bool, Expr),
+    Assert(Expr),
+    For { par: bool, binds: Vec<Bind>, seq: Expr, body: Block },
+    While(Expr, Block),
+    MutRef(Expr),
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub struct Bind {
+    pub mutable: bool,
+    pub name: Name,
+}
+
+/// `id` indexes what the checker learns about each expression.
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub id: usize,
+    pub at: Span,
+    pub kind: ExprKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    Int(i128),
+    Float(f64),
+    Char(u32),
+    Bool(bool),
+    Str(Vec<Part>),
+    Hole,
+    Name(String),
+    Field(Box<Expr>, Name),
+    Index(Box<Expr>, Vec<Bracket>),
+    Call(Box<Expr>, Vec<Arg>),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Catch(Box<Expr>, Name, Block),
+    Block(Block),
+    If(Box<Expr>, Block, Option<Box<Expr>>),
+    With { binds: Vec<Bind>, value: Box<Expr>, body: Block, other: Option<Block> },
+    Match { mode: Mode, value: Box<Expr>, arms: Vec<Arm> },
+    Closure { captures: Vec<(Mode, Name)>, params: Vec<Param>, body: Block },
+    Array(Vec<Expr>),
+    Quant { all: bool, name: Name, range: Box<Expr>, body: Box<Expr> },
+    Nursery { name: Name, within: Option<Box<Expr>>, body: Block },
+}
+
+/// What stands between `[ ]`. Names decide later whether an expression is really a type.
+#[derive(Clone, Debug)]
+pub enum Bracket {
+    Expr(Expr),
+    Type(Type),
+}
+
+#[derive(Clone, Debug)]
+pub enum Part {
+    Text(String),
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub struct Arg {
+    pub label: Option<Name>,
+    pub mutable: bool,
+    pub value: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub patterns: Vec<Pattern>,
+    pub body: Stmt,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub id: usize,
+    pub at: Span,
+    pub kind: PatternKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    Any,
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    /// A binding or a variant without data; the matched type decides.
+    Name(String),
+    Variant(Path, Vec<Pattern>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    BitNot,
+    Try,
+    Await,
+    Box,
+    Copy,
+    Move,
+    Catch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Range,
+    Add,
+    Sub,
+    AddWrap,
+    SubWrap,
+    BitOr,
+    BitXor,
+    Mul,
+    Div,
+    Rem,
+    MulWrap,
+    BitAnd,
+    Shl,
+    Shr,
+}

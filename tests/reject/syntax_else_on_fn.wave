@@ -1,0 +1,2 @@
+// E0002 only extern fn has a fallback
+fn f() needs {} else 1 { }

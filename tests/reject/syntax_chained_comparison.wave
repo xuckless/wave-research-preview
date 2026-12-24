@@ -1,0 +1,2 @@
+// E0002 comparisons do not chain
+fn f(a: i64) -> bool needs {} { 0 < a < 9 }

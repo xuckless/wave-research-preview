@@ -1,0 +1,7 @@
+// Every literal form and escape.
+fn literals() -> string needs { alloc } {
+    let a = 0xff + 0b1010 + 1_000
+    let b = 1.5e-3
+    let c = '\n'
+    "a={a} b={b} c={c} \{ \u{48} \" \\"
+}

@@ -1,0 +1,2 @@
+// E0002 a string ends on its line
+fn f() needs {} { let x = "abc }

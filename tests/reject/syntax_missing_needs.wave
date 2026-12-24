@@ -1,0 +1,2 @@
+// E0002 every function writes needs
+fn f() { }

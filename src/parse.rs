@@ -1,0 +1,656 @@
+//! Tokens to tree: recursive descent, two tokens of lookahead, no backtracking.
+
+use crate::ast::*;
+use crate::diag::Diag;
+use crate::lex::{Tok, Token, character, lex};
+
+type Res<T> = Result<T, Diag>;
+
+/// Binary operators, loosest first. `chains` is false where `a < b < c` would mislead.
+const LEVELS: &[(bool, &[(&str, BinOp)])] = &[
+    (true, &[("or", BinOp::Or)]),
+    (true, &[("and", BinOp::And)]),
+    (false, &[("==", BinOp::Eq), ("!=", BinOp::Ne), ("<", BinOp::Lt), ("<=", BinOp::Le), (">", BinOp::Gt), (">=", BinOp::Ge)]),
+    (false, &[("..", BinOp::Range)]),
+    (true, &[("+", BinOp::Add), ("-", BinOp::Sub), ("+%", BinOp::AddWrap), ("-%", BinOp::SubWrap), ("|", BinOp::BitOr), ("^", BinOp::BitXor)]),
+    (true, &[("*", BinOp::Mul), ("/", BinOp::Div), ("%", BinOp::Rem), ("*%", BinOp::MulWrap), ("&", BinOp::BitAnd), ("<<", BinOp::Shl), (">>", BinOp::Shr)]),
+];
+/// `not` binds looser than comparisons and tighter than `and`.
+const NOT_LEVEL: usize = 2;
+const RANGE_LEVEL: usize = 3;
+
+const PREFIX: &[(&str, UnOp)] = &[
+    ("-", UnOp::Neg), ("~", UnOp::BitNot), ("try", UnOp::Try), ("await", UnOp::Await), ("box", UnOp::Box),
+    ("copy", UnOp::Copy), ("move", UnOp::Move), ("catch", UnOp::Catch),
+];
+
+const ASSIGN: &[(&str, Option<BinOp>)] = &[
+    ("=", None), ("+=", Some(BinOp::Add)), ("-=", Some(BinOp::Sub)), ("*=", Some(BinOp::Mul)), ("/=", Some(BinOp::Div)),
+    ("%=", Some(BinOp::Rem)), ("+%=", Some(BinOp::AddWrap)), ("-%=", Some(BinOp::SubWrap)), ("*%=", Some(BinOp::MulWrap)),
+    ("|=", Some(BinOp::BitOr)), ("&=", Some(BinOp::BitAnd)), ("^=", Some(BinOp::BitXor)), ("<<=", Some(BinOp::Shl)),
+    (">>=", Some(BinOp::Shr)),
+];
+
+pub struct Parser<'a> {
+    src: &'a str,
+    toks: Vec<Token>,
+    i: usize,
+    ids: usize,
+}
+
+/// Parses a whole file. The number is how many ids the tree uses.
+pub fn parse(src: &str) -> Res<(File, usize)> {
+    let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0 };
+    let file = p.file()?;
+    Ok((file, p.ids))
+}
+
+impl Parser<'_> {
+    // ---- tokens
+
+    fn at(&self) -> Span {
+        self.toks[self.i].at
+    }
+    fn is(&self, s: &str) -> bool {
+        matches!(&self.toks[self.i].tok, Tok::Sym(t) if *t == s)
+    }
+    fn next_is(&self, s: &str) -> bool {
+        matches!(self.toks.get(self.i + 1), Some(Token { tok: Tok::Sym(t), .. }) if *t == s)
+    }
+    fn one_of(&self, set: &[&str]) -> bool {
+        set.iter().any(|s| self.is(s))
+    }
+    fn opt(&mut self, s: &str) -> bool {
+        let hit = self.is(s);
+        self.i += usize::from(hit);
+        hit
+    }
+    /// Takes the operator at hand if the table has it.
+    fn pick<T: Copy>(&mut self, table: &[(&str, T)]) -> Option<T> {
+        let hit = table.iter().find(|(s, _)| self.is(s))?.1;
+        self.i += 1;
+        Some(hit)
+    }
+    fn fail<T>(&self, want: &str) -> Res<T> {
+        let t = &self.toks[self.i];
+        let found = match &t.tok {
+            Tok::Newline => "the end of the line".to_string(),
+            Tok::End => "the end of the file".to_string(),
+            _ => format!("`{}`", &self.src[t.at.start..t.at.end]),
+        };
+        Err(Diag::new("E0002", t.at, format!("expected {want}, found {found}")))
+    }
+    fn eat(&mut self, s: &str) -> Res<Span> {
+        let at = self.at();
+        if self.opt(s) { Ok(at) } else { self.fail(&format!("`{s}`")) }
+    }
+    fn name(&mut self) -> Res<Name> {
+        let Tok::Name(text) = &self.toks[self.i].tok else { return self.fail("a name") };
+        let name = Name { at: self.at(), text: text.clone() };
+        self.i += 1;
+        Ok(name)
+    }
+    fn newlines(&mut self) {
+        while self.toks[self.i].tok == Tok::Newline {
+            self.i += 1;
+        }
+    }
+    /// From `from` to the last token taken.
+    fn since(&self, from: Span) -> Span {
+        Span { end: self.toks[self.i.saturating_sub(1)].at.end.max(from.end), ..from }
+    }
+    fn id(&mut self) -> usize {
+        self.ids += 1;
+        self.ids - 1
+    }
+    /// Comma-separated, up to `close`; a trailing comma is allowed.
+    fn list<T>(&mut self, close: &str, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
+        let mut out = Vec::new();
+        self.newlines();
+        while !self.is(close) {
+            out.push(one(self)?);
+            self.newlines();
+            if !self.opt(",") {
+                break;
+            }
+            self.newlines();
+        }
+        self.eat(close)?;
+        Ok(out)
+    }
+    /// One or more, with `sep` between.
+    fn chain<T>(&mut self, sep: &str, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
+        let mut out = vec![one(self)?];
+        while self.opt(sep) {
+            out.push(one(self)?);
+        }
+        Ok(out)
+    }
+    fn path(&mut self) -> Res<Path> {
+        let at = self.at();
+        let parts = self.chain(".", |p| p.name())?.into_iter().map(|n| n.text).collect();
+        Ok(Path { at: self.since(at), parts })
+    }
+    /// `any` and `par` are keywords that also name a bound and an effect.
+    fn path_or(&mut self, word: &str) -> Res<Path> {
+        let at = self.at();
+        if self.opt(word) { Ok(Path { at, parts: vec![word.into()] }) } else { self.path() }
+    }
+    fn mode(&mut self) -> Mode {
+        self.pick(&[("mut", Mode::Mut), ("move", Mode::Move)]).unwrap_or(Mode::Read)
+    }
+
+    // ---- items
+
+    fn file(&mut self) -> Res<File> {
+        let (mut imports, mut items) = (Vec::new(), Vec::new());
+        self.newlines();
+        while self.toks[self.i].tok != Tok::End {
+            if self.opt("import") {
+                imports.push(self.path()?);
+            } else {
+                let at = self.at();
+                let public = self.opt("pub");
+                let kind = self.item()?;
+                items.push(Item { at: self.since(at), public, kind });
+            }
+            if !matches!(self.toks[self.i].tok, Tok::Newline | Tok::End) {
+                return self.fail("the end of the item");
+            }
+            self.newlines();
+        }
+        Ok(File { imports, items })
+    }
+
+    fn item(&mut self) -> Res<ItemKind> {
+        if self.opt("type") {
+            return Ok(ItemKind::Type(self.type_def()?));
+        }
+        if self.opt("const") {
+            let name = self.name()?;
+            self.eat(":")?;
+            let ty = self.ty()?;
+            self.eat("=")?;
+            return Ok(ItemKind::Const(name, ty, self.expr()?));
+        }
+        if self.opt("interface") {
+            let name = self.name()?;
+            self.eat("{")?;
+            return Ok(ItemKind::Interface(name, self.members(|p| p.head())?));
+        }
+        if self.opt("impl") {
+            let generics = self.generics()?;
+            let interface = self.path()?;
+            self.eat("for")?;
+            let target = self.ty()?;
+            self.eat("{")?;
+            return Ok(ItemKind::Impl { generics, interface, target, fns: self.members(|p| p.fn_def(FnKind::Plain))? });
+        }
+        if self.opt("test") {
+            let Tok::Str(name) = self.toks[self.i].tok.clone() else { return self.fail("the test's name in quotes") };
+            self.i += 1;
+            return Ok(ItemKind::Test(name, self.block()?));
+        }
+        let kind = self.pick(&[("access", FnKind::Access), ("iter", FnKind::Iter), ("interrupt", FnKind::Interrupt), ("extern", FnKind::Extern)]);
+        if kind == Some(FnKind::Extern) && matches!(self.toks[self.i].tok, Tok::Str(_)) {
+            self.i += 1;
+            let head = self.head()?;
+            self.clauses()?;
+            return Ok(ItemKind::ExternC(head));
+        }
+        if !self.is("fn") {
+            return self.fail("a type, const, interface, impl, fn or test");
+        }
+        Ok(ItemKind::Fn(self.fn_def(kind.unwrap_or(FnKind::Plain))?))
+    }
+
+    fn members<T>(&mut self, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
+        let mut out = Vec::new();
+        self.newlines();
+        while !self.opt("}") {
+            out.push(one(self)?);
+            self.newlines();
+        }
+        Ok(out)
+    }
+
+    fn type_def(&mut self) -> Res<TypeDef> {
+        let name = self.name()?;
+        let generics = self.generics()?;
+        self.eat("=")?;
+        let kind = self.pick(&[("copy", Kind::Copy), ("linear", Kind::Linear), ("extern", Kind::Extern)]).unwrap_or(Kind::Plain);
+        let shape = if self.opt("struct") {
+            self.eat("{")?;
+            Shape::Struct(self.list("}", |p| {
+                p.opt("pub");
+                let name = p.name()?;
+                p.eat(":")?;
+                Ok((name, p.ty()?))
+            })?)
+        } else if self.opt("enum") {
+            self.eat("{")?;
+            Shape::Enum(self.list("}", |p| Ok((p.name()?, if p.opt("(") { p.list(")", |p| p.ty())? } else { Vec::new() })))?)
+        } else if matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "id") {
+            self.i += 1;
+            Shape::Id
+        } else {
+            return self.fail("struct, enum or id");
+        };
+        let derives = if self.opt("derives") { self.chain(",", |p| p.name())? } else { Vec::new() };
+        let mut invariants = Vec::new();
+        while self.opt("invariant") {
+            invariants.push(self.expr()?);
+        }
+        Ok(TypeDef { name, generics, kind, shape, derives, invariants })
+    }
+
+    fn generics(&mut self) -> Res<Vec<Generic>> {
+        if !self.opt("[") {
+            return Ok(Vec::new());
+        }
+        self.list("]", |p| {
+            let name = p.name()?;
+            let bounds = if p.opt(":") { p.chain("+", |p| p.path_or("any"))? } else { Vec::new() };
+            Ok(Generic { name, bounds })
+        })
+    }
+
+    fn fn_def(&mut self, kind: FnKind) -> Res<FnDef> {
+        let head = self.head()?;
+        let clauses = self.clauses()?;
+        if self.is("else") && kind != FnKind::Extern {
+            return self.fail("`{`, since `else` is only for `extern fn`");
+        }
+        let fallback = if self.opt("else") { Some(self.expr()?) } else { None };
+        self.newlines();
+        Ok(FnDef { kind, head, clauses, fallback, body: self.block()? })
+    }
+
+    fn clauses(&mut self) -> Res<Vec<Clause>> {
+        let mut out = Vec::new();
+        while self.one_of(&["audit", "requires", "ensures", "example", "traps", "changes"]) {
+            let at = self.at();
+            let audit = self.opt("audit");
+            if audit && !self.one_of(&["requires", "ensures"]) {
+                return self.fail("requires or ensures after audit");
+            }
+            let kind = if self.opt("changes") {
+                ClauseKind::Changes(self.chain(",", |p| p.path())?)
+            } else {
+                let make = self.pick(&[
+                    ("requires", ClauseKind::Requires as fn(Expr) -> ClauseKind), ("ensures", ClauseKind::Ensures),
+                    ("example", ClauseKind::Example), ("traps", ClauseKind::Traps),
+                ]);
+                make.unwrap()(self.expr()?)
+            };
+            out.push(Clause { at: self.since(at), audit, kind });
+        }
+        Ok(out)
+    }
+
+    fn head(&mut self) -> Res<Head> {
+        self.eat("fn")?;
+        let name = self.name()?;
+        let generics = self.generics()?;
+        self.eat("(")?;
+        let params = self.list(")", |p| p.param())?;
+        let ret = if self.opt("->") {
+            let mutable = self.opt("mut");
+            let ty = self.ty()?;
+            let optional = self.opt("?");
+            // `from` is an ordinary name everywhere else
+            let has_from = matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "from");
+            self.i += usize::from(has_from);
+            let from = if has_from { self.chain(",", |p| p.name())? } else { Vec::new() };
+            Some(Ret { mutable, ty, optional, from })
+        } else {
+            None
+        };
+        let fails = self.fails()?;
+        let needs = self.needs()?;
+        Ok(Head { name, generics, params, ret, fails, needs })
+    }
+
+    fn param(&mut self) -> Res<Param> {
+        let name = self.name()?;
+        self.eat(":")?;
+        Ok(Param { name, mode: self.mode(), ty: self.ty()? })
+    }
+
+    fn fails(&mut self) -> Res<Vec<Path>> {
+        if self.opt("fails") { self.chain("|", |p| p.path()) } else { Ok(Vec::new()) }
+    }
+
+    fn needs(&mut self) -> Res<Vec<Path>> {
+        self.eat("needs")?;
+        self.eat("{")?;
+        self.list("}", |p| p.path_or("par"))
+    }
+
+    fn ty(&mut self) -> Res<Type> {
+        let at = self.at();
+        let mode = self.mode();
+        let pointer = self.is("fnptr");
+        if self.opt("fn") || self.opt("fnptr") {
+            self.eat("(")?;
+            let params = self.list(")", |p| Ok((p.mode(), p.ty()?)))?;
+            let ret = if self.opt("->") { Some(self.ty()?) } else { None };
+            let fails = self.fails()?;
+            let needs = if self.is("needs") { Some(self.needs()?) } else { None };
+            let kind = TypeKind::Fn(Box::new(FnType { pointer, mode, params, ret, fails, needs }));
+            return Ok(Type { at: self.since(at), kind });
+        }
+        if mode != Mode::Read {
+            return self.fail("`fn` after the mode");
+        }
+        if let Tok::Int(n) = self.toks[self.i].tok {
+            self.i += 1;
+            return Ok(Type { at, kind: TypeKind::Int(n) });
+        }
+        let path = self.path_or("box")?;
+        let args = if self.opt("[") { self.list("]", |p| p.ty())? } else { Vec::new() };
+        Ok(Type { at: self.since(at), kind: TypeKind::Path(path.parts, args) })
+    }
+
+    // ---- statements
+
+    fn block(&mut self) -> Res<Block> {
+        let at = self.eat("{")?;
+        self.newlines();
+        let mut stmts = Vec::new();
+        while !self.is("}") {
+            stmts.push(self.stmt()?);
+            if !self.is("}") && self.toks[self.i].tok != Tok::Newline {
+                return self.fail("the end of the statement");
+            }
+            self.newlines();
+        }
+        let end = self.eat("}")?;
+        Ok(Block { at: self.since(at), end, stmts })
+    }
+
+    fn stmt(&mut self) -> Res<Stmt> {
+        let at = self.at();
+        let kind = self.stmt_kind()?;
+        Ok(Stmt { at: self.since(at), kind })
+    }
+
+    fn stmt_kind(&mut self) -> Res<StmtKind> {
+        if let Some(mutable) = self.pick(&[("let", false), ("var", true)]) {
+            let name = self.name()?;
+            if self.opt("(") {
+                let names = self.list(")", |p| p.name())?;
+                self.eat("=")?;
+                return Ok(StmtKind::Destructure { mutable, path: name, names, value: self.expr()? });
+            }
+            let ty = if self.opt(":") { Some(self.ty()?) } else { None };
+            self.eat("=")?;
+            return Ok(StmtKind::Let { mutable, name, ty, value: self.expr()? });
+        }
+        if let Some(on_error) = self.pick(&[("defer", false), ("errdefer", true)]) {
+            return Ok(StmtKind::Defer { on_error, stmt: Box::new(self.stmt()?) });
+        }
+        if self.opt("return") {
+            let bare = self.one_of(&["}", ","]) || self.toks[self.i].tok == Tok::Newline;
+            return Ok(StmtKind::Return(if bare { None } else { Some(self.expr()?) }));
+        }
+        if self.opt("break") {
+            return Ok(StmtKind::Break);
+        }
+        if self.opt("continue") {
+            return Ok(StmtKind::Continue);
+        }
+        if self.opt("yield") {
+            return Ok(StmtKind::Yield(self.opt("mut"), self.expr()?));
+        }
+        if self.opt("assert") {
+            return Ok(StmtKind::Assert(self.expr()?));
+        }
+        if self.opt("fail") {
+            return Ok(StmtKind::Fail(self.expr()?));
+        }
+        if self.opt("mut") {
+            return Ok(StmtKind::MutRef(self.expr()?));
+        }
+        let par = self.opt("par");
+        if par || self.is("for") {
+            self.eat("for")?;
+            let binds = self.binds()?;
+            self.eat("in")?;
+            return Ok(StmtKind::For { par, binds, seq: self.expr()?, body: self.block()? });
+        }
+        if self.opt("while") {
+            return Ok(StmtKind::While(self.expr()?, self.block()?));
+        }
+        let place = self.expr()?;
+        match self.pick(ASSIGN) {
+            Some(op) => Ok(StmtKind::Assign { op, place, value: self.expr()? }),
+            None => Ok(StmtKind::Expr(place)),
+        }
+    }
+
+    fn binds(&mut self) -> Res<Vec<Bind>> {
+        self.chain(",", |p| Ok(Bind { mutable: p.opt("mut"), name: p.name()? }))
+    }
+
+    // ---- expressions
+
+    fn node(&mut self, at: Span, kind: ExprKind) -> Expr {
+        Expr { id: self.id(), at: self.since(at), kind }
+    }
+
+    pub fn expr(&mut self) -> Res<Expr> {
+        let at = self.at();
+        let e = self.binary(0)?;
+        if self.opt("catch") {
+            let name = self.name()?;
+            let body = self.block()?;
+            return Ok(self.node(at, ExprKind::Catch(Box::new(e), name, body)));
+        }
+        Ok(e)
+    }
+
+    fn binary(&mut self, level: usize) -> Res<Expr> {
+        let at = self.at();
+        if level == NOT_LEVEL && self.opt("not") {
+            let e = self.binary(level)?;
+            return Ok(self.node(at, ExprKind::Unary(UnOp::Not, Box::new(e))));
+        }
+        let Some((chains, ops)) = LEVELS.get(level) else { return self.unary() };
+        let mut left = self.binary(level + 1)?;
+        while let Some(op) = self.pick(ops) {
+            let right = self.binary(level + 1)?;
+            left = self.node(at, ExprKind::Binary(op, Box::new(left), Box::new(right)));
+            if !chains && ops.iter().any(|(s, _)| self.is(s)) {
+                return self.fail("parentheses: comparisons and ranges do not chain");
+            }
+        }
+        Ok(left)
+    }
+
+    fn unary(&mut self) -> Res<Expr> {
+        let at = self.at();
+        match self.pick(PREFIX) {
+            Some(op) => {
+                let e = self.unary()?;
+                Ok(self.node(at, ExprKind::Unary(op, Box::new(e))))
+            }
+            None => self.postfix(),
+        }
+    }
+
+    fn postfix(&mut self) -> Res<Expr> {
+        let at = self.at();
+        let mut e = self.primary()?;
+        loop {
+            let kind = if self.opt(".") {
+                ExprKind::Field(Box::new(e), self.name()?)
+            } else if self.opt("[") {
+                let items = self.list("]", |p| {
+                    let is_type = p.one_of(&["fn", "fnptr", "mut", "move"]);
+                    Ok(if is_type { Bracket::Type(p.ty()?) } else { Bracket::Expr(p.expr()?) })
+                })?;
+                ExprKind::Index(Box::new(e), items)
+            } else if self.opt("(") {
+                let args = self.list(")", |p| {
+                    let labelled = matches!(p.toks[p.i].tok, Tok::Name(_)) && p.next_is(":");
+                    let label = if labelled { Some(p.name()?) } else { None };
+                    p.i += usize::from(labelled);
+                    Ok(Arg { label, mutable: p.opt("mut"), value: p.expr()? })
+                })?;
+                ExprKind::Call(Box::new(e), args)
+            } else {
+                return Ok(e);
+            };
+            e = self.node(at, kind);
+        }
+    }
+
+    fn primary(&mut self) -> Res<Expr> {
+        let at = self.at();
+        let leaf = match self.toks[self.i].tok.clone() {
+            Tok::Int(n) => Some(ExprKind::Int(n)),
+            Tok::Float(x) => Some(ExprKind::Float(x)),
+            Tok::Char(c) => Some(ExprKind::Char(c)),
+            Tok::Str(s) => Some(ExprKind::Str(self.parts(&s, at)?)),
+            Tok::Name(n) => Some(ExprKind::Name(n)),
+            Tok::Sym("true") => Some(ExprKind::Bool(true)),
+            Tok::Sym("false") => Some(ExprKind::Bool(false)),
+            Tok::Sym("?") => Some(ExprKind::Hole),
+            Tok::Sym(_) | Tok::Newline | Tok::End => None,
+        };
+        if let Some(kind) = leaf {
+            self.i += 1;
+            return Ok(self.node(at, kind));
+        }
+        if self.opt("(") {
+            let e = self.expr()?;
+            self.eat(")")?;
+            return Ok(e);
+        }
+        let kind = if self.is("{") {
+            ExprKind::Block(self.block()?)
+        } else if self.opt("[") {
+            ExprKind::Array(self.list("]", |p| p.expr())?)
+        } else if self.opt("if") {
+            let cond = Box::new(self.expr()?);
+            let then = self.block()?;
+            let other = if !self.opt("else") {
+                None
+            } else if self.is("if") {
+                Some(Box::new(self.primary()?))
+            } else {
+                let at = self.at();
+                let block = self.block()?;
+                Some(Box::new(self.node(at, ExprKind::Block(block))))
+            };
+            ExprKind::If(cond, then, other)
+        } else if self.opt("with") {
+            let binding = self.is("mut") || self.next_is("=") || self.next_is(",");
+            let binds = if binding { self.binds()? } else { Vec::new() };
+            if binding {
+                self.eat("=")?;
+            }
+            let value = Box::new(self.expr()?);
+            let body = self.block()?;
+            ExprKind::With { binds, value, body, other: if self.opt("else") { Some(self.block()?) } else { None } }
+        } else if self.opt("match") {
+            let mode = self.mode();
+            let value = Box::new(self.expr()?);
+            self.eat("{")?;
+            let arms = self.list("}", |p| {
+                let patterns = p.chain("|", |p| p.pattern())?;
+                p.eat("=>")?;
+                let at = p.at();
+                let leaves = p.one_of(&["fail", "return", "break", "continue"]);
+                let body = if leaves { p.stmt()? } else { let e = p.expr()?; Stmt { at: p.since(at), kind: StmtKind::Expr(e) } };
+                Ok(Arm { patterns, body })
+            })?;
+            ExprKind::Match { mode, value, arms }
+        } else if self.opt("fn") {
+            let captures = if self.opt("[") { self.list("]", |p| Ok((p.mode(), p.name()?)))? } else { Vec::new() };
+            let params = if self.opt("(") { self.list(")", |p| p.param())? } else { Vec::new() };
+            ExprKind::Closure { captures, params, body: self.block()? }
+        } else if self.opt("nursery") {
+            if self.opt("[") {
+                self.ty()?;
+                self.eat("]")?;
+            }
+            let name = self.name()?;
+            let within = if self.opt("within") { Some(Box::new(self.expr()?)) } else { None };
+            ExprKind::Nursery { name, within, body: self.block()? }
+        } else if let Some(all) = self.pick(&[("all", true), ("any", false)]) {
+            let name = self.name()?;
+            self.eat("in")?;
+            let range = Box::new(self.binary(RANGE_LEVEL)?);
+            self.eat(":")?;
+            ExprKind::Quant { all, name, range, body: Box::new(self.expr()?) }
+        } else {
+            return self.fail("an expression");
+        };
+        Ok(self.node(at, kind))
+    }
+
+    /// Splits a string literal at its `{ }` and parses what is inside them.
+    fn parts(&mut self, raw: &str, at: Span) -> Res<Vec<Part>> {
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        let mut chars = raw.chars();
+        while !chars.as_str().is_empty() {
+            let rest = chars.as_str();
+            if !rest.starts_with('{') {
+                text.push(character(&mut chars, at)?);
+                continue;
+            }
+            let from = raw.len() - rest.len() + 1;
+            let Some(len) = rest.find('}') else { return Err(Diag::new("E0002", at, "`{` in a string is never closed; write `\\{` for a brace".into())) };
+            let col = at.col + 1 + raw[..from].chars().count() as u32;
+            let start = at.start + 1 + from;
+            let inner = Span { line: at.line, col, start, end: start + len - 1 };
+            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids };
+            let e = sub.expr()?;
+            if sub.toks[sub.i].tok != Tok::End {
+                return sub.fail("the end of the interpolation");
+            }
+            self.ids = sub.ids;
+            parts.push(Part::Text(std::mem::take(&mut text)));
+            parts.push(Part::Expr(e));
+            chars = rest[len + 1..].chars();
+        }
+        parts.push(Part::Text(text));
+        parts.retain(|p| !matches!(p, Part::Text(t) if t.is_empty()));
+        Ok(parts)
+    }
+
+    fn pattern(&mut self) -> Res<Pattern> {
+        let at = self.at();
+        let negative = self.opt("-");
+        let kind = match self.toks[self.i].tok.clone() {
+            Tok::Int(n) => PatternKind::Int(if negative { -n } else { n }),
+            Tok::Float(x) => PatternKind::Float(if negative { -x } else { x }),
+            _ if negative => return self.fail("a number"),
+            Tok::Char(c) => PatternKind::Int(c.into()),
+            Tok::Sym("true") => PatternKind::Bool(true),
+            Tok::Sym("false") => PatternKind::Bool(false),
+            Tok::Str(s) => match self.parts(&s, at)?.as_slice() {
+                [] => PatternKind::Str(String::new()),
+                [Part::Text(t)] => PatternKind::Str(t.clone()),
+                _ => return self.fail("a pattern without `{ }`"),
+            },
+            Tok::Name(n) if n == "_" => PatternKind::Any,
+            Tok::Name(_) => {
+                let path = self.path()?;
+                let id = self.id();
+                let kind = if self.opt("(") {
+                    PatternKind::Variant(path, self.list(")", |p| p.pattern())?)
+                } else {
+                    PatternKind::Name(path.text())
+                };
+                return Ok(Pattern { id, at: self.since(at), kind });
+            }
+            Tok::Sym(_) | Tok::Newline | Tok::End => return self.fail("a pattern"),
+        };
+        self.i += 1;
+        Ok(Pattern { id: self.id(), at: self.since(at), kind })
+    }
+}

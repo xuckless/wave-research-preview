@@ -1,0 +1,2 @@
+// E0002 unknown escape
+fn f() needs {} { let x = "\q" }

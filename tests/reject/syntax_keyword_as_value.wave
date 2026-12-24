@@ -1,0 +1,2 @@
+// E0002 a keyword is not an expression
+fn f() needs {} { let x = iter }

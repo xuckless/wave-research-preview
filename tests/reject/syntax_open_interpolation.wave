@@ -1,0 +1,2 @@
+// E0002 a brace in a string opens an expression
+fn f() needs {} { let x = "a { b" }
