@@ -62,6 +62,8 @@ fn errors_show_the_line_and_its_repair() {
         ("hold_two_closures", &["    fix: a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own"]),
         ("access_option_opened", &["    fix: write `match x { some(y) => …, none => … }`"]),
         ("access_as_option", &["    fix: open it, and give away a copy: `with x = … { some(copy x) } else { none }`"]),
+        ("alternatives_next_line", &["    fix: to go on in the next line, end this one with `|`"]),
+        ("catch_without_value", &["    fix: this gives no value: end it with a `i64`, or leave with `return` or `fail`"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];

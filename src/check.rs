@@ -894,6 +894,7 @@ impl Cx<'_> {
             let fix = match (got, want) {
                 (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
                 (Ty::Named(g, _), Ty::Named(w, a)) if g == "items" && w == "vec" && a[0].is("string") => Some((PIECES.to_string(), Edit::around(at, "collect(", ")"))),
+                _ if got.is("unit") => Some((format!("this gives no value: end it with a `{want}`, or leave with `return` or `fail`"), vec![])),
                 _ if is_number(got) && is_number(want) => Some((format!("convert it with `{want}(…)`"), Edit::around(at, &format!("{want}("), ")"))),
                 (Ty::Named(g, _), Ty::Named(w, _)) if g == "maybe" && w == "option" => Some(("open it, and give away a copy: `with x = … { some(copy x) } else { none }`".into(), vec![])),
                 (_, Ty::Named(w, a)) if w == "option" && a[0] == *got => Some(("wrap it in `some(…)`".into(), Edit::around(at, "some(", ")"))),

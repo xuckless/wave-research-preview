@@ -1,0 +1,8 @@
+// E0002 a line that starts with `|`
+fn f(a: i64) -> i64 needs {} {
+    match a {
+        1 | 2
+            | 3 => 1,
+        _ => 0,
+    }
+}

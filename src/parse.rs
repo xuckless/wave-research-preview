@@ -638,7 +638,13 @@ impl Parser<'_> {
             self.eat("{")?;
             let arms = self.list("}", |p| {
                 let patterns = p.chain("|", |p| p.pattern())?;
-                p.eat("=>")?;
+                let more = p.next_is("|");
+                p.eat("=>").map_err(|mut d| {
+                    if more {
+                        d.hint("to go on in the next line, end this one with `|`");
+                    }
+                    d
+                })?;
                 let at = p.at();
                 let leaves = p.one_of(&["fail", "return", "break", "continue"]);
                 let body = if leaves { p.stmt()? } else { let e = p.expr()?; Stmt { at: p.since(at), kind: StmtKind::Expr(e) } };

@@ -1,0 +1,6 @@
+// E0110 what stands after `catch` gives the value the call did not
+fn g(n: i64) -> i64 fails string needs { alloc } { if n > 1 { fail "a" } else { n } }
+fn f() -> i64 needs { alloc } {
+    var s = ""
+    g(2) catch e { append(mut s, e) }
+}
