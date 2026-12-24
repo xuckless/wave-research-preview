@@ -1406,11 +1406,12 @@ impl Cx<'_> {
         let ty = ret.with(&solved);
         let ty = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ty) } else { ty };
         let values = |out: Vec<(Mode, Ex)>| out.into_iter().map(|a| a.1).collect();
+        let types = sig.generics.iter().map(|g| solved[&format!("${}", g.name.text)].clone()).collect();
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
-            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), args: out, fails },
-            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), args: out, fails },
+            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails },
+            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails },
         };
         Ex { at, ty, kind }
     }
@@ -1713,7 +1714,7 @@ fn unsolved(ty: &Ty) -> bool {
 }
 
 /// Learns type parameters by laying the parameter's type over the argument's.
-fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
+pub fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
     match (param, got) {
         (_, Ty::Never) => {}
         (Ty::Param(p), _) if p.starts_with('$') => {

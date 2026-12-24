@@ -291,7 +291,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn is_place(e: &Ex) -> bool {
+    pub fn is_place(e: &Ex) -> bool {
         match &e.kind {
             ExKind::Local(_) => true,
             ExKind::Field(b, _) | ExKind::Index(b, _) => Self::is_place(b),
@@ -589,6 +589,11 @@ impl<'a> Interp<'a> {
             Value::Bool(b) => Ok(b),
             _ => unreachable!("a condition is a bool"),
         }
+    }
+
+    /// What a constant is, for the backend.
+    pub fn known(&mut self, name: &str) -> Result<Value, Option<Box<Trap>>> {
+        self.constant(name).map_err(trap_only)
     }
 
     fn constant(&mut self, name: &str) -> Run<Value> {

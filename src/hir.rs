@@ -101,7 +101,8 @@ pub enum ExKind {
     Field(Box<Ex>, usize),
     Index(Box<Ex>, Box<Ex>),
     Range(Box<Ex>, Box<Ex>),
-    Call { callee: Callee, args: Vec<(Mode, Ex)>, fails: Vec<Ty> },
+    /// `types` stand for the type parameters of the callee, in order.
+    Call { callee: Callee, types: Vec<Ty>, args: Vec<(Mode, Ex)>, fails: Vec<Ty> },
     Struct(Vec<Ex>),
     Variant(usize, Vec<Ex>),
     /// `some(place)` where a reference that may be absent is returned.
@@ -185,7 +186,7 @@ impl Ex {
     }
 
     /// The expressions directly inside this one. A closure's body is not: it runs elsewhere.
-    fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
+    pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue | ExKind::Closure { .. } => {}
