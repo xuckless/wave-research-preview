@@ -1,0 +1,250 @@
+// Kernels that Wave 0.1 can write. `kernels.c` does the same by hand and `run.py` times both.
+import term
+
+type node_id = id
+
+type op = copy enum { op_add, op_sub, op_mul, op_div }
+
+type expr_node = enum {
+    num(i64),
+    neg(node_id),
+    bin(op, node_id, node_id),
+}
+
+type token = copy enum { t_num(i64), t_plus, t_minus, t_star, t_slash, t_open, t_close } derives eq
+
+type calc_err = enum {
+    bad_char(u8, i64),
+    unexpected(i64),
+    unexpected_end,
+    div_by_zero,
+} derives eq, show
+
+fn is_digit(c: u8) -> bool needs {} {
+    c >= '0' and c <= '9'
+}
+
+fn symbol(c: u8, at: i64) -> token fails calc_err needs {} {
+    match c {
+        '+' => t_plus,
+        '-' => t_minus,
+        '*' => t_star,
+        '/' => t_slash,
+        '(' => t_open,
+        ')' => t_close,
+        _ => fail bad_char(c, at),
+    }
+}
+
+fn tokenize(src: str) -> vec[token] fails calc_err needs { alloc } {
+    var out = vec.new[token]()
+    var i = 0
+    while i < len(src) {
+        let c = src[i]
+        if c == ' ' {
+            i += 1
+        } else if is_digit(c) {
+            var n = 0
+            while i < len(src) and is_digit(src[i]) {
+                n = n * 10 + i64(src[i] - '0')
+                i += 1
+            }
+            push(mut out, t_num(n))
+        } else {
+            push(mut out, try symbol(c, i))
+            i += 1
+        }
+    }
+    out
+}
+
+fn parse_expr(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_node]) -> node_id
+    fails calc_err
+    needs { alloc }
+{
+    var lhs = try parse_term(toks, mut pos, mut t)
+    while pos < len(toks) {
+        match toks[pos] {
+            t_plus => {
+                pos += 1
+                let rhs = try parse_term(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_add, lhs, rhs))
+            },
+            t_minus => {
+                pos += 1
+                let rhs = try parse_term(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_sub, lhs, rhs))
+            },
+            _ => break,
+        }
+    }
+    lhs
+}
+
+fn parse_term(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_node]) -> node_id
+    fails calc_err
+    needs { alloc }
+{
+    var lhs = try parse_factor(toks, mut pos, mut t)
+    while pos < len(toks) {
+        match toks[pos] {
+            t_star => {
+                pos += 1
+                let rhs = try parse_factor(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_mul, lhs, rhs))
+            },
+            t_slash => {
+                pos += 1
+                let rhs = try parse_factor(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_div, lhs, rhs))
+            },
+            _ => break,
+        }
+    }
+    lhs
+}
+
+fn parse_factor(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_node]) -> node_id
+    fails calc_err
+    needs { alloc }
+{
+    if pos >= len(toks) { fail unexpected_end }
+    let at = pos
+    pos += 1
+    match toks[at] {
+        t_num(v) => add(mut t, num(v)),
+        t_minus => {
+            let inner = try parse_factor(toks, mut pos, mut t)
+            add(mut t, neg(inner))
+        },
+        t_open => {
+            let inner = try parse_expr(toks, mut pos, mut t)
+            if pos >= len(toks) { fail unexpected_end }
+            if toks[pos] != t_close { fail unexpected(pos) }
+            pos += 1
+            inner
+        },
+        _ => fail unexpected(at),
+    }
+}
+
+fn apply(o: op, x: i64, y: i64) -> i64 fails calc_err needs {} {
+    match o {
+        op_add => x + y,
+        op_sub => x - y,
+        op_mul => x * y,
+        op_div => {
+            if y == 0 { fail div_by_zero }
+            x / y
+        },
+    }
+}
+
+fn eval(t: store[node_id, expr_node], at: node_id) -> i64 fails calc_err needs {} {
+    match t[at] {
+        num(v) => v,
+        neg(a) => -(try eval(t, a)),
+        bin(o, a, b) => try apply(o, try eval(t, a), try eval(t, b)),
+    }
+}
+
+fn calculate(src: str) -> i64 fails calc_err needs { alloc } {
+    let toks = try tokenize(src)
+    var tree = store.new[node_id, expr_node]()
+    var pos = 0
+    let root = try parse_expr(toks, mut pos, mut tree)
+    if pos != len(toks) { fail unexpected(pos) }
+    try eval(tree, root)
+}
+
+fn next(seed: i64) -> i64 needs {} { (seed * 1103515245 + 12345) % 2147483648 }
+
+fn numbers(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    var seed = 42
+    for i in 0..n {
+        seed = next(seed)
+        push(mut v, seed)
+    }
+    move v
+}
+
+fn fractions(n: i64) -> vec[f64] needs { alloc } {
+    var v = vec.new[f64]()
+    for x in numbers(n) { push(mut v, f64(x) / 1024.0) }
+    move v
+}
+
+fn sum_loop(v: slice[i64]) -> i64 needs {} {
+    var total = 0
+    for x in v { total += x }
+    total
+}
+
+fn dot_loop(a: slice[f64], b: slice[f64]) -> f64 needs {} {
+    var total = 0.0
+    for i in 0..len(a) { total += a[i] * b[i] }
+    total
+}
+
+fn text(n: i64) -> string needs { alloc } {
+    var s = ""
+    var seed = 7
+    for i in 0..n {
+        seed = next(seed)
+        append(mut s, "w{seed / 65536 % 5000} ")
+    }
+    move s
+}
+
+fn tally(src: str) -> map[string, i64] needs { alloc } {
+    var counts = map.new[string, i64]()
+    for w in words(src) {
+        with mut n = entry(mut counts, w, 0) { n += 1 }
+    }
+    move counts
+}
+
+fn formula(n: i64) -> string needs { alloc } {
+    var s = "1"
+    for i in 1..n { append(mut s, " + {i} * (7 - {i % 5}) / 3") }
+    move s
+}
+
+fn main(args: vec[string]) needs { alloc, io.term } {
+    let rounds = with r = parse_i64(args[2]) { match r { some(n) => n, none => 1 } }
+    let kernel = copy args[1]
+    var whole = 0
+    var part = 0.0
+    if kernel == "sum" or kernel == "sum_library" {
+        var v = numbers(1000000)
+        for i in 0..rounds {
+            v[i] = i
+            whole = whole ^ (if kernel == "sum" { sum_loop(v) } else { sum(v) })
+        }
+    } else if kernel == "dot" or kernel == "dot_library" {
+        var a = fractions(1000000)
+        let b = fractions(1000000)
+        for i in 0..rounds {
+            a[i] = f64(i)
+            part += if kernel == "dot" { dot_loop(a, b) } else { dot(a, b) }
+        }
+    } else if kernel == "sort" {
+        let v = numbers(1000000)
+        for i in 0..rounds {
+            var w = copy v
+            sort(mut w)
+            whole = whole ^ w[i]
+        }
+    } else if kernel == "words" {
+        let s = text(1000000)
+        for i in 0..rounds {
+            let counts = tally(s)
+            with n = lookup(counts, "w{i}") { whole += n } else { whole += len(counts) }
+        }
+    } else if kernel == "calc" {
+        let s = formula(5000)
+        for i in 0..rounds { whole += calculate(s) catch e { -1 } }
+    }
+    term.print("{whole} {part}")
+}
