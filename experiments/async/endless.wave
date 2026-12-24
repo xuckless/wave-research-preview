@@ -1,0 +1,17 @@
+// Hole 8 of PLAN.md: `wave check` accepts this, though the frame of `total` would have no fixed size.
+import fs
+
+iter fn down(n: i64) -> i64 needs {} {
+    if n > 0 {
+        yield n
+        for x in down(n - 1) { yield x }
+    }
+}
+
+fn total(n: i64) -> i64 fails fs_err needs { suspend, io.fs } {
+    var sum = 0
+    for x in down(n) { sum += x + try await fs.size("a") }
+    sum
+}
+
+pub fn main() needs { suspend, io } { _ = await total(3) catch e { 0 } }
