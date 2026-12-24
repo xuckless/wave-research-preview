@@ -1,0 +1,6 @@
+// E0213 a clause looks at a parameter, and the body still needs it.
+fn size(v: move vec[i64]) -> i64 needs {} { len(v) }
+
+fn again(v: move vec[i64]) -> i64 needs {}
+    requires size(move v) == 0
+{ len(v) }

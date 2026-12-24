@@ -97,30 +97,47 @@ struct Walk<'a> {
 pub fn check(w: &World, p: &Program) -> Vec<Diag> {
     let fns = p.fns.iter().map(|f| (f.name.clone(), Some(&*f.sig), f.changes.as_deref(), &f.locals, &f.body));
     let tests = p.tests.iter().map(|(name, _, locals, body)| (format!("test \"{name}\""), None, None, locals, body));
-    fns.chain(tests).flat_map(|(def, sig, changes, locals, body)| {
-        let mut walk = Walk {
-            w,
-            generics: sig.map_or(&[], |s| &s.generics),
-            locals,
-            sig,
-            def,
-            changes,
-            state: Some(vec![None; locals.len()]),
-            roots: vec![Vec::new(); locals.len()],
-            holds: Vec::new(),
-            scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![] }],
-            bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
-            pending: Vec::new(),
-            diags: Vec::new(),
-        };
+    let bodies = fns.chain(tests).flat_map(|(def, sig, changes, locals, body)| {
+        let mut walk = Walk { sig, changes, ..Walk::new(w, sig.map_or(&[], |s| &s.generics), locals, def) };
+        walk.scopes[0].locals = (0..sig.map_or(0, |s| s.params.len())).collect();
         let roots = walk.block(body, walk.lends());
         walk.returned(&roots, body.end);
         walk.exit(Exit::Normal, 0, &[], body.end);
         walk.diags
-    }).collect()
+    });
+    // An expression outside a body only looks at its parameters, but may hold blocks with variables of its own.
+    let clauses = p.fns.iter().flat_map(|f| {
+        let all = f.requires.iter().chain(&f.ensures).chain(f.examples.iter().map(|e| &e.value));
+        all.map(|e| (&f.name, &f.sig.generics[..], &f.locals, e))
+    });
+    let invariants = p.invariants.iter().map(|(name, locals, e)| (name, &[][..], locals, e));
+    let alone = clauses.chain(invariants).flat_map(|(def, generics, locals, e)| {
+        let mut walk = Walk::new(w, generics, locals, def.clone());
+        walk.value(e, false);
+        walk.diags
+    });
+    bodies.chain(alone).collect()
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn new(w: &'a World, generics: &'a [Generic], locals: &'a [Local], def: String) -> Walk<'a> {
+        Walk {
+            w,
+            generics,
+            locals,
+            sig: None,
+            def,
+            changes: None,
+            state: Some(vec![None; locals.len()]),
+            roots: vec![Vec::new(); locals.len()],
+            holds: Vec::new(),
+            scopes: vec![Scope::default()],
+            bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
+            pending: Vec::new(),
+            diags: Vec::new(),
+        }
+    }
+
     fn say(&mut self, code: &'static str, at: Span, message: String, because: Vec<(Span, String)>, fix: Option<&str>) {
         // A deferred statement is walked once per exit, and one mistake there is one message.
         if !self.diags.iter().any(|d| d.code == code && d.at == at) {

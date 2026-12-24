@@ -1,0 +1,5 @@
+// E0214 the rules for moves hold in an example too.
+fn size(v: move vec[i64]) -> i64 needs {}
+    example { let v2 = vec.new[i64]()
+        size(move v2) + size(move v2) } == 0
+{ len(v) }

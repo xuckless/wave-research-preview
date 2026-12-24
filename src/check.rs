@@ -93,8 +93,8 @@ struct Cx<'a> {
     scopes: Vec<Vec<(String, usize)>>,
     frames: Vec<Frame>,
     def: String,
-    /// `result` and `old` mean something here.
-    in_ensures: bool,
+    /// Inside an `ensures`, where `result` and `old` mean something: the parameters that were moved in and are gone.
+    moved_in: Option<Vec<usize>>,
     /// Whether the loop checked last can be left by `break`.
     left_loop: bool,
 }
@@ -117,7 +117,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         scopes: Vec::new(),
         frames: Vec::new(),
         def: String::new(),
-        in_ensures: false,
+        moved_in: None,
         left_loop: false,
     };
     let mut p = Program::default();
@@ -266,7 +266,8 @@ impl Cx<'_> {
             };
             self.declare(&p.name, ty.clone(), origin);
         }
-        // Clauses may allocate and nothing else, whatever the function does.
+        // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
+        let origins: Vec<Origin> = self.locals.iter_mut().map(|l| std::mem::replace(&mut l.origin, Origin::Ref { mutable: false })).collect();
         let mine = std::mem::replace(&mut self.frame().needs, vec!["alloc".into()]);
         let fails = std::mem::take(&mut self.frame().fails);
         let bool = Ty::named("bool");
@@ -282,12 +283,12 @@ impl Cx<'_> {
                     requires.push(e);
                 }
                 ClauseKind::Ensures(e) => {
-                    self.in_ensures = true;
+                    self.moved_in = Some((0..sig.params.len()).filter(|i| sig.params[*i].1 == Mode::Move && self.w.class(&sig.params[*i].2) != Class::Copy).collect());
                     if self.find("result").is_none() {
                         self.scopes.last_mut().unwrap().push(("result".into(), result));
                     }
                     let e = self.expr_as(e, &bool);
-                    self.in_ensures = false;
+                    self.moved_in = None;
                     let changes: Vec<usize> = (0..sig.params.len()).filter(|i| sig.params[*i].1 == Mode::Mut).chain([result]).collect();
                     self.vacuous(&e, |k| matches!(k, ExKind::Local(i) if changes.contains(i)), "`result` or a `mut` parameter");
                     ensures.push(e);
@@ -307,6 +308,7 @@ impl Cx<'_> {
             }
         }
         self.scopes.pop();
+        self.locals.iter_mut().zip(origins).for_each(|(l, origin)| l.origin = origin);
         self.frame().needs = mine;
         self.frame().fails = fails;
         let mut body = self.block(&f.body, Some(&ret));
@@ -832,8 +834,7 @@ impl Cx<'_> {
 
     fn name(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Ex {
         if let Some(i) = self.find(n) {
-            let moved_in = self.in_ensures && self.find("result").is_some_and(|r| i < r) && matches!(self.locals[i].origin, Origin::Owned { .. });
-            if moved_in && self.w.class(&self.locals[i].ty) != Class::Copy {
+            if self.moved_in.as_ref().is_some_and(|m| m.contains(&i)) {
                 self.say("E0214", at, format!("`{n}` was moved in, so it is gone when the function returns")).fix = Some("look at it on entry: `old(…)`".into());
             }
             return Ex { at, ty: self.locals[i].ty.clone(), kind: ExKind::Local(i) };
@@ -1167,11 +1168,11 @@ impl Cx<'_> {
             return self.call_value(i, args, head.at, at, marked);
         }
         match (n.as_str(), args) {
-            ("old", [a]) if self.in_ensures => {
+            ("old", [a]) if self.moved_in.is_some() => {
                 // Evaluated on entry, where parameters are whole and there is no result yet.
-                self.in_ensures = false;
+                let moved_in = self.moved_in.take();
                 let e = self.expr(&a.value, want);
-                self.in_ensures = true;
+                self.moved_in = moved_in;
                 let (result, mut early) = (self.find("result"), false);
                 e.walk(&mut |x| early |= matches!(x.kind, ExKind::Local(i) if Some(i) == result));
                 if early {
