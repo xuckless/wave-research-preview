@@ -5,8 +5,10 @@ mod flow;
 mod hir;
 mod interp;
 mod lex;
+mod mutants;
 mod parse;
 mod scope;
+mod trial;
 mod types;
 
 use diag::Diag;
@@ -42,11 +44,14 @@ fn command() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let checked = check(&src).and_then(|(world, program)| {
-        let failed = try_examples(&world, &program);
-        if failed.is_empty() { Ok((world, program)) } else { Err(failed) }
+    let checked = check(&src).and_then(|(world, program, mut diags)| {
+        diags.extend(try_examples(&world, &program));
+        if diags.is_empty() || !runs {
+            diags.extend(trial::vacuity(&world, &program));
+        }
+        if diags.iter().any(Diag::refuses) { Err(diags) } else { Ok((world, program, diags)) }
     });
-    let (world, program) = match checked {
+    let (world, program, remarks) = match checked {
         Ok(checked) => checked,
         Err(diags) => {
             diags.iter().for_each(|d| report(path, d));
@@ -54,6 +59,7 @@ fn command() -> ExitCode {
         }
     };
     if !runs {
+        remarks.iter().for_each(|d| report(path, d));
         return ExitCode::SUCCESS;
     }
     if !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main") {
@@ -82,7 +88,8 @@ fn report(path: &str, d: &Diag) {
     }
 }
 
-fn check(src: &str) -> Result<(types::World, hir::Program), Vec<Diag>> {
+/// The checked program, with the remarks that refuse nothing.
+fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Vec<Diag>> {
     let (file, toks) = parse::parse(src).map_err(|d| vec![d])?;
     let later = scope::later(&toks);
     if !later.is_empty() {
@@ -98,12 +105,8 @@ fn check(src: &str) -> Result<(types::World, hir::Program), Vec<Diag>> {
     program.fns = sound;
     program.tests.retain(|t| !diags.iter().any(|d| d.def == format!("test \"{}\"", t.0)));
     diags.extend(flow::check(&world, &program));
-    if diags.is_empty() {
-        Ok((world, program))
-    } else {
-        diags.sort_by_key(|d| d.at.start);
-        Err(diags)
-    }
+    diags.sort_by_key(|d| d.at.start);
+    if diags.iter().any(Diag::refuses) { Err(diags) } else { Ok((world, program, diags)) }
 }
 
 /// Runs every `example`, `traps` and `test`, on files that exist only in memory.

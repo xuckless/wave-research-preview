@@ -1,0 +1,5 @@
+// untested the clause holds whatever the body does
+fn next(x: i64) -> i64 needs {}
+    requires x < 1000000 and x > -1000000
+    ensures result < 9000000000000000000
+{ x + 1 }

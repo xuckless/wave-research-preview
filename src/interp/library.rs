@@ -230,6 +230,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("str", "parse_i64") => option(cx.text(&args[0]).parse::<i64>().ok().map(|n| whole(n.into()))),
         ("string", "append") => {
             let more = cx.text(&args[1]).to_string();
+            cx.spend(more.len(), at)?;
             let Value::Str(s) = cx.at_mut(&place(0)) else { unreachable!() };
             s.push_str(&more);
             Value::Unit
@@ -237,6 +238,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("array", "filled") => {
             let Ty::Named(_, parts) = &e.ty else { unreachable!() };
             let Ty::Int(n) = parts[1] else { return cx.trap(at, "`filled` needs a written length in 0.1".into()) };
+            cx.spend(n as usize, at)?;
             Value::List(vec![own(cx, 0); n as usize])
         }
         ("math", _) => {

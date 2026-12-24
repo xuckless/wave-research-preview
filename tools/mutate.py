@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Switches off each place that reports an error, one at a time, and lists those no program in tests/reject would miss.
+"""Switches off each place that reports an error, one at a time, and lists those no program in tests/reject or tests/remark would miss.
 
 One build serves every mutant: a copy of the checker under target/ takes the place to silence from an environment variable.
 """
@@ -15,7 +15,7 @@ REPORTERS = "say|bad|leak|outlives"
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", file!().rsplit(\'/\').next().unwrap(), line))')
 # Syntax and scope have parsers of their own to compare with; the endless example would only cost time.
-SKIP_CODES = {"E0001", "E0002"}
+SKIP_CODES = {"E0001", "E0002", "nothing"}
 SKIP = {"example_endless"}
 
 
@@ -45,7 +45,7 @@ def build():
 
 def main():
     wave = build()
-    programs = [(p, p.read_text().split()[1]) for p in sorted((ROOT / "tests" / "reject").glob("*.wave")) if p.stem not in SKIP]
+    programs = [(p, p.read_text().split()[1]) for d in ("reject", "remark") for p in sorted((ROOT / "tests" / d).glob("*.wave")) if p.stem not in SKIP]
     programs = [(p, code) for p, code in programs if code not in SKIP_CODES]
 
     def noticed(site):
@@ -54,7 +54,7 @@ def main():
                 r = subprocess.run([wave, "check", p], capture_output=True, text=True, env={**os.environ, "MUTE": site}, timeout=10)
             except subprocess.TimeoutExpired:
                 return True
-            if r.returncode == 0 or f": {code} " not in r.stdout:
+            if f": {code} " not in r.stdout:
                 return True
         return False
 

@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+pub mod inputs;
 mod library;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +84,17 @@ pub struct Trap {
     pub message: String,
     /// The calls that led there, innermost first.
     pub calls: Vec<String>,
+    /// Out of steps, stack or memory: about the machine, not the program.
+    pub exhausted: bool,
+    /// The contract clause that was being checked, and how many calls deep.
+    pub clause: Option<(Span, usize)>,
+}
+
+impl Trap {
+    /// Whether this is about clause `c` of the function that was called first.
+    pub fn broke(&self, c: &Ex) -> bool {
+        self.clause == Some((c.at, 2))
+    }
 }
 
 enum Leave {
@@ -177,7 +189,20 @@ impl<'a> Interp<'a> {
 
     fn trap<T>(&self, at: Span, message: String) -> Run<T> {
         let calls = self.calls.iter().rev().take(16).map(|c| c.to_string()).collect();
-        Err(Leave::Trap(Box::new(Trap { at, message, calls })))
+        Err(Leave::Trap(Box::new(Trap { at, message, calls, exhausted: false, clause: None })))
+    }
+
+    fn exhausted<T>(&self, at: Span, message: String) -> Run<T> {
+        self.trap(at, message).map_err(|l| match l {
+            Leave::Trap(t) => Leave::Trap(Box::new(Trap { exhausted: true, ..*t })),
+            other => other,
+        })
+    }
+
+    /// Counts work. Building something big counts for its size, so a limit on steps also limits memory.
+    fn spend(&mut self, steps: usize, at: Span) -> Run<()> {
+        self.steps_left = self.steps_left.saturating_sub(steps as u64);
+        if self.steps_left == 0 { self.exhausted(at, "still running after all the steps it was given".into()) } else { Ok(()) }
     }
 
     // ---- places
@@ -391,10 +416,7 @@ impl<'a> Interp<'a> {
 
     /// Like `eval`, and keeps what a call lends as a reference.
     fn reach(&mut self, e: &Ex) -> Run<Value> {
-        self.steps_left -= 1;
-        if self.steps_left == 0 {
-            return self.trap(e.at, format!("still running after {CHECK_STEPS} steps"));
-        }
+        self.spend(1, e.at)?;
         Ok(match &e.kind {
             ExKind::Bad => unreachable!("only checked programs run"),
             ExKind::Unit => Value::Unit,
@@ -407,6 +429,7 @@ impl<'a> Interp<'a> {
                 for p in parts {
                     let v = self.eval(p)?;
                     out.push_str(&self.show(&v));
+                    self.spend(out.len(), e.at)?;
                 }
                 Value::Str(out)
             }
@@ -495,9 +518,15 @@ impl<'a> Interp<'a> {
                 _ => unreachable!(),
             },
             // A box is where a value lives, not another value.
-            ExKind::Box(a) | ExKind::Copy(a) => {
+            ExKind::Box(a) => {
                 let v = self.eval(a)?;
                 self.own(v)
+            }
+            ExKind::Copy(a) => {
+                let v = self.eval(a)?;
+                let v = self.own(v);
+                self.spend(size(&v), e.at)?;
+                v
             }
             ExKind::Move(a) => match &a.kind {
                 ExKind::Local(i) => {
@@ -783,15 +812,18 @@ impl<'a> Interp<'a> {
                     format!("{n}({})", fields.join(", "))
                 }
                 Value::Variant(n, i, vs) => {
-                    let args = vec![Ty::Never, Ty::Never];
-                    let known = self.w.types.get(&**n).map_or(args, |t| vec![Ty::Never; t.generics.len()]);
-                    let name = self.w.variants(&Ty::Named(n.to_string(), known)).swap_remove(*i).2;
+                    let name = self.variant_name(n, *i);
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
                 Value::File(_) | Value::List(_) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
+    }
+
+    fn variant_name(&self, owner: &str, i: usize) -> String {
+        let args = self.w.types.get(owner).map_or(2, |t| t.generics.len());
+        self.w.variants(&Ty::Named(owner.into(), vec![Ty::Never; args])).swap_remove(i).2
     }
 
     // ---- statements
@@ -1046,7 +1078,7 @@ impl<'a> Interp<'a> {
 
     fn enter(&mut self, f: &'a Func, args: Vec<Value>) -> Run<Result<Value, Value>> {
         if self.calls.len() >= MAX_CALLS {
-            return self.trap(f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
+            return self.exhausted(f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
         }
         let outer = (self.base, self.slots.len());
         self.base = self.slots.len();
@@ -1114,12 +1146,13 @@ impl<'a> Interp<'a> {
     fn clauses(&mut self, clauses: &[Ex], word: &str, name: &str) -> Run<()> {
         for c in clauses {
             self.in_clause = true;
-            let ok = self.truth(c)?;
+            let clause = Some((c.at, self.calls.len()));
+            let ok = self.truth(c).map_err(|l| in_clause(l, clause))?;
             let sides = if ok { None } else { self.sides(c) };
             self.in_clause = false;
             if !ok {
                 let sides = sides.map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
-                return self.trap(c.at, format!("this `{word}` of `{name}` is false{sides}"));
+                return self.trap(c.at, format!("this `{word}` of `{name}` is false{sides}")).map_err(|l| in_clause(l, clause));
             }
         }
         Ok(())
@@ -1130,24 +1163,48 @@ impl<'a> Interp<'a> {
         let changed = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 == Mode::Mut).map(|(i, p)| (Value::Ref(self.direct(self.base + i)), &p.2));
         let checked: Vec<(Value, &Ty)> = changed.chain(result.map(|r| (r.clone(), &f.sig.ret))).collect();
         for (v, ty) in checked {
-            for (_, locals, clause) in self.p.invariants.iter().filter(|i| ty.is(&i.0)) {
-                let Value::Struct(_, fields) = self.own(v.clone()) else { continue };
-                let outer = (self.base, self.slots.len());
-                self.base = self.slots.len();
-                self.slots.push(None);
-                self.slots.extend(fields.into_iter().map(Some));
-                self.slots.resize(self.base + locals.len(), None);
-                self.in_clause = true;
-                let ok = self.truth(clause)?;
-                self.in_clause = false;
-                self.base = outer.0;
-                self.slots.truncate(outer.1);
-                if !ok {
-                    return self.trap(clause.at, format!("`{}` left a `{ty}` that breaks this invariant", f.name));
-                }
+            if let Some(clause) = self.breaks(&v, ty)? {
+                return self.trap(clause.at, format!("`{}` left a `{ty}` that breaks this invariant", f.name));
             }
         }
         Ok(())
+    }
+
+    /// The first invariant of `ty` that is false for `v`.
+    fn breaks(&mut self, v: &Value, ty: &Ty) -> Run<Option<&'a Ex>> {
+        for (_, locals, clause) in self.p.invariants.iter().filter(|i| ty.is(&i.0)) {
+            let Value::Struct(_, fields) = self.own(v.clone()) else { continue };
+            let outer = (self.base, self.slots.len());
+            self.base = self.slots.len();
+            self.slots.push(None);
+            self.slots.extend(fields.into_iter().map(Some));
+            self.slots.resize(self.base + locals.len(), None);
+            self.in_clause = true;
+            let ok = self.truth(clause)?;
+            self.in_clause = false;
+            self.base = outer.0;
+            self.slots.truncate(outer.1);
+            if !ok {
+                return Ok(Some(clause));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn in_clause(l: Leave, clause: Option<(Span, usize)>) -> Leave {
+    match l {
+        Leave::Trap(t) => Leave::Trap(Box::new(Trap { clause, ..*t })),
+        other => other,
+    }
+}
+
+/// How much there is to copy, without looking inside the parts.
+fn size(v: &Value) -> usize {
+    match v {
+        Value::Str(s) => s.len(),
+        Value::List(vs) => vs.len(),
+        _ => 0,
     }
 }
 

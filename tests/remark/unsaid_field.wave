@@ -1,0 +1,9 @@
+// unsaid version changes, and the clause speaks of cents only
+type account = struct { cents: i64, version: i64 }
+pub fn pay(a: mut account, n: i64) needs {}
+    requires n > 0 and n < 1000 and a.cents < 1000000 and a.cents > -1000000
+    ensures a.cents == old(a.cents) + n
+{
+    a.cents += n
+    a.version +%= 1
+}

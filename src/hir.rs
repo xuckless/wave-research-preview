@@ -20,7 +20,7 @@ pub struct Local {
     pub origin: Origin,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Func {
     pub public: bool,
     /// "" for the file's own functions, `shape for square` for an implementation.
@@ -40,7 +40,7 @@ pub struct Func {
     pub body: Block,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Example {
     pub at: Span,
     pub traps: bool,

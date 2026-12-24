@@ -1,0 +1,4 @@
+// untested nobody can make up a handle
+fn read(p: pool[i64], h: handle[i64]) -> i64 needs {}
+    requires is_live(p, h)
+{ p[h] }

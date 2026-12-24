@@ -55,6 +55,19 @@ fn bad_programs_are_rejected_with_their_code() {
     report(wrong.collect());
 }
 
+/// The first line is `// WORD why`: the only kind of remark that `check` makes, or `nothing`.
+#[test]
+fn remarks_are_made_where_due() {
+    let wrong = programs("tests/remark").into_iter().filter_map(|p| {
+        let src = std::fs::read_to_string(&p).unwrap();
+        let word = src.split_whitespace().nth(1).unwrap().to_string();
+        let (ok, text) = check(&p);
+        let right = if word == "nothing" { text.is_empty() } else { !text.is_empty() && text.lines().all(|l| l.contains(&format!(": {word} "))) };
+        (!ok || !right).then(|| format!("{}: wanted {word}, got: {text}", p.display()))
+    });
+    report(wrong.collect());
+}
+
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {

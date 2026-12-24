@@ -4,6 +4,7 @@ use crate::ast::Span;
 
 #[derive(Debug, Clone)]
 pub struct Diag {
+    /// `E` and a number, or for a remark that refuses nothing a word.
     pub code: &'static str,
     pub at: Span,
     pub message: String,
@@ -17,5 +18,9 @@ pub struct Diag {
 impl Diag {
     pub fn new(code: &'static str, at: Span, message: String) -> Diag {
         Diag { code, at, message, def: String::new(), because: Vec::new(), fix: None }
+    }
+
+    pub fn refuses(&self) -> bool {
+        self.code.starts_with('E')
     }
 }

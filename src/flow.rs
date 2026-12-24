@@ -96,6 +96,8 @@ struct Walk<'a> {
     guarded: &'a Guarded,
     /// Locals below this are only read here: a clause may not change what it describes.
     fixed: usize,
+    /// The parts of `mut` parameters that the body changes.
+    changed: Vec<(Place, Span)>,
     diags: Vec<Diag>,
 }
 
@@ -115,14 +117,21 @@ pub fn check(w: &World, p: &Program) -> Vec<Diag> {
     let mut out = Vec::new();
     let guarded = &guarded(p);
     for f in &p.fns {
-        out.extend(Walk { changes: f.changes.as_deref(), ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) }.body(&f.body));
+        let mut walk = Walk { changes: f.changes.as_deref(), ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) };
+        walk.body(&f.body);
+        if f.public && f.changes.is_none() {
+            walk.unsaid(f);
+        }
+        out.extend(walk.diags);
         let clause = |e, gone| Walk { fixed: f.result + 1, ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None) }.clause(e, gone);
         let moved: Vec<usize> = (0..f.result).filter(|i| f.sig.params[*i].1 == Mode::Move).collect();
         out.extend(f.requires.iter().chain(f.examples.iter().map(|e| &e.value)).flat_map(|e| clause(e, &[])));
         out.extend(f.ensures.iter().flat_map(|e| clause(e, &moved)));
     }
     for (name, _, locals, body) in &p.tests {
-        out.extend(Walk::new(w, guarded, &format!("test \"{name}\""), &[], locals, None).body(body));
+        let mut walk = Walk::new(w, guarded, &format!("test \"{name}\""), &[], locals, None);
+        walk.body(body);
+        out.extend(walk.diags);
     }
     for ((name, e), locals) in p.consts.iter().zip(&p.const_locals) {
         out.extend(Walk::new(w, guarded, name, &[], locals, None).clause(e, &[]));
@@ -151,15 +160,54 @@ impl<'a> Walk<'a> {
             bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             pending: Vec::new(),
             fixed: 0,
+            changed: Vec::new(),
             diags: Vec::new(),
         }
     }
 
-    fn body(mut self, body: &Block) -> Vec<Diag> {
+    fn body(&mut self, body: &Block) {
         let roots = self.block(body, self.lends());
         self.returned(&roots, body.end);
         self.exit(Exit::Normal, 0, &[], body.end);
-        self.diags
+    }
+
+    /// Lists each part that a public function changes and no clause mentions.
+    fn unsaid(&mut self, f: &Func) {
+        let fields = |p: &Place| Place { local: p.local, steps: p.steps.iter().take_while(|s| matches!(s, Step::Field(_))).copied().collect() };
+        let mut said = Vec::new();
+        for c in f.requires.iter().chain(&f.ensures) {
+            // `a.x` contains `a` as well, and says nothing about the rest of it.
+            let mut inner: Vec<*const Ex> = Vec::new();
+            c.walk(&mut |x| {
+                if let ExKind::Field(base, _) | ExKind::Index(base, _) = &x.kind {
+                    inner.push(&**base);
+                }
+                if !inner.contains(&(x as *const Ex)) || !matches!(x.kind, ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..)) {
+                    said.extend(self.place(x).map(|p| fields(&p)));
+                }
+            });
+        }
+        let mut told: Vec<Place> = Vec::new();
+        for (p, at) in std::mem::take(&mut self.changed) {
+            let p = fields(&p);
+            if said.iter().chain(&told).any(|q| overlap(q, &p)) {
+                continue;
+            }
+            let name = self.path_text(&p);
+            self.say("unsaid", at, format!("this changes `{name}`, and no clause of this public function mentions it"), vec![], None);
+            told.push(p);
+        }
+    }
+
+    fn path_text(&self, p: &Place) -> String {
+        let (mut text, mut ty) = (self.name(p), self.locals[p.local].ty.clone());
+        for s in &p.steps {
+            let (Step::Field(i), Some(mut fields)) = (s, self.w.fields(crate::check::peel(&ty))) else { break };
+            let (name, inner) = fields.swap_remove(*i);
+            text = format!("{text}.{name}");
+            ty = inner;
+        }
+        text
     }
 
     /// `gone` holds the parameters that the body has used up by now.
@@ -228,6 +276,9 @@ impl<'a> Walk<'a> {
         }
         // Lending a place as `mut` counts as changing it, so nothing gets past through a reference.
         let is_param = self.sig.is_some_and(|s| s.params.get(p.local).is_some_and(|q| q.1 == Mode::Mut));
+        if access == Access::Change && is_param {
+            self.changed.push((p.clone(), at));
+        }
         if let (Some(listed), Access::Change, true) = (self.changes, access, is_param) {
             let covers = |fields: &[usize]| fields.len() <= p.steps.len() && fields.iter().zip(&p.steps).all(|(f, s)| *s == Step::Field(*f));
             if !listed.iter().any(|(i, fields)| *i == p.local && covers(fields)) {

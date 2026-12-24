@@ -1,0 +1,13 @@
+// nothing every clause is tried, can be false, and covers what changes
+type account = struct { cents: i64, version: i64 }
+pub fn pay(a: mut account, n: i64) needs {}
+    requires n > 0 and n < 1000 and a.cents < 1000000 and a.cents > -1000000
+    ensures a.cents == old(a.cents) + n
+    ensures a.version == old(a.version)
+{
+    a.cents += n
+}
+pub fn set(a: mut account, n: i64) needs {}
+    changes a
+{ a.version = n }
+fn private(a: mut account) needs {} { a.version = 0 }

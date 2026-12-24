@@ -1,0 +1,5 @@
+// untested no made-up input is this one number
+fn only(x: i64) -> i64 needs {}
+    requires x == 123456789
+    ensures result == x
+{ x }
