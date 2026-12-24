@@ -44,6 +44,8 @@ enum Shape {
     Map(Ty, Ty),
     Pool(Ty),
     Fn(Rc<FnTy>),
+    /// A box and what its value can do, for the interface with this name.
+    Dyn(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -83,7 +85,7 @@ fn hint(s: &str) -> String {
     words.join("_")
 }
 
-impl Emit<'_> {
+impl<'a> Emit<'a> {
     fn shape(&self, ty: &Ty) -> Shape {
         let (name, args) = match ty {
             Ty::Named(name, args) => (name.as_str(), args),
@@ -107,6 +109,7 @@ impl Emit<'_> {
             "map" => Shape::Map(args[0].clone(), args[1].clone()),
             "pool" => Shape::Pool(args[0].clone()),
             "one_of" => Shape::OneOf(args.clone()),
+            "dyn" => Shape::Dyn(args[0].to_string()),
             _ => {
                 if let Some(fields) = self.w.fields(ty) {
                     return Shape::Struct(fields.into_iter().map(|(n, t)| (n, self.real(&t))).collect());
@@ -123,9 +126,6 @@ impl Emit<'_> {
 
     /// The C name of a type. Its definition comes later, unless a value of it is needed first.
     pub fn c(&mut self, ty: &Ty) -> String {
-        if let Some(what) = no_type(ty) {
-            return self.refuse(self.here, what);
-        }
         match ty {
             Ty::Never => return "unit".into(),
             Ty::Named(n, _) => {
@@ -249,6 +249,14 @@ impl Emit<'_> {
                 }
                 format!("struct {name} {{ {ret} (*call)({params}); void *env; }};\n")
             }
+            Shape::Dyn(interface) => {
+                let mut rows = String::new();
+                for (method, f) in self.slots(&interface) {
+                    let (ret, params) = self.fn_parts(&f);
+                    rows.push_str(&format!(" {ret} (*m_{method}[2])({params});"));
+                }
+                format!("struct {name}_table {{ void (*drop)(void *); void *(*copy)(const void *);{rows} }};\nstruct {name} {{ void *self; const struct {name}_table *of; }};\n")
+            }
         };
         self.definitions.push_str(&text);
     }
@@ -264,7 +272,7 @@ impl Emit<'_> {
         match self.shape(ty) {
             Shape::Text => ty.is("string"),
             Shape::List(_, kept) => kept != Kept::Lent,
-            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) => true,
+            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) => true,
             Shape::Array(elem, _) => self.needs_drop(&elem),
             Shape::Struct(fields) => fields.iter().any(|f| self.needs_drop(&f.1)),
             Shape::Enum(variants) => variants.iter().any(|v| v.1.iter().any(|t| self.needs_drop(t))),
@@ -281,7 +289,7 @@ impl Emit<'_> {
             Shape::Enum(variants) => variants.into_iter().flat_map(|v| v.1).collect(),
             Shape::OneOf(tys) => tys,
             Shape::Map(k, v) => vec![k, v],
-            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => vec![],
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) => vec![],
         };
         parts.into_iter().any(|p| {
             let new = !seen.contains(&p);
@@ -354,6 +362,8 @@ impl Emit<'_> {
                 let inside = self.drop_of(&inner, "**x");
                 format!("if (*x) {{ {inside} wave_free(*x); }}")
             }
+            // It may hold anything, also another one of these.
+            Shape::Dyn(_) => "if (x->self) wave_drop_box(x->self, x->of->drop);".into(),
             Shape::Map(k, v) => {
                 let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
                 format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data), wave_free(x->places);")
@@ -394,6 +404,7 @@ impl Emit<'_> {
                 let copy = self.copy_of(&inner, "*x");
                 format!("y = wave_alloc(1, sizeof *y); *y = {copy};")
             }
+            Shape::Dyn(_) => "y.self = x->of->copy(x->self);".into(),
             Shape::Map(k, v) => {
                 let (k, v) = (self.copy_of(&k, "&e->key"), self.copy_of(&v, "&e->value"));
                 format!("y = {c}_new(); for (int64_t i = 0; i < x->len; i++) {{ {c}_entry *e = &x->data[i]; if (e->live) {c}_append(&y, {k}, {v}, {c}_hash(&e->key)); }}")
@@ -440,7 +451,7 @@ impl Emit<'_> {
             Shape::Box(inner) => format!("return {};", self.eq_of(&inner, "**x", "**y")),
             Shape::Scalar if ty.is("handle") => "return x->index == y->index && x->generation == y->generation;".into(),
             Shape::Scalar => "return *x == *y;".into(),
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => unreachable!("the checker asked for `eq`"),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("the checker asked for `eq`"),
         }
     }
 
@@ -474,7 +485,7 @@ impl Emit<'_> {
             }
             Shape::Box(inner) => return format!("return {};", self.order_of(&inner, "**x", "**y")),
             Shape::Scalar => return "return (*x > *y) - (*x < *y);".into(),
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => unreachable!("the checker asked for `order`"),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("the checker asked for `order`"),
         };
         format!("int c; (void)c; {steps} return 0;")
     }
@@ -530,7 +541,7 @@ impl Emit<'_> {
                 _ => "string_c(out, \"unit\");".into(),
             },
             // As in the interpreter: these are only ever shown when an assertion about their owner fails.
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => format!("string_c(out, {});", quoted("…")),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => format!("string_c(out, {});", quoted("…")),
         }
     }
 
@@ -553,8 +564,57 @@ impl Emit<'_> {
             Shape::Box(inner) => self.hash_of(&inner, "**x"),
             Shape::Scalar if ty.is("handle") => "h = wave_mix(h, (uint64_t)x->index << 32 | x->generation);".into(),
             Shape::Scalar => "h = wave_mix(h, (uint64_t)*x);".into(),
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => unreachable!("the checker asked for `hash`"),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("the checker asked for `hash`"),
         };
         format!("{steps} return h;")
+    }
+
+    // ---- `dyn`
+
+    /// The methods of an interface, as functions on what a `dyn` points to.
+    fn slots(&mut self, interface: &str) -> Vec<(String, FnTy)> {
+        let sigs = self.w.interfaces[interface].clone();
+        sigs.iter().map(|sig| {
+            // `self` is mentioned as the first parameter only, so what it stands for does not show.
+            let s = self.signature(sig, &[Ty::Never], &[]).1;
+            let fails = if s.err == Ty::Never { vec![] } else { vec![s.err] };
+            (sig.name.clone(), FnTy { pointer: false, mode: Mode::Read, params: s.params[1..].to_vec(), ret: self.carried(&s.ret, s.how), fails, needs: None })
+        }).collect()
+    }
+
+    /// The table for values of type `ty` in a `dyn`. Each method is there twice: the second one leaves its contracts out,
+    /// for a call from inside a clause.
+    pub fn table(&mut self, dynamic: &Ty, ty: &Ty, span: Span) -> String {
+        let key = format!("table {dynamic:?} {ty:?}");
+        if let Some(name) = self.instances.get(&key) {
+            return name.clone();
+        }
+        let name = self.name("table");
+        self.instances.insert(key, name.clone());
+        let Shape::Dyn(interface) = self.shape(dynamic) else { unreachable!("only a `dyn` has a table") };
+        let (d, c, copy) = (self.c(dynamic), self.c(ty), self.name("copy"));
+        let one = self.copy_of(ty, &format!("(const {c} *)x"));
+        self.function(&format!("static void *{copy}(const void *x)"), &format!("{c} *y = wave_alloc(1, sizeof *y);\n*y = {one};\nreturn y;\n"));
+        let drop = if self.needs_drop(ty) { self.glue(Glue::Drop, ty) } else { "wave_nothing".into() };
+        let mut row = format!("{drop}, {copy}");
+        for (sig, (method, to)) in self.w.interfaces[&interface].clone().iter().zip(self.slots(&interface)) {
+            let f = self.fns[&(impl_module(&interface, number(ty)).as_str(), method.as_str())];
+            let both: Vec<String> = [false, true].map(|bare| self.method(sig, f, ty, bare, span).map(|(first, call, from)| self.bridge(&from, &first, &call, &to)).unwrap_or_default()).into();
+            row.push_str(&format!(", {{{}}}", both.join(", ")));
+        }
+        self.data.push_str(&format!("static const struct {d}_table {name} = {{{row}}};\n"));
+        name
+    }
+
+    /// The start of a call of `f` on the value in a box: what comes before, and the call with its first argument.
+    fn method(&mut self, declared: &Sig, f: &'a Func, ty: &Ty, bare: bool, span: Span) -> Option<(String, String, Signature)> {
+        let (name, sig) = self.implementation(declared, f, std::slice::from_ref(ty), &[], bare, span)?;
+        let (c, mode) = (self.c(ty), sig.params[0].0);
+        let (first, value) = match mode {
+            Mode::Move => (format!("{c} x = *({c} *)env; wave_free(env); "), "x".to_string()),
+            Mode::Read | Mode::Mut if self.by_pointer(ty, mode == Mode::Mut) => (String::new(), format!("({c} *)env")),
+            Mode::Read | Mode::Mut => (String::new(), format!("*({c} *)env")),
+        };
+        Some((first, format!("{name}(depth, {value}"), sig))
     }
 }

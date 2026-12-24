@@ -157,16 +157,6 @@ fn wave(program: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(program).with_extension("wave")
 }
 
-/// Programs that are correct and use something of 0.2 that has no C yet, with the first thing that is refused for it.
-const UNBUILT: &[(&str, &str)] = &[
-    ("examples/usage", "the type `dyn[filter]`"),
-    ("tests/run/dyn", "the type `dyn[shape]`"),
-];
-
-fn is_built(p: &Path) -> bool {
-    !UNBUILT.iter().any(|u| wave(u.0) == p)
-}
-
 /// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
 fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
@@ -179,7 +169,7 @@ fn all_of<T: Sync>(items: &[T], one: impl Fn(&T) -> Option<String> + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || std::iter::from_fn(|| items.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))).filter_map(&one).collect::<Vec<_>>();
     report(std::thread::scope(|s| {
-        let threads: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        let threads: Vec<_> = (0..3).map(|_| s.spawn(work)).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     }));
 }
@@ -191,7 +181,7 @@ fn programs_print_what_they_should() {
 
 #[test]
 fn compiled_programs_print_the_same() {
-    let runs: Vec<_> = RUNS.iter().chain(BUILT).filter(|r| is_built(&wave(r.0))).enumerate().collect();
+    let runs: Vec<_> = RUNS.iter().chain(BUILT).enumerate().collect();
     all_of(&runs, |(i, run)| match build(&wave(run.0), &i.to_string(), &[]) {
         Ok(program) => wrong_output(&mut Command::new(program), run),
         Err(text) => Some(text),
@@ -201,7 +191,7 @@ fn compiled_programs_print_the_same() {
 /// `check` has run them already, so a failure here is the compiler's.
 #[test]
 fn examples_and_tests_hold_when_compiled() {
-    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p) && is_built(p)).collect();
+    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
     all_of(&all, |p| match build(p, "tests", &["--tests"]) {
         Ok(program) => Some(output(&mut Command::new(program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
         Err(text) => Some(text),
@@ -233,14 +223,5 @@ fn what_is_not_compiled_yet_is_named() {
         let why = src.lines().next().unwrap().trim_start_matches("// ");
         let got = build(p, "unbuilt", &[]).err().unwrap_or_default();
         (!got.contains(&format!(": not yet in the C backend: {why}"))).then(|| format!("{}: wanted {why}, got: {got}", p.display()))
-    });
-}
-
-#[test]
-fn what_has_no_c_yet_is_refused() {
-    all_of(UNBUILT, |(program, why)| {
-        let got = build(&wave(program), "unbuilt", &["--tests"]).err().unwrap_or_default();
-        let first = got.split(": not yet in the C backend: ").nth(1).and_then(|l| l.lines().next());
-        (first != Some(why)).then(|| format!("{program}: wanted {why}, got: {got}"))
     });
 }

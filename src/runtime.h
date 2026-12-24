@@ -125,6 +125,9 @@ __attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) {
   v->cap = cap;
 }
 
+/// Drops what owns nothing, where a function is asked for.
+static void wave_nothing(void *p) { (void)p; }
+
 /// Boxes of a type that holds itself wait here, so that a long chain is freed by a loop.
 typedef struct { void *p; void (*drop)(void *); } wave_dropped;
 static struct { wave_dropped *data; int64_t len, cap; bool draining; } wave_drops;

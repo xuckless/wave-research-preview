@@ -1,0 +1,8 @@
+// a call of `each` in a `dyn` that fails as its argument does
+// A table would need one version for every error.
+type err = enum { bad } derives eq, show
+interface part { fn each(p: self, f: fn(i64) -> i64) -> i64 fails f needs { f } }
+impl part for i64 { fn each(p: i64, f: fn(i64) -> i64) -> i64 fails f needs { f } { try f(p) } }
+fn go(p: dyn[part]) -> i64 fails err needs {} { try each(p, fn(x: i64) { if x == 1 { fail bad }
+  x }) }
+fn main() needs { alloc } { _ = catch go(dyn[part](1)) }

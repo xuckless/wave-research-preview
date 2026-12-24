@@ -1,6 +1,0 @@
-// the type `dyn[shape]`
-// Only the type of a part names it, and no expression does.
-interface shape { fn area(s: self) -> i64 needs {} }
-type h = enum { a, b(dyn[shape]) }
-fn f(x: h) -> i64 needs {} { match x { a => 1, b(_) => 2 } }
-fn main() -> i64 needs {} { f(a) }

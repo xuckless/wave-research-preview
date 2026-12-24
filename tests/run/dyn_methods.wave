@@ -1,0 +1,109 @@
+// Methods of a `dyn` that lend, fail, take their value, are generic inside, or are called from a clause.
+type stuck = enum { stuck, late(string) } derives eq, show
+
+interface part {
+    fn value(p: self) -> i64 needs {}
+    fn place(p: mut self) -> mut i64 from p needs {}
+    fn step(p: mut self, by: slice[i64], out: mut vec[string]) -> string fails stuck needs { alloc }
+    fn end(p: move self) -> string needs { alloc }
+    fn each(p: self, f: fn(i64) -> i64) -> i64 needs { f }
+}
+
+impl part for i64 {
+    fn value(p: i64) -> i64 needs {}
+        requires p < 1000
+    { p }
+    fn place(p: mut i64) -> mut i64 from p needs {} { mut p }
+    fn step(p: mut i64, by: slice[i64], out: mut vec[string]) -> string needs { alloc } {
+        for b in by { p += b }
+        push(mut out, "{p}")
+        "stepped"
+    }
+    fn end(p: move i64) -> string needs { alloc } { "{p}" }
+    fn each(p: i64, f: fn(i64) -> i64) -> i64 needs { f } { f(p) }
+}
+
+type both[t] = struct { a: t, b: string, n: i64 }
+
+impl[t] part for both[t] {
+    fn value(p: both[t]) -> i64 needs {} { p.n }
+    fn place(p: mut both[t]) -> mut i64 from p needs {} { mut p.n }
+    fn step(p: mut both[t], by: slice[i64], out: mut vec[string]) -> string fails stuck needs { alloc } {
+        if len(by) == 0 { fail late(copy p.b) }
+        push(mut out, copy p.b)
+        "{len(by)}"
+    }
+    fn end(p: move both[t]) -> string needs { alloc } {
+        let both(a, b, n) = move p
+        "{b}{n}"
+    }
+    fn each(p: both[t], f: fn(i64) -> i64) -> i64 needs { f } { f(p.n) + f(1) }
+}
+
+type outer = struct { inner: option[dyn[part]], depth: i64 }
+
+impl part for outer {
+    fn value(p: outer) -> i64 needs {} { p.depth }
+    fn place(p: mut outer) -> mut i64 from p needs {} { mut p.depth }
+    fn step(p: mut outer, by: slice[i64], out: mut vec[string]) -> string fails stuck needs { alloc } {
+        match mut p.inner { some(q) => try step(mut q, by, mut out), none => fail stuck }
+    }
+    fn end(p: move outer) -> string needs { alloc } {
+        let outer(inner, depth) = move p
+        match move inner { some(q) => "({end(move q)})", none => "" }
+    }
+    fn each(p: outer, f: fn(i64) -> i64) -> i64 needs { f } { f(p.depth) }
+}
+
+fn some_parts() -> vec[dyn[part]] needs { alloc } {
+    var list = vec.new[dyn[part]]()
+    push(mut list, dyn[part](4))
+    push(mut list, dyn[part](both[vec[string]](a: vec.new[string](), b: "b", n: 2)))
+    push(mut list, dyn[part](outer(inner: some(dyn[part](dyn[part](5))), depth: 3)))
+    list
+}
+
+fn checked(p: dyn[part]) -> i64 needs {}
+    requires value(p) < 5000
+{ 1 }
+
+test "methods that lend, fail, take and are handed functions" {
+    var list = some_parts()
+    var out = vec.new[string]()
+    var said = ""
+    let two: array[i64, 2] = [10, 20]
+    let none_at_all: array[i64, 0] = []
+    for mut p in list {
+        with mut n = place(mut p) { n += 1 }
+        let got = catch step(mut p, two, mut out)
+        append(mut said, "{got} ")
+        let less = catch step(mut p, none_at_all, mut out)
+        append(mut said, "{less} ")
+    }
+    assert said == "ok(stepped) ok(stepped) ok(2) err(late(b)) ok(stepped) ok(stepped) "
+    assert "{out}" == "[35, 35, b, 35, 35]"
+    let k = 3
+    var sum = 0
+    for p in list { sum += each(p, fn(x: i64) { x * k }) + value(p) }
+    assert sum == 35 * 3 + 35 + 9 + 3 + 3 + 12 + 4
+    let kept = copy list
+    var ends = ""
+    drain(move list, fn(p: move dyn[part]) { _ = end(move p) })
+    for p in kept { append(mut ends, end(copy p)) }
+    assert ends == "35b3(35)"
+    assert checked(dyn[part](1500)) == 1
+}
+
+test "a long chain is freed by a loop" {
+    var p = dyn[part](1)
+    for i in 0..100000 { p = dyn[part](outer(inner: some(move p), depth: i)) }
+    assert value(p) == 99999
+}
+
+fn stepped[p: part](x: mut p, out: mut vec[string]) -> string fails p.step needs { p.step } { try step(mut x, [], mut out) }
+
+test "a type parameter fails as the interface allows" {
+    var p = dyn[part](outer(inner: none, depth: 0))
+    var out = vec.new[string]()
+    assert catch stepped(mut p, mut out) == err(stuck)
+}

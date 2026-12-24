@@ -19,8 +19,6 @@ mod types;
 const RUNTIME: &str = include_str!("runtime.h");
 /// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
 const MAX_NESTING: usize = 64;
-/// Types without a C type yet.
-const NO_TYPE: &[&str] = &["dyn"];
 
 /// How an expression is wanted.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -185,8 +183,6 @@ pub struct Emit<'a> {
     /// Inside a contract clause, where sums have 128 bits.
     clause: bool,
     count: usize,
-    /// The function being written, for what is refused without a place of its own.
-    here: Span,
     refused: Vec<(Span, String)>,
 }
 
@@ -255,7 +251,6 @@ pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, V
         out: String::new(),
         clause: false,
         count: 0,
-        here: Span::default(),
         refused: vec![],
     };
     let start = if tests { cx.cases() } else { cx.start() };
@@ -307,7 +302,6 @@ impl<'a> Emit<'a> {
                 if !self.has_c([&e.value]) {
                     continue;
                 }
-                self.here = e.at;
                 let name = self.case(&f.locals, |cx| {
                     let want = if e.traps { cx.real(&e.value.ty) } else { Ty::named("bool") };
                     let v = cx.value(&e.value, &want, How::Lend(false));
@@ -324,7 +318,6 @@ impl<'a> Emit<'a> {
             if !self.has_c(parts) {
                 continue;
             }
-            self.here = *span;
             let name = self.case(locals, |cx| {
                 cx.block(body, &unit(), How::Own);
                 // Leaving early is not passing.
@@ -355,7 +348,6 @@ impl<'a> Emit<'a> {
             Job::Function { name, f, map, sig, bare } => self.write(&name, f, map, sig, bare),
             Job::Invariant { name, which, ty } => {
                 let (_, locals, clause) = &self.p.invariants[which];
-                self.here = clause.at;
                 if !self.has_c([clause]) {
                     return;
                 }
@@ -481,13 +473,12 @@ impl<'a> Emit<'a> {
 
     /// What there is no C for in this expression, apart from its parts.
     fn no_c(&self, e: &Ex) -> Option<String> {
-        let called = match &e.kind {
+        match &e.kind {
             ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if !module.is_empty() && !self.fns.contains_key(&(module.as_str(), name.as_str())) => {
                 library::row(module, name, types.first()).is_none().then(|| format!("`{module}.{name}`"))
             }
             _ => None,
-        };
-        called.or_else(|| no_type(&e.ty))
+        }
     }
 
     /// The clauses that this build checks.
@@ -558,8 +549,23 @@ impl<'a> Emit<'a> {
         (name, sig)
     }
 
-    /// The function that implements `method` for `ty`, by any interface that has it.
+    /// The implementation of a method for these types, by the function `f`.
+    fn implementation(&mut self, declared: &Sig, f: &'a Func, types: &[Ty], args: &[Ty], bare: bool, span: Span) -> Option<(String, Signature)> {
+        let Some(bound) = impl_types(declared, types, &f.sig) else {
+            self.refuse(span, format!("a call of `{}` whose arguments do not name every type parameter of its `impl`", f.name));
+            return None;
+        };
+        let bound: Vec<Ty> = bound.iter().map(|t| self.plain(t)).collect();
+        Some(self.instance(f, &bound, args, bare))
+    }
+
+    /// What the function that implements `method` for `ty` fails with, by any interface that has it. What is inside a
+    /// `dyn` is not known, so that may fail as the interface allows.
     fn method_fails(&self, ty: &Ty, method: &str) -> Ty {
+        if let Ty::Named(n, of) = ty && n == "dyn" {
+            let hit = self.w.interfaces[&of[0].to_string()].iter().find(|s| s.name == method);
+            return hit.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()));
+        }
         let hit = self.w.impls.iter().filter(|i| ty.is(&i.1)).find_map(|(i, t)| self.w.fns.get(&(impl_module(i, t), method.to_string())));
         hit.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()))
     }
@@ -609,7 +615,6 @@ impl<'a> Emit<'a> {
         if !self.has_c(parts) {
             return;
         }
-        self.here = f.at;
         self.enter(map, &f.locals, sig.params.iter().map(|p| p.1.clone()).collect());
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
@@ -1169,15 +1174,6 @@ impl<'a> Emit<'a> {
 /// Whether the invariants of what `f` hands back or had `mut` access to are checked when it is done.
 fn checks_types(f: &Func) -> bool {
     f.public || f.sig.kind != FnKind::Plain
-}
-
-/// The first part of a type that has no C yet.
-fn no_type(ty: &Ty) -> Option<String> {
-    match ty {
-        Ty::Named(n, args) => if NO_TYPE.contains(&n.as_str()) { Some(format!("the type `{ty}`")) } else { args.iter().find_map(no_type) },
-        Ty::Fn(f) => f.params.iter().map(|p| &p.1).chain([&f.ret]).find_map(no_type),
-        Ty::Param(_) | Ty::Int(_) | Ty::Never => None,
-    }
 }
 
 fn compares(op: BinOp) -> bool {

@@ -320,7 +320,7 @@ impl<'a> Emit<'a> {
     }
 
     /// A function of type `to` that passes its arguments on to `call`.
-    fn bridge(&mut self, from: &Signature, first: &str, call: &str, to: &FnTy) -> String {
+    pub(super) fn bridge(&mut self, from: &Signature, first: &str, call: &str, to: &FnTy) -> String {
         let s = Signature::of_type(to);
         let key = format!("bridge {first}{call} {to:?}");
         if let Some(name) = self.instances.get(&key) {
@@ -456,7 +456,6 @@ impl<'a> Emit<'a> {
         let small = |c: String, ty: Ty| Got { c, ty, form: Form::Value };
         match &e.kind {
             ExKind::Bad => unreachable!("only checked programs are compiled"),
-            ExKind::Dyn(_) => unreachable!("refused before anything is written"),
             ExKind::Unit => small("0".into(), ty),
             ExKind::Int(n) => small(literal(*n), ty),
             ExKind::Float(x) => small(fraction(*x, ty.is("f32")), ty),
@@ -625,6 +624,17 @@ impl<'a> Emit<'a> {
                 self.line(format!("{c} {b} = wave_alloc(1, sizeof *{b});\n*{b} = {v};"));
                 self.own(&b, &ty);
                 Got { c: b, ty, form: Form::Owned }
+            }
+            ExKind::Dyn(a) => {
+                let inner = self.real(&a.ty);
+                let v = self.stored(a, &inner, How::Own);
+                if inner == ty {
+                    return Got { c: v, ty, form: Form::Owned };
+                }
+                self.take(&v);
+                let (b, c, table) = (self.name("box"), self.c(&inner), self.table(&ty, &inner, e.at));
+                self.line(format!("{c} *{b} = wave_alloc(1, sizeof *{b});\n*{b} = {v};"));
+                self.owned(ty, &format!("{{{b}, &{table}}}"))
             }
             ExKind::Copy(a) => {
                 let ty = self.real(&a.ty);
@@ -1144,6 +1154,8 @@ impl<'a> Emit<'a> {
             Value(&'t Ex, Ty),
             Library(&'static str, &'t Sig),
             C(&'t Sig),
+            /// A method that a `dyn` brings with it.
+            Slot(&'t str),
         }
         let (target, sig) = match callee {
             Callee::Value(f) => {
@@ -1165,15 +1177,19 @@ impl<'a> Emit<'a> {
                     (if module.is_empty() { Target::C(sig) } else { Target::Library(library::row(module, name, types.first()).expect("refused without one"), sig) }, s)
                 }
             },
+            Callee::Method(_, name, sig) if types.last().unwrap().is("dyn") => {
+                let (sig, all) = (self.signature(sig, &types, &given).1, self.signature(sig, &types, &[]).1);
+                if sig.err != all.err {
+                    self.refuse(e.at, format!("a call of `{name}` in a `dyn` that fails as its argument does"));
+                }
+                (Target::Slot(name), sig)
+            }
             Callee::Method(interface, name, sig) => {
                 let own = types.last().unwrap();
                 let f = self.fns[&(impl_module(interface, number(own)).as_str(), name.as_str())];
-                let Some(bound) = impl_types(sig, &types, &f.sig) else {
-                    self.refuse(e.at, format!("a call of `{name}` whose arguments do not name every type parameter of its `impl`"));
+                let Some((name, sig)) = self.implementation(sig, f, &types, &given, self.clause, e.at) else {
                     return Done { got: Got { c: "0".into(), ty: Ty::Never, form: Form::Value }, failed: None };
                 };
-                let bound: Vec<Ty> = bound.iter().map(|t| self.plain(t)).collect();
-                let (name, sig) = self.instance(f, &bound, &given, self.clause);
                 (Target::Name(name), sig)
             }
         };
@@ -1218,8 +1234,9 @@ impl<'a> Emit<'a> {
                 out
             }
             Target::C(declared) => (self.foreign(declared, &sig, &values, e.at), Form::Value),
-            Target::Name(_) | Target::Value(..) => {
-                let mut list: String = values.iter().zip(&sig.params).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
+            Target::Name(_) | Target::Value(..) | Target::Slot(_) => {
+                let hidden = usize::from(matches!(target, Target::Slot(_)));
+                let mut list: String = values.iter().zip(&sig.params).skip(hidden).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
                 list.push_str(&more(self, &sig));
                 let depth = self.bodies.last().unwrap().depth;
                 let call = match target {
@@ -1228,6 +1245,10 @@ impl<'a> Emit<'a> {
                         if matches!(&ty, Ty::Fn(t) if t.pointer) { format!("{f}(0, {depth}{list})") } else { format!("{f}.call({f}.env, {depth}{list})") }
                     }
                     Target::Name(name) => format!("{name}({depth}{list})"),
+                    Target::Slot(name) => {
+                        let it = format!("({}{})", if sig.params[0].0 == Mode::Move { "" } else { "*" }, values[0]);
+                        format!("{it}.of->m_{name}[{}]({it}.self, {depth}{list})", usize::from(self.clause))
+                    }
                     Target::Library(..) | Target::C(_) => unreachable!("done above"),
                 };
                 (self.outcome(&sig, &call), self.seen(String::new(), sig.ret.clone(), sig.how).form)
@@ -1327,9 +1348,6 @@ impl<'a> Emit<'a> {
 
     /// A value as a C initialiser, or `None` when it cannot be written down.
     fn data_of(&mut self, v: &Value, ty: &Ty) -> Option<String> {
-        if no_type(ty).is_some() {
-            return None;
-        }
         if let (Ty::Named(n, args), true) = (ty, matches!(ty, Ty::Named(n, _) if n == "box" || n == "vec")) {
             let (parts, inner) = match v {
                 Value::List(vs) if n == "vec" => (vs.iter().map(|v| self.data_of(v, &args[0])).collect::<Option<Vec<_>>>()?, &args[0]),
