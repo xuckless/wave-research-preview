@@ -13,6 +13,21 @@ handled, and that a function says which effects it has. A file is one program.
 ./wave check --fix FILE     # make the fixes that need no decision, then check
 ```
 
+## Finding your way in a large file
+
+Two commands answer questions about one definition, as JSON. In `shop.wave`, the function `total` is called `shop.total`, and a type or a
+constant is named the same way. A test is `'shop.test "areas"'`.
+
+```sh
+./wave context shop.wave shop.total   # what one needs to know to change it
+./wave facts shop.wave shop.total     # what it may do when it runs
+```
+
+- `context` gives the text of the definition, the signatures of what it uses, the types it speaks of, two tests or examples that reach it, and
+  every place that uses it, under `callers`. Asked about a type, it lists every function that a change of the type touches. It also answers while
+  the bodies of functions have errors. `--budget 8000` allows a longer answer than 4000 tokens; what does not fit is named under `omitted`.
+- `facts` lists where it may trap and through which calls, which checks run, its stack, its loops, and through whom it needs each effect.
+
 ## A whole program
 
 ```wave
@@ -46,8 +61,9 @@ test "areas" { assert area(square(2.0)) == 4.0 }
 ```
 
 - `args[0]` is the program's name. `main` may give back a `u8`, the exit code.
-- The last expression of a block is its value. There are no semicolons. `if` and `match` are expressions.
-- `{x}` inside a text puts a value there. Write `\{` for a plain `{`, and `}` as it is. Any value can stand there, as in
+- The last expression of a block is its value. There are no semicolons: a new line ends a statement. `if` and `match` are expressions.
+- An arm of a `match` is a value. A statement in it stands in braces: `some(x) => { total = x }`, `none => { assert false }`.
+- `{x}` inside a text puts a value there. Write `\{` for a plain `{`, and `}` as it is: `"\{\"a\":[\{}]}"` is the text `{"a":[{}]}`. Any value can stand there, as in
   `"{count_of(m, "a")}"`. Escapes: `\n \t \r \\ \" \{ \u{1f600}`.
 - Every function writes `needs { … }`, its effects: `alloc` for heap memory, `io.term`, `io.fs.read`, `suspend` for waiting.
   Write `needs {}` for none.
@@ -85,6 +101,12 @@ test "values" {
   Floats compare with `==` and `<`, but a type that holds one cannot derive `eq`.
 - `string` owns its text and `str` is a view of one. `s[i]` is a byte (`u8`), `s[a..b]` a view, `'a'` a byte.
 - `vec[t]` grows, `slice[t]` is a view of one, `map[k, v]` keeps the order of insertion. `option[t]` is `some(x)` or `none`.
+- A range has both its ends: `s[1..len(s)]`, `s[0..n]`.
+- A type has no second name. `type path = vec[i64]` is refused; write `vec[i64]`, or make it a `struct`.
+- A new name in a pattern may not be the name of a constant, or of a variant of any type in the file. Where `enum { key(string) }` stands
+  somewhere, `some(key) => …` is refused; write `some(k) => …`.
+- Your own type or variant hides a function of the library that has its name: with a type `entry` of your own, `entry(mut m, k, 0)` tries to
+  build yours. A function of your own with such a name is refused where both fit.
 - An empty text is `""`. These words cannot be names: `and or not in if else match for while with fail try catch copy move mut
   box all any test type fn` and a few more.
 - There are no null values, no classes, no exceptions and no `++`. Logic is written `and`, `or`, `not`.
@@ -142,6 +164,9 @@ test "modes" {
   store it or change it, take a copy: `var s = copy args[1]`.
 - A value that nothing uses is an error. Drop it with `_ = pop(mut v)`.
 - Something moved cannot be used again. `copy x` makes a second one.
+- `match x` only looks, so its names are lent and given away as `copy name`. `match move x` takes `x` apart, and its names own their parts:
+  `match move f(a) { some(x) => x, none => "" }`.
+- What is moved on one way through an `if` or a `match` is moved on every way. `_ = move x` lets go of it on the others.
 - Nothing is copied silently, except numbers, `bool` and types declared `copy`.
 
 A function may give back a view into a parameter. It then says from which one:
@@ -184,7 +209,31 @@ fn count_of(m: map[string, i64], key: str) -> i64 needs {} {
 }
 ```
 
-`lookup` may find nothing, so only `with … else` opens it. An `option`, as `find` gives, is opened with `match`.
+`lookup` may find nothing, so only `with … else` opens it. An `option`, as `find` gives, is opened with `match`. The two are different in a
+signature: `-> json? from v` lends a part of `v` or nothing, and `-> option[json]` gives away a value of its own or nothing.
+
+```wave
+fn longest(words: slice[string]) -> string? from words needs {} {
+    if len(words) == 0 { return none }
+    var best = 0
+    for i in 1..len(words) { if len(words[i]) > len(words[best]) { best = i } }
+    some(words[best])
+}
+
+fn joined_twice(s: str) -> option[string] needs { alloc } {
+    if len(s) == 0 { none } else { some("{s}{s}") }
+}
+
+test "lent and given" {
+    let w = ["a", "bcd"]
+    with best = longest(w) { assert best == "bcd" } else { assert false }
+    let twice = match move joined_twice("ab") {
+        some(t) => t,
+        none => "",
+    }
+    assert twice == "abab"
+}
+```
 
 ## Failure
 
@@ -238,6 +287,7 @@ test "closures" {
 ```
 
 A closure lists what it changes, `fn[mut total]`, or takes, `fn[move x]`. It can only be passed down, not stored.
+Two closures in one call cannot both change the same variable: give each its own, or pass one closure that does both.
 `needs { f }` means "whatever `f` needs".
 
 ## Text in pieces
