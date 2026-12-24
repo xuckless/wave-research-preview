@@ -345,6 +345,50 @@ static bool parse_i64(str s, int64_t *out) {
   return true;
 }
 
+static inline bool str_starts_with(str s, str what) {
+  return s.len >= what.len && (!what.len || memcmp(s.data, what.data, (size_t)what.len) == 0);
+}
+/// Passes over a run of digits, and says whether there was one.
+static inline bool wave_skip_digits(str s, int64_t *i) {
+  int64_t start = *i;
+  while (*i < s.len && s.data[*i] >= '0' && s.data[*i] <= '9') ++*i;
+  return *i > start;
+}
+static inline void wave_skip_sign(str s, int64_t *i) {
+  if (*i < s.len && (s.data[*i] == '-' || s.data[*i] == '+')) ++*i;
+}
+/// `strtod` alone would also read `inf`, hexadecimal and `.5`, and needs a zero after the text.
+static bool parse_f64(str s, double *out) {
+  int64_t i = 0;
+  wave_skip_sign(s, &i);
+  if (!wave_skip_digits(s, &i)) return false;
+  if (i < s.len && s.data[i] == '.' && (++i, !wave_skip_digits(s, &i))) return false;
+  if (i < s.len && (s.data[i] == 'e' || s.data[i] == 'E')) {
+    ++i;
+    wave_skip_sign(s, &i);
+    if (!wave_skip_digits(s, &i)) return false;
+  }
+  if (i != s.len) return false;
+  char small[64], *text = s.len < (int64_t)sizeof small ? small : wave_check(malloc((size_t)s.len + 1));
+  memcpy(text, s.data, (size_t)s.len);
+  text[s.len] = 0;
+  double x = strtod(text, NULL);
+  if (text != small) free(text);
+  if (!isfinite(x)) return false;
+  *out = x;
+  return true;
+}
+static bool string_from_code(uint32_t c, string *out) {
+  if (c > 0x10ffff || (c >= 0xd800 && c < 0xe000)) return false;
+  uint8_t b[4];
+  int64_t n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  for (int64_t k = n - 1; k > 0; k--, c >>= 6) b[k] = 0x80 | (c & 0x3f);
+  b[0] = (uint8_t)(n == 1 ? c : c | (0xf00u >> n & 0xff));
+  *out = string_empty;
+  string_add(out, b, n);
+  return true;
+}
+
 // ---- show
 
 static void show_big(string *out, big n) { string_c(out, DECIMAL(n)); }

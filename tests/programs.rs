@@ -293,7 +293,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
     ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
-    ("examples/jq", &["-c", ".[] | select(.born < 1900)", PEOPLE], "{\"name\":\"Ann\",\"born\":1815.0,\"tags\":[\"maths\",\"caf\\u00e9\"]}\n", 0),
+    ("examples/jq", &["-c", ".[] | select(.born < 1900)", PEOPLE], "{\"name\":\"Ann\",\"born\":1815.0,\"tags\":[\"maths\",\"café\"]}\n", 0),
     ("examples/jq", &["{oldest: .[0].name, n: length}", PEOPLE], "{\n  \"oldest\": \"Ann\",\n  \"n\": 2\n}\n", 0),
     ("examples/jq", &[".[].name.x", PEOPLE], "", 5),
     ("examples/jq", &[".[", PEOPLE], "", 3),

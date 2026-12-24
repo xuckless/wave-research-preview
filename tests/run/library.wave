@@ -159,3 +159,46 @@ test "a constant has variables of its own" {
     let r = five
     assert a == 100 and r == 5
 }
+
+fn reads(s: str, x: f64) -> bool needs {} {
+    match parse_f64(s) {
+        some(y) => x == y,
+        none => false,
+    }
+}
+
+test "text starts with another" {
+    assert starts_with("abc", "ab") and starts_with("abc", "abc") and starts_with("a", "") and starts_with("", "")
+    assert not starts_with("ab", "abc") and not starts_with("", "a") and not starts_with("abc", "b")
+    let s = "n\u{20ac}"
+    assert not starts_with(s, "nul") and starts_with(s, "n\u{20ac}")
+}
+
+test "fractions from text" {
+    assert reads("0.1", 0.1) and reads("-2.50", -2.5) and reads("+7", 7.0) and reads("1e3", 1000.0) and reads("1E-2", 0.01)
+    assert reads("9007199254740993", 9007199254740992.0) and reads("2.4703282292062328e-324", 5e-324) and reads("1e-999", 0.0)
+    assert reads("1.7976931348623157e308", 1.7976931348623157e308) and reads("0.1000000000000000055511151231257827021181583404541015625", 0.1)
+    assert reads("00000000000000000000000000000000000000000000000000000000000000000000000000000000001.5", 1.5)
+    for s in ["", "-", "+", ".", ".5", "5.", "1e", "1e+", "1.e3", " 1", "1 ", "1x", "inf", "nan", "NaN", "infinity", "0x10", "--1", "1e5.0", "1_0", "1e309", "-1e999"] {
+        assert not is_some(parse_f64(s))
+    }
+    let long = "12345"
+    assert reads(long[1..3], 23.0)
+}
+
+test "characters from numbers" {
+    assert string.from_code('A') == some("A") and string.from_code(0) == some("\u{0}") and string.from_code(0x7f) == some("\u{7f}")
+    assert string.from_code(0x80) == some("\u{80}") and string.from_code(0xe9) == some("\u{e9}") and string.from_code(0x7ff) == some("\u{7ff}")
+    assert string.from_code(0x800) == some("\u{800}") and string.from_code(0x20ac) == some("\u{20ac}") and string.from_code(0xffff) == some("\u{ffff}")
+    assert string.from_code(0x10000) == some("\u{10000}") and string.from_code(0x1f600) == some("\u{1f600}") and string.from_code(0x10ffff) == some("\u{10ffff}")
+    assert string.from_code(0xd800) == none and string.from_code(0xdfff) == none and string.from_code(0x110000) == none
+    assert string.from_code(0xffffffff) == none
+}
+
+test "text from bytes" {
+    var b = vec.new[u8]()
+    assert string.from_bytes(b) == some("")
+    for x in bytes("a\u{e9}\u{1f600}") { push(mut b, x) }
+    assert string.from_bytes(b) == some("a\u{e9}\u{1f600}")
+    assert string.from_bytes(b[0..2]) == none and string.from_bytes([0xff]) == none and string.from_bytes([0xed, 0xa0, 0x80]) == none
+}

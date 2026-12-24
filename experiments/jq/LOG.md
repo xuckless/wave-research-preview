@@ -193,3 +193,9 @@ decision.
 None of those callbacks ever pauses, so the marks say nothing. The type can say it too, by listing its effects without
 `suspend`, and the tool does that: 12 lines changed and no `await` outside file io. The price is that `answer` and five others
 now declare `io.term`, though only their caller prints. **There is no way to say "whatever `f` needs, but it does not pause".**
+
+## After the library gained text functions
+
+`parse_f64`, `starts_with`, `string.from_code` and `string.from_bytes` came from the table above. With them the tool prints
+`"\u00e9"` as `"é"`, as `jq` does, and is about 100 lines shorter, since its own arithmetic for rounding went.
+`starts_with` did not replace `has_word`: that one may be asked about a place inside a character, where a slice of text traps.

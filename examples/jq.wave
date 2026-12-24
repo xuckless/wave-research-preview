@@ -22,8 +22,7 @@ type reader = struct { src: string, at: i64, steps: i64 }
 
 fn reader_of(src: move string) -> reader needs {} { reader(src: move src, at: 0, steps: 0) }
 
-fn wrong(r: reader, why: str) -> syntax_err needs { alloc }
-{
+fn wrong(r: reader, why: str) -> syntax_err needs { alloc } {
     var line = 1
     var col = 1
     for c in bytes(r.src)[0..r.at] {
@@ -41,8 +40,7 @@ fn wrong(r: reader, why: str) -> syntax_err needs { alloc }
 fn is_inside_character(c: u8) -> bool needs {} { c & 0xc0 == 0x80 }
 
 // The next byte, or 0 at the end, which is no part of any JSON.
-fn peek(r: reader) -> u8 needs {}
-{
+fn peek(r: reader) -> u8 needs {} {
     if r.at < len(r.src) { r.src[r.at] } else { 0 }
 }
 
@@ -176,8 +174,8 @@ fn read_digits(r: mut reader) fails syntax_err needs { alloc } {
 }
 
 // ---- Text
-// A text is kept as it stands between its quotes, with each escape in one spelling. Only a character beyond ASCII can
-// still be written in two ways, as itself or as `\u`, so `order_text` compares what they mean.
+// A text is kept as it stands between its quotes, with each escape in one spelling. Some characters are still written as
+// escapes, so `order_text` compares what texts mean.
 
 fn read_text(r: mut reader) -> string fails syntax_err needs { alloc } {
     if not take(mut r, '"') { fail wrong(r, "expected a text in quotes") }
@@ -295,8 +293,9 @@ fn read_code(body: str, at: mut i64) -> u32 needs {}
 
 fn one_spelling(body: str) -> string needs { alloc }
     audit requires is_text(body)
-    example one_spelling("a\\/\\u0041\\u000a\\u00E9") == "a/A\\n\\u00e9"
-    example one_spelling("\\uD83D\\ude00\\u0001\\u0022") == "\\ud83d\\ude00\\u0001\\\""
+    example one_spelling("a\\/\\u0041\\u000a\\u00E9") == "a/A\\n\u{e9}"
+    example one_spelling("\\uD83D\\ude00\\u0001\\u0022") == "\u{1f600}\\u0001\\\""
+    example one_spelling("\\ud83d") == "\u{fffd}"
 {
     var out = ""
     var done = 0
@@ -311,7 +310,6 @@ fn one_spelling(body: str) -> string needs { alloc }
 }
 
 fn write_code(out: mut string, code: u32) needs { alloc } {
-    let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|}~"
     match code {
         8 => append(mut out, "\\b"),
         9 => append(mut out, "\\t"),
@@ -320,13 +318,11 @@ fn write_code(out: mut string, code: u32) needs { alloc } {
         13 => append(mut out, "\\r"),
         '"' => append(mut out, "\\\""),
         '\\' => append(mut out, "\\\\"),
-        _ => if code >= ' ' and code < 0x7f {
-            append(mut out, ascii[i64(code) - 32..i64(code) - 31])
-        } else if code < 0x10000 {
+        _ => if code < ' ' or code == 0x7f {
             write_hex(mut out, code)
         } else {
-            write_hex(mut out, 0xd800 + ((code - 0x10000) >> 10))
-            write_hex(mut out, 0xdc00 + ((code - 0x10000) & 0x3ff))
+            // Half of a pair stands for no character.
+            append(mut out, unwrap_or(string.from_code(code), "\u{fffd}"))
         },
     }
 }
@@ -438,118 +434,14 @@ fn opposite(n: str) -> string needs { alloc }
 const largest: f64 = 1.7976931348623157e308
 
 // The nearest number that can be computed with.
-fn float_of(n: str) -> f64 needs { alloc }
+fn float_of(n: str) -> f64 needs {}
     example float_of("-0.1") == -0.1
     example float_of("9007199254740993") == 9007199254740992.0
     example float_of("2.4703282292062328e-324") == 5e-324
     example float_of("1.7976931348623157e308") == largest
     example float_of("1e999") == largest
 {
-    var d = decimal_of(n)
-    // No rounding depends on more digits than these, only on whether any follow.
-    if len(d.digits) > 800 { d.digits = "{d.digits[0..800]}1" }
-    let size = len(d.digits)
-    let power = d.point - size
-    let x = if d.point > 310 { largest } else if d.point < -330 or size == 0 { 0.0 } else if size <= 15 and abs(power) <= 22 {
-        // Both are exact, so the one operation rounds correctly.
-        let whole = f64(unwrap_or(parse_i64(d.digits), 0))
-        if power < 0 { whole / times(1.0, 10.0, -power) } else { whole * times(1.0, 10.0, power) }
-    } else { nearest(d.digits, power) }
-    if d.negative { -x } else { x }
-}
-
-fn times(x: f64, by: f64, n: i64) -> f64 needs {} {
-    var out = x
-    for i in 0..n { out *= by }
-    out
-}
-
-// Divides two whole numbers of any length, bit by bit, and rounds the last bit to even.
-fn nearest(digits: str, power: i64) -> f64 needs { alloc }
-    requires len(digits) > 0 and digits[0] != '0' and abs(power) <= 1200
-    audit requires all i in 0..len(digits): is_digit(digits[i])
-{
-    var top = whole(0)
-    var under = whole(1)
-    for c in bytes(digits) { grow(mut top, 10, i64(c - '0')) }
-    for i in 0..power { grow(mut top, 10, 0) }
-    for i in 0..-power { grow(mut under, 10, 0) }
-    var exponent = 0
-    while order_whole(top, under) >= 0 {
-        grow(mut under, 2, 0)
-        exponent += 1
-    }
-    while order_whole(top, under) < 0 {
-        grow(mut top, 2, 0)
-        exponent -= 1
-    }
-    // Fewer bits are left for the numbers closest to zero.
-    let bits = max(0, min(53, exponent + 1075))
-    var out = 0
-    for i in 0..bits {
-        out *= 2
-        if order_whole(top, under) >= 0 {
-            subtract(mut top, under)
-            out += 1
-        }
-        grow(mut top, 2, 0)
-    }
-    let rest = order_whole(top, under)
-    if rest > 0 or rest == 0 and out % 2 == 1 { out += 1 }
-    let scale = exponent + 1 - bits
-    min(largest, times(f64(out), if scale < 0 { 0.5 } else { 2.0 }, abs(scale)))
-}
-
-// A whole number of any length: nine digits to each part, the lowest first, and no zeros on top.
-const base: i64 = 1000000000
-
-fn whole(n: i64) -> vec[i64] needs { alloc }
-    requires n >= 0 and n < base
-{
-    var out = vec.new[i64]()
-    if n > 0 { push(mut out, n) }
-    out
-}
-
-fn is_whole(n: slice[i64]) -> bool needs {} {
-    for part in n { if part < 0 or part >= base { return false } }
-    len(n) == 0 or n[len(n) - 1] > 0
-}
-
-fn grow(n: mut vec[i64], by: i64, plus: i64) needs { alloc }
-    requires by > 0 and by <= 10 and plus >= 0 and plus < 10
-    audit requires is_whole(n)
-    audit ensures is_whole(n)
-{
-    var carry = plus
-    for mut part in n {
-        let next = part * by + carry
-        part = next % base
-        carry = next / base
-    }
-    if carry > 0 { push(mut n, carry) }
-}
-
-fn subtract(n: mut vec[i64], by: slice[i64]) needs {}
-    audit requires is_whole(n) and is_whole(by) and order_whole(n, by) >= 0
-    audit ensures is_whole(n)
-{
-    var borrow = 0
-    for i in 0..len(n) {
-        let left = n[i] - borrow - (if i < len(by) { by[i] } else { 0 })
-        borrow = if left < 0 { 1 } else { 0 }
-        n[i] = left + borrow * base
-    }
-    while len(n) > 0 and n[len(n) - 1] == 0 { _ = pop(mut n) }
-}
-
-fn order_whole(a: slice[i64], b: slice[i64]) -> i64 needs {} {
-    if len(a) != len(b) { return order_of(len(a), len(b)) }
-    for i in 0..len(a) {
-        let at = len(a) - 1 - i
-        if a[at] != b[at] { return order_of(a[at], b[at]) }
-    }
-    0
+    unwrap_or(parse_f64(n), if is_negative(n) { -largest } else { largest })
 }
 
 fn computed(x: f64) -> json needs { alloc } {
@@ -1180,7 +1072,7 @@ test "values print back as they came" {
         [".", "", ""],
         [".", "\u{feff}1", "1"],
         [".", "\{\"a\":1,\"b\":2,\"\\u0061\":3}", "\{\"a\":3,\"b\":2}"],
-        [".", "\"\\/\\u0041\\ud83d\\ude00\\ud800\"", "\"/A\\ud83d\\ude00\\ud800\""],
+        [".", "\"\\/\\u0041\\ud83d\\ude00\\ud800\"", "\"/A\u{1f600}\u{fffd}\""],
     ])
 }
 
@@ -1252,7 +1144,7 @@ test "arithmetic" {
     expect_all([
         ["1 - 2 - 3, 2 + 3 * 4, (2 + 3) * 4, 1 / 4, -(1)", "0", "-4 14 20 0.25 -1"],
         ["0.1 + 0.2, 1e300 * 1e300, 10 / 4 * 2", "0", "0.30000000000000004 1.7976931348623157e308 5"],
-        ["\"a\" + \"\\u00e9\", [1] + [2], \{a: 1} + \{a: 2, b: 3}, null + 1", "0", "\"a\\u00e9\" [1,2] \{\"a\":2,\"b\":3} 1"],
+        ["\"a\" + \"\\u00e9\", [1] + [2], \{a: 1} + \{a: 2, b: 3}, null + 1", "0", "\"a\u{e9}\" [1,2] \{\"a\":2,\"b\":3} 1"],
         ["[1, 2, 1.0, 3] - [1]", "0", "[2,3]"],
         ["1 / 0", "0", "cannot divide by zero"],
         ["1 + \"a\"", "0", "cannot compute 1 + \"a\""],
