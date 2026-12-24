@@ -1,0 +1,7 @@
+// E0214 `ensures` runs when the parameter has been used up.
+fn size(v: move vec[i64]) -> i64 needs {}
+    ensures result == len(v)
+{
+    let mine = move v
+    len(mine)
+}

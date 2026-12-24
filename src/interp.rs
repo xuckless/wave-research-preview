@@ -200,12 +200,20 @@ impl<'a> Interp<'a> {
         self.eval(e).map_err(trap_only)
     }
 
-    /// Both sides of a comparison that came out false, to show them.
-    pub fn sides(&mut self, e: &Ex) -> Option<(String, String)> {
-        let ExKind::Binary(_, a, b) = &e.kind else { return None };
-        let a = self.eval(a).ok()?;
-        let b = self.eval(b).ok()?;
-        Some((self.show(&a), self.show(&b)))
+    /// Whether a condition holds. When a comparison does not, also what its sides were, so nothing has to run twice.
+    fn judged(&mut self, e: &Ex) -> Run<(bool, String)> {
+        let ExKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) = &e.kind else {
+            return Ok((self.truth(e)?, String::new()));
+        };
+        let a = self.eval(a)?;
+        let b = self.eval(b)?;
+        let holds = self.binary(*op, &a, &b, e.at)? == Value::Bool(true);
+        Ok((holds, if holds { String::new() } else { format!(": the sides are {} and {}", self.show(&a), self.show(&b)) }))
+    }
+
+    /// The same for an example, which has no effects and so may run again.
+    pub fn sides(&mut self, e: &Ex) -> String {
+        self.judged(e).map_or(String::new(), |j| j.1)
     }
 
     fn trap<T>(&self, at: Span, message: String) -> Run<T> {
@@ -321,6 +329,10 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn copied(&self, ty: &Ty) -> bool {
+        self.w.class(ty) == Class::Copy && !self.w.holds_array(ty)
+    }
+
     fn keep(&mut self, v: Value) -> Place {
         match v {
             Value::Ref(p) => p,
@@ -331,7 +343,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn is_place(e: &Ex) -> bool {
+    pub fn is_place(e: &Ex) -> bool {
         match &e.kind {
             ExKind::Local(_) => true,
             ExKind::Field(b, _) | ExKind::Index(b, _) => Self::is_place(b),
@@ -633,7 +645,22 @@ impl<'a> Interp<'a> {
     }
 
     fn owned(&mut self, parts: &[Ex]) -> Run<Vec<Value>> {
-        parts.iter().map(|p| self.eval(p).map(|v| self.own(v))).collect()
+        parts.iter().map(|p| self.stored(p)).collect()
+    }
+
+    /// Only arithmetic in a clause has 128 bits. A number that is stored or passed on has to fit its type.
+    fn stored(&mut self, e: &Ex) -> Run<Value> {
+        let v = self.eval(e)?;
+        let v = self.own(v);
+        self.fits(&v, e.at)?;
+        Ok(v)
+    }
+
+    fn fits(&self, v: &Value, at: Span) -> Run<()> {
+        match v {
+            Value::Int(n, k) if *n < INTS[*k].1 || *n > INTS[*k].2 => self.trap(at, format!("{n} does not fit in `{}`", INTS[*k].0)),
+            _ => Ok(()),
+        }
     }
 
     /// A small value, even when a call lent it.
@@ -650,19 +677,23 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// What a constant is, for the backend.
+    pub fn known(&mut self, name: &str) -> Result<Value, Option<Box<Trap>>> {
+        self.constant(name).map_err(trap_only)
+    }
+
     fn constant(&mut self, name: &str) -> Run<Value> {
         if let Some(v) = self.consts.get(name) {
             return Ok(v.clone());
         }
-        let i = self.p.consts.iter().position(|c| c.0 == name).expect("a checked name");
-        let (name, e) = &self.p.consts[i];
+        let (name, locals, e) = self.p.consts.iter().find(|c| c.0 == name).expect("a checked name");
         if self.calls.len() > MAX_CALLS {
             return self.trap(e.at, format!("`{name}` is defined by itself"));
         }
         self.calls.push(name);
         let outer = (self.base, self.slots.len(), std::mem::take(&mut self.in_clause));
-        self.base = outer.1;
-        self.slots.resize(self.base + self.p.const_locals[i].len(), None);
+        self.base = self.slots.len();
+        self.slots.resize(self.base + locals.len(), None);
         let v = self.eval(e)?;
         let v = self.own(v);
         (self.base, self.in_clause) = (outer.0, outer.2);
@@ -969,6 +1000,7 @@ impl<'a> Interp<'a> {
         match &s.kind {
             StKind::Let(i, e) => {
                 let v = self.reach(e)?;
+                self.fits(&v, e.at)?;
                 let reference = matches!(v, Value::Ref(_)) && self.w.class(&e.ty) == Class::View || e.lends(self.w).is_some();
                 self.slots[self.base + i] = Some(if reference { v } else { self.own(v) });
                 if reference {
@@ -986,8 +1018,7 @@ impl<'a> Interp<'a> {
             StKind::Assign(op, place, value) => {
                 let mut keys = vec![];
                 self.keys(place, &mut keys)?;
-                let new = self.eval(value)?;
-                let new = self.own(new);
+                let new = self.stored(value)?;
                 if let (ExKind::Local(i), None) = (&place.kind, op) {
                     let slot = self.base + i;
                     if !matches!(self.slots[slot], Some(Value::Ref(_))) {
@@ -1014,8 +1045,8 @@ impl<'a> Interp<'a> {
                 defers.push((on_error.then(|| stmt.takes().into_iter().filter(here).collect()), stmt));
             }
             StKind::Assert(e) => {
-                if !self.truth(e)? {
-                    let sides = self.sides(e).map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
+                let (holds, sides) = self.judged(e)?;
+                if !holds {
                     return self.trap(s.at, format!("this assertion is false{sides}"));
                 }
             }
@@ -1103,7 +1134,7 @@ impl<'a> Interp<'a> {
         let mut early: Vec<(Vec<Value>, Option<Value>)> = Vec::new();
         for (mode, a) in args {
             let mut keys = vec![];
-            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || self.w.class(&a.ty) != Class::Copy);
+            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || !self.copied(&a.ty));
             early.push(if waits {
                 self.keys(a, &mut keys)?;
                 (keys, None)
@@ -1121,7 +1152,7 @@ impl<'a> Interp<'a> {
             values.push(match v {
                 Some(v @ (Value::Closure(..) | Value::Fn(_) | Value::Ref(_))) => v,
                 Some(v) if *mode == Mode::Move => v,
-                Some(v) if self.w.class(&a.ty) == Class::Copy => v,
+                Some(v) if self.copied(&a.ty) => v,
                 Some(v) => Value::Ref(self.keep(v)),
                 None => {
                     let p = self.resolve(a, &mut keys.into_iter())?;
@@ -1134,13 +1165,24 @@ impl<'a> Interp<'a> {
                 }
             });
         }
+        // `min`, `max` and `abs` work on the wide numbers of a clause. Everything else gets what its signature says.
+        let wide = matches!(callee, Callee::Fn(m, n, _) if m == "core" && ["min", "max", "abs"].contains(&n.as_str()));
+        if !wide {
+            values.iter().zip(args).try_for_each(|(v, (_, a))| self.fits(v, a.at))?;
+        }
         let opens = resume.is_some();
         self.resumes.extend(resume);
         let out = match callee {
             Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
                 Some(f) => self.enter(f, values),
                 None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
-                None => library::call(self, module, name, values, e),
+                None => {
+                    let in_clause = self.in_clause;
+                    self.in_clause = in_clause && wide;
+                    let out = library::call(self, module, name, values, e);
+                    self.in_clause = in_clause;
+                    out
+                }
             },
             Callee::Method(interface, name, _) => {
                 let this = self.own(values[0].clone());
@@ -1282,11 +1324,9 @@ impl<'a> Interp<'a> {
         for c in clauses {
             self.in_clause = true;
             let clause = Some((c.at, self.calls.len()));
-            let ok = self.truth(c).map_err(|l| in_clause(l, clause))?;
-            let sides = if ok { None } else { self.sides(c) };
+            let (holds, sides) = self.judged(c).map_err(|l| in_clause(l, clause))?;
             self.in_clause = false;
-            if !ok {
-                let sides = sides.map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
+            if !holds {
                 return self.trap(c.at, format!("this `{word}` of `{name}` is false{sides}")).map_err(|l| in_clause(l, clause));
             }
         }

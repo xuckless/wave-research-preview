@@ -1,0 +1,9 @@
+// E0205 a clause that changes something would alter what it checks.
+fn bump(x: mut i64) -> i64 needs {} {
+    x += 1
+    x
+}
+
+fn f(x: mut i64) needs {}
+    requires bump(mut x) > 0
+{ x = 0 }

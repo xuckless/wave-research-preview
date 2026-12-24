@@ -110,8 +110,8 @@ struct Cx<'a> {
     scopes: Vec<Vec<(String, usize)>>,
     frames: Vec<Frame>,
     def: String,
-    /// `result` and `old` mean something here.
-    in_ensures: bool,
+    /// Inside an `ensures`, where `result` and `old` mean something: the parameters that were moved in and are gone.
+    moved_in: Option<Vec<usize>>,
     /// `all` and `any` mean something here.
     in_audit: bool,
     /// Whether the loop checked last can be left by `break`.
@@ -138,7 +138,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         scopes: Vec::new(),
         frames: Vec::new(),
         def: String::new(),
-        in_ensures: false,
+        moved_in: None,
         in_audit: false,
         left_loop: false,
         opened: None,
@@ -163,12 +163,14 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Const(name, _, value) => {
                 cx.open(&name.text, &[], None, None, vec![], vec![]);
                 let value = cx.owned_as(value, &w.consts[&name.text]);
-                p.const_locals.push(cx.close());
-                p.consts.push((name.text.clone(), value));
+                p.consts.push((name.text.clone(), cx.close(), value));
             }
             ItemKind::Fn(f) => {
                 let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();
-                p.fns.push(cx.func(item.public, String::new(), sig, f));
+                p.fns.push(cx.func(item.public, String::new(), sig.clone(), f));
+                if sig.name == "main" && !starts(&sig) {
+                    cx.say("E0108", f.head.name.at, "`main` takes nothing or one `vec[string]`, gives nothing or a whole number, and cannot fail".into());
+                }
             }
             ItemKind::Impl { interface, target, fns, .. } => {
                 let TypeKind::Path(parts, _) = &target.kind else { continue };
@@ -288,7 +290,8 @@ impl Cx<'_> {
             };
             self.declare(&p.name, ty.clone(), origin);
         }
-        // Clauses may allocate and nothing else, whatever the function does.
+        // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
+        let origins: Vec<Origin> = self.locals.iter_mut().map(|l| std::mem::replace(&mut l.origin, Origin::Ref { mutable: false })).collect();
         let clause = Frame { ret: None, lends: None, fails: vec![], needs: vec!["alloc".into()], infer: false, loops: vec![], yields: None };
         let mine = std::mem::replace(self.frame(), clause);
         let bool = Ty::named("bool");
@@ -306,13 +309,13 @@ impl Cx<'_> {
                     if c.audit { &mut audit_requires } else { &mut requires }.push(e);
                 }
                 ClauseKind::Ensures(e) => {
-                    self.in_ensures = true;
+                    self.moved_in = Some((0..sig.params.len()).filter(|i| sig.params[*i].1 == Mode::Move && self.w.class(&sig.params[*i].2) != Class::Copy).collect());
                     // What was yielded is over by the time an `ensures` is checked.
                     if self.find("result").is_none() && !yields {
                         self.scopes.last_mut().unwrap().push(("result".into(), result));
                     }
                     let e = self.expr_as(e, &bool);
-                    self.in_ensures = false;
+                    self.moved_in = None;
                     let changes: Vec<usize> = (0..sig.params.len()).filter(|i| sig.params[*i].1 == Mode::Mut).chain([result]).collect();
                     self.vacuous(&e, |k| matches!(k, ExKind::Local(i) if changes.contains(i)), "`result` or a `mut` parameter");
                     if c.audit { &mut audit_ensures } else { &mut ensures }.push(e);
@@ -336,6 +339,7 @@ impl Cx<'_> {
         }
         self.in_audit = false;
         self.scopes.pop();
+        self.locals.iter_mut().zip(origins).for_each(|(l, origin)| l.origin = origin);
         *self.frame() = mine;
         let nothing = unit();
         let mut body = self.block(&f.body, Some(if yields { &nothing } else { &ret }));
@@ -465,8 +469,10 @@ impl Cx<'_> {
                 }
                 let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
                 let origin = match value.lends(self.w) {
-                    Some(m) if !ty.runs_once() => Origin::Ref { mutable: m && *mutable },
-                    _ => Origin::Owned { mutable: *mutable },
+                    _ if ty.runs_once() => Origin::Owned { mutable: *mutable },
+                    Some(m) => Origin::Ref { mutable: m && *mutable },
+                    None if self.w.class(&ty) == Class::View => Origin::Ref { mutable: false },
+                    None => Origin::Owned { mutable: *mutable },
                 };
                 StKind::Let(self.declare(name, ty, origin), value)
             }
@@ -738,9 +744,11 @@ impl Cx<'_> {
             return;
         }
         let ExKind::Local(i) = e.kind else {
-            if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) || e.lends(self.w).is_some() {
+            if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) {
                 let d = self.say("E0212", e.at, format!("a `{}` cannot be taken out of where it is stored", e.ty));
                 d.fix = Some("`copy` it, lend it with `with x = … { }`, or swap it out with `replace`".into());
+            } else if e.lends(self.w).is_some() {
+                self.say("E0212", e.at, format!("this call only lends its `{}`, so it cannot be given away", e.ty)).fix = Some("`copy` it".into());
             }
             return;
         };
@@ -780,6 +788,9 @@ impl Cx<'_> {
     /// Whether the place may be changed: it starts at a `var`, a `mut` reference or a call that lends one.
     fn writable(&mut self, e: &Ex) {
         match &e.kind {
+            ExKind::Index(base, _) if peel(&base.ty).is("string") || peel(&base.ty).is("str") => {
+                self.say("E0205", e.at, "text is not changed byte by byte, since it could stop being UTF-8".into());
+            }
             ExKind::Field(base, _) | ExKind::Index(base, _) => self.writable(base),
             ExKind::Local(i) => {
                 let l = &self.locals[*i];
@@ -954,6 +965,9 @@ impl Cx<'_> {
 
     fn name(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Ex {
         if let Some(i) = self.find(n) {
+            if self.moved_in.as_ref().is_some_and(|m| m.contains(&i)) {
+                self.say("E0214", at, format!("`{n}` was moved in, so it is gone when the function returns")).fix = Some("look at it on entry: `old(…)`".into());
+            }
             return Ex { at, ty: self.locals[i].ty.clone(), kind: ExKind::Local(i) };
         }
         if let Some(ty) = self.w.consts.get(n) {
@@ -1096,8 +1110,9 @@ impl Cx<'_> {
                     Some(w) if op == UnOp::Try => Some(w.clone()),
                     _ => None,
                 };
-                let call = self.call(callee, args, hint.as_ref(), inner.at, true);
+                let mut call = self.call(callee, args, hint.as_ref(), inner.at, true);
                 if op == UnOp::Catch {
+                    self.own(&mut call, false);
                     let error = self.error_of(&call);
                     return ex(Ty::Named("result".into(), vec![call.ty.clone(), error]), ExKind::CatchResult(Box::new(call)));
                 }
@@ -1313,12 +1328,12 @@ impl Cx<'_> {
             return self.call_value(i, args, head.at, at, marked);
         }
         match (n.as_str(), args) {
-            ("old", [a]) if self.in_ensures => {
-                // Only the parameters exist on entry.
+            ("old", [a]) if self.moved_in.is_some() => {
+                // Evaluated on entry, where parameters are whole and nothing else exists.
                 let later = self.scopes.split_off(1);
-                self.in_ensures = false;
+                let moved_in = self.moved_in.take();
                 let e = self.expr(&a.value, want);
-                self.in_ensures = true;
+                self.moved_in = moved_in;
                 self.scopes.extend(later);
                 let text = e.ty.is("str") || e.ty.is("slice");
                 if self.w.class_in(&e.ty, &self.generics) >= Class::Linear && !text {
@@ -1572,11 +1587,12 @@ impl Cx<'_> {
         let ty = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ty) } else { ty };
         let ty = if sig.kind == FnKind::Iter { Ty::of("items", ty) } else { ty };
         let values = |out: Vec<(Mode, Ex)>| out.into_iter().map(|a| a.1).collect();
+        let types = sig.generics.iter().map(|g| solved[&format!("${}", g.name.text)].clone()).collect();
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
-            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), args: out, fails },
-            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), args: out, fails },
+            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails },
+            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails },
         };
         Ex { at, ty, kind }
     }
@@ -1805,6 +1821,8 @@ impl Cx<'_> {
             self.w.variants(ty).into_iter().map(|(o, i, n, tys)| (Pat::Variant(o, i, vec![]), n, tys)).collect()
         };
         let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));
+        // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.
+        let ctors = if head.is_none() && rows.iter().all(|r| matches!(r[0], Pat::Any | Pat::Bind(_))) { vec![] } else { ctors };
         // Numbers and text have no end of cases: a literal is one, and everything else is the other.
         let ctors = match head {
             Some(p) if ctors.is_empty() => vec![(p.clone(), String::new(), vec![])],
@@ -1841,6 +1859,13 @@ impl Cx<'_> {
             Some([vec![text], tail].concat())
         })
     }
+}
+
+/// Whether a program can start here.
+fn starts(sig: &Sig) -> bool {
+    let args = Ty::Named("vec".into(), vec![Ty::named("string")]);
+    let takes = sig.params.iter().all(|p| p.1 == Mode::Read && p.2 == args) && sig.params.len() < 2;
+    takes && (sig.ret == unit() || int_range(&sig.ret).is_some()) && sig.lends.is_none() && sig.fails.is_empty() && sig.generics.is_empty()
 }
 
 fn same_ctor(a: &Pat, b: &Pat) -> bool {
@@ -1892,7 +1917,7 @@ fn unsolved(ty: &Ty) -> bool {
 }
 
 /// Learns type parameters by laying the parameter's type over the argument's.
-fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
+pub fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
     match (param, got) {
         (_, Ty::Never) => {}
         (Ty::Param(p), _) if p.starts_with('$') => {

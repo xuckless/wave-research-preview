@@ -1,0 +1,2 @@
+// E0303 a new string has no owner to return a view of.
+fn loud(s: str) -> str from s needs { alloc } { "{s}!" }

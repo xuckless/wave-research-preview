@@ -66,3 +66,41 @@ test "old keeps what is moved in" {
 
 // The invariant says nothing about the version, so it may be lent.
 fn version(a: mut account) -> mut i64 from a needs {} { mut a.version }
+
+fn size(v: move vec[i64]) -> i64 needs {}
+    ensures result == old(len(v))
+    example size(vec.new[i64]()) == 0
+{
+    let mine = move v
+    len(mine)
+}
+
+fn next(log: mut vec[i64]) -> i64 needs { alloc } {
+    push(mut log, len(log))
+    len(log)
+}
+
+test "a condition runs once" {
+    var log = vec.new[i64]()
+    assert next(mut log) == 1
+    assert len(log) == 1
+}
+
+// Only the arithmetic of a clause is wide: what it calls works on ordinary numbers.
+fn grows(a: i64, b: i64) -> bool needs {}
+    ensures result == is_some(checked_add(a, b))
+    example grows(9223372036854775807, 1) == false
+    example grows(1, 1)
+{
+    checked_add(a, b) != none
+}
+
+fn half(a: i64) -> i64 needs {} { a / 2 }
+
+fn middle(a: i64, b: i64) -> i64 needs {}
+    requires half(a + b) >= 0
+    traps middle(9223372036854775807, 1)
+    example middle(4, 6) == 5
+{
+    half(a) + half(b)
+}

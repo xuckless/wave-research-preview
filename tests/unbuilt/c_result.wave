@@ -1,0 +1,3 @@
+// the result of the C function `getenv`
+extern "c" fn getenv(name: slice[u8]) -> string needs { ffi }
+fn main() needs { ffi } { _ = getenv([65, 0]) }

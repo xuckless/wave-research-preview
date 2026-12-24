@@ -1,0 +1,768 @@
+// The runtime of compiled Wave 0.1, copied to the top of every emitted C file.
+//
+// Two rules hold everywhere. A value of all zero bytes owns nothing, so dropping it does nothing. A `string` or `vec`
+// with `cap` 0 does not own its data, which is a literal or `wave_nowhere`; a data pointer is never null.
+//
+// WAVE_CHECKED counts allocations and fails the program if one is left. WAVE_TESTS keeps files in memory and prints nothing.
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef __int128 big;
+typedef unsigned __int128 ubig;
+typedef uint8_t unit;
+/// Line in the upper half, column in the lower.
+typedef uint64_t wave_at;
+typedef struct { const uint8_t *data; int64_t len; } str;
+/// Text keeps a zero after its last byte.
+typedef struct { uint8_t *data; int64_t len, cap; } string;
+typedef struct { uint32_t index, generation; } handle;
+/// What every `vec` and `store` looks like when its element type does not matter.
+typedef struct { void *data; int64_t len, cap; } wave_list;
+
+#define UNLIKELY(c) __builtin_expect(!!(c), 0)
+#define COLD __attribute__((noreturn, noinline, cold))
+/// A C function under the name it has there.
+#define C_NAME(name) __asm__(C_NAME_OF(__USER_LABEL_PREFIX__) name)
+#define C_NAME_OF(prefix) C_NAME_TEXT(prefix)
+#define C_NAME_TEXT(prefix) #prefix
+/// Dropping and copying what owns nothing.
+#define NOTHING(p) ((void)(p))
+#define PLAIN(p) (*(p))
+#define TEXT(s) ((str){(const uint8_t *)(s), sizeof(s) - 1})
+
+static _Alignas(16) uint8_t wave_nowhere[16];
+static const char *wave_file;
+
+// ---- traps
+
+enum { TRAPPED = 101, LEAKED = 99, MAX_CALLS = 10000 };
+
+COLD static void wave_trap(wave_at at, const char *message, ...) {
+  fflush(stdout);
+  if (at) fprintf(stderr, "%s:%u:%u: trap: ", wave_file, (unsigned)(at >> 32), (unsigned)at);
+  else fprintf(stderr, "%s: trap: ", wave_file);
+  va_list parts;
+  va_start(parts, message);
+  vfprintf(stderr, message, parts);
+  va_end(parts);
+  fputc('\n', stderr);
+  _Exit(TRAPPED);
+}
+
+COLD static void wave_trap_text(wave_at at, string message) { wave_trap(at, "%.*s", (int)message.len, (const char *)message.data); }
+
+/// Room for the 39 digits, the sign and the end.
+typedef struct { char text[48]; } wave_digits;
+
+static wave_digits wave_decimal(big n) {
+  wave_digits out;
+  ubig left = n < 0 ? -(ubig)n : (ubig)n;
+  int i = sizeof out.text - 1;
+  out.text[i] = 0;
+  do out.text[--i] = (char)('0' + (int)(left % 10)); while (left /= 10);
+  if (n < 0) out.text[--i] = '-';
+  memmove(out.text, out.text + i, sizeof out.text - (size_t)i);
+  return out;
+}
+#define DECIMAL(n) (wave_decimal(n).text)
+
+COLD static void trap_fit(big a, const char *op, big b, const char *type, wave_at at) { wave_trap(at, "%s %s %s does not fit in `%s`", DECIMAL(a), op, DECIMAL(b), type); }
+COLD static void trap_one(const char *before, big n, const char *after, const char *type, wave_at at) { wave_trap(at, "%s%s%s does not fit in `%s`", before, DECIMAL(n), after, type); }
+COLD static void trap_zero(big a, const char *op, wave_at at) { wave_trap(at, "%s %s 0 divides by zero", DECIMAL(a), op); }
+COLD static void trap_shift(big a, const char *op, big b, int bits, wave_at at) { wave_trap(at, "%s %s %s shifts a %d-bit number too far", DECIMAL(a), op, DECIMAL(b), bits); }
+COLD static void trap_index(const char *what, big i, const char *of, int64_t len, wave_at at) { wave_trap(at, "%s%s is outside %s of %lld", what, DECIMAL(i), of, (long long)len); }
+COLD static void trap_range(big a, big b, int64_t len, wave_at at) { wave_trap(at, "%s..%s is outside a length of %lld", DECIMAL(a), DECIMAL(b), (long long)len); }
+COLD static void trap_cut(int64_t a, int64_t b, wave_at at) { wave_trap(at, "%lld..%lld cuts a character in half", (long long)a, (long long)b); }
+COLD static void trap_stale(wave_at at) { wave_trap(at, "this handle is stale: its element was removed"); }
+COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`", MAX_CALLS, name); }
+
+// ---- memory
+
+static int64_t wave_live;
+
+static void *wave_check(void *p) {
+  if (UNLIKELY(!p)) wave_trap(0, "out of memory");
+  return p;
+}
+static size_t wave_bytes(int64_t count, size_t size) {
+  size_t bytes;
+  if (UNLIKELY(__builtin_mul_overflow(count, size, &bytes))) wave_trap(0, "out of memory");
+  return bytes;
+}
+static void *wave_alloc(int64_t count, size_t size) {
+#ifdef WAVE_CHECKED
+  wave_live++;
+#endif
+  return wave_check(malloc(wave_bytes(count, size)));
+}
+static void wave_free(void *p) {
+#ifdef WAVE_CHECKED
+  if (p) wave_live--;
+#endif
+  free(p);
+}
+/// Makes room for one more element.
+__attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) {
+  int64_t cap = v->cap ? v->cap * 2 : 4;
+  void *data = v->cap ? wave_check(realloc(v->data, wave_bytes(cap, size))) : wave_alloc(cap, size);
+  if (!v->cap && v->len) memcpy(data, v->data, (size_t)v->len * size);
+  v->data = data;
+  v->cap = cap;
+}
+
+/// Boxes of a type that holds itself wait here, so that a long chain is freed by a loop.
+typedef struct { void *p; void (*drop)(void *); } wave_dropped;
+static struct { wave_dropped *data; int64_t len, cap; bool draining; } wave_drops;
+
+static void wave_drop_box(void *p, void (*drop)(void *)) {
+  if (!p) return;
+  if (wave_drops.len == wave_drops.cap) {
+    wave_drops.cap = wave_drops.cap ? wave_drops.cap * 2 : 16;
+    wave_drops.data = wave_check(realloc(wave_drops.data, wave_bytes(wave_drops.cap, sizeof(wave_dropped))));
+  }
+  wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop};
+  if (wave_drops.draining) return;
+  wave_drops.draining = true;
+  while (wave_drops.len) {
+    wave_dropped next = wave_drops.data[--wave_drops.len];
+    next.drop(next.p);
+    wave_free(next.p);
+  }
+  wave_drops.draining = false;
+}
+
+// ---- numbers
+
+#define WAVE_FIT(N, T) \
+  static inline T fit_##N(big n, wave_at at) { \
+    T r = (T)n; \
+    if (UNLIKELY((big)r != n)) trap_one("", n, "", #N, at); \
+    return r; \
+  }
+
+/// Overflow, division and shifts for one type. `U` is as wide as `T` and unsigned.
+#define WAVE_INT(N, T, U, BITS, MIN) \
+  WAVE_FIT(N, T) \
+  static inline T add_##N(T a, T b, wave_at at) { T r; if (UNLIKELY(__builtin_add_overflow(a, b, &r))) trap_fit(a, "+", b, #N, at); return r; } \
+  static inline T sub_##N(T a, T b, wave_at at) { T r; if (UNLIKELY(__builtin_sub_overflow(a, b, &r))) trap_fit(a, "-", b, #N, at); return r; } \
+  static inline T mul_##N(T a, T b, wave_at at) { T r; if (UNLIKELY(__builtin_mul_overflow(a, b, &r))) trap_fit(a, "*", b, #N, at); return r; } \
+  static inline T neg_##N(T a, wave_at at) { T r; if (UNLIKELY(__builtin_sub_overflow((T)0, a, &r))) trap_one("-(", a, ")", #N, at); return r; } \
+  static inline bool try_add_##N(T a, T b, T *r) { return !__builtin_add_overflow(a, b, r); } \
+  static inline bool try_sub_##N(T a, T b, T *r) { return !__builtin_sub_overflow(a, b, r); } \
+  static inline bool try_mul_##N(T a, T b, T *r) { return !__builtin_mul_overflow(a, b, r); } \
+  static inline T abs_##N(T a, wave_at at) { T r; if (a >= 0) return a; if (UNLIKELY(__builtin_sub_overflow((T)0, a, &r))) trap_one("abs(", a, ")", #N, at); return r; } \
+  static inline T div_##N(T a, T b, wave_at at) { \
+    if (UNLIKELY(b == 0)) trap_zero(a, "/", at); \
+    if (UNLIKELY((MIN) < 0 && a == (MIN) && b == (T)-1)) trap_fit(a, "/", b, #N, at); \
+    return (T)(a / b); \
+  } \
+  static inline T rem_##N(T a, T b, wave_at at) { \
+    if (UNLIKELY(b == 0)) trap_zero(a, "%", at); \
+    if (UNLIKELY((MIN) < 0 && a == (MIN) && b == (T)-1)) trap_fit(a, "%", b, #N, at); \
+    return (T)(a % b); \
+  } \
+  static inline T shl_##N(big a, big b, wave_at at) { if (UNLIKELY(b < 0 || b >= BITS)) trap_shift(a, "<<", b, BITS, at); return (T)((ubig)a << (int)b); } \
+  static inline T shr_##N(T a, big b, wave_at at) { if (UNLIKELY(b < 0 || b >= BITS)) trap_shift(a, ">>", b, BITS, at); return (T)(a >> (int)b); } \
+  static inline T add_wrap_##N(big a, big b) { return (T)((U)a + (U)b); } \
+  static inline T sub_wrap_##N(big a, big b) { return (T)((U)a - (U)b); } \
+  static inline T mul_wrap_##N(big a, big b) { return (T)((uint64_t)a * (uint64_t)b); } \
+  static inline T min_##N(T a, T b) { return b < a ? b : a; } \
+  static inline T max_##N(T a, T b) { return b > a ? b : a; } \
+  /* Both ends are exact as a double when the upper one is written as one past the largest number. */ \
+  static inline T from_float_##N(double x, wave_at at) { \
+    if (UNLIKELY(!(x == trunc(x) && x >= (double)(MIN) && x < 2.0 * (double)((U)1 << (BITS - ((MIN) < 0 ? 2 : 1)))))) wave_trap_whole(x, #N, at); \
+    return (T)x; \
+  }
+
+COLD static void wave_trap_whole(double x, const char *type, wave_at at);
+
+WAVE_INT(i8, int8_t, uint8_t, 8, INT8_MIN)
+WAVE_INT(i16, int16_t, uint16_t, 16, INT16_MIN)
+WAVE_INT(i32, int32_t, uint32_t, 32, INT32_MIN)
+WAVE_INT(i64, int64_t, uint64_t, 64, INT64_MIN)
+WAVE_INT(u8, uint8_t, uint8_t, 8, 0)
+WAVE_INT(u16, uint16_t, uint16_t, 16, 0)
+WAVE_INT(u32, uint32_t, uint32_t, 32, 0)
+WAVE_INT(u64, uint64_t, uint64_t, 64, 0)
+
+// Inside a contract clause. The smallest 128-bit number is out of reach of 64-bit operands except through products.
+#define WIDE "128 bits"
+static inline big add_big(big a, big b, wave_at at) { big r; if (UNLIKELY(__builtin_add_overflow(a, b, &r))) trap_fit(a, "+", b, WIDE, at); return r; }
+static inline big sub_big(big a, big b, wave_at at) { big r; if (UNLIKELY(__builtin_sub_overflow(a, b, &r))) trap_fit(a, "-", b, WIDE, at); return r; }
+static inline big mul_big(big a, big b, wave_at at) { big r; if (UNLIKELY(__builtin_mul_overflow(a, b, &r))) trap_fit(a, "*", b, WIDE, at); return r; }
+static inline big neg_big(big a, wave_at at) { return sub_big(0, a, at); }
+static inline big abs_big(big a, wave_at at) { return a < 0 ? neg_big(a, at) : a; }
+static inline big div_big(big a, big b, wave_at at) { if (UNLIKELY(b == 0)) trap_zero(a, "/", at); return b == -1 ? neg_big(a, at) : a / b; }
+/// `min` is the smallest number of the operands' own type: it has no remainder by -1, as outside a clause.
+static inline big rem_big(big a, big b, big min, wave_at at) {
+  if (UNLIKELY(b == 0)) trap_zero(a, "%", at);
+  if (UNLIKELY(b == -1 && a == min && a < 0)) trap_fit(a, "%", b, WIDE, at);
+  return b == -1 ? 0 : a % b;
+}
+static inline big shr_big(big a, big b, int bits, wave_at at) { if (UNLIKELY(b < 0 || b >= bits)) trap_shift(a, ">>", b, bits, at); return a >> (int)b; }
+static inline big min_big(big a, big b) { return b < a ? b : a; }
+static inline big max_big(big a, big b) { return b > a ? b : a; }
+
+/// Every double has a place in this order, also a zero with a sign and what is not a number.
+static inline int64_t wave_total(double x) {
+  int64_t bits;
+  memcpy(&bits, &x, 8);
+  return bits ^ (int64_t)((uint64_t)(bits >> 63) >> 1);
+}
+static inline double abs_f64(double x, wave_at at) { (void)at; return fabs(x); }
+static inline float abs_f32(float x, wave_at at) { (void)at; return fabsf(x); }
+#define WAVE_TRY(N, T) \
+  static inline bool try_add_##N(T a, T b, T *r) { *r = a + b; return true; } \
+  static inline bool try_sub_##N(T a, T b, T *r) { *r = a - b; return true; } \
+  static inline bool try_mul_##N(T a, T b, T *r) { *r = a * b; return true; }
+WAVE_TRY(f64, double)
+WAVE_TRY(f32, float)
+static inline double min_f64(double a, double b) { return wave_total(a) > wave_total(b) ? b : a; }
+static inline double max_f64(double a, double b) { return wave_total(a) < wave_total(b) ? b : a; }
+static inline float min_f32(float a, float b) { return wave_total(a) > wave_total(b) ? b : a; }
+static inline float max_f32(float a, float b) { return wave_total(a) < wave_total(b) ? b : a; }
+
+/// Fractions are added in eight lanes, so vectors give the same bits as the interpreter.
+#define WAVE_LANES(T, LEN, TERM) \
+  T lanes[8] = {0}; \
+  int64_t whole = (LEN) & ~(int64_t)7; \
+  for (int64_t i = 0; i < whole; i += 8) \
+    for (int64_t k = 0; k < 8; k++) lanes[k] += TERM(i + k); \
+  for (int64_t i = whole; i < (LEN); i++) lanes[i - whole] += TERM(i); \
+  return ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) + ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
+#define WAVE_TERM_ONE(i) a[i]
+#define WAVE_TERM_TWO(i) (a[i] * b[i])
+static double sum_f64(const double *a, int64_t n) { WAVE_LANES(double, n, WAVE_TERM_ONE) }
+static float sum_f32(const float *a, int64_t n) { WAVE_LANES(float, n, WAVE_TERM_ONE) }
+static double dot_f64(const double *a, const double *b, int64_t n) { WAVE_LANES(double, n, WAVE_TERM_TWO) }
+static float dot_f32(const float *a, const float *b, int64_t n) { WAVE_LANES(float, n, WAVE_TERM_TWO) }
+
+// ---- indexes
+
+static inline void index_in(int64_t i, int64_t len, wave_at at) { if (UNLIKELY((uint64_t)i >= (uint64_t)len)) trap_index("index ", i, "a length", len, at); }
+static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
+static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
+static inline void range_in(big a, big b, int64_t len, wave_at at) { if (UNLIKELY(a < 0 || a > b || b > len)) trap_range(a, b, len, at); }
+static inline void same_len(int64_t a, int64_t b, wave_at at) { if (UNLIKELY(a != b)) wave_trap(at, "`dot` of lengths %lld and %lld", (long long)a, (long long)b); }
+static inline bool wave_starts(str s, int64_t i) { return i == s.len || (s.data[i] & 0xc0) != 0x80; }
+static str text_in(str s, big a, big b, wave_at at) {
+  range_in(a, b, s.len, at);
+  if (UNLIKELY(!wave_starts(s, (int64_t)a) || !wave_starts(s, (int64_t)b))) trap_cut((int64_t)a, (int64_t)b, at);
+  return (str){s.data + a, (int64_t)(b - a)};
+}
+
+// ---- text
+
+static inline str str_of(string s) { return (str){s.data, s.len}; }
+/// A view in the shape of a `string`. It owns nothing, so it is never dropped.
+static inline string string_lent(str s) { return (string){(uint8_t *)s.data, s.len, 0}; }
+static inline bool str_eq(str a, str b) { return a.len == b.len && memcmp(a.data, b.data, (size_t)a.len) == 0; }
+static inline int str_order(str a, str b) {
+  int by_bytes = memcmp(a.data, b.data, (size_t)(a.len < b.len ? a.len : b.len));
+  return by_bytes ? (by_bytes > 0) - (by_bytes < 0) : (a.len > b.len) - (a.len < b.len);
+}
+static void string_add(string *s, const void *more, int64_t len) {
+  if (len == 0) return;
+  if (s->len + len >= s->cap) {
+    int64_t cap = s->cap;
+    while (cap <= s->len + len) cap = cap ? cap * 2 : 16;
+    uint8_t *data = s->cap ? wave_check(realloc(s->data, (size_t)cap)) : wave_alloc(cap, 1);
+    if (!s->cap) memcpy(data, s->data, (size_t)s->len);
+    s->data = data;
+    s->cap = cap;
+  }
+  memcpy(s->data + s->len, more, (size_t)len);
+  s->len += len;
+  s->data[s->len] = 0;
+}
+static const string string_empty = {wave_nowhere, 0, 0};
+static inline void string_push(string *s, str more) { string_add(s, more.data, more.len); }
+static string string_copy(str s) { string out = string_empty; string_push(&out, s); return out; }
+static inline void string_drop(string *s) { if (s->cap) wave_free(s->data); }
+static void string_c(string *s, const char *text) { string_add(s, text, (int64_t)strlen(text)); }
+
+static bool wave_is_utf8(const uint8_t *s, int64_t n) {
+  for (int64_t i = 0; i < n;) {
+    uint8_t c = s[i];
+    int more = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : -1;
+    if (more < 0 || i + more >= n) return false;
+    for (int k = 1; k <= more; k++) if ((s[i + k] & 0xc0) != 0x80) return false;
+    // Too long a form, half of a pair, or past the last character.
+    if ((c == 0xe0 && s[i + 1] < 0xa0) || (c == 0xed && s[i + 1] >= 0xa0) || (c == 0xf0 && s[i + 1] < 0x90) || (c == 0xf4 && s[i + 1] >= 0x90)) return false;
+    i += more + 1;
+  }
+  return true;
+}
+static inline bool wave_space(uint8_t c) { return c == ' ' || (c >= '\t' && c <= '\r' && c != '\v'); }
+static str str_trim(str s) {
+  while (s.len && wave_space(s.data[0])) s.data++, s.len--;
+  while (s.len && wave_space(s.data[s.len - 1])) s.len--;
+  return s;
+}
+/// Takes the next word off the front, or says there is none.
+static inline bool next_word(str *left, str *word) {
+  while (left->len && wave_space(left->data[0])) left->data++, left->len--;
+  if (!left->len) return false;
+  int64_t n = 1;
+  while (n < left->len && !wave_space(left->data[n])) n++;
+  *word = (str){left->data, n};
+  *left = (str){left->data + n, left->len - n};
+  return true;
+}
+/// Where `what` starts, or -1.
+static int64_t str_find(str s, str what) {
+  if (!what.len) return 0;
+  const uint8_t *end = s.data + s.len;
+  for (const uint8_t *p = s.data; end - p >= what.len; p++) {
+    p = memchr(p, what.data[0], (size_t)(end - p - what.len + 1));
+    if (!p) return -1;
+    if (memcmp(p, what.data, (size_t)what.len) == 0) return p - s.data;
+  }
+  return -1;
+}
+static bool parse_i64(str s, int64_t *out) {
+  bool negative = s.len && s.data[0] == '-';
+  int64_t i = s.len && (negative || s.data[0] == '+'), n = 0;
+  if (i == s.len) return false;
+  for (; i < s.len; i++) {
+    int digit = s.data[i] - '0';
+    if (digit < 0 || digit > 9 || __builtin_mul_overflow(n, 10, &n) || __builtin_add_overflow(n, negative ? -digit : digit, &n)) return false;
+  }
+  *out = n;
+  return true;
+}
+
+// ---- show
+
+static void show_big(string *out, big n) { string_c(out, DECIMAL(n)); }
+static void show_int(string *out, int64_t n) {
+  char text[24];
+  string_add(out, text, snprintf(text, sizeof text, "%lld", (long long)n));
+}
+static void show_bool(string *out, bool b) { string_c(out, b ? "true" : "false"); }
+
+/// The fewest digits that read back as the same number, and where the point goes: 0.d1d2… times ten to `point`.
+static int wave_shortest(double x, bool single, char digits[32], int *point) {
+  char text[40], exact[60];
+  int most = single ? 9 : 17;
+  snprintf(exact, sizeof exact, "%.40e", x);
+  for (int n = 1;; n++) {
+    snprintf(text, sizeof text, "%.*e", n - 1, x);
+    bool same = single ? strtof(text, 0) == (float)x : strtod(text, 0) == x;
+    // The next text up is right in two cases: numbers lie closer together below a power of two, so it may hit where the
+    // nearest one misses, and an exact tie goes up here while `printf` goes to the even digit.
+    char *last = text + (n == 1 ? 0 : n);
+    bool down = strncmp(text, exact, (size_t)(last - text) + 1) == 0;
+    bool tie = exact[n + 1] == '5' && exact[n + 2 + strspn(exact + n + 2, "0")] == 'e';
+    if (*last < '9' && (!same || (tie && down))) {
+      ++*last;
+      bool next = single ? strtof(text, 0) == (float)x : strtod(text, 0) == x;
+      if (!next) --*last;
+      same |= next;
+    }
+    if (!same && n < most) continue;
+    int k = 0;
+    for (char *p = text; *p != 'e'; p++) if (*p != '.') digits[k++] = *p;
+    while (k > 1 && digits[k - 1] == '0') k--;
+    *point = atoi(strchr(text, 'e') + 1) + 1;
+    return k;
+  }
+}
+/// As the interpreter prints it: with a point always, and an exponent for the very large and very small, unless `plain`.
+static void wave_show_float(string *out, double x, bool single, bool plain) {
+  if (isnan(x)) return string_c(out, "NaN");
+  if (signbit(x)) string_c(out, "-"), x = -x;
+  if (isinf(x)) return string_c(out, "inf");
+  char digits[32] = "0";
+  int point = 1, n = x == 0 ? 1 : wave_shortest(x, single, digits, &point);
+  if (!plain && x != 0 && (x < (single ? (double)1e-4f : 1e-4) || x >= 1e16)) {
+    string_add(out, digits, 1);
+    if (n > 1) string_c(out, "."), string_add(out, digits + 1, n - 1);
+    string_c(out, "e");
+    return show_int(out, point - 1);
+  }
+  int before = point < 0 ? 0 : point < n ? point : n;
+  if (point < 1) string_c(out, "0");
+  string_add(out, digits, before);
+  for (int i = n; i < point; i++) string_c(out, "0");
+  if (before < n) string_c(out, ".");
+  else if (!plain) string_c(out, ".0");
+  for (int i = point; i < 0; i++) string_c(out, "0");
+  string_add(out, digits + before, n - before);
+}
+static void show_f64(string *out, double x) { wave_show_float(out, x, false, false); }
+static void show_f32(string *out, float x) { wave_show_float(out, x, true, false); }
+COLD static void wave_trap_whole(double x, const char *type, wave_at at) {
+  string shown = string_empty;
+  wave_show_float(&shown, x, false, true);
+  wave_trap(at, "%s is not a whole number that fits in `%s`; use `floor` or `round` first", (const char *)shown.data, type);
+}
+
+// ---- hashing
+
+static uint64_t wave_seed;
+static inline uint64_t wave_mix(uint64_t h, uint64_t x) {
+  ubig p = (ubig)(h ^ x ^ 0x9e3779b97f4a7c15u) * 0xd6e8feb86659fd93u;
+  return (uint64_t)p ^ (uint64_t)(p >> 64);
+}
+static inline uint64_t hash_text(uint64_t h, str s) {
+  int64_t n = s.len;
+  const uint8_t *p = s.data;
+  uint64_t word;
+  h = wave_mix(h, (uint64_t)n);
+  for (; n >= 8; n -= 8, p += 8) memcpy(&word, p, 8), h = wave_mix(h, word);
+  word = 0;
+  for (int64_t i = 0; i < n; i++) word |= (uint64_t)p[i] << (8 * i);
+  return n ? wave_mix(h, word) : h;
+}
+
+// ---- lists
+
+#define WAVE_VEC(V, T) \
+  static inline void V##_push(V *v, T x) { if (UNLIKELY(v->len == v->cap)) wave_grow((wave_list *)v, sizeof(T)); v->data[v->len++] = x; } \
+  static inline T V##_pop(V *v, wave_at at) { if (UNLIKELY(!v->len)) wave_trap(at, "`pop` on an empty vec"); return v->data[--v->len]; } \
+  static void V##_insert_at(V *v, int64_t i, T x, wave_at at) { \
+    if (UNLIKELY(i < 0 || i > v->len)) trap_index("index ", i, "a length", v->len, at); \
+    if (v->len == v->cap) wave_grow((wave_list *)v, sizeof(T)); \
+    memmove(v->data + i + 1, v->data + i, (size_t)(v->len++ - i) * sizeof(T)); \
+    v->data[i] = x; \
+  } \
+  static T V##_remove_at(V *v, int64_t i, wave_at at) { \
+    index_in(i, v->len, at); \
+    T x = v->data[i]; \
+    memmove(v->data + i, v->data + i + 1, (size_t)(--v->len - i) * sizeof(T)); \
+    return x; \
+  } \
+  static inline uint32_t V##_add(V *v, T x, wave_at at) { if (UNLIKELY(v->len > UINT32_MAX)) wave_trap(at, "a store holds at most 4294967296 elements"); V##_push(v, x); return (uint32_t)(v->len - 1); }
+
+#define WAVE_SWAP(T, v, i, j, at) do { \
+    index_in(i, (v).len, at); \
+    index_in(j, (v).len, at); \
+    T x = (v).data[i]; \
+    (v).data[i] = (v).data[j]; \
+    (v).data[j] = x; \
+  } while (0)
+
+/// Merges runs of 1, 2, 4 and so on. `sort_by` in the interpreter makes the same comparisons in the same order.
+#define WAVE_SORT(NAME, T, F, LESS) \
+  static void NAME(T *v, int64_t n, F f, int64_t depth) { \
+    if (n < 2) return; \
+    T *room = wave_alloc(n, sizeof(T)), *from = v, *to = room; \
+    for (int64_t width = 1; width < n; width *= 2) { \
+      for (int64_t start = 0; start < n; start += 2 * width) { \
+        int64_t mid = n - start < width ? n : start + width, end = n - start < 2 * width ? n : start + 2 * width; \
+        int64_t i = start, j = mid, k = start; \
+        while (i < mid && j < end) if (LESS(f, depth, &from[j], &from[i])) to[k++] = from[j++]; else to[k++] = from[i++]; \
+        memcpy(to + k, from + i, (size_t)(mid - i) * sizeof(T)); \
+        memcpy(to + k + (mid - i), from + j, (size_t)(end - j) * sizeof(T)); \
+      } \
+      T *swap = from; from = to; to = swap; \
+    } \
+    if (from != v) memcpy(v, from, (size_t)n * sizeof(T)); \
+    wave_free(room); \
+  }
+
+// ---- pools
+
+typedef struct { uint32_t *data; int64_t len, cap; } wave_free_slots;
+
+/// The lowest free slot is used first, so behaviour is the same on every run and in the interpreter.
+static void wave_slot_freed(wave_free_slots *h, uint32_t slot) {
+  if (h->len == h->cap) wave_grow((wave_list *)h, sizeof(uint32_t));
+  int64_t i = h->len++;
+  for (; i > 0 && h->data[(i - 1) / 2] > slot; i = (i - 1) / 2) h->data[i] = h->data[(i - 1) / 2];
+  h->data[i] = slot;
+}
+static uint32_t wave_slot_taken(wave_free_slots *h) {
+  uint32_t lowest = h->data[0], last = h->data[--h->len];
+  int64_t i = 0;
+  for (int64_t kid; (kid = 2 * i + 1) < h->len; i = kid) {
+    if (kid + 1 < h->len && h->data[kid + 1] < h->data[kid]) kid++;
+    if (h->data[kid] >= last) break;
+    h->data[i] = h->data[kid];
+  }
+  h->data[i] = last;
+  return lowest;
+}
+
+#define WAVE_POOL_TYPE(P) typedef struct P##_slot P##_slot; struct P { P##_slot *data; int64_t len, cap, live; wave_free_slots free; };
+#define WAVE_POOL_SLOT(P, T) struct P##_slot { T value; uint32_t generation; bool live; };
+#define WAVE_POOL(P, T) \
+  static inline P P##_new(void) { return (P){.data = (void *)wave_nowhere, .free.data = (void *)wave_nowhere}; } \
+  static inline bool P##_is_live(const P *p, handle h) { return h.index < p->len && p->data[h.index].generation == h.generation && p->data[h.index].live; } \
+  static handle P##_add(P *p, T x, wave_at at) { \
+    uint32_t i = (uint32_t)p->len; \
+    if (p->free.len) i = wave_slot_taken(&p->free); \
+    else { \
+      if (UNLIKELY(p->len > UINT32_MAX)) wave_trap(at, "a pool holds at most 4294967296 elements"); \
+      if (p->len == p->cap) wave_grow((wave_list *)p, sizeof(P##_slot)); \
+      p->data[p->len++].generation = 0; \
+    } \
+    P##_slot *s = &p->data[i]; \
+    s->value = x; \
+    s->live = true; \
+    p->live++; \
+    return (handle){i, ++s->generation}; \
+  } \
+  static T P##_remove(P *p, handle h, wave_at at) { \
+    if (UNLIKELY(!P##_is_live(p, h))) trap_stale(at); \
+    P##_slot *s = &p->data[h.index]; \
+    s->live = false; \
+    p->live--; \
+    /* A slot whose generation has run out is never used again. */ \
+    if (s->generation < UINT32_MAX) wave_slot_freed(&p->free, h.index); \
+    return s->value; \
+  }
+
+// ---- maps
+
+/// `entry` counts from one; zero is an empty place.
+typedef struct { uint32_t hash, entry; } wave_place;
+
+/// Entries stay in the order they came in, and `places` finds them by hash. A removed entry keeps its place, so that
+/// searches walk past it, until the next `_rebuild`.
+#define WAVE_MAP_TYPE(M) typedef struct M##_entry M##_entry; struct M { M##_entry *data; int64_t len, cap, live; wave_place *places; int64_t mask; };
+#define WAVE_MAP_ENTRY(M, K, V) struct M##_entry { K key; V value; bool live; };
+#define WAVE_MAP(M, K, V, HASH, EQ) \
+  static inline M M##_new(void) { return (M){.data = (void *)wave_nowhere}; } \
+  static inline uint32_t M##_hash(const K *key) { return (uint32_t)(HASH(wave_seed, key) >> 32); } \
+  /* The entry with this key, or -1. */ \
+  static inline int64_t M##_find(const M *m, const K *key, uint32_t hash) { \
+    if (!m->places) return -1; \
+    for (int64_t p = hash & m->mask; m->places[p].entry; p = (p + 1) & m->mask) { \
+      int64_t i = (int64_t)m->places[p].entry - 1; \
+      if (m->places[p].hash == hash && m->data[i].live && EQ(&m->data[i].key, key)) return i; \
+    } \
+    return -1; \
+  } \
+  static void M##_place(M *m, uint32_t hash, int64_t i) { \
+    int64_t p = hash & m->mask; \
+    while (m->places[p].entry) p = (p + 1) & m->mask; \
+    m->places[p] = (wave_place){hash, (uint32_t)(i + 1)}; \
+  } \
+  __attribute__((noinline)) static void M##_rebuild(M *m) { \
+    int64_t cap = 4; \
+    while (cap < 2 * m->live) cap *= 2; \
+    if (UNLIKELY(cap > UINT32_MAX)) wave_trap(0, "a map holds at most 4294967295 entries"); \
+    M##_entry *data = wave_alloc(cap, sizeof(M##_entry)); \
+    int64_t n = 0; \
+    for (int64_t i = 0; i < m->len; i++) if (m->data[i].live) data[n++] = m->data[i]; \
+    if (m->cap) wave_free(m->data), wave_free(m->places); \
+    m->mask = 2 * cap - 1; \
+    m->places = wave_alloc(2 * cap, sizeof(wave_place)); \
+    memset(m->places, 0, (size_t)(2 * cap) * sizeof(wave_place)); \
+    m->data = data; \
+    m->len = n; \
+    m->cap = cap; \
+    for (int64_t i = 0; i < n; i++) M##_place(m, M##_hash(&data[i].key), i); \
+  } \
+  static M##_entry *M##_append(M *m, K key, V value, uint32_t hash) { \
+    if (m->len == m->cap) M##_rebuild(m); \
+    M##_entry *e = &m->data[m->len]; \
+    *e = (M##_entry){key, value, true}; \
+    M##_place(m, hash, m->len++); \
+    m->live++; \
+    return e; \
+  }
+
+// ---- terminal
+
+static void term_print(str s) {
+#ifndef WAVE_TESTS
+  fwrite(s.data, 1, (size_t)s.len, stdout);
+  fputc('\n', stdout);
+#endif
+}
+static void term_print_error(str s) {
+#ifndef WAVE_TESTS
+  fflush(stdout);
+  fwrite(s.data, 1, (size_t)s.len, stderr);
+  fputc('\n', stderr);
+#endif
+}
+static bool term_read_line(string *out) {
+#ifdef WAVE_TESTS
+  return false;
+#else
+  fflush(stdout);
+  char *line = 0;
+  size_t room = 0;
+  ssize_t n = getline(&line, &room, stdin);
+  bool ok = n > 0 && wave_is_utf8((uint8_t *)line, n);
+  while (ok && n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) n--;
+  if (ok) *out = string_copy((str){(uint8_t *)line, n});
+  free(line);
+  return ok;
+#endif
+}
+static void wave_dbg(string shown, wave_at at) {
+  fflush(stdout);
+  fprintf(stderr, "%u:%u: %.*s\n", (unsigned)(at >> 32), (unsigned)at, (int)shown.len, (const char *)shown.data);
+}
+
+// ---- files
+
+// An open file is its bytes: read whole by `open`, and written whole by `persist`. These answer with an errno, or with
+// NO_CODE for a path that no system call was made for.
+enum { NO_CODE = -1 };
+/// The variants of `fs_err` in `std.wave`, in order.
+enum { NOT_FOUND, DENIED, EXISTS, NOT_TEXT, IO_FAILED };
+static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : IO_FAILED; }
+#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v4._0 = (code) == NO_CODE ? 0 : (code)})
+
+#ifdef WAVE_TESTS
+typedef struct wave_kept { string path, bytes; struct wave_kept *next; } wave_kept;
+static wave_kept *wave_files;
+
+static int file_read(str path, string *out) {
+  for (wave_kept *f = wave_files; f; f = f->next) if (str_eq(str_of(f->path), path)) return *out = string_copy(str_of(f->bytes)), 0;
+  return ENOENT;
+}
+static int file_write(str path, str bytes) {
+  wave_kept *f = wave_alloc(1, sizeof *f);
+  *f = (wave_kept){string_copy(path), string_copy(bytes), wave_files};
+  wave_files = f;
+  return 0;
+}
+static void wave_forget_files(void) {
+  while (wave_files) {
+    wave_kept *f = wave_files;
+    wave_files = f->next;
+    string_drop(&f->path);
+    string_drop(&f->bytes);
+    wave_free(f);
+  }
+}
+#else
+static void wave_forget_files(void) {}
+static int file_read(str path, string *out) {
+  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
+  string name = string_copy(path), bytes = string_empty;
+  int fd = open((const char *)name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
+  string_drop(&name);
+  char chunk[65536];
+  for (ssize_t n = 1; !code && n > 0;) {
+    n = read(fd, chunk, sizeof chunk);
+    if (n > 0) string_add(&bytes, chunk, n);
+    if (n < 0 && errno == EINTR) n = 1;
+    else if (n < 0) code = errno;
+  }
+  if (fd >= 0) close(fd);
+  if (code) string_drop(&bytes);
+  else *out = bytes;
+  return code;
+}
+/// Written beside the target and renamed, so nobody ever sees half a file.
+static int file_write(str path, str bytes) {
+  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
+  string name = string_copy(path), beside = string_copy(path);
+  string_c(&beside, ".wave-tmp");
+  int fd = open((const char *)beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666), code = fd < 0 ? errno : 0;
+  while (!code && bytes.len) {
+    ssize_t n = write(fd, bytes.data, (size_t)bytes.len);
+    if (n >= 0) bytes.data += n, bytes.len -= n;
+    else if (errno != EINTR) code = errno;
+  }
+  if (fd >= 0) close(fd);
+  if (!code && rename((const char *)beside.data, (const char *)name.data)) code = errno;
+  if (code && fd >= 0) unlink((const char *)beside.data);
+  string_drop(&name);
+  string_drop(&beside);
+  return code;
+}
+#endif
+
+// ---- starting
+
+/// A guard page under the stack. It is the second line of defence, after counting calls.
+static uint8_t *wave_stack_end;
+enum { GUARD = 1 << 20 };
+
+static void wave_fault(int which, siginfo_t *info, void *context) {
+  (void)context;
+  uint8_t *p = info->si_addr;
+  if (p >= wave_stack_end - GUARD && p < wave_stack_end + GUARD) {
+    static const char message[] = ": trap: the stack is full\n";
+    (void)!write(2, wave_file, strlen(wave_file));
+    (void)!write(2, message, sizeof message - 1);
+    _Exit(TRAPPED);
+  }
+  signal(which, SIG_DFL);
+}
+
+static struct { int count; char **args; int (*run)(int, char **); int code; } wave_start;
+
+static void *wave_thread(void *unused) {
+  (void)unused;
+#if !__has_feature(address_sanitizer)
+  static uint8_t room[1 << 16];
+  sigaltstack(&(stack_t){.ss_sp = room, .ss_size = sizeof room}, 0);
+  struct sigaction act = {.sa_sigaction = wave_fault, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+  sigaction(SIGSEGV, &act, 0);
+  sigaction(SIGBUS, &act, 0);
+#endif
+  wave_start.code = wave_start.run(wave_start.count, wave_start.args);
+  return 0;
+}
+/// Runs the program on a stack that is large enough for MAX_CALLS ordinary calls. Untouched pages cost nothing.
+static int wave_main(const char *file, int count, char **args, int (*run)(int, char **)) {
+  wave_file = file;
+  signal(SIGPIPE, SIG_IGN);
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0 || read(fd, &wave_seed, sizeof wave_seed) != sizeof wave_seed) wave_trap(0, "no random seed");
+  close(fd);
+  size_t size = (size_t)4 << 30;
+  uint8_t *stack = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  if (stack == MAP_FAILED || mprotect(stack, GUARD, PROT_NONE)) wave_trap(0, "no room for a stack");
+  wave_stack_end = stack + GUARD;
+  pthread_t thread;
+  pthread_attr_t how;
+  pthread_attr_init(&how);
+  pthread_attr_setstack(&how, stack + GUARD, size - GUARD);
+  wave_start.count = count, wave_start.args = args, wave_start.run = run;
+  if (pthread_create(&thread, &how, wave_thread, 0) || pthread_join(thread, 0)) wave_trap(0, "the program could not start");
+  wave_forget_files();
+  fflush(stdout);
+#ifdef WAVE_CHECKED
+  if (wave_live) return fprintf(stderr, "%s: %lld allocations were never freed\n", wave_file, (long long)wave_live), LEAKED;
+#endif
+  return wave_start.code;
+}
+
+/// One `example`, `traps` or `test`: where it is, whether it must trap, and what runs it.
+typedef struct { wave_at at; const char *what; bool traps; bool (*run)(int64_t depth); } wave_case;
+
+/// Runs each case in a process of its own, since a trap ends one, and returns how many went wrong.
+static int wave_try(const wave_case *cases, int count) {
+  int wrong = 0;
+  for (int i = 0; i < count; i++) {
+    fflush(stdout);
+    pid_t child = fork();
+    if (!child) {
+      bool held = cases[i].run(1);
+      wave_forget_files();
+      if (wave_live) fprintf(stderr, "%lld allocations were never freed\n", (long long)wave_live);
+      _Exit(wave_live ? LEAKED : held ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+    if (code == (cases[i].traps ? TRAPPED : 0)) continue;
+    wrong++;
+    fprintf(stderr, "%s:%u: %s went wrong: exit %d\n", wave_file, (unsigned)(cases[i].at >> 32), cases[i].what, code);
+  }
+  return wrong;
+}

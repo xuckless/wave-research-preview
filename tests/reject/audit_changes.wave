@@ -1,4 +1,4 @@
-// E0608 a clause only looks
+// E0205 a clause only looks
 fn f(v: mut vec[i64]) needs {}
     audit requires pop(mut v) == 1
 { }

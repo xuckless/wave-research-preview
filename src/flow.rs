@@ -106,8 +106,6 @@ struct Walk<'a> {
     pending: Vec<Span>,
     /// The fields that each type's invariants mention.
     guarded: &'a Guarded,
-    /// Locals below this are only read here: a clause may not change what it describes.
-    fixed: usize,
     /// The parts of `mut` parameters that the body changes.
     changed: Vec<(Place, Span)>,
     diags: Vec<Diag>,
@@ -135,22 +133,19 @@ pub fn check(w: &World, p: &Program) -> Vec<Diag> {
             walk.unsaid(f);
         }
         out.extend(walk.diags);
-        let clause = |e, gone| Walk { fixed: f.result + 1, ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None) }.clause(e, gone);
-        let moved: Vec<usize> = (0..f.result).filter(|i| f.sig.params[*i].1 == Mode::Move).collect();
-        out.extend(f.all_requires().chain(f.examples.iter().map(|e| &e.value)).flat_map(|e| clause(e, &[])));
-        out.extend(f.all_ensures().flat_map(|e| clause(e, &moved)));
+        let alone = f.clauses().chain(f.examples.iter().map(|e| &e.value));
+        out.extend(alone.flat_map(|e| Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None).alone(e)));
     }
     for (name, _, locals, body) in &p.tests {
         let mut walk = Walk::new(w, guarded, &format!("test \"{name}\""), &[], locals, None);
         walk.body(body);
         out.extend(walk.diags);
     }
-    for ((name, e), locals) in p.consts.iter().zip(&p.const_locals) {
-        out.extend(Walk::new(w, guarded, name, &[], locals, None).clause(e, &[]));
+    for (name, locals, e) in &p.consts {
+        out.extend(Walk::new(w, guarded, name, &[], locals, None).alone(e));
     }
     for (name, locals, e) in &p.invariants {
-        let fields = w.fields(&locals[0].ty).map_or(0, |f| f.len());
-        out.extend(Walk { fixed: 1 + fields, ..Walk::new(w, guarded, name, &w.types[name].generics, locals, None) }.clause(e, &[]));
+        out.extend(Walk::new(w, guarded, name, &w.types[name].generics, locals, None).alone(e));
     }
     out
 }
@@ -172,7 +167,6 @@ impl<'a> Walk<'a> {
             scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0 }],
             bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             pending: Vec::new(),
-            fixed: 0,
             changed: Vec::new(),
             diags: Vec::new(),
         }
@@ -248,9 +242,8 @@ impl<'a> Walk<'a> {
         text
     }
 
-    /// `gone` holds the parameters that the body has used up by now.
-    fn clause(mut self, e: &Ex, gone: &[usize]) -> Vec<Diag> {
-        gone.iter().for_each(|i| self.state.as_mut().unwrap().moved[*i] = Some(self.locals[*i].at));
+    /// An expression outside a body only looks at its parameters, but may hold blocks with variables of its own.
+    fn alone(mut self, e: &Ex) -> Vec<Diag> {
         self.value(e, false);
         self.diags
     }
@@ -269,6 +262,11 @@ impl<'a> Walk<'a> {
     /// Whether dropping it is an error.
     fn must_end(&self, ty: &Ty) -> bool {
         self.class(ty) == Class::Linear || ty.runs_once()
+    }
+
+    /// Whether reading a value takes a copy, which holds nothing.
+    fn copied(&self, ty: &Ty) -> bool {
+        self.class(ty) == Class::Copy && !self.w.holds_array(ty)
     }
 
     fn lends(&self) -> bool {
@@ -328,15 +326,7 @@ impl<'a> Walk<'a> {
                 self.say("E0605", at, format!("this changes a part of `{name}` that `changes` does not list"), vec![], Some("list it, or leave it alone"));
             }
         }
-        if access != Access::Read && p.local < self.fixed {
-            self.say("E0608", at, format!("a clause only looks, and this changes or takes `{name}`"), vec![], None);
-            return;
-        }
         let Some(state) = &self.state else { return };
-        if state.moved[p.local].is_some() && p.local < self.fixed {
-            self.say("E0609", at, format!("`{name}` is moved in, so it is gone when the function returns"), vec![], Some(&format!("`old({name})` is what it was on entry")));
-            return;
-        }
         if let Some(moved) = state.moved[p.local] {
             self.say("E0214", at, format!("`{name}` was moved away"), vec![(moved, "it is moved here".into())], Some("use it before the move, or move a `copy` of it"));
             return;
@@ -372,19 +362,18 @@ impl<'a> Walk<'a> {
                 self.touch(&p, if mutable { Access::Change } else { Access::Read }, e.at);
                 vec![Root::Place(p, mutable)]
             }
-            None => {
-                let roots = self.value(e, true);
-                self.unnamed(e, roots)
-            }
+            None => self.value(e, true),
         }
     }
 
-    /// Adds the temporary that `e` itself makes. Literals and constants live forever, and copies have no owner.
+    /// Adds the temporary that `e` itself makes. Literals and constants live forever, copies have no owner, and what is
+    /// made of other expressions has the temporaries of those.
     fn unnamed(&mut self, e: &Ex, roots: Vec<Root>) -> Vec<Root> {
         let class = self.class(&e.ty);
-        let owned = matches!(class, Class::Owned | Class::Linear) && e.lends(self.w).is_none();
-        let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad);
-        if !owned || forever || !roots.is_empty() {
+        let owned = class != Class::View && !self.copied(&e.ty) && e.lends(self.w).is_none();
+        let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad | ExKind::NoRef | ExKind::SomeRef(_) | ExKind::MutRef(_));
+        let made_of_others = matches!(e.kind, ExKind::Field(..) | ExKind::Index(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..));
+        if !owned || forever || made_of_others || !roots.is_empty() {
             return roots;
         }
         if class == Class::Linear {
@@ -407,6 +396,11 @@ impl<'a> Walk<'a> {
             self.touch(&p, Access::Read, e.at);
             return if reference { vec![Root::Place(p, false)] } else { vec![] };
         }
+        let roots = self.parts(e, lend, reference);
+        if lend { self.unnamed(e, roots) } else { roots }
+    }
+
+    fn parts(&mut self, e: &Ex, lend: bool, reference: bool) -> Vec<Root> {
         match &e.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
             ExKind::Local(_) => unreachable!("a local is a place"),
@@ -467,7 +461,7 @@ impl<'a> Walk<'a> {
             }
             ExKind::Binary(_, a, b) | ExKind::Range(a, b) => {
                 let mark = self.holds.len();
-                let roots = self.value(a, self.class(&a.ty) != Class::Copy);
+                let roots = self.value(a, !self.copied(&a.ty));
                 self.hold(&roots, a.at);
                 self.value(b, false);
                 self.holds.truncate(mark);
@@ -539,7 +533,7 @@ impl<'a> Walk<'a> {
                 let mark = self.holds.len();
                 let held = match mode {
                     Mode::Move => self.value(value, false),
-                    _ if self.class(&value.ty) == Class::Copy && *mode == Mode::Read => self.value(value, false),
+                    _ if self.copied(&value.ty) && *mode == Mode::Read => self.value(value, false),
                     _ => self.lent(value, *mode == Mode::Mut),
                 };
                 self.hold(&held, value.at);
@@ -623,7 +617,7 @@ impl<'a> Walk<'a> {
         let (mark, pending) = (self.holds.len(), self.pending.len());
         let mut roots: Vec<Vec<Root>> = Vec::new();
         let waits = |cx: &Self, mode: Mode, e: &Ex| match mode {
-            Mode::Read => cx.place(e).filter(|_| cx.class(&e.ty) != Class::Copy),
+            Mode::Read => cx.place(e).filter(|_| !cx.copied(&e.ty)),
             Mode::Mut => cx.place(e),
             Mode::Move => None,
         };
@@ -640,8 +634,7 @@ impl<'a> Walk<'a> {
                 }
                 vec![]
             } else {
-                let found = self.value(e, self.class(&e.ty) != Class::Copy);
-                let found = self.unnamed(e, found);
+                let found = self.value(e, !self.copied(&e.ty));
                 self.hold(&found, e.at);
                 found
             });

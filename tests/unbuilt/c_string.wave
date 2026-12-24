@@ -1,0 +1,3 @@
+// a `string` passed to the C function `puts`
+extern "c" fn puts(s: string) -> i32 needs { ffi }
+fn main() needs { ffi } { _ = puts("a") }

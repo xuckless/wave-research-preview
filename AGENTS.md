@@ -9,10 +9,12 @@ Wave (working name) is a programming language for agents to write and people to 
 |---|---|
 | `SPEC.md` | The language |
 | `src/` | The 0.1 checker and interpreter, in Rust, no dependencies |
-| `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line |
+| `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
+| `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/mutate.py` | Finds checks that no test would miss |
+| `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `proofs/` | Lean proofs of the core rules |
 | `experiments/`, `EVIDENCE.md` | Measurements behind the design |
 
@@ -22,14 +24,16 @@ Wave (working name) is a programming language for agents to write and people to 
 cargo test                          # everything
 cargo run -- check FILE             # check, then run its examples and tests
 cargo run -- run FILE [ARGS]        # check, then run main
+cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
+python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
 ```
 
-## Scope of 0.1
+## Scope
 
-The table "Version 0.1" in `SPEC.md` decides. A feature listed under "Later" is reported as `E0001 not in 0.1`,
-never half-built.
+`SPEC.md`, section "Roadmap", decides which version holds a feature. One of a later version is reported as
+`E0001 not in 0.1`, never half-built.
 
 ## Code style
 

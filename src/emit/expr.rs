@@ -1,0 +1,1217 @@
+//! Expressions. Each is wanted as some type, to keep or to look at. What comes back is C that has no effects and stays
+//! the same for the rest of the statement, so the order of evaluation is the order of the lines.
+
+use super::*;
+
+/// The value operands inside a place, evaluated before the place itself is looked at.
+pub(super) enum Key {
+    /// What a place without a name starts at.
+    Base(String),
+    One(String),
+    Span(String, String),
+}
+
+/// A finished call.
+struct Done {
+    got: Got,
+    /// Whether it failed, what with, and the type of that. `None` for a call that cannot fail.
+    failed: Option<(String, String, Ty)>,
+}
+
+pub(super) fn literal(n: i128) -> String {
+    match n {
+        _ if n == i64::MIN as i128 => "INT64_MIN".into(),
+        _ if n > i64::MAX as i128 => format!("{n}u"),
+        _ if n < 0 => format!("({n})"),
+        _ => n.to_string(),
+    }
+}
+
+/// Written in base 16, which is exact.
+pub(super) fn fraction(x: f64, single: bool) -> String {
+    if x.is_nan() {
+        return "NAN".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "INFINITY".into() } else { "(-INFINITY)".into() };
+    }
+    let (bits, suffix) = (if single { f64::from(x as f32) } else { x }.to_bits(), if single { "f" } else { "" });
+    let (sign, power, digits) = (bits >> 63, (bits >> 52 & 0x7ff) as i64, bits & ((1 << 52) - 1));
+    let (whole, power) = if power == 0 { (0, -1022) } else { (1, power - 1023) };
+    format!("({}0x{whole}.{digits:013x}p{power}{suffix})", if sign == 1 { "-" } else { "" })
+}
+
+/// A value and not a pointer, of a `string` that is never freed.
+fn text(s: &str) -> String {
+    format!("(uint8_t *){}, {}, 0", quoted(s), s.len())
+}
+
+impl<'a> Emit<'a> {
+    // ---- what comes back
+
+    /// Evaluates `e` as a `want`.
+    pub(super) fn value(&mut self, e: &'a Ex, want: &Ty, how: How) -> String {
+        match &e.kind {
+            ExKind::Block(b) => self.block(b, want, how),
+            ExKind::If(c, then, other) => {
+                let c = self.condition(c);
+                let result = self.result(want, how);
+                let (yes, no) = (result.clone(), result.clone());
+                self.either(&c, |cx| cx.inside(then, want, how, &yes), |cx| if let Some(o) = other { cx.arm(o, want, how, &no) });
+                self.arrived(result, want, how)
+            }
+            ExKind::With { binds, value, body, other } => self.with(binds, value, body, other.as_ref(), want, how),
+            ExKind::Match { mode, value, arms } => {
+                let ty = self.real(&value.ty);
+                let taken = if *mode == Mode::Move { How::Own } else { How::Lend(*mode == Mode::Mut) };
+                let v = self.value(value, &ty, taken);
+                self.take(&v);
+                let place = match taken {
+                    How::Own => self.temp(&ty, taken, &v),
+                    How::Lend(mutable) if self.by_pointer(&ty, mutable) => format!("(*{v})"),
+                    How::Lend(_) => v,
+                };
+                let result = self.result(want, how);
+                self.arms(arms, *mode, &place, &ty, want, how, &result);
+                self.arrived(result, want, how)
+            }
+            ExKind::CatchBlock(call, name, body) => {
+                let Done { got, failed } = self.call(call);
+                let Some((failed, error, from)) = failed else { return self.coerce(got, want, how) };
+                let result = self.result(want, how);
+                let (yes, no) = (result.clone(), result.clone());
+                self.either(
+                    &failed,
+                    |cx| cx.scoped(false, |cx| {
+                        let to = cx.local_type(*name);
+                        let error = cx.widened(&error, &from, &to);
+                        cx.bind(*name, &error, cx.scopes.len() - 1);
+                        cx.inside(body, want, how, &yes);
+                    }),
+                    |cx| cx.scoped(how == How::Own, |cx| {
+                        let v = cx.received(got, want, how);
+                        cx.fill(&no, &v);
+                    }),
+                );
+                self.arrived(result, want, how)
+            }
+            ExKind::Str(s) if want.is("str") => format!("TEXT({})", quoted(s)),
+            ExKind::Str(s) if want.is("string") && matches!(how, How::Lend(_)) => {
+                // Lives on after the function, which may hand it back.
+                let name = self.name("text");
+                self.data.push_str(&format!("static string {name} = {{{}}};\n", text(s)));
+                format!("(&{name})")
+            }
+            ExKind::Closure { params, body, .. } => self.closure(params, body, want),
+            ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
+                (Some(f), Ty::Fn(to)) => {
+                    let (name, from) = self.instance(f, &[], &[], false);
+                    let thunk = self.bridge(&from, "", &format!("{name}(depth"), to);
+                    let c = self.c(want);
+                    if to.pointer { thunk } else { format!("(({c}){{{thunk}, 0}})") }
+                }
+                _ => self.refuse(e.at, format!("the C function `{name}` as a value")),
+            },
+            _ => {
+                let got = self.raw(e, how);
+                self.coerce(got, want, how)
+            }
+        }
+    }
+
+    /// Like `value`, for what is stored or passed on. A number leaves the wide arithmetic of a clause here.
+    pub(super) fn stored(&mut self, e: &'a Ex, want: &Ty, how: How) -> String {
+        let v = self.value(e, want, how);
+        self.narrow(v, want, how, e.at)
+    }
+
+    fn narrow(&mut self, v: String, ty: &Ty, how: How, span: Span) -> String {
+        if !self.clause || int_range(ty).is_none() || how == How::Lend(true) || self.state.dead {
+            return v;
+        }
+        let (name, c) = (self.name("n"), self.c(ty));
+        self.line(format!("{c} {name} = fit_{}({v}, {});", number(ty), at(span)));
+        name
+    }
+
+    fn condition(&mut self, e: &'a Ex) -> String {
+        self.value(e, &Ty::named("bool"), How::Lend(false))
+    }
+
+    /// Something to compare or compute with, seen through any box.
+    fn operand(&mut self, e: &'a Ex) -> (String, Ty) {
+        let ty = peel(&self.real(&e.ty)).clone();
+        (self.value(e, &ty, How::Lend(false)), ty)
+    }
+
+    /// A new variable that holds `v`.
+    fn temp(&mut self, ty: &Ty, how: How, v: &str) -> String {
+        let (name, c) = (self.name("v"), self.variable_type(ty, how));
+        self.line(format!("{c} {name} = {v};"));
+        name
+    }
+
+    /// Notes that the variable `c` holds something to free until somebody takes it.
+    pub(super) fn own(&mut self, c: &str, ty: &Ty) {
+        if !self.state.dead && self.needs_drop(ty) {
+            self.state.live.push(true);
+            let live = Some(self.state.live.len() - 1);
+            self.scopes.last_mut().unwrap().slots.push(Slot { c: c.into(), ty: ty.clone(), live });
+        }
+    }
+
+    /// Whoever asked for the value `c` now frees it.
+    pub(super) fn take(&mut self, c: &str) {
+        let known = self.locals.len();
+        let hit = self.scopes.iter().rev().flat_map(|s| s.slots.iter().rev()).find(|s| s.c == c).and_then(|s| s.live);
+        if let Some(l) = hit.filter(|l| *l >= known) {
+            self.state.live[l] = false;
+        }
+    }
+
+    /// Gives a value a place until its statement ends, and returns a pointer to it.
+    fn keep(&mut self, v: &str, ty: &Ty) -> String {
+        self.take(v);
+        let (name, c) = (self.name("kept"), self.c(ty));
+        self.line(format!("{name} = {v};"));
+        let drops = self.needs_drop(ty);
+        let scope = self.scopes.iter_mut().rev().find(|s| s.statement).unwrap();
+        scope.ahead.push_str(&format!("{c} {name} = {{0}};\n"));
+        if drops {
+            scope.slots.push(Slot { c: name.clone(), ty: ty.clone(), live: None });
+        }
+        format!("(&{name})")
+    }
+
+    fn owned(&mut self, ty: Ty, v: &str) -> Got {
+        let c = self.temp(&ty, How::Own, v);
+        self.own(&c, &ty);
+        Got { c, ty, form: Form::Owned }
+    }
+
+    /// What a variable filled in as `how` holds.
+    fn seen(&self, c: String, ty: Ty, how: How) -> Got {
+        let form = match how {
+            How::Own => Form::Owned,
+            How::Lend(mutable) => if self.by_pointer(peel_maybe(&ty).unwrap_or(&ty), mutable) { Form::Pointer } else { Form::Value },
+        };
+        Got { c, ty, form }
+    }
+
+    fn pointer(&mut self, got: Got) -> String {
+        match got.form {
+            Form::Pointer => got.c,
+            Form::Owned | Form::Value => self.keep(&got.c, &got.ty),
+        }
+    }
+
+    /// Like `coerce`, for the result of a call, which nobody owns yet.
+    fn received(&mut self, got: Got, want: &Ty, how: How) -> String {
+        if let Form::Owned = got.form {
+            self.own(&got.c, &got.ty);
+        }
+        self.coerce(got, want, how)
+    }
+
+    /// Takes the implicit steps from one type to another: into a box, to a view, or to one of several errors.
+    fn coerce(&mut self, got: Got, want: &Ty, how: How) -> String {
+        if self.state.dead || want.is("unit") || *want == Ty::Never || got.ty == Ty::Never {
+            return "0".into();
+        }
+        if let Some(inner) = peel_maybe(want) {
+            let How::Lend(mutable) = how else { unreachable!("a lent result is not kept") };
+            return match got.form {
+                Form::Pointer if !self.by_pointer(inner, mutable) => {
+                    let name = self.temp(want, how, "{0}");
+                    self.line(format!("if ({}) {name}.tag = 1, {name}.as.v1._0 = *{};", got.c, got.c));
+                    name
+                }
+                _ => got.c,
+            };
+        }
+        if got.ty == *want {
+            return match (how, &got.form) {
+                (How::Own, Form::Pointer) => {
+                    let copy = self.copy_of(want, &got.c);
+                    self.owned(want.clone(), &copy).c
+                }
+                (How::Lend(mutable), _) if self.by_pointer(want, mutable) => self.pointer(got),
+                (How::Lend(_), Form::Pointer) => self.temp(want, how, &format!("*{}", got.c)),
+                (How::Own, Form::Owned | Form::Value) | (How::Lend(_), Form::Owned | Form::Value) => got.c,
+            };
+        }
+        match (&got.ty, want) {
+            (Ty::Fn(from), Ty::Fn(to)) => {
+                let (from, c) = (from.clone(), self.c(&got.ty));
+                let call = if from.pointer { "f(0, depth" } else { "f.call(f.env, depth" };
+                let thunk = self.bridge(&Signature::of_type(&from), &format!("{c} f = *({c} *)env; "), call, to);
+                let env = self.pointer(got);
+                let c = self.c(want);
+                format!("(({c}){{{thunk}, {env}}})")
+            }
+            (Ty::Named(n, inner), _) if n == "box" => {
+                let inner = inner[0].clone();
+                let got = match (how, got.form) {
+                    (How::Own, Form::Owned) => {
+                        self.take(&got.c);
+                        let v = self.owned(inner, &format!("*{}", got.c));
+                        self.line(format!("wave_free({});", got.c));
+                        v
+                    }
+                    (_, form) => {
+                        let p = self.pointer(Got { form, ..got });
+                        let c = self.temp(&reference(&inner), How::Own, &format!("*{p}"));
+                        Got { c, ty: inner, form: Form::Pointer }
+                    }
+                };
+                self.coerce(got, want, how)
+            }
+            (_, Ty::Named(n, _)) if n == "one_of" => {
+                let from = got.ty.clone();
+                let v = self.coerce(got, &from, How::Own);
+                self.take(&v);
+                let v = self.widened(&v, &from, want);
+                let got = self.owned(want.clone(), &v);
+                self.coerce(got, want, how)
+            }
+            (from, Ty::Named(n, _)) if n == "str" || n == "slice" => {
+                let view = match from {
+                    Ty::Named(_, args) if from.is("array") => |p: &str, args: &[Ty]| format!("{{{p}->at, {}}}", args[1]),
+                    _ => |p: &str, _: &[Ty]| format!("{{{p}->data, {p}->len}}"),
+                };
+                let args = if let Ty::Named(_, args) = from { args.clone() } else { vec![] };
+                let p = self.pointer(got);
+                let view = view(&p, &args);
+                self.temp(want, how, &view)
+            }
+            (from, _) => unreachable!("no step from `{from}` to `{want}`"),
+        }
+    }
+
+    /// An error as one of several that a caller may see.
+    pub(super) fn widened(&mut self, v: &str, from: &Ty, to: &Ty) -> String {
+        let Ty::Named(n, all) = to else { return v.into() };
+        if from == to || n != "one_of" || self.state.dead {
+            return v.into();
+        }
+        let c = self.c(to);
+        let place = |t: &Ty| all.iter().position(|a| a == t).expect("the checker listed every error");
+        match from {
+            Ty::Named(n, some) if n == "one_of" => {
+                let w = self.temp(to, How::Own, "{0}");
+                let steps: Vec<String> = some.iter().enumerate().map(|(i, t)| format!("if ({v}.tag == {i}) {w} = ({c}){{.tag = {k}, .as.e{k} = {v}.as.e{i}}};", k = place(t))).collect();
+                self.line(steps.join("\n"));
+                w
+            }
+            _ => format!("(({c}){{.tag = {k}, .as.e{k} = {v}}})", k = place(from)),
+        }
+    }
+
+    /// A function of type `to` that passes its arguments on to `call`.
+    fn bridge(&mut self, from: &Signature, first: &str, call: &str, to: &FnTy) -> String {
+        let s = Signature::of_type(to);
+        let key = format!("bridge {first}{call} {to:?}");
+        if let Some(name) = self.instances.get(&key) {
+            return name.clone();
+        }
+        let name = self.name("bridge");
+        self.instances.insert(key, name.clone());
+        let types: Vec<String> = s.params.clone().iter().flat_map(|(mode, ty)| self.param_types(*mode, ty)).collect();
+        let list: String = types.iter().enumerate().map(|(i, t)| format!(", {t} p{i}")).collect();
+        let args: String = (0..types.len()).map(|i| format!(", p{i}")).collect();
+        let (given, wanted) = (self.out_type(from), self.out_type(&s));
+        let (given, wanted) = (self.c(&given), self.c(&wanted));
+        let ((), code) = self.nested(|cx| {
+            let before = std::mem::take(&mut cx.state);
+            cx.line(format!("{given} r = {call}{args});"));
+            if given == wanted {
+                cx.line("return r;".into());
+            } else if from.err == Ty::Never {
+                cx.line(format!("return ({wanted}){{.ok = r}};"));
+            } else {
+                cx.line(format!("if (!r.failed) return ({wanted}){{.ok = r.ok}};"));
+                let error = cx.widened("r.err", &from.err, &s.err);
+                cx.line(format!("return ({wanted}){{.err = {error}, .failed = true}};"));
+            }
+            cx.state = before;
+        });
+        self.function(&format!("static {wanted} {name}(void *env, int64_t depth{list})"), &format!("(void)env;\n{first}{code}"));
+        name
+    }
+
+    // ---- places
+
+    /// Evaluates the value operands inside a place, in order.
+    pub(super) fn keys(&mut self, e: &'a Ex, mutable: bool, out: &mut Vec<Key>) {
+        match &e.kind {
+            ExKind::Local(_) => {}
+            ExKind::Field(b, _) => self.keys(b, mutable, out),
+            ExKind::Index(b, k) => {
+                self.keys(b, mutable, out);
+                let key = match &k.kind {
+                    ExKind::Range(a, b) => {
+                        let a = self.operand(a).0;
+                        Key::Span(a, self.operand(b).0)
+                    }
+                    _ => Key::One(self.operand(k).0),
+                };
+                out.push(key);
+            }
+            _ => {
+                let ty = self.real(&e.ty);
+                let v = self.value(e, &ty, How::Lend(mutable));
+                out.push(Key::Base(if self.by_pointer(&ty, mutable) { format!("(*{v})") } else { v }));
+            }
+        }
+    }
+
+    /// Checks the way to a place, and returns it as a C lvalue with its type.
+    pub(super) fn resolve(&mut self, e: &'a Ex, keys: &mut std::vec::IntoIter<Key>) -> (String, Ty) {
+        let real = self.real(&e.ty);
+        match &e.kind {
+            ExKind::Local(i) => (self.local(*i), self.local_type(*i)),
+            ExKind::Field(b, k) => {
+                let (base, ty) = self.opened(b, keys);
+                let name = self.w.fields(&ty).unwrap().swap_remove(*k).0;
+                (format!("{base}.f_{name}"), real)
+            }
+            ExKind::Index(b, _) => {
+                let (base, ty) = self.opened(b, keys);
+                let key = keys.next().unwrap();
+                (self.element(&base, &ty, key, &real, e.at), real)
+            }
+            _ => match keys.next() {
+                Some(Key::Base(place)) => (place, real),
+                _ => unreachable!("a place starts with a value"),
+            },
+        }
+    }
+
+    fn opened(&mut self, e: &'a Ex, keys: &mut std::vec::IntoIter<Key>) -> (String, Ty) {
+        let (mut place, mut ty) = self.resolve(e, keys);
+        while let Ty::Named(n, args) = &ty {
+            if n != "box" {
+                break;
+            }
+            (place, ty) = (format!("(*{place})"), args[0].clone());
+        }
+        (place, ty)
+    }
+
+    fn element(&mut self, base: &str, ty: &Ty, key: Key, result: &Ty, span: Span) -> String {
+        let at = at(span);
+        let Ty::Named(kind, args) = ty else { unreachable!("something with elements") };
+        let (data, len) = if kind == "array" { (format!("{base}.at"), args[1].to_string()) } else { (format!("{base}.data"), format!("{base}.len")) };
+        match (kind.as_str(), key) {
+            ("pool", Key::One(h)) => {
+                let live = self.is_live(base, ty, &h);
+                self.line(format!("if (UNLIKELY(!{live})) trap_stale({at});"));
+                format!("{data}[{h}.index].value")
+            }
+            ("store", Key::One(k)) => {
+                self.line(format!("id_in({k}, {len}, {at});"));
+                format!("{data}[{k}]")
+            }
+            (_, Key::One(k)) => {
+                self.line(format!("{}({k}, {len}, {at});", if self.clause { "index_wide" } else { "index_in" }));
+                format!("{data}[{}{k}]", if self.clause { "(int64_t)" } else { "" })
+            }
+            ("string" | "str", Key::Span(a, b)) => {
+                let whole = if kind == "str" { base.to_string() } else { format!("str_of({base})") };
+                self.temp(result, How::Lend(false), &format!("text_in({whole}, {a}, {b}, {at})"))
+            }
+            (_, Key::Span(a, b)) => {
+                self.line(format!("range_in({a}, {b}, {len}, {at});"));
+                self.temp(result, How::Lend(false), &format!("{{{data} + (int64_t){a}, (int64_t){b} - (int64_t){a}}}"))
+            }
+            (_, Key::Base(_)) => unreachable!("an index"),
+        }
+    }
+
+    fn is_live(&mut self, base: &str, ty: &Ty, handle: &str) -> String {
+        format!("{}_is_live(&{base}, {handle})", self.c(ty))
+    }
+
+    /// A place as something lent.
+    fn lent(&self, place: String, ty: Ty) -> Got {
+        if self.is_view(&ty) { Got { c: place, ty, form: Form::Value } } else { Got { c: format!("(&{place})"), ty, form: Form::Pointer } }
+    }
+
+    // ---- everything else
+
+    fn raw(&mut self, e: &'a Ex, how: How) -> Got {
+        let ty = self.real(&e.ty);
+        let small = |c: String, ty: Ty| Got { c, ty, form: Form::Value };
+        match &e.kind {
+            ExKind::Bad => unreachable!("only checked programs are compiled"),
+            ExKind::Dyn(_) => unreachable!("refused before anything is written"),
+            ExKind::Unit => small("0".into(), ty),
+            ExKind::Int(n) => small(literal(*n), ty),
+            ExKind::Float(x) => small(fraction(*x, ty.is("f32")), ty),
+            ExKind::Bool(b) => small(b.to_string(), ty),
+            ExKind::Str(s) => Got { c: format!("((string){{{}}})", text(s)), ty, form: Form::Owned },
+            ExKind::Join(parts) => {
+                let out = self.owned(ty, "string_empty");
+                for p in parts {
+                    if let ExKind::Str(s) = &p.kind {
+                        self.line(format!("string_add(&{}, {}, {});", out.c, quoted(s), s.len()));
+                        continue;
+                    }
+                    let ty = self.real(&p.ty);
+                    let v = self.value(p, &ty, How::Lend(false));
+                    self.show(&out.c, &v, &ty);
+                }
+                out
+            }
+            ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..) => {
+                let mut keys = vec![];
+                self.keys(e, how == How::Lend(true), &mut keys);
+                let (place, ty) = self.resolve(e, &mut keys.into_iter());
+                self.lent(place, ty)
+            }
+            ExKind::Const(name) => self.constant(name, e.at),
+            ExKind::Range(..) => small(self.refuse(e.at, "a range that is kept".into()), Ty::Never),
+            ExKind::Call { .. } => {
+                let Done { got, .. } = self.call(e);
+                if let Form::Owned = got.form {
+                    self.own(&got.c, &got.ty);
+                }
+                got
+            }
+            ExKind::Try(call) => {
+                let Done { got, failed } = self.call(call);
+                if let (Some((failed, error, from)), false) = (failed, self.state.dead) {
+                    let before = self.state.clone();
+                    let ((), code) = self.nested(|cx| cx.fail_with(&error, &from));
+                    self.state = before;
+                    self.line(format!("if (UNLIKELY({failed})) {{\n{code}}}"));
+                }
+                if let Form::Owned = got.form {
+                    self.own(&got.c, &got.ty);
+                }
+                got
+            }
+            ExKind::CatchResult(call) => {
+                let Ty::Named(_, parts) = &ty else { unreachable!("a result") };
+                let Done { got, failed } = self.call(call);
+                let result = self.temp(&ty, How::Own, "{0}");
+                let ok = result.clone();
+                let good = |cx: &mut Self| cx.scoped(true, |cx| {
+                    let v = cx.received(got, &parts[0], How::Own);
+                    cx.fill(&format!("{ok}.as.v0._0"), &v);
+                });
+                match failed {
+                    None => good(self),
+                    Some((failed, error, from)) => {
+                        let bad = |cx: &mut Self| cx.scoped(true, |cx| {
+                            let error = cx.widened(&error, &from, &parts[1]);
+                            cx.line(format!("{ok}.tag = 1, {ok}.as.v1._0 = {error};"));
+                        });
+                        self.either(&failed, bad, good);
+                    }
+                }
+                self.own(&result, &ty);
+                Got { c: result, ty, form: Form::Owned }
+            }
+            ExKind::Struct(parts) => {
+                let fields = self.w.fields(&ty).unwrap();
+                let parts = self.parts(parts, fields.iter().map(|f| self.real(&f.1)).collect());
+                let parts: Vec<String> = fields.iter().zip(parts).map(|(f, v)| format!(".f_{} = {v}", f.0)).collect();
+                self.owned(ty, &format!("{{{}}}", if parts.is_empty() { "0".into() } else { parts.join(", ") }))
+            }
+            ExKind::Variant(i, parts) => {
+                let types = self.w.variants(&ty).swap_remove(*i).3.iter().map(|t| self.real(t)).collect();
+                let parts = self.parts(parts, types);
+                let parts = if parts.is_empty() { String::new() } else { format!(", .as.v{i} = {{{}}}", parts.join(", ")) };
+                self.owned(ty, &format!("{{.tag = {i}{parts}}}"))
+            }
+            ExKind::Array(parts) => {
+                let Ty::Named(_, args) = &ty else { unreachable!("an array") };
+                let parts = self.parts(parts, vec![args[0].clone(); parts.len()]);
+                self.owned(ty, &if parts.is_empty() { "{0}".into() } else { format!("{{{{{}}}}}", parts.join(", ")) })
+            }
+            ExKind::SomeRef(p) => {
+                let How::Lend(mutable) = how else { unreachable!("a reference is only lent") };
+                let inner = peel_maybe(&ty).unwrap().clone();
+                let v = self.value(p, &inner, how);
+                let got = self.seen(v, ty, How::Lend(mutable));
+                match got.form {
+                    Form::Pointer => got,
+                    Form::Owned | Form::Value => Got { c: self.temp(&got.ty, how, &format!("{{.tag = 1, .as.v1._0 = {}}}", got.c)), ..got },
+                }
+            }
+            ExKind::NoRef => {
+                let got = self.seen("0".into(), ty, how);
+                if let Form::Pointer = got.form { got } else { Got { c: self.temp(&got.ty, how, "{0}"), ..got } }
+            }
+            ExKind::MutRef(p) => {
+                let v = self.value(p, &ty, How::Lend(true));
+                self.seen(v, ty, How::Lend(true))
+            }
+            ExKind::Neg(a) => {
+                let (v, ty) = self.operand(a);
+                let c = if is_float(&ty) { format!("-{v}") } else { format!("neg_{}({v}, {})", self.width(&ty), at(e.at)) };
+                small(self.temp(&ty, How::Lend(false), &c), ty)
+            }
+            ExKind::Not(a) => small(format!("(!{})", self.condition(a)), ty),
+            ExKind::BitNot(a) => {
+                let (v, ty) = self.operand(a);
+                small(if ty.is("bool") { format!("(!{v})") } else { format!("(({})~{v})", self.c(&ty)) }, ty)
+            }
+            ExKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                let a = self.condition(a);
+                let result = self.name("b");
+                self.line(format!("bool {result} = {a};"));
+                let cond = if *op == BinOp::And { result.clone() } else { format!("!{result}") };
+                self.either(&cond, |cx| cx.arm(b, &ty, How::Own, &result), |_| {});
+                small(result, ty)
+            }
+            ExKind::Binary(op, a, b) if compares(*op) => small(self.sides(*op, a, b).0, ty),
+            ExKind::Binary(op, a, b) => {
+                let (a, ty) = self.operand(a);
+                let b = self.operand(b).0;
+                small(self.arithmetic(*op, &a, &b, &ty, e.at), ty)
+            }
+            ExKind::Convert(a) => {
+                let (v, from) = self.operand(a);
+                let (c, whole) = (self.c(&ty), int_range(&ty));
+                let v = match (int_range(&from), whole) {
+                    (Some((lo, hi)), Some((least, most))) if self.clause || lo < least || hi > most => format!("fit_{}({v}, {})", number(&ty), at(e.at)),
+                    // Through the larger type first, as the interpreter does.
+                    (Some(_), None) => format!("({c})(double){v}"),
+                    (None, Some(_)) => format!("from_float_{}({v}, {})", number(&ty), at(e.at)),
+                    (Some(_), Some(_)) | (None, None) => format!("({c}){v}"),
+                };
+                small(self.temp(&ty, How::Lend(false), &v), ty)
+            }
+            ExKind::Quant { all, bind, range, body } => {
+                let ExKind::Range(a, b) = &range.kind else { return small(self.refuse(range.at, "a range that is kept".into()), Ty::Never) };
+                let of = self.real(&a.ty);
+                let (a, b) = (self.value(a, &of, How::Own), self.value(b, &of, How::Own));
+                let (i, holds) = (self.name("i"), self.name("holds"));
+                self.line(format!("bool {holds} = {all};"));
+                let before = self.state.clone();
+                let ((), code) = self.nested(|cx| cx.scoped(false, |cx| {
+                    cx.bind(*bind, &i, cx.scopes.len() - 1);
+                    let v = cx.block(body, &ty, How::Own);
+                    cx.line(format!("{holds} = {v};"));
+                }));
+                self.state = before;
+                // The first one that decides ends it.
+                self.braces(&format!("for (big {i} = {a}, end = {b}; {holds} == {all} && {i} < end; {i}++) "), code);
+                small(holds, ty)
+            }
+            ExKind::Truncate(a) => {
+                let v = self.operand(a).0;
+                small(format!("(({}){v})", self.c(&ty)), ty)
+            }
+            ExKind::Box(a) => {
+                let Ty::Named(_, inner) = &ty else { unreachable!("a box") };
+                let v = self.stored(a, &inner[0], How::Own);
+                let (b, c) = (self.name("box"), self.c(&ty));
+                self.take(&v);
+                self.line(format!("{c} {b} = wave_alloc(1, sizeof *{b});\n*{b} = {v};"));
+                self.own(&b, &ty);
+                Got { c: b, ty, form: Form::Owned }
+            }
+            ExKind::Copy(a) => {
+                let ty = self.real(&a.ty);
+                let v = self.value(a, &ty, How::Lend(false));
+                self.copied(&v, &ty)
+            }
+            ExKind::Move(a) => {
+                let ExKind::Local(i) = a.kind else { unreachable!("only a local is moved") };
+                if !self.bodies.last().unwrap().vars.contains_key(&i) {
+                    return small(self.refuse(e.at, format!("`move {}` from around a closure", self.locals[i].name)), Ty::Never);
+                }
+                let (v, ty) = (self.local(i), self.local_type(i));
+                let got = self.owned(ty, &v);
+                self.state.live[i] = false;
+                got
+            }
+            ExKind::Old(a) => {
+                let (name, ty) = self.olds[&(&**a as *const Ex)].clone();
+                if int_range(&ty).is_some() { small(name, ty) } else { self.lent(name, ty) }
+            }
+            ExKind::Return(v) => {
+                let Signature { ret, how, .. } = self.bodies.last().unwrap().sig.clone();
+                let v = v.as_ref().map_or("0".into(), |v| self.stored(v, &ret, how));
+                self.give(&v);
+                self.exit(Exit::Normal, self.bodies.last().unwrap().base, "goto leave;");
+                small("0".into(), Ty::Never)
+            }
+            ExKind::Fail(v) => {
+                let from = self.real(&v.ty);
+                let v = self.stored(v, &from, How::Own);
+                self.fail_with(&v, &from);
+                small("0".into(), Ty::Never)
+            }
+            ExKind::Break | ExKind::Continue => {
+                let depth = *self.bodies.last().unwrap().loops.last().expect("the checker keeps these in loops");
+                self.exit(Exit::Normal, depth, if matches!(e.kind, ExKind::Break) { "break;" } else { "continue;" });
+                small("0".into(), Ty::Never)
+            }
+            ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..) | ExKind::Closure { .. } | ExKind::FnName(_) => {
+                let v = self.value(e, &ty, how);
+                self.seen(v, ty, how)
+            }
+        }
+    }
+
+    /// The parts of a new value, each taken over by it.
+    fn parts(&mut self, parts: &'a [Ex], types: Vec<Ty>) -> Vec<String> {
+        let out: Vec<String> = parts.iter().zip(types).map(|(p, ty)| self.stored(p, &ty, How::Own)).collect();
+        out.iter().for_each(|v| self.take(v));
+        out
+    }
+
+    /// An owned copy of something lent. A view is copied into what it views.
+    pub(super) fn copied(&mut self, v: &str, ty: &Ty) -> Got {
+        match ty {
+            Ty::Named(n, _) if n == "str" => self.owned(Ty::named("string"), &format!("string_copy({v})")),
+            Ty::Named(n, args) if n == "slice" => {
+                let list = Ty::of("vec", args[0].clone());
+                let (c, copy) = (self.c(&list), self.glue(Glue::Copy, &list));
+                self.owned(list, &format!("{copy}(&({c}){{{v}.data, {v}.len, 0}})"))
+            }
+            _ if self.by_pointer(ty, false) => {
+                let copy = self.copy_of(ty, v);
+                self.owned(ty.clone(), &copy)
+            }
+            _ => Got { c: v.into(), ty: ty.clone(), form: Form::Value },
+        }
+    }
+
+    /// The name of a number type in the runtime. Inside a clause whole numbers are all `big`.
+    pub(super) fn width<'t>(&self, ty: &'t Ty) -> &'t str {
+        if self.clause && int_range(ty).is_some() { "big" } else { number(ty) }
+    }
+
+    pub(super) fn arithmetic(&mut self, op: BinOp, a: &str, b: &str, ty: &Ty, span: Span) -> String {
+        let (n, wide, at) = (number(ty), self.width(ty), at(span));
+        let plain = |sign: &str| if is_float(ty) || ty.is("bool") { format!("{a} {sign} {b}") } else { format!("({})({a} {sign} {b})", if self.clause { "big" } else { "int64_t" }) };
+        let call = |name: &str| if is_float(ty) {
+            format!("{a} {} {b}", match name { "add" => "+", "sub" => "-", "mul" => "*", _ => "/" })
+        } else {
+            format!("{name}_{wide}({a}, {b}, {at})")
+        };
+        let v = match op {
+            BinOp::Add => call("add"),
+            BinOp::Sub => call("sub"),
+            BinOp::Mul => call("mul"),
+            BinOp::Div => call("div"),
+            BinOp::Rem if self.clause => format!("rem_big({a}, {b}, {}, {at})", literal(int_range(ty).unwrap().0)),
+            BinOp::Rem => call("rem"),
+            BinOp::Shr if self.clause => format!("shr_big({a}, {b}, {}, {at})", n[1..].parse::<u8>().unwrap()),
+            BinOp::Shl | BinOp::Shr => format!("{}_{n}({a}, {b}, {at})", if op == BinOp::Shl { "shl" } else { "shr" }),
+            BinOp::AddWrap => format!("add_wrap_{n}({a}, {b})"),
+            BinOp::SubWrap => format!("sub_wrap_{n}({a}, {b})"),
+            BinOp::MulWrap => format!("mul_wrap_{n}({a}, {b})"),
+            BinOp::BitAnd => plain("&"),
+            BinOp::BitOr => plain("|"),
+            BinOp::BitXor => plain("^"),
+            BinOp::And | BinOp::Or | BinOp::Range | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => unreachable!("not arithmetic"),
+        };
+        self.temp(ty, How::Lend(false), &v)
+    }
+
+    /// A comparison: whether it holds, both sides, and the type they were compared as.
+    pub(super) fn sides(&mut self, op: BinOp, a: &'a Ex, b: &'a Ex) -> (String, String, String, Ty) {
+        let (x, y) = (peel(&self.real(&a.ty)).clone(), peel(&self.real(&b.ty)).clone());
+        // Text and lists compare as views when either side is one.
+        let ty = if x == Ty::Never || y.is("str") || y.is("slice") { y } else { x };
+        let (a, b) = (self.value(a, &ty, How::Lend(false)), self.value(b, &ty, How::Lend(false)));
+        let sign = match op {
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            _ => ">=",
+        };
+        let holds = if self.state.dead {
+            "false".into()
+        } else if self.is_scalar(&ty) {
+            format!("({a} {sign} {b})")
+        } else {
+            let (p, q) = (self.address(&a, &ty), self.address(&b, &ty));
+            match op {
+                BinOp::Eq => format!("{}({p}, {q})", self.glue(Glue::Eq, &ty)),
+                BinOp::Ne => format!("(!{}({p}, {q}))", self.glue(Glue::Eq, &ty)),
+                _ => format!("({}({p}, {q}) {sign} 0)", self.glue(Glue::Order, &ty)),
+            }
+        };
+        // Computed once, since the sides may be shown afterwards.
+        let holds = self.temp(&Ty::named("bool"), How::Own, &holds);
+        (holds, a, b, ty)
+    }
+
+    /// A pointer to something lent as `v`.
+    pub(super) fn address(&mut self, v: &str, ty: &Ty) -> String {
+        if self.by_pointer(ty, false) { v.into() } else { format!("(&{})", self.temp(ty, How::Own, v)) }
+    }
+
+    /// Adds what a lent `v` looks like to the text `out`.
+    pub(super) fn show(&mut self, out: &str, v: &str, ty: &Ty) {
+        if self.clause && int_range(ty).is_some() {
+            return self.line(format!("show_big(&{out}, {v});"));
+        }
+        if !self.state.dead {
+            let (show, p) = (self.glue(Glue::Show, ty), self.address(v, ty));
+            self.line(format!("{show}(&{out}, {p});"));
+        }
+    }
+
+    // ---- with and match
+
+    #[allow(clippy::too_many_arguments)]
+    fn with(&mut self, binds: &'a [usize], value: &'a Ex, body: &'a Block, other: Option<&'a Block>, want: &Ty, how: How) -> String {
+        let mutable = binds.iter().any(|b| self.bound(*b) == How::Lend(true));
+        let ty = self.real(&value.ty);
+        let (cond, opened): (Option<String>, Vec<Got>) = match (&value.kind, &ty) {
+            (ExKind::Index(base, key), _) if other.is_some() => {
+                let mut keys = vec![];
+                self.keys(base, mutable, &mut keys);
+                let h = self.operand(key).0;
+                let (base, pool) = self.opened(base, &mut keys.into_iter());
+                let live = self.is_live(&base, &pool, &h);
+                (Some(live), vec![self.lent(format!("{base}.data[{h}.index].value"), ty)])
+            }
+            (_, Ty::Named(n, args)) if n == "maybe" => {
+                let Got { c, form, .. } = self.raw(value, How::Lend(mutable));
+                let inner = args[0].clone();
+                match form {
+                    Form::Pointer => (Some(c.clone()), vec![Got { c, ty: inner, form }]),
+                    Form::Owned | Form::Value => (Some(format!("{c}.tag")), vec![Got { c: format!("{c}.as.v1._0"), ty: inner, form: Form::Value }]),
+                }
+            }
+            (_, Ty::Named(n, args)) if n == "two" => {
+                let c = self.raw(value, How::Lend(mutable)).c;
+                if other.is_none() {
+                    self.line(format!("if (UNLIKELY(!{c}.a)) wave_trap({}, \"`pair` was given the same element twice\");", at(value.at)));
+                }
+                let one = |part: &str| Got { c: format!("{c}.{part}"), ty: args[0].clone(), form: Form::Pointer };
+                (other.map(|_| format!("{c}.a")), vec![one("a"), one("b")])
+            }
+            _ => {
+                let how = How::Lend(mutable);
+                let v = self.value(value, &ty, how);
+                (None, vec![self.seen(v, ty, how)])
+            }
+        };
+        let result = self.result(want, how);
+        let (yes, no) = (result.clone(), result.clone());
+        let inside = |cx: &mut Self| cx.scoped(false, |cx| {
+            for (b, got) in binds.iter().zip(opened) {
+                let (ty, how) = (cx.local_type(*b), cx.bound(*b));
+                let v = cx.coerce(got, &ty, how);
+                cx.bind(*b, &v, cx.scopes.len() - 1);
+            }
+            cx.inside(body, want, how, &yes);
+        });
+        match cond {
+            Some(cond) => self.either(&cond, inside, |cx| cx.inside(other.expect("absent without `else`"), want, how, &no)),
+            None => {
+                let ((), code) = self.nested(inside);
+                self.braces("", code);
+            }
+        }
+        self.arrived(result, want, how)
+    }
+
+    /// Tries the arms in turn. The checker made sure that one matches, so the last needs no test.
+    #[allow(clippy::too_many_arguments)]
+    fn arms(&mut self, arms: &'a [Arm], mode: Mode, place: &str, ty: &Ty, want: &Ty, how: How, result: &str) {
+        let Some((arm, rest)) = arms.split_first() else { return };
+        let tests: Option<Vec<String>> = arm.patterns.iter().map(|p| self.test(p, place, ty)).collect();
+        let hit = |cx: &mut Self| cx.scoped(false, |cx| {
+            cx.open(&arm.patterns, mode, place, ty);
+            cx.arm(&arm.body, want, how, result);
+        });
+        match tests {
+            Some(tests) if !rest.is_empty() => {
+                let cond = tests.join(" || ");
+                self.either(&cond, hit, |cx| cx.arms(rest, mode, place, ty, want, how, result));
+            }
+            _ => {
+                let ((), code) = self.nested(hit);
+                self.braces("", code);
+            }
+        }
+    }
+
+    /// The places and types of a variant's parts, and the test that this is the variant.
+    fn variant(&mut self, owner: &str, i: usize, place: &str, ty: &Ty) -> (String, Vec<(String, Ty)>) {
+        let (test, place, ty) = match ty {
+            Ty::Named(n, all) if n == "one_of" => {
+                let k = all.iter().position(|t| t.is(owner)).unwrap();
+                let inside = format!("{place}.as.e{k}");
+                (format!("{place}.tag == {k} && {inside}.tag == {i}"), inside, all[k].clone())
+            }
+            _ => (format!("{place}.tag == {i}"), place.to_string(), ty.clone()),
+        };
+        let types = self.w.variants(&ty).swap_remove(i).3;
+        (test, types.iter().enumerate().map(|(k, t)| (format!("{place}.as.v{i}._{k}"), self.real(t))).collect())
+    }
+
+    /// Whether the value at `place` matches, or `None` when every value does.
+    fn test(&mut self, p: &Pat, place: &str, ty: &Ty) -> Option<String> {
+        if let Ty::Named(n, inner) = ty {
+            if n == "box" {
+                return self.test(p, &format!("(*{place})"), &inner[0]);
+            }
+        }
+        match p {
+            Pat::Any | Pat::Bind(_) => None,
+            Pat::Int(n) => Some(format!("{place} == {}", literal(*n))),
+            Pat::Bool(b) => Some(format!("{place} == {b}")),
+            Pat::Str(s) => Some(format!("str_eq({}, TEXT({}))", if ty.is("str") { place.to_string() } else { format!("str_of({place})") }, quoted(s))),
+            Pat::Variant(owner, i, parts) => {
+                let (test, places) = self.variant(owner, *i, place, ty);
+                let inner = parts.iter().zip(places).filter_map(|(p, (place, ty))| self.test(p, &place, &ty));
+                Some(format!("({})", [test].into_iter().chain(inner).collect::<Vec<_>>().join(" && ")))
+            }
+        }
+    }
+
+    /// Gives the names in a pattern that matched their values. Alternatives bind the same names.
+    fn open(&mut self, patterns: &'a [Pat], mode: Mode, place: &str, ty: &Ty) {
+        let scope = self.scopes.len() - 1;
+        let split = |cx: &mut Self, p: &Pat| {
+            let (mut found, mut boxes) = (vec![], vec![]);
+            cx.split(p, mode, place, ty, &mut found, &mut boxes);
+            // A box is freed after what it held was taken, and an inner one before the outer.
+            (found, boxes.iter().rev().map(|b| format!("wave_free({b});\n")).collect::<String>())
+        };
+        if let [p] = patterns {
+            let (found, frees) = split(self, p);
+            found.iter().for_each(|(i, v)| self.bind(*i, v, scope));
+            return self.line(frees);
+        }
+        let mut names: Vec<(usize, String)> = vec![];
+        let mut chain = String::new();
+        for (k, p) in patterns.iter().enumerate() {
+            let ((), code) = self.nested(|cx| {
+                let (found, frees) = split(cx, p);
+                for (i, v) in found {
+                    let var = format!("{}_{i}", cx.locals[i].name);
+                    cx.line(format!("{var} = {v};"));
+                    if k == 0 {
+                        names.push((i, var));
+                    }
+                }
+                cx.line(frees);
+            });
+            let test = self.test(p, place, ty).filter(|_| k + 1 < patterns.len()).map_or(String::new(), |t| format!("if ({t}) "));
+            chain.push_str(&format!("{}{test}{{\n{code}}}", if k > 0 { " else " } else { "" }));
+            if test.is_empty() {
+                break;
+            }
+        }
+        for (i, var) in names {
+            let (ty, how) = (self.local_type(i), self.bound(i));
+            let c = self.variable_type(&ty, how);
+            self.line(format!("{c} {var};"));
+            self.born(i, var, scope);
+        }
+        self.line(chain);
+    }
+
+    fn split(&mut self, p: &Pat, mode: Mode, place: &str, ty: &Ty, found: &mut Vec<(usize, String)>, boxes: &mut Vec<String>) {
+        if let (Ty::Named(n, inner), false) = (ty, matches!(p, Pat::Any)) {
+            if n == "box" {
+                if mode == Mode::Move {
+                    boxes.push(place.into());
+                }
+                return self.split(p, mode, &format!("(*{place})"), &inner[0], found, boxes);
+            }
+        }
+        match p {
+            Pat::Bind(i) => {
+                let pointer = matches!(self.bound(*i), How::Lend(mutable) if self.by_pointer(ty, mutable));
+                found.push((*i, if pointer { format!("(&{place})") } else { place.into() }));
+            }
+            Pat::Variant(owner, i, parts) => {
+                let places = self.variant(owner, *i, place, ty).1;
+                parts.iter().zip(places).for_each(|(p, (place, ty))| self.split(p, mode, &place, &ty, found, boxes));
+            }
+            Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {
+                if mode == Mode::Move {
+                    let drop = self.drop_of(ty, place);
+                    self.line(drop);
+                }
+            }
+        }
+    }
+
+    // ---- functions
+
+    /// Writes the closure as a function of its own, and returns it with a pointer to what it uses from here.
+    fn closure(&mut self, params: &'a [usize], body: &'a Block, want: &Ty) -> String {
+        let Ty::Fn(f) = want else { unreachable!("a closure is a function") };
+        if self.state.dead {
+            return "0".into();
+        }
+        let (name, sig) = (self.name("closure"), Signature::of_type(f));
+        // It runs later, in its own time: outside any clause, and leaving what is known here as it is.
+        let (before, clause) = (self.state.clone(), std::mem::take(&mut self.clause));
+        let ret = self.out_type(&sig);
+        let ret = self.c(&ret);
+        let mut list = String::new();
+        let code = self.body(sig.clone(), "depth", |cx| {
+            list = cx.receive(&sig.params, params);
+            let v = cx.block(body, &sig.ret, sig.how);
+            cx.give(&v);
+        });
+        let captures = self.bodies.pop().unwrap().captures;
+        (self.state, self.clause) = (before, clause);
+        let first = if captures.is_empty() { "(void)env_;\n".into() } else { format!("struct {name}_env *env = env_;\n") };
+        if !captures.is_empty() {
+            let fields: String = captures.iter().map(|c| format!("{} ", c.0)).collect();
+            self.functions.push_str(&format!("struct {name}_env {{ {fields}}};\n"));
+        }
+        self.function(&format!("static {ret} {name}(void *env_, int64_t depth{list})"), &format!("{first}{ret} ret;\n{code}return ret;\n"));
+        let c = self.c(want);
+        if captures.is_empty() {
+            return format!("(({c}){{{name}, 0}})");
+        }
+        let values: Vec<String> = captures.into_iter().map(|c| c.1).collect();
+        self.bodies.last_mut().unwrap().ahead.push_str(&format!("struct {name}_env {name}_here;\n"));
+        self.line(format!("{name}_here = (struct {name}_env){{{}}};", values.join(", ")));
+        format!("(({c}){{{name}, &{name}_here}})")
+    }
+
+    fn call(&mut self, e: &'a Ex) -> Done {
+        let ExKind::Call { callee, types, args, .. } = &e.kind else { unreachable!("only a call is marked") };
+        let types: Vec<Ty> = types.iter().map(|t| self.real(t)).collect();
+        let given: Vec<Ty> = args.iter().map(|a| self.real(&a.1.ty)).collect();
+        enum Target<'t> {
+            Name(String),
+            Value(&'t Ex, Ty),
+            Library(&'static str, &'t Sig),
+            C(&'t Sig),
+        }
+        let (target, sig) = match callee {
+            Callee::Value(f) => {
+                let ExKind::Local(i) = f.kind else { unreachable!("only a named function is called") };
+                let ty = self.local_type(i);
+                let Ty::Fn(t) = &ty else { unreachable!("a function") };
+                let sig = Signature::of_type(t);
+                (Target::Value(f, ty), sig)
+            }
+            Callee::Fn(module, name, sig) => match self.fns.get(&(module.as_str(), name.as_str())) {
+                Some(f) => {
+                    let (name, sig) = self.instance(f, &types, &given, self.clause);
+                    (Target::Name(name), sig)
+                }
+                None => {
+                    let s = self.signature(sig, &types, &given).1;
+                    (if module.is_empty() { Target::C(sig) } else { Target::Library(library::row(module, name, types.first()).expect("refused without one"), sig) }, s)
+                }
+            },
+            Callee::Method(interface, name, sig) => {
+                let own = types.last().unwrap();
+                let f = self.fns[&(impl_module(interface, number(own)).as_str(), name.as_str())];
+                // What the `impl` calls its own parameters is found by laying its types over the interface's.
+                let map = sig.generics.iter().map(|g| g.name.text.clone()).zip(types.iter().cloned()).collect();
+                let fresh = f.sig.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect();
+                let mut solved = HashMap::new();
+                for (mine, declared) in f.sig.params.iter().zip(&sig.params) {
+                    solve(&mine.2.with(&fresh), &self.plain(&declared.2.with(&map)), &mut solved);
+                }
+                let bound: Option<Vec<Ty>> = f.sig.generics.iter().map(|g| solved.remove(&format!("${}", g.name.text))).collect();
+                let Some(bound) = bound else {
+                    self.refuse(e.at, format!("a call of `{name}` whose arguments do not name every type parameter of its `impl`"));
+                    return Done { got: Got { c: "0".into(), ty: Ty::Never, form: Form::Value }, failed: None };
+                };
+                let (name, sig) = self.instance(f, &bound, &given, self.clause);
+                (Target::Name(name), sig)
+            }
+        };
+        // Value operands first, then places: the same order the checker assumes.
+        let mut early: Vec<Result<String, Vec<Key>>> = vec![];
+        for ((mode, a), (_, ty)) in args.iter().zip(&sig.params) {
+            let simple = self.w.class(&a.ty) == Class::Copy && !self.w.holds_array(&a.ty);
+            early.push(if *mode != Mode::Move && Interp::is_place(a) && (*mode == Mode::Mut || !simple) {
+                let mut keys = vec![];
+                self.keys(a, *mode == Mode::Mut, &mut keys);
+                Err(keys)
+            } else {
+                Ok(self.value(a, ty, if *mode == Mode::Move { How::Own } else { How::Lend(*mode == Mode::Mut) }))
+            });
+        }
+        let mut values = vec![];
+        for ((v, (mode, a)), (_, ty)) in early.into_iter().zip(args).zip(&sig.params) {
+            values.push(match v {
+                Ok(v) => v,
+                Err(keys) => {
+                    let (place, from) = self.resolve(a, &mut keys.into_iter());
+                    let got = self.lent(place, from);
+                    self.coerce(got, ty, How::Lend(*mode == Mode::Mut))
+                }
+            });
+        }
+        // `min`, `max` and `abs` work on the wide numbers of a clause. Everything else gets what its signature says.
+        let wide = matches!(callee, Callee::Fn(m, n, _) if m == "core" && ["min", "max", "abs"].contains(&n.as_str()));
+        if !wide {
+            for ((v, (_, a)), (mode, ty)) in values.iter_mut().zip(args).zip(&sig.params) {
+                *v = self.narrow(std::mem::take(v), ty, if *mode == Mode::Mut { How::Lend(true) } else { How::Own }, a.at);
+            }
+        }
+        values.iter().for_each(|v| self.take(v));
+        let fails = sig.err != Ty::Never;
+        let (out, form) = match target {
+            Target::Library(row, declared) => {
+                let clause = self.clause;
+                self.clause = clause && wide;
+                let out = self.library(row, declared, &types, &sig, &values, e.at);
+                self.clause = clause;
+                out
+            }
+            Target::C(declared) => (self.foreign(declared, &sig, &values, e.at), Form::Value),
+            Target::Name(_) | Target::Value(..) => {
+                let list: String = values.iter().zip(&sig.params).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
+                let depth = self.bodies.last().unwrap().depth;
+                let call = match target {
+                    Target::Value(f, ty) => {
+                        let f = self.value(f, &ty, How::Lend(false));
+                        if matches!(&ty, Ty::Fn(t) if t.pointer) { format!("{f}(0, {depth}{list})") } else { format!("{f}.call({f}.env, {depth}{list})") }
+                    }
+                    Target::Name(name) => format!("{name}({depth}{list})"),
+                    Target::Library(..) | Target::C(_) => unreachable!("done above"),
+                };
+                (self.outcome(&sig, &call), self.seen(String::new(), sig.ret.clone(), sig.how).form)
+            }
+        };
+        if fails {
+            let got = Got { c: format!("{out}.ok"), ty: sig.ret, form };
+            return Done { got, failed: Some((format!("{out}.failed"), format!("{out}.err"), sig.err)) };
+        }
+        Done { got: Got { c: out, ty: sig.ret, form }, failed: None }
+    }
+
+    /// Runs a call for its effect, and keeps what it gives.
+    fn outcome(&mut self, sig: &Signature, call: &str) -> String {
+        if sig.err == Ty::Never && (sig.ret.is("unit") || sig.ret == Ty::Never) {
+            self.line(format!("{call};"));
+            return "0".into();
+        }
+        let out = self.out_type(sig);
+        let (name, c) = (self.name("out"), self.c(&out));
+        self.line(format!("{c} {name} = {call};"));
+        name
+    }
+
+    /// Calls C by the name it has there. The declaration is ours, so it is given a name that no header uses.
+    fn foreign(&mut self, declared: &Sig, sig: &Signature, values: &[String], span: Span) -> String {
+        let scalar = |cx: &Self, t: &Ty| cx.is_scalar(t) && !cx.is_id(t);
+        let (mut types, mut args) = (vec![], vec![]);
+        for ((mode, ty), v) in sig.params.iter().zip(values) {
+            match ty {
+                Ty::Named(n, inner) if n == "slice" && scalar(self, &inner[0]) => {
+                    types.push(format!("{}{} *", if *mode == Mode::Mut { "" } else { "const " }, self.c(&inner[0])));
+                    args.push(format!("{v}.data"));
+                }
+                _ if *mode != Mode::Mut && scalar(self, ty) => {
+                    types.push(self.c(ty));
+                    args.push(v.clone());
+                }
+                _ => return self.refuse(span, format!("a `{ty}` passed to the C function `{}`", declared.name)),
+            }
+        }
+        if sig.err != Ty::Never || !scalar(self, &sig.ret) {
+            return self.refuse(span, format!("the result of the C function `{}`", declared.name));
+        }
+        let key = format!("extern {}", declared.name);
+        let name = match self.instances.get(&key) {
+            Some(name) => name.clone(),
+            None => {
+                let (name, ret) = (self.name(&declared.name), if sig.ret.is("unit") { "void".into() } else { self.c(&sig.ret) });
+                let types = if types.is_empty() { "void".into() } else { types.join(", ") };
+                self.heads.push_str(&format!("extern {ret} {name}({types}) C_NAME({});\n", quoted(&declared.name)));
+                self.instances.insert(key, name.clone());
+                name
+            }
+        };
+        self.outcome(sig, &format!("{name}({})", args.join(", ")))
+    }
+
+    // ---- constants
+
+    /// A constant is worked out now, by the interpreter, and becomes data. One that traps does so where it is used.
+    fn constant(&mut self, name: &str, span: Span) -> Got {
+        if !self.consts.contains_key(name) {
+            let ty = self.plain(&self.w.consts[name]);
+            let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name);
+            let known = match known {
+                Ok(v) => match self.data_of(&v, &ty) {
+                    Some(data) if self.by_pointer(&ty, false) => {
+                        let (var, c) = (self.name(name), self.c(&ty));
+                        self.data.push_str(&format!("static {c} {var} = {data};\n"));
+                        Ok((var, ty))
+                    }
+                    Some(data) if self.is_scalar(&ty) => Ok((data, ty)),
+                    Some(data) => Ok((format!("(({}){data})", self.c(&ty)), ty)),
+                    None => Err(format!("the constant `{name}`, which is a `{ty}`")),
+                },
+                Err(trap) => trap.map_or(Err(format!("the constant `{name}`, which does not finish")), |t| {
+                    Ok((format!("wave_trap({}, \"%s\", {})", at(t.at), quoted(&t.message)), Ty::Never))
+                }),
+            };
+            self.consts.insert(name.into(), known);
+        }
+        match self.consts[name].clone() {
+            Err(what) => Got { c: self.refuse(span, what), ty: Ty::Never, form: Form::Value },
+            Ok((trap, Ty::Never)) => {
+                self.line(format!("{trap};"));
+                let ty = self.plain(&self.w.consts[name]);
+                let zero = self.name("never");
+                let c = self.c(&ty);
+                self.line(format!("static {c} {zero};"));
+                self.lent(zero, ty)
+            }
+            Ok((c, ty)) if self.by_pointer(&ty, false) => self.lent(c, ty),
+            Ok((c, ty)) => Got { c, ty, form: Form::Value },
+        }
+    }
+
+    /// A value as a C initialiser, or `None` when it cannot be written down.
+    fn data_of(&mut self, v: &Value, ty: &Ty) -> Option<String> {
+        if no_type(ty).is_some() {
+            return None;
+        }
+        if let (Ty::Named(n, args), true) = (ty, matches!(ty, Ty::Named(n, _) if n == "box" || n == "vec")) {
+            let (parts, inner) = match v {
+                Value::List(vs) if n == "vec" => (vs.iter().map(|v| self.data_of(v, &args[0])).collect::<Option<Vec<_>>>()?, &args[0]),
+                _ => (vec![self.data_of(v, &args[0])?], &args[0]),
+            };
+            let (name, c) = (self.name("data"), self.c(inner));
+            self.data.push_str(&format!("static {c} {name}[] = {{{}}};\n", if parts.is_empty() { "0".into() } else { parts.join(", ") }));
+            return Some(if n == "box" { name } else { format!("{{{name}, {}, 0}}", parts.len()) });
+        }
+        match v {
+            Value::Unit => Some("0".into()),
+            Value::Int(n, _) => Some(literal(*n)),
+            Value::Float(x, single) => Some(fraction(*x, *single)),
+            Value::Bool(b) => Some(b.to_string()),
+            Value::Str(s) => Some(format!("{{{}}}", text(s))),
+            Value::List(vs) => {
+                let Ty::Named(_, args) = ty else { return None };
+                let parts = vs.iter().map(|v| self.data_of(v, &args[0])).collect::<Option<Vec<_>>>()?;
+                Some(if parts.is_empty() { "{0}".into() } else { format!("{{{{{}}}}}", parts.join(", ")) })
+            }
+            Value::Struct(_, vs) => {
+                let fields = self.w.fields(ty)?;
+                let parts = fields.iter().zip(vs).map(|((n, t), v)| Some(format!(".f_{n} = {}", self.data_of(v, &self.plain(t))?))).collect::<Option<Vec<_>>>()?;
+                Some(format!("{{{}}}", if parts.is_empty() { "0".into() } else { parts.join(", ") }))
+            }
+            Value::Variant(_, i, vs) => {
+                let types = self.w.variants(ty).swap_remove(*i).3;
+                let parts = types.iter().zip(vs).map(|(t, v)| self.data_of(v, &self.plain(t))).collect::<Option<Vec<_>>>()?;
+                Some(if parts.is_empty() { format!("{{.tag = {i}}}") } else { format!("{{.tag = {i}, .as.v{i} = {{{}}}}}", parts.join(", ")) })
+            }
+            Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+            | Value::Nothing | Value::Fn(_) | Value::Closure(..) => None,
+        }
+    }
+}

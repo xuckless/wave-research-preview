@@ -1,0 +1,9 @@
+// E0212 a result owns what is in it.
+type no_first = enum { empty }
+
+fn first(v: vec[string]) -> string from v fails no_first needs {} {
+    if len(v) == 0 { fail empty }
+    v[0]
+}
+
+fn keep(v: vec[string]) needs {} { _ = catch first(v) }

@@ -1,5 +1,6 @@
-// E0608 the clause would use v up before the body starts
-fn empty(v: move vec[i64]) -> bool needs {} { len(v) == 0 }
-fn take(v: move vec[i64]) -> i64 needs {}
-    requires empty(move v)
+// E0213 a clause looks at a parameter, and the body still needs it.
+fn size(v: move vec[i64]) -> i64 needs {} { len(v) }
+
+fn again(v: move vec[i64]) -> i64 needs {}
+    requires size(move v) == 0
 { len(v) }

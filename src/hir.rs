@@ -107,7 +107,8 @@ pub enum ExKind {
     Field(Box<Ex>, usize),
     Index(Box<Ex>, Box<Ex>),
     Range(Box<Ex>, Box<Ex>),
-    Call { callee: Callee, args: Vec<(Mode, Ex)>, fails: Vec<Ty> },
+    /// `types` stand for the type parameters of the callee, in order.
+    Call { callee: Callee, types: Vec<Ty>, args: Vec<(Mode, Ex)>, fails: Vec<Ty> },
     Struct(Vec<Ex>),
     Variant(usize, Vec<Ex>),
     /// `some(place)` where a reference that may be absent is returned.
@@ -173,9 +174,7 @@ pub enum Pat {
 #[derive(Debug, Default, Clone)]
 pub struct Program {
     pub fns: Vec<Func>,
-    pub consts: Vec<(String, Ex)>,
-    /// What each constant declares inside its own blocks, in the same order.
-    pub const_locals: Vec<Vec<Local>>,
+    pub consts: Vec<(String, Vec<Local>, Ex)>,
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
     pub invariants: Vec<(String, Vec<Local>, Ex)>,
@@ -237,7 +236,7 @@ impl Ex {
     }
 
     /// The expressions directly inside this one, and in the body of a closure.
-    fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
+    pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue => {}

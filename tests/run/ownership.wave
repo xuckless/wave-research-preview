@@ -1,0 +1,147 @@
+type node = struct { name: string, next: option[box[node]] } derives eq, show
+type shape = enum { dot, line(string), couple(string, box[shape]), many(vec[shape]) } derives eq, order, show, hash
+type err_a = enum { bad(string), worse } derives eq, show
+type err_b = enum { low(i64), high } derives eq, show
+type token = linear struct { name: string }
+
+fn open_token(name: str) -> token needs { alloc } { token(name: copy name) }
+fn close_token(t: move token, log: mut string) needs { alloc } {
+    let token(name) = move t
+    append(mut log, name)
+}
+
+fn early(n: i64, log: mut string) -> string fails err_a needs { alloc } {
+    let a = "a{n}"
+    defer append(mut log, "d1 ")
+    errdefer append(mut log, "e1 ")
+    let t = open_token("t")
+    defer close_token(move t, mut log)
+    if n == 0 { return copy a }
+    let b = "b{a}"
+    if n == 1 { fail bad(move b) }
+    var out = vec.new[string]()
+    for i in 0..n {
+        let s = "{i}{b}"
+        if i == 3 { break }
+        if i == 1 { continue }
+        push(mut out, move s)
+    }
+    if n == 5 { fail worse }
+    let joined = "{out}"
+    move joined
+}
+
+fn a_or_b(n: i64) -> string fails err_a | err_b needs { alloc } {
+    if n == 0 { fail low(3) }
+    if n < 0 { fail high }
+    var log = ""
+    try early(n, mut log)
+}
+
+fn chain(n: i64) -> node needs { alloc } {
+    var head = node(name: "0", next: none)
+    for i in 1..n {
+        head = node(name: "{i}", next: some(box move head))
+    }
+    move head
+}
+
+fn describe(s: shape) -> string needs { alloc } {
+    match s {
+        dot => "dot",
+        line(t) => "line {t}",
+        couple(t, inner) => "{t}<{describe(inner)}>",
+        many(every) => {
+            var out = ""
+            for x in every { append(mut out, describe(x)) }
+            move out
+        }
+    }
+}
+
+fn unwrap(s: move shape) -> string needs { alloc } {
+    match move s {
+        dot => "",
+        line(t) => move t,
+        couple(t, inner) => {
+            let rest = unwrap(move inner)
+            "{t}{rest}"
+        },
+        many(every) => "{len(every)}",
+    }
+}
+
+fn pick(flag: bool, a: move string, b: move string) -> string needs {} {
+    if flag { return move a }
+    move b
+}
+
+test "early exits" {
+    var log = ""
+    assert try_it(0, mut log) == "a0"
+    assert log == "td1 "
+    log = ""
+    assert try_it(1, mut log) == "bad(ba1)"
+    assert log == "te1 d1 "
+    log = ""
+    assert try_it(5, mut log) == "worse"
+    log = ""
+    assert try_it(2, mut log) == "[0ba2]"
+    assert try_it(4, mut log) == "[0ba4, 2ba4]"
+}
+fn try_it(n: i64, log: mut string) -> string needs { alloc } {
+    early(n, mut log) catch e { "{e}" }
+}
+test "several errors" {
+    let r = catch a_or_b(0)
+    assert r == err(low(3))
+    match move r { ok(_) => { assert false }, err(e) => { assert "{e}" == "low(3)" } }
+    let s = a_or_b(5) catch e { "{e}" }
+    assert s == "worse"
+    let t = a_or_b(1) catch e { match e { low(n) => "l{n}", high => "h", bad(q) => copy q, worse => "w" } }
+    assert t == "ba1"
+}
+test "long chain" {
+    let c = chain(2000)
+    assert c.name == "1999"
+}
+test "shapes" {
+    let s = couple("x", box line("y"))
+    assert describe(s) == "x<line y>"
+    var v = vec.new[shape]()
+    push(mut v, copy s)
+    push(mut v, dot)
+    push(mut v, move s)
+    sort(mut v)
+    assert "{v}" == "[dot, couple(x, line(y)), couple(x, line(y))]"
+    let m = many(copy v)
+    assert m == many(move v)
+    assert describe(m) == "dotx<line y>x<line y>"
+    assert unwrap(move m) == "3"
+    assert unwrap(couple("p", box line("q"))) == "pq"
+    assert pick(true, "a{1}", "b{2}") == "a1"
+}
+test "containers" {
+    var m = map.new[string, vec[string]]()
+    for i in 0..50 {
+        with mut v = entry(mut m, "k{i % 7}", vec.new[string]()) { push(mut v, "v{i}") }
+    }
+    assert len(m) == 7
+    let old = remove(mut m, "k3")
+    assert is_some(old)
+    insert(mut m, "k3", vec.new[string]())
+    insert(mut m, "k3", vec.new[string]())
+    var names = ""
+    for k, v in m { append(mut names, "{k}:{len(v)} ") }
+    assert names == "k0:8 k1:7 k2:7 k4:7 k5:7 k6:7 k3:0 "
+    let n = with v = lookup(m, "k0") { len(v) } else { 0 }
+    assert n == 8
+    var p = pool.new[string]()
+    let h = add(mut p, "one")
+    let g = add(mut p, "two")
+    assert remove(mut p, h) == "one"
+    let k = add(mut p, "three")
+    assert not is_live(p, h)
+    with mut a, b = pair(mut p, g, k) { append(mut a, b) } else { assert false }
+    assert p[g] == "twothree"
+}

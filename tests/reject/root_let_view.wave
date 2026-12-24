@@ -1,0 +1,7 @@
+// E0303 the vec ends with the statement, and the slice would live on.
+fn make() -> vec[i64] needs { alloc } { vec.new[i64]() }
+
+fn view() needs { alloc } {
+    let s: slice[i64] = make()
+    _ = len(s)
+}
