@@ -1,0 +1,2 @@
+// E0002 the first quote with enough marks ends it
+fn f() -> string needs {} { r#"a"## }

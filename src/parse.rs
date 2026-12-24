@@ -217,12 +217,12 @@ impl Parser<'_> {
             return Ok(ItemKind::Impl { generics, interface, target, fns: self.members(|p| p.fn_def(FnKind::Plain))? });
         }
         if self.opt("test") {
-            let Tok::Str(name) = self.toks[self.i].tok.clone() else { return self.fail("the test's name in quotes") };
+            let (Tok::Str(name) | Tok::Raw(name)) = self.toks[self.i].tok.clone() else { return self.fail("the test's name in quotes") };
             self.i += 1;
             return Ok(ItemKind::Test(name, self.block()?));
         }
         let kind = self.pick(&[("access", FnKind::Access), ("iter", FnKind::Iter), ("interrupt", FnKind::Interrupt), ("extern", FnKind::Extern)]);
-        if let (Some(FnKind::Extern), Tok::Str(text)) = (kind, self.toks[self.i].tok.clone()) {
+        if let (Some(FnKind::Extern), Tok::Str(text) | Tok::Raw(text)) = (kind, self.toks[self.i].tok.clone()) {
             let language = Name { at: self.at(), text };
             self.i += 1;
             let at = self.at();
@@ -591,6 +591,7 @@ impl Parser<'_> {
             Tok::Float(x) => Some(ExprKind::Float(x)),
             Tok::Char(c) => Some(ExprKind::Char(c)),
             Tok::Str(s) => Some(ExprKind::Str(self.parts(&s, at)?)),
+            Tok::Raw(s) => Some(ExprKind::Str(vec![Part::Text(s)])),
             Tok::Name(n) => Some(ExprKind::Name(n)),
             Tok::Sym("true") => Some(ExprKind::Bool(true)),
             Tok::Sym("false") => Some(ExprKind::Bool(false)),
@@ -710,13 +711,14 @@ impl Parser<'_> {
             }
             let from = raw.len() - rest.len() + 1;
             // The lexer has seen that it is closed.
-            let len = value(rest).unwrap() - 1;
-            let col = at.col + 1 + raw[..from].chars().count() as u32;
-            let start = at.start + 1 + from;
-            let inner = Span { line: at.line, col, start, end: start + len - 1 };
+            let len = value(rest).ok().unwrap() - 1;
+            let written = &self.src[at.start..at.end];
+            let inner = at.past(&written[..1 + from]);
+            let inner = Span { end: inner.start + len - 1, ..inner };
             // `"{" + x + "}"` would be the text ` + x + `. Nobody means that.
-            if rest[1..len].trim_start().starts_with(['"', '\\']) {
-                return Err(brace_meant(Span { col: col - 1, start: start - 1, end: start, ..at }));
+            let begins = rest[1..len].trim_start();
+            if begins.starts_with(['"', '\\']) {
+                return Err(brace_meant(written, at, from));
             }
             let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), slips: Vec::new() };
             let e = sub.expr()?;
@@ -749,6 +751,7 @@ impl Parser<'_> {
                 [Part::Text(t)] => PatternKind::Str(t.clone()),
                 _ => return self.fail("a pattern without `{ }`"),
             },
+            Tok::Raw(s) => PatternKind::Str(s),
             Tok::Name(n) if n == "_" => PatternKind::Any,
             Tok::Name(_) => {
                 let path = self.path()?;

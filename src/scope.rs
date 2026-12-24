@@ -41,7 +41,7 @@ pub fn unused(file: &File, toks: &[Token]) -> Vec<Diag> {
         Tok::Name(n) => w[0].tok != Tok::Sym("import") && (n == m && w[2].tok == Tok::Sym(".") || types(m).contains(&n.as_str())),
         // Text may call something between its braces.
         Tok::Str(s) => s.contains(&format!("{m}.")),
-        Tok::Sym(_) | Tok::Int(_) | Tok::Float(_) | Tok::Char(_) | Tok::Newline | Tok::End => false,
+        Tok::Sym(_) | Tok::Raw(_) | Tok::Int(_) | Tok::Float(_) | Tok::Char(_) | Tok::Newline | Tok::End => false,
     });
     file.imports.iter().filter(|p| !used(&p.text())).map(|p| {
         let mut d = Diag::new("unused", p.at, format!("nothing here uses `{}`", p.text()));

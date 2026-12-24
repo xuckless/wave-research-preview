@@ -10,8 +10,10 @@ pub enum Tok {
     Sym(&'static str),
     Int(i128),
     Float(f64),
-    /// The raw text between the quotes; the parser splits it into parts.
+    /// What stands between the quotes, as it is written; the parser splits it into parts.
     Str(String),
+    /// A raw text, which means what stands in it.
+    Raw(String),
     Char(u32),
     Newline,
     End,
@@ -71,15 +73,22 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
         } else if first.is_ascii_digit() {
             let (tok, len) = number(rest).ok_or_else(|| Diag::new("E0002", here(at, 1), "this is not a number".into()))?;
             (Some(tok), len)
-        } else if first.is_alphabetic() || first == '_' {
-            let len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        } else if let Some(raw) = raw(rest) {
+            let len = raw.len.ok_or_else(|| raw.never_closed(at))?;
+            if raw.close == "\"" {
+                return Err(unmarked(here(at, len), &rest[len..]));
+            }
+            (Some(Tok::Raw(rest[raw.open..len - raw.close.len()].into())), len)
+        } else if begins_word(first) {
+            let len = word(rest);
             let word = &rest[..len];
             let tok = KEYWORDS.iter().find(|k| **k == word).map_or_else(|| Tok::Name(word.into()), |k| Tok::Sym(k));
             (Some(tok), len)
         } else if first == '"' || first == '\'' {
-            let len = closing(rest, first).map_err(|brace| match brace {
-                Some(i) => brace_meant(Span { col: at.col + rest[..i].chars().count() as u32, start: at.start + i, end: at.start + i + 1, ..at }),
-                None => Diag::new("E0002", here(at, 1), "this quote is never closed".into()),
+            let len = closing(rest, first).map_err(|what| match what {
+                Unclosed::Quote => Diag::new("E0002", here(at, 1), "this quote is never closed".into()),
+                Unclosed::Brace(i) => brace_meant(rest, at, i),
+                Unclosed::Raw(i, raw) => raw.never_closed(at.past(&rest[..i])),
             })?;
             let inner = &rest[1..len - 1];
             if first == '"' {
@@ -112,16 +121,11 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
                 if !matches!(open.last(), Some(&"(") | Some(&"[")) && !matches!(out.last(), Some(Token { tok: Tok::Newline, .. })) {
                     out.push(Token { tok: Tok::Newline, at: span });
                 }
-                at.line += 1;
-                at.col = 1;
             }
-            Some(tok) => {
-                out.push(Token { tok, at: span });
-                at.col += rest[..len].chars().count() as u32;
-            }
-            None => at.col += rest[..len].chars().count() as u32,
+            Some(tok) => out.push(Token { tok, at: span }),
+            None => {}
         }
-        at.start += len;
+        at = at.past(&rest[..len]);
     }
     let is = |t: Option<&Token>, set: &[&str]| matches!(t, Some(Token { tok: Tok::Sym(s), .. }) if set.contains(s));
     let mut kept: Vec<Token> = Vec::with_capacity(out.len() + 1);
@@ -139,44 +143,109 @@ fn here(at: Span, len: usize) -> Span {
     Span { end: at.start + len, ..at }
 }
 
-/// Length up to and including the closing quote, or where a `{` stands that is never closed.
-fn closing(rest: &str, quote: char) -> Result<usize, Option<usize>> {
+fn begins_word(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
+}
+
+fn word(rest: &str) -> usize {
+    rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len())
+}
+
+/// A raw text, `r#"…"#`, with as many `#` as its writer chose.
+pub struct Raw {
+    /// Length of what begins it.
+    open: usize,
+    close: String,
+    /// Length of all of it, if it is closed.
+    len: Option<usize>,
+}
+
+impl Raw {
+    fn never_closed(&self, at: Span) -> Diag {
+        Diag::new("E0002", here(at, self.open), format!("this raw text is never closed; it ends at the first `{}`", self.close))
+    }
+}
+
+/// The raw text that `rest` begins with. One without a `#` is refused, but it has to be found first.
+fn raw(rest: &str) -> Option<Raw> {
+    let marked = rest.strip_prefix('r')?;
+    let marks = marked.len() - marked.trim_start_matches('#').len();
+    let inside = marked[marks..].strip_prefix('"')?;
+    let (open, close) = (marks + 2, format!("\"{}", "#".repeat(marks)));
+    let len = inside.find(&close).map(|i| open + i + close.len());
+    Some(Raw { open, close, len })
+}
+
+/// `r"…"`, which other languages have. The repair is sure only where the text cannot go on behind its first quote.
+fn unmarked(at: Span, behind: &str) -> Diag {
+    let mut d = Diag::new("E0002", at, "a raw text has a `#` on both sides: `r#\"…\"#`".into());
+    if behind.is_empty() || behind.starts_with([' ', '\t', '\r', '\n', ',', ')', ']', '}']) {
+        d.fix(Class::Mechanical, "write both `#`", vec![Edit::before(Span { start: at.start + 1, ..at }, "#"), Edit::after(at, "#")]);
+    }
+    d
+}
+
+/// What the end of a line, or of the file, came before. The numbers say how far in it begins.
+pub enum Unclosed {
+    Quote,
+    Brace(usize),
+    Raw(usize, Raw),
+}
+
+impl Unclosed {
+    /// As seen from around something that begins at `at`. There the brace is what is wrong, but a raw text says so itself.
+    fn inside(self, at: usize) -> Unclosed {
+        match self {
+            Unclosed::Quote | Unclosed::Brace(_) => Unclosed::Brace(at),
+            Unclosed::Raw(i, raw) => Unclosed::Raw(at + i, raw),
+        }
+    }
+}
+
+/// Length up to and including the closing quote.
+fn closing(rest: &str, quote: char) -> Result<usize, Unclosed> {
     let mut at = 1;
     while let Some(c) = rest[at..].chars().next() {
         at += match c {
             '\\' if rest[at..].starts_with("\\u{") => 3,
             '\\' => 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8),
-            '\n' => return Err(None),
-            '{' if quote == '"' => value(&rest[at..]).ok_or(Some(at))?,
+            '\n' => return Err(Unclosed::Quote),
+            '{' if quote == '"' => value(&rest[at..]).map_err(|what| what.inside(at))?,
             c if c == quote => return Ok(at + 1),
             c => c.len_utf8(),
         };
     }
-    Err(None)
+    Err(Unclosed::Quote)
 }
 
-pub fn brace_meant(at: Span) -> Diag {
-    let mut d = Diag::new("E0002", at, "a `{` in a string starts a value, up to its `}`".into());
-    d.fix(Class::Semantic, "write `\\{` for a brace", vec![Edit::before(at, "\\")]);
+/// For the text at `at`, with which `rest` begins, and the `{` that is `brace` bytes into it.
+pub fn brace_meant(rest: &str, at: Span, brace: usize) -> Diag {
+    let mut d = Diag::new("E0002", here(at.past(&rest[..brace]), 1), "a `{` in a string starts a value, up to its `}`".into());
+    d.fix(Class::Semantic, "write `\\{` for a brace", vec![Edit::before(d.at, "\\")]);
     d
 }
 
 /// Length of a `{ }` inside a string. What is between may hold braces and strings of its own.
-pub fn value(rest: &str) -> Option<usize> {
+pub fn value(rest: &str) -> Result<usize, Unclosed> {
     let (mut at, mut open) = (0, 0);
     while let Some(c) = rest[at..].chars().next() {
         at += match c {
-            '"' | '\'' => closing(&rest[at..], c).ok()?,
+            c if begins_word(c) => match raw(&rest[at..]) {
+                Some(raw) => raw.len.ok_or(Unclosed::Raw(at, raw))?,
+                // All of it, or the `r` of `or"a"` would begin a raw text.
+                None => word(&rest[at..]),
+            },
+            '"' | '\'' => closing(&rest[at..], c).map_err(|what| what.inside(at))?,
             '\\' => 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8),
-            '\n' => return None,
+            '\n' => return Err(Unclosed::Brace(0)),
             c => c.len_utf8(),
         };
         open += i32::from(c == '{') - i32::from(c == '}');
         if open == 0 {
-            return Some(at);
+            return Ok(at);
         }
     }
-    None
+    Err(Unclosed::Brace(0))
 }
 
 /// Reads one character, resolving an escape.

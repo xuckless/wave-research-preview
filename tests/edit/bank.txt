@@ -2,6 +2,10 @@ import fs
 
 type account = struct { cents: i64, name: string }
 
+const sample: str = r#"{
+   "cents" : [ 1,{} ]   
+}"#
+
 // Not laid out, and left alone.
 fn  untouched( a:i64 )->i64 needs {} { a+1 }
 
@@ -18,4 +22,7 @@ impl shape for square {
     fn area(s: square) -> i64 needs {} { s.side * s.side }
 }
 
-test "sums" { assert 1 + 1 == 2 }
+test "sums" {
+    assert len(r#"{
+  "#) == 4
+}

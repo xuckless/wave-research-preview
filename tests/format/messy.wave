@@ -43,6 +43,10 @@ fn g(a: i64,
       // last
     }
   }
+  each(  r#"{ "a" :1}
+
+      \ {x  
+   "# ,b )
   each (v, fn[ mut n ] (x :i64){ n+=x
   }, ? )
   let t = trim(s)

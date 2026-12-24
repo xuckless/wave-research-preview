@@ -1,0 +1,2 @@
+// E0002 not at the brace, and not at the end of the file
+fn f(s: str) -> string needs { alloc } { "<{f(r#"a)}>" }

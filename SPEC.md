@@ -287,7 +287,7 @@ Eight things happen without being written. There are no others.
 2. `copy` types duplicate on use.
 3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
 4. `try` widens an error into a declared union that contains it.
-5. `"{x}"` calls `show` on `x`. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces.
+5. `"{x}"` calls `show` on `x`. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces. For text full of braces there is raw text, `r#"…"#`.
 6. Integer literals take the type their context requires.
 7. `box[t]` passes where `t` is read or mutated.
 8. `string` passes to C as `cstr`.
@@ -1137,6 +1137,28 @@ capture  = [ "mut" | "move" ] name
 pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 ```
 
+A `string` is a text in quotes or a raw text, and `literal` includes both.
+
+### Raw text
+
+`r#"` begins a raw text, and the first `"#` behind it ends it. Text that is full of quotes and braces, such as JSON, needs no escapes this way: `r#"{"a": [1, {}]}"#`.
+
+- **Nothing inside is special.** A backslash and a brace are characters like any other, so a raw text has no escapes and cannot hold values. Every character stays as it stands in the file, line breaks and carriage returns included, and `fmt` changes none of them. A raw text may go on over several lines.
+- **It is a text like any other.** It has the type and the behaviour of a text in quotes that holds no values, and stands wherever one may: in a constant, a pattern, a contract, the name of a test, or as a value between the braces of another text.
+- **More `#` for text that holds `"#`.** There may be any number of them, and as many stand behind the text as in front: `r##"…"##`.
+- **At least one `#`.** `r"…"` is an error, so that there is one way to write a raw text. `check` offers to add both `#`, unless it cannot tell where the text was meant to end.
+- **A raw text that is never closed is an error where it begins.**
+
+```lang
+const query: str = r#"{"name": "Ann", "tags": [{}]}"#
+
+const usage: str = r##"usage: raw FILE
+  FILE holds texts such as r#"{"a": 1}"#
+"##
+```
+
+### Names and types
+
 `v[i]` and `map.new[string, u32]` share one syntax tree node. Name resolution decides whether the brackets hold indexes or types, never the parser.
 
 ### Names the library fixes
@@ -1333,7 +1355,7 @@ There is one language, built in order. Every version is the same language with m
 
 | | 0.1 | 0.2 |
 |---|---|---|
-| Types | Structs, enums, `match`, `option`, `result`, generics with bounds, interfaces | `dyn` |
+| Types | Structs, enums, `match`, `option`, `result`, generics with bounds, interfaces | `dyn`, raw text |
 | Memory | Modes, holds, `from`, `with … else`, linear types, `defer`, `errdefer` | `access fn`, `iter fn`, `drain`, `split`, `chunks` |
 | Library | `vec`, `map`, `string`, `store`, `pool`, `box`, `term`, `math`, files | `buf`, `blob`, reading directories, cutting and changing text |
 | Functions | Closures passed down, constant calls | `move fn` |

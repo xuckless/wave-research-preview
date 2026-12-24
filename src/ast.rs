@@ -8,6 +8,20 @@ pub struct Span {
     pub end: usize,
 }
 
+impl Span {
+    /// Where one is behind `text`, which begins here.
+    pub fn past(self, text: &str) -> Span {
+        let last = text.rfind('\n').map(|i| i + 1);
+        let col = if last.is_some() { 1 } else { self.col };
+        Span {
+            line: self.line + text.matches('\n').count() as u32,
+            col: col + text[last.unwrap_or(0)..].chars().count() as u32,
+            start: self.start + text.len(),
+            ..self
+        }
+    }
+}
+
 /// Prints as nothing, so that two trees print alike when only their positions differ.
 impl std::fmt::Debug for Span {
     fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result {

@@ -2,6 +2,10 @@ import term
 
 type account = struct { cents: i64 }
 
+const sample: str = r#"{
+   "cents" : [ 1,{} ]   
+}"#
+
 // Not laid out, and left alone.
 fn  untouched( a:i64 )->i64 needs {} { a+1 }
 

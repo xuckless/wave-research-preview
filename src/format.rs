@@ -44,7 +44,7 @@ impl Piece<'_> {
 
     fn ends_value(&self) -> bool {
         match self.tok {
-            Tok::Name(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Char(_) => true,
+            Tok::Name(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Raw(_) | Tok::Char(_) => true,
             Tok::Sym(_) => self.is(ENDS_VALUE),
             Tok::Newline | Tok::End => false,
         }

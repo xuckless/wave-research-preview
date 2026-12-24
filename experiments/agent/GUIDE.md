@@ -65,6 +65,8 @@ test "areas" { assert area(square(2.0)) == 4.0 }
 - An arm of a `match` is a value. A statement in it stands in braces: `some(x) => { total = x }`, `none => { assert false }`.
 - `{x}` inside a text puts a value there. Write `\{` for a plain `{`, and `}` as it is: `"\{\"a\":[\{}]}"` is the text `{"a":[{}]}`. Any value can stand there, as in
   `"{count_of(m, "a")}"`. Escapes: `\n \t \r \\ \" \{ \u{1f600}`.
+- In a raw text, `r#"…"#`, nothing is special, so JSON stands in it as it is: `r#"{"a":[{}]}"#`. It has no escapes and holds no values,
+  and may go on over several lines. It ends at the first `"#`; around a text that has one inside, write `r##"…"##`.
 - Every function writes `needs { … }`, its effects: `alloc` for heap memory, `io.term`, `io.fs.read`, `suspend` for waiting.
   Write `needs {}` for none.
 

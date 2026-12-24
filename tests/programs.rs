@@ -65,6 +65,10 @@ fn errors_show_the_line_and_its_repair() {
         ("alternatives_next_line", &["    fix: to go on in the next line, end this one with `|`"]),
         ("catch_without_value", &["    fix: this gives no value: end it with a `i64`, or leave with `return` or `fail`"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
+        ("raw_without_marks", &["    > fn f() -> string needs {} { r#\"C:\\new\"# }"]),
+        ("raw_never_closed", &["raw_never_closed.wave:2:29: E0002 this raw text is never closed; it ends at the first `\"##`"]),
+        ("raw_never_closed_in_value", &["raw_never_closed_in_value.wave:2:47: E0002 this raw text is never closed; it ends at the first `\"#`"]),
+        ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
@@ -164,13 +168,13 @@ fn items(of: Option<&Json>) -> &[Json] {
 /// the hash of the file, `PAY`, `AREA`, `ACCOUNT` and `SUMS` are those of definitions, and `OLD` is one of nothing.
 const EDITS: &[(&str, Result<&str, &str>)] = &[
     (r#"{"base": "BASE", "ops": []}"#, Ok("bank.wave")),
-    (r#"{"base": "BASE", "ops": [
+    (r##"{"base": "BASE", "ops": [
         {"op": "replace_body", "def": "bank.pay", "expect": "PAY", "text": "if n>9{return}\na.cents-=n // all of it"},
         {"op": "replace_text", "def": "bank.shape for square.area", "expect": "AREA", "old": "s.side * 1", "new": "s.side*s.side"},
         {"op": "replace_text", "def": "bank.account", "expect": "ACCOUNT", "old": "cents: i64", "new": "cents:i64,name:string"},
         {"op": "replace_text", "def": "bank.account", "expect": "ACCOUNT", "old": "type account", "new": "type  account"},
-        {"op": "replace_body", "def": "bank.test \"sums\"", "expect": "SUMS", "text": "assert 1+1==2"},
-        {"op": "remove_import", "name": "term"}, {"op": "add_import", "name": "fs"}]}"#, Ok("bank.txt")),
+        {"op": "replace_body", "def": "bank.test \"sums\"", "expect": "SUMS", "text": "assert len( r#\"{\n  \"#)==4"},
+        {"op": "remove_import", "name": "term"}, {"op": "add_import", "name": "fs"}]}"##, Ok("bank.txt")),
     ("nonsense", Err("a request is")),
     (r#"{"base": "OLD", "ops": []}"#, Err("`base` is not the hash")),
     (r#"{"ops": []}"#, Err("`base` is not the hash")),
@@ -276,6 +280,9 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["facts", "show"], &[r#""why": "there is not exactly one `show` here; its full name is `shop.show`"#]),
     ("shop", &["facts", "shop.gone"], &[r#""why": "there is not exactly one `shop.gone` here"#]),
     ("broken", &["facts", "broken.half"], &[r#""why": "the program is refused, first at line 2: E0101"#]),
+    // A raw text of several lines moves nothing.
+    ("raw", &["facts", "raw.third"], &[r#"{"trap": "index", "text": "v[2]", "nth": [1]}"#]),
+    ("raw", &["context", "raw.sample"], &[r##""source": "const sample: str = r#\"{\n  \"a\": [1, {}]\n}\"#"##, r#""callers": [{"def": "raw.third", "text": "let n = len(sample)"}"#]),
     // Signatures and clauses without bodies, whole types, the nearest tests that pass, and the line of each call.
     ("shop", &["context", "shop.sell"], &[r#""base": "h:"#, r#""checked": true"#, r#"{"def": "shop.item", "text": "type item = struct { name: string, count: i64 }\n    invariant count >= 0"}"#, r#""examples": [{"def": "shop.test \"a sale\"""#, r#"{"def": "shop.test \"all sales\"""#, r#""callers": [{"def": "shop.sell_all", "text": "for mut i in s.items { try sell(mut i) }"}], "omitted": []"#]),
     ("shop", &["context", "shop.average"], &[r#""uses": [{"def": "shop.total", "text": "fn total(v: slice[i64]) -> i64 needs {}"}, {"def": "slice.len", "text": "fn len[t: any](v: slice[t]) -> i64 needs {}"}]"#]),

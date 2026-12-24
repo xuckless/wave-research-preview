@@ -39,6 +39,10 @@ fn g(
             // last
         }
     }
+    each(r#"{ "a" :1}
+
+      \ {x  
+   "#, b)
     each(v, fn[mut n](x: i64) {
         n += x
     }, ?)

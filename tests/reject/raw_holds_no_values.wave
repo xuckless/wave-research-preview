@@ -1,0 +1,2 @@
+// E0110 it is a text, with nothing put in
+fn f(n: i64) -> i64 needs {} { r#"{n}"# }

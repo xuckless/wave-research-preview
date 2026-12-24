@@ -11,7 +11,7 @@ KEYWORDS = set("""import pub type const interface impl for test struct enum copy
 invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
 return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
 catch and or not true false fnptr""".split())
-TOK = re.compile(r"""(?P<ws>[ \t]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_]\w*)
+TOK = re.compile(r"""(?P<ws>[ \t]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<raw>r\#*")|(?P<name>[A-Za-z_]\w*)
 |(?P<str>")|(?P<chr>'(?:\\u\{[^}\n]*\}|\\.|[^'\\\n])')
 |(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
 ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "<<=", ">>="}
@@ -30,12 +30,21 @@ def text_end(src, i, line):
     while i < len(src) and src[i] != "\n":
         if src[i] == '"': return i + 1, values
         if src.startswith("\\u{", i): i += 3
-        elif src[i] == "\\": i += 2
+        elif src[i] == "\\":
+            if src[i + 1:i + 2] not in "ntr\\\"'{": raise SyntaxErr(f"line {line}: unknown escape in a string")
+            i += 2
         elif src[i] == "{":
             end = value_end(src, i, line)
             values.append(src[i + 1:end - 1]); i = end
         else: i += 1
     raise SyntaxErr(f"line {line}: this quote is never closed")
+def raw_end(src, i, line):
+    """Where the raw text that begins at i ends: at the first quote with as many # as stood in front."""
+    start = src.index('"', i)
+    if start == i + 1: raise SyntaxErr(f"line {line}: a raw text has a # on both sides")
+    end = src.find('"' + src[i + 1:start], start + 1)
+    if end < 0: raise SyntaxErr(f"line {line}: this raw text is never closed")
+    return end + start - i
 def value_end(src, i, line):
     depth = 0
     while i < len(src) and src[i] != "\n":
@@ -46,7 +55,10 @@ def value_end(src, i, line):
             if not m: raise SyntaxErr(f"line {line}: this quote is never closed")
             i = m.end()
         else:
-            depth += (c == "{") - (c == "}"); i += 1
+            m = TOK.match(src, i)
+            if m and m.lastgroup == "raw": i = raw_end(src, i, line)
+            elif m and m.lastgroup == "name": i = m.end()
+            else: depth += (c == "{") - (c == "}"); i += 1
         if depth == 0: return i
     raise SyntaxErr(f"line {line}: `{{` in a string is never closed")
 
@@ -58,8 +70,9 @@ def lex(src, base=1):
         if not m: raise SyntaxErr(f"line {line}: unexpected character {src[i]!r}")
         i, kind, s = m.end(), m.lastgroup, m.group()
         if kind == "str": i, values = text_end(src, m.start(), line); s = src[m.start():i]
+        if kind == "raw": i = raw_end(src, m.start(), line); s = src[m.start():i]
         if kind == "ws": continue
-        if kind in ("str", "chr") and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
+        if kind == "chr" and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
         if kind == "nl":
             line += 1
             if not (depth and depth[-1] in "([") and toks and toks[-1][0] != "nl": toks.append(("nl", "\n", line - 1))
@@ -69,6 +82,7 @@ def lex(src, base=1):
             elif s in ")]}" and depth: depth.pop()
         if kind == "name" and s in KEYWORDS: kind = "kw"
         toks.append((kind, s, line))
+        line += s.count("\n")
     out = []                                    # drop newlines that do not end a statement
     for n, t in enumerate(toks):
         if t[0] == "nl":
@@ -123,7 +137,7 @@ class Parser:
             while not self.opt("}"): fs.append(self.fndef()); self.end()
             return ("impl", g, p, t, fs)
         if self.opt("test"):
-            if self.cur[0] != "str": self.err("a test name")
+            if self.cur[0] not in ("str", "raw"): self.err("a test name")
             return ("test", self.adv()[1], self.block())
         return self.fndef()
     def typedef(self):
@@ -156,7 +170,7 @@ class Parser:
         return p
     def fndef(self):
         k = self.opt("access", "iter", "interrupt", "extern")
-        c_decl = k == "extern" and self.cur[0] == "str"
+        c_decl = k == "extern" and self.cur[0] in ("str", "raw")
         if c_decl: self.adv()
         h, cs = self.head(), []
         while self.at(*CLAUSE):
@@ -276,7 +290,7 @@ class Parser:
                 if part.lstrip()[:1] in ('"', "\\"): raise SyntaxErr(f"line {line}: a `{{` in a string starts a value")
                 p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
             return ("str", s)
-        if k in ("num", "chr", "name"): self.adv(); return (k, s)
+        if k in ("num", "chr", "raw", "name"): self.adv(); return (k, s)
         if self.at("true", "false", "?"): self.adv(); return ("lit", s)
         if self.opt("("): e = self.expr(); self.eat(")"); return e
         if self.at("{"): return self.block()
@@ -314,7 +328,7 @@ class Parser:
         self.err("an expression")
     def pattern(self):
         k, s, _ = self.cur
-        if k in ("num", "str", "chr") or self.at("true", "false"): self.adv(); return ("lit", s)
+        if k in ("num", "str", "raw", "chr") or self.at("true", "false"): self.adv(); return ("lit", s)
         if self.opt("-"): return ("lit", "-" + self.adv()[1])
         p = self.path()
         return ("pat", p, self.sep(")", self.pattern) if self.opt("(") else None)

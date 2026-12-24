@@ -1,0 +1,10 @@
+const sample: str = r#"{
+  "a": [1, {}]
+}"#
+
+fn third(v: slice[i64]) -> i64 needs {} { let two = r#"
+"
+"#
+    let n = len(sample)
+    v[2] / n
+}

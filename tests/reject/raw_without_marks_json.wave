@@ -1,0 +1,2 @@
+// E0002 where it ends is not certain, so the tool repairs nothing
+fn f() -> string needs {} { r"{"a": 1}" }

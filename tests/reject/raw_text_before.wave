@@ -1,0 +1,8 @@
+// E0101 places behind a raw text of several lines are counted from its last one
+const poem: str = r#"one
+é "two""#
+
+fn f() -> string needs { alloc } {
+    "{r#"
+é"#} {gone}"
+}

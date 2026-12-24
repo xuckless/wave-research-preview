@@ -1,0 +1,71 @@
+// Between `r#"` and `"#` nothing is special. A raw text is a text like any other.
+import term
+
+const query: str = r#"{"a": [1, {}]}"#
+const poem: str = r#"  one
+	two \
+// no comment "three"
+"#
+
+type note = struct { r: i64, text: string } derives eq, show
+
+fn kind(s: str) -> i64 needs {} {
+    match s {
+        r#"{"a": [1, {}]}"# => 1,
+        r#""# | r##""#"## => 2,
+        r#"\n"# => 3,
+        _ => 0,
+    }
+}
+
+fn twice(s: str) -> string needs { alloc } { "{s}{s}" }
+
+pub fn main() needs { io.term, alloc } {
+    term.print(query)
+    term.print("<{r##"}"#{
+"##}> {twice(r#"\"#)}")
+}
+
+test "nothing is special" {
+    assert query == "\{\"a\": [1, \{}]}" and len(query) == 14
+    assert r#"\n \u{41} {x} // ' "# == "\\n \\u\{41} \{x} // ' "
+    assert r#""# == "" and r#"""# == "\"" and r#"#"# == "#" and r#"""""# == "\"\"\""
+}
+
+test "more marks" {
+    assert r##"r#"a"#"## == "r#\"a\"#"
+    assert r###""## "#"### == "\"## \"#"
+    assert r##"a"## == "a"
+}
+
+test "line breaks stay" {
+    assert poem == "  one\n\ttwo \\\n// no comment \"three\"\n"
+    // A carriage return stands between these two letters.
+    assert r#"ab"# == "a\rb"
+}
+
+test "a value in another text" {
+    assert "{r#"}"{"#}" == "}\"\{"
+    assert "<{twice(r##"}"#{"##)}>{len(r#"é
+"#)} {1 + 1}" == "<}\"#\{}\"#\{>3 2"
+    assert "{true or"a" == "b"} {r##"{r#"x"#}"##}" == "true \{r#\"x\"#}"
+}
+
+test r#"a "name" of a test"# {
+    assert kind(query) == 1 and kind("") == 2 and kind("\"#") == 2 and kind("\\n") == 3 and kind("\n") == 0
+}
+
+test "it owns nothing until it is changed" {
+    var s = r#"{"#
+    append(mut s, r#"}"#)
+    assert s == "\{}"
+    assert "{note(r: 1, text: r#"""#)}" == "{note(r: 1, text: "\"")}"
+    let words = [r#"a"b"#, copy s]
+    assert len(words[0]) == 3
+}
+
+test "`r` is a name" {
+    let r = 1
+    let r2 = note(r: r, text: "r")
+    assert "{r}{r2.r}" == "11" and r2.text == "r"
+}
