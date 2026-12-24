@@ -667,10 +667,10 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 | Command | Does | May an agent run it alone? |
 |---|---|---|
-| `context DEF --budget 4000` | Returns the body, the signatures and specs it uses, its types, its callers and two tested examples | Yes |
+| `context FILE DEF --budget 4000` | Returns the body, the signatures and specs it uses, its types, its callers and the two nearest examples or tests that pass. The budget is in tokens of three bytes. The body always comes, and what does not fit is named | Yes |
 | `edit` | Applies edits by definition | Yes |
 | `check` | Checks what changed and everything that depends on it | Yes |
-| `facts DEF` | Lists possible traps, remaining runtime checks, frame and stack size, the vector width of each loop or the reason it has none, effects by call path | Yes |
+| `facts FILE DEF` | Lists possible traps, remaining runtime checks, frame and stack size or the reason there is no bound, the vector width of each loop or the reason it has none, effects by call path. It runs Clang, which `check` never does | Yes |
 | `explain CODE` | The rule, a failing example and a passing one | Yes |
 | `blocked DEF --reason …` | Records that a spec cannot be met as written | Yes; it counts as an outcome, not a failure |
 | `accept` | Accepts a spec change or an authority request | No |
