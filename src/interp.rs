@@ -719,6 +719,8 @@ impl<'a> Interp<'a> {
     fn out_of(&self, v: Value, frame: usize) -> Value {
         match v {
             Value::Ref(p) if p.slot >= frame => self.own(Value::Ref(p)),
+            // `words` gives a list of references.
+            Value::List(vs) => Value::List(vs.into_iter().map(|v| self.out_of(v, frame)).collect()),
             v => v,
         }
     }
@@ -1041,9 +1043,7 @@ impl<'a> Interp<'a> {
     fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
         let p = self.lent(seq)?;
         let rounds: Vec<Vec<Place>> = match self.look(&p) {
-            // `words` gives a list of references.
-            Look::List(vs) if seq.ty.is("items") => vs.iter().map(|v| if let Value::Ref(p) = v { vec![p.clone()] } else { unreachable!() }).collect(),
-            Look::List(vs) => (0..vs.len()).map(|i| vec![p.then(Step::Element(i))]).collect(),
+            Look::List(vs) => vs.iter().enumerate().map(|(i, v)| vec![if let Value::Ref(p) = v { p.clone() } else { p.then(Step::Element(i)) }]).collect(),
             Look::Value(Value::Map(m)) => {
                 let live = (0..m.entries.len()).filter(|i| m.entries[*i].is_some());
                 live.map(|i| vec![p.then(Step::Key(i)), p.then(Step::Entry(i))]).collect()

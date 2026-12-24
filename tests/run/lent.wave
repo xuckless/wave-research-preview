@@ -32,3 +32,11 @@ test "what may be absent is passed on" {
     with n = named(m, m) { assert false } else { insert(mut m, "a", 3) }
     with n = named(m, m) { assert n == 3 } else { assert false }
 }
+
+fn fixed_words(s: str) -> items[str] from s needs {} { words("a b") }
+
+test "words of a literal outlive the call" {
+    var out = ""
+    for w in fixed_words("q") { append(mut out, w) }
+    assert out == "ab"
+}

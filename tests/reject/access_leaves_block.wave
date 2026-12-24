@@ -6,6 +6,6 @@ access fn cents(p: mut purse) -> mut i64 from p needs {} {
 }
 iter fn each_of(v: mut vec[string]) -> string from v needs { alloc } {
     defer clear(mut v)
-    for s in v { yield s }
+    for i in 0..len(v) { yield v[i] }
 }
 fn f(p: mut purse) -> i64 from p needs {} { with c = cents(mut p) { c } }
