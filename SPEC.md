@@ -1104,15 +1104,15 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 | Module | Functions |
 |---|---|
 | `option`, `result` | `some`, `none`, `ok`, `err`, `is_some`, `unwrap_or` |
-| `vec`, `slice` | `len`, `push`, `pop`, `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count` |
+| `vec`, `slice` | `len`, `push`, `pop`, `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count`; `join` puts a list of `string` together with a text between them |
 | `map` | `insert`, `lookup`, `entry`, `remove`, `contains`, `len` |
 | `store`, `pool` | `add`, `len`; for `pool` also `remove`, `is_live`, `pair` |
-| `str`, `string` | `len`, `bytes`, `words`, `trim`, `find`, `starts_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number and `string.from_bytes` checks UTF-8. All four that can miss give an `option` |
+| `str`, `string` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number and `string.from_bytes` checks UTF-8. `find`, the two that parse and the two that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |
 | `array` | `filled`, `from_fn`, `len` |
 | `term` | `print`, `print_error`, `read_line` |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
-| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed |
+| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close` |
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
@@ -1294,7 +1294,7 @@ There is one language, built in order. Every version is the same language with m
 |---|---|---|
 | Types | Structs, enums, `match`, `option`, `result`, generics with bounds, interfaces | `dyn` |
 | Memory | Modes, holds, `from`, `with … else`, linear types, `defer`, `errdefer` | `access fn`, `iter fn`, `drain`, `split`, `chunks` |
-| Library | `vec`, `map`, `string`, `store`, `pool`, `box`, `term`, `math`, files | `buf`, `blob`, reading directories |
+| Library | `vec`, `map`, `string`, `store`, `pool`, `box`, `term`, `math`, files | `buf`, `blob`, reading directories, cutting and changing text |
 | Functions | Closures passed down, constant calls | `move fn` |
 | Contracts | `requires`, `ensures`, `changes`, `invariant`, `example`, `traps`, `test` | `audit`, `all`, `any`, tried inputs, `--mutate`, `--fuzz` |
 | Tool | `check` with JSON errors, `run`, `build`, `explain`, `edit`, `fmt` | `facts`, `context` |
