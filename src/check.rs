@@ -87,7 +87,8 @@ fn walks(w: &World, p: &Program, f: &Func, open: &mut Vec<(String, String)>) -> 
 
 /// What a function or closure may do, and what it has done so far.
 struct Frame {
-    ret: Ty,
+    /// `None` in a clause or a constant, where there is nothing to return from.
+    ret: Option<Ty>,
     /// The result is a reference, so its final value is not moved out.
     lends: Option<(bool, bool)>,
     fails: Vec<Ty>,
@@ -149,7 +150,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 for inv in &t.invariants {
                     let this = Ty::Named(t.name.text.clone(), t.generics.iter().map(|g| Ty::Param(g.name.text.clone())).collect());
                     let fields = w.fields(&this).unwrap_or_default();
-                    cx.open(&t.name.text, &t.generics, unit(), None, vec![], vec!["alloc".into()]);
+                    cx.open(&t.name.text, &t.generics, None, None, vec![], vec!["alloc".into()]);
                     // Fields are written bare, so each one stands for a place in local 0.
                     cx.locals.push(Local { name: String::new(), at: t.name.at, ty: this, origin: Origin::Ref { mutable: false } });
                     for (n, ty) in &fields {
@@ -160,7 +161,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 }
             }
             ItemKind::Const(name, _, value) => {
-                cx.open(&name.text, &[], unit(), None, vec![], vec![]);
+                cx.open(&name.text, &[], None, None, vec![], vec![]);
                 let value = cx.owned_as(value, &w.consts[&name.text]);
                 p.const_locals.push(cx.close());
                 p.consts.push((name.text.clone(), value));
@@ -181,7 +182,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Test(name, body) => {
                 // A test may do anything; it runs on the simulated runtime.
                 let all = ["alloc", "io", "ffi"].map(String::from).to_vec();
-                cx.open(&format!("test \"{name}\""), &[], unit(), None, vec![], all);
+                cx.open(&format!("test \"{name}\""), &[], Some(unit()), None, vec![], all);
                 let body = cx.block(body, Some(&unit()));
                 p.tests.push((name.clone(), item.at, cx.close(), body));
             }
@@ -202,7 +203,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
 impl Cx<'_> {
     // ---- bookkeeping
 
-    fn open(&mut self, def: &str, generics: &[Generic], ret: Ty, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
+    fn open(&mut self, def: &str, generics: &[Generic], ret: Option<Ty>, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
         self.def = def.into();
         self.generics = generics.to_vec();
         self.locals = Vec::new();
@@ -277,7 +278,7 @@ impl Cx<'_> {
         let failures = sig.fails.iter().cloned().chain(sig.fails_like.iter().map(|n| Ty::Param(n.clone()))).collect();
         let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", sig.ret.clone()) } else { sig.ret.clone() };
         let yields = sig.kind != FnKind::Plain;
-        self.open(&f.head.name.text, &sig.generics, if yields { unit() } else { ret.clone() }, sig.lends, failures, sig.needs.clone());
+        self.open(&f.head.name.text, &sig.generics, Some(if yields { unit() } else { ret.clone() }), sig.lends, failures, sig.needs.clone());
         self.frame().yields = yields.then(|| ret.clone());
         for (p, (_, mode, ty)) in f.head.params.iter().zip(&sig.params) {
             let origin = match mode {
@@ -288,8 +289,8 @@ impl Cx<'_> {
             self.declare(&p.name, ty.clone(), origin);
         }
         // Clauses may allocate and nothing else, whatever the function does.
-        let mine = std::mem::replace(&mut self.frame().needs, vec!["alloc".into()]);
-        let fails = std::mem::take(&mut self.frame().fails);
+        let clause = Frame { ret: None, lends: None, fails: vec![], needs: vec!["alloc".into()], infer: false, loops: vec![], yields: None };
+        let mine = std::mem::replace(self.frame(), clause);
         let bool = Ty::named("bool");
         let (mut requires, mut ensures, mut examples, mut changes) = (Vec::new(), Vec::new(), Vec::new(), None);
         let (mut audit_requires, mut audit_ensures) = (Vec::new(), Vec::new());
@@ -318,7 +319,7 @@ impl Cx<'_> {
                 }
                 ClauseKind::Example(e) | ClauseKind::Traps(e) => {
                     let traps = matches!(c.kind, ClauseKind::Traps(_));
-                    if mine.iter().any(|n| n != "alloc") {
+                    if mine.needs.iter().any(|n| n != "alloc") {
                         self.say("E0603", c.at, "only a function that needs at most `alloc` can have examples; write a `test`".into());
                     }
                     // An example calls the function from outside, where its parameters mean nothing.
@@ -335,8 +336,7 @@ impl Cx<'_> {
         }
         self.in_audit = false;
         self.scopes.pop();
-        self.frame().needs = mine;
-        self.frame().fails = fails;
+        *self.frame() = mine;
         let nothing = unit();
         let mut body = self.block(&f.body, Some(if yields { &nothing } else { &ret }));
         match sig.lends.filter(|_| !yields) {
@@ -516,7 +516,11 @@ impl Cx<'_> {
                 StKind::Defer { on_error: *on_error, stmt }
             }
             StmtKind::Return(value) => {
-                let (ret, lends) = (self.frame().ret.clone(), self.returns_lent());
+                let lends = self.returns_lent();
+                let Some(ret) = self.frame().ret.clone() else {
+                    let bad = self.bad("E0114", s.at, "a clause or a constant ends in its value, and has nothing to return from".into());
+                    return St { at: s.at, kind: StKind::Do(bad) };
+                };
                 let maybe = self.frame().yields.clone().filter(|t| t.is("maybe"));
                 let value = match value {
                     // The one way an `access fn` ends without a `yield`.
@@ -1644,7 +1648,7 @@ impl Cx<'_> {
             }
         }
         let ret = if unsolved(&f.ret) { Ty::Never } else { f.ret.clone() };
-        self.frames.push(Frame { ret: ret.clone(), lends: None, fails: vec![], needs: vec![], infer: true, loops: vec![], yields: None });
+        self.frames.push(Frame { ret: Some(ret.clone()), lends: None, fails: vec![], needs: vec![], infer: true, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
         let mut locals = Vec::new();

@@ -952,15 +952,8 @@ impl<'a> Walk<'a> {
 
     /// Moving a value that an `errdefer` would use up switches that `errdefer` off.
     fn disarmed(&self, s: &St) -> bool {
-        let mut moved = false;
-        if let (StKind::Do(e), Some(state)) = (&s.kind, &self.state) {
-            e.walk(&mut |x| {
-                if let ExKind::Move(inner) = &x.kind {
-                    moved |= matches!(inner.kind, ExKind::Local(i) if state.moved[i].is_some());
-                }
-            });
-        }
-        moved
+        let outside = |i: &usize| self.scopes.iter().any(|s| s.locals.contains(i));
+        self.state.as_ref().is_some_and(|now| s.takes().iter().any(|i| outside(i) && now.moved[*i].is_some()))
     }
 
     /// Two paths meet. Each variable must be moved on both or on neither, so no hidden flag is needed.

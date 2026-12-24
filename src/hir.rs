@@ -232,11 +232,11 @@ impl Ex {
         parts.into_iter().for_each(|p| p.walk(f));
     }
 
-    /// The expressions directly inside this one. A closure's body is not: it runs elsewhere.
+    /// The expressions directly inside this one, and in the body of a closure.
     fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
-            | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue | ExKind::Closure { .. } => {}
+            | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue => {}
             ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
             ExKind::Call { callee, args, .. } => {
                 out.extend(args.iter().map(|a| &a.1));
@@ -253,7 +253,7 @@ impl Ex {
                 out.push(e);
                 b.parts(out);
             }
-            ExKind::Block(b) => b.parts(out),
+            ExKind::Block(b) | ExKind::Closure { body: b, .. } => b.parts(out),
             ExKind::Quant { range, body, .. } => {
                 out.push(range);
                 body.parts(out);
@@ -286,7 +286,7 @@ impl Block {
         for p in parts {
             p.walk(&mut |x| {
                 found |= match &x.kind {
-                    ExKind::Block(b) | ExKind::CatchBlock(_, _, b) => b.loops(),
+                    ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Closure { body: b, .. } => b.loops(),
                     ExKind::If(_, b, _) => b.loops(),
                     ExKind::With { body, other, .. } => body.loops() || other.as_ref().is_some_and(Block::loops),
                     _ => false,
@@ -303,6 +303,20 @@ impl Block {
 }
 
 impl St {
+    /// What this moves, its own locals included. An `errdefer` is switched off once one of them is gone.
+    pub fn takes(&self) -> Vec<usize> {
+        let (mut out, mut parts) = (Vec::new(), Vec::new());
+        self.parts(&mut parts);
+        for p in parts {
+            p.walk(&mut |x| match &x.kind {
+                ExKind::Move(inner) => out.extend(if let ExKind::Local(i) = inner.kind { Some(i) } else { None }),
+                ExKind::Closure { captures, .. } => out.extend(captures.iter().filter(|c| c.0 == Mode::Move).map(|c| c.1)),
+                _ => {}
+            });
+        }
+        out
+    }
+
     fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
             StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => out.push(e),

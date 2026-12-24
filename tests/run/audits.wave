@@ -52,3 +52,18 @@ test "an empty range decides nothing" {
     insert_sorted(mut v, 2)
     assert "{v}" == "[1, 2, 3]" and has(["a", "b"], "b") and not has(["a"], "b")
 }
+
+fn holds(f: fn(i64) -> bool) -> bool needs { f } { f(1) }
+
+fn above(x: mut i64) needs {}
+    audit requires holds(fn(n: i64) { x > n and x < 100 })
+    audit ensures holds(fn(n: i64) { x == old(x) + n })
+{
+    x += 1
+}
+
+test "a clause may hand on a closure" {
+    var x = 5
+    above(mut x)
+    assert x == 6
+}

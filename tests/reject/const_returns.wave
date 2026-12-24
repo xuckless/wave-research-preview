@@ -1,0 +1,2 @@
+// E0114 a constant is a value
+const c: i64 = { return }

@@ -63,3 +63,32 @@ fn closes_inside(f: move file) needs {} {
         _ = 1 + 1
     }
 }
+
+type broken = enum { broken }
+fn add(log: mut string, what: move string) needs { alloc } { append(mut log, what) }
+
+fn undo(log: mut string, how: i64) fails broken needs { alloc } {
+    let name = "n"
+    errdefer {
+        let part = "a"
+        add(mut log, move part)
+    }
+    errdefer run_unit(fn[mut log, move name]() { append(mut log, name) })
+    if how == 0 { fail broken }
+    if how == 1 {
+        _ = len(move_out(move name))
+        fail broken
+    }
+}
+
+fn move_out(s: move string) -> string needs {} { s }
+
+test "an errdefer runs until what it takes is gone" {
+    var log = ""
+    _ = catch undo(mut log, 0)
+    assert log == "na"
+    _ = catch undo(mut log, 1)
+    assert log == "naa"
+    _ = catch undo(mut log, 2)
+    assert log == "naa"
+}

@@ -1,0 +1,5 @@
+// E0124 nobody waits for a clause
+iter fn f(v: i64) -> i64 needs {}
+    requires { yield 1
+        v > 0 }
+{ yield v }

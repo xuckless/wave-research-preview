@@ -111,6 +111,9 @@ enum Leave {
 
 type Run<T> = Result<T, Leave>;
 
+/// A deferred statement. An `errdefer` comes with what it takes from outside, and runs only while that is all there.
+type Deferred<'s> = (Option<Vec<usize>>, &'s St);
+
 pub enum Files {
     Real,
     Memory(HashMap<String, Vec<u8>>),
@@ -937,13 +940,13 @@ impl<'a> Interp<'a> {
     // ---- statements
 
     fn block(&mut self, b: &Block) -> Run<Value> {
-        let mut defers: Vec<(bool, &St)> = Vec::new();
+        let mut defers: Vec<Deferred> = Vec::new();
         let mut out = self.stmts(b, &mut defers);
         if matches!(out, Err(Leave::Trap(_))) {
             return out;
         }
-        for (on_error, s) in defers.into_iter().rev() {
-            if on_error && (!matches!(out, Err(Leave::Fail(_))) || self.disarmed(s)) {
+        for (takes, s) in defers.into_iter().rev() {
+            if takes.is_some_and(|takes| !matches!(out, Err(Leave::Fail(_))) || takes.iter().any(|i| self.slots[self.base + i].is_none())) {
                 continue;
             }
             if let Err(trap) = self.stmt(s, &mut vec![]) {
@@ -954,26 +957,14 @@ impl<'a> Interp<'a> {
         out
     }
 
-    fn stmts<'s>(&mut self, b: &'s Block, defers: &mut Vec<(bool, &'s St)>) -> Run<Value> {
+    fn stmts<'s>(&mut self, b: &'s Block, defers: &mut Vec<Deferred<'s>>) -> Run<Value> {
         for s in &b.stmts {
             self.stmt(s, defers)?;
         }
         b.value.as_ref().map_or(Ok(Value::Unit), |v| self.eval(v))
     }
 
-    fn disarmed(&self, s: &St) -> bool {
-        let mut moved = false;
-        if let StKind::Do(e) = &s.kind {
-            e.walk(&mut |x| {
-                if let ExKind::Move(inner) = &x.kind {
-                    moved |= matches!(inner.kind, ExKind::Local(i) if self.slots[self.base + i].is_none());
-                }
-            });
-        }
-        moved
-    }
-
-    fn stmt<'s>(&mut self, s: &'s St, defers: &mut Vec<(bool, &'s St)>) -> Run<()> {
+    fn stmt<'s>(&mut self, s: &'s St, defers: &mut Vec<Deferred<'s>>) -> Run<()> {
         let mark = self.slots.len();
         match &s.kind {
             StKind::Let(i, e) => {
@@ -1017,7 +1008,11 @@ impl<'a> Interp<'a> {
             }
             StKind::Do(e) | StKind::Discard(e) => drop(self.eval(e)?),
             StKind::Yield(e) => self.give(e)?,
-            StKind::Defer { on_error, stmt } => defers.push((*on_error, stmt)),
+            // Its own locals are still empty here.
+            StKind::Defer { on_error, stmt } => {
+                let here = |i: &usize| self.slots[self.base + i].is_some();
+                defers.push((on_error.then(|| stmt.takes().into_iter().filter(here).collect()), stmt));
+            }
             StKind::Assert(e) => {
                 if !self.truth(e)? {
                     let sides = self.sides(e).map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
