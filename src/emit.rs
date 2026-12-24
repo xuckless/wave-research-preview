@@ -169,6 +169,8 @@ pub struct Emit<'a> {
     methods: String,
     data: String,
     functions: String,
+    /// Which function has which C name, for a fault to find.
+    names: String,
     // The function being written.
     map: HashMap<String, Ty>,
     locals: &'a [Local],
@@ -241,6 +243,7 @@ pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, V
         methods: String::new(),
         data: String::new(),
         functions: String::new(),
+        names: String::new(),
         map: HashMap::new(),
         locals: &[],
         param_types: vec![],
@@ -265,7 +268,8 @@ pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, V
         return Err(cx.refused);
     }
     let defines = if tests { "#define WAVE_TESTS\n#define WAVE_CHECKED\n" } else { "" };
-    let main = format!("{start}int main(int count, char **args) {{ return wave_main({}, count, args, start); }}\n", quoted(path));
+    let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
+    let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
     let sections = [defines, RUNTIME, &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
     Ok(sections.join("\n"))
 }
@@ -655,6 +659,7 @@ impl<'a> Emit<'a> {
         }
         debug_assert!(self.bodies.is_empty() && self.scopes.is_empty() && body.captures.is_empty());
         let head = format!("{inline}static {ret} {name}(int64_t depth{list})");
+        self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), at(f.at), quoted(&f.name)));
         let deep = format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), at(f.at));
         self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n"));
     }

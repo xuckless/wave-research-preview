@@ -225,3 +225,16 @@ fn what_is_not_compiled_yet_is_named() {
         (!got.contains(&format!(": not yet in the C backend: {why}"))).then(|| format!("{}: wanted {why}, got: {got}", p.display()))
     });
 }
+
+/// Frames so large that the stack ends before the 10,000th call. The sanitizers have an answer of their own to that, so
+/// this one goes without, and only macOS keeps the names that the fault is looked up by.
+#[test]
+fn a_full_stack_names_a_function() {
+    let (path, out) = (wave("tests/run/large_frames"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("large_frames"));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    let ran = Command::new(&out).output().unwrap();
+    let place = if cfg!(target_os = "macos") { (":6:4", ", in `deep`") } else { ("", "") };
+    let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
+    assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), want));
+}

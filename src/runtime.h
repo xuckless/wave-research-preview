@@ -5,6 +5,7 @@
 // is never null.
 //
 // WAVE_CHECKED counts allocations and fails the program if one is left. WAVE_TESTS keeps files in memory and prints nothing.
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -703,13 +704,51 @@ static int file_write(str path, str bytes) {
 static uint8_t *wave_stack_end;
 enum { GUARD = 1 << 20 };
 
-static void wave_fault(int which, siginfo_t *info, void *context) {
+/// Each Wave function: its C name, where it starts, and its name. Found by name after the fault, because a table of
+/// addresses would keep Clang from inlining them all.
+typedef struct { const char *symbol; wave_at at; const char *name; } wave_function;
+static const wave_function *wave_functions;
+
+static const wave_function *wave_function_at(uintptr_t p) {
+  Dl_info info;
+  if (!dladdr((void *)p, &info) || !info.dli_sname) return 0;
+  for (const wave_function *f = wave_functions; f->symbol; f++) {
+    size_t n = strlen(f->symbol);
+    // Clang may add an ending of its own, after a dot.
+    if (strncmp(info.dli_sname, f->symbol, n) == 0 && (!info.dli_sname[n] || info.dli_sname[n] == '.')) return f;
+  }
+  return 0;
+}
+/// The innermost Wave function at a fault, or null where the system keeps no names or its registers are not known here.
+static const wave_function *wave_culprit(void *context) {
+  const wave_function *f = 0;
+#ifdef __APPLE__
+  _STRUCT_MCONTEXT *at = ((ucontext_t *)context)->uc_mcontext;
+#ifdef __arm64__
+  uintptr_t pc = __darwin_arm_thread_state64_get_pc(at->__ss), frame = __darwin_arm_thread_state64_get_fp(at->__ss);
+  // What Clang calls to probe a large frame has none itself.
+  if (!(f = wave_function_at(pc))) f = wave_function_at(__darwin_arm_thread_state64_get_lr(at->__ss));
+#else
+  uintptr_t pc = at->__ss.__rip, frame = at->__ss.__rbp;
+  f = wave_function_at(pc);
+#endif
+  for (int i = 0; !f && i < 64 && frame > (uintptr_t)wave_stack_end; i++) {
+    f = wave_function_at(((uintptr_t *)frame)[1]);
+    frame = *(uintptr_t *)frame;
+  }
+#endif
   (void)context;
+  return f;
+}
+
+static void wave_fault(int which, siginfo_t *info, void *context) {
   uint8_t *p = info->si_addr;
   if (p >= wave_stack_end - GUARD && p < wave_stack_end + GUARD) {
-    static const char message[] = ": trap: the stack is full\n";
-    (void)!write(2, wave_file, strlen(wave_file));
-    (void)!write(2, message, sizeof message - 1);
+    const wave_function *f = wave_culprit(context);
+    char text[1024];
+    int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", wave_file, (unsigned)(f->at >> 32), (unsigned)f->at, f->name)
+              : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
+    (void)!write(2, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
     _Exit(TRAPPED);
   }
   signal(which, SIG_DFL);
