@@ -1,0 +1,10 @@
+// E0312 a closure changes what it lent out itself, though the variable is from outside
+fn once(a: mut fn()) needs { a } { a() }
+fn f() needs { alloc } {
+    var s = "a b"
+    once(fn[mut s]() {
+        let word = trim(s)
+        append(mut s, "x")
+        assert len(word) > 0
+    })
+}

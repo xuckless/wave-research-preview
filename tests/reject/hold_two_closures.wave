@@ -1,0 +1,10 @@
+// E0312 two closures of one call change the same variable
+fn two(a: mut fn(i64), b: mut fn(i64)) needs { a, b } {
+    a(1)
+    b(2)
+}
+fn f() -> i64 needs {} {
+    var out = 0
+    two(fn[mut out](x: i64) { out += x }, fn[mut out](x: i64) { out -= x })
+    out
+}

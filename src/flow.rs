@@ -360,7 +360,10 @@ impl<'a> Walk<'a> {
             self.say("E0214", at, format!("`{name}` was moved away"), vec![(moved, "it is moved here".into())], Some("use it before the move, or move a `copy` of it"));
             return;
         }
-        let hit = self.holds.iter().find(|h| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|h| (h.at, h.mutable));
+        // What a closure does with a variable from outside is reported once, where the closure stands.
+        let body = self.bodies.last().unwrap();
+        let outside = if p.local < body.first { self.scopes[body.depth].mark } else { 0 };
+        let hit = self.holds[outside..].iter().find(|h| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|h| (h.at, h.mutable));
         if let Some((held, mutable)) = hit {
             let what = match access {
                 Access::Read => "read",
@@ -616,7 +619,11 @@ impl<'a> Walk<'a> {
                 used.into_iter().map(|local| {
                     let mutable = captures.contains(&(Mode::Mut, local));
                     let place = Place { local, steps: vec![] };
+                    let before = self.diags.len();
                     self.touch(&place, if mutable { Access::Change } else { Access::Read }, e.at);
+                    if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0312") {
+                        d.hint("a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own");
+                    }
                     Root::Place(place, mutable)
                 }).collect()
             }

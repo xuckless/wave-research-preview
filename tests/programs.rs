@@ -59,6 +59,7 @@ fn errors_show_the_line_and_its_repair() {
         ("try_and_catch", &["    >     g(n) catch e { return }"]),
         ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string) needs {}` (in `f`)"]),
         ("closure_signature", &["    fix: what a closure gives, how it fails and what it needs follow from where it is passed, so it is `fn(x: i64) { … }`"]),
+        ("hold_two_closures", &["    fix: a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
@@ -72,7 +73,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
