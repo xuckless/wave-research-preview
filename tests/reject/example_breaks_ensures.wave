@@ -1,0 +1,5 @@
+// E0611 the result breaks the contract
+fn f(a: i64) -> i64 needs {}
+    ensures result > a
+    example f(1) == 1
+{ a }

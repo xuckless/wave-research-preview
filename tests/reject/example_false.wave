@@ -1,0 +1,4 @@
+// E0610 the example is wrong
+fn twice(a: i64) -> i64 needs {}
+    example twice(2) == 5
+{ a * 2 }

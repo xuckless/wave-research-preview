@@ -1,0 +1,2 @@
+// E0613 one is not two
+test "sums" { assert 1 + 1 == 3 }

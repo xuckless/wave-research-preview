@@ -1,0 +1,7 @@
+// E0613 the element was removed
+test "stale" {
+    var p = pool.new[i64]()
+    let h = add(mut p, 1)
+    _ = remove(mut p, h)
+    let x = p[h]
+}

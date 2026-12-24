@@ -71,7 +71,36 @@ fn both_parsers_agree() {
 fn every_code_has_a_bad_program() {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
     let tested: String = programs("tests/reject").into_iter().map(|p| read(p).lines().next().unwrap().to_string() + "\n").collect();
-    let source: String = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().map(|f| read(f.unwrap().path())).collect();
+    let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
+    let source: String = files.map(|f| f.unwrap().path()).filter(|p| p.is_file()).map(read).collect();
     let codes = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
     report(codes.filter(|c| !tested.contains(&format!("E{c}"))).map(|c| format!("E{c} has no program in tests/reject")).collect());
+}
+
+const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
+
+/// Program, arguments, what it prints, and its exit code.
+const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("examples/account", &[], "Sam has 300 cents left\n", 0),
+    ("examples/calc", &["2 + 3 * (4 - 1)"], "11\n", 0),
+    ("examples/calc", &["-(8 / 2) - -1"], "-3\n", 0),
+    ("examples/calc", &["1 / (2 - 2)"], "error: div_by_zero\n", 0),
+    ("examples/calc", &["2 $ 3"], "error: bad_char(36, 2)\n", 0),
+    ("examples/calc", &["(1"], "error: unexpected_end\n", 0),
+    ("examples/calc", &["9223372036854775807 + 1"], "", 101),
+    ("examples/calc", &[], "usage: calc <expr>\n", 0),
+    ("examples/words", &[HELLO], "the: 2\ncat: 1\nand: 1\ndog: 1\n", 0),
+    ("examples/words", &["/does/not/exist"], "cannot read /does/not/exist: not_found\n", 0),
+    ("tests/run/bodies", &[], "1 -2 red\n", 0),
+];
+
+#[test]
+fn programs_print_what_they_should() {
+    let wrong = RUNS.iter().filter_map(|(program, args, prints, code)| {
+        let path = format!("{}/{program}.wave", env!("CARGO_MANIFEST_DIR"));
+        let out = Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(path).args(*args).output().unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout);
+        (printed != *prints || out.status.code() != Some(*code)).then(|| format!("{program} {args:?}: printed {printed:?}, exit {:?}, {}", out.status.code(), String::from_utf8_lossy(&out.stderr)))
+    });
+    report(wrong.collect());
 }

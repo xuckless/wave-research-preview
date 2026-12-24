@@ -1,0 +1,5 @@
+// E0613 a string is not cut inside a character
+test "cut" {
+    let s = "é"
+    let t = s[0..1]
+}

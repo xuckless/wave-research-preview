@@ -1,0 +1,4 @@
+// E0611 recursion without an end
+fn f(a: i64) -> i64 needs {}
+    example f(1) == 1
+{ f(a) }

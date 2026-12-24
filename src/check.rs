@@ -106,14 +106,14 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             }
             ItemKind::Fn(f) => {
                 let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();
-                p.fns.push(cx.func(String::new(), sig, f));
+                p.fns.push(cx.func(item.public, String::new(), sig, f));
             }
             ItemKind::Impl { interface, target, fns, .. } => {
                 let TypeKind::Path(parts, _) = &target.kind else { continue };
                 let module = impl_module(&interface.text(), &parts.join("."));
                 for f in fns {
                     if let Some(sig) = w.fns.get(&(module.clone(), f.head.name.text.clone())) {
-                        p.fns.push(cx.func(module.clone(), sig.clone(), f));
+                        p.fns.push(cx.func(item.public, module.clone(), sig.clone(), f));
                     }
                 }
             }
@@ -204,7 +204,7 @@ impl Cx<'_> {
 
     // ---- functions
 
-    fn func(&mut self, module: String, sig: Rc<Sig>, f: &FnDef) -> Func {
+    fn func(&mut self, public: bool, module: String, sig: Rc<Sig>, f: &FnDef) -> Func {
         let failures = sig.fails.iter().cloned().chain(sig.fails_like.iter().map(|n| Ty::Param(n.clone()))).collect();
         let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", sig.ret.clone()) } else { sig.ret.clone() };
         self.open(&f.head.name.text, &sig.generics, ret.clone(), sig.lends, failures, sig.needs.clone());
@@ -264,7 +264,7 @@ impl Cx<'_> {
         if sig.lends.is_none() {
             self.own_block(&mut body);
         }
-        Func { module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, result, examples, body }
+        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, result, examples, body }
     }
 
     /// A clause that cannot be false, or says nothing about the function, is no contract.
@@ -273,7 +273,8 @@ impl Cx<'_> {
         e.walk(&mut |x| {
             found |= about(&x.kind) || matches!(x.kind, ExKind::Bad);
             if let ExKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) = &x.kind {
-                same |= format!("{:?}", a.bare()) == format!("{:?}", b.bare());
+                // Positions print as nothing, so equal text means equal code.
+                same |= format!("{a:?}") == format!("{b:?}");
             }
         });
         if same {

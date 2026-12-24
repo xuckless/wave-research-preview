@@ -1,11 +1,18 @@
 //! The tree the parser builds. It covers the whole grammar, including what 0.1 refuses later.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub line: u32,
     pub col: u32,
     pub start: usize,
     pub end: usize,
+}
+
+/// Prints as nothing, so that two trees print alike when only their positions differ.
+impl std::fmt::Debug for Span {
+    fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 /// How a value is passed or bound. `Read` is the default and is never written.

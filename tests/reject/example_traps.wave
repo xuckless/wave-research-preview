@@ -1,0 +1,4 @@
+// E0611 the example overflows
+fn next(a: u8) -> u8 needs {}
+    example next(255) == 0
+{ a + 1 }

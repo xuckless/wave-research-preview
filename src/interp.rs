@@ -1,0 +1,1172 @@
+//! Runs the typed tree. A reference is a path to a value and is followed on every use, so a hole in the checker shows
+//! up as an internal error here, never as a read of dead memory.
+
+use crate::ast::{BinOp, Mode, Span};
+use crate::hir::*;
+use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+mod library;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Unit,
+    /// The second part is the type's row in `INTS`.
+    Int(i128, usize),
+    /// Set when it is an `f32`.
+    Float(f64, bool),
+    Bool(bool),
+    Str(String),
+    Id(usize),
+    Handle(usize, u32),
+    File(usize),
+    /// Also arrays and stores. A box is not seen here at all.
+    List(Vec<Value>),
+    Struct(Rc<str>, Vec<Value>),
+    Variant(Rc<str>, usize, Vec<Value>),
+    Map(Map),
+    Pool(Vec<(u32, Option<Value>)>),
+    Range(i128, i128, usize),
+    Ref(Place),
+    /// Two elements lent at once.
+    Two(Place, Place),
+    /// A reference that turned out absent.
+    Nothing,
+    Fn(String),
+    /// Where the function around it keeps its locals, and the closure itself.
+    Closure(usize, *const Ex),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Map {
+    index: HashMap<String, usize>,
+    /// In insertion order; removed entries leave a gap.
+    entries: Vec<Option<(Value, Value)>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// A field of a struct or a part of a variant.
+    Part(usize),
+    Element(usize),
+    Slice(usize, usize),
+    Key(usize),
+    Entry(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    slot: usize,
+    steps: Vec<Step>,
+}
+
+impl Place {
+    fn then(&self, step: Step) -> Place {
+        let mut steps = self.steps.clone();
+        steps.push(step);
+        Place { slot: self.slot, steps }
+    }
+}
+
+/// What is at the end of a path.
+enum Look<'a> {
+    Value(&'a Value),
+    Text(&'a str),
+    List(&'a [Value]),
+}
+
+#[derive(Debug, Clone)]
+pub struct Trap {
+    pub at: Span,
+    pub message: String,
+    /// The calls that led there, innermost first.
+    pub calls: Vec<String>,
+}
+
+enum Leave {
+    Return(Value),
+    Fail(Value),
+    Break,
+    Continue,
+    Trap(Box<Trap>),
+}
+
+type Run<T> = Result<T, Leave>;
+
+pub enum Files {
+    Real,
+    Memory(HashMap<String, Vec<u8>>),
+}
+
+enum Open {
+    Reading(Vec<u8>),
+    Writing(Vec<u8>),
+    Closed,
+}
+
+pub struct Interp<'a> {
+    w: &'a World,
+    p: &'a Program,
+    fns: HashMap<(&'a str, &'a str), &'a Func>,
+    slots: Vec<Option<Value>>,
+    base: usize,
+    calls: Vec<&'a str>,
+    olds: HashMap<*const Ex, Value>,
+    consts: HashMap<&'a str, Value>,
+    /// Inside a clause, sums are done in 128 bits and other contracts rest.
+    in_clause: bool,
+    steps_left: u64,
+    files: Files,
+    open: Vec<Open>,
+}
+
+const MAX_CALLS: usize = 10_000;
+/// Enough for any example, and a stop for one that never ends.
+const CHECK_STEPS: u64 = 50_000_000;
+
+impl<'a> Interp<'a> {
+    pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
+        let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
+        let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
+        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], olds: HashMap::new(), consts: HashMap::new(), in_clause: false, steps_left, files, open: vec![] }
+    }
+
+    /// Runs `main` and returns the exit code.
+    pub fn main(&mut self, args: Vec<String>) -> Result<u8, Box<Trap>> {
+        let f = self.fns[&("", "main")];
+        let args = match f.sig.params.len() {
+            0 => vec![],
+            _ => vec![Value::List(args.into_iter().map(Value::Str).collect())],
+        };
+        match self.enter(f, args) {
+            Ok(Ok(Value::Int(n, _))) => Ok(n as u8),
+            Ok(Ok(_)) => Ok(0),
+            Ok(Err(_)) => unreachable!("main does not fail"),
+            Err(Leave::Trap(t)) => Err(t),
+            Err(_) => unreachable!("a call ends its own exits"),
+        }
+    }
+
+    /// Runs a block or an expression that has locals of its own, outside any function.
+    pub fn alone(&mut self, locals: usize, name: &'a str, run: impl FnOnce(&mut Self) -> Result<Value, Option<Box<Trap>>>) -> Result<Value, Option<Box<Trap>>> {
+        self.slots = vec![None; locals];
+        self.base = 0;
+        self.calls = vec![name];
+        run(self)
+    }
+
+    pub fn test(&mut self, body: &Block) -> Result<Value, Option<Box<Trap>>> {
+        self.block(body).map_err(trap_only)
+    }
+
+    /// Evaluates an example. `None` as an error means it left some other way.
+    pub fn example(&mut self, e: &Ex) -> Result<Value, Option<Box<Trap>>> {
+        self.in_clause = false;
+        self.eval(e).map_err(trap_only)
+    }
+
+    /// Both sides of a comparison that came out false, to show them.
+    pub fn sides(&mut self, e: &Ex) -> Option<(String, String)> {
+        let ExKind::Binary(_, a, b) = &e.kind else { return None };
+        let a = self.eval(a).ok()?;
+        let b = self.eval(b).ok()?;
+        Some((self.show(&a), self.show(&b)))
+    }
+
+    fn trap<T>(&self, at: Span, message: String) -> Run<T> {
+        let calls = self.calls.iter().rev().take(16).map(|c| c.to_string()).collect();
+        Err(Leave::Trap(Box::new(Trap { at, message, calls })))
+    }
+
+    // ---- places
+
+    fn look(&self, p: &Place) -> Look<'_> {
+        let mut now = match &self.slots[p.slot] {
+            Some(v) => Look::Value(v),
+            None => panic!("internal error: slot {} was moved, and the checker let it be read", p.slot),
+        };
+        for s in &p.steps {
+            now = match (now, *s) {
+                (Look::Value(Value::Struct(_, vs) | Value::Variant(_, _, vs)), Step::Part(i)) => Look::Value(&vs[i]),
+                (Look::Value(Value::List(vs)), Step::Element(i)) => Look::Value(&vs[i]),
+                (Look::List(vs), Step::Element(i)) => Look::Value(&vs[i]),
+                (Look::Value(Value::Pool(vs)), Step::Element(i)) => Look::Value(vs[i].1.as_ref().expect("internal error: a stale element was read")),
+                (Look::Value(Value::List(vs)), Step::Slice(a, b)) => Look::List(&vs[a..b]),
+                (Look::List(vs), Step::Slice(a, b)) => Look::List(&vs[a..b]),
+                (Look::Value(Value::Str(s)), Step::Slice(a, b)) => Look::Text(&s[a..b]),
+                (Look::Text(s), Step::Slice(a, b)) => Look::Text(&s[a..b]),
+                (Look::Value(Value::Map(m)), Step::Key(i)) => Look::Value(&m.entries[i].as_ref().unwrap().0),
+                (Look::Value(Value::Map(m)), Step::Entry(i)) => Look::Value(&m.entries[i].as_ref().unwrap().1),
+                _ => panic!("internal error: a path that does not fit its value"),
+            };
+        }
+        match now {
+            Look::Value(Value::Ref(p)) => self.look(p),
+            Look::Value(Value::Str(s)) => Look::Text(s),
+            Look::Value(Value::List(v)) => Look::List(v),
+            other => other,
+        }
+    }
+
+    /// Follows a reference kept in a local, so that every path starts at the owner.
+    fn direct(&self, slot: usize) -> Place {
+        match &self.slots[slot] {
+            Some(Value::Ref(p)) => p.clone(),
+            _ => Place { slot, steps: vec![] },
+        }
+    }
+
+    fn at_mut(&mut self, p: &Place) -> &mut Value {
+        let mut now = self.slots[p.slot].as_mut().expect("internal error: a moved value was changed");
+        let mut shift = 0;
+        for s in &p.steps {
+            now = match (now, *s) {
+                (v, Step::Slice(a, _)) => {
+                    shift += a;
+                    v
+                }
+                (Value::Struct(_, vs) | Value::Variant(_, _, vs), Step::Part(i)) => &mut vs[i],
+                (Value::List(vs), Step::Element(i)) => &mut vs[std::mem::take(&mut shift) + i],
+                (Value::Pool(vs), Step::Element(i)) => vs[i].1.as_mut().expect("internal error: a stale element was changed"),
+                (Value::Map(m), Step::Entry(i)) => &mut m.entries[i].as_mut().unwrap().1,
+                _ => panic!("internal error: a path that does not fit its value"),
+            };
+        }
+        now
+    }
+
+    /// The list behind a `mut` slice, as the whole list and the part that is lent.
+    fn list_mut(&mut self, p: &Place) -> &mut [Value] {
+        let (mut from, mut to) = (0, usize::MAX);
+        let slices = p.steps.iter().rev().take_while(|s| matches!(s, Step::Slice(..))).count();
+        let (path, tail) = p.steps.split_at(p.steps.len() - slices);
+        for s in tail {
+            if let Step::Slice(a, b) = s {
+                to = from + b;
+                from += a;
+            }
+        }
+        match self.at_mut(&Place { slot: p.slot, steps: path.to_vec() }) {
+            Value::List(v) => {
+                let to = to.min(v.len());
+                &mut v[from..to]
+            }
+            _ => panic!("internal error: not a list"),
+        }
+    }
+
+    /// Follows references and copies what is there.
+    fn own(&self, v: Value) -> Value {
+        match v {
+            Value::Ref(p) => match self.look(&p) {
+                Look::Value(v) => v.clone(),
+                Look::Text(s) => Value::Str(s.into()),
+                Look::List(vs) => Value::List(vs.to_vec()),
+            },
+            v => v,
+        }
+    }
+
+    fn keep(&mut self, v: Value) -> Place {
+        match v {
+            Value::Ref(p) => p,
+            v => {
+                self.slots.push(Some(v));
+                Place { slot: self.slots.len() - 1, steps: vec![] }
+            }
+        }
+    }
+
+    fn is_place(e: &Ex) -> bool {
+        match &e.kind {
+            ExKind::Local(_) => true,
+            ExKind::Field(b, _) | ExKind::Index(b, _) => Self::is_place(b),
+            _ => false,
+        }
+    }
+
+    /// The value operands inside a place, in order. They are evaluated before the place itself is looked at.
+    fn keys(&mut self, e: &Ex, out: &mut Vec<Value>) -> Run<()> {
+        match &e.kind {
+            ExKind::Field(b, _) => self.keys(b, out),
+            ExKind::Index(b, k) => {
+                self.keys(b, out)?;
+                let k = self.eval(k)?;
+                out.push(self.own(k));
+                Ok(())
+            }
+            ExKind::Local(_) => Ok(()),
+            _ => {
+                let v = self.eval(e)?;
+                out.push(v);
+                Ok(())
+            }
+        }
+    }
+
+    fn resolve(&mut self, e: &Ex, keys: &mut std::vec::IntoIter<Value>) -> Run<Place> {
+        match &e.kind {
+            ExKind::Local(i) => Ok(self.direct(self.base + i)),
+            ExKind::Field(b, i) => Ok(self.resolve(b, keys)?.then(Step::Part(*i))),
+            ExKind::Index(b, _) => {
+                let base = self.resolve(b, keys)?;
+                let key = keys.next().unwrap();
+                match self.element(&base, &key, e.at)? {
+                    Some(step) => Ok(base.then(step)),
+                    None => self.trap(e.at, "this handle is stale: its element was removed".into()),
+                }
+            }
+            _ => {
+                let v = keys.next().unwrap();
+                Ok(self.keep(v))
+            }
+        }
+    }
+
+    /// The step to one element, or `None` for a stale handle.
+    fn element(&self, base: &Place, key: &Value, at: Span) -> Run<Option<Step>> {
+        let len = match self.look(base) {
+            Look::List(v) => v.len(),
+            Look::Text(s) => s.len(),
+            Look::Value(Value::Pool(slots)) => {
+                let Value::Handle(i, generation) = key else { panic!("internal error: a pool without a handle") };
+                return Ok(slots.get(*i).filter(|s| s.0 == *generation && s.1.is_some()).map(|_| Step::Element(*i)));
+            }
+            Look::Value(_) => panic!("internal error: this has no elements"),
+        };
+        match *key {
+            Value::Int(i, _) if i >= 0 && (i as usize) < len => Ok(Some(Step::Element(i as usize))),
+            Value::Id(i) if i < len => Ok(Some(Step::Element(i))),
+            Value::Int(i, _) => self.trap(at, format!("index {i} is outside a length of {len}")),
+            Value::Id(i) => self.trap(at, format!("id {i} is outside a store of {len}")),
+            Value::Range(a, b, _) if 0 <= a && a <= b && b as usize <= len => {
+                let cuts = |i: i128| matches!(self.look(base), Look::Text(s) if !s.is_char_boundary(i as usize));
+                if cuts(a) || cuts(b) {
+                    return self.trap(at, format!("{a}..{b} cuts a character in half"));
+                }
+                Ok(Some(Step::Slice(a as usize, b as usize)))
+            }
+            Value::Range(a, b, _) => self.trap(at, format!("{a}..{b} is outside a length of {len}")),
+            _ => panic!("internal error: not an index"),
+        }
+    }
+
+    /// Evaluates `e` to a place, giving a value without a name a slot of its own.
+    fn lent(&mut self, e: &Ex) -> Run<Place> {
+        // `resolve` gives a nameless value at the bottom, as in `"ab"[1]`, a slot of its own.
+        if matches!(e.kind, ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..)) {
+            let mut keys = vec![];
+            self.keys(e, &mut keys)?;
+            return self.resolve(e, &mut keys.into_iter());
+        }
+        let v = self.eval(e)?;
+        Ok(self.keep(v))
+    }
+
+    fn read(&self, p: Place, ty: &Ty) -> Value {
+        // A character of a string is not stored as a value of its own.
+        if let Some((Step::Element(i), before)) = p.steps.split_last() {
+            if let Look::Text(s) = self.look(&Place { slot: p.slot, steps: before.to_vec() }) {
+                return Value::Int(s.as_bytes()[*i].into(), int_kind("u8"));
+            }
+        }
+        match self.look(&p) {
+            Look::Value(v @ (Value::Struct(..) | Value::Variant(..))) if self.w.class(ty) == Class::Copy => v.clone(),
+            Look::Value(Value::Struct(..) | Value::Variant(..) | Value::Map(_) | Value::Pool(_)) => Value::Ref(p),
+            Look::Text(_) | Look::List(_) => Value::Ref(p),
+            Look::Value(v) => v.clone(),
+        }
+    }
+
+    // ---- expressions
+
+    fn eval(&mut self, e: &Ex) -> Run<Value> {
+        self.steps_left -= 1;
+        if self.steps_left == 0 {
+            return self.trap(e.at, format!("still running after {CHECK_STEPS} steps"));
+        }
+        Ok(match &e.kind {
+            ExKind::Bad => unreachable!("only checked programs run"),
+            ExKind::Unit => Value::Unit,
+            ExKind::Int(n) => Value::Int(*n, kind_of(&e.ty)),
+            ExKind::Float(x) => float(*x, e.ty.is("f32")),
+            ExKind::Bool(b) => Value::Bool(*b),
+            ExKind::Str(s) => Value::Str(s.clone()),
+            ExKind::Join(parts) => {
+                let mut out = String::new();
+                for p in parts {
+                    let v = self.eval(p)?;
+                    out.push_str(&self.show(&v));
+                }
+                Value::Str(out)
+            }
+            ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..) => {
+                let p = self.lent(e)?;
+                self.read(p, &e.ty)
+            }
+            ExKind::Const(name) => self.constant(name)?,
+            ExKind::FnName(n) => Value::Fn(n.clone()),
+            ExKind::Range(a, b) => match (self.number(a)?, self.number(b)?) {
+                (Value::Int(a, k), Value::Int(b, _)) => Value::Range(a, b, k),
+                _ => unreachable!("a range has whole ends"),
+            },
+            ExKind::Call { callee, args, .. } => match self.call(callee, args, e)? {
+                Ok(v) => v,
+                // Only an unmarked call in a contract could get here, and those cannot fail.
+                Err(_) => unreachable!("a failing call is marked"),
+            },
+            ExKind::Try(call) => match self.failing(call)? {
+                Ok(v) => v,
+                Err(error) => return Err(Leave::Fail(error)),
+            },
+            ExKind::CatchResult(call) => match self.failing(call)? {
+                Ok(v) => Value::Variant("result".into(), 0, vec![self.own(v)]),
+                Err(error) => Value::Variant("result".into(), 1, vec![error]),
+            },
+            ExKind::CatchBlock(call, name, body) => match self.failing(call)? {
+                Ok(v) => v,
+                Err(error) => {
+                    self.slots[self.base + name] = Some(error);
+                    self.block(body)?
+                }
+            },
+            ExKind::Struct(parts) => {
+                let Ty::Named(n, _) = &e.ty else { unreachable!() };
+                Value::Struct(n.as_str().into(), self.owned(parts)?)
+            }
+            ExKind::Variant(i, parts) => {
+                let Ty::Named(n, _) = &e.ty else { unreachable!() };
+                Value::Variant(n.as_str().into(), *i, self.owned(parts)?)
+            }
+            ExKind::Array(parts) => Value::List(self.owned(parts)?),
+            ExKind::SomeRef(p) | ExKind::MutRef(p) => Value::Ref(self.lent(p)?),
+            ExKind::NoRef => Value::Nothing,
+            ExKind::Neg(a) => match self.number(a)? {
+                Value::Int(n, k) => self.fit(-n, k, e.at, || format!("-({n})"))?,
+                Value::Float(x, k) => Value::Float(-x, k),
+                _ => unreachable!(),
+            },
+            ExKind::Not(a) => Value::Bool(!self.truth(a)?),
+            ExKind::BitNot(a) => match self.number(a)? {
+                Value::Int(n, k) => Value::Int(wrap(!n, k), k),
+                Value::Bool(b) => Value::Bool(!b),
+                _ => unreachable!(),
+            },
+            ExKind::Binary(BinOp::And, a, b) => Value::Bool(self.truth(a)? && self.truth(b)?),
+            ExKind::Binary(BinOp::Or, a, b) => Value::Bool(self.truth(a)? || self.truth(b)?),
+            ExKind::Binary(op, a, b) => {
+                let a = self.eval(a)?;
+                let b = self.eval(b)?;
+                self.binary(*op, &a, &b, e.at)?
+            }
+            ExKind::Convert(a) => {
+                match (self.number(a)?, int_range(&e.ty)) {
+                    (Value::Int(n, _), Some(_)) => {
+                        let k = kind_of(&e.ty);
+                        let (_, lo, hi) = INTS[k];
+                        if n < lo || n > hi {
+                            return self.trap(e.at, format!("{n} does not fit in `{}`", e.ty));
+                        }
+                        Value::Int(n, k)
+                    }
+                    (Value::Int(n, _), None) => float(n as f64, e.ty.is("f32")),
+                    (Value::Float(x, _), Some((lo, hi))) => {
+                        if x.fract() != 0.0 || !x.is_finite() || (x as i128) < lo || (x as i128) > hi {
+                            return self.trap(e.at, format!("{x} is not a whole number that fits in `{}`; use `floor` or `round` first", e.ty));
+                        }
+                        Value::Int(x as i128, kind_of(&e.ty))
+                    }
+                    (Value::Float(x, _), None) => float(x, e.ty.is("f32")),
+                    _ => unreachable!(),
+                }
+            }
+            ExKind::Truncate(a) => match self.number(a)? {
+                Value::Int(n, _) => Value::Int(wrap(n, kind_of(&e.ty)), kind_of(&e.ty)),
+                _ => unreachable!(),
+            },
+            // A box is where a value lives, not another value.
+            ExKind::Box(a) | ExKind::Copy(a) => {
+                let v = self.eval(a)?;
+                self.own(v)
+            }
+            ExKind::Move(a) => match &a.kind {
+                ExKind::Local(i) => {
+                    let v = self.slots[self.base + i].take().expect("internal error: moved twice");
+                    self.own(v)
+                }
+                _ => unreachable!("only a local is moved"),
+            },
+            ExKind::Old(a) => self.olds.get(&(&**a as *const Ex)).cloned().expect("kept on entry"),
+            ExKind::Block(b) => self.block(b)?,
+            ExKind::If(c, then, other) => {
+                if self.truth(c)? {
+                    self.block(then)?
+                } else if let Some(o) = other {
+                    self.eval(o)?
+                } else {
+                    Value::Unit
+                }
+            }
+            ExKind::With { binds, value, body, other } => {
+                let lent = self.opened(value, other.is_some())?;
+                match lent {
+                    Some(places) => {
+                        for (b, p) in binds.iter().zip(places) {
+                            self.slots[self.base + b] = Some(Value::Ref(p));
+                        }
+                        self.block(body)?
+                    }
+                    None => self.block(other.as_ref().expect("absent without `else`"))?,
+                }
+            }
+            ExKind::Match { mode, value, arms } => {
+                let v = self.eval(value)?;
+                let p = self.keep(v);
+                let hit = arms.iter().find_map(|a| a.patterns.iter().find(|q| self.matches(q, &p)).map(|q| (q, &a.body)));
+                let (pattern, body) = hit.expect("internal error: no arm matches");
+                self.bind(pattern, &p, *mode);
+                self.eval(body)?
+            }
+            ExKind::Closure { .. } => Value::Closure(self.base, e),
+            ExKind::Return(v) => {
+                let v = match v {
+                    Some(v) => self.eval(v)?,
+                    None => Value::Unit,
+                };
+                return Err(Leave::Return(v));
+            }
+            ExKind::Fail(v) => {
+                let v = self.eval(v)?;
+                return Err(Leave::Fail(self.own(v)));
+            }
+            ExKind::Break => return Err(Leave::Break),
+            ExKind::Continue => return Err(Leave::Continue),
+        })
+    }
+
+    fn owned(&mut self, parts: &[Ex]) -> Run<Vec<Value>> {
+        parts.iter().map(|p| self.eval(p).map(|v| self.own(v))).collect()
+    }
+
+    /// A small value, even when a call lent it.
+    fn number(&mut self, e: &Ex) -> Run<Value> {
+        let v = self.eval(e)?;
+        Ok(self.own(v))
+    }
+
+    fn truth(&mut self, e: &Ex) -> Run<bool> {
+        let v = self.eval(e)?;
+        match self.own(v) {
+            Value::Bool(b) => Ok(b),
+            _ => unreachable!("a condition is a bool"),
+        }
+    }
+
+    fn constant(&mut self, name: &str) -> Run<Value> {
+        if let Some(v) = self.consts.get(name) {
+            return Ok(v.clone());
+        }
+        let (name, e) = self.p.consts.iter().find(|c| c.0 == name).expect("a checked name");
+        if self.calls.len() > MAX_CALLS {
+            return self.trap(e.at, format!("`{name}` is defined by itself"));
+        }
+        self.calls.push(name);
+        let v = self.eval(e)?;
+        self.calls.pop();
+        self.consts.insert(name, v.clone());
+        Ok(v)
+    }
+
+    /// The places a `with` opens, or `None` when its `else` runs.
+    fn opened(&mut self, e: &Ex, has_else: bool) -> Run<Option<Vec<Place>>> {
+        if let (ExKind::Index(base, key), true) = (&e.kind, has_else) {
+            let mut keys = vec![];
+            self.keys(base, &mut keys)?;
+            let key = self.eval(key)?;
+            let base = self.resolve(base, &mut keys.into_iter())?;
+            return Ok(self.element(&base, &key, e.at)?.map(|s| vec![base.then(s)]));
+        }
+        if Self::is_place(e) {
+            return Ok(Some(vec![self.lent(e)?]));
+        }
+        match self.eval(e)? {
+            Value::Nothing if has_else => Ok(None),
+            Value::Nothing => self.trap(e.at, "`pair` was given the same element twice".into()),
+            Value::Two(a, b) => Ok(Some(vec![a, b])),
+            v => Ok(Some(vec![self.keep(v)])),
+        }
+    }
+
+    fn matches(&self, pattern: &Pat, p: &Place) -> bool {
+        match (pattern, self.look(p)) {
+            (Pat::Any | Pat::Bind(_), _) => true,
+            (Pat::Int(n), Look::Value(Value::Int(m, _))) => n == m,
+            (Pat::Bool(b), Look::Value(Value::Bool(c))) => b == c,
+            (Pat::Str(s), Look::Text(t)) => s == t,
+            (Pat::Variant(owner, i, parts), Look::Value(Value::Variant(n, j, _))) => {
+                **owner == **n && i == j && parts.iter().enumerate().all(|(k, q)| self.matches(q, &p.then(Step::Part(k))))
+            }
+            _ => false,
+        }
+    }
+
+    fn bind(&mut self, pattern: &Pat, p: &Place, mode: Mode) {
+        match pattern {
+            Pat::Bind(i) => {
+                let v = Value::Ref(p.clone());
+                let v = if mode == Mode::Move { self.own(v) } else { v };
+                self.slots[self.base + i] = Some(v);
+            }
+            Pat::Variant(_, _, parts) => parts.iter().enumerate().for_each(|(k, q)| self.bind(q, &p.then(Step::Part(k)), mode)),
+            Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+        }
+    }
+
+    fn fit(&self, n: i128, kind: usize, at: Span, what: impl Fn() -> String) -> Run<Value> {
+        let (name, lo, hi) = INTS[kind];
+        if !self.in_clause && (n < lo || n > hi) {
+            return self.trap(at, format!("{} does not fit in `{name}`", what()));
+        }
+        Ok(Value::Int(n, kind))
+    }
+
+    fn binary(&self, op: BinOp, a: &Value, b: &Value, at: Span) -> Run<Value> {
+        let sign = match op {
+            BinOp::Add | BinOp::AddWrap => "+",
+            BinOp::Sub | BinOp::SubWrap => "-",
+            BinOp::Mul | BinOp::MulWrap => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::And | BinOp::Or | BinOp::Range => "",
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let order = match (self.small(a), self.small(b)) {
+                    (Some(Value::Float(x, _)), Some(Value::Float(y, _))) => x.partial_cmp(&y),
+                    _ => Some(self.order(a, b)),
+                };
+                return Ok(Value::Bool(match op {
+                    BinOp::Eq => order == Some(Ordering::Equal),
+                    BinOp::Ne => order != Some(Ordering::Equal),
+                    BinOp::Lt => order == Some(Ordering::Less),
+                    BinOp::Le => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+                    BinOp::Gt => order == Some(Ordering::Greater),
+                    _ => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
+                }));
+            }
+        };
+        match (&self.own(a.clone()), &self.own(b.clone())) {
+            (Value::Int(x, k), Value::Int(y, _)) => {
+                let (x, y, k) = (*x, *y, *k);
+                let what = || format!("{x} {sign} {y}");
+                let bits = bits(k);
+                let exact = match op {
+                    BinOp::Add => x.checked_add(y),
+                    BinOp::Sub => x.checked_sub(y),
+                    BinOp::Mul => x.checked_mul(y),
+                    BinOp::Div | BinOp::Rem if y == 0 => return self.trap(at, format!("{} divides by zero", what())),
+                    BinOp::Div => x.checked_div(y),
+                    // The smallest number divided by -1 has no quotient, so it has no remainder either.
+                    BinOp::Rem if y == -1 && x == INTS[k].1 && x < 0 => None,
+                    BinOp::Rem => x.checked_rem(y),
+                    BinOp::Shl | BinOp::Shr if y < 0 || y >= bits => return self.trap(at, format!("{} shifts a {bits}-bit number too far", what())),
+                    BinOp::Shl => return Ok(Value::Int(wrap(x << y, k), k)),
+                    BinOp::Shr => Some(x >> y),
+                    BinOp::AddWrap => return Ok(Value::Int(wrap(x + y, k), k)),
+                    BinOp::SubWrap => return Ok(Value::Int(wrap(x - y, k), k)),
+                    BinOp::MulWrap => return Ok(Value::Int(wrap(x.wrapping_mul(y), k), k)),
+                    BinOp::BitAnd => Some(x & y),
+                    BinOp::BitOr => Some(x | y),
+                    BinOp::BitXor => Some(x ^ y),
+                    BinOp::And | BinOp::Or | BinOp::Range | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => unreachable!("handled above"),
+                };
+                match exact {
+                    Some(n) => self.fit(n, k, at, what),
+                    None => self.trap(at, format!("{} does not fit in `{}`", what(), if self.in_clause { "128 bits" } else { INTS[k].0 })),
+                }
+            }
+            (Value::Float(x, single), Value::Float(y, _)) => Ok(float(match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div => x / y,
+                _ => unreachable!("not for fractions"),
+            }, *single)),
+            (Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(match op {
+                BinOp::BitAnd => x & y,
+                BinOp::BitOr => x | y,
+                _ => x ^ y,
+            })),
+            _ => unreachable!("the checker matched the sides"),
+        }
+    }
+
+    fn small(&self, v: &Value) -> Option<Value> {
+        match v {
+            Value::Ref(p) => match self.look(p) {
+                Look::Value(v @ Value::Float(..)) => Some(v.clone()),
+                Look::Value(_) | Look::Text(_) | Look::List(_) => None,
+            },
+            v @ Value::Float(..) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    fn order(&self, a: &Value, b: &Value) -> Ordering {
+        let seen = |v: &Value| match v {
+            Value::Ref(p) => Some(p.clone()),
+            _ => None,
+        };
+        let (pa, pb) = (seen(a), seen(b));
+        let look = |v, p: &Option<Place>| match p {
+            Some(p) => self.look(p),
+            None => plain(v),
+        };
+        match (look(a, &pa), look(b, &pb)) {
+            (Look::Text(x), Look::Text(y)) => x.cmp(y),
+            (Look::List(x), Look::List(y)) => self.order_all(x, y),
+            (Look::Value(x), Look::Value(y)) => match (x, y) {
+                (Value::Unit, Value::Unit) => Ordering::Equal,
+                (Value::Int(x, _), Value::Int(y, _)) => x.cmp(y),
+                (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+                (Value::Id(x), Value::Id(y)) => x.cmp(y),
+                (Value::Handle(x, g), Value::Handle(y, h)) => (x, g).cmp(&(y, h)),
+                (Value::Struct(_, x), Value::Struct(_, y)) => self.order_all(x, y),
+                (Value::Variant(m, i, x), Value::Variant(n, j, y)) => (m, i).cmp(&(n, j)).then_with(|| self.order_all(x, y)),
+                _ => unreachable!("the checker asked for an order"),
+            },
+            _ => unreachable!("the checker matched the sides"),
+        }
+    }
+
+    fn order_all(&self, a: &[Value], b: &[Value]) -> Ordering {
+        a.iter().zip(b).map(|(x, y)| self.order(x, y)).find(|o| o.is_ne()).unwrap_or(a.len().cmp(&b.len()))
+    }
+
+    pub fn show(&self, v: &Value) -> String {
+        let all = |vs: &[Value]| vs.iter().map(|v| self.show(v)).collect::<Vec<_>>().join(", ");
+        let look = match v {
+            Value::Ref(p) => self.look(p),
+            v => plain(v),
+        };
+        match look {
+            Look::Text(s) => s.into(),
+            Look::List(vs) => format!("[{}]", all(vs)),
+            Look::Value(v) => match v {
+                Value::Unit => "unit".into(),
+                Value::Int(n, _) => n.to_string(),
+                Value::Float(x, true) => format!("{:?}", *x as f32),
+                Value::Float(x, false) => format!("{x:?}"),
+                Value::Bool(b) => b.to_string(),
+                Value::Id(i) => format!("id {i}"),
+                Value::Handle(i, g) => format!("handle {i}.{g}"),
+                Value::Struct(n, vs) => {
+                    let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
+                    let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.show(v))).collect();
+                    format!("{n}({})", fields.join(", "))
+                }
+                Value::Variant(n, i, vs) => {
+                    let args = vec![Ty::Never, Ty::Never];
+                    let known = self.w.types.get(&**n).map_or(args, |t| vec![Ty::Never; t.generics.len()]);
+                    let name = self.w.variants(&Ty::Named(n.to_string(), known)).swap_remove(*i).2;
+                    if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
+                }
+                Value::File(_) | Value::List(_) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+                | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
+            },
+        }
+    }
+
+    // ---- statements
+
+    fn block(&mut self, b: &Block) -> Run<Value> {
+        let mut defers: Vec<(bool, &St)> = Vec::new();
+        let mut out = self.stmts(b, &mut defers);
+        if matches!(out, Err(Leave::Trap(_))) {
+            return out;
+        }
+        for (on_error, s) in defers.into_iter().rev() {
+            if on_error && (!matches!(out, Err(Leave::Fail(_))) || self.disarmed(s)) {
+                continue;
+            }
+            if let Err(trap) = self.stmt(s, &mut vec![]) {
+                out = Err(trap);
+                break;
+            }
+        }
+        out
+    }
+
+    fn stmts<'s>(&mut self, b: &'s Block, defers: &mut Vec<(bool, &'s St)>) -> Run<Value> {
+        for s in &b.stmts {
+            self.stmt(s, defers)?;
+        }
+        b.value.as_ref().map_or(Ok(Value::Unit), |v| self.eval(v))
+    }
+
+    fn disarmed(&self, s: &St) -> bool {
+        let mut moved = false;
+        if let StKind::Do(e) = &s.kind {
+            e.walk(&mut |x| {
+                if let ExKind::Move(inner) = &x.kind {
+                    moved |= matches!(inner.kind, ExKind::Local(i) if self.slots[self.base + i].is_none());
+                }
+            });
+        }
+        moved
+    }
+
+    fn stmt<'s>(&mut self, s: &'s St, defers: &mut Vec<(bool, &'s St)>) -> Run<()> {
+        let mark = self.slots.len();
+        match &s.kind {
+            StKind::Let(i, e) => {
+                let v = self.eval(e)?;
+                let reference = matches!(v, Value::Ref(_)) && self.w.class(&e.ty) == Class::View || e.lends(self.w).is_some();
+                self.slots[self.base + i] = Some(if reference { v } else { self.own(v) });
+                if reference {
+                    // It may point at a literal, which has to live on.
+                    return Ok(());
+                }
+            }
+            StKind::Destructure(names, e) => {
+                let v = self.eval(e)?;
+                let Value::Struct(_, parts) = self.own(v) else { unreachable!() };
+                for (i, v) in names.iter().zip(parts) {
+                    self.slots[self.base + i] = Some(v);
+                }
+            }
+            StKind::Assign(op, place, value) => {
+                let mut keys = vec![];
+                self.keys(place, &mut keys)?;
+                let new = self.eval(value)?;
+                let new = self.own(new);
+                if let (ExKind::Local(i), None) = (&place.kind, op) {
+                    let slot = self.base + i;
+                    if !matches!(self.slots[slot], Some(Value::Ref(_))) {
+                        self.slots[slot] = Some(new);
+                        self.slots.truncate(mark);
+                        return Ok(());
+                    }
+                }
+                let p = self.resolve(place, &mut keys.into_iter())?;
+                let new = match op {
+                    Some(op) => {
+                        let now = self.own(Value::Ref(p.clone()));
+                        self.binary(*op, &now, &new, s.at)?
+                    }
+                    None => new,
+                };
+                *self.at_mut(&p) = new;
+            }
+            StKind::Do(e) | StKind::Discard(e) => drop(self.eval(e)?),
+            StKind::Defer { on_error, stmt } => defers.push((*on_error, stmt)),
+            StKind::Assert(e) => {
+                if !self.truth(e)? {
+                    let sides = self.sides(e).map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
+                    return self.trap(s.at, format!("this assertion is false{sides}"));
+                }
+            }
+            StKind::For { binds, seq, body } => {
+                if let ExKind::Range(..) = &seq.kind {
+                    let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!() };
+                    let mut i = a;
+                    while i < b {
+                        self.slots[self.base + binds[0]] = Some(Value::Int(i, k));
+                        if self.round(body)? {
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    self.each(binds, seq, body)?;
+                }
+            }
+            StKind::While(cond, body) => {
+                while self.truth(cond)? {
+                    if self.round(body)? {
+                        break;
+                    }
+                    self.slots.truncate(mark);
+                }
+            }
+        }
+        self.slots.truncate(mark);
+        Ok(())
+    }
+
+    /// Runs a loop body once, and says whether it left the loop.
+    fn round(&mut self, body: &Block) -> Run<bool> {
+        match self.block(body) {
+            Ok(_) | Err(Leave::Continue) => Ok(false),
+            Err(Leave::Break) => Ok(true),
+            Err(other) => Err(other),
+        }
+    }
+
+    fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
+        let p = self.lent(seq)?;
+        let rounds: Vec<Vec<Place>> = match self.look(&p) {
+            // `words` gives a list of references.
+            Look::List(vs) if seq.ty.is("items") => vs.iter().map(|v| if let Value::Ref(p) = v { vec![p.clone()] } else { unreachable!() }).collect(),
+            Look::List(vs) => (0..vs.len()).map(|i| vec![p.then(Step::Element(i))]).collect(),
+            Look::Value(Value::Map(m)) => {
+                let live = (0..m.entries.len()).filter(|i| m.entries[*i].is_some());
+                live.map(|i| vec![p.then(Step::Key(i)), p.then(Step::Entry(i))]).collect()
+            }
+            _ => unreachable!("the checker allows no other loop"),
+        };
+        let mark = self.slots.len();
+        for places in rounds {
+            for (b, p) in binds.iter().zip(places) {
+                self.slots[self.base + b] = Some(Value::Ref(p));
+            }
+            if self.round(body)? {
+                break;
+            }
+            self.slots.truncate(mark);
+        }
+        Ok(())
+    }
+
+    // ---- calls
+
+    fn failing(&mut self, e: &Ex) -> Run<Result<Value, Value>> {
+        match &e.kind {
+            ExKind::Call { callee, args, .. } => self.call(callee, args, e),
+            _ => unreachable!("`try` and `catch` mark a call"),
+        }
+    }
+
+    fn call(&mut self, callee: &Callee, args: &[(Mode, Ex)], e: &Ex) -> Run<Result<Value, Value>> {
+        // Value operands first, then places: the same order the checker assumes.
+        let mut early: Vec<(Vec<Value>, Option<Value>)> = Vec::new();
+        for (mode, a) in args {
+            let mut keys = vec![];
+            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || self.w.class(&a.ty) != Class::Copy);
+            early.push(if waits {
+                self.keys(a, &mut keys)?;
+                (keys, None)
+            } else {
+                let v = self.eval(a)?;
+                (keys, Some(if *mode == Mode::Move { self.own(v) } else { v }))
+            });
+        }
+        let callee_value = match callee {
+            Callee::Value(f) => Some(self.eval(f)?),
+            Callee::Fn(..) | Callee::Method(..) => None,
+        };
+        let mut values = Vec::new();
+        for ((keys, v), (mode, a)) in early.into_iter().zip(args) {
+            values.push(match v {
+                Some(v @ (Value::Closure(..) | Value::Fn(_) | Value::Ref(_))) => v,
+                Some(v) if *mode == Mode::Move => v,
+                Some(v) if self.w.class(&a.ty) == Class::Copy => v,
+                Some(v) => Value::Ref(self.keep(v)),
+                None => {
+                    let p = self.resolve(a, &mut keys.into_iter())?;
+                    match self.look(&p) {
+                        // Functions are called where they were made, so they are passed on as they are.
+                        Look::Value(v @ (Value::Closure(..) | Value::Fn(_))) => v.clone(),
+                        _ if *mode == Mode::Mut => Value::Ref(p),
+                        _ => self.read(p, &a.ty),
+                    }
+                }
+            });
+        }
+        match callee {
+            Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
+                Some(f) => self.enter(f, values),
+                None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
+                None => library::call(self, module, name, values, e),
+            },
+            Callee::Method(interface, name, _) => {
+                let owner = match self.own(values[0].clone()) {
+                    Value::Struct(n, _) | Value::Variant(n, _, _) => n.to_string(),
+                    Value::Int(_, k) => INTS[k].0.into(),
+                    Value::Str(_) => "string".into(),
+                    Value::Bool(_) => "bool".into(),
+                    Value::Float(_, single) => if single { "f32" } else { "f64" }.into(),
+                    _ => unreachable!("no other type has an `impl` yet"),
+                };
+                let f = self.fns[&(impl_module(interface, &owner).as_str(), name.as_str())];
+                self.enter(f, values)
+            }
+            Callee::Value(_) => self.apply(&callee_value.unwrap(), values),
+        }
+    }
+
+    /// Calls a function held in a value.
+    pub fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
+        let (base, closure) = match f {
+            Value::Fn(name) => return self.enter(self.fns[&("", name.as_str())], args),
+            Value::Closure(base, closure) => (*base, *closure),
+            _ => unreachable!("only functions are called"),
+        };
+        // SAFETY: closures point into the program, which outlives the interpreter and never changes.
+        let ExKind::Closure { params, body, .. } = &unsafe { &*closure }.kind else { unreachable!() };
+        let before = std::mem::replace(&mut self.base, base);
+        for (p, v) in params.iter().zip(args) {
+            self.slots[base + p] = Some(v);
+        }
+        let out = self.block(body);
+        let out = self.finish(out, false);
+        self.base = before;
+        out
+    }
+
+    fn finish(&self, out: Run<Value>, lends: bool) -> Run<Result<Value, Value>> {
+        match out {
+            Ok(v) | Err(Leave::Return(v)) => Ok(Ok(if lends { v } else { self.own(v) })),
+            Err(Leave::Fail(error)) => Ok(Err(error)),
+            Err(Leave::Trap(t)) => Err(Leave::Trap(t)),
+            Err(Leave::Break | Leave::Continue) => unreachable!("the checker keeps these in loops"),
+        }
+    }
+
+    fn enter(&mut self, f: &'a Func, args: Vec<Value>) -> Run<Result<Value, Value>> {
+        if self.calls.len() >= MAX_CALLS {
+            return self.trap(f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
+        }
+        let outer = (self.base, self.slots.len());
+        self.base = self.slots.len();
+        self.slots.resize(self.base + f.locals.len(), None);
+        for (i, v) in args.into_iter().enumerate() {
+            self.slots[self.base + i] = Some(v);
+        }
+        self.calls.push(&f.name);
+        let out = self.body(f);
+        if out.is_err() {
+            return out;
+        }
+        self.calls.pop();
+        // A lent literal lives in this frame, so it leaves as a value.
+        let out = out.map(|r| r.map(|v| match v {
+            Value::Ref(p) if p.slot >= self.base => self.own(Value::Ref(p)),
+            v => v,
+        }));
+        self.base = outer.0;
+        self.slots.truncate(outer.1);
+        out
+    }
+
+    fn body(&mut self, f: &'a Func) -> Run<Result<Value, Value>> {
+        // A contract may mention its own function, so contracts rest while one is being checked.
+        if self.in_clause {
+            self.in_clause = false;
+            let out = self.block(&f.body);
+            let out = self.finish(out, f.sig.lends.is_some());
+            self.in_clause = true;
+            return out;
+        }
+        self.clauses(&f.requires, "requires", &f.name)?;
+        let mut olds = Vec::new();
+        for c in &f.ensures {
+            c.walk(&mut |x| {
+                if let ExKind::Old(inner) = &x.kind {
+                    olds.push(&**inner as *const Ex);
+                }
+            });
+        }
+        let mut kept = Vec::new();
+        self.in_clause = true;
+        for old in olds {
+            // SAFETY: as in `apply`, this points into the program.
+            let v = self.eval(unsafe { &*old })?;
+            kept.push((old, self.own(v)));
+        }
+        self.in_clause = false;
+        let out = self.block(&f.body);
+        let out = self.finish(out, f.sig.lends.is_some())?;
+        if let Ok(v) = &out {
+            if !f.ensures.is_empty() {
+                self.olds.extend(kept);
+                self.slots[self.base + f.result] = Some(v.clone());
+                self.clauses(&f.ensures, "ensures", &f.name)?;
+            }
+        }
+        if f.public {
+            self.invariants(f, out.as_ref().ok())?;
+        }
+        Ok(out)
+    }
+
+    fn clauses(&mut self, clauses: &[Ex], word: &str, name: &str) -> Run<()> {
+        for c in clauses {
+            self.in_clause = true;
+            let ok = self.truth(c)?;
+            let sides = if ok { None } else { self.sides(c) };
+            self.in_clause = false;
+            if !ok {
+                let sides = sides.map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
+                return self.trap(c.at, format!("this `{word}` of `{name}` is false{sides}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the types a public function hands back or had `mut` access to.
+    fn invariants(&mut self, f: &Func, result: Option<&Value>) -> Run<()> {
+        let changed = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 == Mode::Mut).map(|(i, p)| (Value::Ref(self.direct(self.base + i)), &p.2));
+        let checked: Vec<(Value, &Ty)> = changed.chain(result.map(|r| (r.clone(), &f.sig.ret))).collect();
+        for (v, ty) in checked {
+            for (_, locals, clause) in self.p.invariants.iter().filter(|i| ty.is(&i.0)) {
+                let Value::Struct(_, fields) = self.own(v.clone()) else { continue };
+                let outer = (self.base, self.slots.len());
+                self.base = self.slots.len();
+                self.slots.push(None);
+                self.slots.extend(fields.into_iter().map(Some));
+                self.slots.resize(self.base + locals.len(), None);
+                self.in_clause = true;
+                let ok = self.truth(clause)?;
+                self.in_clause = false;
+                self.base = outer.0;
+                self.slots.truncate(outer.1);
+                if !ok {
+                    return self.trap(clause.at, format!("`{}` left a `{ty}` that breaks this invariant", f.name));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn trap_only(l: Leave) -> Option<Box<Trap>> {
+    match l {
+        Leave::Trap(t) => Some(t),
+        Leave::Return(_) | Leave::Fail(_) | Leave::Break | Leave::Continue => None,
+    }
+}
+
+fn plain(v: &Value) -> Look<'_> {
+    match v {
+        Value::Str(s) => Look::Text(s),
+        Value::List(v) => Look::List(v),
+        v => Look::Value(v),
+    }
+}
+
+fn int_kind(name: &str) -> usize {
+    INTS.iter().position(|i| i.0 == name).unwrap()
+}
+
+fn kind_of(ty: &Ty) -> usize {
+    INTS.iter().position(|i| ty.is(i.0)).expect("a whole number type")
+}
+
+fn float(x: f64, single: bool) -> Value {
+    Value::Float(if single { (x as f32).into() } else { x }, single)
+}
+
+fn bits(kind: usize) -> i128 {
+    let (_, lo, hi) = INTS[kind];
+    (128 - (hi - lo).leading_zeros()).into()
+}
+
+/// Keeps the low bits, as wrapping arithmetic does.
+fn wrap(n: i128, kind: usize) -> i128 {
+    let (_, lo, _) = INTS[kind];
+    let size = 1i128 << bits(kind);
+    (n - lo).rem_euclid(size) + lo
+}

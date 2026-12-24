@@ -22,6 +22,7 @@ pub struct Local {
 
 #[derive(Debug)]
 pub struct Func {
+    pub public: bool,
     /// "" for the file's own functions, `shape for square` for an implementation.
     pub module: String,
     pub name: String,
@@ -174,53 +175,64 @@ impl Ex {
         }
     }
 
-    /// The same expression with positions removed, to compare two by shape.
-    pub fn bare(&self) -> Ex {
-        let mut e = self.clone();
-        e.at = Span::default();
-        e.children_mut(&mut |c| *c = c.bare());
-        e
-    }
-
     pub fn walk(&self, f: &mut dyn FnMut(&Ex)) {
         f(self);
-        // One list of children serves both walks; the clone is of a contract clause, which is small.
-        self.clone().children_mut(&mut |c| c.walk(f));
+        let mut parts: Vec<&Ex> = Vec::new();
+        self.parts(&mut parts);
+        parts.into_iter().for_each(|p| p.walk(f));
     }
 
-    /// Direct parts, as far as a contract clause can hold them.
-    fn children_mut(&mut self, f: &mut dyn FnMut(&mut Ex)) {
-        match &mut self.kind {
+    /// The expressions directly inside this one. A closure's body is not: it runs elsewhere.
+    fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
+        match &self.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue | ExKind::Closure { .. } => {}
-            ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => es.iter_mut().for_each(f),
-            ExKind::Call { args, .. } => args.iter_mut().for_each(|a| f(&mut a.1)),
-            ExKind::Index(a, b) | ExKind::Range(a, b) | ExKind::Binary(_, a, b) => {
-                f(a);
-                f(b);
-            }
+            ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
+            ExKind::Call { args, .. } => out.extend(args.iter().map(|a| &a.1)),
+            ExKind::Index(a, b) | ExKind::Range(a, b) | ExKind::Binary(_, a, b) => out.extend([&**a, &**b]),
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e)
             | ExKind::Truncate(e) | ExKind::Box(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e)
-            | ExKind::Try(e) | ExKind::CatchResult(e) | ExKind::Fail(e) => f(e),
-            ExKind::Return(e) => e.iter_mut().for_each(|e| f(e)),
+            | ExKind::Try(e) | ExKind::CatchResult(e) | ExKind::Fail(e) => out.push(e),
+            ExKind::Return(e) => out.extend(e.as_deref()),
             ExKind::CatchBlock(e, _, b) => {
-                f(e);
-                b.value.iter_mut().for_each(|v| f(v));
+                out.push(e);
+                b.parts(out);
             }
-            ExKind::Block(b) => b.value.iter_mut().for_each(|v| f(v)),
+            ExKind::Block(b) => b.parts(out),
             ExKind::If(c, t, o) => {
-                f(c);
-                t.value.iter_mut().for_each(|v| f(v));
-                o.iter_mut().for_each(|o| f(o));
+                out.push(c);
+                t.parts(out);
+                out.extend(o.as_deref());
             }
             ExKind::With { value, body, other, .. } => {
-                f(value);
-                body.value.iter_mut().for_each(|v| f(v));
-                other.iter_mut().filter_map(|o| o.value.as_mut()).for_each(|v| f(v));
+                out.push(value);
+                body.parts(out);
+                other.iter().for_each(|o| o.parts(out));
             }
             ExKind::Match { value, arms, .. } => {
-                f(value);
-                arms.iter_mut().for_each(|a| f(&mut a.body));
+                out.push(value);
+                out.extend(arms.iter().map(|a| &a.body));
+            }
+        }
+    }
+}
+
+impl Block {
+    pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
+        self.stmts.iter().for_each(|s| s.parts(out));
+        out.extend(self.value.as_deref());
+    }
+}
+
+impl St {
+    fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
+        match &self.kind {
+            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) => out.push(e),
+            StKind::Assign(_, a, b) => out.extend([a, b]),
+            StKind::Defer { stmt, .. } => stmt.parts(out),
+            StKind::For { seq: e, body, .. } | StKind::While(e, body) => {
+                out.push(e);
+                body.parts(out);
             }
         }
     }

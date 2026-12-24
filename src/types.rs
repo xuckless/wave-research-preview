@@ -553,9 +553,9 @@ impl World {
             "number" => is_number(ty),
             "int" => false,
             "eq" | "hash" | "order" | "show" => match name {
-                "bool" | "string" | "str" => true,
+                "bool" | "string" | "str" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
-                "unit" | "file" | "temp_file" => false,
+                "file" | "temp_file" => false,
                 "option" | "result" | "array" | "box" | "vec" | "slice" | "one_of" => all(args),
                 _ if is_number(ty) => !float || bound == "show",
                 _ => match self.types.get(name) {

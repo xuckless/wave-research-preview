@@ -1,0 +1,406 @@
+//! What `std.wave` declares, done by the interpreter. One arm per function.
+
+use super::*;
+use std::io::Write;
+
+/// The variants of `fs_err` in `std.wave`, in order.
+fn fs_error(e: &std::io::Error) -> Value {
+    use std::io::ErrorKind as K;
+    let (i, parts) = match e.kind() {
+        K::NotFound => (0, vec![]),
+        K::PermissionDenied => (1, vec![]),
+        K::AlreadyExists => (2, vec![]),
+        K::InvalidData => (3, vec![]),
+        _ => (4, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
+    };
+    Value::Variant("fs_err".into(), i, parts)
+}
+
+fn whole(n: i128) -> Value {
+    Value::Int(n, int_kind("i64"))
+}
+
+fn option(v: Option<Value>) -> Value {
+    match v {
+        None => Value::Variant("option".into(), 0, vec![]),
+        Some(v) => Value::Variant("option".into(), 1, vec![v]),
+    }
+}
+
+fn index_of(v: &Value) -> i128 {
+    match v {
+        Value::Int(n, _) => *n,
+        _ => unreachable!("an index is a whole number"),
+    }
+}
+
+pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex) -> Run<Result<Value, Value>> {
+    let at = e.at;
+    let place = |i: usize| match &args[i] {
+        Value::Ref(p) => p.clone(),
+        _ => unreachable!("lent arguments are references"),
+    };
+    let own = |cx: &Interp, i: usize| cx.own(args[i].clone());
+    Ok(Ok(match (module, name) {
+        ("core", "min") => if cx.order_numbers(&args).is_gt() { own(cx, 1) } else { own(cx, 0) },
+        ("core", "max") => if cx.order_numbers(&args).is_lt() { own(cx, 1) } else { own(cx, 0) },
+        ("core", "abs") => match own(cx, 0) {
+            Value::Int(n, k) => cx.fit(n.abs(), k, at, || format!("abs({n})"))?,
+            Value::Float(x, k) => Value::Float(x.abs(), k),
+            _ => unreachable!(),
+        },
+        ("core", "checked_add" | "checked_sub" | "checked_mul") => {
+            let op = match name {
+                "checked_add" => BinOp::Add,
+                "checked_sub" => BinOp::Sub,
+                _ => BinOp::Mul,
+            };
+            option(cx.binary(op, &own(cx, 0), &own(cx, 1), at).ok())
+        }
+        ("core", "dbg") => {
+            eprintln!("{}:{}: {}", at.line, at.col, cx.show(&args[0]));
+            Value::Unit
+        }
+        ("core", "replace") => {
+            let new = own(cx, 1);
+            std::mem::replace(cx.at_mut(&place(0)), new)
+        }
+        ("option", "is_some") => Value::Bool(matches!(own(cx, 0), Value::Variant(_, 1, _))),
+        ("option", "unwrap_or") => match own(cx, 0) {
+            Value::Variant(_, 1, mut parts) => parts.remove(0),
+            _ => own(cx, 1),
+        },
+        ("vec" | "store", "new") => Value::List(vec![]),
+        ("vec", "push") => {
+            let x = own(cx, 1);
+            cx.whole_list(&place(0)).push(x);
+            Value::Unit
+        }
+        ("vec", "pop") => match cx.whole_list(&place(0)).pop() {
+            Some(v) => v,
+            None => return cx.trap(at, "`pop` on an empty vec".into()),
+        },
+        ("vec", "insert_at" | "remove_at") => {
+            let (i, x) = (index_of(&args[1]), args.get(2).map(|v| cx.own(v.clone())));
+            let v = cx.whole_list(&place(0));
+            let len = v.len();
+            let last = if x.is_some() { len as i128 } else { len as i128 - 1 };
+            if i < 0 || i > last {
+                return cx.trap(at, format!("index {i} is outside a length of {len}"));
+            }
+            match x {
+                Some(x) => {
+                    v.insert(i as usize, x);
+                    Value::Unit
+                }
+                None => v.remove(i as usize),
+            }
+        }
+        ("vec", "clear") => {
+            cx.whole_list(&place(0)).clear();
+            Value::Unit
+        }
+        ("slice" | "store" | "array", "len") => whole(cx.items(&args[0]).len() as i128),
+        ("slice", "swap") => {
+            let len = cx.items(&args[0]).len();
+            let (i, j) = (index_of(&args[1]), index_of(&args[2]));
+            if let Some(bad) = [i, j].into_iter().find(|i| *i < 0 || *i >= len as i128) {
+                return cx.trap(at, format!("index {bad} is outside a length of {len}"));
+            }
+            cx.list_mut(&place(0)).swap(i as usize, j as usize);
+            Value::Unit
+        }
+        ("slice", "sort") => {
+            let mut v = cx.items(&args[0]).to_vec();
+            v.sort_by(|a, b| cx.order(a, b));
+            cx.list_mut(&place(0)).clone_from_slice(&v);
+            Value::Unit
+        }
+        ("slice", "sort_by") => {
+            // Binary insertion: stable, and `less` may trap at any point without leaving a half-sorted list.
+            let mut out: Vec<Value> = vec![];
+            for x in cx.items(&args[0]).to_vec() {
+                let (mut lo, mut hi) = (0, out.len());
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let mark = cx.slots.len();
+                    let pair = vec![Value::Ref(cx.keep(x.clone())), Value::Ref(cx.keep(out[mid].clone()))];
+                    let less = matches!(cx.apply(&args[1], pair)?, Ok(Value::Bool(true)));
+                    cx.slots.truncate(mark);
+                    if less { hi = mid } else { lo = mid + 1 }
+                }
+                out.insert(lo, x);
+            }
+            cx.list_mut(&place(0)).clone_from_slice(&out);
+            Value::Unit
+        }
+        ("slice", "count") => whole(cx.items(&args[0]).iter().filter(|v| cx.order(v, &args[1]).is_eq()).count() as i128),
+        ("slice", "sum") => {
+            let items = cx.items(&args[0]).to_vec();
+            cx.add_up(items, e)?
+        }
+        ("slice", "dot") => {
+            let (a, b) = (cx.items(&args[0]).to_vec(), cx.items(&args[1]).to_vec());
+            if a.len() != b.len() {
+                return cx.trap(at, format!("`dot` of lengths {} and {}", a.len(), b.len()));
+            }
+            let products: Run<Vec<Value>> = a.iter().zip(&b).map(|(x, y)| cx.binary(BinOp::Mul, x, y, at)).collect();
+            cx.add_up(products?, e)?
+        }
+        ("slice" | "pool", "pair") => {
+            let p = place(0);
+            match (cx.element(&p, &args[1], at)?, cx.element(&p, &args[2], at)?) {
+                (Some(a), Some(b)) if a == b => Value::Nothing,
+                (Some(a), Some(b)) => Value::Two(p.then(a), p.then(b)),
+                _ => return cx.trap(at, "`pair` was given a stale handle".into()),
+            }
+        }
+        ("map", "new") => Value::Map(Map::default()),
+        ("map", "len") => whole(cx.map(&place(0)).index.len() as i128),
+        ("map", "contains") => Value::Bool(cx.map(&place(0)).index.contains_key(&cx.key(&args[1]))),
+        ("map", "lookup") => {
+            let p = place(0);
+            cx.map(&p).index.get(&cx.key(&args[1])).map_or(Value::Nothing, |i| Value::Ref(p.then(Step::Entry(*i))))
+        }
+        ("map", "insert" | "entry") => {
+            let p = place(0);
+            let (key, k, v) = (cx.key(&args[1]), own(cx, 1), own(cx, 2));
+            let Value::Map(m) = cx.at_mut(&p) else { unreachable!() };
+            let i = match m.index.get(&key) {
+                Some(i) => {
+                    if name == "insert" {
+                        m.entries[*i] = Some((k, v));
+                    }
+                    *i
+                }
+                None => {
+                    m.entries.push(Some((k, v)));
+                    m.index.insert(key, m.entries.len() - 1);
+                    m.entries.len() - 1
+                }
+            };
+            if name == "insert" { Value::Unit } else { Value::Ref(p.then(Step::Entry(i))) }
+        }
+        ("map", "remove") => {
+            let key = cx.key(&args[1]);
+            let Value::Map(m) = cx.at_mut(&place(0)) else { unreachable!() };
+            option(m.index.remove(&key).and_then(|i| m.entries[i].take()).map(|kv| kv.1))
+        }
+        ("store", "add") => {
+            let x = own(cx, 1);
+            let v = cx.whole_list(&place(0));
+            v.push(x);
+            Value::Id(v.len() - 1)
+        }
+        ("pool", "new") => Value::Pool(vec![]),
+        ("pool", "add") => {
+            let x = own(cx, 1);
+            let v = cx.pool(&place(0));
+            // A slot whose generation has run out is never used again.
+            let i = v.iter().position(|s| s.1.is_none() && s.0 < u32::MAX).unwrap_or(v.len());
+            if i == v.len() {
+                v.push((0, None));
+            }
+            v[i].0 += 1;
+            v[i].1 = Some(x);
+            Value::Handle(i, v[i].0)
+        }
+        ("pool", "remove") => {
+            let p = place(0);
+            match cx.element(&p, &args[1], at)? {
+                Some(Step::Element(i)) => cx.pool(&p)[i].1.take().unwrap(),
+                _ => return cx.trap(at, "this handle is stale: its element was removed".into()),
+            }
+        }
+        ("pool", "is_live") => Value::Bool(cx.element(&place(0), &args[1], at)?.is_some()),
+        ("pool", "len") => whole(cx.pool(&place(0)).iter().filter(|s| s.1.is_some()).count() as i128),
+        ("str", "len") => whole(cx.text(&args[0]).len() as i128),
+        ("str", "bytes") => Value::List(cx.text(&args[0]).bytes().map(|b| Value::Int(b.into(), int_kind("u8"))).collect()),
+        ("str", "words") => {
+            let (p, s) = (place(0), cx.text(&args[0]));
+            let start = |w: &str| w.as_ptr() as usize - s.as_ptr() as usize;
+            Value::List(s.split_ascii_whitespace().map(|w| Value::Ref(p.then(Step::Slice(start(w), start(w) + w.len())))).collect())
+        }
+        ("str", "trim") => {
+            let s = cx.text(&args[0]);
+            let start = s.len() - s.trim_ascii_start().len();
+            Value::Ref(place(0).then(Step::Slice(start, start + s.trim_ascii().len())))
+        }
+        ("str", "find") => option(cx.text(&args[0]).find(cx.text(&args[1])).map(|i| whole(i as i128))),
+        ("str", "parse_i64") => option(cx.text(&args[0]).parse::<i64>().ok().map(|n| whole(n.into()))),
+        ("string", "append") => {
+            let more = cx.text(&args[1]).to_string();
+            let Value::Str(s) = cx.at_mut(&place(0)) else { unreachable!() };
+            s.push_str(&more);
+            Value::Unit
+        }
+        ("array", "filled") => {
+            let Ty::Named(_, parts) = &e.ty else { unreachable!() };
+            let Ty::Int(n) = parts[1] else { return cx.trap(at, "`filled` needs a written length in 0.1".into()) };
+            Value::List(vec![own(cx, 0); n as usize])
+        }
+        ("math", _) => {
+            let x = |i: usize| match cx.own(args[i].clone()) {
+                Value::Float(x, _) => x,
+                _ => unreachable!(),
+            };
+            float(match name {
+                "sqrt" => x(0).sqrt(),
+                "sin" => x(0).sin(),
+                "cos" => x(0).cos(),
+                "pow" => x(0).powf(x(1)),
+                "floor" => x(0).floor(),
+                "round" => x(0).round(),
+                _ => unreachable!("math.{name} is declared but not written"),
+            }, false)
+        }
+        ("term", "print" | "print_error") => {
+            // A closed pipe is not this program's mistake, and checks print nothing.
+            if matches!(cx.files, Files::Real) {
+                let s = cx.text(&args[0]);
+                let _ = if name == "print" { writeln!(std::io::stdout(), "{s}") } else { writeln!(std::io::stderr(), "{s}") };
+            }
+            Value::Unit
+        }
+        ("term", "read_line") => {
+            let mut line = String::new();
+            let read = if matches!(cx.files, Files::Real) { std::io::stdin().read_line(&mut line).unwrap_or(0) } else { 0 };
+            option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
+        }
+        ("fs", _) => return file_call(cx, name, &args),
+        _ => unreachable!("{module}.{name} is declared in std.wave but not written here"),
+    }))
+}
+
+fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, Value>> {
+    let number = |cx: &Interp| match cx.own(args[0].clone()) {
+        Value::File(i) => i,
+        _ => unreachable!("a file"),
+    };
+    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    let done: std::io::Result<Value> = match name {
+        "open" | "create_temp" => {
+            let path = cx.text(&args[0]);
+            let opened = match &cx.files {
+                _ if name == "create_temp" => Ok(Open::Writing(vec![])),
+                Files::Real => std::fs::read(path).map(Open::Reading),
+                Files::Memory(m) => m.get(path).cloned().map(Open::Reading).ok_or_else(missing),
+            };
+            opened.map(|o| {
+                cx.open.push(o);
+                Value::File(cx.open.len() - 1)
+            })
+        }
+        "read_all" => {
+            let i = number(cx);
+            let Open::Reading(bytes) = &mut cx.open[i] else { unreachable!("an open file") };
+            String::from_utf8(std::mem::take(bytes)).map(Value::Str).map_err(|_| std::io::ErrorKind::InvalidData.into())
+        }
+        "write" => {
+            let more: Vec<u8> = cx.items(&args[1]).iter().map(|v| index_of(v) as u8).collect();
+            let i = number(cx);
+            let Open::Writing(bytes) = &mut cx.open[i] else { unreachable!("an open file") };
+            bytes.extend(more);
+            Ok(Value::Unit)
+        }
+        "persist" => {
+            let (i, path) = (number(cx), cx.text(&args[1]).to_string());
+            let Open::Writing(bytes) = std::mem::replace(&mut cx.open[i], Open::Closed) else { unreachable!("an open file") };
+            match &mut cx.files {
+                // Written beside the target and renamed, so nobody ever sees half a file.
+                Files::Real => {
+                    let beside = format!("{path}.wave-tmp");
+                    std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, &path)).map(|()| Value::Unit)
+                }
+                Files::Memory(m) => {
+                    m.insert(path, bytes);
+                    Ok(Value::Unit)
+                }
+            }
+        }
+        "close" | "discard" => {
+            let i = number(cx);
+            cx.open[i] = Open::Closed;
+            Ok(Value::Unit)
+        }
+        _ => unreachable!("fs.{name} is declared in std.wave but not written here"),
+    };
+    Ok(done.map_err(|e| fs_error(&e)))
+}
+
+impl Interp<'_> {
+    fn text(&self, v: &Value) -> &str {
+        match v {
+            Value::Ref(p) => match self.look(p) {
+                Look::Text(s) => s,
+                Look::Value(_) | Look::List(_) => unreachable!("text was asked for"),
+            },
+            _ => unreachable!("text arguments are lent"),
+        }
+    }
+
+    fn items(&self, v: &Value) -> &[Value] {
+        match v {
+            Value::Ref(p) => match self.look(p) {
+                Look::List(v) => v,
+                Look::Value(_) | Look::Text(_) => unreachable!("a list was asked for"),
+            },
+            _ => unreachable!("lists are lent"),
+        }
+    }
+
+    fn whole_list(&mut self, p: &Place) -> &mut Vec<Value> {
+        match self.at_mut(p) {
+            Value::List(v) => v,
+            _ => unreachable!("a vec was asked for"),
+        }
+    }
+
+    fn pool(&mut self, p: &Place) -> &mut Vec<(u32, Option<Value>)> {
+        match self.at_mut(p) {
+            Value::Pool(v) => v,
+            _ => unreachable!("a pool was asked for"),
+        }
+    }
+
+    fn map(&self, p: &Place) -> &Map {
+        match self.look(p) {
+            Look::Value(Value::Map(m)) => m,
+            _ => unreachable!("a map was asked for"),
+        }
+    }
+
+    /// Equal keys give equal text, and different ones different text.
+    fn key(&self, v: &Value) -> String {
+        format!("{:?}", self.own(v.clone()))
+    }
+
+    fn order_numbers(&self, args: &[Value]) -> Ordering {
+        match (self.own(args[0].clone()), self.own(args[1].clone())) {
+            (Value::Float(x, _), Value::Float(y, _)) => x.total_cmp(&y),
+            (x, y) => self.order(&x, &y),
+        }
+    }
+
+    /// Fractions are added in eight lanes, so compiled code can use vectors and still give the same bits.
+    fn add_up(&self, items: Vec<Value>, e: &Ex) -> Run<Value> {
+        let zero = if crate::types::is_float(&e.ty) || matches!(items.first(), Some(Value::Float(..))) {
+            let single = matches!(items.first(), Some(Value::Float(_, true))) || e.ty.is("f32");
+            let mut lanes = vec![Value::Float(0.0, single); 8];
+            for (i, v) in items.iter().enumerate() {
+                lanes[i % 8] = self.binary(BinOp::Add, &lanes[i % 8], v, e.at)?;
+            }
+            while lanes.len() > 1 {
+                lanes = lanes.chunks(2).map(|p| self.binary(BinOp::Add, &p[0], &p[1], e.at)).collect::<Run<_>>()?;
+            }
+            return Ok(lanes.remove(0));
+        } else {
+            let kind = match items.first() {
+                Some(Value::Int(_, k)) => *k,
+                _ => INTS.iter().position(|i| e.ty.is(i.0)).unwrap_or_else(|| int_kind("i64")),
+            };
+            Value::Int(0, kind)
+        };
+        items.iter().try_fold(zero, |sum, v| self.binary(BinOp::Add, &sum, v, e.at))
+    }
+}

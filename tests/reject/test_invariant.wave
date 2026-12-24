@@ -1,0 +1,8 @@
+// E0613 a public function must keep the invariant
+type account = struct { cents: i64 }
+    invariant cents >= 0
+pub fn take(a: mut account, n: i64) needs {} { a.cents -= n }
+test "overdrawn" {
+    var a = account(cents: 1)
+    take(mut a, 2)
+}

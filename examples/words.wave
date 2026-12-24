@@ -1,0 +1,39 @@
+import fs
+import term
+
+fn is_letter(b: u8) -> bool needs {}
+    example is_letter('a') == true
+    example is_letter(' ') == false
+{
+    (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z')
+}
+
+fn tally(src: str) -> map[string, u32] needs { alloc }
+    ensures len(result) <= len(src)
+    example len(tally("a b a")) == 2
+    example len(tally("")) == 0
+{
+    var counts = map.new[string, u32]()
+    for w in words(src) {
+        with mut n = entry(mut counts, w, 0) { n += 1 }
+    }
+    counts
+}
+
+fn load(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
+    var f = try fs.open(path)
+    defer fs.close(move f)
+    try fs.read_all(mut f)
+}
+
+pub fn main(args: vec[string]) needs { io.fs.read, io.term, alloc } {
+    if len(args) < 2 {
+        term.print("usage: wc <file>")
+        return
+    }
+    let src = load(args[1]) catch e {
+        term.print("cannot read {args[1]}: {e}")
+        return
+    }
+    for word, n in tally(src) { term.print("{word}: {n}") }
+}

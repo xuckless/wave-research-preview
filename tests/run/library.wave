@@ -1,0 +1,149 @@
+// What each library function does, and the order things happen in.
+import fs
+import math
+
+type point = struct { x: i64, name: string } derives eq, order, show
+type key = id
+type shade = enum { light, dark(i64) } derives eq, order, show, hash
+
+const limit: i64 = double(21)
+
+fn double(x: i64) -> i64 needs {} { x * 2 }
+
+test "numbers" {
+    assert limit == 42
+    assert min(3, 4) == 3 and max(3, 4) == 4 and abs(-3) == 3
+    assert checked_add(limit, 1) == some(43)
+    assert checked_mul(9223372036854775807, 2) == none
+    assert trunc[u8](511) == 255 and i64(3.0) == 3 and f64(3) == 3.0
+    let top: u8 = 255
+    assert top +% 1 == 0 and top *% 2 == 254
+    let low: i8 = -128
+    assert low -% 1 == 127 and ~low == 127
+    assert -7 / 2 == -3 and -7 % 2 == -1
+    assert 1 << 4 | 1 == 17 and 0xff & 0b1010 == 10 and 6 ^ 3 == 5
+    assert math.sqrt(9.0) == 3.0 and math.floor(-1.5) == -2.0
+    assert 0.1 + 0.2 != 0.3
+}
+
+test "vec and slice" {
+    var v = vec.new[i64]()
+    for i in 0..5 { push(mut v, i * i) }
+    assert sum(v) == 30 and len(v) == 5 and dot(v, v) == 354
+    insert_at(mut v, 0, 7)
+    assert remove_at(mut v, 1) == 0
+    assert pop(mut v) == 16
+    assert "{v}" == "[7, 1, 4, 9]"
+    sort(mut v)
+    assert "{v[1..3]}" == "[4, 7]"
+    swap(mut v, 0, 3)
+    assert count(v, 9) == 1 and v[0] == 9
+    with mut a, mut b = pair(mut v, 0, 1) { a = b } else { assert false }
+    with mut a, mut b = pair(mut v, 1, 1) { assert false } else { v[2] = 0 }
+    assert "{v}" == "[4, 4, 0, 1]"
+    for mut x in v { x += 1 }
+    assert sum(v) == 13
+    clear(mut v)
+    assert len(v) == 0
+    let a = [1, 2, 3]
+    assert len(a) == 3 and a[2] == 3
+}
+
+test "sort_by is stable" {
+    var v = vec.new[point]()
+    push(mut v, point(x: 2, name: "a"))
+    push(mut v, point(x: 1, name: "b"))
+    push(mut v, point(x: 2, name: "c"))
+    push(mut v, point(x: 1, name: "d"))
+    sort_by(mut v, fn(a: point, b: point) { a.x < b.x })
+    var order = ""
+    for p in v { append(mut order, p.name) }
+    assert order == "bdac"
+    sort(mut v)
+    assert v[0] == point(x: 1, name: "b")
+}
+
+test "text" {
+    let s = "  one two  "
+    assert trim(s) == "one two" and len(s) == 11
+    assert find(s, "two") == some(6) and find(s, "x") == none
+    assert parse_i64("-12") == some(-12) and parse_i64("1x") == none
+    var out = ""
+    for w in words(s) { append(mut out, w) }
+    assert out == "onetwo"
+    assert len(bytes("\u{e9}")) == 2 and "ab"[1] == 'b'
+    let p = point(x: 1, name: "n")
+    assert "{dark(3)} {some(light)} {p}" == "dark(3) some(light) point(x: 1, name: n)"
+    assert "abc" < "abd"
+}
+
+test "map keeps its order" {
+    var m = map.new[string, i64]()
+    for w in words("b a c a") { with mut n = entry(mut m, w, 0) { n += 1 } }
+    insert(mut m, "b", 5)
+    var seen = ""
+    for k, v in m { append(mut seen, "{k}{v} ") }
+    assert seen == "b5 a2 c1 "
+    assert remove(mut m, "a") == some(2) and remove(mut m, "a") == none
+    assert not contains(m, "a") and len(m) == 2
+    var by_shade = map.new[shade, i64]()
+    insert(mut by_shade, dark(1), 1)
+    with n = lookup(by_shade, dark(1)) { assert n == 1 } else { assert false }
+}
+
+test "store and pool" {
+    var s = store.new[key, string]()
+    let a = add(mut s, "x")
+    let b = add(mut s, "y")
+    let more = copy s[b]
+    append(mut s[a], more)
+    assert s[a] == "xy" and len(s) == 2 and a != b
+    var p = pool.new[i64]()
+    let h = add(mut p, 1)
+    assert remove(mut p, h) == 1
+    let g = add(mut p, 2)
+    assert g != h and not is_live(p, h) and p[g] == 2
+    with x = p[h] { assert false } else { assert len(p) == 1 }
+}
+
+fn note(log: mut string, s: str) needs { alloc } { append(mut log, s) }
+
+fn leave_early(log: mut string, stop: bool) needs { alloc } {
+    defer note(mut log, "1")
+    {
+        defer note(mut log, "2")
+        if stop { return }
+    }
+    note(mut log, "3")
+}
+
+test "defers run inside out" {
+    var log = ""
+    leave_early(mut log, true)
+    leave_early(mut log, false)
+    assert log == "21231"
+}
+
+fn save(path: str, data: slice[u8], stop: bool) fails fs_err needs { io.fs } {
+    var tmp = try fs.create_temp(path)
+    errdefer fs.discard(move tmp)
+    try fs.write(mut tmp, data)
+    if stop { fail denied }
+    try fs.persist(move tmp, path)
+}
+
+test "a failed save leaves nothing" {
+    assert catch save("a", bytes("hi"), true) == err(denied)
+    let missing = catch fs.open("a")
+    match move missing {
+        ok(f) => { fs.close(move f)
+            assert false },
+        err(e) => { assert e == not_found },
+    }
+    save("a", bytes("hi"), false) catch e { assert false }
+    let f = fs.open("a") catch e { return }
+    var back = move f
+    let text = fs.read_all(mut back) catch e { "" }
+    fs.close(move back)
+    assert text == "hi"
+}
