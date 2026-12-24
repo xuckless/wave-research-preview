@@ -517,8 +517,12 @@ static bool string_from_code(uint32_t c, string *out) {
 
 static void show_big(string *out, big n) { string_c(out, DECIMAL(n)); }
 static void show_int(string *out, int64_t n) {
-  char text[24];
-  string_add(out, text, snprintf(text, sizeof text, "%lld", (long long)n));
+  char text[20]; // the 19 digits and the sign
+  int i = sizeof text;
+  uint64_t left = n < 0 ? -(uint64_t)n : (uint64_t)n;
+  do text[--i] = (char)('0' + left % 10); while (left /= 10);
+  if (n < 0) text[--i] = '-';
+  string_add(out, text + i, (int64_t)sizeof text - i);
 }
 static void show_bool(string *out, bool b) { string_c(out, b ? "true" : "false"); }
 
