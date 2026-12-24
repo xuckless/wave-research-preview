@@ -1,0 +1,2 @@
+// E0110 a `c_int` is not an `i32`, whatever its size is here
+fn same(n: c_int) -> i32 needs {} { n }

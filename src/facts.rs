@@ -204,6 +204,12 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
     let mut i = 0;
     while i < steps.len() {
         let mut found: Vec<(&Func, HashMap<String, Ty>)> = Vec::new();
+        if steps[i].f.sig.kind == FnKind::C {
+            // What it claims to need is all that is known.
+            let s = &mut steps[i];
+            s.unknown.push(format!("the C function `{}`", s.f.name));
+            s.uses.extend(s.f.sig.needs.iter().map(|n| (n.clone(), None)));
+        }
         for (x, locals) in exprs(p, steps[i].f) {
             let s = &mut steps[i];
             let mut alloc = || s.uses.push(("alloc".into(), None));
@@ -231,10 +237,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                         Callee::Fn(module, name, sig) => match function(p, module, name) {
                             Some(f) => found.push((f, bind_args(&f.sig.generics, &types))),
                             None => {
-                                let shown = if module.is_empty() { name.clone() } else { format!("{module}.{name}") };
-                                if module.is_empty() {
-                                    s.unknown.push(format!("the C function `{name}`"));
-                                }
+                                let shown = format!("{module}.{name}");
                                 s.uses.extend(own_needs(sig).map(|n| (n.clone(), Some(shown.clone()))));
                             }
                         },
@@ -324,6 +327,8 @@ fn exprs<'a>(p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
 /// The checks that `f` makes itself.
 fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
     let mut out: Vec<Site> = clauses(p, f).into_iter().map(|c| Site { trap: "contract", at: c.0.at }).collect();
+    // C may give back null where the signature says that it does not.
+    out.extend((f.sig.kind == FnKind::C && f.sig.ret.is("cptr")).then_some(Site { trap: "contract", at: f.at }));
     let all: Vec<&Ex> = exprs(p, f).into_iter().map(|x| x.0).collect();
     // `with x = p[h] else { … }` asks first.
     let asked: Vec<&Ex> = all.iter().filter_map(|x| match &x.kind {
@@ -363,6 +368,11 @@ fn traps(w: &World, x: &Ex) -> Vec<Site> {
             let kinds: Vec<&str> = LIBRARY.iter().filter(|l| (l.0, l.1) == (module, name)).map(|l| l.2).collect();
             assert!(!kinds.is_empty(), "`{module}.{name}` traps, and nothing says how");
             return kinds.into_iter().filter(|k| *k != "overflow" || !is_float(&x.ty)).map(|trap| Site { trap, at: x.at }).collect();
+        }
+        ExKind::Call { callee: Callee::Fn(_, _, sig), args, .. } if sig.kind == FnKind::C => {
+            // Text with a zero inside is refused.
+            let texts = args.iter().zip(&sig.params).filter(|(_, p)| p.2.is("cstr"));
+            return texts.map(|((_, a), _)| Site { trap: "conversion", at: a.at }).collect();
         }
         ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
         | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Range(..) | ExKind::Call { .. } | ExKind::Struct(_) | ExKind::Variant(..)
@@ -413,7 +423,7 @@ fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
         Some((name.split('\'').next()?.to_string(), bytes.rsplit(' ').next()?.parse().ok()?))
     };
     let frames: HashMap<String, u64> = frames.lines().filter_map(frame).collect();
-    let (frame, stack) = if f.sig.kind == FnKind::Plain {
+    let (frame, stack) = if !f.sig.kind.opens() {
         let own = copies.iter().filter_map(|n| frames.get(n)).max().ok_or("Clang did not say how large its frame is");
         (Ok(*own?), Calls::read(&ir, frames.clone()).deepest(&copies))
     } else {

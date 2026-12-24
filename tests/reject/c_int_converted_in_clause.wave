@@ -1,0 +1,4 @@
+// E0502 a clause of a function without `ffi` cannot convert it either
+fn below(x: i64, n: c_long) needs {}
+    requires x < i64(n)
+{ }

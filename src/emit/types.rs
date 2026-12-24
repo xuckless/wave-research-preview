@@ -7,7 +7,14 @@ const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
     ("string", "string"), ("str", "str"), ("items[str]", "str"), ("file", "string"), ("temp_file", "string"),
+    ("cstr", "str"),
+    ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
+    ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"),
 ];
+
+pub fn named(ty: &str) -> Option<&'static str> {
+    NAMED.iter().find(|k| k.0 == ty).map(|k| k.1)
+}
 
 /// Who owns the elements of a list.
 #[derive(Clone, Copy, PartialEq)]
@@ -94,7 +101,7 @@ impl<'a> Emit<'a> {
         };
         match name {
             "string" | "str" => Shape::Text,
-            "file" | "temp_file" => Shape::Opaque,
+            "file" | "temp_file" | "cstr" => Shape::Opaque,
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),
@@ -103,7 +110,7 @@ impl<'a> Emit<'a> {
             "items" if !args[0].is("str") => Shape::Chunks(args[0].clone()),
             "array" => Shape::Array(args[0].clone(), if let Ty::Int(n) = args[1] { n } else { unreachable!("lengths are known here") }),
             "box" => Shape::Box(args[0].clone()),
-            "$ref" => Shape::Ref(args[0].clone()),
+            "$ref" | "cptr" => Shape::Ref(args[0].clone()),
             "$out" => Shape::Out(args[0].clone(), args[1].clone()),
             "two" => Shape::Two(args[0].clone()),
             "map" => Shape::Map(args[0].clone(), args[1].clone()),
@@ -129,8 +136,8 @@ impl<'a> Emit<'a> {
         match ty {
             Ty::Never => return "unit".into(),
             Ty::Named(n, _) => {
-                if let Some(c) = NAMED.iter().find(|k| k.0 == n || k.0 == ty.to_string()) {
-                    return c.1.into();
+                if let Some(c) = named(n).or_else(|| named(&ty.to_string())) {
+                    return c.into();
                 }
                 if self.is_id(ty) {
                     return "uint32_t".into();
@@ -536,7 +543,7 @@ impl<'a> Emit<'a> {
                 _ if self.is_id(ty) => "string_c(out, \"id \"); show_int(out, *x);".into(),
                 Ty::Named(n, _) if n == "handle" => "string_c(out, \"handle \"); show_int(out, x->index); string_c(out, \".\"); show_int(out, x->generation);".into(),
                 Ty::Named(n, _) if n == "bool" || n == "f32" || n == "f64" => format!("show_{n}(out, *x);"),
-                Ty::Named(n, _) if n == "u64" => "show_big(out, *x);".into(),
+                _ if int_range(ty).is_some_and(|r| r.1 > i64::MAX.into()) => "show_big(out, *x);".into(),
                 _ if int_range(ty).is_some() => "show_int(out, *x);".into(),
                 _ => "string_c(out, \"unit\");".into(),
             },

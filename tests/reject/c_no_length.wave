@@ -1,0 +1,2 @@
+// E0802 C gets the pointer only, so it needs to be said how much it may read
+extern "c" fn write(to: c_int, data: slice[u8], n: c_ulong) -> c_long needs { ffi }

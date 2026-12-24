@@ -1,0 +1,56 @@
+// Text and pointers go to C and come back.
+import term
+
+type text = extern struct {}
+type stream = extern struct {}
+
+extern "c" fn strlen(s: cstr) -> c_ulong needs { ffi }
+extern "c" fn strstr(s: cstr, part: cstr) -> option[cptr[text]] needs { ffi }
+extern "c" fn atol(s: cptr[text]) -> c_long needs { ffi }
+extern "c" fn memcpy(to: mut slice[u8], from: slice[u8], n: c_ulong) -> cptr[text] needs { ffi }
+    requires i64(n) <= len(to) and i64(n) <= len(from)
+extern "c" fn free(p: option[cptr[text]]) needs { ffi }
+extern "c" fn tmpfile() -> option[cptr[stream]] needs { ffi }
+extern "c" fn fputs(s: cstr, to: cptr[stream]) -> c_int needs { ffi }
+extern "c" fn ftell(s: cptr[stream]) -> c_long needs { ffi }
+extern "c" fn fclose(s: cptr[stream]) -> c_int needs { ffi }
+
+// Holds a stream of C, which has to be closed.
+type note = linear struct { to: cptr[stream] }
+type open_err = enum { no_file }
+
+fn open() -> note fails open_err needs { ffi } {
+    match tmpfile() {
+        some(to) => note(to: to),
+        none => { fail no_file },
+    }
+}
+fn write(n: mut note, s: string) -> i64 needs { ffi } {
+    _ = fputs(s, n.to)
+    i64(ftell(n.to))
+}
+fn close(n: move note) needs { ffi } {
+    let note(to) = move n
+    _ = fclose(to)
+}
+
+fn main() needs { ffi, alloc, io.term } {
+    let n = 41
+    term.print("{strlen("")} {strlen("café")} {strlen("{n + 1}")} {strlen(copy "abcd"[1..3])}")
+    match strstr("a=17", "17") {
+        some(at) => term.print("{atol(at)}"),
+        none => term.print("not there"),
+    }
+    match strstr("a=17", "b") {
+        some(_) => term.print("there"),
+        none => term.print("not there"),
+    }
+    free(none)
+    var held = open() catch _ { return }
+    let first = write(mut held, "one")
+    term.print("{first} {write(mut held, "three")}")
+    close(move held)
+    // Neither pointer is null, though there is nothing behind them.
+    var empty = vec.new[u8]()
+    _ = memcpy(mut empty, bytes(""), 0)
+}

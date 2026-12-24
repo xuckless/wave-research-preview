@@ -29,14 +29,14 @@ pub fn all(module: &str, file: &File) -> Vec<Def> {
             ItemKind::Type(t) => t.name.text.clone(),
             ItemKind::Const(name, ..) | ItemKind::Interface(name, _) => name.text.clone(),
             ItemKind::Fn(f) => f.head.name.text.clone(),
-            ItemKind::ExternC(head) => head.name.text.clone(),
+            ItemKind::ExternC(_, f) => f.head.name.text.clone(),
             ItemKind::Test(name, _) => format!("test \"{name}\""),
             ItemKind::Impl { interface, target, .. } => format!("{} for {}", interface.text(), target.name()),
         };
         let body = match &item.kind {
             ItemKind::Fn(f) => Some(f.body.at),
             ItemKind::Test(_, body) => Some(body.at),
-            ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::Impl { .. } | ItemKind::ExternC(_) => None,
+            ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::Impl { .. } | ItemKind::ExternC(..) => None,
         };
         out.push(Def { name: format!("{module}.{name}"), at: item.at, body });
         if let ItemKind::Impl { fns, .. } = &item.kind {

@@ -1,0 +1,2 @@
+// E0801 a `cstr` is a parameter of C, and nothing else
+fn show(s: cstr) needs {} { _ = s }

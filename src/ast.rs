@@ -99,7 +99,8 @@ pub enum ItemKind {
     Interface(Name, Vec<Head>),
     Impl { generics: Vec<Generic>, interface: Path, target: Type, fns: Vec<FnDef> },
     Fn(FnDef),
-    ExternC(Head),
+    /// The language in quotes, and a function whose body is empty here.
+    ExternC(Name, FnDef),
     Test(String, Block),
 }
 
@@ -147,6 +148,18 @@ pub enum FnKind {
     Iter,
     Interrupt,
     Extern,
+    /// Declared by `extern "c"`: its body is elsewhere.
+    C,
+}
+
+impl FnKind {
+    /// Whether it lends to a block, so that only `with` or `for` can call it.
+    pub fn opens(self) -> bool {
+        match self {
+            FnKind::Access | FnKind::Iter => true,
+            FnKind::Plain | FnKind::Interrupt | FnKind::Extern | FnKind::C => false,
+        }
+    }
 }
 
 #[derive(Debug)]

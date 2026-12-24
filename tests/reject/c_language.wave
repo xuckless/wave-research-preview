@@ -1,0 +1,2 @@
+// E0803 C is the only other language there is
+extern "rust" fn abs(n: c_int) -> c_int needs { ffi }

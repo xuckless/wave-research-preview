@@ -167,7 +167,7 @@ impl<'a> Interp<'a> {
         self.open.clear();
         self.olds.clear();
         self.resumes.clear();
-        if f.sig.kind != crate::ast::FnKind::Plain {
+        if f.sig.kind.opens() {
             let loops = f.sig.kind == crate::ast::FnKind::Iter;
             self.resumes.push(Resume { base: 0, contracts: Contracts::Checked, binds: &[], body: None, loops, left: None });
         }

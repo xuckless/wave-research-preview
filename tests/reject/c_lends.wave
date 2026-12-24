@@ -1,0 +1,3 @@
+// E0803 nobody could check what a result of C points into
+type pair = extern struct { a: i32, b: i32 }
+extern "c" fn first(p: mut pair) -> mut i32 from p needs { ffi }

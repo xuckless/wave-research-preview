@@ -1,0 +1,4 @@
+type db = extern struct {}
+type point = extern struct { x: f64, y: f64 }
+extern "c" fn db_open(path: cstr) -> option[cptr[db]] needs { ffi }
+extern "c" fn db_move(d: cptr[db], to: mut point) -> c_int needs { ffi }

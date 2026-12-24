@@ -9,6 +9,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -271,7 +272,18 @@ WAVE_TOTAL(u8, uint8_t)
 WAVE_TOTAL(u16, uint16_t)
 WAVE_TOTAL(u32, uint32_t)
 WAVE_TOTAL(u64, uint64_t)
-/// The same, with one check for each block of 1,024, which Clang turns into vector code. proofs/Blocks.lean shows that no
+/// The numbers of C, whose sizes are up to the target.
+#define WAVE_C_INT(N, T, U, MIN) typedef T N; WAVE_INT(N, T, U, (int)(sizeof(T) * 8), MIN) WAVE_TOTAL(N, T)
+WAVE_C_INT(c_char, char, unsigned char, CHAR_MIN)
+WAVE_C_INT(c_short, short, unsigned short, SHRT_MIN)
+WAVE_C_INT(c_ushort, unsigned short, unsigned short, 0)
+WAVE_C_INT(c_int, int, unsigned, INT_MIN)
+WAVE_C_INT(c_uint, unsigned, unsigned, 0)
+WAVE_C_INT(c_long, long, unsigned long, LONG_MIN)
+WAVE_C_INT(c_ulong, unsigned long, unsigned long, 0)
+WAVE_C_INT(c_longlong, long long, unsigned long long, LLONG_MIN)
+WAVE_C_INT(c_ulonglong, unsigned long long, unsigned long long, 0)
+/// `total_i64`, with one check for each block of 1,024, which Clang turns into vector code. proofs/Blocks.lean shows that no
 /// step can overflow when the check holds. When it does not, the block runs again one by one, so a trap says the same.
 static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
   enum { BLOCK = 1024 };

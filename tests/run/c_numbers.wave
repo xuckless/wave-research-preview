@@ -1,0 +1,26 @@
+// The numbers of C count like any other.
+type kept = struct { a: c_long, b: c_char } derives eq, show
+
+fn below(x: i64, n: c_int) -> bool needs { ffi }
+    requires i64(n) > 0
+{
+    x < i64(n)
+}
+
+fn total(ns: slice[c_int]) -> c_int needs {} {
+    var out: c_int = 0
+    for n in ns { out += n }
+    out
+}
+
+test "numbers of C" {
+    let n: c_int = 5
+    assert n * 2 - 1 == 9 and n / 2 == 2 and n % 3 == 2 and -n < 0
+    assert (n << 2) == 20 and (n >> 1) == 2 and (n & 4) == 4
+    assert i64(c_ulong(7)) == 7 and c_uint(n) == 5 and c_short(n) == 5 and c_ushort(n) == 5
+    assert c_ulonglong(u64(18446744073709551615)) == 18446744073709551615
+    assert trunc[c_uint](-1) == 4294967295 and trunc[c_char](321) == 65
+    assert total([1, 2, 3]) == 6 and below(3, n)
+    assert "{c_ulonglong(18446744073709551615)} {c_longlong(-3)}" == "18446744073709551615 -3"
+    assert kept(a: 1, b: 65) == kept(a: 1, b: 65)
+}

@@ -3,6 +3,7 @@
 use crate::ast::*;
 use crate::diag::{Class as Fixer, Diag, Edit};
 use std::collections::HashMap;
+use std::ffi;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +83,20 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("channel", 1, Builtin::Later),
     ("mutex", 1, Builtin::Later),
     ("conn", 0, Builtin::Later),
+    ("hook", 1, Builtin::Later),
+    ("hook_id", 1, Builtin::Later),
+    // A number of C, whose range is in `INTS`.
+    ("c_char", 0, Builtin::Is(Class::Copy)),
+    ("c_short", 0, Builtin::Is(Class::Copy)),
+    ("c_ushort", 0, Builtin::Is(Class::Copy)),
+    ("c_int", 0, Builtin::Is(Class::Copy)),
+    ("c_uint", 0, Builtin::Is(Class::Copy)),
+    ("c_long", 0, Builtin::Is(Class::Copy)),
+    ("c_ulong", 0, Builtin::Is(Class::Copy)),
+    ("c_longlong", 0, Builtin::Is(Class::Copy)),
+    ("c_ulonglong", 0, Builtin::Is(Class::Copy)),
+    ("cptr", 1, Builtin::Is(Class::Copy)),
+    ("cstr", 0, Builtin::Is(Class::View)),
 ];
 
 /// Effect, and whether 0.2 has it.
@@ -106,6 +121,32 @@ const LATER_MODULES: &[&str] = &["net", "clock", "rand", "env", "proc", "board",
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones. `int` marks a whole-number parameter.
 const BOUNDS: &[&str] = &["any", "int", "number"];
+
+/// Where a value passes between Wave and C.
+#[derive(Clone, Copy, PartialEq)]
+enum Meets {
+    /// Given to C, to look at or to change.
+    Read,
+    Mut,
+    /// What C gives back.
+    Result,
+    /// In a slice.
+    Element,
+    /// In an `extern struct`.
+    Field,
+}
+
+/// What has a type in C, and where. What stands between its brackets has one of its own.
+const IN_C: &[(&str, &[Meets])] = &[
+    ("a number", &[Meets::Read, Meets::Result, Meets::Element, Meets::Field]),
+    ("an extern struct", &[Meets::Read, Meets::Mut, Meets::Element, Meets::Field]),
+    ("slice", &[Meets::Read, Meets::Mut]),
+    ("array", &[Meets::Field]),
+    ("cstr", &[Meets::Read]),
+    ("cptr", &[Meets::Read, Meets::Result]),
+    ("option", &[Meets::Read, Meets::Result]),
+    ("unit", &[Meets::Result]),
+];
 
 #[derive(Debug)]
 pub struct TypeInfo {
@@ -246,15 +287,21 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
                 let sigs = heads.iter().map(|h| Rc::new(w.sig(FnKind::Plain, &with_self(h), &mut diags))).collect();
                 w.interfaces.insert(name.text.clone(), sigs);
             }
-            ItemKind::Fn(FnDef { kind: FnKind::Plain, head, .. }) | ItemKind::ExternC(head) => {
-                define(&head.name, &mut diags);
-                let sig = w.sig(FnKind::Plain, head, &mut diags);
-                w.fns.insert((String::new(), head.name.text.clone()), Rc::new(sig));
+            ItemKind::ExternC(language, f) => {
+                define(&f.head.name, &mut diags);
+                if language.text != "c" {
+                    diags.push(Diag::new("E0803", language.at, format!("there is no `extern \"{}\"`, only `extern \"c\"`", language.text)));
+                }
+                let sig = w.sig(FnKind::C, &f.head, &mut diags);
+                w.foreign(&sig, f, &mut diags);
+                w.fns.insert((String::new(), sig.name.clone()), Rc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
                 define(&head.name, &mut diags);
                 let sig = w.sig(*kind, head, &mut diags);
-                w.yields(&sig, head, &mut diags);
+                if kind.opens() {
+                    w.yields(&sig, head, &mut diags);
+                }
                 w.fns.insert((String::new(), head.name.text.clone()), Rc::new(sig));
             }
             ItemKind::Impl { generics, interface, target, fns } => w.implement(generics, interface, target, fns, &mut diags),
@@ -274,7 +321,9 @@ impl World {
         }
         for t in &defs {
             let derives = t.derives.iter().map(|d| d.text.clone()).collect();
-            self.types.insert(t.name.text.clone(), TypeInfo { generics: t.generics.clone(), kind: t.kind, shape: ShapeTy::Id, derives });
+            // Whether it is opaque has to be known before any shape is.
+            let shape = if matches!(&t.shape, Shape::Struct(fields) if fields.is_empty()) { ShapeTy::Struct(Vec::new()) } else { ShapeTy::Id };
+            self.types.insert(t.name.text.clone(), TypeInfo { generics: t.generics.clone(), kind: t.kind, shape, derives });
         }
         for t in &defs {
             let mut parts = |at: &Type| {
@@ -292,6 +341,15 @@ impl World {
             self.types.get_mut(&t.name.text).unwrap().shape = shape;
             for d in t.derives.iter().filter(|d| !DERIVES.contains(&d.text.as_str())) {
                 diags.push(Diag::new("E0101", d.at, format!("`{}` cannot be derived; there are eq, hash, order and show", d.text)));
+            }
+        }
+        for t in defs.iter().filter(|t| t.kind == Kind::Extern) {
+            let Shape::Struct(fields) = &t.shape else {
+                diags.push(Diag::new("E0801", t.name.at, "only a `struct` is laid out as in C; pass a number for an enum of C".into()));
+                continue;
+            };
+            for (ty, (_, written)) in self.parts(&t.name.text).iter().zip(fields).filter(|(ty, _)| !self.in_c(ty, Meets::Field)) {
+                diags.push(Diag::new("E0801", written.at, format!("a `{ty}` in an `extern struct` has no layout in C")));
             }
         }
         // Sizes first: the class of a type that holds itself is never reached.
@@ -402,7 +460,80 @@ impl World {
         least.max(inner.min(Class::Linear)).max(of_args.min(Class::Linear))
     }
 
+    /// Whether `ty` is an `extern struct {}`: C knows what is in it, and nobody here does.
+    pub fn opaque(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(n, _) if matches!(self.types.get(n), Some(TypeInfo { kind: Kind::Extern, shape: ShapeTy::Struct(fields), .. }) if fields.is_empty()))
+    }
+
+    /// Whether `ty` has a type in C where it `meets` it.
+    fn in_c(&self, ty: &Ty, meets: Meets) -> bool {
+        let Ty::Named(name, args) = ty else { return *ty == Ty::Never };
+        let row = match self.types.get(name) {
+            _ if is_number(ty) || name == "bool" => "a number",
+            Some(TypeInfo { kind: Kind::Extern, .. }) if !self.opaque(ty) => "an extern struct",
+            _ => name,
+        };
+        let inside = match row {
+            "slice" => self.in_c(&args[0], Meets::Element),
+            // C has no array of nothing.
+            "array" => self.in_c(&args[0], Meets::Field) && matches!(args[1], Ty::Int(1..)),
+            "option" => args[0].is("cptr"),
+            _ => true,
+        };
+        inside && IN_C.iter().any(|c| c.0 == row && c.1.contains(&meets))
+    }
+
+    /// What a declaration of a C function may say.
+    fn foreign(&self, sig: &Sig, f: &FnDef, diags: &mut Vec<Diag>) {
+        let h = &f.head;
+        for ((_, mode, ty), p) in sig.params.iter().zip(&h.params) {
+            let meets = match mode {
+                Mode::Read => Some(Meets::Read),
+                Mode::Mut => Some(Meets::Mut),
+                Mode::Move => None,
+            };
+            if let Ty::Fn(_) = ty {
+                diags.push(Diag::new("E0001", p.ty.at, "not in 0.2: a function passed to C".into()));
+            } else if !meets.is_some_and(|m| self.in_c(ty, m)) {
+                let word = match mode { Mode::Read => "", Mode::Mut => "mut ", Mode::Move => "move " };
+                let mut d = Diag::new("E0801", p.ty.at, format!("C has no type for a `{word}{ty}` that it is given"));
+                if ty.is("string") && *mode == Mode::Read {
+                    d.fix(Fixer::Semantic, "write `cstr`, which any `string` passes as", vec![Edit::Replace(p.ty.at, "cstr".into())]);
+                }
+                diags.push(d);
+            }
+        }
+        if let Some(r) = h.ret.as_ref().filter(|_| !self.in_c(&sig.ret, Meets::Result)) {
+            diags.push(Diag::new("E0801", r.ty.at, format!("C cannot give back a `{}`", sig.ret)));
+        }
+        let unsaid = [
+            (h.generics.first().map(|g| g.name.at), "has no type parameters"),
+            (h.fails.first().map(|p| p.at), "does not fail as a Wave function does, so it has no `fails`; it gives back a number that says how it went"),
+            (h.ret.as_ref().filter(|_| sig.lends.is_some()).map(|r| r.ty.at), "lends nothing that Wave could follow"),
+            (f.clauses.iter().find(|c| matches!(c.kind, ClauseKind::Changes(_))).map(|c| c.at), "may change all it is given as `mut`, and nothing here could check a `changes`"),
+        ];
+        for (at, why) in unsaid.into_iter().filter_map(|(at, why)| Some((at?, why))) {
+            diags.push(Diag::new("E0803", at, format!("a C function {why}")));
+        }
+        if !sig.needs.iter().any(|n| covers(n, "ffi")) {
+            let mut d = Diag::new("E0803", h.name.at, format!("`{}` is a C function, so calling it needs `ffi`", sig.name));
+            d.fix(Fixer::Authority, "add `ffi` to its `needs`", Vec::new());
+            diags.push(d);
+        }
+    }
+
     pub fn ty(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
+        let ty = self.written(t, generics, diags);
+        if self.opaque(&ty) {
+            diags.push(Diag::new("E0801", t.at, format!("only C knows what a `{ty}` is, so it is always behind a `cptr[{ty}]`")));
+        } else if ty.is("cstr") {
+            diags.push(Diag::new("E0801", t.at, "`cstr` is how a `string` passes to C, so it stands only in the parameters of an `extern \"c\"`".into()));
+        }
+        ty
+    }
+
+    /// Like `ty`, where also those types may stand that only C can use.
+    fn written(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
         match &t.kind {
             TypeKind::Int(n) => Ty::Int(*n),
             TypeKind::Fn(f) => {
@@ -424,6 +555,13 @@ impl World {
                         diags.push(Diag::new("E0101", *at, format!("there is no interface `{interface}`")));
                     }
                     return Ty::of("dyn", Ty::named(&interface));
+                }
+                if let ("cptr", [to]) = (name.as_str(), &args[..]) {
+                    let ty = self.written(to, generics, diags);
+                    if ty != Ty::Never && !self.opaque(&ty) {
+                        diags.push(Diag::new("E0801", to.at, format!("`{ty}` is no `extern struct {{}}`, and a `cptr` points only to those")));
+                    }
+                    return Ty::of("cptr", ty);
                 }
                 let args: Vec<Ty> = args.iter().map(|a| self.ty(a, generics, diags)).collect();
                 if generics.iter().any(|g| g.name.text == name) && args.is_empty() {
@@ -487,18 +625,19 @@ impl World {
                 diags.push(Diag::new("E0101", b.at, format!("there is no interface `{name}`")));
             }
         }
-        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, self.ty(&p.ty, &h.generics, diags).passed(p.mode))).collect();
+        let read = if kind == FnKind::C { World::written } else { World::ty };
+        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, read(self, &p.ty, &h.generics, diags).passed(p.mode))).collect();
         for (i, p) in h.params.iter().enumerate().filter(|(i, p)| h.params[..*i].iter().any(|q| q.name.text == p.name.text)) {
             diags.push(Diag::new("E0102", p.name.at, format!("parameter {} is also called `{}`", i + 1, p.name.text)));
         }
         let callable: Vec<&str> = h.params.iter().filter(|p| matches!(p.ty.kind, TypeKind::Fn(_))).map(|p| &p.name).chain(h.generics.iter().map(|g| &g.name)).map(|n| n.text.as_str()).collect();
-        let ret = h.ret.as_ref().map_or_else(unit, |r| self.ty(&r.ty, &h.generics, diags));
+        let ret = h.ret.as_ref().map_or_else(unit, |r| read(self, &r.ty, &h.generics, diags));
         let lends = h.ret.as_ref().filter(|r| r.mutable || r.optional || !r.from.is_empty()).map(|r| (r.mutable, r.optional));
         if matches!(&ret, Ty::Fn(f) if !f.pointer) {
             diags.push(Diag::new("E0201", h.name.at, "a closure is only passed down, so no function returns one".into()));
         }
         let from: Vec<Name> = h.ret.as_ref().map_or_else(Vec::new, |r| r.from.clone());
-        if from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
+        if kind != FnKind::C && from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
             let mut d = Diag::new("E0301", h.name.at, format!("`{}` returns a reference, so it must say `from` which parameter", h.name.text));
             // What is moved in dies with the call, and a small value has no part to point at.
             let could = |p: &&(String, Mode, Ty)| p.1 != Mode::Move && self.class(&p.2) != Class::Copy && (p.1 == Mode::Mut || !matches!(lends, Some((true, _))));
@@ -688,7 +827,8 @@ pub fn bind_args(generics: &[Generic], args: &[Ty]) -> HashMap<String, Ty> {
     generics.iter().map(|g| g.name.text.clone()).zip(args.iter().cloned()).collect()
 }
 
-/// Integer types with their smallest and largest value.
+/// Integer types with their smallest and largest value. Those of C are as on the machine this runs on, which is the one it
+/// compiles for.
 pub const INTS: &[(&str, i128, i128)] = &[
     ("i8", i8::MIN as i128, i8::MAX as i128),
     ("i16", i16::MIN as i128, i16::MAX as i128),
@@ -698,7 +838,26 @@ pub const INTS: &[(&str, i128, i128)] = &[
     ("u16", 0, u16::MAX as i128),
     ("u32", 0, u32::MAX as i128),
     ("u64", 0, u64::MAX as i128),
+    ("c_char", ffi::c_char::MIN as i128, ffi::c_char::MAX as i128),
+    ("c_short", ffi::c_short::MIN as i128, ffi::c_short::MAX as i128),
+    ("c_ushort", 0, ffi::c_ushort::MAX as i128),
+    ("c_int", ffi::c_int::MIN as i128, ffi::c_int::MAX as i128),
+    ("c_uint", 0, ffi::c_uint::MAX as i128),
+    ("c_long", ffi::c_long::MIN as i128, ffi::c_long::MAX as i128),
+    ("c_ulong", 0, ffi::c_ulong::MAX as i128),
+    ("c_longlong", ffi::c_longlong::MIN as i128, ffi::c_longlong::MAX as i128),
+    ("c_ulonglong", 0, ffi::c_ulonglong::MAX as i128),
 ];
+
+/// Whether this is a number whose size is up to the target's C.
+pub fn varies(ty: &Ty) -> bool {
+    int_range(ty).is_some() && matches!(ty, Ty::Named(n, _) if n.starts_with("c_"))
+}
+
+/// How many bits a range of whole numbers takes.
+pub fn width((lo, hi): (i128, i128)) -> u32 {
+    128 - (hi - lo).leading_zeros()
+}
 
 pub fn int_range(ty: &Ty) -> Option<(i128, i128)> {
     let Ty::Named(name, _) = ty else { return None };

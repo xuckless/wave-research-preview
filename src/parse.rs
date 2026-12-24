@@ -221,11 +221,14 @@ impl Parser<'_> {
             return Ok(ItemKind::Test(name, self.block()?));
         }
         let kind = self.pick(&[("access", FnKind::Access), ("iter", FnKind::Iter), ("interrupt", FnKind::Interrupt), ("extern", FnKind::Extern)]);
-        if kind == Some(FnKind::Extern) && matches!(self.toks[self.i].tok, Tok::Str(_)) {
+        if let (Some(FnKind::Extern), Tok::Str(text)) = (kind, self.toks[self.i].tok.clone()) {
+            let language = Name { at: self.at(), text };
             self.i += 1;
-            let head = self.head()?;
-            self.clauses()?;
-            return Ok(ItemKind::ExternC(head));
+            let at = self.at();
+            let (head, clauses) = (self.head()?, self.clauses()?);
+            let at = self.since(at);
+            let body = Block { at: Span { start: at.end, ..at }, end: at, stmts: vec![] };
+            return Ok(ItemKind::ExternC(language, FnDef { at, kind: FnKind::C, head, clauses, fallback: None, body }));
         }
         if !self.is("fn") {
             return self.fail("a type, const, interface, impl, fn or test");

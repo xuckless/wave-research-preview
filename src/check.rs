@@ -259,7 +259,11 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 let body = cx.block(body, Some(&unit()));
                 p.tests.push((name.clone(), item.at, cx.close(), body));
             }
-            ItemKind::Interface(..) | ItemKind::ExternC(_) => {}
+            ItemKind::ExternC(_, f) => {
+                let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();
+                p.fns.push(cx.func(item.public, String::new(), sig, f));
+            }
+            ItemKind::Interface(..) => {}
         }
     }
     for f in &p.fns {
@@ -287,9 +291,9 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
 /// The start of the plain `requires` or `ensures` around `at`.
 fn clause_at(file: &File, at: Span) -> Option<Span> {
     let defs = file.items.iter().flat_map(|i| match &i.kind {
-        ItemKind::Fn(f) => std::slice::from_ref(f),
+        ItemKind::Fn(f) | ItemKind::ExternC(_, f) => std::slice::from_ref(f),
         ItemKind::Impl { fns, .. } => fns,
-        ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::ExternC(_) | ItemKind::Test(..) => &[],
+        ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::Test(..) => &[],
     });
     let plain = |c: &&Clause| !c.audit && matches!(c.kind, ClauseKind::Requires(_) | ClauseKind::Ensures(_));
     defs.flat_map(|f| &f.clauses).filter(plain).map(|c| c.at).find(|c| c.start <= at.start && at.end <= c.end)
@@ -367,6 +371,16 @@ impl Cx<'_> {
         }
     }
 
+    /// Converting shows how large a number of C is here, which only code that may call C sees. That goes for the clauses
+    /// of such a function too, though they call nothing.
+    fn sized(&mut self, at: Span) {
+        let clause = self.frame().ret.is_none();
+        let may = self.head.as_ref().is_some_and(|(_, h)| h.needs.iter().any(|e| covers(&e.path.text(), "ffi")));
+        if !(clause && may) {
+            self.need("ffi", at, "converting a number of C");
+        }
+    }
+
     fn may_fail(&mut self, ty: &Ty, at: Span) {
         let f = self.frames.last_mut().unwrap();
         if *ty == Ty::Never || f.fails.contains(ty) {
@@ -391,7 +405,7 @@ impl Cx<'_> {
     fn func(&mut self, public: bool, module: String, sig: Rc<Sig>, f: &FnDef) -> Func {
         let failures = sig.fails.iter().cloned().chain(sig.fails_like.iter().map(|n| Ty::Param(n.clone()))).collect();
         let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", sig.ret.clone()) } else { sig.ret.clone() };
-        let yields = sig.kind != FnKind::Plain;
+        let yields = sig.kind.opens();
         self.open(&f.head.name.text, &sig.generics, Some(if yields { unit() } else { ret.clone() }), sig.lends, failures, sig.needs.clone());
         self.frame().yields = yields.then(|| ret.clone());
         self.head = Some((public, f.head.clone()));
@@ -455,13 +469,31 @@ impl Cx<'_> {
         self.locals.iter_mut().zip(origins).for_each(|(l, origin)| l.origin = origin);
         *self.frame() = mine;
         let nothing = unit();
-        let mut body = self.block(&f.body, Some(if yields { &nothing } else { &ret }));
+        let mut body = if sig.kind == FnKind::C {
+            self.lengths(f, &requires);
+            hir::Block { at: f.body.at, end: f.body.end, stmts: vec![], value: None, ty: ret }
+        } else {
+            self.block(&f.body, Some(if yields { &nothing } else { &ret }))
+        };
         match sig.lends.filter(|_| !yields) {
             None => self.own_block(&mut body),
             Some((true, _)) => body.value.iter().for_each(|v| self.lent_mut(v)),
             Some((false, _)) => {}
         }
         Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, audit_requires, audit_ensures, result, examples, changes, body }
+    }
+
+    /// C gets a pointer, so what it may read there is for `requires` to say.
+    fn lengths(&mut self, f: &FnDef, requires: &[Ex]) {
+        let is_len = |x: &Ex, i: usize| matches!(&x.kind, ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if module == "slice" && name == "len" && matches!(args[0].1.kind, ExKind::Local(l) if l == i));
+        for (i, p) in f.head.params.iter().enumerate() {
+            let mut said = !self.locals[i].ty.is("slice");
+            requires.iter().for_each(|c| c.walk(&mut |x| said |= is_len(x, i)));
+            if !said {
+                let name = &p.name.text;
+                self.say("E0802", p.name.at, format!("C gets no length with `{name}`, so a `requires` must say how long it is")).hint(format!("such as `requires i64(n) <= len({name})`"));
+            }
+        }
     }
 
     /// The parameter and fields that one path of a `changes` clause names.
@@ -818,7 +850,7 @@ impl Cx<'_> {
             _ if got == want => true,
             (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read || w.mode == Mode::Move),
             (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if a[0] == args[0]),
-            (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && w == "str" => true,
+            (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && (w == "str" || w == "cstr") => true,
             (_, Ty::Named(w, args)) if w == "view" => *got == args[0],
             (_, Ty::Named(w, args)) if w == "one_of" => args.contains(got),
             (Ty::Named(g, args), _) if g == "box" => self.fits(&args[0], want),
@@ -830,7 +862,7 @@ impl Cx<'_> {
         let ok = self.fits(got, want);
         if !ok {
             let fix = match (got, want) {
-                (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && w == "string") || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
+                (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
                 _ if is_number(got) && is_number(want) => Some((format!("convert it with `{want}(…)`"), Edit::around(at, &format!("{want}("), ")"))),
                 (_, Ty::Named(w, a)) if w == "option" && a[0] == *got => Some(("wrap it in `some(…)`".into(), Edit::around(at, "some(", ")"))),
                 (_, Ty::Named(w, a)) if w == "box" && a[0] == *got => Some(("write `box` in front".into(), Edit::around(at, "box (", ")"))),
@@ -1136,7 +1168,7 @@ impl Cx<'_> {
             Ok(None) => {}
         }
         if let Some(sig) = self.w.fns.get(&(String::new(), n.to_string())) {
-            if !sig.generics.is_empty() || sig.kind != FnKind::Plain || sig.lends.is_some() || !sig.fails_like.is_empty() {
+            if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
                 return self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure"));
             }
             let params = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
@@ -1194,6 +1226,9 @@ impl Cx<'_> {
         let this = |name: &str, info: &TypeInfo| Ty::Named(name.into(), info.generics.iter().map(|g| param(&g.name.text)).collect());
         let any = |info: &TypeInfo| info.generics.iter().map(|g| generic(&g.name.text)).collect::<Vec<_>>();
         if let Some(info @ TypeInfo { shape: ShapeTy::Struct(fields), .. }) = self.w.types.get(n) {
+            if self.w.opaque(&Ty::named(n)) {
+                return Err(self.bad("E0801", at, format!("only C knows what a `{n}` is, so only C makes one")));
+            }
             return Ok(Some((owned(n, any(info), fields.clone(), this(n, info)), Make::Struct)));
         }
         let mut owners: Vec<_> = self.w.types.iter().filter_map(|(name, info)| {
@@ -1552,6 +1587,9 @@ impl Cx<'_> {
                 if e.ty != Ty::Never && (!is_number(&e.ty) || (n == "trunc" && (int_range(&e.ty).is_none() || int_range(&to).is_none()))) {
                     return self.bad("E0110", at, format!("a `{}` does not convert to `{to}`", e.ty));
                 }
+                if e.ty != to && (varies(&e.ty) || varies(&to)) {
+                    self.sized(at);
+                }
                 let e = Box::new(e);
                 return Ex { at, ty: to, kind: if n == "trunc" { ExKind::Truncate(e) } else { ExKind::Convert(e) } };
             }
@@ -1651,7 +1689,7 @@ impl Cx<'_> {
     #[allow(clippy::too_many_arguments)]
     fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
         let name = &sig.name;
-        if sig.kind != FnKind::Plain && self.opened.take() != Some((at, sig.kind)) {
+        if sig.kind.opens() && self.opened.take() != Some((at, sig.kind)) {
             let how = if sig.kind == FnKind::Access { "an `access fn`, so only `with` can open it" } else { "an `iter fn`, so only `for` can run it" };
             return self.bad("E0308", at, format!("`{name}` is {how}"));
         }

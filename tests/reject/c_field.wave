@@ -1,0 +1,2 @@
+// E0801 a `string` has no layout in C
+type person = extern struct { age: c_int, name: string }

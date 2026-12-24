@@ -1,0 +1,2 @@
+// E0801 C has no array of nothing
+type packet = extern struct { size: u32, data: array[u8, 0] }

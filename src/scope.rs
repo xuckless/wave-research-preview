@@ -15,7 +15,6 @@ const LATER: &[(&str, Next, &str)] = &[
     ("interrupt", Next::Anything, "interrupts"),
     ("par", Next::Anything, "`par`"),
     ("extern", Next::Sym("fn"), "exported functions"),
-    ("extern", Next::Sym("struct"), "C struct layouts"),
 ];
 
 pub fn later(toks: &[Token]) -> Vec<Diag> {

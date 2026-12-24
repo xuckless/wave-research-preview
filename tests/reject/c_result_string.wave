@@ -1,0 +1,2 @@
+// E0801 what C gives back may be null, not be UTF-8 or belong to C, so it is never a `string`
+extern "c" fn getenv(name: cstr) -> string needs { ffi }

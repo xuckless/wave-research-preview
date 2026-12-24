@@ -1,0 +1,5 @@
+// E0110 a pointer that may be null is looked at first
+type db = extern struct {}
+extern "c" fn db_open(path: cstr) -> option[cptr[db]] needs { ffi }
+extern "c" fn db_close(d: cptr[db]) needs { ffi }
+fn main() needs { ffi } { db_close(db_open("a")) }

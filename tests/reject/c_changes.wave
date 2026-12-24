@@ -1,0 +1,4 @@
+// E0803 nobody could check what C leaves alone
+type pair = extern struct { a: i32, b: i32 }
+extern "c" fn clear(p: mut pair) needs { ffi }
+    changes p.a

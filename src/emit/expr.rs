@@ -286,7 +286,7 @@ impl<'a> Emit<'a> {
                 let got = self.owned(want.clone(), &v);
                 self.coerce(got, want, how)
             }
-            (from, Ty::Named(n, _)) if n == "str" || n == "slice" => {
+            (from, Ty::Named(n, _)) if n == "str" || n == "slice" || n == "cstr" => {
                 let view = match from {
                     Ty::Named(_, args) if from.is("array") => |p: &str, args: &[Ty]| format!("{{{p}->at, {}}}", args[1]),
                     _ => |p: &str, _: &[Ty]| format!("{{{p}->data, {p}->len}}"),
@@ -726,7 +726,7 @@ impl<'a> Emit<'a> {
             BinOp::Div => call("div"),
             BinOp::Rem if self.clause => format!("rem_big({a}, {b}, {}, {at})", literal(int_range(ty).unwrap().0)),
             BinOp::Rem => call("rem"),
-            BinOp::Shr if self.clause => format!("shr_big({a}, {b}, {}, {at})", n[1..].parse::<u8>().unwrap()),
+            BinOp::Shr if self.clause => format!("shr_big({a}, {b}, {}, {at})", width(int_range(ty).unwrap())),
             BinOp::Shl | BinOp::Shr => format!("{}_{n}({a}, {b}, {at})", if op == BinOp::Shl { "shl" } else { "shr" }),
             BinOp::AddWrap => format!("add_wrap_{n}({a}, {b})"),
             BinOp::SubWrap => format!("sub_wrap_{n}({a}, {b})"),
@@ -1154,7 +1154,6 @@ impl<'a> Emit<'a> {
             Name(String),
             Value(&'t Ex, Ty),
             Library(&'static str, &'t Sig),
-            C(&'t Sig),
             /// A method that a `dyn` brings with it.
             Slot(&'t str),
         }
@@ -1175,7 +1174,7 @@ impl<'a> Emit<'a> {
                 }
                 None => {
                     let s = self.signature(sig, &types, &given).1;
-                    (if module.is_empty() { Target::C(sig) } else { Target::Library(library::row(module, name, types.first()).expect("refused without one"), sig) }, s)
+                    (Target::Library(library::row(module, name, types.first()).expect("refused without one"), sig), s)
                 }
             },
             Callee::Method(_, name, sig) if types.last().unwrap().is("dyn") => {
@@ -1224,6 +1223,9 @@ impl<'a> Emit<'a> {
                 *v = self.narrow(std::mem::take(v), ty, if *mode == Mode::Mut { How::Lend(true) } else { How::Own }, a.at);
             }
         }
+        for ((v, (_, a)), _) in values.iter().zip(args).zip(&sig.params).filter(|(_, p)| p.1.is("cstr")) {
+            self.line(format!("if (UNLIKELY(memchr({v}.data, 0, (size_t){v}.len))) wave_trap({}, \"C would take the zero in this text for its end\");", self.at(a.at)));
+        }
         values.iter().for_each(|v| self.take(v));
         let fails = sig.err != Ty::Never;
         let (out, form) = match target {
@@ -1234,7 +1236,6 @@ impl<'a> Emit<'a> {
                 self.clause = clause;
                 out
             }
-            Target::C(declared) => (self.foreign(declared, &sig, &values, e.at), Form::Value),
             Target::Name(_) | Target::Value(..) | Target::Slot(_) => {
                 let hidden = usize::from(matches!(target, Target::Slot(_)));
                 let mut list: String = values.iter().zip(&sig.params).skip(hidden).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
@@ -1250,7 +1251,7 @@ impl<'a> Emit<'a> {
                         let it = format!("({}{})", if sig.params[0].0 == Mode::Move { "" } else { "*" }, values[0]);
                         format!("{it}.of->m_{name}[{}]({it}.self, {depth}{list})", usize::from(self.clause || self.bare))
                     }
-                    Target::Library(..) | Target::C(_) => unreachable!("done above"),
+                    Target::Library(..) => unreachable!("done above"),
                 };
                 (self.outcome(&sig, &call), self.seen(String::new(), sig.ret.clone(), sig.how).form)
             }
@@ -1275,37 +1276,33 @@ impl<'a> Emit<'a> {
     }
 
     /// Calls C by the name it has there. The declaration is ours, so it is given a name that no header uses.
-    fn foreign(&mut self, declared: &Sig, sig: &Signature, values: &[String], span: Span) -> String {
-        let scalar = |cx: &Self, t: &Ty| cx.is_scalar(t) && !cx.is_id(t);
+    pub(super) fn foreign(&mut self, f: &Func, sig: &Signature) -> String {
         let (mut types, mut args) = (vec![], vec![]);
-        for ((mode, ty), v) in sig.params.iter().zip(values) {
-            match ty {
-                Ty::Named(n, inner) if n == "slice" && scalar(self, &inner[0]) => {
-                    types.push(format!("{}{} *", if *mode == Mode::Mut { "" } else { "const " }, self.c(&inner[0])));
-                    args.push(format!("{v}.data"));
-                }
-                _ if *mode != Mode::Mut && scalar(self, ty) => {
-                    types.push(self.c(ty));
-                    args.push(v.clone());
-                }
-                _ => return self.refuse(span, format!("a `{ty}` passed to the C function `{}`", declared.name)),
-            }
+        for (i, (mode, ty)) in sig.params.iter().enumerate() {
+            let v = self.bodies[0].vars[&i].clone();
+            let pointer = |c: String| if *mode == Mode::Mut { format!("{c} *") } else { format!("const {c} *") };
+            let (c, arg) = match ty {
+                Ty::Named(n, of) if n == "slice" => (pointer(self.c(&of[0])), format!("{v}.data")),
+                Ty::Named(n, _) if n == "cstr" => (pointer("char".into()), format!("(const char *){v}.data")),
+                Ty::Named(n, of) if n == "option" => (self.c(&of[0]), format!("({v}.tag ? {v}.as.v1._0 : 0)")),
+                _ if self.by_pointer(ty, *mode == Mode::Mut) => (pointer(self.c(ty)), v),
+                _ => (self.c(ty), v),
+            };
+            types.push(c);
+            args.push(arg);
         }
-        if sig.err != Ty::Never || !scalar(self, &sig.ret) {
-            return self.refuse(span, format!("the result of the C function `{}`", declared.name));
+        let given = if let Ty::Named(n, of) = &sig.ret && n == "option" { &of[0] } else { &sig.ret };
+        let (name, c) = (self.name(&f.name), if given.is("unit") { "void".into() } else { self.c(given) });
+        let types = if types.is_empty() { "void".into() } else { types.join(", ") };
+        self.heads.push_str(&format!("extern {c} {name}({types}) C_NAME({});\n", quoted(&f.name)));
+        let out = self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")));
+        if *given != sig.ret {
+            return format!("(({}){{.tag = {out} != 0, .as.v1._0 = {out}}})", self.c(&sig.ret));
         }
-        let key = format!("extern {}", declared.name);
-        let name = match self.instances.get(&key) {
-            Some(name) => name.clone(),
-            None => {
-                let (name, ret) = (self.name(&declared.name), if sig.ret.is("unit") { "void".into() } else { self.c(&sig.ret) });
-                let types = if types.is_empty() { "void".into() } else { types.join(", ") };
-                self.heads.push_str(&format!("extern {ret} {name}({types}) C_NAME({});\n", quoted(&declared.name)));
-                self.instances.insert(key, name.clone());
-                name
-            }
-        };
-        self.outcome(sig, &format!("{name}({})", args.join(", ")))
+        if given.is("cptr") {
+            self.line(format!("if (UNLIKELY(!{out})) wave_trap({}, \"`%s` gave back null, and its result is no `option`\", {});", self.at(f.at), quoted(&f.name)));
+        }
+        out
     }
 
     // ---- constants

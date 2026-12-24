@@ -1,0 +1,2 @@
+// E0801 only a struct is laid out as in C
+type colour = extern enum { red, blue }

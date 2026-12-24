@@ -116,7 +116,7 @@ fn command() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let tests = matches!(&todo, Todo::Build(b) if b.tests);
-    if !tests && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main") {
+    if !tests && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
         eprintln!("{path} has no `fn main`");
         return ExitCode::from(2);
     }

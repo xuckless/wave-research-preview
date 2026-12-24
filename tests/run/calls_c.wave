@@ -2,7 +2,9 @@
 extern "c" fn labs(n: i64) -> i64 needs { ffi }
 extern "c" fn toupper(c: i32) -> i32 needs { ffi }
 extern "c" fn memcmp(a: slice[u8], b: slice[u8], n: u64) -> i32 needs { ffi }
+    requires i64(n) <= len(a) and i64(n) <= len(b)
 extern "c" fn memset(a: mut slice[u8], c: i32, n: u64) needs { ffi }
+    requires i64(n) <= len(a)
 extern "c" fn pow(a: f64, b: f64) -> f64 needs { ffi }
 import term
 fn same(a: str, b: str) -> bool needs { ffi } { len(a) == len(b) and memcmp(bytes(a), bytes(b), u64(len(a))) == 0 }

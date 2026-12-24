@@ -1,0 +1,2 @@
+// E0801 a `string` passes to C as a `cstr`
+extern "c" fn puts(s: string) -> c_int needs { ffi }

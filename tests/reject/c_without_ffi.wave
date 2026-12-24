@@ -1,0 +1,2 @@
+// E0803 every call of C needs `ffi`
+extern "c" fn abs(n: c_int) -> c_int needs {}

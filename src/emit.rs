@@ -7,7 +7,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
-use crate::types::{Class, FnTy, ShapeTy, Sig, Ty, World, impl_module, int_range, is_float, unit};
+use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, World, impl_module, int_range, is_float, unit, varies, width};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 pub use library::traps as library_traps;
@@ -307,8 +307,17 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
     };
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
-    let sections = [defines, RUNTIME, &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
+    let sections = [defines, RUNTIME, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies })
+}
+
+/// The ranges of C's numbers were taken from this machine, and checks were left out by them.
+fn sizes() -> String {
+    let rows = INTS.iter().filter(|i| varies(&Ty::named(i.0)));
+    rows.map(|(name, lo, hi)| {
+        let (c, sign) = (named(name).unwrap(), if *lo < 0 { "<" } else { ">" });
+        format!("_Static_assert(sizeof({c}) * 8 == {} && ({c})-1 {sign} 0, \"this C is for another target\");\n", width((*lo, *hi)))
+    }).collect()
 }
 
 impl<'a> Emit<'a> {
@@ -337,7 +346,7 @@ impl<'a> Emit<'a> {
     /// Asks for `f`, or for all that may use it when it is a copy for each set of types.
     fn measured(&mut self, f: &'a Func) -> String {
         let p = self.p;
-        let whole = |f: &&Func| f.sig.generics.is_empty() && f.sig.kind == FnKind::Plain;
+        let whole = |f: &&Func| f.sig.generics.is_empty() && !f.sig.kind.opens();
         for f in if whole(&f) { vec![f] } else { p.fns.iter().filter(whole).collect() } {
             self.instance(f, &[], &[], false);
         }
@@ -581,7 +590,7 @@ impl<'a> Emit<'a> {
             None => How::Own,
         };
         // What it yields goes to the block, so its own result says nothing.
-        let yields = (sig.kind != FnKind::Plain).then(|| Lent { kind: sig.kind, ty: ret.clone(), mutable: how == How::Lend(true) });
+        let yields = sig.kind.opens().then(|| Lent { kind: sig.kind, ty: ret.clone(), mutable: how == How::Lend(true) });
         let (ret, how) = if yields.is_some() { (unit(), How::Own) } else { (ret, how) };
         let ret = if yields.is_none() && matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ret) } else { ret };
         let err = union(sig.fails.iter().map(|t| self.real(t)).chain(sig.fails_like.iter().map(|l| self.map[l].clone())).collect());
@@ -688,7 +697,7 @@ impl<'a> Emit<'a> {
                 cx.clauses(&requires, "requires", &f.name);
                 before = cx.keep_olds(&ensures);
             }
-            let v = cx.block(&f.body, &sig.ret, sig.how);
+            let v = if f.sig.kind == FnKind::C { cx.foreign(f, &sig) } else { cx.block(&f.body, &sig.ret, sig.how) };
             cx.give(&v);
         });
         if !self.bare {
@@ -705,7 +714,9 @@ impl<'a> Emit<'a> {
         }
         let body = self.bodies.pop().unwrap();
         before.push_str(&body.ahead);
-        let mut inline = "";
+        // A call of C has to cost what it costs in C.
+        let foreign = f.sig.kind == FnKind::C;
+        let mut inline = if foreign { "INLINE " } else { "" };
         if let Some((kind, c)) = block {
             list.push_str(&format!(", {c} block"));
             inline = "INLINE ";
@@ -716,19 +727,19 @@ impl<'a> Emit<'a> {
         debug_assert!(self.bodies.is_empty() && self.scopes.is_empty() && body.captures.is_empty());
         if let Root::Measured(of) = self.root {
             // One that is opened has no code of its own, and is looked at inside those that open it.
-            let opened = of.sig.kind != FnKind::Plain;
+            let opened = of.sig.kind.opens();
             if std::ptr::eq(of, f) {
                 self.copies.push(name.into());
             }
             if std::ptr::eq(of, f) && !opened {
                 inline = "__attribute__((noinline, used)) ";
-            } else if opened && f.sig.kind == FnKind::Plain {
+            } else if opened && !f.sig.kind.opens() {
                 inline = "__attribute__((used)) ";
             }
         }
         let head = format!("{inline}static {ret} {name}(int64_t depth{list})");
         self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name)));
-        let deep = format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at));
+        let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
         self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n"));
     }
 

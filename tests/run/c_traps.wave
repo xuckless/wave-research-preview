@@ -1,0 +1,26 @@
+// Each argument is a call of C that stops the program.
+type text = extern struct {}
+type pair = extern struct { a: i32, b: i32 }
+    invariant a >= 0
+
+extern "c" fn strlen(s: cstr) -> c_ulong needs { ffi }
+extern "c" fn strstr(s: cstr, part: cstr) -> cptr[text] needs { ffi }
+extern "c" fn memset(to: mut pair, byte: c_int, n: c_ulong) needs { ffi }
+    requires n <= 8
+extern "c" fn memcmp(a: slice[u8], b: slice[u8], n: c_ulong) -> c_int needs { ffi }
+    requires i64(n) <= len(a) and i64(n) <= len(b)
+extern "c" fn labs(n: c_long) -> c_long needs { ffi }
+    ensures result < 10
+
+fn main(args: vec[string]) needs { ffi, alloc } {
+    let name = copy args[1]
+    let measure = strlen
+    var p = pair(a: 1, b: 2)
+    if name == "text" { _ = strlen("{name}\u{0}more") }
+    if name == "text by pointer" { _ = measure("\u{0}") }
+    if name == "null" { _ = strstr("ab", name) }
+    if name == "length" { _ = memcmp(bytes("ab"), bytes("a"), 2) }
+    if name == "result" { _ = labs(-10) }
+    if name == "requires" { memset(mut p, 0, 9) }
+    if name == "invariant" { memset(mut p, 255, 8) }
+}

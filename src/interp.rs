@@ -4,7 +4,7 @@
 use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::hir::*;
-use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range};
+use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range, width};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1190,7 +1190,6 @@ impl<'a> Interp<'a> {
         let out = match callee {
             Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
                 Some(f) => self.enter(f, self.given(e), values),
-                None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
                 None => {
                     let contracts = self.contracts;
                     if contracts == Contracts::Clause && !wide {
@@ -1314,11 +1313,18 @@ impl<'a> Interp<'a> {
         out
     }
 
+    fn inside(&mut self, f: &'a Func) -> Run<Value> {
+        if f.sig.kind == FnKind::C {
+            return self.trap(f.at, format!("`{}` is a C function, and only compiled programs can call C", f.name));
+        }
+        self.block(&f.body)
+    }
+
     fn body(&mut self, f: &'a Func) -> Run<Result<Value, Value>> {
         let contracts = self.contracts;
         if contracts != Contracts::Checked {
             self.contracts = Contracts::Resting;
-            let out = self.block(&f.body);
+            let out = self.inside(f);
             let out = self.finish(out, f.sig.lends.is_some());
             self.contracts = contracts;
             return out;
@@ -1343,7 +1349,7 @@ impl<'a> Interp<'a> {
             kept.push((old, self.own(v)));
         }
         self.contracts = Contracts::Checked;
-        let out = self.block(&f.body);
+        let out = self.inside(f);
         let stopped = matches!(out, Err(Leave::Stop));
         let out = self.finish(out, f.sig.lends.is_some())?;
         if let Ok(v) = &out {
@@ -1451,7 +1457,7 @@ fn float(x: f64, single: bool) -> Value {
 
 fn bits(kind: usize) -> i128 {
     let (_, lo, hi) = INTS[kind];
-    (128 - (hi - lo).leading_zeros()).into()
+    width((lo, hi)).into()
 }
 
 /// Keeps the low bits, as wrapping arithmetic does.

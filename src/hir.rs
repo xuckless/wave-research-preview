@@ -1,6 +1,6 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
-use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
+use crate::ast::{BinOp, Mode, Span, Wait};
 use crate::types::{Sig, Ty};
 use std::rc::Rc;
 
@@ -208,7 +208,7 @@ impl Ex {
     /// The signature of the `access fn` or `iter fn` that this calls.
     pub fn opens(&self) -> Option<&Sig> {
         match &self.kind {
-            ExKind::Call { callee: Callee::Fn(_, _, sig), .. } if sig.kind != FnKind::Plain => Some(sig),
+            ExKind::Call { callee: Callee::Fn(_, _, sig), .. } if sig.kind.opens() => Some(sig),
             ExKind::Try(e) | ExKind::CatchBlock(e, ..) => e.opens(),
             _ => None,
         }

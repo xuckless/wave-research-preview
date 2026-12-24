@@ -167,7 +167,7 @@ fn bodies(file: &File) -> Vec<usize> {
     file.items.iter().flat_map(|i| match &i.kind {
         ItemKind::Fn(f) => vec![f.body.at.start],
         ItemKind::Impl { fns, .. } => fns.iter().map(|f| f.body.at.start).collect(),
-        ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::ExternC(_) | ItemKind::Test(..) => Vec::new(),
+        ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::ExternC(..) | ItemKind::Test(..) => Vec::new(),
     }).collect()
 }
 

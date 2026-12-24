@@ -1,0 +1,5 @@
+// E0110 pointers to two opaque types do not mix
+type db = extern struct {}
+type row = extern struct {}
+extern "c" fn db_close(d: cptr[db]) needs { ffi }
+fn stop(r: cptr[row]) needs { ffi } { db_close(r) }

@@ -1,0 +1,2 @@
+// E0803 C has no type parameters
+extern "c" fn same[t](n: i32) -> i32 needs { ffi }

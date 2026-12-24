@@ -435,7 +435,21 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
 ];
 
 /// Programs that call C, which only a compiled one can.
-const BUILT: &[(&str, &[&str], &str, i32)] = &[("tests/run/calls_c", &[], "5 65 true false 1024.0 [1, 7, 7, 4]\n", 3)];
+const BUILT: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/calls_c", &[], "5 65 true false 1024.0 [1, 7, 7, 4]\n", 3),
+    ("tests/run/c_pointers", &[], "0 5 2 2\n17\nnot there\n3 8\n", 0),
+];
+
+/// The argument of `tests/run/c_traps.wave`, and what it stops with.
+const C_TRAPS: &[(&str, &str)] = &[
+    ("text", "C would take the zero in this text for its end"),
+    ("text by pointer", "C would take the zero in this text for its end"),
+    ("null", "`strstr` gave back null, and its result is no `option`"),
+    ("length", "this `requires` of `memcmp` is false"),
+    ("result", "this `ensures` of `labs` is false: the sides are 10 and 10"),
+    ("requires", "this `requires` of `memset` is false: the sides are 9 and 8"),
+    ("invariant", "`memset` left a `pair` that breaks this invariant"),
+];
 
 fn wrong_output(command: &mut Command, (program, args, prints, code): &(&str, &[&str], &str, i32)) -> Option<String> {
     let out = command.args(*args).output().unwrap();
@@ -548,6 +562,35 @@ fn compiled_programs_trap_like_interpreted_ones() {
         let (run, built) = (said(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), said(&mut Command::new(&program)));
         (run != built || run.0 != Some(101)).then(|| format!("{name}: {run:?} and {built:?}"))
     });
+}
+
+#[test]
+fn what_passes_to_c_and_back_is_checked() {
+    let program = build(&wave("tests/run/c_traps"), "c_traps", &[]).unwrap();
+    all_of(C_TRAPS, |(name, why)| {
+        let out = Command::new(&program).arg(name).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        (out.status.code() != Some(101) || !said.lines().next().is_some_and(|l| l.ends_with(&format!(": trap: {why}")))).then(|| format!("{name}: {said}"))
+    });
+}
+
+/// An interpreter has no C to call, and says so.
+#[test]
+fn only_compiled_programs_call_c() {
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave("tests/run/calls_c")));
+    assert!(!ok && text.contains("`memset` is a C function, and only compiled programs can call C"), "{text}");
+}
+
+/// `tests/c/layout.c` is compiled as C is, and compares each field with what the program passed.
+#[test]
+fn an_extern_struct_lies_as_in_c() {
+    let (c, out) = (Path::new(env!("CARGO_TARGET_TMPDIR")).join("layout.c"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("layout"));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/layout")).arg("-o").arg(&c));
+    assert!(ok, "{text}");
+    let real = wave("tests/c/layout").with_extension("c");
+    let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-O2", "-w"]).args([&c, &real]).arg("-lm").arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    assert_eq!(Command::new(&out).status().unwrap().code(), Some(0));
 }
 
 /// The first line of a program that is correct, but not compiled yet, says what is missing.

@@ -172,6 +172,12 @@ pub const ENTRIES: &[Entry] = entries! {
         "`await` goes in front of one call that can pause, after `try`: `try await f()`.";
     "E0703", "reject/await_recursive", "explain/E0703",
         "The frame of a call that can pause lies inside its caller's, so its size must be known. Recursion, a `fnptr` and a `dyn` have no fixed size, and are written `await box f()`, which needs `alloc`.";
+    "E0801", "reject/c_struct", "explain/E0801",
+        "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option[cptr[db]]`.";
+    "E0802", "reject/c_no_length", "explain/E0802",
+        "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be.";
+    "E0803", "reject/c_without_ffi", "explain/E0803",
+        "An `extern \"c\"` says only what C can keep to: it needs `ffi`, and has no type parameters, `fails`, `from` or `changes`.";
     "unsaid", "remark/unsaid_field", "remark/nothing",
         "A public function changes something that none of its clauses mentions, so callers cannot tell.";
     "untested", "remark/untested_ensures", "remark/nothing",

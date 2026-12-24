@@ -1,0 +1,2 @@
+// E0502 how large a `c_long` is differs between targets, so converting one needs `ffi`
+fn wide(n: i64) -> c_long needs {} { c_long(n) }
