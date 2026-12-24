@@ -94,13 +94,84 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
 ];
 
+/// Programs that call C, which only a compiled one can.
+const BUILT: &[(&str, &[&str], &str, i32)] = &[("tests/run/calls_c", &[], "5 65 true false 1024.0 [1, 7, 7, 4]\n", 3)];
+
+fn wrong_output(command: &mut Command, (program, args, prints, code): &(&str, &[&str], &str, i32)) -> Option<String> {
+    let out = command.args(*args).output().unwrap();
+    let printed = String::from_utf8_lossy(&out.stdout);
+    (printed != *prints || out.status.code() != Some(*code)).then(|| format!("{program} {args:?}: printed {printed:?}, exit {:?}, {}", out.status.code(), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn wave(program: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(program).with_extension("wave")
+}
+
+/// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
+fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(path).arg("-o").arg(&out).arg("--sanitize").args(extra));
+    if ok { Ok(out) } else { Err(format!("{}: {text}", path.display())) }
+}
+
+/// Does `one` for each item, a few at a time, and collects what went wrong.
+fn all_of<T: Sync>(items: &[T], one: impl Fn(&T) -> Option<String> + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || std::iter::from_fn(|| items.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))).filter_map(&one).collect::<Vec<_>>();
+    report(std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    }));
+}
+
 #[test]
 fn programs_print_what_they_should() {
-    let wrong = RUNS.iter().filter_map(|(program, args, prints, code)| {
-        let path = format!("{}/{program}.wave", env!("CARGO_MANIFEST_DIR"));
-        let out = Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(path).args(*args).output().unwrap();
-        let printed = String::from_utf8_lossy(&out.stdout);
-        (printed != *prints || out.status.code() != Some(*code)).then(|| format!("{program} {args:?}: printed {printed:?}, exit {:?}, {}", out.status.code(), String::from_utf8_lossy(&out.stderr)))
+    report(RUNS.iter().filter_map(|run| wrong_output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave(run.0)), run)).collect());
+}
+
+#[test]
+fn compiled_programs_print_the_same() {
+    let runs: Vec<_> = RUNS.iter().chain(BUILT).enumerate().collect();
+    all_of(&runs, |(i, run)| match build(&wave(run.0), &i.to_string(), &[]) {
+        Ok(program) => wrong_output(&mut Command::new(program), run),
+        Err(text) => Some(text),
     });
-    report(wrong.collect());
+}
+
+/// `check` has run them already, so a failure here is the compiler's.
+#[test]
+fn examples_and_tests_hold_when_compiled() {
+    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
+    all_of(&all, |p| match build(p, "tests", &["--tests"]) {
+        Ok(program) => Some(output(&mut Command::new(program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
+        Err(text) => Some(text),
+    });
+}
+
+/// `tests/run/traps.wave` stops in every way there is. Interpreted and compiled, it says the same and exits alike.
+#[test]
+fn compiled_programs_trap_like_interpreted_ones() {
+    let path = wave("tests/run/traps");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let names: Vec<&str> = src.split("name == \"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    let program = build(&path, "traps", &[]).unwrap();
+    all_of(&names, |name| {
+        let said = |command: &mut Command| {
+            let out = command.arg(name).output().unwrap();
+            (out.status.code(), out.stdout, String::from_utf8_lossy(&out.stderr).lines().next().map(String::from))
+        };
+        let (run, built) = (said(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), said(&mut Command::new(&program)));
+        (run != built || run.0 != Some(101)).then(|| format!("{name}: {run:?} and {built:?}"))
+    });
+}
+
+/// The first line of a program that is correct, but not compiled yet, says what is missing.
+#[test]
+fn what_is_not_compiled_yet_is_named() {
+    all_of(&programs("tests/unbuilt"), |p| {
+        let src = std::fs::read_to_string(p).unwrap();
+        let why = src.lines().next().unwrap().trim_start_matches("// ");
+        let got = build(p, "unbuilt", &[]).err().unwrap_or_default();
+        (!got.contains(&format!(": not yet in the C backend: {why}"))).then(|| format!("{}: wanted {why}, got: {got}", p.display()))
+    });
 }

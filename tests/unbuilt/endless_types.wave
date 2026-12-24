@@ -1,0 +1,4 @@
+// type arguments of `grow` that nest more than 64 deep
+fn grow[t](x: move t, n: i64) -> i64 needs {} { if n == 0 { return 0 }
+    grow(some(move x), n - 1) }
+fn main() needs { } {  _ = grow(1, 3) }
