@@ -1,0 +1,38 @@
+// Writes a time, given as seconds since 1970, the way a format of `strftime` says. C does the work, so only the compiled
+// program runs.
+import term
+
+type calendar = extern struct {
+    second: c_int, minute: c_int, hour: c_int, day: c_int, month: c_int, year: c_int, weekday: c_int, yearday: c_int, summer: c_int,
+    offset: c_long,
+    // A pointer to the name of the zone, which only C looks at.
+    zone: c_ulong,
+}
+type time = extern struct { seconds: c_long }
+type moment = extern struct {}
+
+extern "c" fn gmtime_r(at: time, to: mut calendar) -> option[cptr[moment]] needs { ffi }
+extern "c" fn strftime(to: mut slice[u8], size: c_ulong, format: cstr, at: calendar) -> c_ulong needs { ffi }
+    requires i64(size) <= len(to)
+
+fn written(seconds: i64, format: string) -> option[string] needs { ffi, alloc } {
+    var at = calendar(second: 0, minute: 0, hour: 0, day: 1, month: 0, year: 70, weekday: 4, yearday: 0, summer: 0, offset: 0, zone: 0)
+    match gmtime_r(time(seconds: c_long(seconds)), mut at) {
+        some(_) => { },
+        none => { return none },
+    }
+    var text: array[u8, 256] = array.filled(0)
+    let n = strftime(mut text, 256, format, at)
+    string.from_bytes(text[0..i64(n)])
+}
+
+pub fn main(args: vec[string]) needs { ffi, alloc, io.term } {
+    let seconds = if len(args) == 3 { parse_i64(args[1]) } else { none }
+    match seconds {
+        some(s) => match written(s, args[2]) {
+            some(text) => term.print(text),
+            none => term.print("no such time"),
+        },
+        none => term.print("usage: date <seconds since 1970> <format>"),
+    }
+}
