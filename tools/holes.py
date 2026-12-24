@@ -105,7 +105,7 @@ iter fn made(n: i64, open: mut i64) -> string needs { alloc } {
 
 # Type, and expressions that make one from nothing.
 MAKERS = {
-    "string": ['"ab c"', '"s {n}"', "keep(\"kept {n}\")"],
+    "string": ['"ab c"', 'r#"{"a"} \\"#', '"s {n}"', "keep(\"kept {n}\")"],
     "vec[string]": ["new_vec(3)", "new_vec(1)"],
     "purse": ["new_purse(2)"],
     "option[string]": ['some("some {n}")', "none"],

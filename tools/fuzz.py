@@ -210,7 +210,7 @@ class Gen:
         if ty == "string":
             shown = self.r.choice(SHOWN)
             v = self.pick(shown)
-            return r.choice(['"é"', '"abc"', f'"<{{{v.name}}}>"' if v else '"{n}"', self.shown(self.num(1)),
+            return r.choice(['"é"', '"abc"', 'r#"{"é": "\\n"}"#', '"<{r##"}"#{\n"##}>"', f'"<{{{v.name}}}>"' if v else '"{n}"', self.shown(self.num(1)),
                              f'(risky({self.num(0)}) catch q{self.fresh()} {{ "caught" }})'])
         if ty == "rec":
             return f"rec(name: {self.own('string', 1)}, n: {self.num(1)}, tags: {self.own('vec[string]', 1)})"
