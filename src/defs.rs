@@ -6,6 +6,8 @@ pub struct Def {
     /// `bank.withdraw`, `bank.shape for square`, `bank.shape for square.area` or `bank.test "overdrawn"`.
     pub name: String,
     pub at: Span,
+    /// With its braces, for a function or a test.
+    pub body: Option<Span>,
 }
 
 /// Every definition in a file. A method lies inside its `impl`, and follows it.
@@ -20,9 +22,14 @@ pub fn all(module: &str, file: &File) -> Vec<Def> {
             ItemKind::Test(name, _) => format!("test \"{name}\""),
             ItemKind::Impl { interface, target, .. } => format!("{} for {}", interface.text(), target.name()),
         };
-        out.push(Def { name: format!("{module}.{name}"), at: item.at });
+        let body = match &item.kind {
+            ItemKind::Fn(f) => Some(f.body.at),
+            ItemKind::Test(_, body) => Some(body.at),
+            ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::Impl { .. } | ItemKind::ExternC(_) => None,
+        };
+        out.push(Def { name: format!("{module}.{name}"), at: item.at, body });
         if let ItemKind::Impl { fns, .. } = &item.kind {
-            out.extend(fns.iter().map(|f| Def { name: format!("{module}.{name}.{}", f.head.name.text), at: f.at }));
+            out.extend(fns.iter().map(|f| Def { name: format!("{module}.{name}.{}", f.head.name.text), at: f.at, body: Some(f.body.at) }));
         }
     }
     out

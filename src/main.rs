@@ -2,6 +2,7 @@ mod ast;
 mod check;
 mod defs;
 mod diag;
+mod edit;
 mod emit;
 mod explain;
 mod flow;
@@ -18,6 +19,7 @@ mod trial;
 mod types;
 
 use diag::{Class, Diag};
+use json::Json;
 use interp::{Files, Interp, Trap, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -28,9 +30,10 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
        wave build FILE [-o OUT] [--sanitize] [--tests]
        wave explain CODE
        wave fmt FILE
+       wave edit FILE
 
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
-`fmt` lays the file out in the one way there is.
+`fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
@@ -62,6 +65,10 @@ fn command() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let module = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
+    if let Todo::Edit = todo {
+        return edit(path, module, &src);
+    }
     if let Todo::Fmt = todo {
         return match format::format(&src) {
             Ok(done) if done == src => ExitCode::SUCCESS,
@@ -85,7 +92,6 @@ fn command() -> ExitCode {
     let (checked, mut diags) = examined(&src, &todo);
     if options.contains(&Extra::Json) {
         settle(&src, &mut diags);
-        let module = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
         let defs = parse::parse(&src).map_or_else(|_| Vec::new(), |(file, _)| defs::all(module, &file));
         diags.iter().for_each(|d| println!("{}", report::json(&src, &defs, d)));
     } else if checked.is_none() || matches!(todo, Todo::Check(_)) {
@@ -114,6 +120,24 @@ fn command() -> ExitCode {
     }
 }
 
+/// Makes the changes that standard input asks for, or none of them.
+fn edit(path: &str, module: &str, src: &str) -> ExitCode {
+    let request = std::io::read_to_string(std::io::stdin()).ok().and_then(|r| Json::read(&r)).unwrap_or(Json::Null);
+    match edit::edited(module, src, &request) {
+        Ok(new) => {
+            if let Err(e) = std::fs::write(path, &new) {
+                return written(Err(e), path);
+            }
+            println!("{}", edit::reply(module, &new, &request, None));
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            println!("{}", edit::reply(module, src, &request, Some(why)));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn explained(code: &str) -> ExitCode {
     let Some(e) = explain::ENTRIES.iter().find(|e| e.code == code) else {
         eprintln!("there is no code `{code}`");
@@ -128,6 +152,7 @@ enum Todo {
     Run,
     Build(Build),
     Fmt,
+    Edit,
 }
 
 /// What `check` does on request.
@@ -144,6 +169,7 @@ impl Todo {
     fn read<'a>(words: &[&'a str]) -> Option<(Todo, &'a str)> {
         let mut rest = match words {
             ["fmt", path] => return Some((Todo::Fmt, path)),
+            ["edit", path] => return Some((Todo::Edit, path)),
             ["run", path, ..] => return Some((Todo::Run, path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
             ["check", rest @ ..] => rest,
