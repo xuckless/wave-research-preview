@@ -17,6 +17,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
+| `experiments/async/` | Tasks lowered to C by hand: an echo server on libratev, both lowerings compared, what a wait costs, and the plan for 0.3; `run.sh DIR` fetches libratev |
 
 ```
 for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
