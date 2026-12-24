@@ -285,7 +285,7 @@ Eight things happen without being written. There are no others.
 2. `copy` types duplicate on use.
 3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
 4. `try` widens an error into a declared union that contains it.
-5. `"{x}"` calls `show` on `x`.
+5. `"{x}"` calls `show` on `x`. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces.
 6. Integer literals take the type their context requires.
 7. `box[t]` passes where `t` is read or mutated.
 8. `string` passes to C as `cstr`.

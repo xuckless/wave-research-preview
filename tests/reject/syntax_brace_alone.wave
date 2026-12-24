@@ -1,0 +1,2 @@
+// E0002 a brace is written with a backslash
+fn f() -> string needs {} { "{" }

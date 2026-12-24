@@ -1,7 +1,7 @@
 //! Text to tokens. A newline survives only where it ends a statement.
 
 use crate::ast::Span;
-use crate::diag::Diag;
+use crate::diag::{Class, Diag, Edit};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -77,7 +77,10 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
             let tok = KEYWORDS.iter().find(|k| **k == word).map_or_else(|| Tok::Name(word.into()), |k| Tok::Sym(k));
             (Some(tok), len)
         } else if first == '"' || first == '\'' {
-            let len = closing(rest, first).ok_or_else(|| Diag::new("E0002", here(at, 1), "this quote is never closed".into()))?;
+            let len = closing(rest, first).map_err(|brace| match brace {
+                Some(i) => brace_meant(Span { col: at.col + rest[..i].chars().count() as u32, start: at.start + i, end: at.start + i + 1, ..at }),
+                None => Diag::new("E0002", here(at, 1), "this quote is never closed".into()),
+            })?;
             let inner = &rest[1..len - 1];
             if first == '"' {
                 (Some(Tok::Str(inner.into())), len)
@@ -132,15 +135,41 @@ fn here(at: Span, len: usize) -> Span {
     Span { end: at.start + len, ..at }
 }
 
-/// Length up to and including the closing quote.
-fn closing(rest: &str, quote: char) -> Option<usize> {
-    let mut chars = rest.char_indices().skip(1);
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => drop(chars.next()),
+/// Length up to and including the closing quote, or where a `{` stands that is never closed.
+fn closing(rest: &str, quote: char) -> Result<usize, Option<usize>> {
+    let mut at = 1;
+    while let Some(c) = rest[at..].chars().next() {
+        at += match c {
+            '\\' if rest[at..].starts_with("\\u{") => 3,
+            '\\' => 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8),
+            '\n' => return Err(None),
+            '{' if quote == '"' => value(&rest[at..]).ok_or(Some(at))?,
+            c if c == quote => return Ok(at + 1),
+            c => c.len_utf8(),
+        };
+    }
+    Err(None)
+}
+
+pub fn brace_meant(at: Span) -> Diag {
+    let mut d = Diag::new("E0002", at, "a `{` in a string starts a value, up to its `}`".into());
+    d.fix(Class::Semantic, "write `\\{` for a brace", vec![Edit::before(at, "\\")]);
+    d
+}
+
+/// Length of a `{ }` inside a string. What is between may hold braces and strings of its own.
+pub fn value(rest: &str) -> Option<usize> {
+    let (mut at, mut open) = (0, 0);
+    while let Some(c) = rest[at..].chars().next() {
+        at += match c {
+            '"' | '\'' => closing(&rest[at..], c).ok()?,
+            '\\' => 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8),
             '\n' => return None,
-            c if c == quote => return Some(i + 1),
-            _ => {}
+            c => c.len_utf8(),
+        };
+        open += i32::from(c == '{') - i32::from(c == '}');
+        if open == 0 {
+            return Some(at);
         }
     }
     None

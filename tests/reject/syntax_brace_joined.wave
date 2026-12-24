@@ -1,0 +1,2 @@
+// E0002 this would be the text ` + x + `, which nobody means
+fn f(x: string) -> string needs { alloc } { "{" + x + "}" }

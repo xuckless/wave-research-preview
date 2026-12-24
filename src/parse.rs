@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{Class, Diag, Edit};
-use crate::lex::{Tok, Token, character, lex};
+use crate::lex::{Tok, Token, brace_meant, character, lex, value};
 
 type Res<T> = Result<T, Diag>;
 
@@ -668,14 +668,15 @@ impl Parser<'_> {
                 continue;
             }
             let from = raw.len() - rest.len() + 1;
-            let Some(len) = rest.find('}') else {
-                let begun = rest[1..].starts_with(char::is_alphabetic);
-                let how = if begun { "a quote inside `{ }` ends the string, so name that value with `let` first" } else { "write `\\{` for a brace" };
-                return Err(Diag::new("E0002", at, format!("`{{` in a string is never closed; {how}")));
-            };
+            // The lexer has seen that it is closed.
+            let len = value(rest).unwrap() - 1;
             let col = at.col + 1 + raw[..from].chars().count() as u32;
             let start = at.start + 1 + from;
             let inner = Span { line: at.line, col, start, end: start + len - 1 };
+            // `"{" + x + "}"` would be the text ` + x + `. Nobody means that.
+            if rest[1..len].trim_start().starts_with(['"', '\\']) {
+                return Err(brace_meant(Span { col: col - 1, start: start - 1, end: start, ..at }));
+            }
             let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), slips: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {

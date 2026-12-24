@@ -12,7 +12,7 @@ invariant fn access iter interrupt extern needs fails requires ensures changes a
 return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
 catch and or not true false fnptr""".split())
 TOK = re.compile(r"""(?P<ws>[ \t]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_]\w*)
-|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<chr>'(?:\\.|[^'\\\n])')
+|(?P<str>")|(?P<chr>'(?:\\u\{[^}\n]*\}|\\.|[^'\\\n])')
 |(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
 ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "<<=", ">>="}
 CONT_AFTER = ASSIGN | {",", "(", "[", "{", "->", "=>", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "+%", "-%",
@@ -24,12 +24,40 @@ CONT_BEFORE = CLAUSE | {"fails", "needs", "invariant", "derives", ".", "and", "o
 class SyntaxErr(Exception): pass
 
 
+def text_end(src, i, line):
+    """Where the string that begins at i ends, and the values between its braces."""
+    i, values = i + 1, []
+    while i < len(src) and src[i] != "\n":
+        if src[i] == '"': return i + 1, values
+        if src.startswith("\\u{", i): i += 3
+        elif src[i] == "\\": i += 2
+        elif src[i] == "{":
+            end = value_end(src, i, line)
+            values.append(src[i + 1:end - 1]); i = end
+        else: i += 1
+    raise SyntaxErr(f"line {line}: this quote is never closed")
+def value_end(src, i, line):
+    depth = 0
+    while i < len(src) and src[i] != "\n":
+        c = src[i]
+        if c == '"': i, _ = text_end(src, i, line)
+        elif c == "'":
+            m = TOK.match(src, i)
+            if not m: raise SyntaxErr(f"line {line}: this quote is never closed")
+            i = m.end()
+        else:
+            depth += (c == "{") - (c == "}"); i += 1
+        if depth == 0: return i
+    raise SyntaxErr(f"line {line}: `{{` in a string is never closed")
+
+
 def lex(src, base=1):
     toks, line, i, depth = [], base, 0, []
     while i < len(src):
         m = TOK.match(src, i)
         if not m: raise SyntaxErr(f"line {line}: unexpected character {src[i]!r}")
         i, kind, s = m.end(), m.lastgroup, m.group()
+        if kind == "str": i, values = text_end(src, m.start(), line); s = src[m.start():i]
         if kind == "ws": continue
         if kind in ("str", "chr") and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
         if kind == "nl":
@@ -243,9 +271,9 @@ class Parser:
         k, s, line = self.cur
         if k == "str":
             self.adv()
-            bare = re.sub(r"\\u\{[^}]*\}|\\.", "", s)
-            if "{" in re.sub(r"\{[^{}]*\}", "", bare): raise SyntaxErr(f"line {line}: `{{` in a string is never closed")
-            for part in re.findall(r"\{([^{}]*)\}", bare): p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
+            for part in text_end(s, 0, line)[1]:
+                if part.lstrip()[:1] in ('"', "\\"): raise SyntaxErr(f"line {line}: a `{{` in a string starts a value")
+                p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
             return ("str", s)
         if k in ("num", "chr", "name"): self.adv(); return (k, s)
         if self.at("true", "false", "?"): self.adv(); return ("lit", s)

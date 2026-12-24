@@ -1,0 +1,15 @@
+// What stands between `{` and `}` in a string is any value, with strings and braces of its own.
+fn twice(s: str) -> string needs { alloc } { "{s}{s}" }
+
+test "strings inside" {
+    var m = map.new[string, i64]()
+    insert(mut m, "a", 1)
+    assert "{contains(m, "a")} {contains(m, "}")}" == "true false"
+    assert "<{twice("x{twice("y")}")}>" == "<xyyxyy>"
+}
+
+test "braces inside" {
+    let n = 3
+    assert "{if n > 2 { "many" } else { "few" }}!" == "many!"
+    assert "{u8(n) == '}'} \{{n}} \u{41}" == "false \{3} A"
+}
