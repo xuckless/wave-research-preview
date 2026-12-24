@@ -514,8 +514,8 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/file_sizes", "/shut/any", &[], "denied\n", 0),
     ("tests/run/file_sizes", "/B.txt/", &[], "not_a_directory\n", 0),
     ("tests/run/file_sizes", "/B.txt/any", &[], "not_a_directory\n", 0),
-    ("tests/run/file_sizes", "/inner", &[], "io_failed(21)\n", 0),
-    ("tests/run/file_sizes", "/inner/up", &[], "io_failed(21)\n", 0),
+    ("tests/run/file_sizes", "/inner", &[], "is_a_directory\n", 0),
+    ("tests/run/file_sizes", "/inner/up", &[], "is_a_directory\n", 0),
     ("tests/run/file_sizes", "/socket", &[], "io_failed(22)\n", 0),
     // `shut` cannot be opened, which the exit code tells.
     ("examples/largest", "", &["2"], "40 ROOT/raw\n30 ROOT/inner/a.txt\n", 1),

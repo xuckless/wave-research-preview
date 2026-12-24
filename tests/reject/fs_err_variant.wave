@@ -1,2 +1,2 @@
-// E0111 not_a_directory is not covered
+// E0111 not_a_directory and is_a_directory are not covered
 fn is_missing(e: fs_err) -> bool needs {} { match e { not_found => true, denied | exists | not_text | io_failed(_) => false } }

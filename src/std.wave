@@ -3,7 +3,7 @@
 
 type file = linear struct { fd: i64 }
 type temp_file = linear struct { fd: i64 }
-type fs_err = enum { not_found, denied, exists, not_a_directory, not_text, io_failed(i64) } derives eq, show
+type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
 
@@ -141,7 +141,7 @@ interface fs {
     fn persist(f: move temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
     fn discard(f: move temp_file) needs { suspend }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
-    // neither, such as a pipe, has no size: `io_failed(21)` and `io_failed(22)`.
+    // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }
     // Sorted by the bytes of the names, each once, without `.` and `..`. A symbolic link is named as one, not followed.
     fn list(path: str) -> vec[dir_entry] fails fs_err needs { suspend, io.fs.read, alloc }

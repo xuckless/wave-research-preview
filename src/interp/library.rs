@@ -16,8 +16,9 @@ fn fs_error(e: &std::io::Error) -> Value {
         K::PermissionDenied => (1, vec![]),
         K::AlreadyExists => (2, vec![]),
         K::NotADirectory => (3, vec![]),
-        K::InvalidData => (4, vec![]),
-        _ => (5, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
+        K::IsADirectory => (4, vec![]),
+        K::InvalidData => (5, vec![]),
+        _ => (6, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
     };
     Value::Variant("fs_err".into(), i, parts)
 }

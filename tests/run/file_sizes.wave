@@ -33,7 +33,7 @@ test "what is no file fails as reading it does" {
     for path in ["a", "a/", "a/b", "x", "a/x", "", "a/b/c/", "a/b/c/d", "a/b/cd"] {
         assert await size_of(path) == await read(path)
     }
-    assert await size_of("a/b") == "io_failed(21)" and await size_of("a/b/") == "io_failed(21)"
+    assert await size_of("a/b") == "is_a_directory" and await size_of("a/b/") == "is_a_directory"
     assert await size_of("a/b/c/d") == "not_a_directory" and await size_of("a/b/c/") == "not_a_directory"
     assert await size_of("a/b/cd") == "not_found" and await size_of("") == "not_found"
 }

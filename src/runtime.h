@@ -791,9 +791,9 @@ static void wave_dbg(string shown, wave_at at) {
 // NO_CODE for a path that no system call was made for, or with BAD_NAME for a directory that holds a name which is no text.
 enum { NO_CODE = -1, BAD_NAME = -2 };
 /// The variants of `fs_err` in `std.wave`, in order.
-enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, NOT_TEXT, IO_FAILED };
-static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
-#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v5._0 = (code) == NO_CODE ? 0 : (code)})
+enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_TEXT, IO_FAILED };
+static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
+#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v6._0 = (code) == NO_CODE ? 0 : (code)})
 
 /// The variants of `entry_kind` in `std.wave`, in order.
 enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
