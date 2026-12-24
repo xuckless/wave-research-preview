@@ -468,7 +468,7 @@ impl<'a> Emit<'a> {
                 let (place, ty) = self.resolve(e, &mut keys.into_iter());
                 self.lent(place, ty)
             }
-            ExKind::Const(name) => self.constant(name),
+            ExKind::Const(name) => self.constant(name, e.at),
             ExKind::Range(..) => small(self.refuse(e.at, "a range that is kept".into()), Ty::Never),
             ExKind::Call { .. } => {
                 let Done { got, .. } = self.call(e);
@@ -1121,7 +1121,7 @@ impl<'a> Emit<'a> {
     // ---- constants
 
     /// A constant is worked out now, by the interpreter, and becomes data. One that traps does so where it is used.
-    fn constant(&mut self, name: &str) -> Got {
+    fn constant(&mut self, name: &str, span: Span) -> Got {
         if !self.consts.contains_key(name) {
             let ty = self.plain(&self.w.consts[name]);
             let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name);
@@ -1134,16 +1134,16 @@ impl<'a> Emit<'a> {
                     }
                     Some(data) if self.is_scalar(&ty) => Ok((data, ty)),
                     Some(data) => Ok((format!("(({}){data})", self.c(&ty)), ty)),
-                    None => Err((Span::default(), format!("the constant `{name}`, which is a `{ty}`"))),
+                    None => Err(format!("the constant `{name}`, which is a `{ty}`")),
                 },
-                Err(trap) => trap.map_or(Err((Span::default(), format!("the constant `{name}`"))), |t| {
+                Err(trap) => trap.map_or(Err(format!("the constant `{name}`, which does not finish")), |t| {
                     Ok((format!("wave_trap({}, \"%s\", {})", at(t.at), quoted(&t.message)), Ty::Never))
                 }),
             };
             self.consts.insert(name.into(), known);
         }
         match self.consts[name].clone() {
-            Err((span, what)) => Got { c: self.refuse(span, what), ty: Ty::Never, form: Form::Value },
+            Err(what) => Got { c: self.refuse(span, what), ty: Ty::Never, form: Form::Value },
             Ok((trap, Ty::Never)) => {
                 self.line(format!("{trap};"));
                 let ty = self.plain(&self.w.consts[name]);

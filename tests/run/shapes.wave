@@ -1,0 +1,43 @@
+// Shapes that are easy to get wrong when types are laid out.
+type point[t] = struct { x: t, y: t } derives eq, show
+type empty = struct { } derives eq, show, order, hash
+type big = struct { a: array[array[i64, 3], 2], o: option[array[string, 2]] } derives eq, show
+interface scale { fn scaled(s: self, by: i64) -> self needs {}
+    fn joined(a: self, b: move self) -> self needs {} }
+impl scale for point[i64] { fn scaled(s: point[i64], by: i64) -> point[i64] needs {} { point(x: s.x * by, y: s.y) }
+    fn joined(a: point[i64], b: move point[i64]) -> point[i64] needs {} { move b } }
+fn twice[s: scale](x: s) -> s needs {} { joined(x, scaled(x, 2)) }
+fn check(f: fn(i64) -> bool, n: i64) -> i64 needs { f }
+{ if f(n) { n } else { 0 } }
+fn positive(n: i64) -> bool needs {} { n > 0 }
+fn at(b: big, i: i64, j: i64) -> i64 needs {} { b.a[i][j] }
+fn set(b: mut big, i: i64) needs {} { b.a[i][i] = 7
+    b.a[i][0..2][1] += 1 }
+fn lots(a: i64) -> i64 needs {} { let x = { let y = a * 2
+        y + 1 }
+    x }
+fn none_left(n: i64) -> i64 needs {} { while true { if n > 0 { return n } else { return 0 } } }
+fn text(s: str) -> option[string] needs { alloc } { some(copy s[1..len(s)]) }
+test "odd" {
+    assert twice(point(x: 4, y: 1)) == point(x: 8, y: 1)
+    assert empty() == empty() and "{empty()}" == "empty()"
+    assert check(positive, 4) == 4 and check(fn(q: i64) { q == 5 }, 5) == 5
+    var b = big(a: [[1, 2, 3], [4, 5, 6]], o: some(["p", "q"]))
+    set(mut b, 1)
+    assert at(b, 1, 1) == 8 and at(b, 1, 0) == 4
+    assert "{b}" == "big(a: [[1, 2, 3], [4, 8, 6]], o: some([p, q]))"
+    let c = copy b
+    assert c == b and lots(4) == 9 and none_left(3) == 3
+    assert text("héy") == some("éy")
+    var e: array[i64, 0] = []
+    assert len(e) == 0 and "{e}" == "[]"
+    for x in e { assert false }
+}
+interface count { fn parts(s: self) -> i64 needs {} }
+impl[a, b] count for both[a, b] { fn parts(s: both[a, b]) -> i64 needs {} { let r = result_of(s.right)
+        r + 1 } }
+type both[a, b] = struct { left: a, right: b }
+fn result_of[t](x: t) -> i64 needs {} { 1 }
+fn all_parts[s: count](x: s) -> i64 needs {} { parts(x) }
+test "an implementation for every type" { assert all_parts(both(left: "x", right: [1, 2])) + parts(both(left: 1, right: none_yet())) == 4 }
+fn none_yet() -> option[string] needs {} { none }

@@ -125,7 +125,7 @@ pub struct Emit<'a> {
     undefined: Vec<Ty>,
     glued: HashSet<String>,
     instances: HashMap<String, String>,
-    consts: HashMap<String, Result<(String, Ty), (Span, String)>>,
+    consts: HashMap<String, Result<(String, Ty), String>>,
     jobs: VecDeque<Job<'a>>,
     // Sections of the C file, in order.
     forward: String,
