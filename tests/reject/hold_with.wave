@@ -1,0 +1,3 @@
+// E0312 a is lent as mut
+type account = struct { id: i64, cents: i64 }
+fn f(acct: mut account) -> i64 needs {} { with mut a = acct { acct.id } }

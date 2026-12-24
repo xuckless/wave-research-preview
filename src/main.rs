@@ -1,6 +1,7 @@
 mod ast;
 mod check;
 mod diag;
+mod flow;
 mod hir;
 mod lex;
 mod parse;
@@ -53,5 +54,9 @@ fn check(src: &str) -> Vec<diag::Diag> {
     if !diags.is_empty() {
         return diags;
     }
-    check::check(&world, &file).1
+    let (program, diags) = check::check(&world, &file);
+    if !diags.is_empty() {
+        return diags;
+    }
+    flow::check(&world, &program)
 }

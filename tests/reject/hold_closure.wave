@@ -1,0 +1,6 @@
+// E0312 the closure reads n while n is changed
+fn g(n: mut i64, h: fn() -> i64) needs { h } { n = h() }
+fn f() needs {} {
+    var n = 1
+    g(mut n, fn() { n })
+}

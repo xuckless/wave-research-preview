@@ -1,0 +1,6 @@
+// E0403 the old file is still open
+import fs
+fn f(a: move file, b: move file) needs {} {
+    a = move b
+    fs.close(move a)
+}

@@ -313,6 +313,13 @@ impl World {
         false
     }
 
+    /// The class inside a generic body, where a parameter with the bound `any` may turn out linear.
+    pub fn class_in(&self, ty: &Ty, generics: &[Generic]) -> Class {
+        let any = generics.iter().filter(|g| g.bounds.iter().any(|b| b.text() == "any"));
+        // `file` stands in for the worst such type.
+        self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("file"))).collect()))
+    }
+
     pub fn class(&self, ty: &Ty) -> Class {
         self.class_within(ty, &mut Vec::new())
     }

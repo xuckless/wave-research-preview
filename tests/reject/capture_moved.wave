@@ -1,0 +1,4 @@
+// E0206 a closure may run twice
+fn g(s: move string) needs {} { }
+fn each(v: slice[i64], h: fn(i64)) needs { h } { for x in v { h(x) } }
+fn f(v: vec[i64], s: move string) needs {} { each(v, fn(x: i64) { g(move s) }) }

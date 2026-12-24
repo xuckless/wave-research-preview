@@ -1,0 +1,2 @@
+// E0312 s is lent twice
+fn f(s: mut string) needs { alloc } { append(mut s, trim(s)) }

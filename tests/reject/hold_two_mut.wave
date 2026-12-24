@@ -1,0 +1,3 @@
+// E0312 one vec, two mut
+fn g(a: mut vec[i64], b: mut vec[i64]) needs {} { }
+fn f(v: mut vec[i64]) needs {} { g(mut v, mut v) }

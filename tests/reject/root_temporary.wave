@@ -1,0 +1,6 @@
+// E0303 the string ends with the statement
+fn make() -> string needs {} { " x " }
+fn f() -> i64 needs {} {
+    let a = trim(make())
+    len(a)
+}

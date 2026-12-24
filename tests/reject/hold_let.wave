@@ -1,0 +1,6 @@
+// E0312 word looks into s until the block ends
+fn f(s: mut string) -> i64 needs { alloc } {
+    let word = trim(s)
+    append(mut s, "x")
+    len(word)
+}

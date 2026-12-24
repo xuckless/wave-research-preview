@@ -1,0 +1,6 @@
+// E0214 s is gone
+fn g(s: move string) needs {} { }
+fn f(s: move string) -> i64 needs {} {
+    g(move s)
+    len(s)
+}

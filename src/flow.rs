@@ -1,0 +1,740 @@
+//! Moves, holds and linear exits. One walk in evaluation order over each body.
+//!
+//! Every way out of a scope runs that scope's deferred statements in simulation, on a copy of the state. Leaks, moved
+//! values and held places are then found by the same checks as in ordinary code.
+
+use crate::ast::{Generic, Mode, Span};
+use crate::diag::Diag;
+use crate::hir::*;
+use crate::types::{Class, Sig, Ty, World};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Field(usize),
+    /// Any element: two indexes into one container are not told apart.
+    Element,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    local: usize,
+    steps: Vec<Step>,
+}
+
+/// What a reference may point into.
+#[derive(Clone, Debug, PartialEq)]
+enum Root {
+    Place(Place, bool),
+    /// A value without a name, gone when its statement ends.
+    Temporary(Span),
+}
+
+struct Hold {
+    place: Place,
+    mutable: bool,
+    at: Span,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Read,
+    Change,
+    Move,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    Normal,
+    Error,
+}
+
+#[derive(Default)]
+struct Scope {
+    locals: Vec<usize>,
+    defers: Vec<(bool, St)>,
+}
+
+struct Loop {
+    /// Scopes outside the loop.
+    depth: usize,
+    entry: State,
+    left: bool,
+}
+
+/// A function body, or a closure inside one.
+struct Body {
+    /// Scopes outside it.
+    depth: usize,
+    /// Locals below this belong to the function around a closure.
+    first: usize,
+    captures: Vec<(Mode, usize)>,
+    used: Vec<usize>,
+    loops: Vec<Loop>,
+}
+
+/// Where each local was moved, if it was. `None` when this point is never reached.
+type State = Option<Vec<Option<Span>>>;
+
+struct Walk<'a> {
+    w: &'a World,
+    generics: &'a [Generic],
+    locals: &'a [Local],
+    /// The function's signature; a test has none.
+    sig: Option<&'a Sig>,
+    def: String,
+    state: State,
+    /// What each reference may point into.
+    roots: Vec<Vec<Root>>,
+    holds: Vec<Hold>,
+    scopes: Vec<Scope>,
+    bodies: Vec<Body>,
+    /// Linear operands already evaluated and not yet handed over.
+    pending: Vec<Span>,
+    diags: Vec<Diag>,
+}
+
+pub fn check(w: &World, p: &Program) -> Vec<Diag> {
+    let fns = p.fns.iter().map(|f| (f.name.clone(), Some(&*f.sig), &f.locals, &f.body));
+    let tests = p.tests.iter().map(|(name, _, locals, body)| (format!("test \"{name}\""), None, locals, body));
+    fns.chain(tests).flat_map(|(def, sig, locals, body)| {
+        let mut walk = Walk {
+            w,
+            generics: sig.map_or(&[], |s| &s.generics),
+            locals,
+            sig,
+            def,
+            state: Some(vec![None; locals.len()]),
+            roots: vec![Vec::new(); locals.len()],
+            holds: Vec::new(),
+            scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![] }],
+            bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
+            pending: Vec::new(),
+            diags: Vec::new(),
+        };
+        let roots = walk.block(body, walk.lends());
+        walk.returned(&roots, body.end);
+        walk.exit(Exit::Normal, 0, &[], body.end);
+        walk.diags
+    }).collect()
+}
+
+impl Walk<'_> {
+    fn say(&mut self, code: &'static str, at: Span, message: String, because: Vec<(Span, String)>, fix: Option<&str>) {
+        // A deferred statement is walked once per exit, and one mistake there is one message.
+        if !self.diags.iter().any(|d| d.code == code && d.at == at) {
+            self.diags.push(Diag { def: self.def.clone(), because, fix: fix.map(String::from), ..Diag::new(code, at, message) });
+        }
+    }
+
+    fn class(&self, ty: &Ty) -> Class {
+        self.w.class_in(ty, self.generics)
+    }
+
+    fn lends(&self) -> bool {
+        self.sig.is_some_and(|s| s.lends.is_some()) && self.bodies.len() == 1
+    }
+
+    fn name(&self, p: &Place) -> String {
+        self.locals[p.local].name.clone()
+    }
+
+    // ---- places
+
+    fn place(&self, e: &Ex) -> Option<Place> {
+        let (base, step) = match &e.kind {
+            ExKind::Local(i) => return Some(Place { local: *i, steps: vec![] }),
+            ExKind::Field(base, i) => (base, Step::Field(*i)),
+            ExKind::Index(base, _) => (base, Step::Element),
+            _ => return None,
+        };
+        let mut p = self.place(base)?;
+        p.steps.push(step);
+        Some(p)
+    }
+
+    /// Evaluates the indexes inside a place, without touching the place.
+    fn operands(&mut self, e: &Ex) {
+        match &e.kind {
+            ExKind::Field(base, _) => self.operands(base),
+            ExKind::Index(base, key) => {
+                self.operands(base);
+                self.value(key, false);
+            }
+            _ => {}
+        }
+    }
+
+    fn touch(&mut self, p: &Place, access: Access, at: Span) {
+        let name = self.name(p);
+        let body = self.bodies.last_mut().unwrap();
+        if p.local < body.first {
+            body.used.push(p.local);
+            let listed = body.captures.iter().any(|(m, i)| *i == p.local && *m == Mode::Mut);
+            if access == Access::Move || (access == Access::Change && !listed) {
+                let fix = format!("list it: `fn[mut {name}](…)`");
+                let (what, fix) = if access == Access::Move { ("moves", None) } else { ("changes", Some(fix.as_str())) };
+                self.say("E0206", at, format!("this closure {what} `{name}`, which belongs to the function around it"), vec![], fix);
+            }
+        }
+        let Some(state) = &self.state else { return };
+        if let Some(moved) = state[p.local] {
+            self.say("E0214", at, format!("`{name}` was moved away"), vec![(moved, "it is moved here".into())], Some("use it before the move, or move a `copy` of it"));
+            return;
+        }
+        let hit = self.holds.iter().find(|h| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|h| (h.at, h.mutable));
+        if let Some((held, mutable)) = hit {
+            let what = match access {
+                Access::Read => "read",
+                Access::Change => "changed",
+                Access::Move => "moved",
+            };
+            let why = if mutable { "lent out here as `mut`" } else { "lent out here, to be read" };
+            self.say("E0312", at, format!("`{name}` is held, so it cannot be {what} here"), vec![(held, why.into())], None);
+        }
+        if access == Access::Move {
+            self.state.as_mut().unwrap()[p.local] = Some(at);
+        }
+    }
+
+    fn hold(&mut self, roots: &[Root], at: Span) {
+        for r in roots {
+            if let Root::Place(place, mutable) = r {
+                self.holds.push(Hold { place: place.clone(), mutable: *mutable, at });
+            }
+        }
+    }
+
+    /// Evaluates `e` as something lent, and returns what it points into.
+    fn lent(&mut self, e: &Ex, mutable: bool) -> Vec<Root> {
+        match self.place(e) {
+            Some(p) => {
+                self.operands(e);
+                self.touch(&p, if mutable { Access::Change } else { Access::Read }, e.at);
+                vec![Root::Place(p, mutable)]
+            }
+            None => {
+                let roots = self.value(e, true);
+                self.unnamed(e, roots)
+            }
+        }
+    }
+
+    /// Adds the temporary that `e` itself makes. Literals and constants live forever, and copies have no owner.
+    fn unnamed(&mut self, e: &Ex, roots: Vec<Root>) -> Vec<Root> {
+        let class = self.class(&e.ty);
+        let owned = matches!(class, Class::Owned | Class::Linear) && e.lends(self.w).is_none();
+        let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad);
+        if !owned || forever || !roots.is_empty() {
+            return roots;
+        }
+        if class == Class::Linear {
+            self.leak(e.at, "this value", vec![]);
+        }
+        vec![Root::Temporary(e.at)]
+    }
+
+    fn leak(&mut self, at: Span, what: &str, because: Vec<(Span, String)>) {
+        self.say("E0402", at, format!("{what} must be used up on every path, and this one drops it"), because, Some("hand it to the function that ends it, or `defer` that call"));
+    }
+
+    // ---- expressions
+
+    /// Walks `e` in evaluation order. When its value is a reference, or `lend` asks for one, returns what it points into.
+    fn value(&mut self, e: &Ex, lend: bool) -> Vec<Root> {
+        let reference = lend || self.class(&e.ty) == Class::View;
+        if let Some(p) = self.place(e) {
+            self.operands(e);
+            self.touch(&p, Access::Read, e.at);
+            return if reference { vec![Root::Place(p, false)] } else { vec![] };
+        }
+        match &e.kind {
+            ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
+            ExKind::Local(_) => unreachable!("a local is a place"),
+            ExKind::Field(base, _) => self.value(base, lend),
+            ExKind::Index(base, key) => {
+                let roots = self.value(base, reference);
+                let roots = if reference { self.unnamed(base, roots) } else { roots };
+                self.value(key, false);
+                if reference { roots } else { vec![] }
+            }
+            ExKind::Neg(a) | ExKind::Not(a) | ExKind::BitNot(a) | ExKind::Convert(a) | ExKind::Truncate(a) | ExKind::Box(a) | ExKind::Copy(a) | ExKind::Old(a) => {
+                self.value(a, false);
+                vec![]
+            }
+            ExKind::Join(parts) => {
+                parts.iter().for_each(|p| drop(self.value(p, false)));
+                vec![]
+            }
+            ExKind::Struct(parts) | ExKind::Variant(_, parts) | ExKind::Array(parts) => {
+                let pending = self.pending.len();
+                for p in parts {
+                    self.value(p, false);
+                    if self.class(&p.ty) == Class::Linear {
+                        self.pending.push(p.at);
+                    }
+                }
+                self.pending.truncate(pending);
+                vec![]
+            }
+            ExKind::Move(a) => {
+                if let Some(p) = self.place(a) {
+                    self.touch(&p, Access::Move, e.at);
+                }
+                vec![]
+            }
+            ExKind::SomeRef(a) => {
+                let mutable = self.sig.is_some_and(|s| matches!(s.lends, Some((true, _))));
+                self.lent(a, mutable)
+            }
+            ExKind::MutRef(a) => self.lent(a, true),
+            ExKind::Binary(op, a, b) if matches!(op, crate::ast::BinOp::And | crate::ast::BinOp::Or) => {
+                self.value(a, false);
+                let skipped = self.state.clone();
+                self.value(b, false);
+                self.join(skipped, b.at);
+                vec![]
+            }
+            ExKind::Binary(_, a, b) | ExKind::Range(a, b) => {
+                let mark = self.holds.len();
+                let roots = self.value(a, self.class(&a.ty) != Class::Copy);
+                self.hold(&roots, a.at);
+                self.value(b, false);
+                self.holds.truncate(mark);
+                vec![]
+            }
+            ExKind::Call { callee, args, .. } => self.call(callee, args, e.at),
+            ExKind::Try(call) => {
+                let roots = self.value(call, lend);
+                self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
+                roots
+            }
+            ExKind::CatchResult(call) => {
+                self.value(call, false);
+                vec![]
+            }
+            ExKind::CatchBlock(call, name, body) => {
+                let mut roots = self.value(call, lend);
+                let done = self.state.clone();
+                self.scopes.push(Scope { locals: vec![*name], defers: vec![] });
+                self.live(*name);
+                roots.extend(self.block(body, lend));
+                self.close(body.end, &roots);
+                self.join(done, body.end);
+                roots
+            }
+            ExKind::Block(b) => self.block(b, lend),
+            ExKind::If(cond, then, other) => {
+                self.value(cond, false);
+                let before = self.state.clone();
+                let mut roots = self.block(then, lend);
+                let after = std::mem::replace(&mut self.state, before);
+                if let Some(o) = other {
+                    roots.extend(self.value(o, lend));
+                }
+                self.join(after, e.at);
+                roots
+            }
+            ExKind::With { binds, value, body, other } => {
+                let mark = self.holds.len();
+                let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
+                let held = self.lent(value, mutable);
+                let before = self.state.clone();
+                self.hold(&held, value.at);
+                self.scopes.push(Scope { locals: binds.clone(), defers: vec![] });
+                self.bind(binds, &held);
+                let mut roots = self.block(body, lend);
+                roots = self.close(body.end, &roots);
+                self.holds.truncate(mark);
+                // The `else` block runs with no hold.
+                if let Some(o) = other {
+                    let after = std::mem::replace(&mut self.state, before);
+                    roots.extend(self.block(o, lend));
+                    self.join(after, e.at);
+                }
+                roots
+            }
+            ExKind::Match { mode, value, arms } => {
+                let mark = self.holds.len();
+                let held = match mode {
+                    Mode::Move => self.value(value, false),
+                    _ if self.class(&value.ty) == Class::Copy && *mode == Mode::Read => self.value(value, false),
+                    _ => self.lent(value, *mode == Mode::Mut),
+                };
+                self.hold(&held, value.at);
+                let before = self.state.clone();
+                let mut after: State = None;
+                let mut roots = Vec::new();
+                for arm in arms {
+                    self.state = before.clone();
+                    let mut binds = Vec::new();
+                    arm.patterns.iter().for_each(|p| self.pattern(p, &value.ty, *mode, arm.body.at, &mut binds));
+                    self.scopes.push(Scope { locals: binds.clone(), defers: vec![] });
+                    self.bind(&binds, &held);
+                    let found = self.value(&arm.body, lend);
+                    roots.extend(self.close(arm.body.at, &found));
+                    self.join(after, arm.body.at);
+                    after = self.state.take();
+                }
+                self.state = after;
+                self.holds.truncate(mark);
+                roots
+            }
+            ExKind::Closure { captures, params, body } => {
+                let first = params.first().copied().unwrap_or_else(|| self.next_local());
+                let before = self.state.clone();
+                self.bodies.push(Body { depth: self.scopes.len(), first, captures: captures.clone(), used: vec![], loops: vec![] });
+                self.scopes.push(Scope { locals: params.clone(), defers: vec![] });
+                params.iter().for_each(|p| self.live(*p));
+                self.block(body, false);
+                self.close(body.end, &[]);
+                let done = self.bodies.pop().unwrap();
+                self.state = before;
+                let mut used = done.used;
+                used.extend(captures.iter().map(|c| c.1));
+                used.sort();
+                used.dedup();
+                // A closure within a closure uses what is outside both.
+                let around = self.bodies.last_mut().unwrap();
+                around.used.extend(used.iter().filter(|i| **i < around.first));
+                used.into_iter().map(|local| {
+                    let mutable = captures.contains(&(Mode::Mut, local));
+                    let place = Place { local, steps: vec![] };
+                    self.touch(&place, if mutable { Access::Change } else { Access::Read }, e.at);
+                    Root::Place(place, mutable)
+                }).collect()
+            }
+            ExKind::Return(v) => {
+                let lends = self.lends();
+                let roots = v.as_ref().map_or_else(Vec::new, |v| self.value(v, lends));
+                self.returned(&roots, e.at);
+                self.exit(Exit::Normal, self.bodies.last().unwrap().depth, &roots, e.at);
+                self.state = None;
+                vec![]
+            }
+            ExKind::Fail(v) => {
+                self.value(v, false);
+                self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
+                self.state = None;
+                vec![]
+            }
+            ExKind::Break | ExKind::Continue => {
+                if let Some(l) = self.bodies.last().unwrap().loops.last() {
+                    let (depth, entry) = (l.depth, l.entry.clone());
+                    self.exit(Exit::Normal, depth, &[], e.at);
+                    self.same_as_entry(&entry, depth, e.at);
+                    if matches!(e.kind, ExKind::Break) && self.state.is_some() {
+                        self.bodies.last_mut().unwrap().loops.last_mut().unwrap().left = true;
+                    }
+                }
+                self.state = None;
+                vec![]
+            }
+        }
+    }
+
+    /// The number the next closure's locals start from: every visible local is below it.
+    fn next_local(&self) -> usize {
+        self.scopes.iter().flat_map(|s| &s.locals).max().map_or(0, |m| m + 1)
+    }
+
+    /// Value operands first, left to right. Then places are resolved and held, left to right. Then the call runs.
+    fn call(&mut self, callee: &Callee, args: &[(Mode, Ex)], at: Span) -> Vec<Root> {
+        let (mark, pending) = (self.holds.len(), self.pending.len());
+        let mut roots: Vec<Vec<Root>> = Vec::new();
+        let waits = |cx: &Self, mode: Mode, e: &Ex| match mode {
+            Mode::Read => cx.place(e).filter(|_| cx.class(&e.ty) != Class::Copy),
+            Mode::Mut => cx.place(e),
+            Mode::Move => None,
+        };
+        for (mode, e) in args {
+            roots.push(if waits(self, *mode, e).is_some() {
+                self.operands(e);
+                vec![]
+            } else if *mode == Mode::Move {
+                self.value(e, false);
+                if self.class(&e.ty) == Class::Linear {
+                    self.pending.push(e.at);
+                }
+                vec![]
+            } else {
+                let found = self.value(e, self.class(&e.ty) != Class::Copy);
+                let found = self.unnamed(e, found);
+                self.hold(&found, e.at);
+                found
+            });
+        }
+        if let Callee::Value(f) = callee {
+            self.value(f, false);
+        }
+        for (i, (mode, e)) in args.iter().enumerate() {
+            if let Some(p) = waits(self, *mode, e) {
+                let mutable = *mode == Mode::Mut;
+                self.touch(&p, if mutable { Access::Change } else { Access::Read }, e.at);
+                roots[i] = vec![Root::Place(p, mutable)];
+                self.hold(&roots[i].clone(), at);
+            }
+        }
+        self.holds.truncate(mark);
+        self.pending.truncate(pending);
+        match callee {
+            Callee::Fn(_, _, sig) | Callee::Method(_, _, sig) => {
+                sig.params.iter().zip(roots).filter(|(p, _)| sig.from.contains(&p.0)).flat_map(|(_, r)| r).collect()
+            }
+            Callee::Value(_) => vec![],
+        }
+    }
+
+    /// A pattern that takes a value apart must keep the linear pieces.
+    fn pattern(&mut self, p: &Pat, ty: &Ty, mode: Mode, at: Span, binds: &mut Vec<usize>) {
+        match p {
+            Pat::Bind(i) if !binds.contains(i) => binds.push(*i),
+            Pat::Any if mode == Mode::Move && self.class(ty) == Class::Linear => self.leak(at, "the part matched by `_`", vec![]),
+            Pat::Variant(owner, i, parts) => {
+                let tys = self.w.variants(crate::check::peel(ty)).into_iter().find(|v| v.0 == *owner && v.1 == *i).map_or(vec![], |v| v.3);
+                parts.iter().zip(&tys).for_each(|(p, t)| self.pattern(p, t, mode, at, binds));
+            }
+            Pat::Any | Pat::Bind(_) | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+        }
+    }
+
+    // ---- statements
+
+    fn stmt(&mut self, s: &St) {
+        match &s.kind {
+            StKind::Let(i, e) => {
+                let reference = matches!(self.locals[*i].origin, Origin::Ref { .. });
+                let roots = self.value(e, reference);
+                if let Some(Root::Temporary(at)) = roots.iter().find(|r| matches!(r, Root::Temporary(_))) {
+                    self.say("E0303", e.at, "this refers into a value that ends with the statement".into(), vec![(*at, "the value without a name".into())], Some("give that value a name with `let` first"));
+                }
+                self.hold(&roots, e.at);
+                self.scopes.last_mut().unwrap().locals.push(*i);
+                self.bind(&[*i], &roots);
+            }
+            StKind::Destructure(names, e) => {
+                self.value(e, false);
+                self.scopes.last_mut().unwrap().locals.extend(names);
+                self.bind(names, &[]);
+            }
+            StKind::Assign(op, place, value) => {
+                self.operands(place);
+                let mark = self.holds.len();
+                let lent = if self.place(place).is_none() { self.value(place, true) } else { vec![] };
+                self.hold(&lent, place.at);
+                self.value(value, false);
+                self.holds.truncate(mark);
+                let Some(p) = self.place(place) else { return };
+                let class = self.class(&place.ty);
+                let gone = self.state.as_ref().is_some_and(|st| st[p.local].is_some());
+                if class == Class::Linear && !gone && op.is_none() {
+                    self.say("E0403", s.at, format!("assigning here would drop the `{}` that is still there", place.ty), vec![], Some("use up the old value first, or swap it out with `replace`"));
+                }
+                // A moved variable comes back to life when all of it is assigned.
+                if gone && p.steps.is_empty() && op.is_none() {
+                    self.live(p.local);
+                }
+                self.touch(&p, Access::Change, place.at);
+            }
+            StKind::Do(e) => {
+                self.value(e, false);
+            }
+            StKind::Discard(e) => {
+                self.value(e, false);
+                if self.class(&e.ty) == Class::Linear && e.lends(self.w).is_none() {
+                    self.leak(e.at, "this result", vec![]);
+                }
+            }
+            StKind::Defer { on_error, stmt } => self.scopes.last_mut().unwrap().defers.push((*on_error, (**stmt).clone())),
+            StKind::Assert(e) => drop(self.value(e, false)),
+            StKind::For { binds, seq, body } => {
+                let mark = self.holds.len();
+                let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
+                let roots = if seq.ty.is("range") { self.value(seq, false) } else { self.lent(seq, mutable) };
+                self.hold(&roots, seq.at);
+                self.repeat(binds, &roots, body);
+                self.holds.truncate(mark);
+            }
+            StKind::While(cond, body) => {
+                self.value(cond, false);
+                let left = self.repeat(&[], &[], body);
+                if matches!(cond.kind, ExKind::Bool(true)) && !left {
+                    self.state = None;
+                }
+            }
+        }
+    }
+
+    /// Walks a loop body once. That is enough, because it must leave every outer variable as it found it.
+    fn repeat(&mut self, binds: &[usize], roots: &[Root], body: &Block) -> bool {
+        let entry = self.state.clone();
+        let depth = self.scopes.len();
+        self.bodies.last_mut().unwrap().loops.push(Loop { depth, entry: entry.clone(), left: false });
+        self.scopes.push(Scope { locals: binds.to_vec(), defers: vec![] });
+        self.bind(binds, roots);
+        self.block(body, false);
+        self.close(body.end, &[]);
+        self.same_as_entry(&entry, depth, body.end);
+        self.state = entry;
+        self.bodies.last_mut().unwrap().loops.pop().unwrap().left
+    }
+
+    fn block(&mut self, b: &Block, lend: bool) -> Vec<Root> {
+        let mark = self.holds.len();
+        self.scopes.push(Scope::default());
+        b.stmts.iter().for_each(|s| self.stmt(s));
+        let roots = b.value.as_ref().map_or_else(Vec::new, |v| self.value(v, lend));
+        let roots = self.close(b.end, &roots);
+        self.holds.truncate(mark);
+        roots
+    }
+
+    // ---- scopes and exits
+
+    fn live(&mut self, i: usize) {
+        if let Some(s) = &mut self.state {
+            s[i] = None;
+        }
+    }
+
+    fn bind(&mut self, names: &[usize], roots: &[Root]) {
+        for i in names {
+            self.live(*i);
+            self.roots[*i] = roots.to_vec();
+        }
+    }
+
+    /// Ends the innermost scope. A reference that leaves it stands for its own roots from here on.
+    fn close(&mut self, at: Span, leaving: &[Root]) -> Vec<Root> {
+        self.exit(Exit::Normal, self.scopes.len() - 1, leaving, at);
+        let ended = self.scopes.pop().unwrap().locals;
+        let mut out = Vec::new();
+        for root in leaving {
+            match root {
+                Root::Place(p, _) if ended.contains(&p.local) => {
+                    if self.locals[p.local].origin.owns() && self.class(&self.locals[p.local].ty) != Class::View {
+                        self.outlives(p, at);
+                    }
+                    out.extend(self.roots[p.local].clone());
+                }
+                Root::Place(..) | Root::Temporary(_) => out.push(root.clone()),
+            }
+        }
+        out
+    }
+
+    fn outlives(&mut self, p: &Place, at: Span) {
+        let (name, born) = (self.name(p), self.locals[p.local].at);
+        self.say("E0304", at, format!("this refers into `{name}`, which ends here"), vec![(born, format!("`{name}` is declared here"))], Some("return an owned value, or declare the variable further out"));
+    }
+
+    /// A returned reference may point only into the parameters named in `from`.
+    fn returned(&mut self, roots: &[Root], at: Span) {
+        let mut todo = roots.to_vec();
+        let mut seen = Vec::new();
+        while let Some(root) = todo.pop() {
+            if seen.contains(&root) {
+                continue;
+            }
+            seen.push(root.clone());
+            let p = match root {
+                Root::Temporary(born) => {
+                    self.say("E0303", at, "this refers into a value that ends with the statement".into(), vec![(born, "the value without a name".into())], None);
+                    continue;
+                }
+                Root::Place(p, _) => p,
+            };
+            let Some(sig) = self.sig else { continue };
+            if let Some((name, mode, _)) = sig.params.get(p.local) {
+                if *mode == Mode::Move {
+                    self.outlives(&p, at);
+                } else if !sig.from.contains(name) {
+                    let fix = format!("add `{name}` to its `from`");
+                    self.say("E0306", at, format!("this refers into `{name}`, which `from` does not name"), vec![], Some(&fix));
+                }
+            } else if self.locals[p.local].origin.owns() && self.class(&self.locals[p.local].ty) != Class::View {
+                self.outlives(&p, at);
+            } else {
+                todo.extend(self.roots[p.local].clone());
+            }
+        }
+    }
+
+    /// Simulates leaving every scope from `depth` inwards, with `leaving` still held.
+    fn exit(&mut self, how: Exit, depth: usize, leaving: &[Root], at: Span) {
+        if self.state.is_none() {
+            return;
+        }
+        if let Some(lost) = self.pending.last().copied().filter(|_| how == Exit::Error || depth + 1 < self.scopes.len()) {
+            self.say("E0405", at, "leaving here would lose a value that is already on its way into this call".into(), vec![(lost, "that value".into())], Some("do this step first, in its own `let`"));
+        }
+        let (state, mark) = (self.state.clone(), self.holds.len());
+        self.hold(leaving, at);
+        for i in (depth..self.scopes.len()).rev() {
+            let defers = std::mem::take(&mut self.scopes[i].defers);
+            for (on_error, stmt) in defers.iter().rev() {
+                if *on_error && (how == Exit::Normal || self.disarmed(stmt)) {
+                    continue;
+                }
+                self.stmt(stmt);
+            }
+            self.scopes[i].defers = defers;
+            for l in self.scopes[i].locals.clone() {
+                let local = &self.locals[l];
+                let live = self.state.as_ref().is_some_and(|s| s[l].is_none());
+                if live && local.origin.owns() && self.class(&local.ty) == Class::Linear {
+                    let (name, born) = (local.name.clone(), local.at);
+                    self.leak(at, &format!("`{name}`"), vec![(born, format!("`{name}` is declared here"))]);
+                }
+            }
+        }
+        self.holds.truncate(mark);
+        self.state = state;
+    }
+
+    /// Moving a value that an `errdefer` would use up switches that `errdefer` off.
+    fn disarmed(&self, s: &St) -> bool {
+        let mut moved = false;
+        if let (StKind::Do(e), Some(state)) = (&s.kind, &self.state) {
+            e.walk(&mut |x| {
+                if let ExKind::Move(inner) = &x.kind {
+                    moved |= matches!(inner.kind, ExKind::Local(i) if state[i].is_some());
+                }
+            });
+        }
+        moved
+    }
+
+    /// Two paths meet. Each variable must be moved on both or on neither, so no hidden flag is needed.
+    fn join(&mut self, other: State, at: Span) {
+        let (Some(a), Some(b)) = (&self.state, &other) else {
+            self.state = self.state.take().or(other);
+            return;
+        };
+        let differ = self.scopes.iter().flat_map(|s| &s.locals).filter(|i| a[**i].is_some() != b[**i].is_some()).map(|i| (*i, a[*i].or(b[*i]).unwrap())).collect::<Vec<_>>();
+        for (i, moved) in differ {
+            let name = self.locals[i].name.clone();
+            self.say("E0207", at, format!("`{name}` is moved on one path to here and not on the other"), vec![(moved, "it is moved here".into())], Some("move it on both paths, or on neither"));
+            self.state.as_mut().unwrap()[i] = Some(moved);
+        }
+    }
+
+    fn same_as_entry(&mut self, entry: &State, depth: usize, at: Span) {
+        let (Some(now), Some(then)) = (&self.state, entry) else { return };
+        let changed = self.scopes[..depth].iter().flat_map(|s| &s.locals).find(|i| now[**i].is_some() != then[**i].is_some()).copied();
+        if let Some(i) = changed {
+            let (name, moved) = (self.locals[i].name.clone(), now[i].or(then[i]).unwrap());
+            self.say("E0208", at, format!("`{name}` is moved in one round of this loop, so the next round would not have it"), vec![(moved, "it is moved here".into())], Some("move a `copy`, or leave the loop right after the move"));
+        }
+    }
+}
+
+impl Origin {
+    fn owns(&self) -> bool {
+        matches!(self, Origin::Owned { .. })
+    }
+}
+
+/// Distinct fields are apart; everything else that shares a beginning may be the same memory.
+fn overlap(a: &Place, b: &Place) -> bool {
+    a.local == b.local && a.steps.iter().zip(&b.steps).all(|(x, y)| x == y)
+}

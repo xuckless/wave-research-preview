@@ -1,0 +1,6 @@
+// E0402 errdefer does not run at a normal exit
+import fs
+fn f() fails fs_err needs { io.fs } {
+    let a = try fs.create_temp("x")
+    errdefer fs.discard(move a)
+}

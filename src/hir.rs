@@ -65,8 +65,10 @@ pub enum StKind {
     Let(usize, Ex),
     Destructure(Vec<usize>, Ex),
     Assign(Option<BinOp>, Ex, Ex),
-    /// `_ = f()`, or a unit expression as a statement.
+    /// An expression worth nothing.
     Do(Ex),
+    /// `_ = f()`.
+    Discard(Ex),
     Defer { on_error: bool, stmt: Box<St> },
     Assert(Ex),
     For { binds: Vec<usize>, seq: Ex, body: Block },

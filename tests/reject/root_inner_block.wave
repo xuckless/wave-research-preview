@@ -1,0 +1,8 @@
+// E0304 own ends with its block
+fn f(s: str) -> i64 needs { alloc } {
+    let t = {
+        let own = copy s
+        trim(own)
+    }
+    len(t)
+}

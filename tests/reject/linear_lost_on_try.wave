@@ -1,0 +1,8 @@
+// E0402 the second open may fail with the first still open
+import fs
+fn f() fails fs_err needs { io.fs.read } {
+    let a = try fs.open("x")
+    let b = try fs.open("y")
+    fs.close(move a)
+    fs.close(move b)
+}

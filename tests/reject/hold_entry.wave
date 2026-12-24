@@ -1,0 +1,6 @@
+// E0312 one map, two entries
+fn f(m: mut map[string, i64]) needs { alloc } {
+    with mut a = entry(mut m, "a", 0) {
+        with mut b = entry(mut m, "b", 0) { a += b }
+    }
+}

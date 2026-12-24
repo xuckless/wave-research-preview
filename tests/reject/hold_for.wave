@@ -1,0 +1,2 @@
+// E0312 v is being looped over
+fn f(v: mut vec[i64]) needs { alloc } { for x in v { push(mut v, x) } }

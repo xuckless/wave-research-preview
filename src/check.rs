@@ -385,11 +385,15 @@ impl Cx<'_> {
             StmtKind::Assign { op: None, place: Expr { kind: ExprKind::Name(n), .. }, value } if n == "_" => {
                 let mut e = self.expr(value, None);
                 self.own(&mut e, false);
-                StKind::Do(Ex { ty: unit(), ..e })
+                StKind::Discard(e)
             }
             StmtKind::Assign { op, place, value } => {
                 let place = self.expr(place, None);
-                self.writable(&place);
+                if matches!(place.kind, ExKind::Local(_)) && self.w.class(&place.ty) == Class::View {
+                    self.say("E0209", s.at, "a reference keeps pointing at one thing, so it is never reassigned".into()).fix = Some("bind the new one with its own `let`".into());
+                } else {
+                    self.writable(&place);
+                }
                 let shift = matches!(op, Some(BinOp::Shl | BinOp::Shr));
                 let value = if shift { self.expr(value, None) } else { self.owned_as(value, &place.ty) };
                 if let Some(op) = op {
@@ -917,7 +921,7 @@ impl Cx<'_> {
             }
             UnOp::Copy => {
                 let e = self.expr(inner, want);
-                let class = self.w.class(&e.ty);
+                let class = self.w.class_in(&e.ty, &self.generics);
                 let ty = match &e.ty {
                     Ty::Named(n, _) if n == "str" => Ty::named("string"),
                     Ty::Named(n, a) if n == "slice" => Ty::Named("vec".into(), a.clone()),
@@ -1247,7 +1251,7 @@ impl Cx<'_> {
             for b in unmet {
                 self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).fix = Some(format!("add `derives {b}` or an `impl {b} for {ty}`"));
             }
-            let class = self.w.class(&ty);
+            let class = self.w.class_in(&ty, &self.generics);
             if class == Class::View || (class == Class::Linear && !g.bounds.iter().any(|b| b.text() == "any")) {
                 self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop or store it"));
             }

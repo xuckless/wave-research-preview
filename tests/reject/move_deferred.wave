@@ -1,0 +1,7 @@
+// E0214 the defer still needs s
+fn g(s: move string) needs {} { }
+fn h(s: str) needs {} { }
+fn f(s: move string) needs {} {
+    defer h(s)
+    g(move s)
+}

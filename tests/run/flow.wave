@@ -1,0 +1,87 @@
+// What the hold and move rules must allow.
+import fs
+
+type account = struct { id: i64, cents: i64, names: vec[string] }
+
+fn both(a: mut i64, b: mut i64) needs {} { swap_ints(mut a, mut b) }
+
+fn swap_ints(a: mut i64, b: mut i64) needs {} {
+    let old_a = a
+    a = b
+    b = old_a
+}
+
+fn fields_are_apart(x: mut account) needs {} {
+    both(mut x.id, mut x.cents)
+    with mut names = x.names { swap(mut names, 0, x.id) }
+}
+
+fn length_first(v: mut vec[i64]) needs { alloc } { push(mut v, len(v)) }
+
+fn copies_first(v: mut vec[i64]) needs { alloc } { push(mut v, v[0]) }
+
+fn through_let(s: str) -> str from s needs {} {
+    let a = trim(s)
+    a
+}
+
+fn either(a: str, b: str, c: bool) -> str from a, b needs {} {
+    let x = { let y = trim(a)
+        y }
+    if c { x } else { trim(b) }
+}
+
+fn hold_ends(s: mut string) needs { alloc } {
+    { let word = trim(s)
+        if len(word) == 0 { return } }
+    append(mut s, "!")
+}
+
+fn else_has_no_hold(m: mut map[string, i64]) needs { alloc } {
+    with x = lookup(m, "a") { _ = x } else { insert(mut m, "a", 1) }
+}
+
+fn revived(v: move vec[i64]) -> i64 needs { alloc } {
+    var mine = move v
+    for i in 0..3 {
+        let taken = move mine
+        mine = taken_twice(move taken)
+    }
+    len(mine)
+}
+
+fn taken_twice(v: move vec[i64]) -> vec[i64] needs {} { v }
+
+fn moved_on_both(s: move string, c: bool) -> string needs {} {
+    if c { s } else {
+        let t = move s
+        t
+    }
+}
+
+fn leaves_after_move(s: move string) -> string needs {} {
+    while true { return s }
+}
+
+fn copy_file(from_path: str, to: str) fails fs_err needs { io.fs, alloc } {
+    var a = try fs.open(from_path)
+    defer fs.close(move a)
+    var b = try fs.create_temp(to)
+    errdefer fs.discard(move b)
+    let text = try fs.read_all(mut a)
+    try fs.write(mut b, bytes(text))
+    try fs.persist(move b, to)
+}
+
+fn close_each(a: move option[file]) needs {} {
+    match move a {
+        some(f) => fs.close(move f),
+        none => { },
+    }
+}
+
+fn pass_on[t: any](a: move t) -> t needs {} { a }
+
+fn ring(v: mut vec[string]) needs { alloc } {
+    with mut a, mut b = pair(mut v, 0, 1) { append(mut a, b) } else { }
+}

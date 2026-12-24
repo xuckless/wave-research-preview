@@ -1,0 +1,5 @@
+// E0209 a reference is never reassigned
+fn f(s: str) needs {} {
+    var a = trim(s)
+    a = s
+}

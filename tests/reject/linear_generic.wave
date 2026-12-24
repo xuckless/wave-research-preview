@@ -1,0 +1,2 @@
+// E0402 t may be a file
+fn f[t: any](a: move t) needs {} { }

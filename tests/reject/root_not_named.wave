@@ -1,0 +1,2 @@
+// E0306 b is not in from
+fn f(a: str, b: str) -> str from a needs {} { b }

@@ -1,0 +1,6 @@
+// E0405 the file is lost when g fails
+import fs
+type e = enum { no }
+fn g() -> i64 fails e needs {} { fail no }
+fn h(a: move file, n: i64) needs {} { fs.close(move a) }
+fn f(a: move file) fails e needs {} { h(move a, try g()) }

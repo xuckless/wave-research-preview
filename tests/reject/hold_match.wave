@@ -1,0 +1,10 @@
+// E0312 name points into x
+type t = enum { a(string), b }
+fn f(x: mut t) needs {} {
+    match x {
+        a(name) => {
+            x = b
+        },
+        b => { },
+    }
+}
