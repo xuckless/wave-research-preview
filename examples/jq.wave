@@ -1068,19 +1068,25 @@ test "values print back as they came" {
     let src = "[1.000,1E2,-0,123456789012345678901234567890,\"\u{e9}\\n\",true,false,null,\{\"a\":\{}},[]]"
     expect_all([
         [".", copy src, copy src],
-        [".", " 1 \"a\"\n[ ] ", "1 \"a\" []"],
+        [".", " 1 \"a\"\n[ ] ", r#"1 "a" []"#],
         [".", "", ""],
         [".", "\u{feff}1", "1"],
-        [".", "\{\"a\":1,\"b\":2,\"\\u0061\":3}", "\{\"a\":3,\"b\":2}"],
-        [".", "\"\\/\\u0041\\ud83d\\ude00\\ud800\"", "\"/A\u{1f600}\u{fffd}\""],
+        [".", r#"{"a":1,"b":2,"\u0061":3}"#, r#"{"a":3,"b":2}"#],
+        [".", r#""\/\u0041\ud83d\ude00\ud800""#, "\"/A\u{1f600}\u{fffd}\""],
     ])
 }
 
 test "indented" {
-    let q = parse_query("\{a: [1, \{}], b: []}") catch e { return }
+    let q = parse_query(r#"{a: [1, {}], b: []}"#) catch e { return }
     var out = ""
     answer_all(q, "null", indented, fn[mut out](s: str) { append(mut out, s) }) catch e { assert false }
-    assert out == "\{\n  \"a\": [\n    1,\n    \{}\n  ],\n  \"b\": []\n}"
+    assert out == r#"{
+  "a": [
+    1,
+    {}
+  ],
+  "b": []
+}"#
 }
 
 test "what is not JSON is refused where it goes wrong" {
@@ -1088,12 +1094,12 @@ test "what is not JSON is refused where it goes wrong" {
         [".", "[1,\n \u{e9}]", "2:2: expected a value"],
         [".", "nul\u{e9}", "1:1: expected a value"],
         [".", "[1 2]", "1:4: expected `,` or `]`"],
-        [".", "\{\"a\" 1}", "1:6: expected `:`"],
-        [".", "\{a:1}", "1:2: expected a text in quotes"],
+        [".", r#"{"a" 1}"#, "1:6: expected `:`"],
+        [".", r#"{a:1}"#, "1:2: expected a text in quotes"],
         [".", "[1", "1:3: expected `,` or `]`, and the text ends here"],
         [".", "\"a", "1:3: a text may not hold a line break or another control character, and the text ends here"],
-        [".", "\"\\x\"", "1:3: there is no such escape"],
-        [".", "\"\\u00g0\"", "1:4: expected four hexadecimal digits"],
+        [".", r#""\x""#, "1:3: there is no such escape"],
+        [".", r#""\u00g0""#, "1:4: expected four hexadecimal digits"],
         [".", "01", "1:2: this does not belong in a number"],
         [".", "1.", "1:3: expected a digit, and the text ends here"],
         [".", "1 [}", "1 1:4: expected a value"],
@@ -1112,14 +1118,14 @@ test "nesting ends in an error, not in a full stack" {
 }
 
 test "paths" {
-    let src = "\{\"a\":[\{\"b\":1},\{\"b\":2}],\"c d\":null}"
+    let src = r#"{"a":[{"b":1},{"b":2}],"c d":null}"#
     expect_all([
-        [".a[0].b, .a.[1].\"b\", .[\"a\"][-1][\"b\"]", copy src, "1 2 2"],
+        [r#".a[0].b, .a.[1]."b", .["a"][-1]["b"]"#, copy src, "1 2 2"],
         [".a[].b", copy src, "1 2"],
-        [".\"c d\".x, .nothing, .a[9]", copy src, "null null null"],
-        [".a.b", copy src, "cannot take \"b\" of a list"],
+        [r#"."c d".x, .nothing, .a[9]"#, copy src, "null null null"],
+        [".a.b", copy src, r#"cannot take "b" of a list"#],
         [".a[] | .[]", copy src, "1 2"],
-        [".[\"\\u00e9\"]", "\{\"\u{e9}\":1}", "1"],
+        [r#".["\u00e9"]"#, "\{\"\u{e9}\":1}", "1"],
         ["[[1,2],[3,4]] | .[0,1][0,1]", "0", "1 3 2 4"],
         [".[]", "7", "cannot go through a number"],
     ])
@@ -1128,8 +1134,8 @@ test "paths" {
 test "combinations" {
     expect_all([
         ["[(1,2) + (10,20)]", "0", "[11,12,21,22]"],
-        ["\{a: (1,2), (\"b\",\"c\"): .}", "0", "\{\"a\":1,\"b\":0} \{\"a\":1,\"c\":0} \{\"a\":2,\"b\":0} \{\"a\":2,\"c\":0}"],
-        ["\{a, \"b\", c: 3}", "\{\"a\":1,\"b\":2}", "\{\"a\":1,\"b\":2,\"c\":3}"],
+        [r#"{a: (1,2), ("b","c"): .}"#, "0", r#"{"a":1,"b":0} {"a":1,"c":0} {"a":2,"b":0} {"a":2,"c":0}"#],
+        [r#"{a, "b", c: 3}"#, r#"{"a":1,"b":2}"#, r#"{"a":1,"b":2,"c":3}"#],
         ["map(select(. > 1 and . != 3)), (map(. * 2) | length)", "[1,2,3,4]", "[2,4] 4"],
         ["1, 2 | . + 1", "0", "2 3"],
         ["[true, null | not]", "0", "[false,true]"],
@@ -1144,16 +1150,16 @@ test "arithmetic" {
     expect_all([
         ["1 - 2 - 3, 2 + 3 * 4, (2 + 3) * 4, 1 / 4, -(1)", "0", "-4 14 20 0.25 -1"],
         ["0.1 + 0.2, 1e300 * 1e300, 10 / 4 * 2", "0", "0.30000000000000004 1.7976931348623157e308 5"],
-        ["\"a\" + \"\\u00e9\", [1] + [2], \{a: 1} + \{a: 2, b: 3}, null + 1", "0", "\"a\u{e9}\" [1,2] \{\"a\":2,\"b\":3} 1"],
+        [r#""a" + "\u00e9", [1] + [2], {a: 1} + {a: 2, b: 3}, null + 1"#, "0", "\"a\u{e9}\" [1,2] \{\"a\":2,\"b\":3} 1"],
         ["[1, 2, 1.0, 3] - [1]", "0", "[2,3]"],
         ["1 / 0", "0", "cannot divide by zero"],
-        ["1 + \"a\"", "0", "cannot compute 1 + \"a\""],
+        [r#"1 + "a""#, "0", r#"cannot compute 1 + "a""#],
     ])
 }
 
 test "everything has an order" {
     expect_all([
-        ["[null < false, false < true, true < -1, 9 < \"\", \"z\" < [], [9] < \{}]", "0", "[true,true,true,true,true,true]"],
+        [r#"[null < false, false < true, true < -1, 9 < "", "z" < [], [9] < {}]"#, "0", "[true,true,true,true,true,true]"],
         ["1.0 == 1, 1e2 == 100, \"\\u00e9\" == \"\u{e9}\", \{a: 1, b: 2} == \{b: 2, a: 1}, [1, 2] < [1, 3], 123456789012345678901 < 123456789012345678902", "0", "true true true true true true"],
         ["1 < 2 < 3", "0", "query 7: expected the query to end"],
     ])
