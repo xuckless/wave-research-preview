@@ -5,6 +5,7 @@
 // is never null.
 //
 // WAVE_CHECKED counts allocations and fails the program if one is left. WAVE_TESTS keeps files in memory and prints nothing.
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -710,13 +711,34 @@ static void wave_dbg(string shown, wave_at at) {
 
 // ---- files
 
-// An open file is its bytes: read whole by `open`, and written whole by `persist`. These answer with an errno, or with
-// NO_CODE for a path that no system call was made for.
-enum { NO_CODE = -1 };
+// An open file is its bytes: read whole by `open`, and written whole by `persist`. These answer with an errno, with
+// NO_CODE for a path that no system call was made for, or with BAD_NAME for a directory that holds a name which is no text.
+enum { NO_CODE = -1, BAD_NAME = -2 };
 /// The variants of `fs_err` in `std.wave`, in order.
 enum { NOT_FOUND, DENIED, EXISTS, NOT_TEXT, IO_FAILED };
-static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : IO_FAILED; }
+static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
 #define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v4._0 = (code) == NO_CODE ? 0 : (code)})
+
+/// The variants of `entry_kind` in `std.wave`, in order.
+enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
+typedef struct { string name; uint8_t kind; } wave_name;
+typedef struct { wave_name *data; int64_t len, cap; } wave_names;
+WAVE_VEC(wave_names, wave_name)
+static inline bool name_before(char f, int64_t depth, const wave_name *a, const wave_name *b) {
+  int order = str_order(str_of(a->name), str_of(b->name));
+  return order < 0 || (order == 0 && a->kind < b->kind);
+}
+WAVE_SORT(sort_names, wave_name, char, name_before)
+/// Sorts what was found, and leaves each name in once: a directory that changes while it is read may give one twice.
+static void names_settle(wave_names *names) {
+  sort_names(names->data, names->len, 0, 0);
+  int64_t kept = 0;
+  for (int64_t i = 0; i < names->len; i++) {
+    if (kept && str_eq(str_of(names->data[kept - 1].name), str_of(names->data[i].name))) string_drop(&names->data[i].name);
+    else names->data[kept++] = names->data[i];
+  }
+  names->len = kept;
+}
 
 #ifdef WAVE_TESTS
 typedef struct wave_kept { string path, bytes; struct wave_kept *next; } wave_kept;
@@ -731,6 +753,21 @@ static int file_write(str path, str bytes) {
   *f = (wave_kept){string_copy(path), string_copy(bytes), wave_files};
   wave_files = f;
   return 0;
+}
+/// A directory is there once something was written into it.
+static int dir_read(str path, wave_names *out) {
+  if (path.len && path.data[path.len - 1] == '/') path.len--;
+  for (wave_kept *f = wave_files; f; f = f->next) if (str_eq(str_of(f->path), path)) return ENOTDIR;
+  for (wave_kept *f = wave_files; f; f = f->next) {
+    str at = str_of(f->path);
+    if (at.len <= path.len || at.data[path.len] != '/' || memcmp(at.data, path.data, (size_t)path.len)) continue;
+    str name = {at.data + path.len + 1, at.len - path.len - 1};
+    const uint8_t *end = memchr(name.data, '/', (size_t)name.len);
+    if (end) name.len = end - name.data;
+    wave_names_push(out, (wave_name){string_copy(name), end ? DIRECTORY : REGULAR});
+  }
+  names_settle(out);
+  return out->len ? 0 : ENOENT;
 }
 static void wave_forget_files(void) {
   while (wave_files) {
@@ -758,6 +795,35 @@ static int file_read(str path, string *out) {
   if (fd >= 0) close(fd);
   if (code) string_drop(&bytes);
   else *out = bytes;
+  return code;
+}
+static int dir_read(str path, wave_names *out) {
+  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
+  string name = string_copy(path);
+  DIR *dir = opendir((const char *)name.data);
+  int code = dir ? 0 : errno;
+  string_drop(&name);
+  while (!code) {
+    errno = 0;
+    struct dirent *e = readdir(dir);
+    if (!e) { code = errno; break; }
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    uint8_t kind = e->d_type;
+    struct stat own;
+    // Some file systems keep no kinds, and then the entry may be gone before it is asked for its own.
+    if (kind == DT_UNKNOWN) {
+      if (!fstatat(dirfd(dir), e->d_name, &own, AT_SYMLINK_NOFOLLOW)) kind = IFTODT(own.st_mode);
+      else if (errno == ENOENT) continue;
+      else { code = errno; break; }
+    }
+    str text = {(const uint8_t *)e->d_name, (int64_t)strlen(e->d_name)};
+    if (!wave_is_utf8(text.data, text.len)) code = BAD_NAME;
+    else wave_names_push(out, (wave_name){string_copy(text), kind == DT_REG ? REGULAR : kind == DT_DIR ? DIRECTORY : kind == DT_LNK ? SYMLINK : SPECIAL});
+  }
+  if (dir) closedir(dir);
+  if (!code) return names_settle(out), 0;
+  for (int64_t i = 0; i < out->len; i++) string_drop(&out->data[i].name);
+  out->len = 0;
   return code;
 }
 /// Written beside the target and renamed, so nobody ever sees half a file.

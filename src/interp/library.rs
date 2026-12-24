@@ -406,6 +406,39 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
             cx.open[i] = Open::Closed;
             Ok(Value::Unit)
         }
+        "list" => {
+            const NOT_A_DIRECTORY: i32 = 20;
+            let path = cx.text(&args[0]);
+            let found: std::io::Result<Vec<(String, usize)>> = match &cx.files {
+                Files::Real => std::fs::read_dir(path).and_then(|all| {
+                    let mut found = Vec::new();
+                    for one in all {
+                        let one = one?;
+                        // Some file systems keep no kinds, and then the entry may be gone before it is asked for its own.
+                        let kind = match one.file_type() {
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            kind => kind?,
+                        };
+                        let name = one.file_name().into_string().map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+                        found.push((name, [kind.is_file(), kind.is_dir(), kind.is_symlink(), true].iter().position(|k| *k).unwrap()));
+                    }
+                    Ok(found)
+                }),
+                Files::Memory(m) if m.contains_key(path.strip_suffix('/').unwrap_or(path)) => Err(std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)),
+                // A directory is there once something was written into it.
+                Files::Memory(m) => {
+                    let start = format!("{}/", path.strip_suffix('/').unwrap_or(path));
+                    let inside = m.keys().filter_map(|k| k.strip_prefix(&start));
+                    let found: Vec<_> = inside.map(|k| k.split_once('/').map_or((k.to_string(), 0), |(name, _)| (name.to_string(), 1))).collect();
+                    if found.is_empty() { Err(missing()) } else { Ok(found) }
+                }
+            };
+            found.map(|mut found| {
+                found.sort();
+                found.dedup_by(|a, b| a.0 == b.0);
+                Value::List(found.into_iter().map(|(name, kind)| Value::Struct("dir_entry".into(), vec![Value::Str(name), Value::Variant("entry_kind".into(), kind, vec![])])).collect())
+            })
+        }
         _ => unreachable!("fs.{name} is declared in std.wave but not written here"),
     };
     Ok(done.map_err(|e| fs_error(&e)))

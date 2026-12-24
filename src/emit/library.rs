@@ -119,6 +119,9 @@ const ROWS: &[Row] = &[
     ("fs", "write", Any, "string_add($0, $1.data, $1.len); (void)$r;"),
     ("fs", "persist", Any, "int $t = file_write($1, str_of($0)); string_drop($p0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "discard", Any, "string_drop($p0)"),
+    ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; int $t_code = dir_read($0, &$t); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
+        for (int64_t $t_i = 0; $t_i < $t.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.data[$t_i].name, {$t.data[$t_i].kind}}); \
+        if ($t.cap) wave_free($t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
 ];
 
 pub(super) fn row(module: &str, name: &str, on: Option<&Ty>) -> Option<&'static str> {

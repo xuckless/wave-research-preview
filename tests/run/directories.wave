@@ -1,0 +1,57 @@
+// What `fs.list` gives, and a walk that ends at symbolic links. `check` keeps files in memory.
+import fs
+import term
+
+fn save(path: str) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes("x"))
+    try await fs.persist(move tmp, path)
+}
+
+fn named(entries: slice[dir_entry]) -> string needs { alloc } {
+    var out = ""
+    for e in entries { append(mut out, "{e.name}:{e.kind} ") }
+    out
+}
+
+// Everything under `path`, one line each, deeper lines further in. A directory that cannot be read says why.
+fn show_tree(path: str, depth: i64) needs { suspend, io.fs.read, io.term, alloc } {
+    var margin = ""
+    for _ in 0..depth { append(mut margin, "  ") }
+    let entries = await fs.list(path) catch e {
+        term.print("{margin}! {e}")
+        return
+    }
+    for e in entries {
+        term.print("{margin}{e.name} {e.kind}")
+        match e.kind {
+            directory => await box show_tree("{path}/{e.name}", depth + 1),
+            regular | symlink | special => { },
+        }
+    }
+}
+
+fn listed(path: str) -> string needs { suspend, io.fs.read, alloc } {
+    let entries = await fs.list(path) catch e { return "{e}" }
+    named(entries)
+}
+
+test "names are sorted by their bytes and come once" {
+    for path in ["a/z", "a/b/1", "a/b/2", "a/é", "a/B", "a/b c", "ab/no", "a/z"] {
+        await save(path) catch e { assert false }
+    }
+    assert await listed("a") == "B:regular b:directory b c:regular z:regular é:regular "
+    assert await listed("a/") == await listed("a")
+    assert await listed("a/b") == "1:regular 2:regular "
+}
+
+test "what is no directory fails" {
+    await save("a/file") catch e { assert false }
+    assert await listed("a/none") == "not_found"
+    assert await listed("a/file") == "io_failed(20)"
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    await show_tree(args[1], 0)
+}

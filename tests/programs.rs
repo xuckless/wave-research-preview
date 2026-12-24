@@ -478,6 +478,48 @@ fn compiled_programs_print_the_same() {
     });
 }
 
+/// Program, a path inside the folder that `real_directories_are_read_alike` makes, more arguments, what it prints, and its exit code.
+const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
+    ("tests/run/directories", "", &[], "B.txt regular\nempty directory\ninner directory\n  a.txt regular\n  up symlink\nlost symlink\nraw regular\nshut directory\n  ! denied\nsocket special\nz é.txt regular\n", 0),
+    ("tests/run/directories", "/empty/", &[], "", 0),
+    ("tests/run/directories", "/inner/up/inner", &[], "a.txt regular\nup symlink\n", 0),
+    ("tests/run/directories", "/none", &[], "! not_found\n", 0),
+    ("tests/run/directories", "/lost", &[], "! not_found\n", 0),
+    ("tests/run/directories", "/B.txt", &[], "! io_failed(20)\n", 0),
+    ("tests/run/directories", "/shut", &[], "! denied\n", 0),
+];
+
+#[test]
+fn real_directories_are_read_alike() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let built = ["tests/run/directories"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
+    // A socket's path must be short, so this is not in the folder for the built programs.
+    let root = std::env::temp_dir().join(format!("wave-{}", std::process::id()));
+    let shut = |mode| std::fs::set_permissions(root.join("shut"), std::fs::Permissions::from_mode(mode)).unwrap();
+    for dir in ["empty", "inner", "shut"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for (name, bytes) in [("z é.txt", &[b'z'; 20][..]), ("B.txt", &[b'b'; 20]), ("inner/a.txt", &[b'a'; 30]), ("raw", &[0xff; 40])] {
+        std::fs::write(root.join(name), bytes).unwrap();
+    }
+    symlink("..", root.join("inner/up")).unwrap();
+    symlink("gone", root.join("lost")).unwrap();
+    let socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+    shut(0o000);
+    let wrong: Vec<String> = LISTED.iter().flat_map(|(program, inside, more, prints, code)| {
+        let at = root.display().to_string();
+        let (path, prints) = (format!("{at}{inside}"), prints.replace("ROOT", &at));
+        let args: Vec<&str> = [path.as_str()].into_iter().chain(more.iter().copied()).collect();
+        let run = (*program, &args[..], prints.as_str(), *code);
+        let compiled = &built.iter().find(|b| b.0 == *program).unwrap().1;
+        [wrong_output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave(program)), &run), wrong_output(&mut Command::new(compiled), &run)]
+    }).flatten().collect();
+    shut(0o755);
+    drop(socket);
+    std::fs::remove_dir_all(&root).unwrap();
+    report(wrong);
+}
+
 /// `check` has run them already, so a failure here is the compiler's.
 #[test]
 fn examples_and_tests_hold_when_compiled() {
