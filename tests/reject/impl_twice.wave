@@ -1,0 +1,4 @@
+// E0102 which one would a call mean
+interface size { fn size(x: self) -> i64 needs {} }
+impl size for vec[i64] { fn size(v: vec[i64]) -> i64 needs {} { 1 } }
+impl size for vec[string] { fn size(v: vec[string]) -> i64 needs {} { 2 } }

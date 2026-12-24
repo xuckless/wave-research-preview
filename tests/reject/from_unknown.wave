@@ -1,0 +1,2 @@
+// E0101 there is no parameter b
+fn f(a: string) -> string from a, b needs {} { a }

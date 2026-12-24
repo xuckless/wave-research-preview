@@ -9,18 +9,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "flow.rs"]
+FILES = ["check.rs", "flow.rs", "types.rs"]
 REPORTERS = "say|bad|leak|outlives"
+# types.rs has no `say`: it names the code where it makes the diagnostic.
+NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", file!().rsplit(\'/\').next().unwrap(), line))')
-# Syntax and scope have parsers of their own to compare with; the endless example would only cost time.
-SKIP_CODES = {"E0001", "E0002", "nothing"}
+# Syntax has a second parser to compare with; the endless example would only cost time.
+SKIP_CODES = {"E0002", "nothing"}
 SKIP = {"example_endless"}
 
 
 def instrument(text):
     text = re.sub(rf"\b(self|cx)\.({REPORTERS})\(", r"\1.\2(line!(), ", text)
+    text = re.sub(NAMED, lambda m: f'Diag::new({{ let line = line!(); if {MUTED} {{ "MUTED" }} else {{ {m[1]} }} }}', text)
     text = re.sub(rf"fn ({REPORTERS})\(&mut self, ", r"fn \1(&mut self, line: u32, ", text)
     lines, forwards = [], False
     for l in text.split("\n"):
@@ -38,7 +41,11 @@ def build():
     main = (ROOT / "src" / "main.rs").read_text()
     last = "    diags.extend(flow::check(&world, &program));\n"
     assert last in main, "main.rs changed: say where all diagnostics are together"
-    (COPY / "src" / "main.rs").write_text(main.replace(last, last + '    diags.retain(|d| d.code != "MUTED");\n'))
+    first = "    let (world, diags) = types::collect(&file);\n"
+    assert first in main, "main.rs changed: say where the diagnostics about declarations are together"
+    drop = '    diags.retain(|d| d.code != "MUTED");\n'
+    main = main.replace(last, last + drop).replace(first, first.replace("diags", "mut diags") + drop)
+    (COPY / "src" / "main.rs").write_text(main)
     subprocess.run(["cargo", "build", "-q"], cwd=COPY, check=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
     return COPY / "target" / "debug" / "wave"
 
@@ -60,13 +67,13 @@ def main():
 
     assert not noticed("nothing"), "the copy must behave like the checker"
     # The added lines shift the copy: a place is silenced by its line there, and shown by its line here.
-    report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(")
+    report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let line")
     sites = []
     for f in FILES:
         here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
         # A helper that passes its caller's line on is not a place of its own.
         sites += [(f"{f}:{i}", f"{f}:{j}", l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
-    with ThreadPoolExecutor(min(6, os.cpu_count())) as pool:
+    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
         results = list(pool.map(noticed, (there for _, there, _ in sites)))
     missed = [(here, line) for (here, _, line), ok in zip(sites, results) if not ok]
     print(f"{len(sites)} places report an error; {len(missed)} can be switched off unnoticed")

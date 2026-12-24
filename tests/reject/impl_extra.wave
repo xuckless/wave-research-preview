@@ -1,0 +1,6 @@
+// E0108 the interface has no width
+interface size { fn size(x: self) -> i64 needs {} }
+impl size for i64 {
+    fn size(x: i64) -> i64 needs {} { x }
+    fn width(x: i64) -> i64 needs {} { x }
+}

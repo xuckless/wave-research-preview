@@ -1,0 +1,2 @@
+// E0101 nothing declares shape
+impl shape for i64 { }
