@@ -1,49 +1,54 @@
-# Wave (working name)
+# Wave: research preview
 
-The 0.1 checker and interpreter, in Rust with no dependencies:
+Wave is a systems programming language designed for coding agents to write and for people to review.
+
+The idea: **a function's signature tells you everything you may rely on.** What it reads, changes and consumes, how it can
+fail, and what it may do to the outside world. The compiler checks each function against its own signature, so
+rewriting a body does not break the type, borrow or effect checks of its callers.
+
+```wave
+fn withdraw(a: mut account, amount: i64) fails pay_err needs {} {
+    if amount <= 0 { fail bad_amount }
+    if amount > a.cents { fail too_poor(a.cents) }
+    a.cents -= amount
+}
+```
+
+`mut` says it changes the account, `fails` says how it can fail, and `needs {}` says it touches nothing else: no files, no
+network, no clock.
+
+- **Memory safe, with no garbage collector and no lifetimes.** References are never stored, so there is nothing to annotate.
+- **No hidden state or authority.** There are no global variables, and every effect is in the signature.
+- **Contracts and examples are part of the code**, and are checked with it.
+- **It will compile to C**, and call C at no extra cost.
+
+## Where it is
+
+This is an early experiment, not something to build on. A checker and an interpreter for version 0.1 work. The C backend is
+being written, so there are no native programs yet. The syntax will change.
+
+**The name might change too.** An unrelated language called [Wave](https://github.com/wavefnd/Wave) already exists.
+
+## Try it
+
+You need a recent stable [Rust](https://rustup.rs).
 
 ```sh
-cargo run -- check examples/graph.wave              # every rule, then its examples and tests
-cargo run -- run examples/calc.wave "2 + 3 * 4"     # the same, then main
-cargo test                                          # everything
+cargo run -- run examples/calc.wave "2 + 3 * 4"     # prints 14
+cargo run -- check examples/graph.wave              # checks every rule, then runs its examples and tests
+cargo test
 ```
 
-`SPEC.md` has the roadmap from here to 1.0. Still missing from 0.1: the C backend and calling C, JSON diagnostics with
-fixes, `explain`, `edit`, `fmt`, and `await` on file io, which the checker still refuses.
+You are welcome to experiment with it, break it and open issues. The most useful report is a program that the checker accepts
+and should not, or refuses and should not.
 
-| Path | What it is |
-|---|---|
-| `SPEC.md` | The current design |
-| `TEARDOWN.md` | What was wrong with the previous one, with evidence |
-| `EVIDENCE.md` | Results on references, private effects and solvers |
-| `SPEC-v5-original.md` | The previous design, exported from the Claude Doc |
-| `proofs/Freeze.lean` | Holds: no dangling reference, no race, in any interleaving |
-| `proofs/Linear.lean` | Linear values: consumed exactly once on every exit |
-| `proofs/Roots.lean` | Roots, `from`, closures and `match`: no dangling reference across calls |
-| `proofs/Joined.lean` | Both together: nurseries, calls and returned references in every interleaving |
-| `proofs/Blocks.lean` | One overflow check per block of a sum misses nothing |
-| `proofs/Hook.lean` | A callback that C keeps never touches freed or shared state |
-| `experiments/` | Benchmarks, two random-program checkers, the Go effect measurement and the Dafny runs; output in `experiments/out/` |
-| `experiments/perf/` | Ten kernels as plain, checked and block-checked C, the same in Rust, and a test that block checks trap when they should |
-| `experiments/ccall/` | Cost of calling C directly and through cgo, and a wrong binding that Clang rejects |
-| `experiments/atomics.c`, `experiments/twolibs/` | Cost of atomics; two Wave libraries in one process |
-| `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |
-| `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
-| `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
-| `src/` | The checker and interpreter; `src/std.wave` declares the library |
-| `tests/` | Programs that must pass, and one or more per rule that must be refused |
-| `tools/parse.py` | Second parser for the published grammar |
-| `tools/mutate.py` | Switches off each check in turn; every one must be noticed |
-| `examples/` | Programs written from the spec; `blink`, `client`, `echo` and `hashmap` use features after 0.1 and are refused by name |
+## Read more
 
-```
-for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
-python3 tools/parse.py SPEC.md examples/*.wave
-python3 experiments/freeze_fuzz.py none 11 300000       # try coro, restore, scope or spawnfreeze to see a rule fail
-python3 experiments/roots_fuzz.py none 11 125000         # or the name of a rule, to switch it off
-(cd experiments/effhide && go build) && experiments/effhide/effhide <go module>   # DIRECT=1 for direct calls only
-cc -O2 experiments/checks.c -o checks && ./checks
-python3 experiments/cgen.py
-(cd experiments/perf && cc -O3 -fno-strict-aliasing -ffp-contract=off kernels.c stop.c -o /tmp/kernels && /tmp/kernels)
-(cd experiments/perf && cc -O3 -w traps.c stop.c -o /tmp/traps && /tmp/traps)
-```
+- [`SPEC.md`](SPEC.md): the whole language, with the roadmap to 1.0
+- [`examples/`](examples): programs to start from. `blink`, `client`, `echo` and `hashmap` need later versions
+- [`EVIDENCE.md`](EVIDENCE.md), [`proofs/`](proofs) and [`experiments/`](experiments): what is proved, what is measured and what is neither
+- [`TEARDOWN.md`](TEARDOWN.md): what was wrong with the previous design, [`SPEC-v5-original.md`](SPEC-v5-original.md)
+
+## License
+
+[MIT](LICENSE)
