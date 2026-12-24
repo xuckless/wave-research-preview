@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Recursive-descent parser for the grammar in SPEC.md. Two tokens of lookahead, no backtracking.
+
+  parse.py SPEC.md        parse every ```lang block in a markdown file
+  parse.py file.src ...   parse source files
+Interpolated "{expr}" parts of strings are parsed too.
+"""
+import re, sys
+
+KEYWORDS = set("""import pub type const interface impl for test struct enum copy linear derives
+invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
+return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
+catch and or not true false fnptr""".split())
+TOK = re.compile(r"""(?P<ws>[ \t]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_]\w*)
+|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<chr>'(?:\\.|[^'\\\n])')
+|(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
+ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "<<=", ">>="}
+CONT_AFTER = ASSIGN | {",", "(", "[", "{", "->", "=>", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "+%", "-%",
+                       "*%", "==", "!=", "<", "<=", ">", ">=", "..", ".", ":", "and", "or", "not"}
+CLAUSE = {"requires", "ensures", "audit", "example", "traps", "changes"}
+CONT_BEFORE = CLAUSE | {"fails", "needs", "invariant", "derives", ".", "and", "or", "catch", "else"}
+
+
+class SyntaxErr(Exception): pass
+
+
+def lex(src, base=1):
+    toks, line, i, depth = [], base, 0, []
+    while i < len(src):
+        m = TOK.match(src, i)
+        if not m: raise SyntaxErr(f"line {line}: unexpected character {src[i]!r}")
+        i, kind, s = m.end(), m.lastgroup, m.group()
+        if kind == "ws": continue
+        if kind in ("str", "chr") and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
+        if kind == "nl":
+            line += 1
+            if not (depth and depth[-1] in "([") and toks and toks[-1][0] != "nl": toks.append(("nl", "\n", line - 1))
+            continue
+        if kind == "op":
+            if s in "([{": depth.append(s)
+            elif s in ")]}" and depth: depth.pop()
+        if kind == "name" and s in KEYWORDS: kind = "kw"
+        toks.append((kind, s, line))
+    out = []                                    # drop newlines that do not end a statement
+    for n, t in enumerate(toks):
+        if t[0] == "nl":
+            nxt = toks[n + 1][1] if n + 1 < len(toks) else ""
+            if (out and out[-1][1] in CONT_AFTER and out[-1][0] in ("op", "kw")) or nxt in CONT_BEFORE: continue
+        out.append(t)
+    return out + [("eof", "", line)]
+
+
+class Parser:
+    def __init__(self, src, line=1): self.t, self.i = lex(src, line), 0
+    @property
+    def cur(self): return self.t[self.i]
+    def at(self, *ss): return self.cur[1] in ss and self.cur[0] in ("op", "kw")
+    def err(self, want): raise SyntaxErr(f"line {self.cur[2]}: expected {want}, found {self.cur[1]!r}")
+    def adv(self): self.i += 1; return self.t[self.i - 1]
+    def opt(self, *ss): return self.adv()[1] if self.at(*ss) else None
+    def eat(self, s): return self.adv()[1] if self.at(s) else self.err(repr(s))
+    def name(self): return self.adv()[1] if self.cur[0] == "name" else self.err("a name")
+    def nls(self):
+        while self.cur[0] == "nl": self.adv()
+    def end(self):
+        if self.at("}") or self.cur[0] == "eof": return
+        if self.cur[0] != "nl": self.err("end of statement")
+        self.nls()
+    def sep(self, close, f):
+        out = []; self.nls()
+        while not self.at(close):
+            out.append(f()); self.nls()
+            if not self.opt(","): break
+            self.nls()
+        self.eat(close); return out
+
+    # items
+    def file(self):
+        out = []; self.nls()
+        while self.cur[0] != "eof":
+            if self.opt("import"): out.append(("import", self.path()))
+            else: self.opt("pub"); out.append(self.item())
+            self.end()
+        return out
+    def item(self):
+        if self.opt("type"): return self.typedef()
+        if self.opt("const"):
+            n = self.name(); self.eat(":"); t = self.type(); self.eat("="); return ("const", n, t, self.expr())
+        if self.opt("interface"):
+            n = self.name(); self.eat("{"); self.nls(); hs = []
+            while not self.opt("}"): hs.append(self.head()); self.end()
+            return ("interface", n, hs)
+        if self.opt("impl"):
+            g = self.generics(); p = self.path(); self.eat("for"); t = self.type(); self.eat("{"); self.nls(); fs = []
+            while not self.opt("}"): fs.append(self.fndef()); self.end()
+            return ("impl", g, p, t, fs)
+        if self.opt("test"):
+            if self.cur[0] != "str": self.err("a test name")
+            return ("test", self.adv()[1], self.block())
+        return self.fndef()
+    def typedef(self):
+        n = self.name(); g = self.generics(); self.eat("="); q = self.opt("copy", "linear", "extern")
+        if self.opt("struct"):
+            self.eat("{")
+            def field(): self.opt("pub"); f = self.name(); self.eat(":"); return f, self.type()
+            b = ("struct", self.sep("}", field))
+        elif self.opt("enum"):
+            self.eat("{"); b = ("enum", self.sep("}", lambda: (self.name(), self.sep(")", self.type) if self.opt("(") else [])))
+        elif self.name() == "id": b = ("id",)
+        else: self.err("struct, enum or id")
+        d = []
+        if self.opt("derives"):
+            d.append(self.name())
+            while self.opt(","): d.append(self.name())
+        inv = []
+        while self.opt("invariant"): inv.append(self.expr())
+        return ("type", n, g, q, b, d, inv)
+    def generics(self):
+        if not self.opt("["): return []
+        return self.sep("]", lambda: (self.name(), self.bounds() if self.opt(":") else None))
+    def bounds(self):
+        b = [self.path(True)]
+        while self.opt("+"): b.append(self.path())
+        return b
+    def path(self, kw=False):
+        p = [self.adv()[1] if kw and self.at("any") else self.name()]
+        while self.opt("."): p.append(self.name())
+        return p
+    def fndef(self):
+        k = self.opt("access", "iter", "interrupt", "extern")
+        c_decl = k == "extern" and self.cur[0] == "str"
+        if c_decl: self.adv()
+        h, cs = self.head(), []
+        while self.at(*CLAUSE):
+            a = self.opt("audit"); c = self.adv()[1]
+            if a and c not in ("requires", "ensures"): self.err("requires or ensures after audit")
+            if c == "changes":
+                ps = [self.path()]
+                while self.opt(","): ps.append(self.path())
+                cs.append((a, c, ps)); continue
+            cs.append((a, c, self.expr()))
+        if c_decl: return ("extern", h, cs)
+        if self.at("else") and k != "extern": self.err("else only after extern fn")
+        other = self.expr() if self.opt("else") else None
+        self.nls(); return ("fn", k, h, cs, other, self.block())
+    def head(self):
+        self.eat("fn"); n = self.name(); g = self.generics(); self.eat("(")
+        ps = self.sep(")", self.param); r = None
+        if self.opt("->"):
+            m = self.opt("mut"); t = self.type(); q = self.opt("?"); fr = []
+            if self.cur[0] == "name" and self.cur[1] == "from":
+                self.adv(); fr.append(self.name())
+                while self.opt(","): fr.append(self.name())
+            r = (m, t, q, fr)
+        return (n, g, ps, r, self.fails(), self.needs())
+    def param(self): n = self.name(); self.eat(":"); return n, self.opt("mut", "move"), self.type()
+    def fails(self):
+        if not self.opt("fails"): return []
+        f = [self.path()]
+        while self.opt("|"): f.append(self.path())
+        return f
+    def needs(self): self.eat("needs"); self.eat("{"); return self.sep("}", lambda: [self.adv()[1]] if self.at("par") else self.path())
+    def type(self):
+        m = self.opt("mut", "move")
+        if self.at("fn", "fnptr"):
+            k = self.adv()[1]; self.eat("("); a = self.sep(")", lambda: (self.opt("mut", "move"), self.type()))
+            r = self.type() if self.opt("->") else None
+            return (k, m, a, r, self.fails(), self.needs() if self.at("needs") else None)
+        if m: self.err("fn")
+        p = [self.adv()[1]] if self.at("box") else self.path()
+        return ("type", p, self.sep("]", lambda: self.adv()[1] if self.cur[0] == "num" else self.type()) if self.opt("[") else [])
+
+    # statements
+    def block(self):
+        self.eat("{"); self.nls(); out = []
+        while not self.at("}"): out.append(self.stmt()); self.end()
+        self.eat("}"); return ("block", out)
+    def bind(self): return self.opt("mut"), self.name()
+    def binds(self):
+        b = [self.bind()]
+        while self.opt(","): b.append(self.bind())
+        return b
+    def stmt(self):
+        k = self.opt("let", "var")
+        if k:
+            n = self.name()
+            if self.opt("("): pat = self.sep(")", self.name)
+            else: pat = self.type() if self.opt(":") else None
+            self.eat("="); return (k, n, pat, self.expr())
+        k = self.opt("defer", "errdefer")
+        if k: return (k, self.stmt())
+        if self.opt("return"): return ("return", None if self.at("}", ",") or self.cur[0] == "nl" else self.expr())
+        k = self.opt("break", "continue")
+        if k: return (k,)
+        if self.opt("yield"): return ("yield", self.opt("mut"), self.expr())
+        if self.opt("assert"): return ("assert", self.expr())
+        if self.opt("fail"): return ("fail", self.expr())
+        if self.opt("mut"): return ("mut", self.expr())
+        par = self.opt("par")
+        if par or self.at("for"):
+            self.eat("for"); b = self.binds(); self.eat("in"); return ("for", par, b, self.expr(), self.block())
+        if self.opt("while"): return ("while", self.expr(), self.block())
+        e = self.expr()
+        if self.at(*ASSIGN): return ("assign", self.adv()[1], e, self.expr())
+        return ("expr", e)
+
+    # expressions
+    def expr(self):
+        e = self.bin(0)
+        if self.opt("catch"): e = ("catch", e, self.name(), self.block())
+        return e
+    LEVELS = [("or",), ("and",), "not", ("==", "!=", "<", "<=", ">", ">="), ("..",), ("+", "-", "+%", "-%", "|", "^"),
+              ("*", "/", "%", "*%", "&", "<<", ">>")]
+    def bin(self, l):
+        if l == len(self.LEVELS): return self.unary()
+        ops = self.LEVELS[l]
+        if ops == "not": return ("not", self.bin(l)) if self.opt("not") else self.bin(l + 1)
+        e = self.bin(l + 1)
+        while self.at(*ops):
+            o = self.adv()[1]; e = (o, e, self.bin(l + 1))
+            if l in (3, 4):
+                if self.at(*ops): self.err("parentheses: comparisons and ranges do not chain")
+                break
+        return e
+    def unary(self):
+        k = self.opt("-", "~", "try", "await", "box", "copy", "move", "catch")
+        return (k, self.unary()) if k else self.postfix()
+    def postfix(self):
+        e = self.primary()
+        while True:
+            if self.opt("."): e = (".", e, self.name())
+            elif self.opt("["): e = ("index", e, self.sep("]", self.item_arg))
+            elif self.opt("("): e = ("call", e, self.sep(")", self.arg))
+            else: return e
+    def item_arg(self): 
+        # a function type has a "(" of types after `fn`, a closure in brackets is never legal
+        return self.type() if self.at("fnptr", "fn", "mut", "move") else self.expr()
+    def arg(self):
+        n = None
+        if self.cur[0] == "name" and self.t[self.i + 1][1] == ":": n = self.name(); self.eat(":")
+        return n, self.opt("mut"), self.expr()
+    def primary(self):
+        k, s, line = self.cur
+        if k == "str":
+            self.adv()
+            for part in re.findall(r"\{([^{}]*)\}", re.sub(r"\\u\{[^}]*\}|\\.", "", s)): p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
+            return ("str", s)
+        if k in ("num", "chr", "name"): self.adv(); return (k, s)
+        if self.at("true", "false", "?"): self.adv(); return ("lit", s)
+        if self.opt("("): e = self.expr(); self.eat(")"); return e
+        if self.at("{"): return self.block()
+        if self.opt("["): return ("array", self.sep("]", self.expr))
+        if self.opt("if"):
+            c = self.expr(); t = self.block(); f = None
+            if self.opt("else"): f = self.primary() if self.at("if") else self.block()
+            return ("if", c, t, f)
+        if self.opt("with"):
+            # the second token decides binding versus bare expression
+            nxt = self.t[self.i + 1][1]
+            b = []
+            if self.at("mut") or nxt in ("=", ","): b = self.binds(); self.eat("=")
+            e = self.expr(); body = self.block()
+            return ("with", b, e, body, self.block() if self.opt("else") else None)
+        if self.opt("match"):
+            m = self.opt("mut", "move"); e = self.expr(); self.eat("{")
+            def arm():
+                p = [self.pattern()]
+                while self.opt("|"): p.append(self.pattern())
+                self.eat("=>")
+                return p, self.stmt() if self.at("fail", "return", "break", "continue") else self.expr()
+            return ("match", m, e, self.sep("}", arm))
+        if self.opt("fn"):
+            c = self.sep("]", lambda: (self.opt("mut", "move"), self.name())) if self.opt("[") else []
+            p = self.sep(")", self.param) if self.opt("(") else []
+            return ("closure", c, p, self.block())
+        if self.opt("nursery"):
+            size = None
+            if self.opt("["): size = self.adv()[1]; self.eat("]")
+            n = self.name(); w = self.expr() if self.opt("within") else None
+            return ("nursery", size, n, w, self.block())
+        q = self.opt("all", "any")
+        if q: n = self.name(); self.eat("in"); r = self.bin(4); self.eat(":"); return (q, n, r, self.expr())
+        self.err("an expression")
+    def pattern(self):
+        k, s, _ = self.cur
+        if k in ("num", "str", "chr") or self.at("true", "false"): self.adv(); return ("lit", s)
+        if self.opt("-"): return ("lit", "-" + self.adv()[1])
+        p = self.path()
+        return ("pat", p, self.sep(")", self.pattern) if self.opt("(") else None)
+
+
+def main(paths):
+    bad = n = 0
+    for path in paths:
+        text = open(path).read()
+        units = [(text, 1)]
+        if path.endswith(".md"):
+            units = [(m.group(1), text[:m.start(1)].count("\n") + 1) for m in re.finditer(r"```lang\n(.*?)```", text, re.S)]
+        for src, line in units:
+            n += 1
+            try: Parser(src, line).file()
+            except SyntaxErr as e: bad += 1; print(f"{path}: {e}")
+    print(f"{n} units parsed, {bad} rejected")
+    return bad
+
+
+if __name__ == "__main__": sys.exit(bool(main(sys.argv[1:])))

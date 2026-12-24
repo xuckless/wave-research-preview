@@ -1,0 +1,81 @@
+type item[v] = struct { key: string, value: v }
+
+type table[v] = struct {
+    index: buf[i64],
+    items: buf[item[v]],
+    writes: i64,
+}
+
+type table_err = enum { table_full } derives eq, show
+
+fn table_new[v](cap: i64) -> table[v] needs { alloc }
+    requires cap > 0 and cap <= 1000000
+{
+    var index = buf.new[i64](cap * 2)
+    for i in 0..cap * 2 { push(mut index, 0) }
+    table[v](index: move index, items: buf.new[item[v]](cap), writes: 0)
+}
+
+fn hash_str(s: str) -> u64 needs {} {
+    var h: u64 = 14695981039346656037
+    for i in 0..len(s) {
+        h = (h ^ u64(s[i])) *% 1099511628211
+    }
+    h
+}
+
+fn probe[v](m: table[v], key: str) -> i64 needs {} {
+    let cap = len(m.index)
+    var i = i64(hash_str(key) % u64(cap))
+    while m.index[i] != 0 {
+        if m.items[m.index[i] - 1].key == key { return i }
+        i = (i + 1) % cap
+    }
+    i
+}
+
+fn insert[v](m: mut table[v], key: move string, value: move v) fails table_err needs {} {
+    let i = probe(m, key)
+    if m.index[i] != 0 {
+        let j = m.index[i] - 1
+        m.items[j].value = move value
+        return
+    }
+    if len(m.items) == len(m.index) / 2 { fail table_full }
+    push(mut m.items, item[v](key: move key, value: move value))
+    m.index[i] = len(m.items)
+}
+
+fn lookup[v](m: table[v], key: str) -> v? from m needs {} {
+    let i = probe(m, key)
+    if m.index[i] == 0 { return none }
+    some(m.items[m.index[i] - 1].value)
+}
+
+access fn value_mut[v](m: mut table[v], key: str) -> mut v? from m needs {} {
+    let i = probe(m, key)
+    if m.index[i] == 0 { return none }
+    let j = m.index[i] - 1
+    yield some(mut m.items[j].value)
+    m.writes += 1
+}
+
+test "insert, lookup, mutate" {
+    var t = table_new[i64](4)
+    _ = catch insert(mut t, "a", 1)
+    with x = lookup(t, "a") {
+        assert x == 1
+    } else {
+        assert false
+    }
+    with mut x = value_mut(mut t, "a") {
+        x += 10
+    } else {
+        assert false
+    }
+    with x = lookup(t, "a") {
+        assert x == 11
+    } else {
+        assert false
+    }
+}

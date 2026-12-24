@@ -1,0 +1,48 @@
+import board
+
+interrupt fn on_tick(ticks: atomic[u32], wake: signal) needs { par } {
+    _ = add(ticks, 1)
+    notify(wake)
+}
+
+interrupt fn on_press(presses: atomic[u32], wake: signal) needs { par } {
+    _ = add(presses, 1)
+    notify(wake)
+}
+
+fn half_period(fast: bool) -> u32 needs {}
+    example half_period(true) == 1
+    example half_period(false) == 5
+{
+    if fast { 1 } else { 5 }
+}
+
+pub fn main(led: mut board.led) needs { suspend, par, ffi } {
+    let ticks = atomic.new[u32](0)
+    let presses = atomic.new[u32](0)
+    let wake = signal.new()
+    with irq(board.timer, on_tick, ticks, wake) {
+        with irq(board.button, on_press, presses, wake) {
+            var fast = false
+            var seen: u32 = 0
+            var last_press: u32 = 0
+            var last_toggle: u32 = 0
+            while true {
+                await wait(wake)
+                let now = load(ticks)
+                let p = load(presses)
+                if p != seen {
+                    seen = p
+                    if now -% last_press >= 2 {
+                        fast = not fast
+                        last_press = now
+                    }
+                }
+                if now -% last_toggle >= half_period(fast) {
+                    board.toggle(mut led)
+                    last_toggle = now
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,99 @@
+type node = struct {
+    name: string,
+    outs: vec[handle[node]],
+    ins: vec[handle[node]],
+}
+
+type graph = struct { nodes: pool[node] }
+
+fn graph_new() -> graph needs { alloc } {
+    graph(nodes: pool.new[node]())
+}
+
+fn alive(p: pool[node], h: handle[node]) -> bool needs {} {
+    is_live(p, h)
+}
+
+fn has(v: slice[handle[node]], x: handle[node]) -> bool needs {} {
+    for y in v {
+        if y == x { return true }
+    }
+    false
+}
+
+fn erase(v: mut vec[handle[node]], x: handle[node]) needs {} {
+    var i = 0
+    while i < len(v) {
+        if v[i] == x {
+            swap(mut v, i, len(v) - 1)
+            _ = pop(mut v)
+        } else {
+            i += 1
+        }
+    }
+}
+
+fn add_node(g: mut graph, name: move string) -> handle[node] needs { alloc } {
+    add(mut g.nodes, node(
+        name: move name,
+        outs: vec.new[handle[node]](),
+        ins: vec.new[handle[node]](),
+    ))
+}
+
+fn connect(g: mut graph, a: handle[node], b: handle[node]) -> bool needs { alloc }
+    ensures result == (alive(g.nodes, a) and alive(g.nodes, b))
+{
+    if not alive(g.nodes, a) or not alive(g.nodes, b) { return false }
+    if not has(g.nodes[a].outs, b) {
+        push(mut g.nodes[a].outs, b)
+        push(mut g.nodes[b].ins, a)
+    }
+    true
+}
+
+fn disconnect(g: mut graph, a: handle[node], b: handle[node]) -> bool needs {} {
+    var found = false
+    with mut n = g.nodes[a] {
+        found = has(n.outs, b)
+        erase(mut n.outs, b)
+    } else {
+        return false
+    }
+    with mut m = g.nodes[b] {
+        erase(mut m.ins, a)
+    } else {
+        return false
+    }
+    found
+}
+
+fn remove_node(g: mut graph, h: handle[node]) -> bool needs {}
+    ensures not alive(g.nodes, h)
+{
+    if not alive(g.nodes, h) { return false }
+    let gone = remove(mut g.nodes, h)
+    for p in gone.ins {
+        with mut n = g.nodes[p] {
+            erase(mut n.outs, h)
+        } else { }
+    }
+    for s in gone.outs {
+        with mut n = g.nodes[s] {
+            erase(mut n.ins, h)
+        } else { }
+    }
+    true
+}
+
+test "stale handles are refused" {
+    var g = graph_new()
+    let a = add_node(mut g, "a")
+    let b = add_node(mut g, "b")
+    assert connect(mut g, a, b)
+    assert remove_node(mut g, b)
+    assert not remove_node(mut g, b)
+    assert not connect(mut g, a, b)
+    assert not disconnect(mut g, a, b)
+    assert len(g.nodes[a].outs) == 0
+}

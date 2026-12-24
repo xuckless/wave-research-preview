@@ -1,0 +1,27 @@
+import term
+
+type account = struct { owner: string, cents: i64 }
+    invariant cents >= 0
+
+type pay_err = enum { bad_amount, too_poor(i64) } derives show
+
+fn withdraw(a: mut account, amount: i64) fails pay_err needs {} {
+    if amount <= 0 { fail bad_amount }
+    if amount > a.cents { fail too_poor(a.cents) }
+    a.cents -= amount
+}
+
+fn total(accounts: vec[account]) -> i64 needs {} {
+    var sum = 0
+    for a in accounts { sum += a.cents }
+    sum
+}
+
+pub fn main() needs { io.term, alloc } {
+    var a = account(owner: "Sam", cents: 500)
+    withdraw(mut a, 200) catch e {
+        term.print("refused: {e}")
+        return
+    }
+    term.print("{a.owner} has {a.cents} cents left")
+}

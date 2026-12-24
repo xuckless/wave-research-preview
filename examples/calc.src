@@ -1,0 +1,176 @@
+import term
+
+type node_id = id
+
+type op = copy enum { op_add, op_sub, op_mul, op_div }
+
+type expr_node = enum {
+    num(i64),
+    neg(node_id),
+    bin(op, node_id, node_id),
+}
+
+type token = copy enum { t_num(i64), t_plus, t_minus, t_star, t_slash, t_open, t_close } derives eq
+
+type calc_err = enum {
+    bad_char(u8, i64),
+    unexpected(i64),
+    unexpected_end,
+    div_by_zero,
+} derives eq, show
+
+fn is_digit(c: u8) -> bool needs {} {
+    c >= '0' and c <= '9'
+}
+
+fn symbol(c: u8, at: i64) -> token fails calc_err needs {} {
+    match c {
+        '+' => t_plus,
+        '-' => t_minus,
+        '*' => t_star,
+        '/' => t_slash,
+        '(' => t_open,
+        ')' => t_close,
+        _ => fail bad_char(c, at),
+    }
+}
+
+fn tokenize(src: str) -> vec[token] fails calc_err needs { alloc } {
+    var out = vec.new[token]()
+    var i = 0
+    while i < len(src) {
+        let c = src[i]
+        if c == ' ' {
+            i += 1
+        } else if is_digit(c) {
+            var n = 0
+            while i < len(src) and is_digit(src[i]) {
+                n = n * 10 + i64(src[i] - '0')
+                i += 1
+            }
+            push(mut out, t_num(n))
+        } else {
+            push(mut out, try symbol(c, i))
+            i += 1
+        }
+    }
+    out
+}
+
+fn parse_expr(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_node]) -> node_id
+    fails calc_err
+    needs { alloc }
+{
+    var lhs = try parse_term(toks, mut pos, mut t)
+    while pos < len(toks) {
+        match toks[pos] {
+            t_plus => {
+                pos += 1
+                let rhs = try parse_term(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_add, lhs, rhs))
+            },
+            t_minus => {
+                pos += 1
+                let rhs = try parse_term(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_sub, lhs, rhs))
+            },
+            _ => break,
+        }
+    }
+    lhs
+}
+
+fn parse_term(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_node]) -> node_id
+    fails calc_err
+    needs { alloc }
+{
+    var lhs = try parse_factor(toks, mut pos, mut t)
+    while pos < len(toks) {
+        match toks[pos] {
+            t_star => {
+                pos += 1
+                let rhs = try parse_factor(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_mul, lhs, rhs))
+            },
+            t_slash => {
+                pos += 1
+                let rhs = try parse_factor(toks, mut pos, mut t)
+                lhs = add(mut t, bin(op_div, lhs, rhs))
+            },
+            _ => break,
+        }
+    }
+    lhs
+}
+
+fn parse_factor(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_node]) -> node_id
+    fails calc_err
+    needs { alloc }
+{
+    if pos >= len(toks) { fail unexpected_end }
+    let at = pos
+    pos += 1
+    match toks[at] {
+        t_num(v) => add(mut t, num(v)),
+        t_minus => {
+            let inner = try parse_factor(toks, mut pos, mut t)
+            add(mut t, neg(inner))
+        },
+        t_open => {
+            let inner = try parse_expr(toks, mut pos, mut t)
+            if pos >= len(toks) { fail unexpected_end }
+            if toks[pos] != t_close { fail unexpected(pos) }
+            pos += 1
+            inner
+        },
+        _ => fail unexpected(at),
+    }
+}
+
+fn apply(o: op, x: i64, y: i64) -> i64 fails calc_err needs {} {
+    match o {
+        op_add => x + y,
+        op_sub => x - y,
+        op_mul => x * y,
+        op_div => {
+            if y == 0 { fail div_by_zero }
+            x / y
+        },
+    }
+}
+
+fn eval(t: store[node_id, expr_node], at: node_id) -> i64 fails calc_err needs {} {
+    match t[at] {
+        num(v) => v,
+        neg(a) => -(try eval(t, a)),
+        bin(o, a, b) => try apply(o, try eval(t, a), try eval(t, b)),
+    }
+}
+
+fn calculate(src: str) -> i64 fails calc_err needs { alloc } {
+    let toks = try tokenize(src)
+    var tree = store.new[node_id, expr_node]()
+    var pos = 0
+    let root = try parse_expr(toks, mut pos, mut tree)
+    if pos != len(toks) { fail unexpected(pos) }
+    try eval(tree, root)
+}
+
+pub fn main(args: vec[string]) needs { io.term, alloc } {
+    if len(args) < 2 {
+        term.print("usage: calc <expr>")
+        return
+    }
+    let v = calculate(args[1]) catch e {
+        term.print("error: {e}")
+        return
+    }
+    term.print("{v}")
+}
+
+test "precedence and division by zero" {
+    let a = catch calculate("2 + 3 * (4 - 1)")
+    assert a == ok(11)
+    let b = catch calculate("1 / (2 - 2)")
+    assert b == err(div_by_zero)
+}

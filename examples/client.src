@@ -1,0 +1,46 @@
+import fs
+import net
+import term
+
+type client_err = enum { bad_status } derives eq, show
+
+fn check_status(reply: str) fails client_err needs {} {
+    if len(reply) < 12 { fail bad_status }
+    if reply[9..12] != "200" { fail bad_status }
+}
+
+fn download(addr: str, path: str, dest: str)
+    fails net_err | fs_err | client_err
+    needs { suspend, io.net.connect, io.fs.write, alloc }
+{
+    var c = try await net.connect(addr)
+    defer await net.close(move c)
+    try await net.write(mut c, "GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n")
+    let reply = try await net.read_all(mut c)
+    try check_status(reply)
+    var tmp = try await fs.create_temp(dest)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes(reply))
+    try await fs.persist(move tmp, dest)
+}
+
+fn fetch_to(addr: str, path: str, dest: str)
+    fails net_err | fs_err | client_err | timed_out
+    needs { suspend, io.net.connect, io.fs.write, io.clock, alloc }
+{
+    try await nursery n within ms(10000) {
+        try await download(addr, path, dest)
+    }
+}
+
+pub fn main(args: vec[string])
+    needs { suspend, io.net.connect, io.fs.write, io.clock, io.term, alloc }
+{
+    if len(args) < 4 {
+        term.print("usage: get <host:port> <path> <dest>")
+        return
+    }
+    await fetch_to(args[1], args[2], args[3]) catch e {
+        term.print("fetch failed: {e}")
+    }
+}
