@@ -2,16 +2,20 @@
 import fs
 import term
 
+// Whoever is given an open file may use it.
+fn text_of(f: mut file) -> string fails fs_err needs { suspend, alloc } { try await fs.read_all(mut f) }
+fn fill(f: mut temp_file, data: slice[u8]) fails fs_err needs { suspend } { try await fs.write(mut f, data) }
+
 fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     var f = try await fs.open(path)
     defer await fs.close(move f)
-    try await fs.read_all(mut f)
+    try await text_of(mut f)
 }
 
 fn save(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs } {
     var tmp = try await fs.create_temp(path)
     errdefer await fs.discard(move tmp)
-    try await fs.write(mut tmp, data)
+    try await fill(mut tmp, data)
     try await fs.persist(move tmp, path)
 }
 

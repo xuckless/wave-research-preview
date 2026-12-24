@@ -274,6 +274,7 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
 
 A file must be closed on every way out, and `defer` does that. Calls that wait are marked `await`. `fs_err` is `not_found`,
 `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed(i64)`.
+Only a path needs `io.fs.read` or `io.fs.write`. A function that is given an open `mut f: file` reads it with `suspend, alloc`.
 
 ## The library
 

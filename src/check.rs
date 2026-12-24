@@ -650,6 +650,9 @@ impl Cx<'_> {
                 if value.ty != Ty::Never && (!value.ty.is(&path.text) || fields.len() != names.len()) {
                     self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));
                 }
+                if self.w.sealed(&value.ty) {
+                    self.say("E0117", path.at, format!("only `fs` takes a `{}` apart", value.ty)).hint("close it");
+                }
                 let types = fields.into_iter().map(|f| f.1).chain(std::iter::repeat(Ty::Never));
                 let origin = Origin::Owned { mutable: *mutable };
                 StKind::Destructure(names.iter().zip(types).map(|(n, ty)| self.declare(n, ty, origin)).collect(), value)
@@ -1028,7 +1031,7 @@ impl Cx<'_> {
             ExprKind::Name(n) => self.name(n, want, at),
             ExprKind::Field(base, name) => {
                 let base = self.expr(base, None);
-                let Some(fields) = self.w.fields(peel(&base.ty)).filter(|_| self.w.class(peel(&base.ty)) != Class::Linear || !["file", "temp_file"].iter().any(|n| base.ty.is(n))) else {
+                let Some(fields) = self.w.fields(peel(&base.ty)).filter(|_| !self.w.sealed(peel(&base.ty))) else {
                     if base.ty == Ty::Never {
                         return ex(Ty::Never, ExKind::Bad);
                     }
@@ -1239,6 +1242,9 @@ impl Cx<'_> {
         if let Some(info @ TypeInfo { shape: ShapeTy::Struct(fields), .. }) = self.w.types.get(n) {
             if self.w.opaque(&Ty::named(n)) {
                 return Err(self.bad("E0801", at, format!("only C knows what a `{n}` is, so only C makes one")));
+            }
+            if self.w.sealed(&Ty::named(n)) {
+                return Err(self.bad("E0117", at, format!("only `fs` makes a `{n}`, by opening or creating one")));
             }
             return Ok(Some((owned(n, any(info), fields.clone(), this(n, info)), Make::Struct)));
         }

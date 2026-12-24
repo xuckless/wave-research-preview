@@ -1,7 +1,7 @@
 import net
 import term
 
-fn echo_loop(c: mut conn) fails net_err needs { suspend, io.net, alloc } {
+fn echo_loop(c: mut conn) fails net_err needs { suspend, alloc } {
     while true {
         let data = try await net.read(mut c, 4096)
         if len(data) == 0 { break }
@@ -9,13 +9,13 @@ fn echo_loop(c: mut conn) fails net_err needs { suspend, io.net, alloc } {
     }
 }
 
-fn timed_echo(c: mut conn) fails net_err | timed_out needs { suspend, io.net, io.clock, alloc } {
+fn timed_echo(c: mut conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     try await nursery n within ms(30000) {
         try await echo_loop(mut c)
     }
 }
 
-fn session(c: move conn) needs { suspend, io.net, io.clock, io.term, alloc } {
+fn session(c: move conn) needs { suspend, io.clock, io.term, alloc } {
     var sock = move c
     defer await net.close(move sock)
     await timed_echo(mut sock) catch e {
@@ -23,14 +23,14 @@ fn session(c: move conn) needs { suspend, io.net, io.clock, io.term, alloc } {
     }
 }
 
-fn supervise(c: move conn) needs { suspend, io.net, io.clock, io.term, alloc } {
+fn supervise(c: move conn) needs { suspend, io.clock, io.term, alloc } {
     let w = isolate.start(session, move c, mb(16))
     await isolate.join(move w) catch t {
         term.print("connection trapped: {t}")
     }
 }
 
-fn serve(addr: str) fails net_err needs { suspend, io.net, io.clock, io.term, alloc } {
+fn serve(addr: str) fails net_err needs { suspend, io.net.listen, io.clock, io.term, alloc } {
     var server = try await net.listen(addr)
     defer await net.close(move server)
     try await nursery n {
@@ -41,7 +41,7 @@ fn serve(addr: str) fails net_err needs { suspend, io.net, io.clock, io.term, al
     }
 }
 
-pub fn main() needs { suspend, io.net, io.clock, io.term, alloc } {
+pub fn main() needs { suspend, io.net.listen, io.clock, io.term, alloc } {
     await serve("127.0.0.1:7000") catch e {
         term.print("server failed: {e}")
     }

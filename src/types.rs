@@ -465,6 +465,11 @@ impl World {
         matches!(ty, Ty::Named(n, _) if matches!(self.types.get(n), Some(TypeInfo { kind: Kind::Extern, shape: ShapeTy::Struct(fields), .. }) if fields.is_empty()))
     }
 
+    /// What only `fs` makes and takes apart. Having one is the permission to use it, so nobody may forge one.
+    pub fn sealed(&self, ty: &Ty) -> bool {
+        ty.is("file") || ty.is("temp_file")
+    }
+
     /// Whether `ty` has a type in C where it `meets` it.
     fn in_c(&self, ty: &Ty, meets: Meets) -> bool {
         let Ty::Named(name, args) = ty else { return *ty == Ty::Never };
@@ -788,7 +793,7 @@ impl World {
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
-                "file" | "temp_file" => false,
+                _ if self.sealed(ty) => false,
                 "array" => all(&args[..1]),
                 "option" | "result" | "box" | "vec" | "slice" | "one_of" => all(args),
                 _ if is_number(ty) => !float || bound == "show",

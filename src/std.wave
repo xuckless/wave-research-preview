@@ -133,11 +133,12 @@ interface term {
     fn read_line() -> option[string] needs { io.term, alloc }
 }
 interface fs {
+    // A path takes an effect. A file that is open is itself the permission to use it.
     fn open(path: str) -> file fails fs_err needs { suspend, io.fs.read }
-    fn read_all(f: mut file) -> string fails fs_err needs { suspend, io.fs.read, alloc }
+    fn read_all(f: mut file) -> string fails fs_err needs { suspend, alloc }
     fn close(f: move file) needs { suspend }
     fn create_temp(path: str) -> temp_file fails fs_err needs { suspend, io.fs.write }
-    fn write(f: mut temp_file, data: slice[u8]) fails fs_err needs { suspend, io.fs.write }
+    fn write(f: mut temp_file, data: slice[u8]) fails fs_err needs { suspend }
     fn persist(f: move temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
     fn discard(f: move temp_file) needs { suspend }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is

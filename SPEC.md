@@ -27,7 +27,7 @@ Each rule is there because another one needs it.
 1. **References are never stored.** So a function's signature can say everything about them, and no lifetimes are needed.
 2. **A signature says everything.** So each function is checked alone, which makes checking fast, errors local, and edits by several agents mergeable.
 3. **A held variable cannot change.** The one rule that stops dangling references also stops data races, so tasks need no second system.
-4. **There is no global state.** So `needs` tells the whole truth about effects, and an isolate can be thrown away after a trap.
+4. **There is no global state.** So `needs` and the parameters tell the whole truth about effects, and an isolate can be thrown away after a trap.
 5. **Effect-free functions are repeatable.** So examples, contracts, fuzzing, caching and compile-time constants all come from one property.
 6. **Mutable arguments never overlap.** The safety rule is also what Clang needs to vectorise.
 7. **Bodies are free to change and promises are not.** So an agent can work alone, and a person reviews only what matters.
@@ -359,12 +359,14 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 | `suspend` | Pause at an `await`, and be cancelled there |
 | `par` | Run tasks on other threads, or touch an atomic |
 | `lock` | Take a mutex |
-| `io.fs.read`, `io.fs.write` | Read files; create, change or delete them |
-| `io.net.connect`, `io.net.listen` | Open connections; accept them |
+| `io.fs.read`, `io.fs.write` | Open or examine what a path names; create, replace or delete it |
+| `io.net.connect`, `io.net.listen` | Open connections; listen for them and accept them |
 | `io.clock`, `io.rand`, `io.env`, `io.term`, `io.proc` | Time, system randomness, environment, terminal, other processes |
 | `ffi` | Call a function from an ffi package |
 
 A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
+
+What is already open is a permission in itself. Whoever is given a `file`, a `temp_file` or a `conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size` and `list`.
 
 ### Rules
 
@@ -397,7 +399,7 @@ Effects are declared by the author and granted by someone else.
 
 - The manifest sets a ceiling for the program and for each dependency. A dependency that exceeds its ceiling fails the build.
 - The lockfile records every dependency's public effects. Widening fails the build until accepted.
-- Grants narrow authority at run time: `io.fs.read = ["./data"]`, `io.net.connect = ["api.example.com:443"]`. The runtime checks them at each system call. C code called through `ffi` is not covered.
+- Grants narrow authority at run time: `io.fs.read = ["./data"]`, `io.net.connect = ["api.example.com:443"]`. The runtime checks them wherever a path or an address is used, and not again for what is open. C code called through `ffi` is not covered.
 - No tool adds an effect to a signature automatically.
 
 ### Profiles
@@ -457,14 +459,14 @@ A trap records the check, its operand values, the location and every task's stat
 Concurrency is stackless tasks inside nurseries. Every pause is written `await`, and each task is a state machine whose size is known at compile time.
 
 ```lang
-fn fetch(c: mut conn, path: str) -> string fails net_err needs { suspend, io.net.connect, alloc } {
+fn fetch(c: mut conn, path: str) -> string fails net_err needs { suspend, alloc } {
     try await send_line(mut c, path)
     try await read_all(mut c)
 }
 
 fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
     fails net_err | timed_out
-    needs { suspend, io.net.connect, io.clock, alloc }
+    needs { suspend, io.clock, alloc }
 {
     try await nursery n within ms(500) {
         spawn(n, fn[mut a, mut left] { left = try await fetch(mut a, "/left") })
@@ -1366,6 +1368,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
 | How large do task frames get? | Bounded by the overlay rule and reported per function. The echo server supplies the first real numbers |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
+| Which effect does using an open file or socket need? | Only `suspend`, since the parameter shows it. In `examples/echo.wave` this leaves `io.net.listen` on the two functions that do listen |
 | How are packages versioned? | Content hashes and minimum versions, with no solver. A registry waits for a second package author |
 
 ### Open
@@ -1385,7 +1388,6 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Do hooks cover a real user interface framework? | Bind one window, one hit test and one audio stream through hooks, and count the C written by hand |
 | Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
-| Which effect does reading an accepted or connected socket need? | Write the client and server examples both ways, and compare what the signatures reveal |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### The evaluation that could kill it

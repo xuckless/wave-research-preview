@@ -1,0 +1,7 @@
+// E0502 reading what was handed over needs no effect of its own, and opening does
+import fs
+fn f(path: str) -> string fails fs_err needs { suspend, alloc } {
+    var a = try await fs.open(path)
+    defer await fs.close(move a)
+    try await fs.read_all(mut a)
+}

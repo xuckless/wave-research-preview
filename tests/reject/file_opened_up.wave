@@ -1,0 +1,6 @@
+// E0117 what is inside a file is private to fs
+import fs
+fn f(a: move file) -> i64 needs {} {
+    let file(fd) = move a
+    fd
+}
