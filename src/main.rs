@@ -74,7 +74,7 @@ fn command() -> ExitCode {
             Ok(done) if done == src => ExitCode::SUCCESS,
             Ok(done) => written(std::fs::write(path, done), path),
             Err(d) => {
-                report::people(path, &d);
+                report::people(path, &src, &d);
                 ExitCode::FAILURE
             }
         };
@@ -95,7 +95,7 @@ fn command() -> ExitCode {
         let defs = parse::parse(&src).map_or_else(|_| Vec::new(), |(file, _)| defs::all(module, &file));
         diags.iter().for_each(|d| println!("{}", report::json(&src, &defs, d)));
     } else if checked.is_none() || matches!(todo, Todo::Check(_)) {
-        diags.iter().for_each(|d| report::people(path, d));
+        diags.iter().for_each(|d| report::people(path, &src, d));
     }
     let Some((world, program)) = checked else { return ExitCode::FAILURE };
     if matches!(todo, Todo::Check(_)) {

@@ -11,15 +11,39 @@ const PHASES: &[(&str, &str)] = &[
     ("E06", "contract"), ("E07", "task"), ("E08", "package"), ("unused", "scope"),
 ];
 
-pub fn people(path: &str, d: &Diag) {
+/// The line of the source is shown, and the line as a fix would leave it: a reader may be bad at counting to line 41.
+pub fn people(path: &str, src: &str, d: &Diag) {
     let def = if d.def.is_empty() { String::new() } else { format!(" (in `{}`)", d.def) };
     println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, d.message);
+    let (from, to) = lines(src, d.at.start, d.at.start);
+    let gap: String = src[from..d.at.start].chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+    if from < to {
+        println!("    | {}\n    | {gap}^", &src[from..to]);
+    }
     for fix in &d.fixes {
         println!("    fix: {}", fix.note);
+        for line in changed(src, &fix.edits).lines() {
+            println!("    > {line}");
+        }
     }
     for (at, why) in &d.because {
-        println!("    {path}:{}:{}: {why}", at.line, at.col);
+        let (from, to) = lines(src, at.start, at.start);
+        println!("    {path}:{}:{}: {why}\n    | {}", at.line, at.col, &src[from..to]);
     }
+}
+
+/// Grows a range to whole lines, without the last line end.
+fn lines(src: &str, from: usize, to: usize) -> (usize, usize) {
+    (src[..from].rfind('\n').map_or(0, |i| i + 1), src[to..].find('\n').map_or(src.len(), |i| to + i))
+}
+
+/// The lines that edits touch, as they leave them. An import has its own place and is only named.
+fn changed(src: &str, edits: &[Edit]) -> String {
+    let spans: Option<Vec<&Span>> = edits.iter().map(|e| if let Edit::Replace(at, _) = e { Some(at) } else { None }).collect();
+    let Some((first, last)) = spans.and_then(|s| Some((s.iter().map(|a| a.start).min()?, s.iter().map(|a| a.end).max()?))) else { return String::new() };
+    let (from, to) = lines(src, first, last);
+    let new = applied(src, edits);
+    new[from..new.len() - (src.len() - to)].to_string()
 }
 
 /// One record, on one line.

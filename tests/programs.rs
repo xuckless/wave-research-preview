@@ -38,8 +38,22 @@ fn is_later(p: &Path) -> bool {
 
 #[test]
 fn later_examples_are_refused_as_later() {
-    let wrong = programs("examples").into_iter().filter(|p| is_later(p)).map(|p| (check(&p), p)).filter(|((ok, text), _)| *ok || text.lines().any(|l| !l.contains(": E0001 ")));
+    let wrong = programs("examples").into_iter().filter(|p| is_later(p)).map(|p| (check(&p), p)).filter(|((ok, text), _)| *ok || text.lines().any(|l| !l.starts_with(' ') && !l.contains(": E0001 ")));
     report(wrong.map(|((_, text), p)| format!("{}: {text}", p.display())).collect());
+}
+
+/// An error shows its line, and the line as each fix would leave it.
+#[test]
+fn errors_show_the_line_and_its_repair() {
+    const ROWS: &[(&str, &[&str])] = &[
+        ("copy_silent", &["    |     let b = a", "    |             ^", "    >     let b = move a", "    >     let b = copy a"]),
+        ("hold_let", &["    |     append(mut s, \"x\")", "    |                ^", "    |     let word = trim(s)"]),
+    ];
+    let wrong = ROWS.iter().flat_map(|(name, lines)| {
+        let text = check(&programs("tests/reject").into_iter().find(|p| p.file_stem().unwrap() == *name).unwrap()).1;
+        lines.iter().filter(|l| !text.lines().any(|t| t == **l)).map(|l| format!("{name} does not show `{l}`:\n{text}")).collect::<Vec<_>>()
+    });
+    report(wrong.collect());
 }
 
 #[test]

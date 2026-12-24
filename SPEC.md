@@ -697,6 +697,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
  "omitted": 0}
 ```
 
+- As plain text, an error shows its line, and each fix that is an edit shows the line it would leave.
 - One record per root cause, for every definition. A definition that fails to type-check hides only its own later phases, never another definition's.
 - A type mismatch shows both types in full. A trap shows operand values.
 - A hole `?` reports the expected type, the definitions that type depends on, and the values in scope that fit.
