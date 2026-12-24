@@ -471,7 +471,7 @@ impl Parser<'_> {
             return Ok(StmtKind::MutRef(self.expr()?));
         }
         // `await` in front of anything else is an expression.
-        let waits = self.toks[self.i + 1].tok == Tok::Sym("par") && self.opt("await");
+        let waits = self.next_is("par") && self.opt("await");
         let across = match (waits, self.opt("par")) {
             (true, _) => Across::AwaitPar,
             (false, true) => Across::Par,
@@ -486,7 +486,7 @@ impl Parser<'_> {
         if self.opt("while") {
             return Ok(StmtKind::While(self.expr()?, self.block()?));
         }
-        if let (Tok::Name(word), Tok::Name(_)) = (&self.toks[self.i].tok, &self.toks[self.i + 1].tok) {
+        if let (Tok::Name(word), Some(Token { tok: Tok::Name(_), .. })) = (&self.toks[self.i].tok, self.toks.get(self.i + 1)) {
             if ["raise", "throw"].contains(&word.as_str()) {
                 let mut d = Diag::new("E0002", at, format!("`{word} e` is written `fail e`"));
                 d.fix(Class::Mechanical, "write `fail`", vec![Edit::Replace(at, "fail".into())]);

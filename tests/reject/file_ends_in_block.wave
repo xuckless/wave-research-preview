@@ -1,0 +1,2 @@
+// E0002 end of the file
+fn f() needs {} { let a = 1
