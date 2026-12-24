@@ -310,7 +310,11 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
                 // Written beside the target and renamed, so nobody ever sees half a file.
                 Files::Real => {
                     let beside = format!("{path}.wave-tmp");
-                    std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, &path)).map(|()| Value::Unit)
+                    let done = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, &path));
+                    if done.is_err() {
+                        let _ = std::fs::remove_file(&beside);
+                    }
+                    done.map(|()| Value::Unit)
                 }
                 Files::Memory(m) => {
                     m.insert(path, bytes);
