@@ -82,6 +82,7 @@ struct Walk<'a> {
     /// The function's signature; a test has none.
     sig: Option<&'a Sig>,
     def: String,
+    changes: Option<&'a [(usize, Vec<usize>)]>,
     state: State,
     /// What each reference may point into.
     roots: Vec<Vec<Root>>,
@@ -94,15 +95,16 @@ struct Walk<'a> {
 }
 
 pub fn check(w: &World, p: &Program) -> Vec<Diag> {
-    let fns = p.fns.iter().map(|f| (f.name.clone(), Some(&*f.sig), &f.locals, &f.body));
-    let tests = p.tests.iter().map(|(name, _, locals, body)| (format!("test \"{name}\""), None, locals, body));
-    fns.chain(tests).flat_map(|(def, sig, locals, body)| {
+    let fns = p.fns.iter().map(|f| (f.name.clone(), Some(&*f.sig), f.changes.as_deref(), &f.locals, &f.body));
+    let tests = p.tests.iter().map(|(name, _, locals, body)| (format!("test \"{name}\""), None, None, locals, body));
+    fns.chain(tests).flat_map(|(def, sig, changes, locals, body)| {
         let mut walk = Walk {
             w,
             generics: sig.map_or(&[], |s| &s.generics),
             locals,
             sig,
             def,
+            changes,
             state: Some(vec![None; locals.len()]),
             roots: vec![Vec::new(); locals.len()],
             holds: Vec::new(),
@@ -174,6 +176,14 @@ impl Walk<'_> {
                 let fix = format!("list it: `fn[mut {name}](…)`");
                 let (what, fix) = if access == Access::Move { ("moves", None) } else { ("changes", Some(fix.as_str())) };
                 self.say("E0206", at, format!("this closure {what} `{name}`, which belongs to the function around it"), vec![], fix);
+            }
+        }
+        // Lending a place as `mut` counts as changing it, so nothing gets past through a reference.
+        let is_param = self.sig.is_some_and(|s| s.params.get(p.local).is_some_and(|q| q.1 == Mode::Mut));
+        if let (Some(listed), Access::Change, true) = (self.changes, access, is_param) {
+            let covers = |fields: &[usize]| fields.len() <= p.steps.len() && fields.iter().zip(&p.steps).all(|(f, s)| *s == Step::Field(*f));
+            if !listed.iter().any(|(i, fields)| *i == p.local && covers(fields)) {
+                self.say("E0605", at, format!("this changes a part of `{name}` that `changes` does not list"), vec![], Some("list it, or leave it alone"));
             }
         }
         let Some(state) = &self.state else { return };

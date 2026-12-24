@@ -35,6 +35,8 @@ pub struct Func {
     /// The local that stands for `result` in `ensures`.
     pub result: usize,
     pub examples: Vec<Example>,
+    /// The parameter and field path of everything `changes` lists, or `None` without such a clause.
+    pub changes: Option<Vec<(usize, Vec<usize>)>>,
     pub body: Block,
 }
 
@@ -218,6 +220,25 @@ impl Ex {
 }
 
 impl Block {
+    /// Whether a loop runs anywhere inside.
+    pub fn loops(&self) -> bool {
+        let direct = |s: &St| matches!(&s.kind, StKind::For { .. } | StKind::While(..));
+        let mut found = self.stmts.iter().any(|s| direct(s) || matches!(&s.kind, StKind::Defer { stmt, .. } if direct(stmt)));
+        let mut parts = Vec::new();
+        self.parts(&mut parts);
+        for p in parts {
+            p.walk(&mut |x| {
+                found |= match &x.kind {
+                    ExKind::Block(b) | ExKind::CatchBlock(_, _, b) => b.loops(),
+                    ExKind::If(_, b, _) => b.loops(),
+                    ExKind::With { body, other, .. } => body.loops() || other.as_ref().is_some_and(Block::loops),
+                    _ => false,
+                }
+            });
+        }
+        found
+    }
+
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         self.stmts.iter().for_each(|s| s.parts(out));
         out.extend(self.value.as_deref());

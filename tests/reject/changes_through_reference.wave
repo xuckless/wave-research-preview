@@ -1,0 +1,6 @@
+// E0605 a reference is no way around it
+type account = struct { cents: i64, version: i64 }
+fn g(a: mut account) needs {} { a.version = 2 }
+fn f(a: mut account) needs {}
+    changes a.cents
+{ with mut b = a { g(mut b) } }

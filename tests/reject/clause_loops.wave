@@ -1,0 +1,8 @@
+// E0602 the clause walks the whole vec
+fn all_small(v: slice[i64]) -> bool needs {} {
+    for x in v { if x > 9 { return false } }
+    true
+}
+fn f(v: vec[i64]) -> i64 needs {}
+    requires all_small(v)
+{ len(v) }

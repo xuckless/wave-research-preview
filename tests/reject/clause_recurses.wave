@@ -1,0 +1,5 @@
+// E0602 a clause may not recurse
+fn down(n: i64) -> bool needs {} { if n <= 0 { true } else { down(n - 1) } }
+fn f(n: i64) -> i64 needs {}
+    requires down(n)
+{ n }

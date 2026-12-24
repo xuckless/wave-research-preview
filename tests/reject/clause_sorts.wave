@@ -1,0 +1,4 @@
+// E0602 sum walks its input
+fn f(v: vec[i64]) -> i64 needs {}
+    ensures result == sum(v)
+{ sum(v) }

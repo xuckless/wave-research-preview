@@ -32,6 +32,45 @@ const HABITS: &[(&str, &str)] = &[
     ("String", "string"), ("Vec", "vec.new[t]()"), ("elif", "else if"),
 ];
 
+/// Library functions whose time grows with their input. The rest take the same time whatever they are given.
+const GROWS: &[(&str, &str)] = &[
+    ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "insert_at"),
+    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "trim"), ("str", "find"), ("str", "parse_i64"),
+    ("string", "append"), ("array", "filled"),
+];
+
+/// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.
+fn grows(w: &World, p: &Program, e: &Ex, open: &mut Vec<(String, String)>) -> Option<String> {
+    let mut why = None;
+    e.walk(&mut |x| {
+        let found = match &x.kind {
+            ExKind::Copy(inner) if w.class(&inner.ty) != Class::Copy => Some(format!("copies a `{}`", inner.ty)),
+            ExKind::Old(inner) if w.class(&inner.ty) != Class::Copy => Some(format!("copies a `{}`", inner.ty)),
+            ExKind::Join(_) => Some("builds a string".into()),
+            ExKind::Call { callee: Callee::Fn(module, name, _), .. } => {
+                let key = (module.clone(), name.clone());
+                if GROWS.contains(&(module, name)) {
+                    Some(format!("calls `{name}`, which walks its input"))
+                } else if open.contains(&key) {
+                    Some(format!("`{name}` calls itself"))
+                } else if let Some(f) = p.fns.iter().find(|f| f.module == *module && f.name == *name) {
+                    open.push(key);
+                    let mut parts = Vec::new();
+                    f.body.parts(&mut parts);
+                    let inner = if f.body.loops() { Some(format!("`{name}` loops")) } else { parts.into_iter().find_map(|x| grows(w, p, x, open)) };
+                    open.pop();
+                    inner
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        why = why.take().or(found);
+    });
+    why
+}
+
 /// What a function or closure may do, and what it has done so far.
 struct Frame {
     ret: Ty,
@@ -127,6 +166,14 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Interface(..) | ItemKind::ExternC(_) => {}
         }
     }
+    for f in &p.fns {
+        for c in f.requires.iter().chain(&f.ensures) {
+            if let Some(why) = grows(w, &p, c, &mut Vec::new()) {
+                cx.def = f.name.clone();
+                cx.say("E0602", c.at, format!("a plain clause runs on every call, so it must take constant time; this one {why}"));
+            }
+        }
+    }
     (p, cx.diags)
 }
 
@@ -220,7 +267,7 @@ impl Cx<'_> {
         let mine = std::mem::replace(&mut self.frame().needs, vec!["alloc".into()]);
         let fails = std::mem::take(&mut self.frame().fails);
         let bool = Ty::named("bool");
-        let (mut requires, mut ensures, mut examples) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut requires, mut ensures, mut examples, mut changes) = (Vec::new(), Vec::new(), Vec::new(), None);
         self.scopes.push(Vec::new());
         let result = self.locals.len();
         self.locals.push(Local { name: "result".into(), at: f.head.name.at, ty: ret.clone(), origin: Origin::Ref { mutable: false } });
@@ -251,9 +298,8 @@ impl Cx<'_> {
                     examples.push(hir::Example { at: c.at, traps, value });
                 }
                 ClauseKind::Changes(paths) => {
-                    for p in paths.iter().filter(|p| !sig.params.iter().any(|(n, m, _)| *n == p.parts[0] && *m == Mode::Mut)) {
-                        self.say("E0604", p.at, format!("`{}` is not a `mut` parameter", p.parts[0]));
-                    }
+                    let listed: Vec<_> = paths.iter().filter_map(|p| self.changed(&sig, p)).collect();
+                    changes.get_or_insert_with(Vec::new).extend(listed);
                 }
             }
         }
@@ -264,7 +310,26 @@ impl Cx<'_> {
         if sig.lends.is_none() {
             self.own_block(&mut body);
         }
-        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, result, examples, body }
+        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, result, examples, changes, body }
+    }
+
+    /// The parameter and fields that one path of a `changes` clause names.
+    fn changed(&mut self, sig: &Sig, p: &ast::Path) -> Option<(usize, Vec<usize>)> {
+        let Some(i) = sig.params.iter().position(|(n, m, _)| *n == p.parts[0] && *m == Mode::Mut) else {
+            self.say("E0604", p.at, format!("`{}` is not a `mut` parameter", p.parts[0]));
+            return None;
+        };
+        let (mut ty, mut steps) = (sig.params[i].2.clone(), Vec::new());
+        for part in &p.parts[1..] {
+            let fields = self.w.fields(peel(&ty)).unwrap_or_default();
+            let Some(k) = fields.iter().position(|f| f.0 == *part) else {
+                self.say("E0117", p.at, format!("`{ty}` has no field `{part}`"));
+                return None;
+            };
+            steps.push(k);
+            ty = fields[k].1.clone();
+        }
+        Some((i, steps))
     }
 
     /// A clause that cannot be false, or says nothing about the function, is no contract.
