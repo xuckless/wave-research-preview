@@ -20,7 +20,6 @@ const LATER: &[(&str, Next, &str)] = &[
     ("any", Next::Name, "`any` as a quantifier"),
     ("extern", Next::Sym("fn"), "exported functions"),
     ("extern", Next::Sym("struct"), "C struct layouts"),
-    ("move", Next::Sym("fn"), "`move fn`"),
 ];
 
 pub fn later(toks: &[Token]) -> Vec<Diag> {

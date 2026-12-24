@@ -1,0 +1,6 @@
+// E0312 g changes n, and it is given to h twice
+fn f(g: mut fn()) needs { g } { h(g, g) }
+fn h(a: move fn(), b: move fn()) needs { a, b } {
+    a()
+    b()
+}

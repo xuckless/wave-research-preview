@@ -128,7 +128,8 @@ pub enum ExKind {
     If(Box<Ex>, Block, Option<Box<Ex>>),
     With { binds: Vec<usize>, value: Box<Ex>, body: Block, other: Option<Block> },
     Match { mode: Mode, value: Box<Ex>, arms: Vec<Arm> },
-    /// `locals` is where the locals declared inside start and end. Parameters come first.
+    /// `locals` is where the locals declared inside start and end. Parameters come first, then one for each `move`
+    /// capture, in the order of `captures`; `params` lists both.
     Closure { captures: Vec<(Mode, usize)>, params: Vec<usize>, locals: (usize, usize), body: Block },
     Return(Option<Box<Ex>>),
     Fail(Box<Ex>),
@@ -178,6 +179,7 @@ impl Ex {
         match &self.kind {
             ExKind::Call { callee: Callee::Fn(_, _, sig) | Callee::Method(_, _, sig), .. } => sig.lends.map(|l| l.0),
             ExKind::Try(e) | ExKind::CatchBlock(e, ..) => e.lends(w),
+            _ if self.ty.runs_once() => None,
             _ => (w.class(&self.ty) == crate::types::Class::View).then_some(false),
         }
     }
@@ -218,7 +220,12 @@ impl Ex {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue | ExKind::Closure { .. } => {}
             ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
-            ExKind::Call { args, .. } => out.extend(args.iter().map(|a| &a.1)),
+            ExKind::Call { callee, args, .. } => {
+                out.extend(args.iter().map(|a| &a.1));
+                if let Callee::Value(f) = callee {
+                    out.push(f);
+                }
+            }
             ExKind::Index(a, b) | ExKind::Range(a, b) | ExKind::Binary(_, a, b) => out.extend([&**a, &**b]),
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e)
             | ExKind::Truncate(e) | ExKind::Box(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e)

@@ -1,0 +1,7 @@
+// E0312 t still reads s
+fn f(s: move string) -> i64 needs {} {
+    let t = trim(s)
+    h(fn[move s]() { })
+    len(t)
+}
+fn h(g: move fn()) needs { g } { g() }

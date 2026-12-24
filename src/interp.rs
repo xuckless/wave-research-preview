@@ -38,8 +38,8 @@ pub enum Value {
     /// A reference that turned out absent.
     Nothing,
     Fn(String),
-    /// Where the function around it keeps its locals, and the closure itself.
-    Closure(usize, *const Ex),
+    /// Where the function around it keeps its locals, the closure itself, and what was moved into it.
+    Closure(usize, *const Ex, Vec<Value>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -598,7 +598,10 @@ impl<'a> Interp<'a> {
                 self.bind(pattern, &p, *mode);
                 self.eval(body)?
             }
-            ExKind::Closure { .. } => Value::Closure(self.base, e),
+            ExKind::Closure { captures, .. } => {
+                let moved = captures.iter().filter(|c| c.0 == Mode::Move).map(|(_, i)| self.slots[self.base + i].take().expect("internal error: moved twice"));
+                Value::Closure(self.base, e, moved.collect())
+            }
             ExKind::Return(v) => {
                 let v = match v {
                     Some(v) => self.eval(v)?,
@@ -1152,9 +1155,9 @@ impl<'a> Interp<'a> {
 
     /// Calls a function held in a value.
     pub fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
-        let (base, closure) = match f {
+        let (base, closure, moved) = match f {
             Value::Fn(name) => return self.enter(self.fns[&("", name.as_str())], args),
-            Value::Closure(base, closure) => (*base, *closure),
+            Value::Closure(base, closure, moved) => (*base, *closure, moved.clone()),
             _ => unreachable!("only functions are called"),
         };
         // SAFETY: closures point into the program, which outlives the interpreter and never changes.
@@ -1163,7 +1166,7 @@ impl<'a> Interp<'a> {
         // It may be running already, further out, and that run keeps its own locals.
         let mine = base + locals.0..base + locals.1;
         let outer: Vec<Option<Value>> = self.slots[mine.clone()].iter_mut().map(Option::take).collect();
-        for (p, v) in params.iter().zip(args) {
+        for (p, v) in params.iter().zip(args.into_iter().chain(moved)) {
             self.slots[base + p] = Some(v);
         }
         let out = self.block(body);

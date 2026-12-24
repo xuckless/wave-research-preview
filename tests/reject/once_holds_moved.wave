@@ -1,0 +1,7 @@
+// E0312 g still reads n
+fn f() needs {} {
+    var n = 1
+    let g: move fn() needs {} = fn() { _ = n + 1 }
+    h(move g, mut n)
+}
+fn h(g: move fn(), n: mut i64) needs { g } { g() }

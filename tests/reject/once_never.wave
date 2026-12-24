@@ -1,0 +1,2 @@
+// E0402 what g holds would be lost
+fn f(g: move fn()) needs {} { }

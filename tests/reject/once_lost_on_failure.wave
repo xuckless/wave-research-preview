@@ -1,0 +1,6 @@
+// E0402 a failure leaves without running g
+type err = enum { bad }
+fn f(g: move fn(), c: bool) fails err needs { g } {
+    if c { fail bad }
+    g()
+}

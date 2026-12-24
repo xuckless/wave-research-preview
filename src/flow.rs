@@ -265,6 +265,11 @@ impl<'a> Walk<'a> {
         self.w.class_in(ty, self.generics)
     }
 
+    /// Whether dropping it is an error.
+    fn must_end(&self, ty: &Ty) -> bool {
+        self.class(ty) == Class::Linear || ty.runs_once()
+    }
+
     fn lends(&self) -> bool {
         self.sig.is_some_and(|s| s.kind == FnKind::Plain && s.lends.is_some()) && self.bodies.len() == 1
     }
@@ -430,7 +435,7 @@ impl<'a> Walk<'a> {
                 let pending = self.pending.len();
                 for p in parts {
                     self.value(p, false);
-                    if self.class(&p.ty) == Class::Linear {
+                    if self.must_end(&p.ty) {
                         self.pending.push(p.at);
                     }
                 }
@@ -440,6 +445,10 @@ impl<'a> Walk<'a> {
             ExKind::Move(a) => {
                 if let Some(p) = self.place(a) {
                     self.touch(&p, Access::Move, e.at);
+                    // A closure takes along what it captured.
+                    if self.class(&e.ty) == Class::View {
+                        return vec![Root::Place(p, false)];
+                    }
                 }
                 vec![]
             }
@@ -556,12 +565,15 @@ impl<'a> Walk<'a> {
                 let done = self.bodies.pop().unwrap();
                 self.state = before;
                 let mut used = done.used;
-                used.extend(captures.iter().map(|c| c.1));
+                used.extend(captures.iter().filter(|c| c.0 != Mode::Move).map(|c| c.1));
                 used.sort();
                 used.dedup();
                 // A closure within a closure uses what is outside both.
                 let around = self.bodies.last_mut().unwrap();
                 around.used.extend(used.iter().filter(|i| **i < around.first));
+                for (_, local) in captures.iter().filter(|c| c.0 == Mode::Move) {
+                    self.touch(&Place { local: *local, steps: vec![] }, Access::Move, e.at);
+                }
                 used.into_iter().map(|local| {
                     let mutable = captures.contains(&(Mode::Mut, local));
                     let place = Place { local, steps: vec![] };
@@ -614,8 +626,10 @@ impl<'a> Walk<'a> {
                 self.operands(e);
                 vec![]
             } else if *mode == Mode::Move {
-                self.value(e, false);
-                if self.class(&e.ty) == Class::Linear {
+                let changes = matches!(&e.ty, Ty::Fn(f) if f.mode == Mode::Mut && !f.pointer);
+                let found = if changes { self.lent(e, true) } else { self.value(e, false) };
+                self.hold(&found, e.at);
+                if self.must_end(&e.ty) {
                     self.pending.push(e.at);
                 }
                 vec![]
@@ -796,7 +810,7 @@ impl<'a> Walk<'a> {
 
     /// Ends the innermost scope. A reference that leaves it stands for its own roots from here on.
     fn close(&mut self, at: Span, leaving: &[Root]) -> Vec<Root> {
-        self.exit(Exit::Normal, self.scopes.len() - 1, leaving, at);
+        self.unwind(Exit::Normal, self.scopes.len() - 1, leaving, at);
         let ended = self.scopes.pop().unwrap().locals;
         let mut out = Vec::new();
         for root in leaving {
@@ -893,15 +907,22 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Simulates leaving every scope from `depth` inwards, with `leaving` still held.
+    /// Simulates leaving every scope from `depth` inwards, then carries on as if it had not happened.
     fn exit(&mut self, how: Exit, depth: usize, leaving: &[Root], at: Span) {
+        let state = self.state.clone();
+        self.unwind(how, depth, leaving, at);
+        self.state = state;
+    }
+
+    /// Ends every scope from `depth` inwards, with `leaving` still held.
+    fn unwind(&mut self, how: Exit, depth: usize, leaving: &[Root], at: Span) {
         if self.state.is_none() {
             return;
         }
         if let Some(lost) = self.pending.last().copied().filter(|_| how == Exit::Error || depth + 1 < self.scopes.len()) {
             self.say("E0405", at, "leaving here would lose a value that is already on its way into this call".into(), vec![(lost, "that value".into())], Some("do this step first, in its own `let`"));
         }
-        let (state, mark) = (self.state.clone(), self.holds.len());
+        let mark = self.holds.len();
         self.hold(leaving, at);
         for i in (depth..self.scopes.len()).rev() {
             let defers = std::mem::take(&mut self.scopes[i].defers);
@@ -915,14 +936,13 @@ impl<'a> Walk<'a> {
             for l in self.scopes[i].locals.clone() {
                 let local = &self.locals[l];
                 let live = self.state.as_ref().is_some_and(|s| s.moved[l].is_none());
-                if live && local.origin.owns() && self.class(&local.ty) == Class::Linear {
+                if live && local.origin.owns() && self.must_end(&local.ty) {
                     let (name, born) = (local.name.clone(), local.at);
                     self.leak(at, &format!("`{name}`"), vec![(born, format!("`{name}` is declared here"))]);
                 }
             }
         }
         self.holds.truncate(mark);
-        self.state = state;
     }
 
     /// Moving a value that an `errdefer` would use up switches that `errdefer` off.

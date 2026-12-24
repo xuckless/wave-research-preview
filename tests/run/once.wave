@@ -1,0 +1,65 @@
+// `move fn`: takes what it needs, and is called exactly once.
+import fs
+
+fn run(f: move fn() -> string) -> string needs { f } { f() }
+
+fn either(c: bool, f: move fn(string), g: move fn(string)) needs { f, g } {
+    if c {
+        f("f")
+        g("g")
+    } else {
+        g("g")
+        f("f")
+    }
+}
+
+fn later(f: move fn() -> string) -> string needs { f } {
+    let once: move fn() needs {} = fn() { }
+    once()
+    run(move f)
+}
+
+fn finish(f: move fn(), fast: bool) needs { f } {
+    defer f()
+    if fast { return }
+}
+
+test "a closure owns what is moved in" {
+    var s = "a"
+    let f: move fn() -> string needs { alloc } = fn[move s]() {
+        append(mut s, "!")
+        s
+    }
+    s = "b"
+    assert later(move f) == "a!" and s == "b"
+    let t = "c"
+    assert run(fn[move t]() { t }) == "c"
+}
+
+test "each is called once" {
+    var out = ""
+    let x = "1"
+    either(false, fn[mut out](s: string) { append(mut out, s) }, fn[move x](s: string) { _ = len(x) })
+    assert out == "f"
+    var n = 0
+    finish(fn[mut n]() { n += 1 }, true)
+    finish(fn[mut n]() { n += 1 }, false)
+    assert n == 2
+}
+
+fn close_later(f: move file) needs {} {
+    run_unit(fn[move f]() { fs.close(move f) })
+}
+
+fn run_unit(f: move fn()) needs { f } { f() }
+
+fn plain_too(f: fn()) needs { f } { run_unit(f) }
+
+fn closes(f: move file) needs {} { defer fs.close(move f) }
+
+fn closes_inside(f: move file) needs {} {
+    {
+        defer fs.close(move f)
+        _ = 1 + 1
+    }
+}

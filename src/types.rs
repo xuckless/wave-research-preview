@@ -451,6 +451,9 @@ impl World {
         let callable: Vec<&str> = h.params.iter().filter(|p| matches!(p.ty.kind, TypeKind::Fn(_))).map(|p| &p.name).chain(h.generics.iter().map(|g| &g.name)).map(|n| n.text.as_str()).collect();
         let ret = h.ret.as_ref().map_or_else(unit, |r| self.ty(&r.ty, &h.generics, diags));
         let lends = h.ret.as_ref().filter(|r| r.mutable || r.optional || !r.from.is_empty()).map(|r| (r.mutable, r.optional));
+        if matches!(&ret, Ty::Fn(f) if !f.pointer) {
+            diags.push(Diag::new("E0201", h.name.at, "a closure is only passed down, so no function returns one".into()));
+        }
         let from: Vec<Name> = h.ret.as_ref().map_or_else(Vec::new, |r| r.from.clone());
         if from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
             diags.push(Diag::new("E0301", h.name.at, format!("`{}` returns a reference, so it must say `from` which parameter", h.name.text)));
@@ -647,10 +650,15 @@ impl Ty {
         matches!(self, Ty::Named(n, _) if n == name)
     }
 
+    /// A `move fn`: it is called exactly once, on every path.
+    pub fn runs_once(&self) -> bool {
+        matches!(self, Ty::Fn(f) if f.mode == Mode::Move && !f.pointer)
+    }
+
     /// `f: mut fn(t)` reads as a mode, and it is also part of the function type.
     pub fn passed(self, mode: Mode) -> Ty {
         match self {
-            Ty::Fn(f) if mode != Mode::Read => Ty::Fn(Rc::new(FnTy { mode, ..(*f).clone() })),
+            Ty::Fn(f) if mode != Mode::Read && !f.pointer => Ty::Fn(Rc::new(FnTy { mode, ..(*f).clone() })),
             ty => ty,
         }
     }

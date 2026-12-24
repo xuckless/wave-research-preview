@@ -446,8 +446,8 @@ impl Cx<'_> {
                 }
                 let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
                 let origin = match value.lends(self.w) {
-                    Some(m) => Origin::Ref { mutable: m && *mutable },
-                    None => Origin::Owned { mutable: *mutable },
+                    Some(m) if !ty.runs_once() => Origin::Ref { mutable: m && *mutable },
+                    _ => Origin::Owned { mutable: *mutable },
                 };
                 StKind::Let(self.declare(name, ty, origin), value)
             }
@@ -649,7 +649,7 @@ impl Cx<'_> {
         match (got, want) {
             (Ty::Never, _) | (_, Ty::Never) => true,
             _ if got == want => true,
-            (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read),
+            (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read || w.mode == Mode::Move),
             (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if a[0] == args[0]),
             (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && w == "str" => true,
             (_, Ty::Named(w, args)) if w == "view" => *got == args[0],
@@ -711,7 +711,7 @@ impl Cx<'_> {
             ExKind::CatchBlock(_, _, body) => self.own_block(body),
             _ => {}
         }
-        if !matches!(self.w.class(&e.ty), Class::Owned | Class::Linear) {
+        if !matches!(self.w.class(&e.ty), Class::Owned | Class::Linear) && !e.ty.runs_once() {
             return;
         }
         let ExKind::Local(i) = e.kind else {
@@ -1350,7 +1350,10 @@ impl Cx<'_> {
             self.need(&name, at, &format!("calling `{name}`"));
         }
         if let ExKind::Call { callee, fails, .. } = &mut call.kind {
-            *callee = Callee::Value(Box::new(Ex { at: name_at, ty: ty.clone(), kind: ExKind::Local(i) }));
+            let held = Ex { at: name_at, ty: ty.clone(), kind: ExKind::Local(i) };
+            // The one call uses it up.
+            let held = if ty.runs_once() { Ex { at: name_at, ty: ty.clone(), kind: ExKind::Move(Box::new(held)) } } else { held };
+            *callee = Callee::Value(Box::new(held));
             let open = Ty::Param(name.clone());
             if self.frames[0].fails.contains(&open) {
                 fails.push(open);
@@ -1524,7 +1527,7 @@ impl Cx<'_> {
         }
         let i = sig.params.iter().position(|p| p.0 == like).unwrap();
         match args[i].as_ref() {
-            Some(Ex { ty: Ty::Fn(f), kind, .. }) => match (&f.needs, kind) {
+            Some(Ex { ty: Ty::Fn(f), kind, .. }) => match (&f.needs, if let ExKind::Move(e) = kind { &e.kind } else { kind }) {
                 (None, ExKind::Local(l)) => {
                     let name = self.locals[*l].name.clone();
                     let open = Ty::Param(name.clone());
@@ -1577,14 +1580,26 @@ impl Cx<'_> {
             };
             locals.push(self.declare(&p.name, ty, origin));
         }
+        // What is moved in belongs to the closure, under the same name.
+        for (_, i) in listed.iter().filter(|c| c.0 == Mode::Move) {
+            let Local { name, at, ty, origin } = self.locals[*i].clone();
+            if self.w.class(&ty) == Class::View {
+                self.say("E0201", at, format!("`{name}` is a `{ty}`, and a reference is never captured by `move`"));
+            } else if let Origin::Ref { .. } = origin {
+                self.say("E0213", at, format!("`{name}` is only lent here, so a closure cannot take it"));
+            }
+            self.locals.push(Local { name: name.clone(), at, ty, origin: Origin::Owned { mutable: true } });
+            locals.push(self.locals.len() - 1);
+            self.scopes.last_mut().unwrap().push((name, self.locals.len() - 1));
+        }
         let mut body = self.block(body, Some(&ret).filter(|r| **r != Ty::Never));
         self.own_block(&mut body);
         self.scopes.pop();
         let frame = self.frames.pop().unwrap();
-        let mutates = listed.iter().any(|c| c.0 == Mode::Mut);
+        let captures = |mode| listed.iter().any(|c| c.0 == mode);
         let ty = FnTy {
             pointer: false,
-            mode: if mutates { Mode::Mut } else { Mode::Read },
+            mode: [Mode::Move, Mode::Mut].into_iter().find(|m| captures(*m)).unwrap_or(Mode::Read),
             params: params.iter().zip(&locals).map(|(p, l)| (p.mode, self.locals[*l].ty.clone())).collect(),
             ret: if ret == Ty::Never { body.ty.clone() } else { ret },
             fails: frame.fails,
