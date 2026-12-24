@@ -1,0 +1,22 @@
+== echo, address,undefined
+1932 rounds, 49 MB compared; 64 sessions timed out, 32 silent and 32 deaf clients cut off, 128 clients cancelled
+101 operations cancelled in flight, 8 happened although they were called back; nothing left over
+frames in bytes: echo_loop 128, timed_echo 288, session 360, serve 240; a task adds 64
+== echo, thread
+1920 rounds, 49 MB compared; 64 sessions timed out, 32 silent and 32 deaf clients cut off, 128 clients cancelled
+75 operations cancelled in flight, 8 happened although they were called back; nothing left over
+frames in bytes: echo_loop 128, timed_echo 288, session 360, serve 240; a task adds 64
+== echo, planted bug 1
+ERROR: AddressSanitizer: heap-use-after-free on address 0x60f0000000a8
+== echo, planted bug 2
+ERROR: AddressSanitizer: heap-use-after-free on address 0x61600000e27c
+== echo, planted bug 3
+experiments/async/echo.c:328: live_blocks == 0 && live_fds == 0 && late_reads == 2 * i + 2
+== agree, planted bug 4
+seed 1: 16 events and error 2 against 16 and 2
+== agree, address,undefined
+2000 seeds, 62934 events, the same trace both ways: 1227 ended well, 176 failed, 597 timed out
+of 380 repeats with another order, 343 gave another trace
+== agree, thread
+2000 seeds, 62934 events, the same trace both ways: 1227 ended well, 176 failed, 597 timed out
+of 380 repeats with another order, 343 gave another trace
