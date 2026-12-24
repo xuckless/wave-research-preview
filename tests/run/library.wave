@@ -147,3 +147,15 @@ test "a failed save leaves nothing" {
     fs.close(move back)
     assert text == "hi"
 }
+
+const five: i64 = {
+    let a = 2
+    let b = 3
+    a + b
+}
+
+test "a constant has variables of its own" {
+    let a = 100
+    let r = five
+    assert a == 100 and r == 5
+}

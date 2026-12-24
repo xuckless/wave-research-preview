@@ -1,0 +1,7 @@
+// E0214 the rules for moves hold in a constant too.
+fn same(s: move string) -> string needs {} { s }
+
+const twice: bool = {
+    let s = "a"
+    same(move s) == same(move s)
+}

@@ -140,8 +140,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Const(name, _, value) => {
                 cx.open(&name.text, &[], unit(), None, vec![], vec![]);
                 let value = cx.owned_as(value, &w.consts[&name.text]);
-                cx.close();
-                p.consts.push((name.text.clone(), value));
+                p.consts.push((name.text.clone(), cx.close(), value));
             }
             ItemKind::Fn(f) => {
                 let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();

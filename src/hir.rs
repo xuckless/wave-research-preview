@@ -161,7 +161,7 @@ pub enum Pat {
 #[derive(Debug, Default)]
 pub struct Program {
     pub fns: Vec<Func>,
-    pub consts: Vec<(String, Ex)>,
+    pub consts: Vec<(String, Vec<Local>, Ex)>,
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
     pub invariants: Vec<(String, Vec<Local>, Ex)>,

@@ -110,8 +110,8 @@ pub fn check(w: &World, p: &Program) -> Vec<Diag> {
         let all = f.requires.iter().chain(&f.ensures).chain(f.examples.iter().map(|e| &e.value));
         all.map(|e| (&f.name, &f.sig.generics[..], &f.locals, e))
     });
-    let invariants = p.invariants.iter().map(|(name, locals, e)| (name, &[][..], locals, e));
-    let alone = clauses.chain(invariants).flat_map(|(def, generics, locals, e)| {
+    let others = p.invariants.iter().chain(&p.consts).map(|(name, locals, e)| (name, &[][..], locals, e));
+    let alone = clauses.chain(others).flat_map(|(def, generics, locals, e)| {
         let mut walk = Walk::new(w, generics, locals, def.clone());
         walk.value(e, false);
         walk.diags
