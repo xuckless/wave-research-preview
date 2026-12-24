@@ -21,7 +21,7 @@ Wave (working name) is a programming language for agents to write and people to 
 cargo test                          # everything
 cargo run -- check FILE             # check, then run its examples and tests
 cargo run -- run FILE [ARGS]        # check, then run main
-python3 tools/parse.py SPEC.md examples/*.src
+python3 tools/parse.py SPEC.md examples/*.wave
 ```
 
 ## Scope of 0.1
@@ -43,7 +43,7 @@ never half-built.
 
 ## Tests
 
-- A test is a `.src` file or a table row. No throwaway tests.
+- A test is a `.wave` file or a table row. No throwaway tests.
 - Every rule has one program it accepts and one it rejects.
 - Never lock in a bug. If an expectation looks odd, fix the code.
 - Say plainly what is proved, what is tested and what is neither.
