@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
-JOBS = 4
+JOBS = 3
 INPUTS = ["0", "1", "2", "3", "7"]
 
 HEAD = """import term
@@ -34,14 +34,74 @@ fn risky(n: i64) -> string fails e1 needs { alloc } { if n % 3 == 1 { fail bad("
     if n % 5 == 4 { fail odd(n) }
     "ok{n}" }
 fn slot(v: mut vec[string]) -> mut string? from v needs {} { if len(v) == 0 { none } else { some(mut v[0]) } }
+access fn whole(r: mut rec) -> mut rec from r needs { alloc } { defer append(mut r.name, "$")
+    let kept = "{r.n}"
+    yield mut r
+    if len(r.name) < 99 { append(mut r.name, kept) } }
+access fn tag(r: mut rec) -> mut string? from r needs { alloc } { if len(r.tags) == 0 { return none }
+    with mut w = whole(mut r) { yield some(mut w.tags[0]) }
+    r.n = r.n +% 1 }
+access fn sure(n: i64, s: str) -> str from s fails e1 needs { alloc } { let got = try risky(n)
+    yield s[0..len(s) * (len(got) & 1)] }
+iter fn stirred(r: mut rec) -> mut string from r needs { alloc } { defer append(mut r.name, "~")
+    for i in 0..len(r.tags) { yield mut r.tags[i]
+        r.n = r.n +% i } }
+iter fn rising(n: i64, s: str) -> string fails e1 needs { alloc } { let whole = "{s}!"
+    for i in 0..n % 5 { let part = try risky(n + i)
+        yield "{part}{whole}" } }
+iter fn nest(n: i64) -> i64 needs {} { yield n
+    if n > 0 { for x in nest(n - 1) { yield x
+            if x == 2 { return } } } }
+iter fn joined(n: i64, s: str) -> string fails e1 needs { alloc } { for p in try rising(n, s) { for k in nest(n % 3) { if k == 1 { continue }
+            yield "{p}{k}" } } }
+fn stocked(a: str, n: i64) -> buf[string] needs { alloc } { var b = buf.new[string](n % 4 + 2)
+    for i in 0..n % 3 { push(mut b, "{a}{i}") }
+    move b }
+interface thing { fn size(t: self) -> i64 needs {}
+    fn poke(t: mut self, s: str) needs { alloc }
+    fn title(t: self) -> str from t needs {}
+    fn part(t: mut self) -> mut i64 from t needs {}
+    fn attempt(t: self, n: i64) -> string fails e1 | e2 needs { alloc }
+    fn finish(t: move self) -> string needs { alloc } }
+type heap = struct { inner: vec[dyn[thing]], n: i64 }
+impl thing for rec { fn size(t: rec) -> i64 needs {} { t.n +% len(t.name) }
+    fn poke(t: mut rec, s: str) needs { alloc } { append(mut t.name, s) }
+    fn title(t: rec) -> str from t needs {} { t.name }
+    fn part(t: mut rec) -> mut i64 from t needs {} { mut t.n }
+    fn attempt(t: rec, n: i64) -> string fails e1 needs { alloc } { "{try risky(n)}{t.name}" }
+    fn finish(t: move rec) -> string needs { alloc } { let rec(name, n, tags) = move t
+        "{name}{n}{tags}" } }
+impl thing for i64 { fn size(t: i64) -> i64 needs {} { t }
+    fn poke(t: mut i64, s: str) needs {} { t = t +% len(s) }
+    fn title(t: i64) -> str from t needs {} { "number" }
+    fn part(t: mut i64) -> mut i64 from t needs {} { mut t }
+    fn attempt(t: i64, n: i64) -> string needs { alloc } { "{t}{n}" }
+    fn finish(t: move i64) -> string needs { alloc } { "{t}" } }
+impl thing for heap { fn size(t: heap) -> i64 needs {} { var sum = t.n
+        for x in t.inner { sum = sum +% size(x) }
+        sum }
+    fn poke(t: mut heap, s: str) needs { alloc } { for mut x in t.inner { poke(mut x, s) } }
+    fn title(t: heap) -> str from t needs {} { if len(t.inner) == 0 { "heap" } else { title(t.inner[0]) } }
+    fn part(t: mut heap) -> mut i64 from t needs {} { mut t.n }
+    fn attempt(t: heap, n: i64) -> string fails e2 needs { alloc } { if n % 4 == 3 { fail worse }
+        "h{n}" }
+    fn finish(t: move heap) -> string needs { alloc } { let heap(inner, n) = move t
+        "{len(inner)}{n}" } }
+fn nested(x: move dyn[thing], y: move dyn[thing], n: i64) -> dyn[thing] needs { alloc } { var v = vec.new[dyn[thing]]()
+    push(mut v, move x)
+    push(mut v, move y)
+    dyn[thing](heap(inner: move v, n: n)) }
+fn once(f: move fn(i64) -> string, n: i64) -> string needs { f } { if n % 2 == 0 { f(n) } else { once(move f, n - 1) } }
 """
 # What to write when an expression has grown long enough.
 LEAF = {"i64": "n", "u8": "9", "bool": "true", "dot": "dot(x: n, at: [1, 2, 3])", "option[i64]": "some(n)", "string": '"s"', "kind": "empty",
         "rec": 'rec(name: "r", n: n, tags: vec.new[string]())', "vec[string]": 'many("m", n)', "vec[i64]": "vec.new[i64]()", "option[string]": "none",
-        "map[string, rec]": "map.new[string, rec]()", "array[string, 2]": '["x", "y"]', "result[rec, string]": 'err("no")'}
+        "map[string, rec]": "map.new[string, rec]()", "array[string, 2]": '["x", "y"]', "result[rec, string]": 'err("no")',
+        "buf[string]": 'stocked("b", n)', "blob": 'blob.new(bytes("b"))', "dyn[thing]": "dyn[thing](n)"}
 COPY = ["i64", "u8", "bool", "dot", "option[i64]"]
-OWNED = ["string", "rec", "kind", "vec[string]", "vec[i64]", "option[string]", "map[string, rec]", "array[string, 2]", "result[rec, string]"]
-SHOWN = [t for t in COPY + OWNED if not t.startswith("map")]
+OWNED = ["string", "rec", "kind", "vec[string]", "vec[i64]", "option[string]", "map[string, rec]", "array[string, 2]", "result[rec, string]", "buf[string]", "blob",
+         "dyn[thing]"]
+SHOWN = [t for t in COPY + OWNED if not t.startswith(("map", "dyn", "buf"))]
 
 
 class Var:
@@ -64,6 +124,12 @@ class Gen:
 
     def pick(self, ty, mutable=False):
         return self.r.choice(got) if (got := [v for v in self.vars if v.live and v.ty == ty and (v.mutable or not mutable)]) else None
+
+    def have(self, ty):
+        """A variable to change, made when there is none."""
+        if not self.pick(ty, True):
+            self.declare(ty, self.own(ty), True)
+        return self.pick(ty, True)
 
     def shown(self, e):
         """Text cannot be written inside the braces of text."""
@@ -97,7 +163,7 @@ class Gen:
         if k == 0:
             return f"({self.cond()} {r.choice(['and', 'or'])} {self.cond()})"
         if k == 1:
-            t = r.choice(["string", "rec", "kind", "dot", "vec[string]"])
+            t = r.choice(["string", "rec", "kind", "dot", "vec[string]", "blob"])
             return f"{self.look(t)} {r.choice(['==', '!=', '<', '>='])} {self.look(t)}"
         if k == 2 and (v := self.pick("bool")):
             return f"not {v.name}"
@@ -158,6 +224,14 @@ class Gen:
             return f"[{self.own('string', 1)}, {self.own('string', 1)}]"
         if ty.startswith("result"):
             return r.choice([f"ok({self.own('rec', 1)})", f"err({self.own('string', 1)})"])
+        if ty == "buf[string]":
+            return f"stocked({self.look('string', 1)}, {r.randrange(9)})"
+        if ty == "blob":
+            return f"blob.new(bytes({self.look('string', 1)}))"
+        if ty == "dyn[thing]":
+            if d and r.random() < .3:
+                return f"nested({self.own(ty, d - 1)}, {self.own(ty, d - 1)}, {self.num(0)})"
+            return r.choice([f"dyn[thing]({self.own('rec', 1)})", f"dyn[thing]({self.num(1)})"])
         return "map.new[string, rec]()"
 
     # ---- statements
@@ -222,7 +296,7 @@ class Gen:
         self.say(f"note(mut log, {self.shown(self.num(1))})")
 
     def attempt(self):
-        r, k = self.r, self.r.randrange(23)
+        r, k = self.r, self.r.randrange(36)
         if k < 5 or self.depth > 3:
             ty = r.choice(COPY + OWNED)
             return self.declare(ty, self.own(ty))
@@ -316,6 +390,69 @@ class Gen:
             v.live = False
             a = self.fresh()
             return self.say(f"match move {v.name} {{ ok({a}) => eat(mut log, {a}.n), err({a}) => eat(mut log, move {a}) }}")
+
+        if k in (23, 24):
+            v = self.have("rec")
+            x, v.live = self.fresh(), False
+            gone = self.pick("string")
+            if k == 23 and gone and gone.owned and gone.depth == self.depth and not self.lent and r.random() < .3:
+                gone.live = False
+                self.say(f"with mut {x} = whole(mut {v.name}) {{ {x}.name = move {gone.name} }}")
+            elif k == 23:
+                self.lending(f"with mut {x} = whole(mut {v.name}) {{", [Var(x, "rec", True, self.depth + 1, False)], 2)
+            else:
+                self.lending(f"with mut {x} = tag(mut {v.name}) {{", [Var(x, "string", True, self.depth + 1, False)], 2, ' else { note(mut log, "none") }')
+            v.live = True
+            return
+        if k == 25 and (v := self.pick("string")):
+            x = self.fresh()
+            return self.lending(f"with {x} = try sure({self.num(0)}, {v.name}) {{", [], 2)
+        if k in (26, 27, 28):
+            x, m, v, self.loop = self.fresh(), self.loop, self.have("rec") if k == 26 else None, 1
+            if v:
+                v.live = False
+                self.lending(f"for mut {x} in stirred(mut {v.name}) {{", [Var(x, "string", True, self.depth + 1, False)], 2)
+                v.live = True
+            elif r.random() < .3:
+                self.lending(f"for {x} in nest({self.num(0)} & 3) {{", [Var(x, "i64", False, self.depth + 1)], 2)
+            else:
+                call = f"{r.choice(['rising', 'joined'])}({r.randrange(9)}, \"s\")"
+                if r.random() < .5:
+                    call = f"try {call}"
+                else:
+                    self.loop = m
+                    call += f" catch {x}e {{ return {self.own(self.ret, 1)} }}" if not self.lent else f" catch {x}e {{ fail worse }}"
+                    self.loop = 1
+                self.lending(f"for {x} in {call} {{", [Var(x, "string", False, self.depth + 1, False)], 2)
+            self.loop = m
+            return
+        if k == 29:
+            v = self.have("buf[string]")
+            b, a = v.name, self.fresh()
+            return self.say(r.choice([f"if len({b}) < cap({b}) {{ push(mut {b}, {self.own_but(v, 'string')}) }}", f"if len({b}) > 0 {{ eat(mut log, pop(mut {b})) }}",
+                                      f"if len({b}) > 1 {{ swap(mut {b}, 0, 1) }}", f"if len({b}) > 1 {{ with mut {a}, mut {a}b = pair(mut {b}, 0, n & 1) {{ append(mut {a}, {a}b) }} else {{ }} }}",
+                                      f'for mut {a} in {b} {{ append(mut {a}, "?") }}']))
+        if k == 30:
+            v = self.have("vec[string]")
+            a = self.fresh()
+            return self.say(r.choice([f'with mut {a}, mut {a}b = split(mut {v.name}, {r.choice(["0", f"len({v.name})", f"len({v.name}) / 2", "n"])}) {{ if len({a}) > 0 and len({a}b) > 0 {{ append(mut {a}[0], {a}b[0]) }} }}',
+                                      f'for mut {a} in chunks(mut {v.name}, {r.choice(["1", "2", "9223372036854775807", "n"])}) {{ append(mut {a}[0], "c")\n        if len({a}) > 1 {{ {r.choice(["break", "continue"])} }} }}']))
+        if k == 31 and not self.lent and (v := self.pick(r.choice(["vec[string]", "buf[string]", "array[string, 2]"]))) and v.owned and v.depth == self.depth:
+            v.live = False
+            a = self.fresh()
+            return self.say(f"drain(move {v.name}, fn({a}: move string) {{ _ = len({a}) }})")
+        if k in (32, 33):
+            v = self.have("dyn[thing]")
+            a = self.fresh()
+            return self.say(r.choice([f"poke(mut {v.name}, {self.look('string', 1)})", f'note(mut log, "{{size({v.name})}}{{title({v.name})}}")', f"with mut {a} = part(mut {v.name}) {{ {a} = {a} +% 1 }}",
+                                      f'note(mut log, "{{catch attempt({v.name}, n)}}")', f"eat(mut log, try attempt({v.name}, {r.randrange(9)}))", f"eat(mut log, finish(copy {v.name}))"]))
+        if k == 34 and not self.lent and (v := self.pick("dyn[thing]")) and v.owned and v.depth == self.depth:
+            v.live = False
+            return self.say(f"eat(mut log, finish(move {v.name}))")
+        if k == 35 and (v := self.pick(r.choice(["string", "rec", "blob"]))) and v.owned and v.depth == self.depth and not self.lent:
+            v.live = False
+            a = self.fresh()
+            return self.say(f'eat(mut log, once(fn[move {v.name}]({a}: i64) {{ "{{{v.name}}}{{{a}}}{{n}}" }}, {r.randrange(4)}))')
 
     def own_but(self, v, ty):
         """A value to put into `v`, made without it."""
