@@ -63,3 +63,6 @@ test "old keeps what is moved in" {
     let a = 1
     assert joined("ab", "c") == "abc" and a + twelve == 13
 }
+
+// The invariant says nothing about the version, so it may be lent.
+fn version(a: mut account) -> mut i64 from a needs {} { mut a.version }

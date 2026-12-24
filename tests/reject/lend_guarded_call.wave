@@ -1,0 +1,10 @@
+// E0606 the part inside a guarded field is guarded too
+type book = struct { prices: map[string, i64] }
+    invariant len(prices) >= 0
+fn price(b: mut book, key: str) -> mut i64? from b needs { alloc } {
+    with mut whole = b { find_mut(mut whole.prices, key) }
+}
+fn find_mut(m: mut map[string, i64], key: str) -> mut i64? from m needs { alloc } {
+    if not contains(m, key) { return none }
+    some(mut entry(mut m, key, 0))
+}

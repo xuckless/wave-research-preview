@@ -7,6 +7,7 @@ use crate::ast::{Generic, Mode, Span};
 use crate::diag::Diag;
 use crate::hir::*;
 use crate::types::{Class, Sig, Ty, World};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -91,37 +92,53 @@ struct Walk<'a> {
     bodies: Vec<Body>,
     /// Linear operands already evaluated and not yet handed over.
     pending: Vec<Span>,
+    /// The fields that each type's invariants mention.
+    guarded: &'a Guarded,
     /// Locals below this are only read here: a clause may not change what it describes.
     fixed: usize,
     diags: Vec<Diag>,
 }
 
+type Guarded = HashMap<String, Vec<usize>>;
+
+fn guarded(p: &Program) -> Guarded {
+    let mut out = Guarded::new();
+    for (name, _, e) in &p.invariants {
+        let fields = out.entry(name.clone()).or_default();
+        // Local 0 is the whole value, and its fields follow.
+        e.walk(&mut |x| if let ExKind::Local(i) = x.kind { fields.push(i - 1) });
+    }
+    out
+}
+
 pub fn check(w: &World, p: &Program) -> Vec<Diag> {
     let mut out = Vec::new();
+    let guarded = &guarded(p);
     for f in &p.fns {
-        out.extend(Walk { changes: f.changes.as_deref(), ..Walk::new(w, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) }.body(&f.body));
-        let clause = |e, gone| Walk { fixed: f.result + 1, ..Walk::new(w, &f.name, &f.sig.generics, &f.locals, None) }.clause(e, gone);
+        out.extend(Walk { changes: f.changes.as_deref(), ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) }.body(&f.body));
+        let clause = |e, gone| Walk { fixed: f.result + 1, ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None) }.clause(e, gone);
         let moved: Vec<usize> = (0..f.result).filter(|i| f.sig.params[*i].1 == Mode::Move).collect();
         out.extend(f.requires.iter().chain(f.examples.iter().map(|e| &e.value)).flat_map(|e| clause(e, &[])));
         out.extend(f.ensures.iter().flat_map(|e| clause(e, &moved)));
     }
     for (name, _, locals, body) in &p.tests {
-        out.extend(Walk::new(w, &format!("test \"{name}\""), &[], locals, None).body(body));
+        out.extend(Walk::new(w, guarded, &format!("test \"{name}\""), &[], locals, None).body(body));
     }
     for ((name, e), locals) in p.consts.iter().zip(&p.const_locals) {
-        out.extend(Walk::new(w, name, &[], locals, None).clause(e, &[]));
+        out.extend(Walk::new(w, guarded, name, &[], locals, None).clause(e, &[]));
     }
     for (name, locals, e) in &p.invariants {
         let fields = w.fields(&locals[0].ty).map_or(0, |f| f.len());
-        out.extend(Walk { fixed: 1 + fields, ..Walk::new(w, name, &w.types[name].generics, locals, None) }.clause(e, &[]));
+        out.extend(Walk { fixed: 1 + fields, ..Walk::new(w, guarded, name, &w.types[name].generics, locals, None) }.clause(e, &[]));
     }
     out
 }
 
 impl<'a> Walk<'a> {
-    fn new(w: &'a World, def: &str, generics: &'a [Generic], locals: &'a [Local], sig: Option<&'a Sig>) -> Walk<'a> {
+    fn new(w: &'a World, guarded: &'a Guarded, def: &str, generics: &'a [Generic], locals: &'a [Local], sig: Option<&'a Sig>) -> Walk<'a> {
         Walk {
             w,
+            guarded,
             generics,
             locals,
             sig,
@@ -668,7 +685,9 @@ impl<'a> Walk<'a> {
         let mut out = Vec::new();
         for root in leaving {
             match root {
-                Root::Place(p, _) if ended.contains(&p.local) => {
+                Root::Place(p, mutable) if ended.contains(&p.local) => {
+                    // What the name stands for has no fields of its own to check any more.
+                    self.unguarded(p, *mutable, at);
                     if self.locals[p.local].origin.owns() && self.class(&self.locals[p.local].ty) != Class::View {
                         self.outlives(p, at);
                     }
@@ -699,7 +718,10 @@ impl<'a> Walk<'a> {
                     self.say("E0303", at, "this refers into a value that ends with the statement".into(), vec![(born, "the value without a name".into())], None);
                     continue;
                 }
-                Root::Place(p, _) => p,
+                Root::Place(p, mutable) => {
+                    self.unguarded(&p, mutable, at);
+                    p
+                }
             };
             let Some(sig) = self.sig else { continue };
             if let Some((name, mode, _)) = sig.params.get(p.local) {
@@ -714,6 +736,27 @@ impl<'a> Walk<'a> {
             } else {
                 todo.extend(self.roots[p.local].clone());
             }
+        }
+    }
+
+    /// A caller that could change this field would leave the invariant unchecked.
+    fn unguarded(&mut self, p: &Place, mutable: bool, at: Span) {
+        if !(mutable && self.lends() && self.sig.is_some_and(|s| matches!(s.lends, Some((true, _))))) {
+            return;
+        }
+        let mut ty = self.locals[p.local].ty.clone();
+        for step in &p.steps {
+            let Ty::Named(name, args) = crate::check::peel(&ty).clone() else { return };
+            ty = match step {
+                Step::Element => args.last().cloned().unwrap_or(Ty::Never),
+                Step::Field(i) => {
+                    let field = self.w.fields(crate::check::peel(&ty)).unwrap().swap_remove(*i);
+                    if self.guarded.get(&name).is_some_and(|g| g.contains(i)) {
+                        self.say("E0606", at, format!("an invariant of `{name}` mentions `{}`, so a plain function cannot lend it as `mut`", field.0), vec![], Some("make it an `access fn`: the invariant is checked when the caller's block ends"));
+                    }
+                    field.1
+                }
+            };
         }
     }
 

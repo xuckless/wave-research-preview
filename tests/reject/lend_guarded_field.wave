@@ -1,0 +1,6 @@
+// E0606 the caller could make cents negative, and nobody would check
+type account = struct { cents: i64, notes: vec[string] }
+    invariant cents >= 0
+fn cents(list: mut vec[account]) -> mut i64 from list needs {} {
+    with mut a = list[0] { mut a.cents }
+}
