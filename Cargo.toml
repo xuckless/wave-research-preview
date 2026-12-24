@@ -3,6 +3,7 @@ name = "wave"
 version = "0.1.0"
 edition = "2024"
 description = "Checker and interpreter for the Wave language, version 0.1"
+license = "MIT"
 publish = false
 
 # The interpreter runs the tests, and is ten times slower without this.

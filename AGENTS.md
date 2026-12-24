@@ -30,10 +30,10 @@ python3 tools/mutate.py              # switches off each check in turn; every on
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
 ```
 
-## Scope of 0.1
+## Scope
 
-The table "Version 0.1" in `SPEC.md` decides. A feature listed under "Later" is reported as `E0001 not in 0.1`,
-never half-built.
+`SPEC.md`, section "Roadmap", decides which version holds a feature. One of a later version is reported as
+`E0001 not in 0.1`, never half-built.
 
 ## Code style
 
