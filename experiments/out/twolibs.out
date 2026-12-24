@@ -1,0 +1,2 @@
+plain archives:      a 1 2, b 3: SHARED
+one object, private: a 1 2, b 1: separate

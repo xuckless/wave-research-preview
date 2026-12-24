@@ -1,0 +1,35 @@
+# VTA call graph
+bbolt     loadErrors=0 public=313 private=235 (no effect 49%) noPublicCaller=1 planted=1538 hidden=613 (39.9%) hiddenInPure=36.1% hops p50/p90=1/3 privateClausesToEdit p50/p90=5/39 | io.fs 39% io.net 0% io.proc 28% io.env 73% time 50% rand 30% io.std 58% par 58%
+caddy     loadErrors=0 public=1373 private=865 (no effect 56%) noPublicCaller=43 planted=4326 hidden=3445 (79.6%) hiddenInPure=79.2% hops p50/p90=1/2 privateClausesToEdit p50/p90=1/3 | io.fs 79% io.net 80% io.proc 80% io.env 80% time 79% rand 80% io.std 80% par 79%
+cli       loadErrors=0 public=2253 private=1717 (no effect 44%) noPublicCaller=44 planted=8127 hidden=5837 (71.8%) hiddenInPure=70.7% hops p50/p90=1/2 privateClausesToEdit p50/p90=1/4 | io.fs 77% io.net 73% io.proc 72% io.env 75% time 72% rand 67% io.std 76% par 67%
+fzf       loadErrors=0 public=297 private=446 (no effect 75%) noPublicCaller=10 planted=3130 hidden=1444 (46.1%) hiddenInPure=45.1% hops p50/p90=2/3 privateClausesToEdit p50/p90=4/40 | io.fs 61% io.net 44% io.proc 55% io.env 54% time 53% rand 0% io.std 59% par 49%
+glow      loadErrors=0 public=28 private=133 (no effect 57%) noPublicCaller=19 planted=786 hidden=455 (57.9%) hiddenInPure=58.3% hops p50/p90=2/4 privateClausesToEdit p50/p90=2/9 | io.fs 80% io.net 40% io.proc 60% io.env 82% time 80% rand 61% io.std 68% par 11%
+lazygit   loadErrors=0 public=3143 private=2459 (no effect 37%) noPublicCaller=375 planted=7498 hidden=5893 (78.6%) hiddenInPure=78.2% hops p50/p90=1/2 privateClausesToEdit p50/p90=1/4 | io.fs 80% io.net 78% io.proc 78% io.env 79% time 78% rand 78% io.std 79% par 78%
+rclone    loadErrors=0 public=5855 private=3642 (no effect 41%) noPublicCaller=212 planted=13190 hidden=10649 (80.7%) hiddenInPure=81.7% hops p50/p90=1/2 privateClausesToEdit p50/p90=1/4 | io.fs 82% io.net 79% io.proc 81% io.env 80% time 83% rand 80% io.std 81% par 79%
+restic    loadErrors=0 public=1207 private=741 (no effect 38%) noPublicCaller=19 planted=3346 hidden=1854 (55.4%) hiddenInPure=50.5% hops p50/p90=1/2 privateClausesToEdit p50/p90=1/5 | io.fs 60% io.net 49% io.proc 52% io.env 51% time 59% rand 56% io.std 69% par 51%
+task      loadErrors=0 public=554 private=221 (no effect 48%) noPublicCaller=14 planted=1160 hidden=730 (62.9%) hiddenInPure=63.5% hops p50/p90=1/3 privateClausesToEdit p50/p90=1/3 | io.fs 73% io.net 56% io.proc 70% io.env 70% time 67% rand 59% io.std 69% par 44%
+yq        loadErrors=0 public=276 private=591 (no effect 62%) noPublicCaller=9 planted=3709 hidden=1382 (37.3%) hiddenInPure=41.1% hops p50/p90=2/4 privateClausesToEdit p50/p90=4/122 | io.fs 65% io.net 0% io.proc 50% io.env 64% time 49% rand 50% io.std 51% par 0%
+
+# direct calls only (DIRECT=1)
+bbolt     loadErrors=0 public=313 private=235 (no effect 69%) noPublicCaller=79 planted=1218 hidden=183 (15.0%) hiddenInPure=12.8% hops p50/p90=1/3 privateClausesToEdit p50/p90=6/30 | io.fs 23% io.net 0% io.proc 0% io.env 34% time 28% rand 0% io.std 1% par 37%
+caddy     loadErrors=0 public=1373 private=865 (no effect 70%) noPublicCaller=260 planted=4512 hidden=1037 (23.0%) hiddenInPure=23.3% hops p50/p90=1/3 privateClausesToEdit p50/p90=2/10 | io.fs 28% io.net 33% io.proc 2% io.env 11% time 37% rand 33% io.std 20% par 23%
+cli       loadErrors=0 public=2253 private=1717 (no effect 56%) noPublicCaller=1056 planted=4877 hidden=886 (18.2%) hiddenInPure=17.3% hops p50/p90=1/2 privateClausesToEdit p50/p90=2/10 | io.fs 27% io.net 25% io.proc 23% io.env 29% time 19% rand 3% io.std 14% par 9%
+fzf       loadErrors=0 public=297 private=446 (no effect 82%) noPublicCaller=131 planted=2438 hidden=621 (25.5%) hiddenInPure=24.0% hops p50/p90=2/3 privateClausesToEdit p50/p90=3/24 | io.fs 41% io.net 13% io.proc 32% io.env 42% time 38% rand 0% io.std 10% par 31%
+glow      loadErrors=0 public=28 private=133 (no effect 67%) noPublicCaller=23 planted=838 hidden=207 (24.7%) hiddenInPure=23.8% hops p50/p90=2/4 privateClausesToEdit p50/p90=3/10 | io.fs 47% io.net 0% io.proc 34% io.env 47% time 68% rand 0% io.std 3% par 9%
+lazygit   loadErrors=0 public=3143 private=2459 (no effect 67%) noPublicCaller=1094 planted=10159 hidden=1513 (14.9%) hiddenInPure=15.6% hops p50/p90=1/3 privateClausesToEdit p50/p90=3/16 | io.fs 18% io.net 3% io.proc 3% io.env 40% time 43% rand 0% io.std 8% par 14%
+rclone    loadErrors=0 public=5855 private=3642 (no effect 53%) noPublicCaller=674 planted=20717 hidden=4264 (20.6%) hiddenInPure=26.2% hops p50/p90=1/2 privateClausesToEdit p50/p90=2/11 | io.fs 24% io.net 10% io.proc 15% io.env 7% time 63% rand 10% io.std 11% par 49%
+restic    loadErrors=0 public=1207 private=741 (no effect 55%) noPublicCaller=251 planted=3588 hidden=645 (18.0%) hiddenInPure=17.3% hops p50/p90=1/2 privateClausesToEdit p50/p90=2/11 | io.fs 23% io.net 3% io.proc 13% io.env 13% time 20% rand 9% io.std 58% par 14%
+task      loadErrors=0 public=554 private=221 (no effect 68%) noPublicCaller=41 planted=1327 hidden=313 (23.6%) hiddenInPure=23.2% hops p50/p90=1/3 privateClausesToEdit p50/p90=2/8 | io.fs 46% io.net 3% io.proc 24% io.env 45% time 35% rand 16% io.std 22% par 7%
+yq        loadErrors=0 public=276 private=591 (no effect 93%) noPublicCaller=315 planted=2184 hidden=69 (3.2%) hiddenInPure=3.2% hops p50/p90=2/4 privateClausesToEdit p50/p90=4/11 | io.fs 5% io.net 0% io.proc 0% io.env 18% time 0% rand 3% io.std 0% par 0%
+
+# commits
+bbolt eeed89eccab9a8ebfe00e5f6f18d5bbce20148e5
+caddy 5e8b49ad6fd12e6509f48b92b66b8c1416917f09
+cli 0c8853fe5d5b5ec65e967daaf026b1f8ea130771
+fzf 9438a918fbdefe05b1ead1fcfe598d906c3011f1
+glow 6ede681f674bf55802295860dd53cd43cdbfb50e
+lazygit cd7033881ce9bd7e6892216aac212ca6885f1158
+rclone 8c7410122f23cd2f6e4681e5b5a3891a264b9b0a
+restic a4733a779dc65b22b04209b407595dcca00a3881
+task 8de77aa19d57a0640e9e7117d436d9639f37ba01
+yq 288edd1a3834cf865c3b8047a8476056739864fb

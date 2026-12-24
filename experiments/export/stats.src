@@ -1,0 +1,25 @@
+type stats_err = copy enum { empty, too_long } derives eq
+
+type point = extern struct { x: f64, y: f64 }
+
+type counter = struct { total: i64, calls: i64 }
+
+pub extern fn add(a: i64, b: i64) -> i64 needs {} { a + b }
+
+pub extern fn mean(v: slice[f64]) -> f64 fails stats_err needs {} {
+    if len(v) == 0 { fail empty }
+    sum(v) / f64(len(v))
+}
+
+pub extern fn shift(p: mut point, by: point) needs {} {
+    p.x += by.x
+    p.y += by.y
+}
+
+pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0, calls: 0) }
+
+pub extern fn counter_add(c: mut counter, n: i64) -> i64 needs {} {
+    c.total += n
+    c.calls += 1
+    c.total
+}

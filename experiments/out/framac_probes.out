@@ -1,0 +1,19 @@
+('missing precondition', 'sum', {'tries': 'trap', 'ex': ''}, 'caught', 'WP unproved 2 of 12')
+('missing precondition', 'number', {'tries': 'trap', 'ex': ''}, 'caught', 'WP unproved 2 of 22')
+('unmentioned change', 'withdraw', {'tries': '', 'ex': ''}, 'ok', 'WP unproved 1 of 10')
+('unmentioned change', 'has', {'tries': '', 'ex': ''}, 'ok', 'WP unproved 2 of 19')
+('no loop hints', 'skip_spaces', 'WP proves 2 of 6')
+('no loop hints', 'end_of_text', 'WP proves 3 of 7')
+('no loop hints', 'has', 'WP proves 4 of 9')
+('no loop hints', 'erase', 'WP proves 7 of 14')
+('no loop hints', 'lower_bound', 'WP proves 5 of 12')
+('no loop hints', 'insert_sorted', 'WP proves 5 of 13')
+('no loop hints', 'sum', 'WP proves 2 of 7')
+('no loop hints', 'max_of', 'WP proves 4 of 9')
+('no loop hints', 'number', 'WP proves 6 of 13')
+('no loop hints', 'reverse', 'WP proves 5 of 11')
+('no loop hints', 'is_sorted', 'WP proves 4 of 11')
+exact clause: original ok, misses 1 of 18 real bugs, rejects 0 harmless changes
+['lower_bound', ('C', 10.6), ('release', 14.1), ('audit', 1103.2), ('e-acsl', ['1116074.5', '1117300.5', '1103758.5'])]
+['sum', ('C', 315.3), ('release', 447.5), ('audit', 453.0), ('e-acsl', ['2612810.0', '2030319.0', '2031660.5'])]
+['clamp', ('C', 1.9), ('release', 4.1), ('audit', 4.3), ('e-acsl', ['309.3', '308.2', '307.6'])]

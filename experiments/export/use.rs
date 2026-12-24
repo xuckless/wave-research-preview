@@ -1,0 +1,3 @@
+#[repr(C)] pub struct Counter { _p: [u8; 0] }
+extern "C" { fn stats_mean(v: *const f64, n: i64, out: *mut f64) -> i32; fn stats_counter_new() -> *mut Counter; fn stats_counter_add(c: *mut Counter, n: i64) -> i64; fn stats_counter_free(c: *mut Counter); }
+fn main() { let v = [1.0, 2.0, 6.0]; let mut m = 0.0; let ok = unsafe { let a = stats_mean(v.as_ptr(), 3, &mut m) == 0 && m == 3.0 && stats_mean(v.as_ptr(), 0, &mut m) == 1; let c = stats_counter_new(); stats_counter_add(c, 5); let b = stats_counter_add(c, 7) == 12; stats_counter_free(c); a && b }; println!("{}", if ok { "ok" } else { "WRONG" }); std::process::exit(!ok as i32) }

@@ -1,0 +1,29 @@
+== experiments/dafny/plain.dfy
+programs 1, fully proved 0 (0%)
+  overflow, integer range     82 of    86  95.3%
+  postcondition               21 of    34  61.8%
+  index and range             18 of    23  78.3%
+  termination                 16 of    16  100.0%
+  null                         6 of     6  100.0%
+  precondition at a call       4 of     4  100.0%
+  division by zero             4 of     4  100.0%
+== experiments/dafny/annotated.dfy
+programs 1, fully proved 1 (100%)
+  overflow, integer range     99 of    99  100.0%
+  index and range             44 of    44  100.0%
+  postcondition               37 of    37  100.0%
+  termination                 21 of    21  100.0%
+  null                         8 of     8  100.0%
+  precondition at a call       6 of     6  100.0%
+  division by zero             4 of     4  100.0%
+== DafnyBench, hints removed, method bodies
+programs 654, fully proved 201 (31%)
+  with a loop: 38 of 473; without: 163 of 181
+  postcondition             3158 of  4023  78.5%
+  precondition at a call    2795 of  2863  97.6%
+  null                      2650 of  2650  100.0%
+  index and range           2103 of  2273  92.5%
+  termination               1294 of  1388  93.2%
+  overflow, integer range    998 of  1004  99.4%
+  division by zero           186 of   186  100.0%
+0cd28feed9cd0179b07fdb9d002f8c39063658e4

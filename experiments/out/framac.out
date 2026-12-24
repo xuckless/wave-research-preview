@@ -1,0 +1,72 @@
+                                   n contracts  examples      wave     eacsl        wp
+ALL             real             175       144       149       170       135       156
+ALL             harmless          13         0         0         0         0         3
+withdraw        real               2         2         2         2         2         2
+clamp           real               4         4         4         4         4         4
+clamp           harmless           2         0         0         0         0         0
+skip_spaces     real              10         7         9        10         7         8
+end_of_text     real              12         8        10        11         8         9
+has             real               9         8         8         9         8         8
+erase           real              20        18        16        19        18        18
+table_size      real               3         3         3         3         3         3
+saturating_add  real              17        15         9        16        16        17
+saturating_add  harmless           6         0         0         0         0         0
+lower_bound     real              14        14        12        14        14        14
+lower_bound     harmless           1         0         0         0         0         0
+insert_sorted   real              17        17        15        17        17        17
+insert_sorted   harmless           1         0         0         0         0         1
+sum             real               7         2         7         7         2         4
+max_of          real               8         8         7         8         8         8
+max_of          harmless           2         0         0         0         0         1
+average         real               5         3         5         5         3         3
+number          real              18         7        15        16         7        13
+reverse         real              15        15        13        15         5        15
+reverse         harmless           1         0         0         0         0         1
+is_sorted       real              14        13        14        14        13        13
+
+real bugs that contracts (same inputs) and E-ACSL disagree on, or that WP or Wave misses
+  skip_spaces    < -> > @100                                            wave=-/example eacsl=ok wp_unproved=0
+  skip_spaces    == -> != @112                                          wave=-/example eacsl=ok wp_unproved=0
+  end_of_text    > -> < @96                                             wave=-/example eacsl=ok wp_unproved=0
+  end_of_text    == -> != @112                                          wave=-/example eacsl=ok wp_unproved=0
+  end_of_text    0 -> 1 @98                                             wave=-/- eacsl=ok wp_unproved=0
+  has            1 -> 2 @198                                            wave=-/example eacsl=ok wp_unproved=0
+  erase          v[i] = v[n - 1]; -> ; @256                             wave=-/example eacsl=ok wp_unproved=0
+  erase          v[n - 1] = t; -> ; @279                                wave=-/- eacsl=ok wp_unproved=0
+  saturating_add - -> + @114                                            wave=-/- eacsl=caught wp_unproved=1
+  sum            < -> > @162                                            wave=-/example eacsl=ok wp_unproved=0
+  sum            + -> - @178                                            wave=-/example eacsl=ok wp_unproved=0
+  sum            t = t + v[i]; -> ; @172                                wave=-/example eacsl=ok wp_unproved=0
+  average        2 -> 3 @25                                             wave=-/example eacsl=ok wp_unproved=0
+  average        2 -> 1 @25                                             wave=-/example eacsl=ok wp_unproved=0
+  number         < -> > @209                                            wave=-/example eacsl=ok wp_unproved=0
+  number         <= -> < @236                                           wave=-/- eacsl=ok wp_unproved=0
+  number         >= -> > @221                                           wave=-/- eacsl=ok wp_unproved=0
+  number         10 -> 9 @303                                           wave=-/example eacsl=ok wp_unproved=0
+  number         t = t * 10 + (s[i] - '0'); -> ; @291                   wave=-/example eacsl=ok wp_unproved=0
+  reverse        0 -> 1 @13                                             wave=audit/example eacsl=ok wp_unproved=1
+  reverse        1 -> 2 @31                                             wave=audit/example eacsl=ok wp_unproved=1
+  reverse        1 -> 2 @438                                            wave=audit/- eacsl=ok wp_unproved=1
+  reverse        1 -> 0 @438                                            wave=audit/example eacsl=ok wp_unproved=1
+  reverse        1 -> 2 @453                                            wave=audit/- eacsl=ok wp_unproved=1
+  reverse        1 -> 0 @453                                            wave=audit/example eacsl=ok wp_unproved=1
+  reverse        v[i] = v[j]; -> ; @395                                 wave=audit/example eacsl=ok wp_unproved=1
+  reverse        v[j] = t; -> ; @412                                    wave=audit/example eacsl=ok wp_unproved=1
+  reverse        i = i + 1; -> ; @426                                   wave=audit/example eacsl=ok wp_unproved=1
+  reverse        j = j - 1; -> ; @441                                   wave=audit/example eacsl=ok wp_unproved=1
+  is_sorted      1 -> 2 @263                                            wave=-/example eacsl=ok wp_unproved=0
+
+harmless changes that WP rejects:
+  clamp          < -> <= @10                                            wave=-/- eacsl=ok wp_unproved=0
+  clamp          > -> >= @35                                            wave=-/- eacsl=ok wp_unproved=0
+  saturating_add < -> <= @82                                            wave=-/- eacsl=ok wp_unproved=0
+  saturating_add < -> <= @91                                            wave=-/- eacsl=ok wp_unproved=0
+  saturating_add > -> >= @10                                            wave=-/- eacsl=ok wp_unproved=0
+  saturating_add > -> >= @19                                            wave=-/- eacsl=ok wp_unproved=0
+  saturating_add 0 -> 1 @84                                             wave=-/- eacsl=ok wp_unproved=0
+  saturating_add 1 -> 0 @116                                            wave=-/- eacsl=ok wp_unproved=0
+  lower_bound    2 -> 3 @298                                            wave=-/- eacsl=ok wp_unproved=0
+  insert_sorted  > -> >= @528                                           wave=-/- eacsl=ok wp_unproved=2
+  max_of         > -> >= @264                                           wave=-/- eacsl=ok wp_unproved=0
+  max_of         1 -> 0 @236                                            wave=-/- eacsl=ok wp_unproved=1
+  reverse        < -> <= @369                                           wave=-/- eacsl=ok wp_unproved=1

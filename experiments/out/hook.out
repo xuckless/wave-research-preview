@@ -1,0 +1,10 @@
+plain:   made 1000000 dropped 1000000 ran 7981682 refused 10464417 torn 0 wrong 0
+address: made 200000 dropped 200000 ran 1339503 refused 1830736 torn 0 wrong 0
+thread:  made 60000 dropped 60000 ran 510518 refused 591053 torn 0 wrong 0 reports: 0
+bug 1: exit 1 made 60000 dropped 60000 ran 416335 refused 495566 torn 0 wrong 47573
+bug 2: exit 134 ERROR: AddressSanitizer: heap-use-after-free
+bug 3: exit 134 
+bug 4: exit 134 
+display: 300 teardowns, 387 callbacks ran, 0 still running after stop and close, 0 refused, 0 saw freed state
+raw pointer 1.83 ns
+hook 11.40 ns

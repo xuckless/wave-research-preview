@@ -1,0 +1,45 @@
+== 
+kernels.c:27:61:  width: 2, interleaved count: 4
+kernels.c:34:5:  width: 2, interleaved count: 4
+kernels.c:41:92:  width: 4, interleaved count: 4
+kernels.c:46:5:  width: 4, interleaved count: 4
+kernels.c:51:68:  width: 16, interleaved count: 2
+kernels.c:54:94:  width: 16, interleaved count: 4
+kernels.c:57:84:  width: 2, interleaved count: 4
+kernels.c:62:3:  width: 2, interleaved count: 4
+kernels.c:67:108:  width: 2, interleaved count: 4
+kernels.c:77:71:  width: 2, interleaved count: 4
+kernels.c:94:59:  width: 2, interleaved count: 1
+kernels.c:95:59:  width: 2, interleaved count: 1
+== -target x86_64-apple-macos13 -march=x86-64
+kernels.c:27:61:  width: 2, interleaved count: 2
+kernels.c:34:5:  width: 2, interleaved count: 2
+kernels.c:41:92:  width: 4, interleaved count: 2
+kernels.c:46:5:  width: 4, interleaved count: 2
+kernels.c:51:68:  width: 4, interleaved count: 2
+kernels.c:54:94:  width: 8, interleaved count: 2
+kernels.c:62:3:  width: 2, interleaved count: 2
+kernels.c:67:108:  width: 2, interleaved count: 2
+kernels.c:77:71:  width: 2, interleaved count: 2
+== -target x86_64-apple-macos13 -march=x86-64-v3
+kernels.c:27:61:  width: 4, interleaved count: 4
+kernels.c:34:5:  width: 4, interleaved count: 4
+kernels.c:41:92:  width: 8, interleaved count: 4
+kernels.c:46:5:  width: 8, interleaved count: 4
+kernels.c:51:68:  width: 4, interleaved count: 4
+kernels.c:54:94:  width: 16, interleaved count: 4
+kernels.c:62:3:  width: 4, interleaved count: 4
+kernels.c:67:108:  width: 4, interleaved count: 4
+kernels.c:77:71:  width: 4, interleaved count: 4
+== -target x86_64-apple-macos13 -march=x86-64-v4 -mprefer-vector-width=512
+kernels.c:27:61:  width: 8, interleaved count: 4
+kernels.c:34:5:  width: 8, interleaved count: 4
+kernels.c:41:92:  width: 16, interleaved count: 4
+kernels.c:46:5:  width: 16, interleaved count: 4
+kernels.c:51:68:  width: 8, interleaved count: 4
+kernels.c:54:94:  width: 32, interleaved count: 4
+kernels.c:62:3:  width: 8, interleaved count: 4
+kernels.c:67:108:  width: 8, interleaved count: 4
+kernels.c:77:71:  width: 8, interleaved count: 4
+kernels.c:94:59:  width: 8, interleaved count: 1
+kernels.c:95:59:  width: 8, interleaved count: 1

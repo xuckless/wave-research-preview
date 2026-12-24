@@ -1,0 +1,10 @@
+Apple clang version 21.0.0 (clang-2100.5.3.3)
+go version go1.27.2 darwin/arm64
+separate object:
+scalar call 0.87 ns   struct by pointer 3.64 ns   (99999999500000000 1)
+shared library:
+scalar call 1.18 ns   struct by pointer 3.63 ns   (99999999500000000 1)
+same Clang, ThinLTO:
+scalar call 0.59 ns   struct by pointer 1.07 ns   (99999999500000000 1)
+Go:
+cgo call 23.56 ns   plain Go call 0.87 ns   (999999950000000 999999950000000)

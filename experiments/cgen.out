@@ -1,0 +1,9 @@
+-O0  2000 fns/unit      1 units    0.42 s
+-O0   250 fns/unit      8 units    0.10 s
+-O0    50 fns/unit     40 units    0.23 s
+-O0    10 fns/unit    200 units    0.82 s
+-O0     1 fns/unit   2000 units    7.36 s
+-O2  2000 fns/unit      1 units    3.71 s
+-O2   250 fns/unit      8 units    0.44 s
+-O2    50 fns/unit     40 units    0.57 s
+-O2    10 fns/unit    200 units    1.23 s

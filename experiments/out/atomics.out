@@ -1,0 +1,10 @@
+load, relaxed                                  0.30 ns
+load, sequentially consistent                  0.30 ns
+store, relaxed                                 0.29 ns
+store, sequentially consistent                 0.29 ns
+add, relaxed                                   1.98 ns
+add, sequentially consistent                   3.84 ns
+4 threads, one shared counter                109.99 ns per add per thread
+4 threads, own counters side by side         109.87 ns per add per thread
+4 threads, own counters 128 bytes apart        4.08 ns per add per thread
+4 threads, one mutex                          76.01 ns per add per thread

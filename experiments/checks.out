@@ -1,0 +1,22 @@
+-- sum of 8M i64
+plain                           1.185 ms
+overflow trap                   2.528 ms
+poll every iteration            2.761 ms
+poll every 1024                 1.053 ms
+overflow+poll each              3.605 ms
+overflow+poll every 1024        2.615 ms
+-- same, 16K elements in cache, x512
+plain                           0.616 ms
+overflow trap                   2.535 ms
+poll every iteration            2.713 ms
+poll every 1024                 0.659 ms
+overflow+poll each              3.599 ms
+overflow+poll every 1024        2.597 ms
+-- random-order list walk, 4000 nodes (ptr 16 B, store 8 B, pool 16 B)
+pointer x500                    1.715 ms
+store id, 4 B x500              3.613 ms
+generational handle, 8 B x500    3.829 ms
+-- random-order list walk, 4000000 nodes (ptr 16 B, store 8 B, pool 16 B)
+pointer                       301.763 ms
+store id, 4 B                 130.441 ms
+generational handle, 8 B      303.609 ms

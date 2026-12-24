@@ -1,0 +1,12 @@
+c      ok   call to plain C 0.88 ns, call to the export 0.87 ns
+lto    ok   call to plain C 0.29 ns, call to the export 0.29 ns
+cpp    ok   call to plain C 0.87 ns, call to the export 0.86 ns
+rs     ok
+swift  ok
+go     ok
+python ok
+exported symbols:
+_stats_add _stats_counter_add _stats_counter_free _stats_counter_new _stats_mean _stats_shift 
+trap:
+wave trap: integer overflow
+exit 134

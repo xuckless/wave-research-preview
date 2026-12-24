@@ -1,0 +1,25 @@
+off=access_from seed=7 {'tried': 424831, 'programs': 39573, 'runs': 158172, 'out of fuel': 3244, 'faulty programs': 42} faulty: 42
+off=closure_first seed=7 {'tried': 418405, 'programs': 39625, 'runs': 158330, 'out of fuel': 3197, 'faulty programs': 60} faulty: 60
+off=defer_free seed=7 {'tried': 414577, 'programs': 39603, 'runs': 158204, 'out of fuel': 3325, 'faulty programs': 73} faulty: 73
+off=fields_apart seed=7 {'tried': 390915, 'programs': 39684, 'runs': 156106, 'faulty programs': 919, 'out of fuel': 3487} faulty: 919
+off=first_arm seed=7 {'tried': 420303, 'programs': 39597, 'runs': 158308, 'out of fuel': 3216, 'faulty programs': 33} faulty: 33
+off=iter_escape seed=7 {'tried': 425099, 'programs': 39572, 'runs': 158285, 'out of fuel': 3216, 'faulty programs': 1} faulty: 1
+off=late_holds seed=7 {'tried': 418530, 'programs': 39606, 'runs': 157782, 'out of fuel': 3399, 'faulty programs': 219} faulty: 219
+off=match_free seed=7 {'tried': 416099, 'programs': 39610, 'runs': 158069, 'out of fuel': 3270, 'faulty programs': 127} faulty: 127
+off=no_leave seed=7 {'tried': 400348, 'programs': 39756, 'runs': 158755, 'out of fuel': 3312, 'faulty programs': 94} faulty: 94
+off=none seed=11 {'tried': 1328320, 'programs': 123706, 'runs': 494824, 'out of fuel': 9969} faulty: 0
+  programs containing: {'call': 72804, 'if': 14239, 'match': 29988, 'clos': 36517, 'temp': 5427, 'let': 45684, 'defer': 25006, 'return': 28577, 'with': 12871, 'for': 12895}
+off=none seed=12 {'tried': 1332153, 'programs': 123706, 'runs': 494824, 'out of fuel': 10198} faulty: 0
+  programs containing: {'call': 72696, 'if': 14301, 'match': 30144, 'clos': 36385, 'temp': 5438, 'let': 45585, 'defer': 25228, 'return': 28608, 'with': 12853, 'for': 12926}
+off=none seed=13 {'tried': 1328599, 'programs': 123666, 'runs': 494664, 'out of fuel': 10092} faulty: 0
+  programs containing: {'call': 72650, 'if': 14288, 'match': 30103, 'clos': 36366, 'temp': 5402, 'let': 45462, 'defer': 25181, 'return': 28803, 'with': 12778, 'for': 12864}
+off=none seed=14 {'tried': 1330837, 'programs': 123680, 'runs': 494720, 'out of fuel': 10250} faulty: 0
+  programs containing: {'call': 72891, 'if': 14200, 'match': 30371, 'clos': 36357, 'temp': 5513, 'let': 45779, 'defer': 25226, 'return': 28778, 'with': 12890, 'for': 12938}
+off=none seed=15 {'tried': 1332159, 'programs': 123643, 'runs': 494572, 'out of fuel': 10233} faulty: 0
+  programs containing: {'call': 72841, 'if': 14243, 'match': 30008, 'clos': 36294, 'temp': 5569, 'let': 45433, 'defer': 24865, 'return': 28705, 'with': 12670, 'for': 13193}
+off=none seed=16 {'tried': 1333891, 'programs': 123663, 'runs': 494652, 'out of fuel': 10336} faulty: 0
+  programs containing: {'call': 72766, 'if': 14154, 'match': 30318, 'clos': 36275, 'temp': 5467, 'let': 45475, 'defer': 25159, 'return': 28744, 'with': 12971, 'for': 12912}
+off=own_leaves seed=7 {'tried': 348736, 'programs': 39887, 'runs': 158346, 'out of fuel': 3240, 'faulty programs': 441} faulty: 441
+off=place_twice seed=7 {'tried': 405583, 'programs': 39663, 'runs': 156759, 'faulty programs': 641, 'out of fuel': 3288} faulty: 641
+off=temp_let seed=7 {'tried': 412255, 'programs': 39631, 'runs': 158017, 'faulty programs': 174, 'out of fuel': 3278} faulty: 174
+off=trust_from seed=7 {'tried': 356641, 'programs': 39929, 'runs': 159692, 'out of fuel': 3223, 'faulty programs': 8} faulty: 8
