@@ -312,7 +312,11 @@ impl Walk<'_> {
                 self.holds.truncate(mark);
                 vec![]
             }
-            ExKind::Call { callee, args, .. } => self.call(callee, args, e.at),
+            ExKind::Call { callee, args, .. } => {
+                let roots = self.call(callee, args, e.at);
+                // A small value is read out at once, so nothing is left to hold.
+                if reference || self.class(&e.ty) != Class::Copy { roots } else { vec![] }
+            }
             ExKind::Try(call) => {
                 let roots = self.value(call, lend);
                 self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);

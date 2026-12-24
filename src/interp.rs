@@ -361,7 +361,7 @@ impl<'a> Interp<'a> {
             self.keys(e, &mut keys)?;
             return self.resolve(e, &mut keys.into_iter());
         }
-        let v = self.eval(e)?;
+        let v = self.reach(e)?;
         Ok(self.keep(v))
     }
 
@@ -382,7 +382,15 @@ impl<'a> Interp<'a> {
 
     // ---- expressions
 
+    /// A small value that a call lends is read at once, before anything can change it.
     fn eval(&mut self, e: &Ex) -> Run<Value> {
+        let v = self.reach(e)?;
+        let read = matches!(e.kind, ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..)) && self.w.class(&e.ty) == Class::Copy;
+        Ok(if read { self.own(v) } else { v })
+    }
+
+    /// Like `eval`, and keeps what a call lends as a reference.
+    fn reach(&mut self, e: &Ex) -> Run<Value> {
         self.steps_left -= 1;
         if self.steps_left == 0 {
             return self.trap(e.at, format!("still running after {CHECK_STEPS} steps"));
@@ -591,7 +599,7 @@ impl<'a> Interp<'a> {
         if Self::is_place(e) {
             return Ok(Some(vec![self.lent(e)?]));
         }
-        match self.eval(e)? {
+        match self.reach(e)? {
             Value::Nothing if has_else => Ok(None),
             Value::Nothing => self.trap(e.at, "`pair` was given the same element twice".into()),
             Value::Two(a, b) => Ok(Some(vec![a, b])),
@@ -822,7 +830,7 @@ impl<'a> Interp<'a> {
         let mark = self.slots.len();
         match &s.kind {
             StKind::Let(i, e) => {
-                let v = self.eval(e)?;
+                let v = self.reach(e)?;
                 let reference = matches!(v, Value::Ref(_)) && self.w.class(&e.ty) == Class::View || e.lends(self.w).is_some();
                 self.slots[self.base + i] = Some(if reference { v } else { self.own(v) });
                 if reference {

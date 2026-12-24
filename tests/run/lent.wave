@@ -1,0 +1,34 @@
+// What calls lend: it is read, passed on and changed in place, and never taken.
+type person = struct { name: string, age: i64 }
+
+fn name_of(p: person) -> string from p needs {} { p.name }
+
+fn age_of(p: mut person) -> mut i64 from p needs {} { mut p.age }
+
+fn same_age(p: mut person) -> mut i64 from p needs {} { mut age_of(mut p) }
+
+fn read_out(p: mut person) -> i64 needs {} {
+    defer p.age = 0
+    age_of(mut p) + 0
+}
+
+test "a lent place is changed where it is" {
+    var p = person(name: "Ann", age: 1)
+    with mut a = same_age(mut p) { a = 5 }
+    assert p.age == 5
+    assert read_out(mut p) == 5 and p.age == 0
+    let n = name_of(p)
+    let mine = copy name_of(p)
+    assert n == mine
+}
+
+fn named(m: map[string, i64], other: map[string, i64]) -> i64? from m, other needs {} {
+    if len(m) > 0 { return lookup(m, "a") }
+    lookup(other, "a")
+}
+
+test "what may be absent is passed on" {
+    var m = map.new[string, i64]()
+    with n = named(m, m) { assert false } else { insert(mut m, "a", 3) }
+    with n = named(m, m) { assert n == 3 } else { assert false }
+}

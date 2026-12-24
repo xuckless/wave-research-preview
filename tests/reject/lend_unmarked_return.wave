@@ -1,0 +1,6 @@
+// E0210 the early result is lent to be read
+fn first(m: map[string, i64]) -> i64? from m needs {} { lookup(m, "a") }
+fn f(m: mut map[string, i64]) -> mut i64? from m needs {} {
+    if len(m) > 0 { return first(m) }
+    none
+}

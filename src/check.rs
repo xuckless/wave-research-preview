@@ -307,8 +307,10 @@ impl Cx<'_> {
         self.frame().needs = mine;
         self.frame().fails = fails;
         let mut body = self.block(&f.body, Some(&ret));
-        if sig.lends.is_none() {
-            self.own_block(&mut body);
+        match sig.lends {
+            None => self.own_block(&mut body),
+            Some((true, _)) => body.value.iter().for_each(|v| self.lent_mut(v)),
+            Some((false, _)) => {}
         }
         Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, result, examples, changes, body }
     }
@@ -415,17 +417,16 @@ impl Cx<'_> {
         let leave = |kind| StKind::Do(Ex { at: s.at, ty: Ty::Never, kind });
         let kind = match &s.kind {
             StmtKind::Let { mutable, name, ty, value } => {
-                let value = match ty {
+                let mut value = match ty {
                     Some(t) => {
                         let ty = self.w.ty(t, &self.generics, &mut self.diags);
-                        self.owned_as(value, &ty)
+                        self.stored_as(value, &ty)
                     }
-                    None => {
-                        let mut e = self.expr(value, None);
-                        self.own(&mut e, false);
-                        e
-                    }
+                    None => self.expr(value, None),
                 };
+                if value.lends(self.w).is_none() {
+                    self.own(&mut value, false);
+                }
                 if value.ty.is("unit") || value.ty.is("range") || value.ty.is("maybe") || value.ty.is("two") {
                     let how = if value.ty.is("unit") { "this gives nothing to name" } else { "this can only be opened by `with` or `for`" };
                     self.say("E0114", value.at, how.into());
@@ -450,7 +451,9 @@ impl Cx<'_> {
             }
             StmtKind::Assign { op: None, place: Expr { kind: ExprKind::Name(n), .. }, value } if n == "_" => {
                 let mut e = self.expr(value, None);
-                self.own(&mut e, false);
+                if e.lends(self.w).is_none() {
+                    self.own(&mut e, false);
+                }
                 StKind::Discard(e)
             }
             StmtKind::Assign { op, place, value } => {
@@ -488,8 +491,10 @@ impl Cx<'_> {
                     }
                     Some(e) => {
                         let mut e = self.expr_as(e, &ret);
-                        if lends.is_none() {
-                            self.own(&mut e, true);
+                        match lends {
+                            None => self.own(&mut e, true),
+                            Some((true, _)) => self.lent_mut(&e),
+                            Some((false, _)) => {}
                         }
                         Some(Box::new(e))
                     }
@@ -609,12 +614,18 @@ impl Cx<'_> {
         if self.fit(&e.ty, want, e.at) { e } else { Ex { ty: Ty::Never, ..e } }
     }
 
-    /// Like `expr_as`, for a value that is stored: no implicit view, and a named value must be moved or copied.
-    fn owned_as(&mut self, e: &Expr, want: &Ty) -> Ex {
-        let mut e = self.expr_as(e, want);
+    /// Like `expr_as`, for a value that is stored: no implicit view.
+    fn stored_as(&mut self, e: &Expr, want: &Ty) -> Ex {
+        let e = self.expr_as(e, want);
         if e.ty != Ty::Never && e.ty != *want && self.w.class(want) != Class::View && !want.is("one_of") {
             self.say("E0110", e.at, format!("expected `{want}`, found `{}`", e.ty));
         }
+        e
+    }
+
+    /// The same for a new owner: a named value must be moved or copied.
+    fn owned_as(&mut self, e: &Expr, want: &Ty) -> Ex {
+        let mut e = self.stored_as(e, want);
         self.own(&mut e, false);
         e
     }
@@ -639,7 +650,7 @@ impl Cx<'_> {
             return;
         }
         let ExKind::Local(i) = e.kind else {
-            if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) {
+            if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) || e.lends(self.w).is_some() {
                 let d = self.say("E0212", e.at, format!("a `{}` cannot be taken out of where it is stored", e.ty));
                 d.fix = Some("`copy` it, lend it with `with x = … { }`, or swap it out with `replace`".into());
             }
@@ -658,6 +669,16 @@ impl Cx<'_> {
             Origin::Ref { .. } => {
                 let name = self.locals[i].name.clone();
                 self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away")).fix = Some(format!("`copy {name}`, or take the parameter by `move`"));
+            }
+        }
+    }
+
+    /// Checks that every value a function may end with is written as a `mut` place.
+    fn lent_mut(&mut self, e: &Ex) {
+        for e in e.tails() {
+            let passed_on = e.ty.is("maybe") && e.lends(self.w) == Some(true);
+            if e.ty != Ty::Never && !passed_on && !matches!(e.kind, ExKind::MutRef(_) | ExKind::SomeRef(_) | ExKind::NoRef) {
+                self.say("E0210", e.at, "this function lends its result to be changed, so say so".into()).fix = Some("write `mut` in front".into());
             }
         }
     }
@@ -1289,6 +1310,11 @@ impl Cx<'_> {
             }
         }
         let ret = sig.ret.with(&fresh);
+        // `t?` is wanted as `maybe[t]`, and only a call that may lend nothing gives one.
+        let want = match want {
+            Some(Ty::Named(n, of)) if n == "maybe" => matches!(sig.lends, Some((_, true))).then(|| &of[0]),
+            want => want,
+        };
         if let Some(want) = want {
             solve(&ret, want, &mut solved);
         }

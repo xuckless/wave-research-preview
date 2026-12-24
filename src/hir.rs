@@ -177,6 +177,20 @@ impl Ex {
         }
     }
 
+    /// The expressions this one may take its value from: the ends of its branches, or itself.
+    pub fn tails(&self) -> Vec<&Ex> {
+        fn end(b: &Block) -> Vec<&Ex> {
+            b.value.iter().flat_map(|v| v.tails()).collect()
+        }
+        match &self.kind {
+            ExKind::Block(b) => end(b),
+            ExKind::If(_, then, other) => end(then).into_iter().chain(other.iter().flat_map(|o| o.tails())).collect(),
+            ExKind::Match { arms, .. } => arms.iter().flat_map(|a| a.body.tails()).collect(),
+            ExKind::With { body, other, .. } => end(body).into_iter().chain(other.iter().flat_map(end)).collect(),
+            _ => vec![self],
+        }
+    }
+
     pub fn walk(&self, f: &mut dyn FnMut(&Ex)) {
         f(self);
         let mut parts: Vec<&Ex> = Vec::new();
