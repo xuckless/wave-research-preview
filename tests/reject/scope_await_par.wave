@@ -1,0 +1,5 @@
+// E0001 0.2 uses one core
+import fs
+fn f(paths: slice[string]) fails fs_err needs { suspend, io.fs.read, par } {
+    await par for path in paths { _ = try await fs.size(path) }
+}

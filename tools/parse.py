@@ -224,9 +224,10 @@ class Parser:
         if self.opt("assert"): return ("assert", self.expr())
         if self.opt("fail"): return ("fail", self.expr())
         if self.opt("mut"): return ("mut", self.expr())
+        wait = self.at("await") and self.t[self.i + 1][1] == "par" and self.adv()[1]
         par = self.opt("par")
         if par or self.at("for"):
-            self.eat("for"); b = self.binds(); self.eat("in"); return ("for", par, b, self.expr(), self.block())
+            self.eat("for"); b = self.binds(); self.eat("in"); return ("for", wait, par, b, self.expr(), self.block())
         if self.opt("while"): return ("while", self.expr(), self.block())
         e = self.expr()
         if self.at(*ASSIGN): return ("assign", self.adv()[1], e, self.expr())

@@ -233,6 +233,14 @@ pub struct Stmt {
     pub kind: StmtKind,
 }
 
+/// How a `for` runs its items: in turn, on every core, or on every core where each may wait.
+#[derive(Clone, Copy, Debug)]
+pub enum Across {
+    Turn,
+    Par,
+    AwaitPar,
+}
+
 #[derive(Clone, Debug)]
 pub enum StmtKind {
     Let { mutable: bool, name: Name, ty: Option<Type>, value: Expr },
@@ -245,7 +253,7 @@ pub enum StmtKind {
     Fail(Expr),
     Yield(bool, Expr),
     Assert(Expr),
-    For { par: bool, binds: Vec<Bind>, seq: Expr, body: Block },
+    For { across: Across, binds: Vec<Bind>, seq: Expr, body: Block },
     While(Expr, Block),
     MutRef(Expr),
     Expr(Expr),

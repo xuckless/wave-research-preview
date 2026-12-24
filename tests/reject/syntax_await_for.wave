@@ -1,0 +1,2 @@
+// E0002 only a par for is awaited as a whole
+fn f(v: slice[i64]) needs { suspend } { await for x in v { } }

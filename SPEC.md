@@ -185,7 +185,7 @@ access fn balance(a: mut account) -> mut i64 from a needs {} {
 - A reference from an iterator with a `mut` parameter may not leave its loop, or the block that declares it. The iterator's `defer`s may still change what it points into.
 - An `iter fn` may not take a linear value by `move`, since it may never be stepped. Stepping needs every effect of the `iter fn`.
 - The result of an `access fn`, of `lock` or of `reserve` can be opened only by `with`. No reference derived from it may leave that block, even by `return`.
-- `yield` is not allowed inside a `lock` or `nursery` block. The caller's block would run with the lock held or in the wrong cancellation scope.
+- `yield` is not allowed inside a `lock` or `nursery` block, or in the body of a `par for`. The caller's block would run with the lock held, in the wrong cancellation scope or on another thread.
 
 ```lang
 iter fn nodes(t: store[node_id, node], root: node_id) -> node from t needs { alloc } {
@@ -357,7 +357,7 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 |---|---|
 | `alloc` | Allocate heap memory |
 | `suspend` | Pause at an `await`, and be cancelled there |
-| `par` | Run tasks on other threads, or touch an atomic |
+| `par` | Use other cores with `par for`, or touch an atomic |
 | `lock` | Take a mutex |
 | `io.fs.read`, `io.fs.write` | Open or examine what a path names; create, replace or delete it |
 | `io.net.connect`, `io.net.listen` | Open connections; listen for them and accept them |
@@ -505,6 +505,27 @@ fn scale(v: mut slice[f32], k: f32) needs { par } {
 ```
 
 The body may read anything outside it and mutate only its own item. The item sequence must come from a runtime iterator that lends disjoint pieces. While it waits, the caller runs only items of its own loop, and finishes them itself if no worker is free, so a `par for` under a lock cannot deadlock.
+
+A `par for` whose body waits is written `await par for`, and needs `suspend` as well as `par`.
+
+```lang
+fn hits(paths: slice[string], word: str, out: sender[string])
+    fails fs_err | closed
+    needs { suspend, par, io.fs.read, alloc }
+{
+    await par for path in paths {
+        let text = try await load(path)
+        if contains(text, word) {
+            with slot = try await reserve(out) { put(move slot, copy path) }
+        }
+    }
+}
+```
+
+- Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
+- Items begin in order. One that waits for a later one may wait for ever.
+- `break` and `return` out of the body of either form are errors. `continue` ends the item.
+- The first failure in a body ends the loop: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. Cancelling the caller of an `await par for` cancels its items in the same way.
 
 ### Shared types
 
@@ -1064,7 +1085,7 @@ stmt     = ( "let" | "var" ) name ( [ ":" type ] | "(" name { "," name } ")" ) "
          | "_" "=" expr
          | ( "defer" | "errdefer" ) stmt
          | leave | "yield" [ "mut" ] expr | "assert" expr
-         | [ "par" ] "for" bind { "," bind } "in" expr block
+         | [ [ "await" ] "par" ] "for" bind { "," bind } "in" expr block
          | "while" expr block
          | "mut" expr                            (* a returned mut reference *)
          | expr [ assign_op expr ]
@@ -1304,7 +1325,7 @@ There is one language, built in order. Every version is the same language with m
 
 | Version | Holds |
 |---|---|
-| 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
+| 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
 | 0.4 | `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages, the lockfile, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
 | After 1.0 | `--prove` |

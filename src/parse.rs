@@ -466,12 +466,18 @@ impl Parser<'_> {
         if self.opt("mut") {
             return Ok(StmtKind::MutRef(self.expr()?));
         }
-        let par = self.opt("par");
-        if par || self.is("for") {
+        // `await` in front of anything else is an expression.
+        let waits = self.toks[self.i + 1].tok == Tok::Sym("par") && self.opt("await");
+        let across = match (waits, self.opt("par")) {
+            (true, _) => Across::AwaitPar,
+            (false, true) => Across::Par,
+            (false, false) => Across::Turn,
+        };
+        if !matches!(across, Across::Turn) || self.is("for") {
             self.eat("for")?;
             let binds = self.binds()?;
             self.eat("in")?;
-            return Ok(StmtKind::For { par, binds, seq: self.expr()?, body: self.block()? });
+            return Ok(StmtKind::For { across, binds, seq: self.expr()?, body: self.block()? });
         }
         if self.opt("while") {
             return Ok(StmtKind::While(self.expr()?, self.block()?));
