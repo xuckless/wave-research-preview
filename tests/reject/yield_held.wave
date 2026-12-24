@@ -1,0 +1,6 @@
+// E0312 t still reads what the caller may change
+access fn f(s: mut string, n: mut i64) -> mut string from s needs {} {
+    let t = trim(s)
+    yield mut s
+    n = len(t)
+}

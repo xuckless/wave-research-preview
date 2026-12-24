@@ -82,6 +82,8 @@ struct Frame {
     infer: bool,
     /// One entry per open loop: whether a `break` leaves it.
     loops: Vec<bool>,
+    /// What each `yield` gives, in the body of an `access fn` or an `iter fn`.
+    yields: Option<Ty>,
 }
 
 struct Cx<'a> {
@@ -97,6 +99,8 @@ struct Cx<'a> {
     in_ensures: bool,
     /// Whether the loop checked last can be left by `break`.
     left_loop: bool,
+    /// The call that a `with` or a `for` is about to open, and the kind of function it opens.
+    opened: Option<(Span, FnKind)>,
 }
 
 /// What a call through a signature builds.
@@ -119,6 +123,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         def: String::new(),
         in_ensures: false,
         left_loop: false,
+        opened: None,
     };
     let mut p = Program::default();
     for item in &file.items {
@@ -185,7 +190,7 @@ impl Cx<'_> {
         self.generics = generics.to_vec();
         self.locals = Vec::new();
         self.scopes = vec![Vec::new()];
-        self.frames = vec![Frame { ret, lends, fails, needs, infer: false, loops: Vec::new() }];
+        self.frames = vec![Frame { ret, lends, fails, needs, infer: false, loops: Vec::new(), yields: None }];
     }
 
     fn close(&mut self) -> Vec<Local> {
@@ -254,7 +259,9 @@ impl Cx<'_> {
     fn func(&mut self, public: bool, module: String, sig: Rc<Sig>, f: &FnDef) -> Func {
         let failures = sig.fails.iter().cloned().chain(sig.fails_like.iter().map(|n| Ty::Param(n.clone()))).collect();
         let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", sig.ret.clone()) } else { sig.ret.clone() };
-        self.open(&f.head.name.text, &sig.generics, ret.clone(), sig.lends, failures, sig.needs.clone());
+        let yields = sig.kind != FnKind::Plain;
+        self.open(&f.head.name.text, &sig.generics, if yields { unit() } else { ret.clone() }, sig.lends, failures, sig.needs.clone());
+        self.frame().yields = yields.then(|| ret.clone());
         for (p, (_, mode, ty)) in f.head.params.iter().zip(&sig.params) {
             let origin = match mode {
                 Mode::Read => Origin::Ref { mutable: false },
@@ -280,7 +287,8 @@ impl Cx<'_> {
                 }
                 ClauseKind::Ensures(e) => {
                     self.in_ensures = true;
-                    if self.find("result").is_none() {
+                    // What was yielded is over by the time an `ensures` is checked.
+                    if self.find("result").is_none() && !yields {
                         self.scopes.last_mut().unwrap().push(("result".into(), result));
                     }
                     let e = self.expr_as(e, &bool);
@@ -309,8 +317,9 @@ impl Cx<'_> {
         self.scopes.pop();
         self.frame().needs = mine;
         self.frame().fails = fails;
-        let mut body = self.block(&f.body, Some(&ret));
-        match sig.lends {
+        let nothing = unit();
+        let mut body = self.block(&f.body, Some(if yields { &nothing } else { &ret }));
+        match sig.lends.filter(|_| !yields) {
             None => self.own_block(&mut body),
             Some((true, _)) => body.value.iter().for_each(|v| self.lent_mut(v)),
             Some((false, _)) => {}
@@ -397,7 +406,7 @@ impl Cx<'_> {
         let e = match &s.kind {
             StmtKind::Expr(e) => self.expr(e, want),
             StmtKind::MutRef(place) => {
-                if !matches!(self.frames.last().unwrap().lends, Some((true, _))) {
+                if !matches!(self.returns_lent(), Some((true, _))) {
                     return self.bad("E0114", s.at, "`mut` here lends a place, but the function does not return a `mut` reference".into());
                 }
                 let place = self.expr(place, want);
@@ -474,6 +483,7 @@ impl Cx<'_> {
                 StKind::Assign(*op, place, value)
             }
             StmtKind::Defer { on_error, stmt } => {
+                let yields = self.frame().yields.take();
                 if matches!(stmt.kind, StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Fail(_) | StmtKind::Let { .. } | StmtKind::Defer { .. }) {
                     self.say("E0114", stmt.at, "a deferred statement cannot leave, declare or defer".into());
                 }
@@ -482,12 +492,17 @@ impl Cx<'_> {
                 let (fails, infer) = (std::mem::take(&mut f.fails), std::mem::replace(&mut f.infer, false));
                 let stmt = Box::new(self.stmt(stmt));
                 let f = self.frame();
-                (f.fails, f.infer) = (fails, infer);
+                (f.fails, f.infer, f.yields) = (fails, infer, yields);
                 StKind::Defer { on_error: *on_error, stmt }
             }
             StmtKind::Return(value) => {
-                let (ret, lends) = (self.frame().ret.clone(), self.frame().lends);
+                let (ret, lends) = (self.frame().ret.clone(), self.returns_lent());
+                let maybe = self.frame().yields.clone().filter(|t| t.is("maybe"));
                 let value = match value {
+                    // The one way an `access fn` ends without a `yield`.
+                    Some(Expr { kind: ExprKind::Name(n), at, .. }) if n == "none" && maybe.is_some() => {
+                        Some(Box::new(Ex { at: *at, ty: maybe.unwrap(), kind: ExKind::NoRef }))
+                    }
                     None => {
                         self.fit(&unit(), &ret, s.at);
                         None
@@ -530,7 +545,7 @@ impl Cx<'_> {
             }
             StmtKind::Assert(e) => StKind::Assert(self.expr_as(e, &Ty::named("bool"))),
             StmtKind::For { binds, seq, body, .. } => {
-                let seq = self.expr(seq, None);
+                let seq = self.opening(seq, FnKind::Iter);
                 let mutable = binds.iter().any(|b| b.mutable);
                 let types = match peel(&seq.ty) {
                     Ty::Named(n, args) => match n.as_str() {
@@ -567,9 +582,55 @@ impl Cx<'_> {
                 }
                 StKind::Do(e)
             }
-            StmtKind::Yield(..) => unreachable!("refused by scope"),
+            StmtKind::Yield(mutable, e) => self.yielded(*mutable, e, s.at),
         };
         St { at: s.at, kind }
+    }
+
+    /// How this function's own result is lent. What an `access fn` yields is not its result.
+    fn returns_lent(&self) -> Option<(bool, bool)> {
+        let f = self.frames.last().unwrap();
+        f.lends.filter(|_| f.yields.is_none())
+    }
+
+    fn yielded(&mut self, mutable: bool, e: &Expr, at: Span) -> StKind {
+        let (Some(ty), lends) = (self.frame().yields.clone(), self.frame().lends) else {
+            return StKind::Do(self.bad("E0124", at, "`yield` belongs in the body of an `access fn` or an `iter fn`, outside its closures and `defer`s".into()));
+        };
+        let wants = matches!(lends, Some((true, false)));
+        if mutable != wants {
+            let how = if ty.is("maybe") { "some(…)`, with any `mut` inside" } else if wants { "yield mut …`" } else { "yield …`, without `mut`" };
+            self.say("E0210", at, format!("this function lends its result as `{how}"));
+        }
+        if lends.is_none() && self.w.class(&ty) != Class::View {
+            return StKind::Yield(self.owned_as(e, &ty));
+        }
+        let place = self.expr_as(e, &ty);
+        if ty.is("maybe") && !matches!(place.kind, ExKind::SomeRef(_) | ExKind::Bad) && place.ty != Ty::Never {
+            self.say("E0114", place.at, "this may be absent, so open it with `with` first; then `yield some(…)` or `return none`".into());
+        }
+        if !wants {
+            return StKind::Yield(place);
+        }
+        self.writable(&place);
+        StKind::Yield(Ex { at: place.at, ty: place.ty.clone(), kind: ExKind::MutRef(Box::new(place)) })
+    }
+
+    /// The value that a `with` or a `for` opens. Only there may a call to an `access fn` or an `iter fn` stand.
+    fn opening(&mut self, e: &Expr, kind: FnKind) -> Ex {
+        let call = match &e.kind {
+            ExprKind::Unary(UnOp::Try, call) | ExprKind::Catch(call, ..) => call,
+            _ => e,
+        };
+        let outer = self.opened.replace((call.at, kind));
+        let value = self.expr(e, None);
+        self.opened = outer;
+        if let (Some(_), ExKind::CatchBlock(_, _, b)) = (value.opens(), &value.kind) {
+            if b.ty != Ty::Never {
+                self.say("E0308", b.at, "nothing was opened, so this `catch` must leave".into());
+            }
+        }
+        value
     }
 
     fn loop_body(&mut self, body: &ast::Block) -> hir::Block {
@@ -709,7 +770,7 @@ impl Cx<'_> {
                     d.fix = Some(fix);
                 }
             }
-            ExKind::Call { .. } if e.lends(self.w) == Some(true) || e.ty.is("two") => {}
+            ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..) if e.lends(self.w) == Some(true) || e.ty.is("two") => {}
             ExKind::Bad => {}
             _ => drop(self.say("E0205", e.at, "this is not a place that can be changed".into())),
         }
@@ -865,7 +926,7 @@ impl Cx<'_> {
             Ok(None) => {}
         }
         if let Some(sig) = self.w.fns.get(&(String::new(), n.to_string())) {
-            if !sig.generics.is_empty() || sig.lends.is_some() || !sig.fails_like.is_empty() {
+            if !sig.generics.is_empty() || sig.kind != FnKind::Plain || sig.lends.is_some() || !sig.fails_like.is_empty() {
                 return self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure"));
             }
             let params = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
@@ -885,6 +946,7 @@ impl Cx<'_> {
     /// The signature of a struct or variant called `n`. A variant of the wanted type wins over others.
     fn constructor(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Result<Option<(Sig, Make)>, Ex> {
         let owned = |name: &str, generics: Vec<Generic>, parts: Vec<(String, Ty)>, ret: Ty| Sig {
+            kind: FnKind::Plain,
             name: name.into(),
             generics,
             params: parts.into_iter().map(|(l, t)| (l, Mode::Move, t)).collect(),
@@ -1113,7 +1175,7 @@ impl Cx<'_> {
     }
 
     fn with(&mut self, binds: &[Bind], value: &Expr, body: &ast::Block, other: Option<&ast::Block>, want: Option<&Ty>, at: Span) -> Ex {
-        let value = self.expr(value, None);
+        let value = self.opening(value, FnKind::Access);
         let (types, may_miss) = match &value.ty {
             Ty::Named(n, args) if n == "two" => (vec![args[0].clone(), args[0].clone()], other.is_some()),
             Ty::Named(n, args) if n == "maybe" => (vec![args[0].clone()], true),
@@ -1269,6 +1331,7 @@ impl Cx<'_> {
             return self.bad("E0105", name_at, format!("`{name}` is a `{ty}`, not a function"));
         };
         let sig = Sig {
+            kind: FnKind::Plain,
             name: name.clone(),
             generics: vec![],
             params: f.params.iter().map(|(m, t)| (String::new(), *m, t.clone())).collect(),
@@ -1301,6 +1364,10 @@ impl Cx<'_> {
     #[allow(clippy::too_many_arguments)]
     fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marked: bool) -> Ex {
         let name = &sig.name;
+        if sig.kind != FnKind::Plain && self.opened.take() != Some((at, sig.kind)) {
+            let how = if sig.kind == FnKind::Access { "an `access fn`, so only `with` can open it" } else { "an `iter fn`, so only `for` can run it" };
+            return self.bad("E0308", at, format!("`{name}` is {how}"));
+        }
         let fresh: HashMap<String, Ty> = sig.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect();
         let mut solved: HashMap<String, Ty> = HashMap::new();
         if !types.is_empty() {
@@ -1424,6 +1491,7 @@ impl Cx<'_> {
         }
         let ty = ret.with(&solved);
         let ty = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ty) } else { ty };
+        let ty = if sig.kind == FnKind::Iter { Ty::of("items", ty) } else { ty };
         let values = |out: Vec<(Mode, Ex)>| out.into_iter().map(|a| a.1).collect();
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
@@ -1494,7 +1562,7 @@ impl Cx<'_> {
             }
         }
         let ret = if unsolved(&f.ret) { Ty::Never } else { f.ret.clone() };
-        self.frames.push(Frame { ret: ret.clone(), lends: None, fails: vec![], needs: vec![], infer: true, loops: vec![] });
+        self.frames.push(Frame { ret: ret.clone(), lends: None, fails: vec![], needs: vec![], infer: true, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
         let mut locals = Vec::new();

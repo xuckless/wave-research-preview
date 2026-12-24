@@ -1,0 +1,4 @@
+// E0308 without a place the block cannot run
+type err = enum { bad }
+access fn g(a: mut i64) -> mut i64 from a fails err needs {} { yield mut a }
+fn f(a: mut i64) needs {} { with mut x = g(mut a) catch e { } { x = 1 } }

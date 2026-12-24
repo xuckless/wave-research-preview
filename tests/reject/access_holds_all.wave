@@ -1,0 +1,6 @@
+// E0312 the epilogue still reads b, though from names only a
+access fn first(a: mut vec[i64], b: vec[i64]) -> mut i64 from a needs {} {
+    yield mut a[0]
+    a[0] += b[0]
+}
+fn f(a: mut vec[i64], b: mut vec[i64]) needs {} { with mut x = first(mut a, b) { clear(mut b) } }

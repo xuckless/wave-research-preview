@@ -1,0 +1,2 @@
+// E0114 a loop just ends
+iter fn f(a: vec[i64]) -> i64? from a needs {} { yield some(a[0]) }

@@ -1,0 +1,12 @@
+// E0116 a function type cannot say that it lends
+type purse = struct { cents: i64, version: i64 }
+access fn cents(p: mut purse) -> mut i64 from p needs {} {
+    yield mut p.cents
+    p.version += 1
+}
+iter fn each_of(v: mut vec[string]) -> string from v needs { alloc } {
+    defer clear(mut v)
+    for s in v { yield s }
+}
+fn g(f: fn(i64)) needs {} { }
+fn f() needs {} { g(cents) }

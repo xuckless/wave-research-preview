@@ -1,0 +1,2 @@
+// E0205 a is only read
+access fn f(a: i64) -> mut i64 from a needs {} { yield mut a }

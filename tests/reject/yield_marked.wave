@@ -1,0 +1,2 @@
+// E0210 the caller only reads this
+access fn f(a: mut i64) -> i64 from a needs {} { yield mut a }

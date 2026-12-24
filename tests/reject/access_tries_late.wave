@@ -1,0 +1,7 @@
+// E0408 a try fails as well
+type err = enum { bad }
+fn g(a: i64) fails err needs {} { }
+access fn f(a: mut i64) -> mut i64 from a fails err needs {} {
+    yield mut a
+    try g(a)
+}

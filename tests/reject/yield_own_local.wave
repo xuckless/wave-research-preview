@@ -1,0 +1,5 @@
+// E0304 the caller would hold a place of this function
+access fn f(a: i64) -> string from a needs {} {
+    var s = "x"
+    yield s
+}

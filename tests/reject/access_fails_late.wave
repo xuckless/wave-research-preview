@@ -1,0 +1,6 @@
+// E0408 nobody is left to take the failure
+type err = enum { bad }
+access fn f(a: mut i64) -> mut i64 from a fails err needs {} {
+    yield mut a
+    if a < 0 { fail bad }
+}

@@ -1,0 +1,5 @@
+// E0124 a defer runs when the caller is gone
+iter fn f(a: i64) -> i64 needs {} {
+    defer { yield 1 }
+    yield 2
+}

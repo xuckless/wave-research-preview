@@ -1,6 +1,6 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
-use crate::ast::{BinOp, Mode, Span};
+use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::types::{Sig, Ty};
 use std::rc::Rc;
 
@@ -76,6 +76,8 @@ pub enum StKind {
     Assert(Ex),
     For { binds: Vec<usize>, seq: Ex, body: Block },
     While(Ex, Block),
+    /// Lends a place, or hands over a value, to the block of the `with` or `for` that called this function.
+    Yield(Ex),
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +182,15 @@ impl Ex {
         }
     }
 
+    /// The signature of the `access fn` or `iter fn` that this calls.
+    pub fn opens(&self) -> Option<&Sig> {
+        match &self.kind {
+            ExKind::Call { callee: Callee::Fn(_, _, sig), .. } if sig.kind != FnKind::Plain => Some(sig),
+            ExKind::Try(e) | ExKind::CatchBlock(e, ..) => e.opens(),
+            _ => None,
+        }
+    }
+
     /// The expressions this one may take its value from: the ends of its branches, or itself.
     pub fn tails(&self) -> Vec<&Ex> {
         fn end(b: &Block) -> Vec<&Ex> {
@@ -265,7 +276,7 @@ impl Block {
 impl St {
     fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
-            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) => out.push(e),
+            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => out.push(e),
             StKind::Assign(_, a, b) => out.extend([a, b]),
             StKind::Defer { stmt, .. } => stmt.parts(out),
             StKind::For { seq: e, body, .. } | StKind::While(e, body) => {

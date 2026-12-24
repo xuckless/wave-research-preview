@@ -1,0 +1,4 @@
+// E0119 the loop header carries the failure
+type err = enum { bad }
+iter fn g(a: i64) -> i64 fails err needs {} { yield a }
+fn f() needs {} { for x in g(1) { } }

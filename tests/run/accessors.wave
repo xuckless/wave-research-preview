@@ -1,0 +1,177 @@
+// `access fn` and `iter fn`: what they lend, when the rest of their body runs, and how a block may leave.
+type node_id = id
+type node = struct { name: string, children: vec[node_id] }
+type log = struct { text: string, count: i64 }
+type err = enum { bad } derives eq, show
+type purse = struct { cents: i64, version: i64 }
+    invariant cents >= 0
+
+access fn cents(p: mut purse) -> mut i64 from p needs {}
+    requires p.version < 1000000
+    ensures p.version == old(p.version) + 1
+{
+    yield mut p.cents
+    p.version += 1
+}
+
+access fn value_of(m: mut map[string, i64], key: str, log: mut string) -> mut i64? from m needs { alloc } {
+    if not contains(m, key) { return none }
+    append(mut log, "[")
+    with mut v = entry(mut m, key, 0) { yield some(mut v) }
+    append(mut log, "]")
+}
+
+test "the epilogue runs after the block" {
+    var p = purse(cents: 1, version: 0)
+    with mut c = cents(mut p) {
+        c = -5
+        c += 6
+    }
+    assert p.cents == 1 and p.version == 1
+}
+
+fn leaves(p: mut purse, how: i64) -> i64 fails err needs {} {
+    for i in 0..3 {
+        with c = cents(mut p) {
+            if how == 0 { return c }
+            if how == 1 { break }
+            if how == 2 { fail bad }
+            continue
+        }
+    }
+    -1
+}
+
+test "the epilogue runs however the block leaves" {
+    var p = purse(cents: 7, version: 0)
+    assert catch leaves(mut p, 0) == ok(7) and p.version == 1
+    assert catch leaves(mut p, 1) == ok(-1) and p.version == 2
+    assert catch leaves(mut p, 2) == err(bad) and p.version == 3
+    assert catch leaves(mut p, 3) == ok(-1) and p.version == 6
+}
+
+test "an absent place runs else, and no epilogue" {
+    var m = map.new[string, i64]()
+    var log = ""
+    with mut v = value_of(mut m, "a", mut log) { v += 1 } else { insert(mut m, "a", 1) }
+    let got = with mut v = value_of(mut m, "a", mut log) {
+        v += 1
+        v
+    } else { 0 }
+    assert got == 2 and log == "[]"
+}
+
+access fn checked(p: mut purse, ok: bool) -> mut i64 from p fails err needs {} {
+    if not ok { fail bad }
+    yield mut p.cents
+}
+
+fn use_checked(p: mut purse, ok: bool) -> bool fails err needs {} {
+    with mut c = try checked(mut p, ok) { c += 1 }
+    with c = checked(mut p, ok) catch e { return false } { c > 0 }
+}
+
+test "an access fn may fail before it lends" {
+    var p = purse(cents: 0, version: 0)
+    assert catch use_checked(mut p, false) == err(bad)
+    assert catch use_checked(mut p, true) == ok(true) and p.cents == 1
+}
+
+access fn through(p: mut purse) -> mut i64 from p needs {} {
+    with mut c = cents(mut p) { yield mut c }
+    p.cents *= 2
+}
+
+test "one access fn through another" {
+    var p = purse(cents: 0, version: 0)
+    with mut c = through(mut p) { c = 4 }
+    assert p.cents == 8 and p.version == 1
+}
+
+iter fn nodes(t: store[node_id, node], root: node_id) -> node from t needs { alloc } {
+    var todo = vec.new[node_id]()
+    push(mut todo, root)
+    while len(todo) > 0 {
+        let at = pop(mut todo)
+        yield t[at]
+        for c in t[at].children { push(mut todo, c) }
+    }
+}
+
+iter fn down(t: store[node_id, node], at: node_id) -> str from t needs { alloc } {
+    yield t[at].name
+    for c in t[at].children {
+        for name in down(t, c) { yield name }
+    }
+}
+
+fn find_node(t: store[node_id, node], root: node_id, name: str) -> node? from t needs { alloc } {
+    for n in nodes(t, root) {
+        if n.name == name { return some(n) }
+    }
+    none
+}
+
+test "an iter fn walks a tree" {
+    var t = store.new[node_id, node]()
+    let a = add(mut t, node(name: "a", children: vec.new[node_id]()))
+    let b = add(mut t, node(name: "b", children: vec.new[node_id]()))
+    let root = add(mut t, node(name: "root", children: vec.new[node_id]()))
+    push(mut t[root].children, a)
+    push(mut t[root].children, b)
+    push(mut t[a].children, b)
+    var all_names = ""
+    for n in nodes(t, root) { append(mut all_names, n.name) }
+    assert all_names == "rootbab"
+    var order = ""
+    for name in down(t, root) { append(mut order, name) }
+    assert order == "rootabb"
+    with n = find_node(t, root, "a") { assert len(n.children) == 1 } else { assert false }
+}
+
+iter fn up_to(n: i64, log: mut string) -> i64 needs { alloc } {
+    defer append(mut log, "end")
+    for i in 0..n {
+        yield i
+        append(mut log, "{i}")
+    }
+}
+
+iter fn halves(n: i64) -> string fails err needs { alloc } {
+    var left = n
+    while left > 1 {
+        if left % 2 == 1 { fail bad }
+        left /= 2
+        yield "{left}"
+    }
+}
+
+fn joined(n: i64) -> string fails err needs { alloc } {
+    var out = ""
+    for h in try halves(n) { append(mut out, h) }
+    out
+}
+
+iter fn bumps(v: mut vec[i64]) -> mut i64 from v needs {} {
+    for i in 0..len(v) {
+        yield mut v[i]
+        v[i] *= 10
+    }
+}
+
+test "a loop may end an iter fn early" {
+    var log = ""
+    var sum = 0
+    for i in up_to(9, mut log) {
+        if i == 1 { continue }
+        if i == 3 { break }
+        sum += i
+    }
+    assert sum == 2 and log == "012end"
+    assert catch joined(8) == ok("421") and catch joined(6) == err(bad)
+    var v = vec.new[i64]()
+    push(mut v, 1)
+    push(mut v, 2)
+    for mut x in bumps(mut v) { x += 1 }
+    assert "{v}" == "[20, 30]"
+}

@@ -158,6 +158,11 @@ impl<'a> Interp<'a> {
         self.calls = vec!["a trial"];
         self.open.clear();
         self.olds.clear();
+        self.resumes.clear();
+        if f.sig.kind != crate::ast::FnKind::Plain {
+            let loops = f.sig.kind == crate::ast::FnKind::Iter;
+            self.resumes.push(Resume { base: 0, in_clause: false, binds: &[], body: None, loops, left: None });
+        }
         let lent = |i| Value::Ref(Place { slot: i, steps: vec![] });
         let values = args.iter().zip(&f.sig.params).enumerate().map(|(i, (v, (_, mode, _)))| match (mode, v) {
             (Mode::Move, v) => v.clone(),

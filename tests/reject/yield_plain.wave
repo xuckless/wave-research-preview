@@ -1,0 +1,2 @@
+// E0124 a plain function returns
+fn f(a: mut i64) -> mut i64 from a needs {} { yield mut a }

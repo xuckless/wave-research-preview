@@ -1,0 +1,2 @@
+// E0306 from names a only
+access fn f(a: string, b: string) -> string from a needs {} { yield b }

@@ -1,0 +1,11 @@
+// E0308 only with opens an access fn
+type purse = struct { cents: i64, version: i64 }
+access fn cents(p: mut purse) -> mut i64 from p needs {} {
+    yield mut p.cents
+    p.version += 1
+}
+iter fn each_of(v: mut vec[string]) -> string from v needs { alloc } {
+    defer clear(mut v)
+    for s in v { yield s }
+}
+fn f(p: mut purse) needs {} { let c = cents(mut p) }

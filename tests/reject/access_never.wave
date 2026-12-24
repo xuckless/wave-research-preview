@@ -1,0 +1,2 @@
+// E0407 it ends without lending
+access fn f(a: mut i64) -> mut i64 from a needs {} { a += 1 }

@@ -123,6 +123,7 @@ pub enum ShapeTy {
 
 #[derive(Debug, Clone)]
 pub struct Sig {
+    pub kind: FnKind,
     pub name: String,
     pub generics: Vec<Generic>,
     pub params: Vec<(String, Mode, Ty)>,
@@ -186,7 +187,7 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
         if let ItemKind::Interface(module, heads) = &item.kind {
             w.modules.push(module.text.clone());
             for head in heads {
-                let sig = w.sig(head, &mut diags);
+                let sig = w.sig(FnKind::Plain, head, &mut diags);
                 w.fns.insert((module.text.clone(), head.name.text.clone()), Rc::new(sig));
             }
         }
@@ -228,12 +229,18 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
                 // `self` is the implementing type, so it acts as one more type parameter.
                 let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
                 let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
-                let sigs = heads.iter().map(|h| Rc::new(w.sig(&with_self(h), &mut diags))).collect();
+                let sigs = heads.iter().map(|h| Rc::new(w.sig(FnKind::Plain, &with_self(h), &mut diags))).collect();
                 w.interfaces.insert(name.text.clone(), sigs);
             }
-            ItemKind::Fn(FnDef { head, .. }) | ItemKind::ExternC(head) => {
+            ItemKind::Fn(FnDef { kind: FnKind::Plain, head, .. }) | ItemKind::ExternC(head) => {
                 define(&head.name, &mut diags);
-                let sig = w.sig(head, &mut diags);
+                let sig = w.sig(FnKind::Plain, head, &mut diags);
+                w.fns.insert((String::new(), head.name.text.clone()), Rc::new(sig));
+            }
+            ItemKind::Fn(FnDef { kind, head, .. }) => {
+                define(&head.name, &mut diags);
+                let sig = w.sig(*kind, head, &mut diags);
+                w.yields(&sig, head, &mut diags);
                 w.fns.insert((String::new(), head.name.text.clone()), Rc::new(sig));
             }
             ItemKind::Impl { generics, interface, target, fns } => w.implement(generics, interface, target, fns, &mut diags),
@@ -430,7 +437,7 @@ impl World {
         }
     }
 
-    fn sig(&self, h: &Head, diags: &mut Vec<Diag>) -> Sig {
+    fn sig(&self, kind: FnKind, h: &Head, diags: &mut Vec<Diag>) -> Sig {
         for b in h.generics.iter().flat_map(|g| &g.bounds) {
             let name = b.text();
             if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && !self.interfaces.contains_key(&name) {
@@ -463,6 +470,7 @@ impl World {
             diags.push(Diag::new("E0401", p.at, format!("`{ty}` cannot be an error, because an error may be dropped")));
         }
         Sig {
+            kind,
             name: h.name.text.clone(),
             generics: h.generics.clone(),
             params,
@@ -477,6 +485,26 @@ impl World {
 }
 
 impl World {
+    /// What an `access fn` and an `iter fn` may take and give.
+    fn yields(&self, sig: &Sig, h: &Head, diags: &mut Vec<Diag>) {
+        if sig.kind == FnKind::Access {
+            if sig.lends.is_none() && self.class(&sig.ret) != Class::View {
+                diags.push(Diag::new("E0301", h.name.at, format!("`{}` lends a place, so it must say `from` which parameter", sig.name)));
+            }
+            return;
+        }
+        let linear = |ty: &Ty| self.class_in(ty, &sig.generics) == Class::Linear;
+        for (_, p) in sig.params.iter().zip(&h.params).filter(|(s, _)| s.1 == Mode::Move && linear(&s.2)) {
+            diags.push(Diag::new("E0409", p.name.at, format!("`{}` must be used up, and a loop may leave this `iter fn` before that; take it as `mut`", p.name.text)));
+        }
+        if sig.from.is_empty() && linear(&sig.ret) {
+            diags.push(Diag::new("E0409", h.name.at, format!("`{}` would hand out values that each round must use up; `drain` does that", sig.name)));
+        }
+        if matches!(sig.lends, Some((_, true))) {
+            diags.push(Diag::new("E0114", h.name.at, "an `iter fn` ends when there is nothing more, so its result takes no `?`".into()));
+        }
+    }
+
     fn implement(&mut self, generics: &[Generic], interface: &Path, target: &Type, fns: &[FnDef], diags: &mut Vec<Diag>) {
         let name = interface.text();
         let ty = self.ty(target, generics, diags);
@@ -497,7 +525,7 @@ impl World {
                 continue;
             };
             let head = Head { generics: generics.iter().chain(&def.head.generics).cloned().collect(), ..def.head.clone() };
-            let sig = self.sig(&head, diags);
+            let sig = self.sig(FnKind::Plain, &head, diags);
             let same = sig.params.len() == want.params.len()
                 && sig.params.iter().zip(&want.params).all(|(a, b)| a.1 == b.1 && a.2 == b.2.with(&this))
                 && sig.ret == want.ret.with(&this)

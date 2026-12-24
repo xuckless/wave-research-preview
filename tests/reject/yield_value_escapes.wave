@@ -1,0 +1,6 @@
+// E0303 each round has a string of its own
+iter fn names(s: str) -> string needs { alloc } { yield "a{s}" }
+fn f(s: str) -> str from s needs { alloc } {
+    for n in names(s) { return n[0..1] }
+    s
+}

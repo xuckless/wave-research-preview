@@ -1,0 +1,4 @@
+// E0114 an epilogue needs a place that is there
+access fn f(m: map[string, i64]) -> i64? from m needs {} {
+    yield lookup(m, "a")
+}

@@ -1,0 +1,5 @@
+// E0407 the next round would lend again
+access fn f(a: mut vec[i64]) -> mut i64 from a needs {} {
+    for i in 0..len(a) { yield mut a[i] }
+    yield mut a[0]
+}

@@ -1,0 +1,5 @@
+// E0407 this return lends nothing
+access fn f(a: mut i64) -> mut i64? from a needs {} {
+    if a > 0 { return }
+    yield some(mut a)
+}

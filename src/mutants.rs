@@ -99,7 +99,7 @@ impl Site {
                 // Without this, a variable that was moved away would stay empty.
                 StKind::Assign(None, place, _) => !matches!(place.kind, ExKind::Local(_)),
                 StKind::Let(..) | StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. }
-                | StKind::While(..) => false,
+                | StKind::While(..) | StKind::Yield(_) => false,
             };
             if removable && self.here(b.stmts[i].at, || "this statement is gone".into()) {
                 b.stmts.remove(i);
@@ -115,7 +115,7 @@ impl Site {
 
     fn stmt(&mut self, s: &mut St) {
         match &mut s.kind {
-            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) => self.ex(e),
+            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Yield(e) => self.ex(e),
             // An assertion in the body is there to notice, like a clause.
             StKind::Assert(_) => {}
             StKind::Assign(op, place, value) => {

@@ -1,0 +1,13 @@
+// E0307 return leaves the block too
+type purse = struct { cents: i64, version: i64 }
+access fn cents(p: mut purse) -> mut i64 from p needs {} {
+    yield mut p.cents
+    p.version += 1
+}
+iter fn each_of(v: mut vec[string]) -> string from v needs { alloc } {
+    defer clear(mut v)
+    for s in v { yield s }
+}
+fn f(p: mut purse) -> i64 from p needs {} {
+    with c = cents(mut p) { return c }
+}

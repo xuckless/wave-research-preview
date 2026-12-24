@@ -1,0 +1,5 @@
+// E0407 the place was lent already
+access fn f(a: mut i64) -> mut i64? from a needs {} {
+    yield some(mut a)
+    return none
+}

@@ -13,9 +13,6 @@ enum Next {
 const LATER: &[(&str, Next, &str)] = &[
     ("await", Next::Anything, "`await`: file and terminal io block in 0.1, so call them without it"),
     ("nursery", Next::Anything, "tasks"),
-    ("access", Next::Anything, "`access fn`"),
-    ("iter", Next::Anything, "`iter fn`"),
-    ("yield", Next::Anything, "`yield`"),
     ("interrupt", Next::Anything, "interrupts"),
     ("audit", Next::Anything, "`audit` clauses"),
     ("par", Next::Anything, "`par`"),

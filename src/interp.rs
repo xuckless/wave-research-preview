@@ -1,7 +1,7 @@
 //! Runs the typed tree. A reference is a path to a value and is followed on every use, so a hole in the checker shows
 //! up as an internal error here, never as a read of dead memory.
 
-use crate::ast::{BinOp, Mode, Span};
+use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::hir::*;
 use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range};
 use std::cmp::Ordering;
@@ -100,6 +100,8 @@ impl Trap {
 enum Leave {
     Return(Value),
     Fail(Value),
+    /// The loop that ran this `iter fn` ended before it did.
+    Stop,
     Break,
     Continue,
     Trap(Box<Trap>),
@@ -118,6 +120,18 @@ enum Open {
     Closed,
 }
 
+/// The block that a `yield` runs, in the function that called this one.
+struct Resume {
+    base: usize,
+    in_clause: bool,
+    binds: *const [usize],
+    /// `None` in a trial, where nobody waits for the place.
+    body: Option<*const Block>,
+    /// A loop comes back for more, and a `with` ends however its block did.
+    loops: bool,
+    left: Option<Run<Value>>,
+}
+
 pub struct Interp<'a> {
     w: &'a World,
     p: &'a Program,
@@ -125,6 +139,8 @@ pub struct Interp<'a> {
     slots: Vec<Option<Value>>,
     base: usize,
     calls: Vec<&'a str>,
+    /// Who waits for a `yield`, innermost last.
+    resumes: Vec<Resume>,
     olds: HashMap<*const Ex, Value>,
     consts: HashMap<&'a str, Value>,
     /// Inside a clause, sums are done in 128 bits and other contracts rest.
@@ -142,7 +158,7 @@ impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
         let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
-        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], olds: HashMap::new(), consts: HashMap::new(), in_clause: false, steps_left, files, open: vec![] }
+        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), in_clause: false, steps_left, files, open: vec![] }
     }
 
     /// Runs `main` and returns the exit code.
@@ -546,6 +562,10 @@ impl<'a> Interp<'a> {
                     Value::Unit
                 }
             }
+            ExKind::With { binds, value, body, other } if value.opens().is_some() => match self.open(value, binds, body, false)? {
+                Some(v) => v,
+                None => self.block(other.as_ref().expect("absent without `else`"))?,
+            },
             ExKind::With { binds, value, body, other } => {
                 let lent = self.opened(value, other.is_some())?;
                 match lent {
@@ -640,6 +660,66 @@ impl<'a> Interp<'a> {
             Value::Nothing => self.trap(e.at, "`pair` was given the same element twice".into()),
             Value::Two(a, b) => Ok(Some(vec![a, b])),
             v => Ok(Some(vec![self.keep(v)])),
+        }
+    }
+
+    /// Runs an `access fn` or an `iter fn` with `body` as what each `yield` runs. `None` means it lent nothing.
+    fn open(&mut self, value: &Ex, binds: &[usize], body: &Block, loops: bool) -> Run<Option<Value>> {
+        let (call, handler) = match &value.kind {
+            ExKind::Try(call) => (&**call, None),
+            ExKind::CatchBlock(call, name, handler) => (&**call, Some((name, handler))),
+            _ => (value, None),
+        };
+        let ExKind::Call { callee, args, .. } = &call.kind else { unreachable!("`opens` found a call") };
+        let resume = Resume { base: self.base, in_clause: self.in_clause, binds, body: Some(body), loops, left: None };
+        let (out, resume) = self.call_open(callee, args, call, Some(resume))?;
+        if let Some(left) = resume.and_then(|r| r.left) {
+            return left.map(Some);
+        }
+        match (out, handler) {
+            (Ok(Value::Nothing), _) => Ok(None),
+            (Ok(_), _) => Ok(Some(Value::Unit)),
+            (Err(error), None) => Err(Leave::Fail(error)),
+            (Err(error), Some((name, handler))) => {
+                self.slots[self.base + name] = Some(error);
+                self.block(handler).map(Some)
+            }
+        }
+    }
+
+    /// Runs the caller's block in the caller's frame, on top of this one.
+    fn give(&mut self, e: &Ex) -> Run<()> {
+        let place = self.lent(e)?;
+        let mut resume = self.resumes.pop().expect("somebody waits for each `yield`");
+        let here = (self.base, self.slots.len(), self.in_clause);
+        if let Some(body) = resume.body {
+            // SAFETY: as in `apply`, both point into the program.
+            let (body, binds) = unsafe { (&*body, &*resume.binds) };
+            (self.base, self.in_clause) = (resume.base, resume.in_clause);
+            binds.iter().for_each(|b| self.slots[self.base + b] = Some(Value::Ref(place.clone())));
+            let out = match self.block(body) {
+                Ok(v) => Ok(self.out_of(v, here.0)),
+                Err(Leave::Return(v)) => Err(Leave::Return(self.out_of(v, here.0))),
+                out => out,
+            };
+            (self.base, self.in_clause) = (here.0, here.2);
+            match out {
+                Err(Leave::Trap(t)) => return Err(Leave::Trap(t)),
+                Ok(_) | Err(Leave::Continue) if resume.loops => {}
+                out => resume.left = Some(out),
+            }
+        }
+        self.slots.truncate(here.1);
+        let ends = resume.loops && resume.left.is_some();
+        self.resumes.push(resume);
+        if ends { Err(Leave::Stop) } else { Ok(()) }
+    }
+
+    /// A reference to a literal in a frame that ends leaves as what it refers to.
+    fn out_of(&self, v: Value, frame: usize) -> Value {
+        match v {
+            Value::Ref(p) if p.slot >= frame => self.own(Value::Ref(p)),
+            v => v,
         }
     }
 
@@ -908,6 +988,7 @@ impl<'a> Interp<'a> {
                 *self.at_mut(&p) = new;
             }
             StKind::Do(e) | StKind::Discard(e) => drop(self.eval(e)?),
+            StKind::Yield(e) => self.give(e)?,
             StKind::Defer { on_error, stmt } => defers.push((*on_error, stmt)),
             StKind::Assert(e) => {
                 if !self.truth(e)? {
@@ -925,6 +1006,11 @@ impl<'a> Interp<'a> {
                             break;
                         }
                         i += 1;
+                    }
+                } else if seq.opens().is_some() {
+                    match self.open(seq, binds, body, true) {
+                        Ok(_) | Err(Leave::Break) => {}
+                        Err(other) => return Err(other),
                     }
                 } else {
                     self.each(binds, seq, body)?;
@@ -987,6 +1073,11 @@ impl<'a> Interp<'a> {
     }
 
     fn call(&mut self, callee: &Callee, args: &[(Mode, Ex)], e: &Ex) -> Run<Result<Value, Value>> {
+        self.call_open(callee, args, e, None).map(|out| out.0)
+    }
+
+    /// Calls a function that may `yield` to `resume`, and gives that back with what became of it.
+    fn call_open(&mut self, callee: &Callee, args: &[(Mode, Ex)], e: &Ex, resume: Option<Resume>) -> Run<(Result<Value, Value>, Option<Resume>)> {
         // Value operands first, then places: the same order the checker assumes.
         let mut early: Vec<(Vec<Value>, Option<Value>)> = Vec::new();
         for (mode, a) in args {
@@ -1022,7 +1113,9 @@ impl<'a> Interp<'a> {
                 }
             });
         }
-        match callee {
+        let opens = resume.is_some();
+        self.resumes.extend(resume);
+        let out = match callee {
             Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
                 Some(f) => self.enter(f, values),
                 None if module.is_empty() => self.trap(e.at, format!("`{name}` is a C function, and only compiled programs can call C")),
@@ -1041,7 +1134,8 @@ impl<'a> Interp<'a> {
                 self.enter(f, values)
             }
             Callee::Value(_) => self.apply(&callee_value.unwrap(), values),
-        }
+        }?;
+        Ok((out, if opens { self.resumes.pop() } else { None }))
     }
 
     /// Calls a function held in a value.
@@ -1069,6 +1163,7 @@ impl<'a> Interp<'a> {
 
     fn finish(&self, out: Run<Value>, lends: bool) -> Run<Result<Value, Value>> {
         match out {
+            Err(Leave::Stop) => Ok(Ok(Value::Unit)),
             Ok(v) | Err(Leave::Return(v)) => Ok(Ok(if lends { v } else { self.own(v) })),
             Err(Leave::Fail(error)) => Ok(Err(error)),
             Err(Leave::Trap(t)) => Err(Leave::Trap(t)),
@@ -1093,10 +1188,7 @@ impl<'a> Interp<'a> {
         }
         self.calls.pop();
         // A lent literal lives in this frame, so it leaves as a value.
-        let out = out.map(|r| r.map(|v| match v {
-            Value::Ref(p) if p.slot >= self.base => self.own(Value::Ref(p)),
-            v => v,
-        }));
+        let out = out.map(|r| r.map(|v| self.out_of(v, self.base)));
         self.base = outer.0;
         self.slots.truncate(outer.1);
         out
@@ -1129,15 +1221,16 @@ impl<'a> Interp<'a> {
         }
         self.in_clause = false;
         let out = self.block(&f.body);
+        let stopped = matches!(out, Err(Leave::Stop));
         let out = self.finish(out, f.sig.lends.is_some())?;
         if let Ok(v) = &out {
-            if !f.ensures.is_empty() {
+            if !f.ensures.is_empty() && !stopped {
                 self.olds.extend(kept);
                 self.slots[self.base + f.result] = Some(v.clone());
                 self.clauses(&f.ensures, "ensures", &f.name)?;
             }
         }
-        if f.public {
+        if f.public || f.sig.kind != FnKind::Plain {
             self.invariants(f, out.as_ref().ok())?;
         }
         Ok(out)
@@ -1211,7 +1304,7 @@ fn size(v: &Value) -> usize {
 fn trap_only(l: Leave) -> Option<Box<Trap>> {
     match l {
         Leave::Trap(t) => Some(t),
-        Leave::Return(_) | Leave::Fail(_) | Leave::Break | Leave::Continue => None,
+        Leave::Return(_) | Leave::Fail(_) | Leave::Stop | Leave::Break | Leave::Continue => None,
     }
 }
 

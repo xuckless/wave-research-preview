@@ -1,0 +1,4 @@
+// E0101 what was lent is over when ensures runs
+access fn f(a: mut i64) -> mut i64 from a needs {}
+    ensures result > 0
+{ yield mut a }

@@ -1,0 +1,2 @@
+// E0301 whose place is it
+access fn f(a: i64) -> i64 needs {} { yield a }
