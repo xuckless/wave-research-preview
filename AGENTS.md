@@ -1,0 +1,55 @@
+# AGENTS.md
+
+Wave (working name) is a programming language for agents to write and people to review.
+`SPEC.md` is the source of truth. When code and spec disagree, stop and say so; never bend one quietly.
+
+## Map
+
+| Path | What |
+|---|---|
+| `SPEC.md` | The language |
+| `src/` | The 0.1 checker and interpreter, in Rust, no dependencies |
+| `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line |
+| `examples/` | Programs written from the spec |
+| `tools/parse.py` | Second parser for the same grammar. Both must agree |
+| `proofs/` | Lean proofs of the core rules |
+| `experiments/`, `EVIDENCE.md` | Measurements behind the design |
+
+## Commands
+
+```sh
+cargo test                          # everything
+cargo run -- check FILE             # check, then run its examples and tests
+cargo run -- run FILE [ARGS]        # check, then run main
+python3 tools/parse.py SPEC.md examples/*.src
+```
+
+## Scope of 0.1
+
+The table "Version 0.1" in `SPEC.md` decides. A feature listed under "Later" is reported as `E0001 not in 0.1`,
+never half-built.
+
+## Code style
+
+[caveman-code](https://github.com/xuckless/caveman-code). In order; the earlier rule wins:
+
+1. **Declarative.** Behaviour is data: operators, effects, built-ins and error codes are table rows read by a small engine. Add a row, not a branch.
+2. **Explicit state.** One value with named transitions. Never two booleans for one thing's mode.
+3. **Simplest code** that keeps 1 and 2. Flat beats nested. Comments say why, never what.
+
+- The spec is the floor. Simplicity cuts how, never what.
+- Search before writing. No duplication, no helper with one caller, no option nobody asked for.
+- Matches on our own enums are exhaustive: no `_ =>` that would hide a new variant.
+
+## Tests
+
+- A test is a `.src` file or a table row. No throwaway tests.
+- Every rule has one program it accepts and one it rejects.
+- Never lock in a bug. If an expectation looks odd, fix the code.
+- Say plainly what is proved, what is tested and what is neither.
+
+## Commits
+
+- **No AI attribution** in commits, PRs, issues, releases or any message, and no session links anywhere.
+- Commit locally, one concern per commit, imperative subject. **Pushing, publishing and releasing wait for the owner.**
+- Commit as `xuckless <xuckless@users.noreply.github.com>`.
