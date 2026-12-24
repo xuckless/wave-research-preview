@@ -1,0 +1,1362 @@
+# Wave language design spec
+
+Wave is a working name. An unrelated systems language called Wave already exists ([wavefnd/Wave](https://github.com/wavefnd/Wave)), so the name needs a decision before anything is released.
+
+## Thesis and goals
+
+A signature states everything a caller may rely on: what a function reads, changes, consumes, may fail with, and may do to the outside world. A body can never change whether a caller passes its type, hold, linear or effect checks. Three removals make that checkable one function at a time: no stored references, no global mutable state, and no implicit authority.
+
+The primary author is a coding agent. An agent reads source as text, edits by definition, learns the language from compiler output, and is tempted to weaken whatever blocks it. Humans mostly review signatures, contracts and requests for authority. Where the two audiences conflict, the agent wins on form and the human wins on power.
+
+Three things are not in a signature: a function may trap, may run forever, and may exhaust memory or stack. The compiler reports them as computed facts (`facts`) instead of pretending they are promised.
+
+| Goal | How the design delivers it | Where it stops |
+|---|---|---|
+| Memory safety without `unsafe` | Single ownership; every reference is held by one lexical construct; runtime-checked bounds and handles | Stale handles and bad indexes are caught at run time. Runtime, backend and linked C are trusted |
+| No lifetimes | References are never stored. A returned reference names the parameter it comes from | Structures keep ids and spans where Rust would keep slices |
+| Authority is visible | A closed set of effects in every signature, with ceilings per package | Effects say what kind of access, not which file; grants narrow that at run time |
+| One language from microcontroller to server | Profiles are allowed effect sets; tasks are state machines of known size | Pausing calls are marked `await` |
+| Survives its own bugs | A trap ends one isolate; cleanup time, queues and heaps are bounded | A trap in the root isolate, or under a C callback, ends the process |
+| Hard to cheat | Spec changes are classified, vacuous contracts are rejected, authority is never self-granted | Contracts are tested, not proved |
+| Fast loop | Bodies are checked alone; tests run in an interpreter | Release builds still pay for Clang's optimiser |
+
+### How the pieces fit
+
+Each rule is there because another one needs it.
+
+1. **References are never stored.** So a function's signature can say everything about them, and no lifetimes are needed.
+2. **A signature says everything.** So each function is checked alone, which makes checking fast, errors local, and edits by several agents mergeable.
+3. **A held variable cannot change.** The one rule that stops dangling references also stops data races, so tasks need no second system.
+4. **There is no global state.** So `needs` tells the whole truth about effects, and an isolate can be thrown away after a trap.
+5. **Effect-free functions are repeatable.** So examples, contracts, fuzzing, caching and compile-time constants all come from one property.
+6. **Mutable arguments never overlap.** The safety rule is also what Clang needs to vectorise.
+7. **Bodies are free to change and promises are not.** So an agent can work alone, and a person reviews only what matters.
+
+### What it is for
+
+| Fit | Programs | Why |
+|---|---|---|
+| Best | Parsers, compilers, file formats, codecs, command-line tools, libraries called from C, and code written by agents and reviewed by people | Clear inputs and outputs, data in arrays and stores, little hidden state |
+| Good, once later stages exist | Network services, data processing, firmware | Need tasks, isolates or `core` |
+| Poor | Kernels, allocators, garbage collectors, lock-free structures | They need raw pointers and shared slots, which the language forbids |
+| Good, once libraries exist | Graphical interfaces with state in one place, events as data and a `view` function | Fits the memory model, and `hook` connects it to the window system. Text, accessibility and native views are large missing libraries |
+| Poor | Interfaces built from widgets that point at each other; scripting, quick experiments, GPU and machine learning work | Shared objects do not fit; signatures cost typing; libraries do not exist |
+
+## Evidence behind the design
+
+Each claim below carries one of four labels, so a reader knows what to trust.
+
+| Claim | Status | Basis |
+|---|---|---|
+| Block-scoped holds (`with`, nurseries, loops) prevent dangling references and data races, across pauses and in every interleaving | Proved for a core calculus | `proofs/Freeze.lean`, theorem `soundness`; standard Lean axioms only. `soundness_claimed` adds that taking a `mut` reference invalidates older views at once. Looped spawns are modelled with read captures only |
+| Roots, `from` across nested and recursive calls, closures, `match` on disjoint parts and block exits never leave a dangling reference, with each function checked only against its own clause | Proved for a third core | `proofs/Roots.lean`, theorem `program_safe`. Sequential; a closure counts as the most its captures allow |
+| No dangling reference when the two are combined: nurseries inside functions that return references, tasks that call such functions, loops and spawning in loops, in every interleaving and stopped at any moment | Proved for the joined core | `proofs/Joined.lean`, theorem `program_safe`. `race_faults` shows a program the rules reject really going wrong. Not modelled: data races as such (`Freeze.lean` covers those), pauses inside a hold, locks, isolates, linear values, `defer`, early `return` |
+| The same rules hold with temporaries, `defer`, early `return`, field places, accessor epilogues and `for` over iterators | Tested, not proved | `experiments/roots_fuzz.py`: 742,064 accepted programs, no dangling use. Switching off any one of 13 rules produces some |
+| A coroutine and its caller's block can be checked apart | Proved for the same core, for one lent parameter and a block that moves nothing out of its surroundings | theorem `access_ok` |
+| Linear values are consumed exactly once on every exit: success, `return`, failure and cancellation | Proved for a second core, with nested scopes, branches and loops | `proofs/Linear.lean`, theorem `function_ok`. Not modelled: linear parameters and results, `break`, `continue`, `catch`, task captures |
+| Spawning from inside a `with` obeys the same rule | Tested, not proved | `experiments/freeze_fuzz.py`: 104,622 accepted programs, every interleaving, no violation; removing any one of four rules yields counterexamples |
+| Polling a stop flag on every loop iteration is too slow | Measured | A tight sum runs 4.4× slower in cache and 2.3× slower on 64 MB; polling every 1,024 iterations costs about 7% in cache (Apple M2 Pro) |
+| Four-byte append-only ids beat eight-byte handles on large data | Measured | 130 ms against 304 ms walking 4M nodes in random order |
+| One C file per definition is too slow | Measured | 2,000 functions: 7.36 s one per file, 0.10 s at 250 per file (`-O0`, 8 parallel jobs) |
+| A `hook` is safe whatever C does with its number: the state is never used after it is freed, never shared while it changes, and freed once | Proved for the protocol, for any number of threads; prototype | `proofs/Hook.lean`, theorem `safe`. `experiments/hook`: 1,000,000 hooks closed while four threads kept calling, with no error; shorter runs are clean under the address and thread sanitizers. Each of four planted bugs makes the test fail |
+| Contracts with examples find as many bugs as Frama-C's prover does | Measured on 16 small functions, with the contracts translated to C by hand | 175 planted bugs: 170 found here; 156 by Frama-C's prover, and 171 when it is given the same examples (`experiments/framac`) |
+| Isolate transfer and `lock` guards are sound | Argued | No model yet |
+| `needs` on private functions shows effects that public clauses miss | Measured on Go code | 19% to 69% of planted effects, across ten programs, depending on how dynamic calls are resolved (`experiments/effhide`) |
+| A solver discharges most index, range and call obligations | Measured on Dafny | 654 programs with their hints removed: 92.5% of index checks, 97.6% of preconditions, 78.5% of postconditions (`experiments/dafny_rates.py`) |
+| Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorem `block_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
+| Speed close to C is reachable | Measured on hand-written C, not on compiler output | See Performance. `experiments/perf/kernels.c`, Apple M2 Pro |
+| Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
+| Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
+| Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
+| Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
+
+The grammar is also checked: every code block here parses with `tools/parse.py`, which implements the published grammar. So do the six programs in `examples/`, which a mid-size model wrote from this spec alone. All six parsed on its first attempt; the same exercise found that the language had no way to raise a failure. No compiler exists yet, so nothing here has been type-checked by a machine. Four rounds of adversarial review went into this text. The fourth found fifteen problems, mostly in new text about C, and this version answers them. More should be expected until the checker exists.
+
+## Memory model
+
+Safety rests on one fact: a reference never outlives the construct that holds it. There is nothing for a lifetime to describe.
+
+### Ownership
+
+- Every value has one owner: a local, a field or a container slot.
+- `let` binds an immutable local and `var` a mutable one. Shadowing is an error.
+- Assignment and `move` transfer ownership. The source is dead afterwards, tracked by definite initialisation inside the function.
+- Types declared `copy` (scalars, ids, handles, small plain structs) duplicate on use. Everything else needs `copy x`.
+- There are no partial moves. Destructure the whole value with `let pair(a, b) = move p`, or swap one field out with `replace(mut p.a, new)`.
+- `box[t]` is an owned heap value for recursive types. Long chains are freed iteratively.
+
+### Argument modes
+
+The mode is written in the signature and repeated at the call.
+
+| Mode | Signature | Call | The callee may | The caller afterwards |
+|---|---|---|---|---|
+| Read | `x: t` | `f(x)` | Read `x` | Has `x` unchanged |
+| Mutate | `x: mut t` | `f(mut x)` | Read and write in place, not consume | Sees the changes |
+| Move | `x: move t` | `f(move x)` | Own `x` | Cannot use `x` |
+
+### Second-class values
+
+References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`.
+
+### The hold rule
+
+Every second-class value has roots: the variables it may refer into. Whatever construct receives the value holds its roots for as long as that construct lasts. While a read hold lasts, the held variable can be read but not mutated or moved. While a `mut` hold lasts, it cannot be touched at all.
+
+| Receiver | Holds until |
+|---|---|
+| A call argument | The call returns |
+| `with r = … { }` | The block ends |
+| `for x in … { }` | The loop ends |
+| `match x { }`, whose patterns bind references into `x` | The match ends |
+| `let r = …` | The enclosing block ends |
+| `return`, or a function's final value | The caller's receiver ends, through `from` |
+| A task's captures in `spawn` | The nursery ends |
+
+Roots follow from the expression's shape:
+
+- A place, a slice `s[a..b]` or a converted `string` has the root of its variable.
+- A call has the roots of the arguments named in its `from` clause. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
+- A closure has the roots of its captures.
+- A block, `if`, `match` or `catch` has the roots of every arm.
+
+Three rules finish the picture.
+
+- When a second-class value leaves the block that binds its name, the name is replaced by its own roots. So `let a = trim(s)` followed by a final `a` returns a view of `s`.
+- A value may not leave a block that declares one of its roots.
+- A temporary lives until the outermost receiver in its statement ends. `let` and `return` may not receive a value rooted in one.
+
+So `append(mut s, trim(s))` is an error because `s` is held twice, and `for word, n in tally(src)` is fine. The check walks the expression and its enclosing scopes, and infers nothing across functions. Distinct fields of one struct are disjoint. Two indexes into one container are not.
+
+### Evaluation order
+
+1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated.
+2. Then places are resolved left to right. Bounds, stale-handle and moved-value checks happen here.
+3. Then the remaining holds begin and the call or assignment runs.
+
+Once an operand has moved or produced a linear value, no later operand of that expression may contain `try`, `await` or a statement that leaves. Otherwise the value would be lost between its old owner and the callee.
+
+So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds check sees the cleared vector and traps.
+
+### Returned references
+
+A function may return a reference if it names the parameters the reference comes from. The caller's `let` then holds those parameters to the end of its block.
+
+```lang
+fn trim(s: str) -> str from s needs {} {
+    let a = skip_spaces(s)
+    s[a..end_of_text(s)]
+}
+
+fn entry(m: mut map[string, u32], key: str, init: u32) -> mut u32 from m needs { alloc } {
+    let i = find_or_insert(mut m, key, init)
+    mut m.slots[i].value
+}
+
+fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
+    let word = trim(line)
+    with mut n = entry(mut counts, word, 0) { n += 1 }
+}
+```
+
+- `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
+- The body is checked against its own clause. The caller sees only the clause.
+- `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`. An `else` block runs with no hold.
+- Holds last while deferred statements run. A `defer` is checked at every exit where it runs, so it cannot change what a returned reference points into.
+- A plain function may not return a `mut` reference to a field named in an invariant. That takes an `access fn`.
+
+### Accessors and iterators
+
+An `access fn` is a returned reference with an epilogue. It yields exactly once on each successful path, or with a `t?` result may `return none` instead, which skips the epilogue. A yield lends the place to the caller's block. When that block ends, the rest of the body runs.
+
+```lang
+access fn balance(a: mut account) -> mut i64 from a needs {} {
+    yield mut a.balance
+    a.version += 1
+}
+```
+
+- The epilogue always runs when the block ends, including by `return`, `break`, `try` or cancellation. It may not fail or suspend. Type invariants are checked after it.
+- An `iter fn` yields any number of times and drives a `for` loop. Leaving the loop early ends the iterator at its `yield`, and its `defer`s run. Those may not fail or suspend.
+- A reference from an iterator with a `mut` parameter may not leave its loop, or the block that declares it. The iterator's `defer`s may still change what it points into.
+- An `iter fn` may not take a linear value by `move`, since it may never be stepped. Stepping needs every effect of the `iter fn`.
+- The result of an `access fn`, of `lock` or of `reserve` can be opened only by `with`. No reference derived from it may leave that block, even by `return`.
+- `yield` is not allowed inside a `lock` or `nursery` block. The caller's block would run with the lock held or in the wrong cancellation scope.
+
+```lang
+iter fn nodes(t: store[node_id, node], root: node_id) -> node from t needs { alloc } {
+    var todo = vec.new[node_id]()
+    push(mut todo, root)
+    while len(todo) > 0 {
+        let at = pop(mut todo)
+        yield t[at]
+        for c in t[at].children { push(mut todo, c) }
+    }
+}
+```
+
+### Two elements of one container
+
+`pair(mut v, i, j)` lends two elements. The `else` branch runs when they are the same element, which valid data can produce, such as a one-element ring. Without `else`, that case traps. A stale handle passed to `pair` always traps, so `else` has one meaning.
+
+```lang
+fn unlink(p: mut pool[link], prev: handle[link], next: handle[link]) needs {} {
+    with mut a, mut b = pair(mut p, prev, next) {
+        a.next = next
+        b.prev = prev
+    } else {
+        p[prev].next = prev
+        p[prev].prev = prev
+    }
+}
+```
+
+`split(mut v, k)` lends the two halves of a slice, and `chunks(mut v, k)` iterates over disjoint pieces.
+
+### Stores, pools and ids
+
+Graphs, trees and shared structures live in one of two containers.
+
+| | `store[k, t]` | `pool[t]` |
+|---|---|---|
+| Removal | Never; the whole store is freed at once | Yes |
+| Reference | `k`, a 4-byte id type declared `type node_id = id` | `handle[t]`, 8 bytes: 32-bit index, 32-bit generation |
+| Can go stale | No | Yes: indexing traps, `with … else` handles it |
+| Wrong container | A compile error when the id types differ | Not detected. It can name a wrong element of the right type, or trap. Behaviour is the same on every run |
+| Use for | Syntax trees, IRs, request data, anything built then dropped | Long-lived objects that come and go |
+
+`store` is the default, and it is also the language's arena. `option[handle[t]]` and `option` of an id use spare bit patterns and take no extra space. A slot whose generation is exhausted is retired.
+
+```lang
+type node_id = id
+type node = struct { name: string, children: vec[node_id] }
+
+fn build() -> store[node_id, node] needs { alloc } {
+    var t = store.new[node_id, node]()
+    let leaf = add(mut t, node(name: "leaf", children: vec.new[node_id]()))
+    let root = add(mut t, node(name: "root", children: vec.new[node_id]()))
+    push(mut t[root].children, leaf)
+    t
+}
+```
+
+### What traps
+
+A trap is a detected bug: an index out of bounds, integer overflow, division by zero, a stale handle without `else`, a lossy checked conversion, a failed contract, overlapping places without `else`, memory or stack exhaustion, a deadlock, or cleanup that overruns its deadline.
+
+A shift by the width of the type or more also traps, and so does dividing the smallest integer by -1.
+
+Only overflow in `+`, `-` and `*` may trap late, so that a loop can run as vector code with one check per block. The arithmetic wraps in the meantime.
+
+- A delay never crosses a loop exit, a call, an effect or 1,024 iterations, and a wrapped value never chooses an address or a branch.
+- A wrapped value may be stored only in memory the loop holds mutably. No other code can read it before the check, and nothing in the isolate runs after a trap.
+- The trap record then names the loop and the block of iterations, not the exact operands. The interpreter reports the first trap. Differential tests compare whether a run trapped, not which overflow came first.
+
+## Types and generics
+
+The type system has structs, tagged enums and generics with interface bounds. Two things depend on context, an integer literal's type and a bare name in a pattern, and both have one meaning or are an error.
+
+### Data types
+
+- Primitives: `bool`, `unit`, `i8` to `i64`, `u8` to `u64`, `f32`, `f64`.
+- Lengths and indexes are `i64` on every target. There is no pointer-sized integer, so `len(v) - 1` is -1 on an empty vector, and the interpreter agrees with a 32-bit device. The compiler narrows where it can prove the range.
+- There is no null. Absence is `option[t]`, and a stored outcome is `result[t, e]`.
+- `array[t, n]` is inline and needs no heap.
+- Fields are private to the module unless `pub`.
+- Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
+- Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`.
+- Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
+- Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
+- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed. Floats do not derive `eq`, `hash` or `order`.
+- `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
+- `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
+- `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.
+- `blob` is immutable shared bytes counted by the runtime. It is the only shared ownership.
+
+### Every implicit action
+
+Eight things happen without being written. There are no others.
+
+1. Owned memory is freed when its owner leaves scope.
+2. `copy` types duplicate on use.
+3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
+4. `try` widens an error into a declared union that contains it.
+5. `"{x}"` calls `show` on `x`.
+6. Integer literals take the type their context requires.
+7. `box[t]` passes where `t` is read or mutated.
+8. `string` passes to C as `cstr`.
+
+### Pattern matching
+
+`match x` reads, `match mut x` lends mutable parts, and `match move x` consumes. Copy fields bind by value. Matches are exhaustive, and `1 | 2 =>` lists alternatives that bind the same names. A bare pattern name that is a variant of the matched type matches that variant. One that equals a constant, or a variant of another type, is an error, because it would silently match everything.
+
+```lang
+type tree = enum { leaf(string), branch(box[tree], box[tree]) }
+
+fn depth(t: tree) -> i64 needs {}
+    example depth(leaf("x")) == 1
+{
+    match t {
+        leaf(_) => 1,
+        branch(l, r) => 1 + max(depth(l), depth(r)),
+    }
+}
+```
+
+### Building optional values
+
+`some(x)` and `none` build an `option`; `ok(x)` and `err(e)` build a `result`. A temporary needs no `move`. `and` and `or` stop at the first operand that decides.
+
+### Names and calls
+
+- There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.start` take a varying number of arguments, and are built-in forms, not functions a program can define.
+- `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the call is an error, so a dependency can never capture a local name.
+- Only a type's own module adds to its namespace.
+- Every non-unit result is used, or discarded with `_ = f()`.
+
+### Generics and interfaces
+
+- A generic body is checked once against its bounds: `fn sort[t: ordered](v: mut slice[t])`.
+- A parameter may have several bounds, `[k: hash + eq]`, or be a whole number, `[n: int]`, for a type such as `array[t, n]`.
+- `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters.
+- An interface is implemented once, in the module of the type or of the interface.
+- Type arguments may nest at most 64 deep, which stops polymorphic recursion.
+- A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
+- `dyn[shape]` is an owned box plus a method table. The boxed type may not be linear.
+
+### Functions as values
+
+| Type | May capture | May be called | May be stored |
+|---|---|---|---|
+| `fnptr(t) -> u` | Nothing | Freely | Yes |
+| `fn(t) -> u` | By read | Freely, also from several tasks | No |
+| `mut fn(t) -> u` | By `mut` | One call at a time; passed as `mut` | No |
+| `move fn(t) -> u` | By move | Exactly once on every path; it is linear | No |
+
+Mutated and moved captures are listed: `fn[mut total](x: u32) { total += x }`. A closure's result type comes from the function type it is passed to.
+
+### Linear types
+
+A `linear` value must be consumed on every path. Files, sockets and transactions are linear.
+
+- A type holding a linear value is linear. Assigning over one is an error.
+- `drain(move c, f)` empties a container of linear values. `f` may not fail, and the whole drain is shielded from cancellation.
+- Error types may not be linear, because a nursery keeps one of several errors.
+- Every type with a linear value names its consumers in `facts`, so a diagnostic can list them.
+
+## Effects
+
+An effect is a permission. The set is closed, has fourteen names, and is checked by inclusion.
+
+| Effect | A function needs it to |
+|---|---|
+| `alloc` | Allocate heap memory |
+| `suspend` | Pause at an `await`, and be cancelled there |
+| `par` | Run tasks on other threads, or touch an atomic |
+| `lock` | Take a mutex |
+| `io.fs.read`, `io.fs.write` | Read files; create, change or delete them |
+| `io.net.connect`, `io.net.listen` | Open connections; accept them |
+| `io.clock`, `io.rand`, `io.env`, `io.term`, `io.proc` | Time, system randomness, environment, terminal, other processes |
+| `ffi` | Call a function from an ffi package |
+
+A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
+
+### Rules
+
+- Every named function writes `needs { … }`, public or private, even when empty. A private clause is where a new effect shows up when the public callers already hold it.
+- A body's effects must be a subset of its declaration.
+- A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing.
+- A call to such a parameter is written for the worst case, `try await f(x)`. Instances that cannot fail or pause drop the marks. Declare `f: fn(t) needs {}` to rule them out.
+- Interface methods carry effect sets. An implementation may declare less, never more.
+
+```lang
+fn each[t](v: slice[t], f: fn(t)) fails f needs { f } {
+    for x in v { try await f(x) }
+}
+
+fn lookup[s: kv](db: s, key: str) -> option[blob] fails s.get needs { s.get } {
+    try await get(db, key)
+}
+```
+
+### What an effect-free function guarantees
+
+A function whose set is a subset of `{ alloc }`, and which is given no shared type, directly, inside a value or through a capture, returns the same result for the same arguments on every target, or traps. Exhaustion depends on the machine and is excluded. This is what makes caching, `example` and fuzzing sound.
+
+`dbg(x)` prints without an effect and is rejected by release builds. It is the only exception.
+
+### Authority
+
+Effects are declared by the author and granted by someone else.
+
+- The manifest sets a ceiling for the program and for each dependency. A dependency that exceeds its ceiling fails the build.
+- The lockfile records every dependency's public effects. Widening fails the build until accepted.
+- Grants narrow authority at run time: `io.fs.read = ["./data"]`, `io.net.connect = ["api.example.com:443"]`. The runtime checks them at each system call. C code called through `ffi` is not covered.
+- No tool adds an effect to a signature automatically.
+
+### Profiles
+
+A profile is the effect set `main` may declare.
+
+| Profile | Allows | Runtime provides |
+|---|---|---|
+| `core` | `suspend`, `ffi`, `io.clock`, `par` for atomics | Arrays, fixed nurseries and channels, one executor, a board timer, interrupt binding, a trap hook |
+| `heap` | `core` and `alloc` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, isolates |
+| `os` | Everything | Threads, mutexes, files, sockets, terminal, clock, processes |
+
+Containers also offer `try_push` and similar, which fail with `out_of_memory` instead of trapping.
+
+## Errors, traps and cleanup
+
+There are three ways out of a function besides returning. A failure is expected and handled by the caller. A cancellation ends a task from outside. A trap is a bug and ends the isolate.
+
+### Failure
+
+- `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`.
+- `fail x` ends the function with the failure `x`. It is the only way to start one.
+- `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
+- `try` and `await` bind to one call: `try f() + try g()` marks both exits.
+- Every propagating `try` records its location in a sixteen-entry ring, so a report shows where an error began.
+
+### Cancellation
+
+- Every `await` may end the task. That is part of the meaning of `suspend`, so the signature already says it.
+- It is not a failure and cannot be caught. `defer` and `errdefer` run, and the task ends.
+- Cleanup may await, shielded from cancellation, but each cancelled scope has a deadline, five seconds unless set. Overrunning it traps.
+- A runtime operation either commits or is cancelled, never both. A cancelled read returns only when the kernel has released the buffer.
+
+### Cleanup
+
+- `defer stmt` runs on every exit from the scope. `errdefer stmt` runs on failure and cancellation.
+- A value named in a `defer` stays usable but cannot be moved. One named in an `errdefer` may be moved, which disarms it, and must be consumed before a normal exit.
+- A function that takes a value by `move` consumes it on every path, including failure. After `fs.persist(move tmp, path)` fails, no temporary file is left.
+- A value's state must agree wherever paths join, and may not change across a loop iteration. There are no hidden runtime flags.
+- Deferred statements may not fail.
+
+```lang
+fn save(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs, alloc } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, data)
+    try await fs.persist(move tmp, path)
+}
+```
+
+### Traps
+
+A trap records the check, its operand values, the location and every task's state. Defers do not run. Nothing inside the isolate observes it; the parent gets `trapped` from `join`.
+
+## Concurrency
+
+Concurrency is stackless tasks inside nurseries. Every pause is written `await`, and each task is a state machine whose size is known at compile time.
+
+```lang
+fn fetch(c: mut conn, path: str) -> string fails net_err needs { suspend, io.net.connect, alloc } {
+    try await send_line(mut c, path)
+    try await read_all(mut c)
+}
+
+fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
+    fails net_err | timed_out
+    needs { suspend, io.net.connect, io.clock, alloc }
+{
+    try await nursery n within ms(500) {
+        spawn(n, fn[mut a, mut left] { left = try await fetch(mut a, "/left") })
+        spawn(n, fn[mut b, mut right] { right = try await fetch(mut b, "/right") })
+    }
+}
+```
+
+### Tasks and frames
+
+- A callee's frame is embedded in its caller's, so `await` allocates nothing. A recursive one, or one through `fnptr` or `dyn`, has no fixed size and is written `await box f()`.
+- A frame is its own live locals plus the largest callee frame, not the sum: callees that never overlap share space.
+- Frames never move. A heap nursery grows by adding segments.
+- `facts` lists each function's states and frame size, and warns above 4 KB.
+
+### Nurseries
+
+- `nursery n` grows on the heap. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
+- A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
+- A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
+- A task spawned inside a loop may not capture by `mut`. Its read captures are held for the whole loop, including the condition and the statements before the `spawn`.
+- A nursery's name is not a value. It cannot be passed, stored or captured by a closure.
+- A nursery's value may not be linear, and a linear value may not be returned from inside one.
+- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task.
+- When a task fails, its siblings are cancelled and the nursery fails with the first error.
+- `within d` cancels the nursery, including code in its own block, after `d` and fails with `timed_out`. One slow call needs no extra task: put it directly in the block.
+
+### Data parallelism
+
+```lang
+fn scale(v: mut slice[f32], k: f32) needs { par } {
+    par for mut part in chunks(mut v, 4096) {
+        for mut x in part { x *= k }
+    }
+}
+```
+
+The body may read anything outside it and mutate only its own item. The item sequence must come from a runtime iterator that lends disjoint pieces. While it waits, the caller runs only items of its own loop, and finishes them itself if no worker is free, so a `par for` under a lock cannot deadlock.
+
+### Shared types
+
+Only these can change through a read reference.
+
+| Type | Use | Needs |
+|---|---|---|
+| `sender[t]`, `receiver[t]` | Bounded channel; each end is a value that can be moved to a task or isolate | `suspend`; `offer` needs only `par` |
+| `mutex[t]` | `with mut g = lock(m) { }` | `lock` |
+| `atomic[t]` | Counters, flags and small state machines | `par` |
+| `signal` | `notify` it, `await wait` for it | `suspend` to wait |
+
+- `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender.
+- `recv` returns an `option`, which is none once every sender is gone.
+- A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
+- `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
+- Inside a `lock` block, `await`, `yield` and any call that needs `lock` are errors. So is a call to a function value or interface method whose effects are not spelled out, because it might do either. `with mut a, mut b = lock(m1, m2) { }` takes several in one global order, and traps if two are the same mutex. Mutexes therefore cannot deadlock.
+
+### Atomics
+
+`atomic[t]` holds a `bool`, an integer or an id. It offers `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and` and `cas(a, expected, new)`, which returns the value it found.
+
+- **One memory order.** Every atomic operation is sequentially consistent. There is no `relaxed` or `acquire` to choose. Ordinary data cannot race, so every real run matches some interleaving of whole steps, and the simulated runtime can switch tasks at each atomic to search for bad ones. Weaker orders would break that, so only the runtime uses them. The price is an uncontended add at 3.8 ns where a relaxed one takes 2.0 ns; loads and stores measured the same.
+- **Only what the chip can do.** An atomic the target cannot perform without a hidden lock is a compile error. Small microcontrollers have no `cas`.
+- **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. `facts` warns about an array of unpadded atomics used from `par`.
+- **No spinning.** Wait with a `signal` or a channel. A loop that only re-reads an atomic is an error, since it can hang its thread.
+
+| Apple M2 Pro | Cost of one add |
+|---|---|
+| One thread | 3.8 ns |
+| 4 threads, own counters 128 bytes apart | 4.1 ns |
+| 4 threads, own counters side by side | 109.9 ns |
+| 4 threads, one shared counter | 110.0 ns |
+| 4 threads, one mutex | 76.0 ns |
+
+Lock-free containers cannot be written in the language. They need two threads to share a slot that is not atomic, and a way to know when a removed item may be freed, which no rule here can check. The library supplies them as trusted runtime code: channels, a one-writer one-reader ring that interrupts can fill, and a work queue. A program can still build lock-free counters, flags, bitmaps and id allocators from atomics.
+
+### Isolates
+
+An isolate is what a trap destroys. It has its own heap and shares no mutable memory.
+
+```lang
+fn serve(req: move request) -> response needs { suspend, alloc, io.net } {
+    let w = isolate.start(handle_request, move req, mb(64))
+    await isolate.join(move w) catch t { error_page(t) }
+}
+```
+
+- `start` takes a `fnptr` and moved or copied arguments. The caller needs every effect the function needs. Isolates may run on other threads; that is not observable, so `par` is not needed.
+- Data crossing the boundary is deep-copied. Blobs are shared. Sockets, files and channel ends change owner. Second-class values, `cptr` cannot cross. A handle may cross only in a call that also carries a pool of its type.
+- The runtime keeps a ledger of what each isolate owns now: OS handles, blob counts, channel ends. A trap releases exactly that. Peers of a closed channel see it end.
+- A message is charged to the sender until it is received.
+- A stop flag ends an isolate's other threads, or a runaway one at its deadline. Loops poll it every 1,024 iterations, or at a call or `await` in the body. Recursive functions, and calls through `fnptr`, `fn` or `dyn`, poll it in the stack-limit check on entry: one comparison does both.
+- A trapped heap is freed after every thread has parked and all in-flight io has finished. If a thread is stuck in C, `join` returns at once and the heap is quarantined until the call returns.
+
+### Interrupts
+
+With no globals, a handler receives what it may touch. It may need only `par` and `ffi`: it can never allocate, wait or fail. It takes no `move` parameters, because it runs many times. The binding is a hold, so the atomic and the signal outlive the handler.
+
+```lang
+interrupt fn on_press(presses: atomic[u32], ready: signal) needs { par } {
+    _ = add(presses, 1)
+    notify(ready)
+}
+
+fn main(led: mut board.led) needs { suspend, par, ffi } {
+    let presses = atomic.new(0)
+    let ready = signal.new()
+    with irq(board.button, on_press, presses, ready) {
+        while true {
+            await wait(ready)
+            board.toggle(mut led)
+        }
+    }
+}
+```
+
+### What is and is not guaranteed
+
+- Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
+- Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
+- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, keep the map in one isolate, run requests in others, and pay for the copied messages.
+- Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, isolate or other thread can wake it, the executor traps and lists every task.
+- A task that computes without awaiting blocks its thread until its isolate's deadline.
+- Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it interleaves in the same order.
+
+## Contracts
+
+A function's signature, contracts and examples form its spec. The body is everything else. The two are hashed separately, and an agent may change bodies freely but not specs silently.
+
+```lang
+type account = struct { pub id: u64, balance: i64, version: i64 }
+    invariant balance >= 0
+
+pub fn withdraw(a: mut account, amount: i64) needs {}
+    requires amount > 0 and amount <= a.balance
+    ensures a.balance == old(a.balance) - amount
+    changes a.balance
+{
+    a.balance -= amount
+}
+
+fn clamp(x: i64, lo: i64, hi: i64) -> i64 needs {}
+    requires lo <= hi
+    ensures lo <= result and result <= hi
+    ensures result == x or result == lo or result == hi
+    example clamp(5, 0, 3) == 3
+    example clamp(-1, 0, 3) == 0
+    traps clamp(1, 3, 0)
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
+    audit requires all i in 1..len(v): v[i - 1] <= v[i]
+    audit ensures all i in 1..len(v): v[i - 1] <= v[i]
+    audit ensures count(v, x) == count(old(v), x) + 1
+    ensures len(v) == old(len(v)) + 1
+{
+    insert_at(mut v, lower_bound(v, x), x)
+}
+```
+
+- `requires` is checked on entry and `ensures` on return. `result` is the returned value and `old(e)` is `e` on entry, for any type that is not linear.
+- A plain clause must run in constant time and is checked in every build. A clause that loops, recurses or copies must be marked `audit`; it runs in `check`, tests, fuzzing and audit builds. The split is visible, so nobody drops a contract to save a loop.
+- A clause that runs is evaluated once, and a false one traps. No build flag turns it into a warning, repeats it, or lets the optimiser assume it.
+- `all` and `any` quantify over a range, in audit clauses only.
+- `changes a.balance` lists all that a function may change in its `mut` parameters. The compiler checks it against the body, so it costs nothing at run time. Without it, any part of a `mut` parameter may change. For a public function, `check` then lists each field that the body changes and no clause mentions.
+- Arithmetic on integers inside a clause is done in 128 bits, so `ensures result == min(a + b, max_i64)` means what it says even when `a + b` does not fit. A clause that needs more than 128 bits traps.
+- Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
+- An `invariant` may mention only private fields. It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
+- `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
+- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network.
+
+### Vacuity
+
+A contract that says nothing is an error, not a comfort. No tool can decide this in general, so `check` does two bounded things.
+
+- It rejects by shape: a constant clause, a clause that compares a thing with itself, and an `ensures` that mentions neither `result` nor a `mut` parameter.
+- For functions that need at most `alloc`, it tries a fixed number of inputs, seeded by the definition's hash. A trap other than exhaustion, on inputs that `requires` allows, is an error. If no input satisfies `requires`, or none makes a clause false on a mutated body, the clause is reported as `untested`. It is never reported as good.
+
+`check --mutate` breaks the body in small ways and reports which clauses and examples notice. A public function whose mutants all survive is reported as unspecified.
+
+### Fuzzing
+
+`check --fuzz` generates arguments, filters them by `requires`, and reports any broken contract, invariant or trap. It runs compiled code and replays failures in the interpreter. It prints a shrunk failing input with its seed, and leaves the expected value as a hole. Printing the observed value would turn a bug into an example.
+
+### Proof later
+
+Because references never escape, a `mut` parameter is just an old and a new value. A verifier needs no aliasing logic and no prophecy variables. `check --prove` is planned as an optional pass: range analysis first, then an automated solver. A proved check drops out of release builds and an unproved one stays. Proof is never required, and there is no `assume`.
+
+- A proof may rest only on facts that hold in the same build: clauses that are proved or still checked there, and earlier checks that are still there. An unproved `audit` clause does not run in release, so nothing may be dropped because of it.
+- A clause evaluated inside another contract is not checked, so it supports nothing either.
+- The first targets are index checks, integer ranges and the `requires` of callees. Most `audit` clauses need loop facts or lemmas, and the tool does not promise them.
+- A failed proof prints the `requires` or loop fact that would close it. That is a `semantic` fix, so an agent decides whether it is true.
+- Limits are counted in solver steps, never seconds, and the solver version is pinned. Running out keeps the check, so an unstable proof costs speed and never breaks a build.
+- `check`, tests and fuzzing keep proved checks on. One that fails there is a compiler bug.
+
+## The agent interface
+
+The tool speaks JSON. It answers one question per call, names code by definition and hash, and never requires a line number.
+
+| Command | Does | May an agent run it alone? |
+|---|---|---|
+| `context DEF --budget 4000` | Returns the body, the signatures and specs it uses, its types, its callers and two tested examples | Yes |
+| `edit` | Applies edits by definition | Yes |
+| `check` | Checks what changed and everything that depends on it | Yes |
+| `facts DEF` | Lists possible traps, remaining runtime checks, frame and stack size, the vector width of each loop or the reason it has none, effects by call path | Yes |
+| `explain CODE` | The rule, a failing example and a passing one | Yes |
+| `blocked DEF --reason …` | Records that a spec cannot be met as written | Yes; it counts as an outcome, not a failure |
+| `accept` | Accepts a spec change or an authority request | No |
+
+### Edits
+
+```json
+{"base": "h:9f2c", "ops": [
+  {"op": "replace_body", "def": "bank.withdraw", "expect": "h:41ab", "text": "a.balance -= amount"},
+  {"op": "replace_text", "def": "bank.load", "expect": "h:77d0", "old": "acct.id", "new": "a.id"}]}
+```
+
+- `expect` is the hash the agent last saw. A stale hash is refused, and the reply carries the current source.
+- `old` must match exactly once. An edit that does not parse is not applied.
+- Plain file edits also work. Definitions are the unit of identity; text in Git stays the source of truth.
+
+### Diagnostics
+
+```json
+{"schema": 1, "code": "E0312", "phase": "hold", "def": "bank.settle", "def_hash": "h:41ab",
+ "anchor": {"text": "acct.id", "nth": 1}, "display": {"line": 41, "col": 9},
+ "message": "`acct` is held by `with mut a = acct`",
+ "because": [{"def": "bank.settle", "text": "with mut a = acct", "why": "mut hold until its block ends"}],
+ "fixes": [{"class": "semantic", "ops": [{"op": "replace_text", "old": "acct.id", "new": "a.id"}]}],
+ "omitted": 0}
+```
+
+- One record per root cause, for every definition. A definition that fails to type-check hides only its own later phases, never another definition's.
+- A type mismatch shows both types in full. A trap shows operand values.
+- A hole `?` reports the expected type, the definitions that type depends on, and the values in scope that fit.
+- Text that came from source or a dependency is tagged with its origin and marked as data. Compiler messages never contain a dependency's prose.
+- Common habits from Rust, Go and Python are recognised and answered with the local spelling: `let mut x` with `var x`, `x as i64` with `i64(x)`, `Some(x)` with `some(x)`, `return Err(e)` and `raise e` with `fail e`.
+
+### Fix classes
+
+| Class | Examples | Who applies it |
+|---|---|---|
+| `mechanical` | Formatting, unused imports, a missing `from` with one candidate | `check --fix` |
+| `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
+| `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
+
+An effect below the ceiling on a private function is `semantic`. This keeps approvals rare enough to be read.
+
+### The spec lock
+
+`spec.lock` stores a normalised hash of every public definition's spec. The hash covers every function and constant body its clauses reach, except through the function being specified. So weakening `is_sorted` counts as weakening every contract that uses it. `check` prints the difference first, even when everything else fails.
+
+| Class | Meaning | Gate |
+|---|---|---|
+| `strengthened` | New clauses or examples; nothing removed or changed | Passes |
+| `weakened` | A clause, example or test removed; `requires` or `audit` added; a public signature changed, removed or made private | Needs `accept` |
+| `unknown` | Any other change to a clause, or to a body the hash covers | Treated as weakened |
+
+The gate applies when work merges into the protected branch. Inside a working branch `check` reports the class and carries on, so an agent can refactor freely and a human sees one summary. `accept` is signed by a key that the authoring agent cannot reach. CI compares against the protected branch, and runs fuzz seeds and tests the agent has never seen. Visible examples are for guidance; hidden ones decide.
+
+### Parallel agents
+
+Work merges by definition. Two edits to different bodies merge without a conflict. A changed spec re-checks its dependents, and any other agent holding one of them gets a short message naming the change.
+
+## FFI and the trusted base
+
+The language has no unsafe construct, so unsafety belongs to whole components. A program built only from language source cannot read freed, uninitialised or out-of-bounds memory, and cannot race, unless a trusted component has a bug.
+
+| Trusted component | Contains | Kept honest by |
+|---|---|---|
+| Runtime | `buf[t]`, allocator, executor, shared types, io, trap handler | A stated obligation per primitive; sanitizers; small size |
+| Backend | Clang | C that avoids undefined behaviour by construction; differential tests |
+| Checker | The rules in this spec | The Lean model; random programs; rejected-program corpus |
+| FFI packages | C bindings and board registers | Listed in the manifest and accepted by the root application |
+
+- `buf[t]` is a fixed-capacity heap array that tracks its initialised prefix. It offers checked indexing, `push`, `pop`, `swap` and `pair`. Containers are written in the language on top of it.
+- Only a package whose ceiling includes `ffi` may declare `extern "c"` functions, and every call to one needs `ffi`.
+- An extern's effects are claims. They are shown as unverified in every report.
+- C may call Wave only through an `extern fn`, which captures nothing. An extern may take a `mut` context value. It is held for the call and handed back to the callback, which may run only during that call. A callback that C keeps for later uses a `hook`, below. A trap in either ends the process.
+- Board registers are owned values. `main` receives each peripheral once and passes it as `mut`, and `irq` holds whatever its handler was given, so a handler and `main` cannot both change one.
+
+### Calling C
+
+A call into C is the same machine instruction C itself uses. Tasks run on ordinary thread stacks, so there is no stack to switch, no wrapper and no copy.
+
+```lang
+type point = extern struct { x: f64, y: f64 }
+
+extern "c" fn lib_norm(p: point) -> f64 needs { ffi }
+
+extern "c" fn crc32(crc: c_ulong, data: slice[u8], n: c_uint) -> c_ulong needs { ffi }
+    requires i64(n) <= len(data)
+
+pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
+    u32(crc32(0, data, c_uint(len(data))))
+}
+```
+
+| Wave | C |
+|---|---|
+| `i32`, `f64`, `c_int`, `c_ulong` and the like | The same scalar |
+| `extern struct`, read or `mut` | `const` pointer or pointer, with C's layout |
+| `slice[t]` of scalars or extern structs | Pointer only, and never null, even when empty. The length is its own argument |
+| `string` as `cstr` | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
+| `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
+| `option[cptr[db]]` | A pointer that may be null |
+
+- **Headers are checked.** The emitted C includes the real header and compares every declaration and struct layout with it. A wrong type or layout is a compile error. A wrong length is not, because C headers do not state lengths.
+- **Lengths must be stated.** An extern that takes a slice needs a `requires` about its length, such as `len(fds) >= 2` for `pipe`. Without one it is an error.
+- **C integer sizes** differ between targets. Converting to or from `c_ulong` and the like therefore needs `ffi`.
+- **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.
+- **C that waits.** An extern that needs `suspend` runs on a separate thread and is called with `await`, so it cannot stall other tasks. It cannot be cancelled until it returns. The `core` profile has no spare thread, so such an extern is an error there.
+- **C that keeps a pointer** after the call breaks the rules. Nothing can detect that, so it is the binding author's duty.
+- Macros and variadic functions need a small C file in the package.
+
+### Callbacks that C keeps
+
+Window systems, audio drivers and event loops store a callback and call it later, from any thread, sometimes after they were told to stop. A `hook` makes that safe. C is given a number, never a pointer.
+
+```lang
+type layout = struct { boxes: vec[rect] }
+type key_event = extern struct { code: i32, down: i32 }
+
+extern fn on_hit(ui: mut layout, x: f64, y: f64) -> i32 needs {} else -1 {
+    find_box(ui.boxes, x, y)
+}
+
+extern fn on_key(out: sender[key_event], e: key_event) needs { par } else {} {
+    _ = offer(out, e)
+}
+
+extern "c" fn win_on_hit[s](w: cptr[window], f: fnptr(hook_id[s], f64, f64) -> i32, ctx: hook_id[s]) needs { ffi }
+
+fn attach(w: cptr[window], ui: move layout) -> hook[layout] needs { alloc, ffi } {
+    let h = hook.new(move ui, on_hit)
+    win_on_hit(w, on_hit, hook.id(h))
+    h
+}
+```
+
+Passed to C, `on_hit` takes the number in place of `ui`. The compiler writes the lookup.
+
+The hook owns the state. The first parameter of the handler is that state, and its mode decides what may overlap:
+
+| Handler takes its state | Runs | Use it for |
+|---|---|---|
+| `mut` | Alone. If the state is in use, on another thread or further up the same stack, C gets the `else` value at once | Questions C needs answered now: hit tests, menu checks, filling an audio buffer |
+| By read | Together with other reads, on any thread | Events. The state is a `sender`, and the event becomes data for the program's own loop |
+
+- **`else` is required.** It is what C gets when the hook is closed or its state is in use. Nothing waits, so nothing can deadlock.
+- **The program reaches the state** with `with mut ui = hook.state(h) { … } else { … }`. While that block runs, a `mut` handler answers with its `else` value.
+- **Closing.** `hook` is linear, and `hook.close(move h)` ends it. It never waits. If a callback is running, the last one out frees the state. C may keep the number for ever: every later call is refused.
+- **Numbers are not reused.** Each holds a slot and a generation. The table of slots is never returned to the system, so an old number reads a valid slot, finds a newer generation and is refused.
+- **Types.** `s` ties the function to the state in the extern's signature, so a handler cannot be registered with another handler's state. This is the only type parameter an extern may have.
+- **What the state may be.** Anything a task on another thread could be given: no references, no linear values. A handler captures nothing, may not `suspend`, and touches only its state and arguments. A buffer that C passes in is a `slice` that lasts for the call.
+- **Lost events.** An event that arrives while a `mut` state is in use is dropped. So `check` warns about a `mut` handler with no result, and suggests a `sender`. `offer` never waits, and returns false when the channel is full.
+- **When an isolate ends,** its hooks are closed first, and its heap is freed after the last callback has left.
+- **Cost.** About 10 ns a call, for one atomic step on entry and one on exit.
+- **Left to the binding.** An API with no context argument, an Objective-C delegate or a block needs a small C file that stores the number. The `core` profile has no hooks, since interrupts do that job.
+
+Parallax, a user interface framework in Rust, does the same by hand: it takes each callback out of a lock, runs it, puts it back, and passes a display number instead of a pointer to a display link that cannot be stopped safely.
+
+### Calling Wave from C
+
+`pub extern fn` makes a function that C can call. `wave build --lib` writes a static library, a shared library and a C header, so any language that can call C can use it.
+
+```lang
+type stats_err = copy enum { empty, too_long } derives eq
+
+type counter = struct { total: i64 }
+
+pub extern fn mean(v: slice[f64]) -> f64 fails stats_err needs {} {
+    if len(v) == 0 { fail empty }
+    sum(v) / f64(len(v))
+}
+
+pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0) }
+
+pub extern fn counter_add(c: mut counter, n: i64) -> i64 needs {} {
+    c.total += n
+    c.total
+}
+```
+
+In a package named `stats`, the header then contains:
+
+```c
+int32_t stats_mean(const double *v, int64_t v_len, double *out);
+stats_counter *stats_counter_new(void);
+int64_t stats_counter_add(stats_counter *c, int64_t n);
+void stats_counter_free(stats_counter *c);
+```
+
+| Wave | In the header |
+|---|---|
+| Scalars, `extern struct` | As in Calling C |
+| `slice[t]` | A pointer and a length. A negative length, or a null pointer with a length above zero, traps |
+| `fails e`, where `e` is a `copy enum` whose variants carry no data | The function returns an error code, with 0 for success. The result goes through a last `out` pointer |
+| `box[t]` | As a result: an opaque pointer that Wave owns, with a generated `_free` function. As a `move` parameter: Wave takes it back |
+| `t` or `mut t`, for a type returned in a `box` | The same opaque pointer, lent for the call. The function cannot free it. `mut box[t]` is not allowed |
+
+Nothing else may appear in an exported signature: no generics, closures, `str`, linear values or returned references. Text arrives as `slice[u8]` and is checked by the function.
+
+- **Cost.** The call is an ordinary C call. The task context that Wave functions normally receive is a small value on the export's own stack, so two C threads never share one. An export that does not use it pays nothing.
+- **No setup.** The library has no start function and installs no signal handlers. The allocator and the hash seed start on first use.
+- **Names.** Every symbol starts with the package name. Each library is linked into one object with its other symbols made local, including the runtime and bundled C, so two Wave libraries can share a process. Hiding alone was not enough: in a test, two plain archives shared one runtime's state (`experiments/twolibs`).
+- **Processors.** `--lib` builds for the oldest processor of its target by default, since there is no startup check. A library built for several chooses on the first call.
+- **Stable.** Exported signatures, struct layouts and error numbers are in `spec.lock`, so a change that breaks C callers needs `accept`.
+- **Waiting.** An export that needs `suspend` blocks the calling thread until it is done, as `main` does.
+- **Traps** end the whole process after calling an optional hook with the record. The header marks each function that may trap. To survive a trap, the export runs the work in an isolate and returns an error code, which costs a copy of the data.
+- **The caller's duties.** C must pass valid pointers, must not overlap a `mut` argument with another, must not use a freed object, must not touch one object from two threads at once, must not call back into Wave with an object Wave is still using, and must not throw C++ exceptions through Wave. Builds with sanitizers catch many of these, and nothing catches them all.
+
+An `extern fn` without `pub` is the same thing for callbacks: C can call it only if it is passed to C.
+
+### Backend obligations
+
+- Clang is the only supported C compiler. The output is C11 plus its overflow built-ins. A chip Clang cannot target is not supported.
+- Mutable arguments never overlap anything else, so they are emitted as `restrict`.
+- Checks come before the operation they guard. Order is fixed through temporaries.
+- C is compiled with `-fno-strict-aliasing`, `-ffp-contract=off` and `-fno-finite-loops`. Without the last one, Clang deleted an endless loop and returned a wrong answer.
+- Any function that can recurse, directly or through a function value or `dyn`, checks a stack limit on entry, on every target. Guard pages are a second line of defence where an OS provides them.
+- The task context is passed as a parameter, not kept in thread-local storage.
+
+## Modules, packages and builds
+
+- A file is a module and a directory with a manifest is a package. Importing runs no code. Imports have no cycles.
+- A constant is a literal, an aggregate, or a call that is evaluated at compile time. The source is ASCII outside strings and comments, and direction-control characters are rejected.
+- Dependencies are pinned by content hash. A manifest states minimum versions, and the build uses the smallest set that satisfies all of them. There is no solver, and a new release changes nothing until someone asks.
+- An unknown package name is an error. The tool never suggests a similar name or installs one, because agents invent names and attackers register them.
+- A build is a function of source, lockfile and target.
+
+| Profile | Standard library |
+|---|---|
+| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate` |
+| `os` | `fs`, `net`, `term`, `clock`, `rand`, `env`, `proc`, `mutex`, threads |
+
+Maps iterate in insertion order and hash with a random seed that nothing can observe.
+
+### Building
+
+`wave` is one tool, and it ships with one fixed version of Clang. A project has a settings file, `wave.toml`, which holds facts and no logic. There is no makefile and no build script.
+
+| Command | Does |
+|---|---|
+| `wave new`, `wave run`, `wave build`, `wave test` | Start, run, build and test a project |
+| `wave check` | Every check in this spec, without running Clang on the program |
+| `wave add`, `wave update` | Change dependencies; both show new effects before anything is accepted |
+| `wave build --lib` | Builds a library and a C header from the exported functions |
+| `wave cc` | Acts as a C compiler, for any supported target |
+| `wave bind zlib.h` | Reads a C header with Clang and drafts the `extern` declarations |
+| `wave fmt` | One format, with no options |
+
+```toml
+[package]
+name = "png"
+toolchain = "0.1"
+needs = ["alloc", "ffi"]
+
+[deps]
+bytes = { git = "https://example.com/bytes", version = "1.4" }
+
+[c]
+library = "z"
+headers = ["zlib.h"]
+sources = ["zlib/*.c"]
+
+[target.linux-x64]
+cpu = ["x86-64-v3", "x86-64-v4"]
+```
+
+A package brings in a C library in one of three ways:
+
+| Way | Settings | Use when |
+|---|---|---|
+| Source, the default | `sources` | The C code can be included. The same Clang builds it, so calls can be inlined and other platforms work |
+| Prebuilt | One file and content hash per target | Only a binary is available |
+| System | `system = true` | The operating system must supply it. The build then depends on that machine, and reports say so |
+
+- A `[c]` section needs `ffi` in the package's ceiling. C files that would run code before `main` are refused.
+- `library` names the C library. Two packages in one program may not supply the same one, because C has a single space of names.
+- Wave packages are always built from source and linked into one file.
+- A module may have one file per platform, such as `clock.linux` and `clock.macos`. All must have the same signatures, and `check` reads all of them on any machine. Their public functions must need some effect other than `alloc`, because an effect-free function has to give the same answer everywhere.
+- Building for macOS needs Apple's SDK, which `wave` cannot ship.
+
+### `wave cc`
+
+`wave cc` runs the bundled Clang with the options of an ordinary C compiler, so an existing C project can use it by setting `CC="wave cc"`.
+
+```
+wave cc --target linux-arm64 main.c -o app
+```
+
+- It ships the C library headers, startup files and linker for each target it supports. Linux and Windows builds therefore work from any machine. macOS builds need Apple's SDK.
+- `wave build` calls the same Clang as a separate program, not as a library, so a crash in Clang is reported as an error and its version can change without touching the compiler.
+- Object files from `wave cc` and `wave build` can be optimised together, which allows inlining between C and Wave.
+- A project that runs `configure` runs it itself. A Wave package must include the generated settings for each target instead, because `wave build` runs no scripts.
+- C++ waits until C works on every target. It needs its own library and headers.
+
+### What Go teaches
+
+| Go does | Here |
+|---|---|
+| Fetching or building a package [never runs its code](https://go.dev/blog/supply-chain) | Same for Wave code. C is compiled with Clang confined to the package's own files, and not run during the build |
+| Picks the [minimum versions](https://go.dev/ref/mod) that satisfy everyone, and checks hashes against a public log | Same versions rule. The log waits for a registry |
+| An unused import is an error, imports have no cycles, and a compiler reads only the direct import's summary. Go's authors call the last one [the biggest reason](https://go.dev/talks/2012/splash.article) it compiles faster than C++ | Same. The summary holds signatures and specs. `check` offers the fix for an unused import |
+| The project names its toolchain version, and [builds can be reproduced exactly](https://go.dev/blog/rebuild) | Same, including the Clang version |
+| A recorded profile guides the optimiser, for [2 to 14%](https://go.dev/doc/pgo) | `wave build --profile`, using Clang's own support |
+| Has its own backend, which compiles quickly | Not copied. Clang gives faster programs and slower release builds |
+| Calls C through cgo, which costs 24 ns a call here and is [off by default when cross-compiling](https://pkg.go.dev/cmd/cgo) | Not copied. Direct calls, and one Clang for every target |
+
+### Compile-time evaluation
+
+A constant may call any function marked `needs {}`. There is no `comptime` keyword and no second language: the same function also runs at run time.
+
+```lang
+fn make_crc_table() -> array[u32, 256] needs {}
+    ensures result[1] == 0x77073096
+{
+    var table = array.filled[u32, 256](0)
+    for i in 0..256 {
+        var c = u32(i)
+        for step in 0..8 {
+            c = if c & 1 == 1 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
+        }
+        table[i] = c
+    }
+    table
+}
+
+const crc_table: array[u32, 256] = make_crc_table()
+```
+
+- The interpreter runs the call during `check`, with limits on steps, stack and result size. The value is stored in the program, so nothing runs before `main`.
+- A trap, a broken contract, an unhandled failure or a reached limit is a compile error at the constant.
+- The result may hold no heap memory, reference, function, linear value or shared type.
+- A constant may use other constants, but not in a cycle.
+- The code cannot ask which target it is built for, so a constant has the same value everywhere. It also cannot read a file.
+
+This is the part of Zig's `comptime` that keeps signatures honest. The rest is left out:
+
+| Zig uses `comptime` for | Here |
+|---|---|
+| Constants and tables | Constant calls |
+| Generics | Type parameters, checked once against their bounds |
+| Code generated from a type's fields | `derives`, for a fixed list of interfaces |
+| Types computed by code, `anytype` | Not in the language. A body would have to be checked again for each use, and a signature would no longer say what it accepts |
+| Conditional compilation | Not through constants |
+
+## Grammar
+
+The parser is recursive descent with two tokens of lookahead and no backtracking. A newline ends a statement unless it is inside `( )` or `[ ]`, the line ends in an operator, comma or `=`, or the next line starts with a clause word, a dot, `and`, `or`, `catch` or `else`. In a signature the opening brace may start a line. Clause words are `fails`, `needs`, `requires`, `ensures`, `changes`, `audit`, `example`, `traps`, `derives` and `invariant`. Every comma-separated list inside brackets may end in a comma.
+
+```ebnf
+file     = { import | [ "pub" ] item }
+import   = "import" name { "." name }
+item     = type_def | const_def | iface | impl | fn_def | extern | test
+type_def = "type" name [ generics ] "=" [ "copy" | "linear" | "extern" ] ( struct | enum | "id" )
+           [ "derives" name { "," name } ] { "invariant" expr }
+struct   = "struct" "{" [ field { "," field } ] "}"
+field    = [ "pub" ] name ":" type
+enum     = "enum" "{" variant { "," variant } "}"
+variant  = name [ "(" type { "," type } ")" ]
+const_def= "const" name ":" type "=" expr
+iface    = "interface" name "{" { head } "}"
+impl     = "impl" [ generics ] path "for" type "{" { fn_def } "}"
+generics = "[" name [ ":" bound ] { "," name [ ":" bound ] } "]"
+bound    = path { "+" path }
+extern   = "extern" string head { clause }
+test     = "test" string block
+
+fn_def   = [ "access" | "iter" | "interrupt" | "extern" ] head { clause } [ "else" expr ] block
+                                              (* else: only after extern *)
+head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
+           [ "fails" fail { "|" fail } ] needs
+param    = name ":" [ "mut" | "move" ] type
+ret      = [ "mut" ] type [ "?" ] [ "from" name { "," name } ]
+fail     = path
+needs    = "needs" "{" [ effect { "," effect } ] "}"
+effect   = path | "par"
+clause   = [ "audit" ] ( "requires" | "ensures" ) expr | "example" expr | "traps" expr
+         | "changes" path { "," path }
+type     = ( path | "box" ) [ "[" ( type | int ) { "," ( type | int ) } "]" ]
+         | ( "fnptr" | [ "mut" | "move" ] "fn" ) "(" [ mtype { "," mtype } ] ")"
+           [ "->" type ] [ "fails" fail { "|" fail } ] [ needs ]
+mtype    = [ "mut" | "move" ] type
+path     = name { "." name }
+
+block    = "{" { stmt } "}"                      (* a final expression is the value *)
+stmt     = ( "let" | "var" ) name ( [ ":" type ] | "(" name { "," name } ")" ) "=" expr
+         | "_" "=" expr
+         | ( "defer" | "errdefer" ) stmt
+         | leave | "yield" [ "mut" ] expr | "assert" expr
+         | [ "par" ] "for" bind { "," bind } "in" expr block
+         | "while" expr block
+         | "mut" expr                            (* a returned mut reference *)
+         | expr [ assign_op expr ]
+leave    = "return" [ expr ] | "break" | "continue" | "fail" expr
+bind     = [ "mut" ] name
+assign_op= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
+         | "|=" | "&=" | "^=" | "<<=" | ">>="
+
+expr     = or [ "catch" name block ]
+or       = and { "or" and }
+and      = not { "and" not }
+not      = "not" not | cmp
+cmp      = range [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) range ]
+range    = sum [ ".." sum ]
+sum      = term { ( "+" | "-" | "+%" | "-%" | "|" | "^" ) term }
+term     = unary { ( "*" | "/" | "%" | "*%" | "&" | "<<" | ">>" ) unary }
+unary    = ( "-" | "~" | "try" | "await" | "box" | "copy" | "move" | "catch" ) unary | postfix
+postfix  = primary { "." name | "[" item_arg { "," item_arg } "]" | "(" [ arg { "," arg } ] ")" }
+item_arg = expr | type                       (* a function type starts with fn or fnptr *)
+arg      = [ name ":" ] [ "mut" ] expr
+primary  = literal | name | "?" | "(" expr ")" | block
+         | "if" expr block [ "else" ( block | if ) ]
+         | "with" [ bind { "," bind } "=" ] expr block [ "else" block ]
+         | "match" [ "mut" | "move" ] expr "{" { pattern { "|" pattern } "=>" ( leave | expr ) "," } "}"
+         | "fn" [ "[" capture { "," capture } "]" ] [ "(" [ param { "," param } ] ")" ] block
+         | "nursery" [ "[" int "]" ] name [ "within" expr ] block
+         | ( "all" | "any" ) name "in" range ":" expr
+         | "[" [ expr { "," expr } ] "]"
+capture  = [ "mut" | "move" ] name
+pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
+```
+
+`v[i]` and `map.new[string, u32]` share one syntax tree node. Name resolution decides whether the brackets hold indexes or types, never the parser.
+
+### Names the library fixes
+
+`context` and `check` supply these on demand. They are listed so that a first draft guesses fewer names. Their signatures are still a draft. `main` may return a `u8`, which is the program's exit code.
+
+| Module | Functions |
+|---|---|
+| `option`, `result` | `some`, `none`, `ok`, `err`, `is_some`, `unwrap_or` |
+| `vec`, `slice` | `len`, `push`, `pop`, `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count` |
+| `map` | `insert`, `lookup`, `entry`, `remove`, `contains`, `len` |
+| `store`, `pool` | `add`, `len`; for `pool` also `remove`, `is_live`, `pair` |
+| `str`, `string` | `len`, `bytes`, `words`, `trim`, `find`, `append`, `parse_i64` |
+| `array` | `filled`, `from_fn`, `len` |
+| `term` | `print`, `print_error`, `read_line` |
+| `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
+| `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
+| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close` |
+| `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close` |
+| `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
+| `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
+| `hook` | `new`, `id`, `state`, `close` |
+| `clock` | `now`, `sleep`, `ms`, `sec` |
+
+Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
+
+## Syntax tour
+
+A word counter with a pure core and a thin io shell.
+
+```lang
+import fs
+import term
+
+fn is_letter(b: u8) -> bool needs {}
+    example is_letter('a') == true
+    example is_letter(' ') == false
+{
+    (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z')
+}
+
+fn tally(src: str) -> map[string, u32] needs { alloc }
+    ensures len(result) <= len(src)
+    example len(tally("a b a")) == 2
+    example len(tally("")) == 0
+{
+    var counts = map.new[string, u32]()
+    for w in words(src) {
+        with mut n = entry(mut counts, w, 0) { n += 1 }
+    }
+    counts
+}
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    if len(args) < 2 {
+        term.print("usage: wc <file>")
+        return
+    }
+    let src = await load(args[1]) catch e {
+        term.print("cannot read {args[1]}: {e}")
+        return
+    }
+    for word, n in tally(src) { term.print("{word}: {n}") }
+}
+```
+
+- `tally` needs only `alloc`, so it cannot touch a file or a clock, and its examples mean the same on every run.
+- `entry` lends a reference into `counts`. Nothing else can touch `counts` until its block ends.
+- Removing `defer await fs.close(move f)` is a compile error, because the next `try` would leak `f`.
+- `main` can read files and cannot write them, and its signature says so.
+
+## Compiler
+
+Each function body is an independent unit of work.
+
+1. **Parse** each file into a flat tree in a `store`.
+2. **Collect** types, signatures, contracts and interfaces in import order.
+3. **Check** each body alone and in parallel: types, modes and holds, initialisation, linear exits at every `try`, `await` and `yield`, effects, contract cost and vacuity.
+4. **Lower** to an IR where drops, defers, checks and suspension points are explicit.
+5. **Interpret** examples and tests on the IR.
+6. **Lower suspension** to state machines, or to one thread per task passing a baton.
+7. **Emit** C11 in units of about 250 functions. Clang compiles them, with `-O0` for development and `-O3` for release.
+
+### Abstractions without cost
+
+The aim is the C++ one: a feature you do not use costs nothing, and one you use is as fast as the same thing written by hand.
+
+| Feature | How it compiles | Extra cost |
+|---|---|---|
+| Generics and interfaces | One copy per set of types. Copies with the same machine code are merged | Program size and build time |
+| Closures | The receiving function is copied for each closure, up to a size limit, then called through a pointer | None when copied |
+| `for` over an `iter fn` | The iterator's body is expanded into the loop | None when it does not recurse |
+| Views, modes, holds, effects | Exist only in the checker | None |
+| `box`, `vec`, `defer` | The calls you would write in C | None |
+| Bounds, overflow and stack checks | See Vector code | Small, and listed by `facts` |
+| `dyn`, tasks, isolates | At run time | Paid by the code that uses them |
+
+- **It is tested.** Each abstraction in the library has a hand-written C twin. A release fails if the library version is more than 5% slower than the twin with the same safety checks.
+- **Clang chooses the instructions.** Branches, unrolling and registers are its job, guided by a recorded profile when there is one. The library contains no hand-placed branch hints unless a benchmark in the suite needs one.
+- **The library chooses the algorithms:** a pattern-aware sort, a map that probes groups of slots with vector instructions, branch-free binary search, and vector search over bytes.
+
+### Vector code
+
+Source code names no vector instructions. The compiler shapes loops so that Clang can vectorise them.
+
+- **Blocks.** A loop runs in blocks of up to 1,024 iterations. The stop flag is polled between blocks, and overflow is checked once per block where the delay rule allows it.
+- **Bounds.** One check covers the whole index range before the loop. If it fails, the loop runs with a check on every access, so the trap is the same.
+- **No aliasing tests.** `restrict` tells Clang that a mutable slice overlaps nothing.
+- **Reported.** `facts` gives each loop's vector width, or the reason it has none, taken from Clang's own remarks. An edit that loses vectorisation is therefore visible.
+
+| Target | Default | Width |
+|---|---|---|
+| ARM64 | Baseline | 128-bit NEON |
+| x86-64 | `x86-64-v3` | 256-bit AVX2, on 95% of PCs in [Steam's November 2026 survey](https://store.steampowered.com/hwsurvey/) |
+| x86-64, opt in | `x86-64-v4` | 512-bit AVX-512, on 25% of them |
+| x86-64, opt in | `x86-64` | 128-bit SSE2, for old machines |
+
+The program checks the processor at startup and exits with a clear message if it lacks the target's instructions. A build may name several x86 targets. Loops are then compiled once for each, and the choice is made once at startup. Matrix units and GPUs are reached through FFI packages.
+
+Some code does not vectorise: pointer and id chasing, hash probes, sorting with branches, and loops where each step needs the last one's result.
+
+### Caching
+
+- A checked body is keyed by its text, the signatures it uses, and the names it looked up and did not find. The last part catches a dependency that adds a name.
+- A test result is keyed by the hashes of every body it ran.
+- Constant calls are evaluated during `check` with a step limit, under their own key. A contract violation there is a compile error.
+- Early cutoff: if a changed function keeps its signature, no caller is rechecked.
+
+### Error codes
+
+Each rule maps to one stable family: E01 types and lookup, E02 modes and moves, E03 holds, E04 linear exits, E05 effects and authority, E06 contracts and vacuity, E07 tasks and isolates, E08 packages and ffi.
+
+### Bootstrap
+
+1. **Checker and interpreter** for version 0.1, written in Rust. Sixty tasks give a first look at whether agents can use it. That is a smoke test, too small to settle the thresholds below.
+2. **C backend** for version 0.1, with the kernels and the abstraction twins as its first benchmarks.
+3. **Tasks and exports:** `await`, nurseries, channels, atomics, `pub extern fn`, `hook`, `wave cc`.
+4. **Isolates, locks, interrupts** and the `core` profile, each after a proof or a working prototype.
+5. **The compiler in its own language**, last. It must rebuild itself byte for byte.
+
+No native backend is planned. Step 7 only reads the IR, so one could replace it if `-O0` builds become the slow part of an edit.
+
+### Keeping the compiler honest
+
+- Every test runs in the interpreter, the thread lowering and the state-machine lowering. All three must agree.
+- Emitted C is also built with address, undefined-behaviour and thread sanitizers. A report from an accepted program is a checker bug.
+- Random programs run through the checker, and every rule has a mutation: disabling it must make some test fail.
+- Debug builds overwrite the dead stack before each resume, which exposes a pointer kept across a pause.
+- Known unsound or wrong results are published in a ledger with counts.
+
+## Performance
+
+No compiler exists, so these are projections. Each kernel was written by hand in the C the compiler should emit. "Every operation" is the simplest correct output. "Per block" is what the vector rules above aim for.
+
+| Kernel, ms | Plain C, no checks | Every operation | Per block | Rust release |
+|---|---|---|---|---|
+| Sum of `i64` | 0.48 | 3.79 | 0.98 | 0.59 |
+| Add two `i32` arrays | 0.35 | 3.80 | 0.61 | 0.43 |
+| Count a byte | 2.93 | 14.50 | 0.69 | 2.93 |
+| Dot product, `f64` | 2.79 | 2.80 | 0.57 | 2.79 |
+| Matrix product, 256 × 256 | 2.32 | 12.40 | 2.34 | 2.33 |
+| Prime sieve to 5M | 9.9 | 11.6 | 11.6 | 8.8 |
+| Heapsort, 300K | 12.2 | 14.3 | 14.3 | 14.0 |
+| N-body | 11.4 | 12.9 | 12.9 | 11.0 |
+| Integer map, 4M updates | 31.0 | 34.3 | 34.6 | 84.0 |
+| Build and walk trees | 14.4 | 3.6 | 3.6 | 16.5 |
+
+Best of 11 runs on one Apple M2 Pro. Rust release builds do not check overflow.
+
+- **Branching code** should run 10 to 20% slower than unchecked C.
+- **Simple integer loops** should run about 2× slower than unchecked C with block checks, and 5 to 11× slower without them. Block checks are therefore part of the first release backend, not a later optimisation.
+- **Three rows flatter the design.** Count and dot win through library algorithms that C and Rust could also use. The map uses a cheap seeded hash, while Rust's default resists deliberate collisions better. The tree is built once and freed at once, which is the best case for `store`.
+- **Not measured:** x86 run time, tasks, isolates, message copies, io, and scaling across cores. Clang does vectorise the block loops at 256 and 512 bits for x86.
+
+## Limits, costs and what is still open
+
+### Version 0.1
+
+The full design is too large to build or judge at once. Version 0.1 answers one question: can an agent write correct code under holds, effects and linear cleanup, using only compiler errors?
+
+| In 0.1 | Later |
+|---|---|
+| Structs, enums, `match`, `option`, `result` | `dyn`, `access fn`, `iter fn` |
+| Modes, holds, `from`, `with … else` | Tasks, nurseries, channels, atomics, locks, isolates, interrupts |
+| `vec`, `map`, `string`, `store`, `pool`, `box` | `blob` |
+| Generics with bounds, interfaces, closures passed down | `move fn` |
+| `needs`, `fails`, `defer`, `errdefer`, linear files | Runtime grants, signed `accept`, fetching packages |
+| `requires`, `ensures`, `changes`, `invariant`, `example`, `test` | `audit`, `all`, `any`, mutation, fuzzing, `--prove` |
+| `check` with JSON errors, `explain`, `edit`, `fmt` | `context` budgets, merging parallel agents |
+| Interpreter, then C with a check on every operation | Vector blocks, several processor targets |
+| Calling C, constant calls | Exports, `hook`, `wave cc`, `wave bind` |
+
+File and terminal io simply block in 0.1, so its programs contain no `await` or `suspend`.
+
+Removed outright, because nothing needed them: stepping an iterator by hand, and `test_error`, which belongs in the compiler's own tests.
+
+### What is fixed and what may change
+
+| Part | State |
+|---|---|
+| No stored references, no global mutable state, effects in signatures, traps end an isolate | Fixed. The proofs and most other rules depend on these |
+| C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
+| Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the first agent evaluation |
+| Standard library names and signatures | Draft |
+| Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype |
+| `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
+| The questions under Open | Undecided |
+
+### Not in the language
+
+Stored references, struct views, lifetimes, global mutable state, code before `main`, user-defined effects and handlers, overloading, methods, macros, types computed by code, default arguments, stored closures, exceptions, unwinding, unbounded channels, custom allocators, `unsafe`, `assume`.
+
+### Costs accepted
+
+- **Ids instead of pointers.** Trees and graphs are written with stores. A wrong but in-range id or span reads the wrong data without a trap.
+- **Runtime checks.** On a tight integer sum, overflow checks cost 6 to 8× when done on every addition and about 2× when done per block. See Performance.
+- **Coloured functions.** Pausing functions say `suspend`. The gain is tasks with no stack, which `core` requires.
+- **Copied messages** between isolates, except blobs.
+- **No nested locks.** Code that needs two mutexes takes them together.
+- **An unfamiliar language.** Models start near zero on languages they have not seen, and improve with compiler feedback. Familiar spelling and precise errors reduce this cost but do not remove it.
+
+### Settled questions
+
+| Question | Answer |
+|---|---|
+| Is the hold rule sound with coroutines? | Yes for the core calculus, proved |
+| Are roots, `from` across calls, closures and `match` holds sound? | Yes for a core calculus, proved. Temporaries, `defer`, early `return` and epilogues are tested with random programs |
+| Are `needs` clauses on private functions worth their tokens? | Yes. They cost 5% of the tokens in the examples. Without them, 19% to 69% of new effects inside private functions would change no public signature. Whether an agent questions the error or just adds the effect is still unknown |
+| Do solvers discharge enough to matter? | Yes for index, range and call checks in code without loops. A function with a loop usually needs a loop fact first, and `audit` clauses often need lemmas. The gain is finding missing preconditions more than speed |
+| Do the hold rules stay sound with tasks inside functions that return references? | Yes for the joined core, proved |
+| Do linear values survive cancellation and early exit? | Yes for the core calculus, proved, given that an armed `errdefer` is an error at a normal exit |
+| Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
+| Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
+| How large do task frames get? | Bounded by the overlay rule and reported per function. The echo server supplies the first real numbers |
+| Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
+| How are packages versioned? | Content hashes and minimum versions, with no solver. A registry waits for a second package author |
+
+### Open
+
+| Question | How it gets decided |
+|---|---|
+| Is the name Wave usable? | Check trademarks, package names and the existing project, then keep or change it |
+| Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
+| Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
+| Are portable vector types needed, such as four `i64` side by side? | Only if real programs have loops that `facts` shows cannot vectorise |
+| Should `derives json` be built in, and may packages define their own derives? | Write three real programs that read and write JSON, and count the lines a derive would remove. Package derives only if a second format needs them |
+| How much of a real C header can `wave bind` handle? | Prototype it on zlib, SQLite and SDL, and count the declarations that need work by hand |
+| Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
+| Do agents write this better than Rust or Go? | The evaluation below |
+| Do hooks cover a real user interface framework? | Bind one window, one hit test and one audio stream through hooks, and count the C written by hand |
+| Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |
+| How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
+| Which effect does reading an accepted or connected socket need? | Write the client and server examples both ways, and compare what the signatures reveal |
+| Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
+
+### The evaluation that could kill it
+
+240 tasks: 80 single functions, 80 repairs with planted hold, effect and linear faults, 50 multi-file changes, and 30 impossible or underspecified. Arms are Rust, Go, and this language with and without its reference card. Two frontier models and one open model run three seeds each, and every task has hidden tests.
+
+| Decision | Dropped if |
+|---|---|
+| The whole language | Hidden-test pass rate is 10 or more points below Rust, or tokens exceed 1.5× |
+| Repeating `mut` and `move` at calls | It catches nothing extra and adds turns |
+| `access fn`, `+%`, `with … else` | More than 5% first-try errors remain after the card |
+| Definition edits | They fail as often as search and replace |
+| The spec lock | It misses over 1% of planted weakenings, or blocks over 5% of honest changes |
+
+240 paired tasks can detect a difference of about 10 points. Smaller effects need about 940. The thresholds are judgement calls, fixed in advance so they cannot be moved afterwards.
