@@ -6,6 +6,8 @@
 (allow file-read* (subpath (string-append (param "HOME") "/.config/opencode")) (subpath (string-append (param "HOME") "/.local/share/opencode"))
     (subpath (string-append (param "HOME") "/.local/state/opencode")) (subpath (string-append (param "HOME") "/.cache/opencode"))
     (subpath (string-append (param "HOME") "/.rustup")) (subpath (string-append (param "HOME") "/.cargo/bin")) (subpath (param "BOX")))
+; The real program that the tasks imitate would answer every question.
+(deny process-exec file-read* (literal "/usr/bin/jq") (literal "/opt/homebrew/bin/jq"))
 (deny file-write*)
 (allow file-write* (subpath (param "BOX")) (subpath (string-append (param "HOME") "/.local/share/opencode"))
     (subpath (string-append (param "HOME") "/.local/state/opencode")) (subpath (string-append (param "HOME") "/.cache/opencode")) (subpath "/dev"))
