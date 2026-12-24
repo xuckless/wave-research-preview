@@ -85,3 +85,26 @@ fn pass_on[t: any](a: move t) -> t needs {} { a }
 fn ring(v: mut vec[string]) needs { alloc } {
     with mut a, mut b = pair(mut v, 0, 1) { append(mut a, b) } else { }
 }
+
+type stop = enum { stop } derives eq
+
+// A defer runs after the blocks inside its own are over, whatever they held.
+fn emptied(v: mut vec[string], how: i64) -> i64 fails stop needs {} {
+    defer clear(mut v)
+    for mut s in v {
+        with first = s[0..1] {
+            if how == 0 { return len(first) }
+            if how == 1 { fail stop }
+        }
+    }
+    len(v)
+}
+
+test "a defer may change what a loop held" {
+    for how in 0..3 {
+        var v = vec.new[string]()
+        push(mut v, "abc")
+        assert (catch emptied(mut v, how)) == (if how == 1 { err(stop) } else { ok(1) })
+        assert len(v) == 0
+    }
+}

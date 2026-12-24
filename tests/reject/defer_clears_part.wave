@@ -1,0 +1,9 @@
+// E0312 t is a part of s, and s of v
+fn f(v: mut vec[string]) -> str from v needs {} {
+    defer clear(mut v)
+    for s in v {
+        let t = trim(s)
+        match t { "" => { }, u => { return u[0..1] } }
+    }
+    ""
+}

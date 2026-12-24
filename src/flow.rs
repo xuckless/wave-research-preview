@@ -49,10 +49,11 @@ enum Exit {
     Error,
 }
 
-#[derive(Default)]
 struct Scope {
     locals: Vec<usize>,
     defers: Vec<(bool, St)>,
+    /// How many holds there were before whatever opened it. The later ones end with it.
+    mark: usize,
 }
 
 struct Loop {
@@ -168,7 +169,7 @@ impl<'a> Walk<'a> {
             roots: vec![Vec::new(); locals.len()],
             pinned: vec![false; locals.len()],
             holds: Vec::new(),
-            scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![] }],
+            scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0 }],
             bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             pending: Vec::new(),
             fixed: 0,
@@ -490,7 +491,7 @@ impl<'a> Walk<'a> {
             ExKind::CatchBlock(call, name, body) => {
                 let mut roots = self.value(call, lend);
                 let done = self.state.clone();
-                self.scopes.push(Scope { locals: vec![*name], defers: vec![] });
+                self.scopes.push(Scope { locals: vec![*name], defers: vec![], mark: self.holds.len() });
                 self.live(*name);
                 roots.extend(self.block(body, lend));
                 self.close(body.end, &roots);
@@ -500,7 +501,7 @@ impl<'a> Walk<'a> {
             ExKind::Block(b) => self.block(b, lend),
             ExKind::Quant { bind, range, body, .. } => {
                 self.value(range, false);
-                self.repeat(&[*bind], &[], body);
+                self.repeat(self.holds.len(), &[*bind], &[], body);
                 vec![]
             }
             ExKind::If(cond, then, other) => {
@@ -520,7 +521,7 @@ impl<'a> Walk<'a> {
                 let held = self.lent(value, mutable);
                 let before = self.state.clone();
                 self.hold(&held, value.at);
-                self.scopes.push(Scope { locals: binds.clone(), defers: vec![] });
+                self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark });
                 self.bind(binds, &held);
                 binds.iter().for_each(|b| self.pinned[*b] = value.opens().is_some());
                 let mut roots = self.block(body, lend);
@@ -549,7 +550,7 @@ impl<'a> Walk<'a> {
                     self.state = before.clone();
                     let mut binds = Vec::new();
                     arm.patterns.iter().for_each(|p| self.pattern(p, &value.ty, *mode, arm.body.at, &mut binds));
-                    self.scopes.push(Scope { locals: binds.clone(), defers: vec![] });
+                    self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark });
                     self.bind(&binds, &held);
                     let found = self.value(&arm.body, lend);
                     roots.extend(self.close(arm.body.at, &found));
@@ -563,7 +564,7 @@ impl<'a> Walk<'a> {
             ExKind::Closure { captures, params, locals: (first, _), body } => {
                 let before = self.state.clone();
                 self.bodies.push(Body { depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
-                self.scopes.push(Scope { locals: params.clone(), defers: vec![] });
+                self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len() });
                 params.iter().for_each(|p| self.live(*p));
                 self.block(body, false);
                 self.close(body.end, &[]);
@@ -743,12 +744,12 @@ impl<'a> Walk<'a> {
                 let changes = seq.opens().is_some_and(|s| s.params.iter().any(|p| p.1 == Mode::Mut));
                 binds.iter().for_each(|b| self.pinned[*b] = changes);
                 let made = seq.opens().filter(|s| s.from.is_empty()).map(|_| Root::Temporary(seq.at));
-                self.repeat(binds, &roots.into_iter().chain(made).collect::<Vec<_>>(), body);
+                self.repeat(mark, binds, &roots.into_iter().chain(made).collect::<Vec<_>>(), body);
                 self.holds.truncate(mark);
             }
             StKind::While(cond, body) => {
                 self.value(cond, false);
-                let left = self.repeat(&[], &[], body);
+                let left = self.repeat(self.holds.len(), &[], &[], body);
                 if matches!(cond.kind, ExKind::Bool(true)) && !left {
                     self.state = None;
                 }
@@ -775,11 +776,12 @@ impl<'a> Walk<'a> {
     }
 
     /// Walks a loop body once. That is enough, because it must leave every outer variable as it found it.
-    fn repeat(&mut self, binds: &[usize], roots: &[Root], body: &Block) -> bool {
+    /// `mark` counts the holds from before the loop.
+    fn repeat(&mut self, mark: usize, binds: &[usize], roots: &[Root], body: &Block) -> bool {
         let entry = self.state.clone();
         let depth = self.scopes.len();
         self.bodies.last_mut().unwrap().loops.push(Loop { depth, entry: entry.clone(), left: false });
-        self.scopes.push(Scope { locals: binds.to_vec(), defers: vec![] });
+        self.scopes.push(Scope { locals: binds.to_vec(), defers: vec![], mark });
         self.bind(binds, roots);
         self.block(body, false);
         self.close(body.end, &[]);
@@ -790,7 +792,7 @@ impl<'a> Walk<'a> {
 
     fn block(&mut self, b: &Block, lend: bool) -> Vec<Root> {
         let mark = self.holds.len();
-        self.scopes.push(Scope::default());
+        self.scopes.push(Scope { locals: vec![], defers: vec![], mark });
         b.stmts.iter().for_each(|s| self.stmt(s));
         let roots = b.value.as_ref().map_or_else(Vec::new, |v| self.value(v, lend));
         let roots = self.close(b.end, &roots);
@@ -927,9 +929,18 @@ impl<'a> Walk<'a> {
         if let Some(lost) = self.pending.last().copied().filter(|_| how == Exit::Error || depth + 1 < self.scopes.len()) {
             self.say("E0405", at, "leaving here would lose a value that is already on its way into this call".into(), vec![(lost, "that value".into())], Some("do this step first, in its own `let`"));
         }
-        let mark = self.holds.len();
-        self.hold(leaving, at);
+        let mut leaving = leaving.to_vec();
         for i in (depth..self.scopes.len()).rev() {
+            // The scope inside this one is over, with its holds. What leaves it refers to what its names stood for.
+            let over = self.scopes.get(i + 1).map(|s| (s.mark, s.locals.clone()));
+            let until = over.as_ref().map_or(self.holds.len(), |o| o.0);
+            let ended = over.map_or(vec![], |o| o.1);
+            leaving = leaving.into_iter().flat_map(|r| match r {
+                Root::Place(p, _) if ended.contains(&p.local) => self.roots[p.local].clone(),
+                r => vec![r],
+            }).collect();
+            let inside = self.holds.split_off(until);
+            self.hold(&leaving, at);
             let defers = std::mem::take(&mut self.scopes[i].defers);
             for (on_error, stmt) in defers.iter().rev() {
                 if *on_error && (how == Exit::Normal || self.disarmed(stmt)) {
@@ -946,8 +957,9 @@ impl<'a> Walk<'a> {
                     self.leak(at, &format!("`{name}`"), vec![(born, format!("`{name}` is declared here"))]);
                 }
             }
+            self.holds.truncate(until);
+            self.holds.extend(inside);
         }
-        self.holds.truncate(mark);
     }
 
     /// Moving a value that an `errdefer` would use up switches that `errdefer` off.

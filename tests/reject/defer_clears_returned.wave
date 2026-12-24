@@ -1,0 +1,5 @@
+// E0312 the defer clears v before the caller sees s
+fn f(v: mut vec[string]) -> string from v needs {} {
+    defer clear(mut v)
+    with s = v[0] { return s }
+}

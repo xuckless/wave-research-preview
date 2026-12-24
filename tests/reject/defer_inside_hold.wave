@@ -1,0 +1,7 @@
+// E0312 the block is still open when its own defer runs
+fn f(v: mut vec[string]) needs {} {
+    with s = v[0] {
+        defer clear(mut v)
+        _ = len(s)
+    }
+}
