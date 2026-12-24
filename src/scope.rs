@@ -6,7 +6,6 @@ use crate::lex::{Tok, Token};
 enum Next {
     Anything,
     Sym(&'static str),
-    Name,
 }
 
 /// A keyword, what must follow it to mean the later feature, and what to say.
@@ -14,10 +13,7 @@ const LATER: &[(&str, Next, &str)] = &[
     ("await", Next::Anything, "`await`: file and terminal io block in 0.1, so call them without it"),
     ("nursery", Next::Anything, "tasks"),
     ("interrupt", Next::Anything, "interrupts"),
-    ("audit", Next::Anything, "`audit` clauses"),
     ("par", Next::Anything, "`par`"),
-    ("all", Next::Name, "`all`"),
-    ("any", Next::Name, "`any` as a quantifier"),
     ("extern", Next::Sym("fn"), "exported functions"),
     ("extern", Next::Sym("struct"), "C struct layouts"),
 ];
@@ -29,7 +25,6 @@ pub fn later(toks: &[Token]) -> Vec<Diag> {
                 && match next {
                     Next::Anything => true,
                     Next::Sym(s) => w[1].tok == Tok::Sym(s),
-                    Next::Name => matches!(w[1].tok, Tok::Name(_)),
                 }
         })?;
         Some(Diag::new("E0001", toks[i].at, format!("not in 0.1: {what}")))

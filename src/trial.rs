@@ -5,7 +5,7 @@ use crate::diag::Diag;
 use crate::hir::*;
 use crate::interp::inputs::{Outcome, Rng};
 use crate::interp::{Files, Interp, Trap, Value};
-use crate::mutants::mutants;
+use crate::mutants::{Mutant, mutants};
 use crate::types::{Ty, World, covers};
 use std::collections::HashMap;
 
@@ -16,7 +16,7 @@ const STEPS: u64 = 20_000;
 const PER_MUTANT: usize = 24;
 
 pub fn vacuity(w: &World, p: &Program) -> Vec<Diag> {
-    p.fns.iter().filter(|f| pure(f) && !(f.requires.is_empty() && f.ensures.is_empty())).flat_map(|f| try_clauses(w, p, f)).collect()
+    p.fns.iter().filter(|f| pure(f) && f.all_requires().chain(f.all_ensures()).next().is_some()).flat_map(|f| try_clauses(w, p, f)).collect()
 }
 
 /// Only what needs at most `alloc` gives the same answer for the same input.
@@ -26,7 +26,8 @@ fn pure(f: &Func) -> bool {
 
 /// The definition decides its own inputs, so nothing changes until it does.
 fn seed(f: &Func) -> u64 {
-    let text = format!("{:?}{:?}{:?}{:?}", f.sig, f.requires, f.ensures, f.body);
+    let clauses: Vec<&Ex> = f.all_requires().chain(f.all_ensures()).collect();
+    let text = format!("{:?}{clauses:?}{:?}", f.sig, f.body);
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
@@ -56,7 +57,7 @@ fn trapped(f: &Func, call: String, t: &Trap) -> Diag {
 
 fn try_clauses(w: &World, p: &Program, f: &Func) -> Vec<Diag> {
     let untested = |at: Span, why: String| Diag { def: f.name.clone(), ..Diag::new("untested", at, why) };
-    let first = f.requires.iter().chain(&f.ensures).next().unwrap().at;
+    let first = f.all_requires().chain(f.all_ensures()).next().unwrap().at;
     let mut cx = interp(w, p);
     let mut rng = Rng(seed(f));
     let mut allowed = Vec::new();
@@ -82,12 +83,18 @@ fn try_clauses(w: &World, p: &Program, f: &Func) -> Vec<Diag> {
         return vec![untested(first, format!("none of {INPUTS} inputs satisfies `requires`, so nothing was tried"))];
     }
     allowed.truncate(PER_MUTANT);
-    let mut open: Vec<&Ex> = f.ensures.iter().collect();
-    for m in mutants(w, f) {
-        let mut cx = interp(w, p);
+    let mut open: Vec<&Ex> = f.all_ensures().collect();
+    for Mutant { mut func, .. } in mutants(w, f) {
         for args in &allowed {
-            if let Outcome::Trapped(t) = cx.trial(&m.func, args, STEPS) {
+            // A clause that came out false makes way for those after it.
+            while let Outcome::Trapped(t) = interp(w, p).trial(&func, args, STEPS) {
+                let before = func.all_ensures().count();
+                func.ensures.retain(|c| !t.broke(c));
+                func.audit_ensures.retain(|c| !t.broke(c));
                 open.retain(|c| !t.broke(c));
+                if func.all_ensures().count() == before {
+                    break;
+                }
             }
         }
         if open.is_empty() {

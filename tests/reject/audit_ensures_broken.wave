@@ -1,0 +1,4 @@
+// E0614 x is not kept
+fn f(v: mut vec[i64], x: i64) needs { alloc }
+    audit ensures any i in 0..len(v): v[i] == x
+{ push(mut v, x / 2) }

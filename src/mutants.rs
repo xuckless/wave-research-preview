@@ -67,11 +67,14 @@ impl Site {
 
     /// The value a function ends with, one too high.
     fn result(&mut self, b: &mut Block) {
-        let Some(e) = &mut b.value else { return };
-        if int_range(&e.ty).is_some() && self.here(e.at, || "the result is one more".into()) {
+        b.value.iter_mut().for_each(|e| self.more(e, "the result"));
+    }
+
+    fn more(&mut self, e: &mut Ex, what: &str) {
+        if int_range(&e.ty).is_some() && self.here(e.at, || format!("{what} is one more")) {
             let one = Ex { at: e.at, ty: e.ty.clone(), kind: ExKind::Int(1) };
-            let kind = ExKind::Binary(BinOp::Add, e.clone(), Box::new(one));
-            **e = Ex { at: e.at, ty: e.ty.clone(), kind };
+            let kind = ExKind::Binary(BinOp::Add, Box::new(e.clone()), Box::new(one));
+            *e = Ex { at: e.at, ty: e.ty.clone(), kind };
         }
     }
 
@@ -169,7 +172,15 @@ impl Site {
                 self.ex(b);
             }
             ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => es.iter_mut().for_each(|e| self.ex(e)),
-            ExKind::Call { args, .. } => args.iter_mut().for_each(|a| self.ex(&mut a.1)),
+            ExKind::Call { args, .. } => {
+                for (mode, a) in args {
+                    // A literal or a sum changes by itself.
+                    if *mode != Mode::Mut && matches!(a.kind, ExKind::Local(_)) {
+                        self.more(a, "this argument");
+                    }
+                    self.ex(a);
+                }
+            }
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e) | ExKind::Truncate(e)
             | ExKind::Box(e) | ExKind::Dyn(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e) | ExKind::Try(e) | ExKind::CatchResult(e)
             | ExKind::Fail(e) => self.ex(e),
@@ -198,6 +209,8 @@ impl Site {
                 arms.iter_mut().for_each(|a| self.ex(&mut a.body));
             }
             ExKind::Return(e) => e.iter_mut().for_each(|e| self.ex(e)),
+            // Only a clause has one, and clauses are not changed.
+            ExKind::Quant { .. } => {}
         }
     }
 }

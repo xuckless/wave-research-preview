@@ -487,6 +487,17 @@ impl<'a> Interp<'a> {
                     self.block(body)?
                 }
             },
+            ExKind::Quant { all, bind, range, body } => {
+                let Value::Range(a, b, k) = self.eval(range)? else { unreachable!() };
+                for i in a..b {
+                    self.slots[self.base + bind] = Some(Value::Int(i, k));
+                    // The first one that decides ends it.
+                    if matches!(self.block(body)?, Value::Bool(found) if found != *all) {
+                        return Ok(Value::Bool(!*all));
+                    }
+                }
+                Value::Bool(*all)
+            }
             ExKind::Struct(parts) => {
                 let Ty::Named(n, _) = &e.ty else { unreachable!() };
                 Value::Struct(n.as_str().into(), self.owned(parts)?)
@@ -1236,9 +1247,12 @@ impl<'a> Interp<'a> {
             self.in_clause = true;
             return out;
         }
-        self.clauses(&f.requires, "requires", &f.name)?;
+        // A real run is a release build, where `audit` clauses rest.
+        let audits = matches!(self.files, Files::Memory(_));
+        let ensures: Vec<&Ex> = f.ensures.iter().chain(f.audit_ensures.iter().filter(|_| audits)).collect();
+        self.clauses(f.requires.iter().chain(f.audit_requires.iter().filter(|_| audits)), "requires", &f.name)?;
         let mut olds = Vec::new();
-        for c in &f.ensures {
+        for c in &ensures {
             c.walk(&mut |x| {
                 if let ExKind::Old(inner) = &x.kind {
                     olds.push(&**inner as *const Ex);
@@ -1257,10 +1271,10 @@ impl<'a> Interp<'a> {
         let stopped = matches!(out, Err(Leave::Stop));
         let out = self.finish(out, f.sig.lends.is_some())?;
         if let Ok(v) = &out {
-            if !f.ensures.is_empty() && !stopped {
+            if !ensures.is_empty() && !stopped {
                 self.olds.extend(kept);
                 self.slots[self.base + f.result] = Some(v.clone());
-                self.clauses(&f.ensures, "ensures", &f.name)?;
+                self.clauses(ensures, "ensures", &f.name)?;
             }
         }
         if f.public || f.sig.kind != FnKind::Plain {
@@ -1269,7 +1283,7 @@ impl<'a> Interp<'a> {
         Ok(out)
     }
 
-    fn clauses(&mut self, clauses: &[Ex], word: &str, name: &str) -> Run<()> {
+    fn clauses<'e>(&mut self, clauses: impl IntoIterator<Item = &'e Ex>, word: &str, name: &str) -> Run<()> {
         for c in clauses {
             self.in_clause = true;
             let clause = Some((c.at, self.calls.len()));

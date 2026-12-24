@@ -1,0 +1,4 @@
+// E0607 a plain clause runs on every call
+fn f(v: slice[i64]) needs {}
+    requires all i in 0..len(v): v[i] > 0
+{ }

@@ -1,0 +1,54 @@
+// `audit` clauses may walk their input, with `all` and `any`.
+fn lower_bound(v: slice[i64], x: i64) -> i64 needs {}
+    ensures result >= 0 and result <= len(v)
+    audit requires all i in 1..len(v): v[i - 1] <= v[i]
+    audit ensures all i in 0..result: v[i] < x
+    audit ensures all i in result..len(v): v[i] >= x
+{
+    var lo = 0
+    var hi = len(v)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if v[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
+    audit requires all i in 1..len(v): v[i - 1] <= v[i]
+    audit ensures all i in 1..len(v): v[i - 1] <= v[i]
+    audit ensures count(v, x) == count(old(v), x) + 1
+    ensures len(v) == old(len(v)) + 1
+{
+    let at = lower_bound(v, x)
+    insert_at(mut v, at, x)
+}
+
+fn has(v: slice[string], what: str) -> bool needs {}
+    audit ensures result == any i in 0..len(v): v[i] == what
+{
+    for s in v {
+        if s == what { return true }
+    }
+    false
+}
+
+fn is_grid(rows: slice[vec[u8]], wide: u32) -> bool needs {}
+    audit ensures result == all i in 0..len(rows): len(rows[i]) == i64(wide) and all k in 0..len(rows[i]): rows[i][k] < 10
+{
+    for r in rows {
+        if len(r) != i64(wide) { return false }
+        for x in r {
+            if x >= 10 { return false }
+        }
+    }
+    true
+}
+
+test "an empty range decides nothing" {
+    var v = vec.new[i64]()
+    insert_sorted(mut v, 3)
+    insert_sorted(mut v, 1)
+    insert_sorted(mut v, 2)
+    assert "{v}" == "[1, 2, 3]" and has(["a", "b"], "b") and not has(["a"], "b")
+}

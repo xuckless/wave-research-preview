@@ -178,7 +178,7 @@ impl<'a> Interp<'a> {
         });
         match self.enter(f, values.collect()) {
             Err(Leave::Trap(t)) if t.exhausted => Outcome::Exhausted,
-            Err(Leave::Trap(t)) if f.requires.iter().any(|c| t.broke(c)) => Outcome::Refused,
+            Err(Leave::Trap(t)) if f.all_requires().any(|c| t.broke(c)) => Outcome::Refused,
             Err(Leave::Trap(t)) => Outcome::Trapped(t),
             Ok(_) | Err(_) => Outcome::Fine,
         }

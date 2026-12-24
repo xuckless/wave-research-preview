@@ -105,6 +105,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/words", &[HELLO], "the: 2\ncat: 1\nand: 1\ndog: 1\n", 0),
     ("examples/words", &["/does/not/exist"], "cannot read /does/not/exist: not_found\n", 0),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
+    ("tests/run/audit_release", &[], "-1\n", 0),
 ];
 
 #[test]

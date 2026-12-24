@@ -1,0 +1,9 @@
+// E0502 a clause may only allocate
+import term
+fn say(v: slice[i64]) -> bool needs { io.term } {
+    term.print("x")
+    true
+}
+fn f(v: slice[i64]) needs { io.term }
+    audit requires say(v)
+{ }

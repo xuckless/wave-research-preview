@@ -111,6 +111,8 @@ struct Cx<'a> {
     def: String,
     /// `result` and `old` mean something here.
     in_ensures: bool,
+    /// `all` and `any` mean something here.
+    in_audit: bool,
     /// Whether the loop checked last can be left by `break`.
     left_loop: bool,
     /// The call that a `with` or a `for` is about to open, and the kind of function it opens.
@@ -136,6 +138,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         frames: Vec::new(),
         def: String::new(),
         in_ensures: false,
+        in_audit: false,
         left_loop: false,
         opened: None,
     };
@@ -189,7 +192,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         for c in f.requires.iter().chain(&f.ensures) {
             if let Some(why) = grows(w, &p, c, &mut Vec::new()) {
                 cx.def = f.name.clone();
-                cx.say("E0602", c.at, format!("a plain clause runs on every call, so it must take constant time; this one {why}"));
+                cx.say("E0602", c.at, format!("a plain clause runs on every call, so it must take constant time; this one {why}")).fix = Some("mark it `audit`: then it runs in `check` and tests only".into());
             }
         }
     }
@@ -289,15 +292,17 @@ impl Cx<'_> {
         let fails = std::mem::take(&mut self.frame().fails);
         let bool = Ty::named("bool");
         let (mut requires, mut ensures, mut examples, mut changes) = (Vec::new(), Vec::new(), Vec::new(), None);
+        let (mut audit_requires, mut audit_ensures) = (Vec::new(), Vec::new());
         self.scopes.push(Vec::new());
         let result = self.locals.len();
         self.locals.push(Local { name: "result".into(), at: f.head.name.at, ty: ret.clone(), origin: Origin::Ref { mutable: false } });
         for c in &f.clauses {
+            self.in_audit = c.audit;
             match &c.kind {
                 ClauseKind::Requires(e) => {
                     let e = self.expr_as(e, &bool);
                     self.vacuous(&e, |k| matches!(k, ExKind::Local(_)), "a parameter");
-                    requires.push(e);
+                    if c.audit { &mut audit_requires } else { &mut requires }.push(e);
                 }
                 ClauseKind::Ensures(e) => {
                     self.in_ensures = true;
@@ -309,7 +314,7 @@ impl Cx<'_> {
                     self.in_ensures = false;
                     let changes: Vec<usize> = (0..sig.params.len()).filter(|i| sig.params[*i].1 == Mode::Mut).chain([result]).collect();
                     self.vacuous(&e, |k| matches!(k, ExKind::Local(i) if changes.contains(i)), "`result` or a `mut` parameter");
-                    ensures.push(e);
+                    if c.audit { &mut audit_ensures } else { &mut ensures }.push(e);
                 }
                 ClauseKind::Example(e) | ClauseKind::Traps(e) => {
                     let traps = matches!(c.kind, ClauseKind::Traps(_));
@@ -328,6 +333,7 @@ impl Cx<'_> {
                 }
             }
         }
+        self.in_audit = false;
         self.scopes.pop();
         self.frame().needs = mine;
         self.frame().fails = fails;
@@ -338,7 +344,7 @@ impl Cx<'_> {
             Some((true, _)) => body.value.iter().for_each(|v| self.lent_mut(v)),
             Some((false, _)) => {}
         }
-        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, result, examples, changes, body }
+        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, audit_requires, audit_ensures, result, examples, changes, body }
     }
 
     /// The parameter and fields that one path of a `changes` clause names.
@@ -888,7 +894,26 @@ impl Cx<'_> {
                     None => self.bad("E0116", at, "an empty array needs a type: `let a: array[t, 0] = []`".into()),
                 }
             }
-            ExprKind::Quant { .. } | ExprKind::Nursery { .. } => unreachable!("refused by scope"),
+            ExprKind::Quant { all, name, range, body } => {
+                let bool = Ty::named("bool");
+                if !self.in_audit {
+                    let word = if *all { "all" } else { "any" };
+                    self.say("E0607", at, format!("`{word}` walks a range, so it stands in an `audit` clause only")).fix = Some("mark the clause `audit`, or write a loop".into());
+                }
+                let range = self.expr(range, None);
+                let ty = match &range.ty {
+                    Ty::Named(n, of) if n == "range" => of[0].clone(),
+                    Ty::Never => Ty::Never,
+                    ty => self.bad("E0110", range.at, format!("this goes over a range such as `0..len(v)`, not a `{ty}`")).ty,
+                };
+                self.scopes.push(Vec::new());
+                let bind = self.declare(name, ty, Origin::Owned { mutable: false });
+                let value = self.expr_as(body, &bool);
+                self.scopes.pop();
+                let body = hir::Block { at: value.at, end: value.at, stmts: vec![], ty: bool.clone(), value: Some(Box::new(value)) };
+                ex(bool, ExKind::Quant { all: *all, bind, range: Box::new(range), body })
+            }
+            ExprKind::Nursery { .. } => unreachable!("refused by scope"),
         }
     }
 

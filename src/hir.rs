@@ -30,8 +30,12 @@ pub struct Func {
     pub sig: Rc<Sig>,
     /// Parameters come first.
     pub locals: Vec<Local>,
+    /// The plain clauses, which every build checks.
     pub requires: Vec<Ex>,
     pub ensures: Vec<Ex>,
+    /// The `audit` clauses, which only `check`, tests and audit builds do.
+    pub audit_requires: Vec<Ex>,
+    pub audit_ensures: Vec<Ex>,
     /// The local that stands for `result` in `ensures`.
     pub result: usize,
     pub examples: Vec<Example>,
@@ -130,6 +134,8 @@ pub enum ExKind {
     If(Box<Ex>, Block, Option<Box<Ex>>),
     With { binds: Vec<usize>, value: Box<Ex>, body: Block, other: Option<Block> },
     Match { mode: Mode, value: Box<Ex>, arms: Vec<Arm> },
+    /// `all i in 0..n: body`, or `any`. Its block holds one condition.
+    Quant { all: bool, bind: usize, range: Box<Ex>, body: Block },
     /// `locals` is where the locals declared inside start and end. Parameters come first, then one for each `move`
     /// capture, in the order of `captures`; `params` lists both.
     Closure { captures: Vec<(Mode, usize)>, params: Vec<usize>, locals: (usize, usize), body: Block },
@@ -173,6 +179,16 @@ pub struct Program {
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
     pub invariants: Vec<(String, Vec<Local>, Ex)>,
+}
+
+impl Func {
+    pub fn all_requires(&self) -> impl Iterator<Item = &Ex> {
+        self.requires.iter().chain(&self.audit_requires)
+    }
+
+    pub fn all_ensures(&self) -> impl Iterator<Item = &Ex> {
+        self.ensures.iter().chain(&self.audit_ensures)
+    }
 }
 
 impl Ex {
@@ -238,6 +254,10 @@ impl Ex {
                 b.parts(out);
             }
             ExKind::Block(b) => b.parts(out),
+            ExKind::Quant { range, body, .. } => {
+                out.push(range);
+                body.parts(out);
+            }
             ExKind::If(c, t, o) => {
                 out.push(c);
                 t.parts(out);

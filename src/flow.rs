@@ -136,8 +136,8 @@ pub fn check(w: &World, p: &Program) -> Vec<Diag> {
         out.extend(walk.diags);
         let clause = |e, gone| Walk { fixed: f.result + 1, ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None) }.clause(e, gone);
         let moved: Vec<usize> = (0..f.result).filter(|i| f.sig.params[*i].1 == Mode::Move).collect();
-        out.extend(f.requires.iter().chain(f.examples.iter().map(|e| &e.value)).flat_map(|e| clause(e, &[])));
-        out.extend(f.ensures.iter().flat_map(|e| clause(e, &moved)));
+        out.extend(f.all_requires().chain(f.examples.iter().map(|e| &e.value)).flat_map(|e| clause(e, &[])));
+        out.extend(f.all_ensures().flat_map(|e| clause(e, &moved)));
     }
     for (name, _, locals, body) in &p.tests {
         let mut walk = Walk::new(w, guarded, &format!("test \"{name}\""), &[], locals, None);
@@ -212,7 +212,7 @@ impl<'a> Walk<'a> {
     fn unsaid(&mut self, f: &Func) {
         let fields = |p: &Place| Place { local: p.local, steps: p.steps.iter().take_while(|s| matches!(s, Step::Field(_))).copied().collect() };
         let mut said = Vec::new();
-        for c in f.requires.iter().chain(&f.ensures) {
+        for c in f.all_requires().chain(f.all_ensures()) {
             // `a.x` contains `a` as well, and says nothing about the rest of it.
             let mut inner: Vec<*const Ex> = Vec::new();
             c.walk(&mut |x| {
@@ -498,6 +498,11 @@ impl<'a> Walk<'a> {
                 roots
             }
             ExKind::Block(b) => self.block(b, lend),
+            ExKind::Quant { bind, range, body, .. } => {
+                self.value(range, false);
+                self.repeat(&[*bind], &[], body);
+                vec![]
+            }
             ExKind::If(cond, then, other) => {
                 self.value(cond, false);
                 let before = self.state.clone();
