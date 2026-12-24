@@ -132,6 +132,10 @@ struct Cx<'a> {
     head: Option<(bool, Head)>,
     /// The word `let` before each name that has one, by where the name starts.
     lets: HashMap<usize, Span>,
+    /// Where a `move` would make a name in a pattern own its value: in front of what is matched.
+    matched: HashMap<usize, Span>,
+    /// How many of the locals are parameters of the function being checked.
+    params: usize,
     /// Where the file defines each of its types.
     types: HashMap<String, Span>,
 }
@@ -222,6 +226,8 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         opened: None,
         head: None,
         lets: HashMap::new(),
+        matched: HashMap::new(),
+        params: 0,
         types: file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((t.name.text.clone(), i.at)) } else { None }).collect(),
     };
     let mut p = Program::default();
@@ -317,6 +323,7 @@ impl Cx<'_> {
         self.head = None;
         self.generics = generics.to_vec();
         self.locals = Vec::new();
+        self.params = 0;
         self.scopes = vec![Vec::new()];
         self.frames = vec![Frame { ret, lends, fails, needs, infer: false, loops: Vec::new(), yields: None }];
     }
@@ -427,6 +434,7 @@ impl Cx<'_> {
             };
             self.declare(&p.name, ty.clone(), origin);
         }
+        self.params = self.locals.len();
         // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
         let origins: Vec<Origin> = self.locals.iter_mut().map(|l| std::mem::replace(&mut l.origin, Origin::Ref { mutable: false })).collect();
         let clause = Frame { ret: None, lends: None, fails: vec![], needs: vec!["alloc".into()], infer: false, loops: vec![], yields: None };
@@ -873,7 +881,9 @@ impl Cx<'_> {
 
     fn fit(&mut self, got: &Ty, want: &Ty, at: Span) -> bool {
         let ok = self.fits(got, want);
-        if !ok {
+        // `vec[never]` comes from the name of a type that was refused already.
+        let known = !(got.holds_never() || want.holds_never()) || !self.diags.iter().any(Diag::refuses);
+        if !ok && known {
             let fix = match (got, want) {
                 (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
                 (Ty::Named(g, _), Ty::Named(w, a)) if g == "items" && w == "vec" && a[0].is("string") => Some((PIECES.to_string(), Edit::around(at, "collect(", ")"))),
@@ -896,7 +906,7 @@ impl Cx<'_> {
     /// Like `expr_as`, for a value that is stored: no implicit view.
     fn stored_as(&mut self, e: &Expr, want: &Ty) -> Ex {
         let e = self.expr_as(e, want);
-        if e.ty != Ty::Never && e.ty != *want && self.w.class(want) != Class::View && !want.is("one_of") {
+        if e.ty != Ty::Never && !want.holds_never() && e.ty != *want && self.w.class(want) != Class::View && !want.is("one_of") {
             self.say("E0110", e.at, format!("expected `{want}`, found `{}`", e.ty));
         }
         e
@@ -953,9 +963,23 @@ impl Cx<'_> {
             }
             Origin::Ref { .. } => {
                 let name = self.locals[i].name.clone();
-                let d = self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away")).hint("take the parameter by `move`");
-                if linear { d } else { d.put(e.at, "copy ", format!("`copy {name}`")) };
+                let d = self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away"));
+                if !linear {
+                    d.put(e.at, "copy ", format!("`copy {name}`"));
+                }
+                self.owning(i);
             }
+        }
+    }
+
+    /// Adds to the last message what would let the local `i` own its value.
+    fn owning(&mut self, i: usize) {
+        let front = self.matched.get(&self.locals[i].at.start).copied();
+        let d = self.diags.last_mut().unwrap();
+        match front {
+            Some(at) => drop(d.put(at, "move ", "take what is matched apart with `match move …`")),
+            None if i < self.params => drop(d.hint("take the parameter by `move`")),
+            None => {}
         }
     }
 
@@ -1369,7 +1393,9 @@ impl Cx<'_> {
                 match e.kind {
                     ExKind::Local(i) if matches!(self.locals[i].origin, Origin::Ref { .. }) => {
                         let name = self.locals[i].name.clone();
-                        self.bad("E0213", at, format!("`{name}` is only lent here, so it cannot be moved"))
+                        let bad = self.bad("E0213", at, format!("`{name}` is only lent here, so it cannot be moved"));
+                        self.owning(i);
+                        bad
                     }
                     ExKind::Local(_) => ex(e.ty.clone(), ExKind::Move(Box::new(e))),
                     ExKind::Bad => e,
@@ -1619,7 +1645,15 @@ impl Cx<'_> {
             _ => {}
         }
         match self.constructor(n, want, at) {
-            Ok(Some((sig, make))) => return self.through(&sig, make, types, args, None, want, at, marks),
+            Ok(Some((sig, make))) => {
+                let before = self.diags.len();
+                let built = self.through(&sig, make, types, args, None, want, at, marks);
+                let hidden = self.w.fns.iter().any(|((m, f), s)| !m.is_empty() && f == n && s.params.len() == args.len());
+                if let Some(d) = self.diags[before..].iter_mut().find(|d| matches!(d.code, "E0105" | "E0117" | "E0211")).filter(|_| hidden) {
+                    d.hint(format!("this `{n}` hides the function `{n}` of the library; rename yours to call that one"));
+                }
+                return built;
+            }
             Err(bad) => return bad,
             Ok(None) => {}
         }
@@ -1662,6 +1696,10 @@ impl Cx<'_> {
         }
         match found.pop() {
             Some((sig, make)) => self.through(&sig, make, types, args, first, want, at, marks),
+            None if first.as_ref().is_some_and(|f| f.ty.is("maybe")) => {
+                self.present(&first.unwrap());
+                Ex { at, ty: Ty::Never, kind: ExKind::Bad }
+            }
             None => {
                 let bad = self.unknown(n, head.at);
                 if first.is_some_and(|f| of_text(&f.ty)) {
@@ -2044,10 +2082,16 @@ impl Cx<'_> {
             Mode::Move => Origin::Owned { mutable: false },
         };
         let ty = peel(&value.ty).clone();
+        let free = mode == Mode::Read && match &value.kind {
+            ExKind::Local(i) => matches!(self.locals[*i].origin, Origin::Owned { .. }),
+            ExKind::Field(..) | ExKind::Index(..) => false,
+            _ => value.lends(self.w).is_none(),
+        };
         let mut hint = want.cloned();
         let mut out: Vec<hir::Arm> = Vec::new();
         for arm in arms {
             self.scopes.push(Vec::new());
+            let known = self.locals.len();
             let mut patterns = Vec::new();
             for (i, p) in arm.patterns.iter().enumerate() {
                 let before = self.scopes.last().unwrap().len();
@@ -2055,6 +2099,9 @@ impl Cx<'_> {
                 if i > 0 && binds(&patterns[i]) != binds(&patterns[0]) || self.scopes.last().unwrap().len() != before && i > 0 {
                     self.say("E0109", p.at, "alternatives must bind the same names".into());
                 }
+            }
+            if free {
+                self.matched.extend(self.locals[known..].iter().map(|l| (l.at.start, value.at)));
             }
             let body = self.stmt_value(&arm.body, hint.as_ref());
             self.scopes.pop();
@@ -2108,9 +2155,18 @@ impl Cx<'_> {
                     }
                     return Pat::Variant(owner, i, tys.iter().map(|_| Pat::Any).collect());
                 }
-                let elsewhere = self.w.types.values().any(|t| matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n)));
-                if self.w.consts.contains_key(n) || elsewhere || ["some", "none", "ok", "err"].contains(&n.as_str()) {
-                    self.say("E0109", p.at, format!("`{n}` is not a variant of `{ty}`, and as a new name it would match everything"));
+                let owner = self.w.types.iter().find(|(_, t)| matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n))).map(|(name, _)| name.clone());
+                let general = ["some", "none", "ok", "err"].contains(&n.as_str());
+                let what = match &owner {
+                    _ if self.w.consts.contains_key(n) => Some("a constant".to_string()),
+                    Some(owner) => Some(format!("a variant of `{owner}` and not of `{ty}`")),
+                    None => general.then(|| format!("not a variant of `{ty}`")),
+                };
+                if let Some(what) = what.filter(|_| *ty != Ty::Never) {
+                    self.say("E0109", p.at, format!("`{n}` is {what}, and as a new name it would match everything")).hint("to name what is here, choose a name that nothing else has");
+                }
+                // One that was meant as a name is used as one further on.
+                if general || self.w.consts.contains_key(n) {
                     return Pat::Any;
                 }
                 let known = self.scopes.last().unwrap().iter().find(|s| s.0 == *n).map(|s| s.1).filter(|_| again);

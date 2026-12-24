@@ -1,0 +1,8 @@
+// E0101 the type of the elements is misspelled, and what follows from it is not said again
+type pair = struct { a: i64 }
+fn f(stop: bool) -> vec[pair] needs { alloc } {
+    var out = vec.new[pear]()
+    if stop { return out }
+    push(mut out, pair(a: 1))
+    out
+}

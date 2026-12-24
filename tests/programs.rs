@@ -48,6 +48,8 @@ fn errors_show_the_line_and_its_repair() {
     const ROWS: &[(&str, &[&str])] = &[
         ("copy_silent", &["    |     let b = a", "    |             ^", "    >     let b = move a", "    >     let b = copy a"]),
         ("hold_let", &["    |     append(mut s, \"x\")", "    |                ^", "    |     let word = trim(s)"]),
+        ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
+        ("match_lent_result", &["    fix: take what is matched apart with `match move …`", "    >     match move first(v) {"]),
         ("arm_statement", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("arm_assignment", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("semicolon", &["    > fn f(a: i64) -> i64 needs {} { let b = a"]),
@@ -57,6 +59,17 @@ fn errors_show_the_line_and_its_repair() {
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
         let text = check(&programs("tests/reject").into_iter().find(|p| p.file_stem().unwrap() == *name).unwrap()).1;
         lines.iter().filter(|l| !text.lines().any(|t| t == **l)).map(|l| format!("{name} does not show `{l}`:\n{text}")).collect::<Vec<_>>()
+    });
+    report(wrong.collect());
+}
+
+/// What follows from a mistake that was reported is not reported again.
+#[test]
+fn one_mistake_gives_one_error() {
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed"];
+    let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
+        let text = check(&p).1;
+        (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
     });
     report(wrong.collect());
 }

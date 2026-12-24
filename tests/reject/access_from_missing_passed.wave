@@ -1,0 +1,3 @@
+// E0114 what may be absent is no `option` that a function takes
+fn get(m: map[string, i64], n: str) -> i64? from m needs {} { lookup(m, n) }
+fn f(m: map[string, i64]) -> bool needs {} { is_some(get(m, "a")) }

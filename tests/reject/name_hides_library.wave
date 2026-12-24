@@ -1,0 +1,5 @@
+// E0105 the program's own `entry` hides that of the library
+type entry = struct { name: string, value: i64 }
+fn f(m: mut map[string, i64]) needs { alloc } {
+    with mut n = entry(mut m, "a", 0) { n += 1 }
+}

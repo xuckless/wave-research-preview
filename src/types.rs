@@ -213,6 +213,7 @@ impl std::fmt::Display for Ty {
         let list = |ts: &[Ty]| ts.iter().map(Ty::to_string).collect::<Vec<_>>().join(", ");
         match self {
             Ty::Named(n, args) if args.is_empty() => write!(f, "{n}"),
+            Ty::Named(n, args) if n == "maybe" => write!(f, "{}?", args[0]),
             Ty::Named(n, args) => write!(f, "{n}[{}]", list(args)),
             Ty::Param(n) => write!(f, "{n}"),
             Ty::Int(n) => write!(f, "{n}"),
@@ -901,6 +902,15 @@ impl Ty {
             }
             Ty::Fn(f) => f.params.iter().map(|p| &p.1).chain([&f.ret]).for_each(|t| t.names(out)),
             Ty::Param(_) | Ty::Int(_) | Ty::Never => {}
+        }
+    }
+
+    /// Whether a type that is not known is a part of it.
+    pub fn holds_never(&self) -> bool {
+        match self {
+            Ty::Named(_, args) => args.iter().any(Ty::holds_never),
+            Ty::Never => true,
+            Ty::Fn(_) | Ty::Param(_) | Ty::Int(_) => false,
         }
     }
 

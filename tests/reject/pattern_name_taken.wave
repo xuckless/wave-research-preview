@@ -1,0 +1,10 @@
+// E0109 a new name that is a variant of another type, and is used as a name after that
+type step = enum { index(i64), last }
+type leaf = struct { index: i64 }
+fn g(s: step) -> i64 needs {} { match s { index(i) => i, last => 0 } }
+fn f(at: option[i64], v: slice[i64]) -> i64 needs {} {
+    match at {
+        some(index) => v[index] + index,
+        none => 0,
+    }
+}

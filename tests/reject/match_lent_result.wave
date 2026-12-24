@@ -1,0 +1,8 @@
+// E0212 a match only looks at a value that nobody else has, and an arm gives a part of it away
+fn first(v: slice[string]) -> option[string] needs { alloc } { if len(v) > 0 { some(copy v[0]) } else { none } }
+fn f(v: slice[string]) -> string needs { alloc } {
+    match first(v) {
+        some(x) => x,
+        none => "",
+    }
+}
