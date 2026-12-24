@@ -219,15 +219,30 @@ impl std::fmt::Display for Ty {
             Ty::Int(n) => write!(f, "{n}"),
             Ty::Never => write!(f, "never"),
             Ty::Fn(t) => {
-                let params: Vec<Ty> = t.params.iter().map(|p| p.1.clone()).collect();
+                let params: Vec<String> = t.params.iter().map(|(mode, ty)| match (mode, ty) {
+                    // The type of a function holds its mode.
+                    (Mode::Read, _) | (_, Ty::Fn(_)) => ty.to_string(),
+                    (Mode::Mut, _) => format!("mut {ty}"),
+                    (Mode::Move, _) => format!("move {ty}"),
+                }).collect();
                 let word = match (t.pointer, t.mode) {
                     (true, _) => "fnptr",
                     (false, Mode::Read) => "fn",
                     (false, Mode::Mut) => "mut fn",
                     (false, Mode::Move) => "move fn",
                 };
-                write!(f, "{word}({}) -> {}", list(&params), t.ret)?;
-                t.needs.as_ref().map_or(Ok(()), |n| write!(f, " needs {{ {} }}", n.join(", ")))
+                write!(f, "{word}({})", params.join(", "))?;
+                if !t.ret.is("unit") {
+                    write!(f, " -> {}", t.ret)?;
+                }
+                if !t.fails.is_empty() {
+                    write!(f, " fails {}", t.fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | "))?;
+                }
+                match &t.needs {
+                    Some(n) if n.is_empty() => write!(f, " needs {{}}"),
+                    Some(n) => write!(f, " needs {{ {} }}", n.join(", ")),
+                    None => Ok(()),
+                }
             }
         }
     }

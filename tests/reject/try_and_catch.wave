@@ -1,0 +1,6 @@
+// E0120 `try` and `catch` for one call, and what follows is still read
+fn g(n: i64) fails string needs { alloc } { if n > 1 { fail "a" } }
+fn f(n: i64) needs { alloc } {
+    try g(n) catch e { return }
+    g(n) catch e { return }
+}

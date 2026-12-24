@@ -555,6 +555,8 @@ impl Cx<'_> {
     fn block(&mut self, b: &ast::Block, want: Option<&Ty>) -> hir::Block {
         self.scopes.push(Vec::new());
         let (mut stmts, mut value, mut ends) = (Vec::new(), None, false);
+        // A statement that was refused may or may not end the block.
+        let mut unsure = false;
         for (i, s) in b.stmts.iter().enumerate() {
             let last = i + 1 == b.stmts.len();
             if ends {
@@ -567,17 +569,21 @@ impl Cx<'_> {
                 value = Some(Box::new(e));
                 break;
             }
+            let before = self.diags.len();
             let st = self.stmt(s);
             ends = match &st.kind {
                 StKind::Do(e) => e.ty == Ty::Never,
                 StKind::While(cond, _) => matches!(cond.kind, ExKind::Bool(true)) && !self.left_loop,
                 _ => false,
             };
+            if ends && self.diags[before..].iter().any(Diag::refuses) {
+                (ends, unsure) = (false, true);
+            }
             stmts.push(st);
         }
         self.scopes.pop();
         let ty = match &value {
-            _ if ends => Ty::Never,
+            _ if ends || unsure => Ty::Never,
             Some(e) => e.ty.clone(),
             None => unit(),
         };
@@ -1077,7 +1083,11 @@ impl Cx<'_> {
             ExprKind::Catch(inner, name, body) => {
                 let (wait, call) = awaited(inner);
                 let ExprKind::Call(callee, args) = &call.kind else {
-                    return self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
+                    let bad = self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
+                    if let ExprKind::Unary(UnOp::Try, rest) = &call.kind {
+                        self.diags.last_mut().unwrap().fix(Fixer::Semantic, "`try` hands the failure on, so nothing is left for `catch`; leave `try` out", vec![Edit::up_to(call.at, rest.at, "")]);
+                    }
+                    return bad;
                 };
                 let mut value = self.call(callee, args, want, call.at, Marks { handled: true, wait, front: at });
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {

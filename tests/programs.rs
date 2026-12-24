@@ -56,12 +56,14 @@ fn errors_show_the_line_and_its_repair() {
         ("move_one_path", &["    fix: move it on both paths, or on neither: `_ = move x` lets go of it, and `copy x` leaves it here"]),
         ("from_missing_owned", &["    > fn first(n: i64) -> option[string] needs { alloc } { if n > 0 { some(\"a\") } else { none } }"]),
         ("root_returned_optional", &["    fix: `string?` only lends; return `option[string]` to give a value away"]),
+        ("try_and_catch", &["    >     g(n) catch e { return }"]),
+        ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string) needs {}` (in `f`)"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
         let text = check(&programs("tests/reject").into_iter().find(|p| p.file_stem().unwrap() == *name).unwrap()).1;
-        lines.iter().filter(|l| !text.lines().any(|t| t == **l)).map(|l| format!("{name} does not show `{l}`:\n{text}")).collect::<Vec<_>>()
+        lines.iter().filter(|l| !text.lines().any(|t| t.ends_with(**l))).map(|l| format!("{name} does not show `{l}`:\n{text}")).collect::<Vec<_>>()
     });
     report(wrong.collect());
 }
@@ -69,7 +71,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)

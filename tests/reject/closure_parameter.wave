@@ -1,0 +1,9 @@
+// E0110 what a closure takes differs from what is asked for
+fn g(n: i64, out: mut fn(i64, mut string) fails string) fails string needs { alloc, out } {
+    var s = ""
+    try out(n, mut s)
+}
+fn f() fails string needs { alloc } {
+    var k = 0
+    try g(1, fn[mut k](x: u8, s: mut string) { k += 1 })
+}
