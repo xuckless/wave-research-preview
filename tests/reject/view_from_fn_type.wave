@@ -1,0 +1,2 @@
+// E0201 a function type may not return a reference
+fn f(g: fn(i64) -> str) needs { g } { }

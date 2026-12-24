@@ -1,0 +1,2 @@
+// E0401 an error may be dropped
+fn f() fails file needs {} { }

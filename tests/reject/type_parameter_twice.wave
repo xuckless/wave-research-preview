@@ -1,0 +1,2 @@
+// E0102 two parameters of one name
+fn f(a: i64, a: i64) needs {} { }

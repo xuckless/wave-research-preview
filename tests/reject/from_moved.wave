@@ -1,0 +1,2 @@
+// E0302 a moved parameter dies with the call
+fn f(s: move string) -> str from s needs {} { s }

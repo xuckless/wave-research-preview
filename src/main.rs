@@ -2,6 +2,8 @@ mod ast;
 mod diag;
 mod lex;
 mod parse;
+mod scope;
+mod types;
 
 use std::process::ExitCode;
 
@@ -21,11 +23,25 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match parse::parse(&src) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(d) => {
-            println!("{path}:{}:{}: {} {}", d.at.line, d.at.col, d.code, d.message);
-            ExitCode::FAILURE
+    let diags = check(&src);
+    for d in &diags {
+        println!("{path}:{}:{}: {} {}", d.at.line, d.at.col, d.code, d.message);
+        for (at, why) in &d.because {
+            println!("    {path}:{}:{}: {why}", at.line, at.col);
         }
     }
+    if diags.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Each phase runs only on what the one before it accepted.
+fn check(src: &str) -> Vec<diag::Diag> {
+    let (file, toks) = match parse::parse(src) {
+        Ok(parsed) => parsed,
+        Err(d) => return vec![d],
+    };
+    let later = scope::later(&toks);
+    if !later.is_empty() {
+        return later;
+    }
+    types::collect(&file).1
 }

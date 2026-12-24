@@ -1,0 +1,2 @@
+// E0101 clone cannot be derived
+type t = struct { a: i64 } derives clone

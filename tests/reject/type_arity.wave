@@ -1,0 +1,2 @@
+// E0103 map takes two
+fn f(a: map[string]) needs {} { }

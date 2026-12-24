@@ -1,0 +1,2 @@
+// E0202 a string is not copy
+type t = copy struct { name: string }

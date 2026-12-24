@@ -31,18 +31,18 @@ const ASSIGN: &[(&str, Option<BinOp>)] = &[
     (">>=", Some(BinOp::Shr)),
 ];
 
-pub struct Parser<'a> {
+struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
     i: usize,
     ids: usize,
 }
 
-/// Parses a whole file. The number is how many ids the tree uses.
-pub fn parse(src: &str) -> Res<(File, usize)> {
+/// Parses a whole file, and keeps its tokens for the check on later features.
+pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
     let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0 };
     let file = p.file()?;
-    Ok((file, p.ids))
+    Ok((file, p.toks))
 }
 
 impl Parser<'_> {
@@ -439,7 +439,7 @@ impl Parser<'_> {
         Expr { id: self.id(), at: self.since(at), kind }
     }
 
-    pub fn expr(&mut self) -> Res<Expr> {
+    fn expr(&mut self) -> Res<Expr> {
         let at = self.at();
         let e = self.binary(0)?;
         if self.opt("catch") {

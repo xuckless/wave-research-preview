@@ -1,0 +1,2 @@
+// E0301 a returned reference says where it comes from
+fn f(s: str) -> str needs {} { s }

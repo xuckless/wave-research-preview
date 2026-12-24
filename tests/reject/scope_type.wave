@@ -1,0 +1,2 @@
+// E0001 dyn comes later
+type t = struct { a: dyn[i64] }

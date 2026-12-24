@@ -1,0 +1,2 @@
+// E0104 no size
+type t = struct { next: option[t] }

@@ -24,9 +24,22 @@ fn report(wrong: Vec<String>) {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// Examples that use what the spec lists under "Later". They must be refused by name.
+const LATER: &[&str] = &["blink", "client", "echo", "hashmap"];
+
+fn is_later(p: &Path) -> bool {
+    p.parent().unwrap().ends_with("examples") && LATER.contains(&p.file_stem().unwrap().to_str().unwrap())
+}
+
+#[test]
+fn later_examples_are_refused_as_later() {
+    let wrong = programs("examples").into_iter().filter(|p| is_later(p)).map(|p| (check(&p), p)).filter(|((ok, text), _)| *ok || text.lines().any(|l| !l.contains(": E0001 ")));
+    report(wrong.map(|((_, text), p)| format!("{}: {text}", p.display())).collect());
+}
+
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "examples"].into_iter().flat_map(programs);
+    let all = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some(check(&p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display()))).collect());
 }
 

@@ -1,0 +1,20 @@
+// Modes, `from`, parameter effects, interfaces and bounds.
+interface shape {
+    fn area(s: self) -> f64 needs {}
+}
+
+fn longest(a: str, b: str) -> str from a, b needs {} {
+    if len(a) > len(b) { a } else { b }
+}
+
+fn each[t](v: slice[t], f: fn(t)) fails f needs { f } {
+    for x in v { try f(x) }
+}
+
+fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {
+    var sum = 0.0
+    for x in v { sum += area(x) }
+    sum
+}
+
+fn save(path: str, data: slice[u8]) fails fs_err needs { io.fs } { }

@@ -1,0 +1,2 @@
+// E0201 a reference is never a type argument
+fn f(a: vec[str]) needs {} { }
