@@ -348,15 +348,21 @@ fn better(before: &str, after: &str) -> bool {
     new > old || further || new == old && fewer
 }
 
-/// Tries every fix. One that the tool may make must leave the program better, and any other must at least parse.
+/// Tries every fix. One that the tool may make must leave the program better. Any other must rid it of this error, though
+/// it may bring up the next one; a change that does not is left out, and only the advice stays.
 fn settle(src: &str, diags: &mut [Diag]) {
-    for f in diags.iter_mut().flat_map(|d| &mut d.fixes).filter(|f| !f.edits.is_empty()) {
-        let after = diag::applied(src, &f.edits);
-        if f.class == Class::Mechanical && !better(src, &after) {
-            f.class = Class::Semantic;
-        }
-        if f.class == Class::Semantic && standing(&after).0 == Stage::Parse && standing(src).0 != Stage::Parse {
-            f.edits.clear();
+    let before = standing(src);
+    for d in diags {
+        let same = |found: &[(&str, String)]| found.iter().filter(|f| (f.0, &f.1) == (d.code, &d.message)).count();
+        for f in d.fixes.iter_mut().filter(|f| !f.edits.is_empty()) {
+            let after = diag::applied(src, &f.edits);
+            if f.class == Class::Mechanical && !better(src, &after) {
+                f.class = Class::Semantic;
+            }
+            let now = standing(&after);
+            if f.class == Class::Semantic && (now.0 < before.0 || same(&now.1) >= same(&before.1)) {
+                f.edits.clear();
+            }
         }
     }
 }

@@ -170,14 +170,16 @@ fn edits_are_made_whole_or_not_at_all() {
     report(wrong.collect());
 }
 
-/// What `check --json` offers is what `edit` takes, once a definition and its hash are filled in.
+/// What `check --json` offers is what `edit` takes, once a definition and its hash are filled in, and it cures the error.
 #[test]
 fn offered_fixes_can_be_made_by_edit() {
+    let records = |p: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(p)).1.lines().map(|l| Json::read(l).unwrap()).collect::<Vec<_>>();
     let mut made = 0;
     let mut wrong = Vec::new();
     for p in programs("tests/reject") {
-        let (_, records) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(&p));
-        for d in records.lines().map(|l| Json::read(l).unwrap()) {
+        let found = records(&p);
+        for d in &found {
+            let same = |all: &[Json]| all.iter().filter(|o| (o.str("code"), o.str("message")) == (d.str("code"), d.str("message"))).count();
             for f in items(d.get("fixes")).iter().filter(|f| d.str("def").is_some() && !items(f.get("ops")).is_empty()) {
                 let path = copy(&p, "offered");
                 let ops = items(f.get("ops")).iter().map(|op| {
@@ -190,14 +192,14 @@ fn offered_fixes_can_be_made_by_edit() {
                 let base = edit(&path, "").str("base").unwrap().to_string();
                 let reply = edit(&path, &map([("base", text(base)), ("ops", Json::List(ops.collect()))]).to_string());
                 made += 1;
-                if reply.get("done") != Some(&Json::Bool(true)) {
+                if reply.get("done") != Some(&Json::Bool(true)) || same(&records(&path)) >= same(&found) {
                     wrong.push(format!("{}: {f}\n{reply}", p.display()));
                 }
             }
         }
     }
     report(wrong);
-    assert!(made > 50, "only {made} fixes with a change");
+    assert!(made > 45, "only {made} fixes with a change");
 }
 
 /// `tools/parse.py` was written separately from the same grammar.
