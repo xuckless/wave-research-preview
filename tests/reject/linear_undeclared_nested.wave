@@ -1,0 +1,2 @@
+// E0406 inside an option it still must be closed
+type log = enum { idle, busy(option[file]) }

@@ -1,0 +1,3 @@
+// E0402 a linear type of our own is used up too
+type ticket = linear struct { n: i64 }
+fn f() needs {} { let t = ticket(n: 1) }

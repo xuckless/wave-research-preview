@@ -339,7 +339,8 @@ Mutated and moved captures are listed: `fn[mut total](x: u32) { total += x }`. A
 
 A `linear` value must be consumed on every path. Files, sockets and transactions are linear.
 
-- A type holding a linear value is linear. Assigning over one is an error.
+- A struct or enum that holds a linear value must be declared `linear` itself, so a new private field can never change what callers must do. A generic type is linear when its argument is, which the caller wrote: `option[file]`, `vec[file]`.
+- Assigning over a linear value is an error.
 - `drain(move c, f)` empties a container of linear values. `f` may not fail, and the whole drain is shielded from cancellation.
 - Error types may not be linear, because a nursery keeps one of several errors.
 - Every type with a linear value names its consumers in `facts`, so a diagnostic can list them.

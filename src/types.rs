@@ -276,6 +276,14 @@ impl World {
         for t in &endless {
             diags.push(Diag::new("E0104", t.name.at, format!("`{}` contains itself, so it has no size; put a `box` or an id in between", t.name.text)));
         }
+        // Callers must use up a linear value, so that is written on the type and never follows silently from a field.
+        for t in defs.iter().filter(|t| t.kind != Kind::Linear && endless.is_empty()) {
+            if let Some(part) = self.parts(&t.name.text).into_iter().find(|p| self.class(p) == Class::Linear) {
+                let mut d = Diag::new("E0406", t.name.at, format!("`{}` holds a `{part}`, which must be used up, so it must itself be declared `linear`", t.name.text));
+                d.fix = Some(format!("`type {} = linear …`", t.name.text));
+                diags.push(d);
+            }
+        }
         for t in defs.iter().filter(|t| t.kind == Kind::Copy && endless.is_empty()) {
             for part in self.parts(&t.name.text) {
                 if self.class(&part) != Class::Copy {
