@@ -33,6 +33,9 @@ fn made[t](n: i64, f: fn(i64) -> t) -> vec[t] fails f needs { alloc, f } { var v
 fn risky(n: i64) -> string fails e1 needs { alloc } { if n % 3 == 1 { fail bad("r{n}") }
     if n % 5 == 4 { fail odd(n) }
     "ok{n}" }
+fn added(v: slice[i64], from: i64) -> i64 needs {} { var total = from
+    for x in v { total += x }
+    total }
 fn slot(v: mut vec[string]) -> mut string? from v needs {} { if len(v) == 0 { none } else { some(mut v[0]) } }
 access fn whole(r: mut rec) -> mut rec from r needs { alloc } { defer append(mut r.name, "$")
     let kept = "{r.n}"
@@ -149,7 +152,7 @@ class Gen:
         if k < 9:
             return f"({self.num(d - 1)} {r.choice('+ + - * / % & | ^ +% *%'.split())} {self.num(d - 1)})"
         if k == 9 and (v := self.pick("vec[i64]")):
-            return r.choice([f"len({v.name})", f"sum({v.name})", f"{v.name}[{self.num(0)}]"])
+            return r.choice([f"len({v.name})", f"sum({v.name})", f"added({v.name}, {self.num(0)})", f"{v.name}[{self.num(0)}]"])
         if k == 10 and (v := self.pick("dot")):
             return r.choice([f"{v.name}.x", f"{v.name}.at[{r.randrange(3)}]"])
         return f"len({self.look('string', 1)})"
@@ -394,8 +397,9 @@ class Gen:
         if k in (23, 24):
             v = self.have("rec")
             x, v.live = self.fresh(), False
-            gone = self.pick("string")
-            if k == 23 and gone and gone.owned and gone.depth == self.depth and not self.lent and r.random() < .3:
+            if k == 23 and not self.lent and r.random() < .3:
+                self.declare("string", self.own("string"))
+                gone = self.vars[-1]
                 gone.live = False
                 self.say(f"with mut {x} = whole(mut {v.name}) {{ {x}.name = move {gone.name} }}")
             elif k == 23:
@@ -431,11 +435,11 @@ class Gen:
             b, a = v.name, self.fresh()
             return self.say(r.choice([f"if len({b}) < cap({b}) {{ push(mut {b}, {self.own_but(v, 'string')}) }}", f"if len({b}) > 0 {{ eat(mut log, pop(mut {b})) }}",
                                       f"if len({b}) > 1 {{ swap(mut {b}, 0, 1) }}", f"if len({b}) > 1 {{ with mut {a}, mut {a}b = pair(mut {b}, 0, n & 1) {{ append(mut {a}, {a}b) }} else {{ }} }}",
-                                      f'for mut {a} in {b} {{ append(mut {a}, "?") }}']))
+                                      f'for mut {a} in {b} {{ append(mut {a}, "?") }}', f'note(mut log, "{{cap(copy {b})}}")']))
         if k == 30:
             v = self.have("vec[string]")
             a = self.fresh()
-            return self.say(r.choice([f'with mut {a}, mut {a}b = split(mut {v.name}, {r.choice(["0", f"len({v.name})", f"len({v.name}) / 2", "n"])}) {{ if len({a}) > 0 and len({a}b) > 0 {{ append(mut {a}[0], {a}b[0]) }} }}',
+            return self.say(r.choice([f'with mut {a}, mut {a}b = split(mut {v.name}, {r.choice(["0", f"len({v.name})", f"len({v.name}) / 2", "n"])}) {{ if len({a}) > 0 and len({a}b) > 0 {{ append(mut {a}[0], {a}b[0])\n        note(mut log, {a}[0]) }} }}',
                                       f'for mut {a} in chunks(mut {v.name}, {r.choice(["1", "2", "9223372036854775807", "n"])}) {{ append(mut {a}[0], "c")\n        if len({a}) > 1 {{ {r.choice(["break", "continue"])} }} }}']))
         if k == 31 and not self.lent and (v := self.pick(r.choice(["vec[string]", "buf[string]", "array[string, 2]"]))) and v.owned and v.depth == self.depth:
             v.live = False
