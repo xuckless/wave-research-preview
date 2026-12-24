@@ -1,0 +1,104 @@
+Apple M2 Pro, 10 cores, Darwin 27.3, Apple clang 21; other work ran beside it (load 5 to 7).
+Median (lowest to highest) of 9 runs. After x: longer than the last row, the median of the 9 ratios.
+
+=== run.sh DIR cost, first time
+16:34  up 7 days, 16:49, 9 users, load averages: 6.01 5.02 4.58
+a wait that another task ends, no kernel
+  1 calls deep, resumed from the top                         5.7 ns  (5.5 to 5.9)
+  1 calls deep, resumed where it waited                      5.3 ns  (5.0 to 5.4)
+  8 calls deep, resumed from the top                         8.4 ns  (8.1 to 8.7)
+  8 calls deep, resumed where it waited                      5.3 ns  (5.2 to 5.6)
+  64 calls deep, resumed from the top                      297.6 ns  (294.6 to 302.0)
+  64 calls deep, resumed where it waited                     5.1 ns  (5.0 to 5.6)
+  a thread for each task, passing a baton                 2042.7 ns  (1883.6 to 2338.2)
+parts
+  a block of 512 bytes, made and freed                      21.4 ns  (21.3 to 21.7)
+  asking the driver for news when there is none          12749.2 ns  (12566.0 to 12979.2)
+  asking kqueue for news when there is none              12866.2 ns  (12679.1 to 13556.5)
+  an operation that does nothing, through the driver     12844.0 ns  (12690.2 to 15596.8)
+a message of 64 bytes there and back, 1 connection
+  tasks lowered by hand, on libratev                     24188.0 ns  (23191.6 to 25063.1)  x 1.05 (1.00 to 1.09)
+  by hand on libratev                                    24004.5 ns  (23523.1 to 26088.2)  x 1.05 (1.02 to 1.13)
+  by hand on libratev, lent buffers                      24348.6 ns  (23798.0 to 25124.6)  x 1.06 (1.03 to 1.09)
+  by hand on kqueue                                      23072.5 ns  (22608.9 to 23245.5)
+a message of 64 bytes there and back, 64 connections
+  tasks lowered by hand, on libratev                     14312.1 ns  (13645.8 to 15692.2)  x 1.21 (1.17 to 1.31)
+  by hand on libratev                                    13459.2 ns  (11883.4 to 14798.3)  x 1.16 (0.98 to 1.28)
+  by hand on libratev, lent buffers                      13647.7 ns  (11163.5 to 14627.8)  x 1.12 (0.99 to 1.30)
+  by hand on kqueue                                      11997.3 ns  (11277.4 to 12330.6)
+a message of 4096 bytes there and back, 64 connections
+  tasks lowered by hand, on libratev                     16037.4 ns  (14981.3 to 30220.2)  x 1.22 (0.71 to 1.34)
+  by hand on libratev                                    15458.1 ns  (12937.0 to 35286.9)  x 1.16 (0.72 to 1.47)
+  by hand on libratev, lent buffers                      15240.6 ns  (12922.9 to 31242.6)  x 1.18 (0.67 to 2.27)
+  by hand on kqueue                                      13101.8 ns  (12122.4 to 25831.1)
+a message of 65536 bytes there and back, 16 connections
+  tasks lowered by hand, on libratev                     48559.0 ns  (44403.2 to 71784.2)  x 1.40 (1.36 to 2.20)
+  by hand on libratev                                    63485.5 ns  (59566.0 to 127734.0)  x 1.89 (1.81 to 3.91)
+  by hand on libratev, lent buffers                      40381.5 ns  (35027.2 to 83496.5)  x 1.19 (1.13 to 2.56)
+  by hand on kqueue                                      32746.5 ns  (30936.2 to 35110.2)
+16:35  up 7 days, 16:50, 9 users, load averages: 5.81 5.05 4.61
+
+=== run.sh DIR cost, second time
+16:35  up 7 days, 16:50, 9 users, load averages: 5.81 5.05 4.61
+a wait that another task ends, no kernel
+  1 calls deep, resumed from the top                         5.7 ns  (5.7 to 5.8)
+  1 calls deep, resumed where it waited                      5.5 ns  (5.5 to 5.6)
+  8 calls deep, resumed from the top                         8.8 ns  (8.8 to 8.9)
+  8 calls deep, resumed where it waited                      5.4 ns  (5.4 to 5.5)
+  64 calls deep, resumed from the top                      303.1 ns  (299.2 to 307.4)
+  64 calls deep, resumed where it waited                     5.6 ns  (5.4 to 5.7)
+  a thread for each task, passing a baton                 4407.0 ns  (4121.9 to 5083.9)
+parts
+  a block of 512 bytes, made and freed                      22.5 ns  (22.2 to 24.1)
+  asking the driver for news when there is none          16149.4 ns  (14437.8 to 30512.8)
+  asking kqueue for news when there is none              14350.4 ns  (14033.2 to 14902.1)
+  an operation that does nothing, through the driver     14432.6 ns  (14102.0 to 15345.2)
+a message of 64 bytes there and back, 1 connection
+  tasks lowered by hand, on libratev                     32150.8 ns  (31177.5 to 37041.0)  x 1.16 (1.05 to 1.38)
+  by hand on libratev                                    31287.9 ns  (30343.4 to 37004.8)  x 1.15 (1.05 to 1.28)
+  by hand on libratev, lent buffers                      31083.2 ns  (30194.8 to 37472.0)  x 1.13 (1.05 to 1.26)
+  by hand on kqueue                                      27760.4 ns  (26893.6 to 29715.5)
+a message of 64 bytes there and back, 64 connections
+  tasks lowered by hand, on libratev                     16179.9 ns  (15872.1 to 16577.5)  x 1.20 (1.18 to 1.24)
+  by hand on libratev                                    15409.0 ns  (13389.2 to 22566.5)  x 1.16 (0.99 to 1.64)
+  by hand on libratev, lent buffers                      16102.6 ns  (13432.4 to 17920.6)  x 1.20 (1.00 to 1.31)
+  by hand on kqueue                                      13414.2 ns  (12923.9 to 13719.0)
+a message of 4096 bytes there and back, 64 connections
+  tasks lowered by hand, on libratev                     19697.9 ns  (19156.3 to 23167.5)  x 1.31 (1.29 to 1.53)
+  by hand on libratev                                    18303.9 ns  (17197.7 to 31769.1)  x 1.23 (1.17 to 2.10)
+  by hand on libratev, lent buffers                      17576.8 ns  (15303.6 to 18900.4)  x 1.18 (1.04 to 1.28)
+  by hand on kqueue                                      14906.0 ns  (14703.9 to 16186.8)
+a message of 65536 bytes there and back, 16 connections
+  tasks lowered by hand, on libratev                     48922.8 ns  (47854.5 to 51505.8)  x 1.43 (1.27 to 1.51)
+  by hand on libratev                                    65574.0 ns  (63896.8 to 68549.2)  x 1.90 (1.67 to 1.98)
+  by hand on libratev, lent buffers                      40695.0 ns  (39511.2 to 45658.8)  x 1.19 (1.14 to 1.24)
+  by hand on kqueue                                      34544.0 ns  (33782.8 to 38313.8)
+16:36  up 7 days, 16:51, 9 users, load averages: 6.66 5.39 4.76
+
+=== run.sh DIR cheap
+parts
+  a block of 512 bytes, made and freed                      22.4 ns  (22.3 to 22.6)
+  asking the driver for news when there is none            270.2 ns  (268.0 to 277.9)
+  asking kqueue for news when there is none              14654.5 ns  (14301.9 to 15664.5)
+  an operation that does nothing, through the driver       288.8 ns  (285.4 to 302.3)
+a message of 64 bytes there and back, 1 connection
+  tasks lowered by hand, on libratev                     26994.4 ns  (26332.4 to 37981.5)  x 1.17 (1.11 to 1.51)
+  by hand on libratev                                    26070.0 ns  (21768.6 to 37282.5)  x 1.13 (0.94 to 1.46)
+  by hand on libratev, lent buffers                      25936.4 ns  (24821.9 to 38966.6)  x 1.13 (1.08 to 1.35)
+  by hand on kqueue                                      23097.1 ns  (22727.0 to 33457.0)
+a message of 64 bytes there and back, 64 connections
+  tasks lowered by hand, on libratev                     13909.1 ns  (13599.6 to 14867.1)  x 1.16 (1.06 to 1.33)
+  by hand on libratev                                    14099.5 ns  (13793.5 to 14922.9)  x 1.21 (1.14 to 1.33)
+  by hand on libratev, lent buffers                      14151.6 ns  (13518.6 to 14682.5)  x 1.19 (1.06 to 1.34)
+  by hand on kqueue                                      11777.9 ns  (10945.6 to 13038.1)
+a message of 4096 bytes there and back, 64 connections
+  tasks lowered by hand, on libratev                     15796.2 ns  (14890.9 to 16827.1)  x 1.26 (1.13 to 1.30)
+  by hand on libratev                                    15246.0 ns  (14772.0 to 15785.1)  x 1.20 (1.16 to 1.27)
+  by hand on libratev, lent buffers                      15169.7 ns  (14161.8 to 16273.6)  x 1.20 (1.09 to 1.31)
+  by hand on kqueue                                      12732.7 ns  (12124.5 to 13151.0)
+a message of 65536 bytes there and back, 16 connections
+  tasks lowered by hand, on libratev                     41526.2 ns  (41183.5 to 42695.8)  x 1.36 (1.33 to 1.44)
+  by hand on libratev                                    57012.2 ns  (55964.0 to 58438.2)  x 1.87 (1.80 to 1.94)
+  by hand on libratev, lent buffers                      35702.0 ns  (34395.0 to 36277.2)  x 1.15 (1.13 to 1.23)
+  by hand on kqueue                                      30486.8 ns  (29565.2 to 31009.0)
+16:36  up 7 days, 16:51, 9 users, load averages: 5.51 5.26 4.74
