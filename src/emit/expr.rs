@@ -60,6 +60,9 @@ impl<'a> Emit<'a> {
                 self.either(&c, |cx| cx.inside(then, want, how, &yes), |cx| if let Some(o) = other { cx.arm(o, want, how, &no) });
                 self.arrived(result, want, how)
             }
+            // A place that is absent: the caller sees that its block never ran.
+            ExKind::NoRef if want.is("unit") => "0".into(),
+            ExKind::With { binds, value, body, other } if value.opens().is_some() => self.open_with(binds[0], value, body, other.as_ref(), false, want, how),
             ExKind::With { binds, value, body, other } => self.with(binds, value, body, other.as_ref(), want, how),
             ExKind::Match { mode, value, arms } => {
                 let ty = self.real(&value.ty);
@@ -83,9 +86,7 @@ impl<'a> Emit<'a> {
                 self.either(
                     &failed,
                     |cx| cx.scoped(false, |cx| {
-                        let to = cx.local_type(*name);
-                        let error = cx.widened(&error, &from, &to);
-                        cx.bind(*name, &error, cx.scopes.len() - 1);
+                        cx.caught(*name, &error, &from);
                         cx.inside(body, want, how, &yes);
                     }),
                     |cx| cx.scoped(how == How::Own, |cx| {
@@ -117,6 +118,13 @@ impl<'a> Emit<'a> {
                 self.coerce(got, want, how)
             }
         }
+    }
+
+    /// Gives the error of a failed call its name.
+    fn caught(&mut self, name: usize, error: &str, from: &Ty) {
+        let to = self.local_type(name);
+        let error = self.widened(error, from, &to);
+        self.bind(name, &error, self.scopes.len() - 1);
     }
 
     /// Like `value`, for what is stored or passed on. A number leaves the wide arithmetic of a clause here.
@@ -173,14 +181,18 @@ impl<'a> Emit<'a> {
     fn keep(&mut self, v: &str, ty: &Ty) -> String {
         self.take(v);
         let (name, c) = (self.name("kept"), self.c(ty));
-        self.line(format!("{name} = {v};"));
         let drops = self.needs_drop(ty);
-        let scope = self.scopes.iter_mut().rev().find(|s| s.statement).unwrap();
+        // It may belong to a statement around the block that is being written.
+        let i = self.scopes.iter().rposition(|s| s.statement).unwrap();
+        let owner = self.bodies.iter().rposition(|b| b.base <= i).unwrap();
+        let seen = self.reach(self.bodies.len() - 1, owner, &name, &c);
+        self.line(format!("{seen} = {v};"));
+        let scope = &mut self.scopes[i];
         scope.ahead.push_str(&format!("{c} {name} = {{0}};\n"));
         if drops {
             scope.slots.push(Slot { c: name.clone(), ty: ty.clone(), live: None });
         }
-        format!("(&{name})")
+        format!("(&{seen})")
     }
 
     fn owned(&mut self, ty: Ty, v: &str) -> Got {
@@ -621,9 +633,6 @@ impl<'a> Emit<'a> {
             }
             ExKind::Move(a) => {
                 let ExKind::Local(i) = a.kind else { unreachable!("only a local is moved") };
-                if !self.bodies.last().unwrap().vars.contains_key(&i) {
-                    return small(self.refuse(e.at, format!("`move {}` from around a closure", self.locals[i].name)), Ty::Never);
-                }
                 let (v, ty) = (self.local(i), self.local_type(i));
                 let got = self.owned(ty, &v);
                 self.state.live[i] = false;
@@ -637,7 +646,7 @@ impl<'a> Emit<'a> {
                 let Signature { ret, how, .. } = self.bodies.last().unwrap().sig.clone();
                 let v = v.as_ref().map_or("0".into(), |v| self.stored(v, &ret, how));
                 self.give(&v);
-                self.exit(Exit::Normal, self.bodies.last().unwrap().base, "goto leave;");
+                self.go_home(Exit::Normal, "goto leave;");
                 small("0".into(), Ty::Never)
             }
             ExKind::Fail(v) => {
@@ -647,8 +656,8 @@ impl<'a> Emit<'a> {
                 small("0".into(), Ty::Never)
             }
             ExKind::Break | ExKind::Continue => {
-                let depth = *self.bodies.last().unwrap().loops.last().expect("the checker keeps these in loops");
-                self.exit(Exit::Normal, depth, if matches!(e.kind, ExKind::Break) { "break;" } else { "continue;" });
+                let (depth, jumps) = *self.bodies.iter().rev().find_map(|b| b.loops.last()).expect("the checker keeps these in loops");
+                self.exit(Exit::Normal, depth, jumps[usize::from(matches!(e.kind, ExKind::Continue))]);
                 small("0".into(), Ty::Never)
             }
             ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..) | ExKind::Closure { .. } | ExKind::FnName(_) => {
@@ -967,23 +976,146 @@ impl<'a> Emit<'a> {
         });
         let captures = self.bodies.pop().unwrap().captures;
         (self.state, self.clause) = (before, clause);
-        let first = if captures.is_empty() { "(void)env_;\n".into() } else { format!("struct {name}_env *env = env_;\n") };
-        if !captures.is_empty() {
-            let fields: String = captures.iter().map(|c| format!("{} ", c.0)).collect();
-            self.functions.push_str(&format!("struct {name}_env {{ {fields}}};\n"));
-        }
+        let (first, env) = self.surroundings(&name, captures);
         self.function(&format!("static {ret} {name}(void *env_, int64_t depth{list})"), &format!("{first}{ret} ret;\n{code}return ret;\n"));
-        let c = self.c(want);
+        format!("(({}){{{name}, {env}}})", self.c(want))
+    }
+
+    /// Fills in the `env` of the function `name`. Returns the first line of that function, and a pointer to the `env`.
+    fn surroundings(&mut self, name: &str, captures: Vec<(String, String)>) -> (String, String) {
         if captures.is_empty() {
-            return format!("(({c}){{{name}, 0}})");
+            return ("(void)env_;\n".into(), "0".into());
         }
-        let values: Vec<String> = captures.into_iter().map(|c| c.1).collect();
-        self.bodies.last_mut().unwrap().ahead.push_str(&format!("struct {name}_env {name}_here;\n"));
-        self.line(format!("{name}_here = (struct {name}_env){{{}}};", values.join(", ")));
-        format!("(({c}){{{name}, &{name}_here}})")
+        let c = format!("struct {name}_env");
+        let (fields, values): (Vec<String>, Vec<String>) = captures.into_iter().unzip();
+        self.functions.push_str(&format!("{c} {{ {} }};\n", fields.join(" ")));
+        // A closure may outlive the block that makes it, so this belongs to the whole function.
+        let (home, here) = (self.home(), format!("{name}_here"));
+        self.bodies[home].ahead.push_str(&format!("{c} {here};\n"));
+        let here = self.reach(self.bodies.len() - 1, home, &here, &c);
+        self.line(format!("{here} = ({c}){{{}}};", values.join(", ")));
+        (format!("{c} *env = env_;\n"), format!("&{here}"))
+    }
+
+    // ---- `access fn` and `iter fn`
+
+    /// The C type of the block that such a function calls.
+    pub(super) fn block_type(&mut self, y: &Lent) -> String {
+        let lent = self.carried(&y.ty, How::Lend(y.mutable));
+        self.c(&Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Read, params: vec![(Mode::Move, lent)], ret: Ty::named("bool"), fails: vec![], needs: None })))
+    }
+
+    /// `yield`: calls the block. An `access fn` goes on however the block was left, and an `iter fn` ends when told to.
+    pub(super) fn lend(&mut self, e: &'a Ex) {
+        let y = self.bodies.last().unwrap().sig.yields.clone().expect("the checker keeps `yield` in these");
+        let place = if let ExKind::SomeRef(place) = &e.kind { place } else { e };
+        let v = self.value(place, &y.ty, How::Lend(y.mutable));
+        let c = self.block_type(&y);
+        let block = self.reach(self.bodies.len() - 1, self.home(), "block", &c);
+        let call = format!("{block}.call({block}.env, {}, {v})", self.bodies.last().unwrap().depth);
+        if y.kind == FnKind::Access {
+            return self.line(format!("{call};"));
+        }
+        let before = self.state.clone();
+        let ((), code) = self.nested(|cx| {
+            cx.give("0");
+            cx.go_home(Exit::Normal, "stopped = true; goto leave;");
+        });
+        self.state = before;
+        self.line(format!("if ({call}) {{\n{code}}}"));
+    }
+
+    /// Calls the function that `value` names with `body` as its block, and then goes where the block left for.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_with(&mut self, bind: usize, value: &'a Ex, body: &'a Block, other: Option<&'a Block>, again: bool, want: &Ty, how: How) -> String {
+        let (call, handler) = match &value.kind {
+            ExKind::Try(call) => (&**call, None),
+            ExKind::CatchBlock(call, name, handler) => (&**call, Some((*name, handler))),
+            _ => (value, None),
+        };
+        let (result, left) = (self.result(want, how), self.name("left"));
+        self.line(format!("int {left} = 0;"));
+        let mut met = None;
+        let failed = self.call_with(call, |cx, sig| {
+            let before = cx.state.clone();
+            if before.dead {
+                return String::new();
+            }
+            let y = sig.yields.as_ref().expect("only these are opened");
+            let name = cx.name("block");
+            let outer = cx.bodies.last().unwrap().sig.clone();
+            let around = Some(Around { left: left.clone(), exits: vec![] });
+            cx.bodies.push(Body { sig: outer, depth: "depth", base: cx.scopes.len(), loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around });
+            let ((), code) = cx.nested(|cx| {
+                cx.scoped(false, |cx| {
+                    let (ty, bound) = (cx.local_type(bind), cx.bound(bind));
+                    let got = cx.seen("lent".into(), y.ty.clone(), How::Lend(y.mutable));
+                    let v = cx.coerce(got, &ty, bound);
+                    cx.bind(bind, &v, cx.scopes.len() - 1);
+                    if again {
+                        return cx.round(body, CALLED);
+                    }
+                    let inside = if result.is_empty() { String::new() } else {
+                        let c = cx.variable_type(want, how);
+                        cx.reach(cx.bodies.len() - 1, cx.bodies.len() - 2, &result, &c)
+                    };
+                    cx.inside(body, want, how, &inside);
+                });
+                if other.is_some() {
+                    let left = cx.reach(cx.bodies.len() - 1, cx.bodies.len() - 2, &left, "int");
+                    cx.line(format!("{left} = 1;"));
+                }
+            });
+            let Body { captures, around, .. } = cx.bodies.pop().unwrap();
+            let end = std::mem::replace(&mut cx.state, before.clone());
+            let (first, env) = cx.surroundings(&name, captures);
+            let lent = cx.carried(&y.ty, How::Lend(y.mutable));
+            let lent = cx.c(&lent);
+            cx.function(&format!("INLINE static bool {name}(void *env_, int64_t depth, {lent} lent)"), &format!("{first}(void)depth;\nbool stop = false;\n{code}leave: ;\nreturn stop;\n"));
+            met = Some((before, end, around.unwrap().exits));
+            format!(", ({}){{{name}, {env}}}", cx.block_type(y))
+        }).failed;
+        let Some((before, end, exits)) = met else { return "0".into() };
+        // Each way out starts from what was known where it began.
+        let one = |cx: &mut Self, state: State, cond: String, run: &mut dyn FnMut(&mut Self)| {
+            cx.state = State { dead: false, ..state };
+            let ((), code) = cx.nested(|cx| run(cx));
+            cx.state = before.clone();
+            cx.line(format!("if ({cond}) {{\n{code}}}"));
+        };
+        if let Some((failed, error, from)) = failed {
+            one(self, before.clone(), format!("UNLIKELY({failed})"), &mut |cx| match handler {
+                None => cx.fail_with(&error, &from),
+                Some((name, handler)) => cx.scoped(false, |cx| {
+                    cx.caught(name, &error, &from);
+                    cx.inside(handler, &unit(), How::Own, "");
+                }),
+            });
+        }
+        for (k, (how, depth, jump, state)) in exits.into_iter().enumerate() {
+            one(self, state, format!("{left} == {}", k + 2), &mut |cx| cx.exit(how, depth, jump));
+        }
+        if !again {
+            let mut after = end;
+            if let Some(other) = other {
+                let ((), code) = self.nested(|cx| cx.inside(other, want, how, &result));
+                self.out.push_str(&format!("if (!{left}) {{\n{code}}}\n"));
+                if after.dead {
+                    after = self.state.clone();
+                }
+            }
+            after.live.truncate(before.live.len());
+            self.state = after;
+        }
+        self.arrived(result, want, how)
     }
 
     fn call(&mut self, e: &'a Ex) -> Done {
+        self.call_with(e, |_, _| String::new())
+    }
+
+    /// Calls a function, with the arguments that `more` adds once the others are there.
+    fn call_with(&mut self, e: &'a Ex, more: impl FnOnce(&mut Self, &Signature) -> String) -> Done {
         let ExKind::Call { callee, types, args, .. } = &e.kind else { unreachable!("only a call is marked") };
         let types: Vec<Ty> = types.iter().map(|t| self.real(t)).collect();
         let given: Vec<Ty> = args.iter().map(|a| self.real(&a.1.ty)).collect();
@@ -1065,7 +1197,8 @@ impl<'a> Emit<'a> {
             }
             Target::C(declared) => (self.foreign(declared, &sig, &values, e.at), Form::Value),
             Target::Name(_) | Target::Value(..) => {
-                let list: String = values.iter().zip(&sig.params).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
+                let mut list: String = values.iter().zip(&sig.params).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
+                list.push_str(&more(self, &sig));
                 let depth = self.bodies.last().unwrap().depth;
                 let call = match target {
                     Target::Value(f, ty) => {

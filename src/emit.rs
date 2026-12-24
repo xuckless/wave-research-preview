@@ -86,28 +86,59 @@ struct Signature {
     ret: Ty,
     how: How,
     err: Ty,
+    /// What an `access fn` or `iter fn` yields.
+    yields: Option<Lent>,
 }
 
 impl Signature {
     fn of_type(f: &FnTy) -> Signature {
-        Signature { params: f.params.clone(), ret: f.ret.clone(), how: How::Own, err: union(f.fails.clone()) }
+        Signature { params: f.params.clone(), err: union(f.fails.clone()), ..Signature::plain(f.ret.clone()) }
+    }
+
+    fn plain(ret: Ty) -> Signature {
+        Signature { params: vec![], ret, how: How::Own, err: Ty::Never, yields: None }
     }
 }
 
-/// A C function being written: a Wave function, or a closure inside one.
+/// What the block of a `with` or `for` is lent.
+#[derive(Clone)]
+struct Lent {
+    kind: FnKind,
+    ty: Ty,
+    mutable: bool,
+}
+
+/// How to leave a loop, and how to start its next round.
+type Jumps = [&'static str; 2];
+const LOOP: Jumps = ["break;", "continue;"];
+/// The same for a loop whose body is a function that an `iter fn` calls. It answers whether to stop.
+const CALLED: Jumps = ["stop = true; goto leave;", "goto leave;"];
+
+/// A block that runs as a function of its own, called by the `access fn` or `iter fn` that lends to it. That function is
+/// always inlined unless it calls itself, and then so is the block: what is left is the body around the block.
+struct Around {
+    /// The variable outside that says where the block was left: 0 when it never ran, 1 at its end, and then one number
+    /// for each of `exits`. The caller goes on from there once the function that lent has finished.
+    left: String,
+    exits: Vec<(Exit, usize, &'static str, State)>,
+}
+
+/// A C function being written: a Wave function, a closure inside one, or a block that is called.
 struct Body {
     sig: Signature,
     /// How many calls deep a function called from here is.
     depth: &'static str,
     /// Scopes outside it.
     base: usize,
-    loops: Vec<usize>,
-    /// The C variable of each local. In a closure, one that belongs to the function around it is reached through `env`.
+    loops: Vec<(usize, Jumps)>,
+    /// The C variable of each local. One that belongs to the function around this is reached through `env`.
     vars: HashMap<usize, String>,
-    /// For a closure: the fields of its `env`, as declaration and value.
+    /// The fields of its `env`, as declaration and value.
     captures: Vec<(String, String)>,
     /// Declarations that last as long as the call.
     ahead: String,
+    /// Set for a block, which can leave the function around it.
+    around: Option<Around>,
 }
 
 /// A C function still to be written.
@@ -307,8 +338,7 @@ impl<'a> Emit<'a> {
     fn case(&mut self, locals: &'a [Local], run: impl FnOnce(&mut Self)) -> String {
         let name = self.name("case");
         self.enter(HashMap::new(), locals, vec![]);
-        let sig = Signature { params: vec![], ret: unit(), how: How::Own, err: Ty::Never };
-        let code = self.body(sig, "depth", |cx| run(cx));
+        let code = self.body(Signature::plain(unit()), "depth", |cx| run(cx));
         self.bodies.pop();
         self.function(&format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{code}return held;\n"));
         name
@@ -335,8 +365,7 @@ impl<'a> Emit<'a> {
                 };
                 self.enter(map, locals, vec![]);
                 let fields = self.w.fields(&ty).unwrap();
-                let sig = Signature { params: vec![], ret: unit(), how: How::Own, err: Ty::Never };
-                let code = self.body(sig, "depth", |cx| {
+                let code = self.body(Signature::plain(unit()), "depth", |cx| {
                     for (i, (field, fty)) in fields.iter().enumerate() {
                         let fty = cx.real(fty);
                         let place = format!("self->f_{field}");
@@ -453,8 +482,6 @@ impl<'a> Emit<'a> {
     /// What there is no C for in this expression, apart from its parts.
     fn no_c(&self, e: &Ex) -> Option<String> {
         let called = match &e.kind {
-            ExKind::Call { callee: Callee::Fn(_, name, sig), .. } if sig.kind == FnKind::Access => Some(format!("the `access fn` `{name}`")),
-            ExKind::Call { callee: Callee::Fn(_, name, sig), .. } if sig.kind == FnKind::Iter => Some(format!("the `iter fn` `{name}`")),
             ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if !module.is_empty() && !self.fns.contains_key(&(module.as_str(), name.as_str())) => {
                 library::row(module, name, types.first()).is_none().then(|| format!("`{module}.{name}`"))
             }
@@ -508,10 +535,13 @@ impl<'a> Emit<'a> {
             None if self.is_view(&ret) => How::Lend(false),
             None => How::Own,
         };
-        let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ret) } else { ret };
+        // What it yields goes to the block, so its own result says nothing.
+        let yields = (sig.kind != FnKind::Plain).then(|| Lent { kind: sig.kind, ty: ret.clone(), mutable: how == How::Lend(true) });
+        let (ret, how) = if yields.is_some() { (unit(), How::Own) } else { (ret, how) };
+        let ret = if yields.is_none() && matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ret) } else { ret };
         let err = union(sig.fails.iter().map(|t| self.real(t)).chain(sig.fails_like.iter().map(|l| self.map[l].clone())).collect());
         let map = std::mem::replace(&mut self.map, outer);
-        (map, Signature { params, ret, how, err })
+        (map, Signature { params, ret, how, err, yields })
     }
 
     /// The copy of `f` for these types.
@@ -521,7 +551,7 @@ impl<'a> Emit<'a> {
             self.refuse(f.at, format!("type arguments of `{}` that nest more than {MAX_NESTING} deep", f.name));
             return (f.name.clone(), sig);
         }
-        let bare = bare && (f.public || !self.requires(f).is_empty() || !self.ensures(f).is_empty());
+        let bare = bare && (checks_types(f) || !self.requires(f).is_empty() || !self.ensures(f).is_empty());
         let mut sorted: Vec<_> = map.iter().collect();
         sorted.sort_by_key(|m| m.0);
         let key = format!("{} {} {sorted:?} {bare}", f.module, f.name);
@@ -550,7 +580,7 @@ impl<'a> Emit<'a> {
 
     /// Writes the code of one C function with `run`. What leaves early jumps to its end. The caller pops the `Body`.
     fn body(&mut self, sig: Signature, depth: &'static str, run: impl FnOnce(&mut Self)) -> String {
-        self.bodies.push(Body { sig, depth, base: self.scopes.len(), loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new() });
+        self.bodies.push(Body { sig, depth, base: self.scopes.len(), loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around: None });
         let ((), code) = self.nested(|cx| cx.scoped(true, run));
         let ahead = std::mem::take(&mut self.bodies.last_mut().unwrap().ahead);
         format!("{ahead}{code}leave: ;\n")
@@ -591,6 +621,7 @@ impl<'a> Emit<'a> {
         let ret = self.c(&ret);
         let mut list = String::new();
         let mut before = String::new();
+        let block = sig.yields.as_ref().map(|y| (y.kind, self.block_type(y)));
         let mut code = self.body(sig.clone(), "depth + 1", |cx| {
             let all: Vec<usize> = (0..sig.params.len()).collect();
             list = cx.receive(&sig.params, &all);
@@ -614,8 +645,17 @@ impl<'a> Emit<'a> {
             code.push_str(&after);
         }
         let body = self.bodies.pop().unwrap();
+        before.push_str(&body.ahead);
+        let mut inline = "";
+        if let Some((kind, c)) = block {
+            list.push_str(&format!(", {c} block"));
+            inline = "INLINE ";
+            if kind == FnKind::Iter {
+                before.push_str("bool stopped = false;\n");
+            }
+        }
         debug_assert!(self.bodies.is_empty() && self.scopes.is_empty() && body.captures.is_empty());
-        let head = format!("static {ret} {name}(int64_t depth{list})");
+        let head = format!("{inline}static {ret} {name}(int64_t depth{list})");
         let deep = format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), at(f.at));
         self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n"));
     }
@@ -648,9 +688,11 @@ impl<'a> Emit<'a> {
         self.bodies[0].vars.insert(f.result, result);
         if !ensures.is_empty() {
             let ((), checks) = self.nested(|cx| cx.clauses(ensures, "ensures", &f.name));
-            self.line(if fails { format!("if (!ret.failed) {{\n{checks}}}") } else { checks });
+            let stops = f.sig.kind == FnKind::Iter;
+            let when: Vec<&str> = [(fails, "!ret.failed"), (stops, "!stopped")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
+            self.line(if when.is_empty() { checks } else { format!("if ({}) {{\n{checks}}}", when.join(" && ")) });
         }
-        if !f.public {
+        if !checks_types(f) {
             return;
         }
         // Nothing here trusts what a failed call left in its result.
@@ -750,16 +792,32 @@ impl<'a> Emit<'a> {
     }
 
     /// Leaves every scope from `depth` inwards, and then does `jump`.
-    fn exit(&mut self, how: Exit, depth: usize, jump: &str) {
+    fn exit(&mut self, how: Exit, depth: usize, jump: &'static str) {
         if self.state.dead {
             return;
         }
         let state = self.state.clone();
-        for i in (depth..self.scopes.len()).rev() {
+        let edge = self.bodies.last().unwrap().base;
+        for i in (depth.max(edge)..self.scopes.len()).rev() {
             self.clean(i, how);
         }
-        self.line(jump.into());
+        if depth < edge { self.cross(how, depth, jump) } else { self.line(jump.into()) }
         self.state = State { dead: true, ..state };
+    }
+
+    /// Leaves a block for a place outside. The rest of the way is written where the block was called.
+    fn cross(&mut self, how: Exit, depth: usize, jump: &'static str) {
+        let (b, state) = (self.bodies.len() - 1, self.state.clone());
+        let around = self.bodies[b].around.as_mut().expect("only a block is left for outside");
+        around.exits.push((how, depth, jump, state));
+        let (left, k) = (around.left.clone(), around.exits.len() + 1);
+        let left = self.reach(b, b - 1, &left, "int");
+        self.line(format!("{left} = {k};\n{}", CALLED[0]));
+    }
+
+    /// The Wave function or closure being written, whatever block of it the walk is in.
+    fn home(&self) -> usize {
+        self.bodies.iter().rposition(|b| b.around.is_none()).unwrap()
     }
 
     // ---- variables
@@ -781,6 +839,25 @@ impl<'a> Emit<'a> {
         self.bodies[b].captures.push((declared, value));
         self.bodies[b].vars.insert(i, seen.clone());
         seen
+    }
+
+    /// The variable `name` of body `owner`, which is no local of the program, seen from body `b`.
+    fn reach(&mut self, b: usize, owner: usize, name: &str, c: &str) -> String {
+        if b == owner {
+            return name.into();
+        }
+        let field = (format!("{c} *{name};"), format!("&{}", self.reach(b - 1, owner, name, c)));
+        if !self.bodies[b].captures.contains(&field) {
+            self.bodies[b].captures.push(field);
+        }
+        format!("(*env->{name})")
+    }
+
+    /// The variable of the function being written that holds its result, and its type.
+    fn returned(&mut self) -> (String, String) {
+        let out = self.out_type(&self.bodies.last().unwrap().sig);
+        let c = self.c(&out);
+        (self.reach(self.bodies.len() - 1, self.home(), "ret", &c), c)
     }
 
     /// The place a local stands for.
@@ -912,19 +989,22 @@ impl<'a> Emit<'a> {
 
     fn give(&mut self, v: &str) {
         self.take(v);
-        let sig = self.bodies.last().unwrap().sig.clone();
-        let out = self.out_type(&sig);
-        let out = self.c(&out);
-        self.line(if sig.err == Ty::Never { format!("ret = {v};") } else { format!("ret = ({out}){{.ok = {v}}};") });
+        let (ret, out) = self.returned();
+        self.line(if self.bodies.last().unwrap().sig.err == Ty::Never { format!("{ret} = {v};") } else { format!("{ret} = ({out}){{.ok = {v}}};") });
     }
 
     fn fail_with(&mut self, v: &str, from: &Ty) {
         self.take(v);
-        let sig = self.bodies.last().unwrap().sig.clone();
-        let out = self.out_type(&sig);
-        let (out, err) = (self.c(&out), self.widened(v, from, &sig.err));
-        self.line(format!("ret = ({out}){{.err = {err}, .failed = true}};"));
-        self.exit(Exit::Error, self.bodies.last().unwrap().base, "goto leave;");
+        let to = self.bodies.last().unwrap().sig.err.clone();
+        let err = self.widened(v, from, &to);
+        let (ret, out) = self.returned();
+        self.line(format!("{ret} = ({out}){{.err = {err}, .failed = true}};"));
+        self.go_home(Exit::Error, "goto leave;");
+    }
+
+    /// Leaves the whole function.
+    fn go_home(&mut self, how: Exit, jump: &'static str) {
+        self.exit(how, self.bodies[self.home()].base, jump);
     }
 
     /// Stops the program with `what` unless `e` holds.
@@ -1009,7 +1089,7 @@ impl<'a> Emit<'a> {
                 let takes = on_error.then(|| stmt.takes().into_iter().filter(|i| self.state.live[*i]).collect());
                 self.scopes[around].defers.push((takes, stmt));
             }
-            StKind::Yield(_) => unreachable!("only plain functions are written"),
+            StKind::Yield(e) => self.lend(e),
             StKind::Assert(e) => self.demand(e, s.at, "this assertion is false"),
             StKind::For { binds, seq, body } => self.each(binds, seq, body),
             StKind::While(cond, body) => {
@@ -1020,7 +1100,7 @@ impl<'a> Emit<'a> {
                         cx.line(format!("go = {c};"));
                     });
                     cx.line("if (!go) break;".into());
-                    cx.round(body);
+                    cx.round(body, LOOP);
                 });
                 self.braces("for (bool go;;) ", code);
                 // Every way out of `while true` is a jump or a `break`, and flow.rs found where nothing follows.
@@ -1030,22 +1110,26 @@ impl<'a> Emit<'a> {
     }
 
     /// A loop body, after which every variable of the outside is as it was.
-    fn round(&mut self, body: &'a Block) {
+    fn round(&mut self, body: &'a Block, jumps: Jumps) {
         let before = self.state.clone();
-        self.bodies.last_mut().unwrap().loops.push(self.scopes.len());
+        self.bodies.last_mut().unwrap().loops.push((self.scopes.len(), jumps));
         self.inside(body, &unit(), How::Own, "");
         self.bodies.last_mut().unwrap().loops.pop();
         self.state = before;
     }
 
     fn each(&mut self, binds: &'a [usize], seq: &'a Ex, body: &'a Block) {
+        if seq.opens().is_some() {
+            self.open_with(binds[0], seq, body, None, true, &unit(), How::Own);
+            return;
+        }
         let i = self.name("i");
         if let ExKind::Range(a, b) = &seq.kind {
             let ty = self.real(&a.ty);
             let (a, b) = (self.value(a, &ty, How::Own), self.value(b, &ty, How::Own));
             let ((), code) = self.nested(|cx| cx.scoped(false, |cx| {
                 cx.bind(binds[0], &i, cx.scopes.len() - 1);
-                cx.round(body);
+                cx.round(body, LOOP);
             }));
             let c = self.c(&ty);
             return self.braces(&format!("for ({c} {i} = {a}, end = {b}; {i} < end; {i}++) "), code);
@@ -1082,10 +1166,15 @@ impl<'a> Emit<'a> {
                 let v = if cx.by_pointer(&ty, mutable) { format!("&{place}") } else { place.clone() };
                 cx.bind(*b, &v, cx.scopes.len() - 1);
             }
-            cx.round(body);
+            cx.round(body, LOOP);
         }));
         self.braces(&head, code);
     }
+}
+
+/// Whether the invariants of what `f` hands back or had `mut` access to are checked when it is done.
+fn checks_types(f: &Func) -> bool {
+    f.public || f.sig.kind != FnKind::Plain
 }
 
 /// The first part of a type that has no C yet.

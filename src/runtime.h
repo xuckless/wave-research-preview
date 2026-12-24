@@ -34,6 +34,7 @@ typedef struct { uint32_t index, generation; } handle;
 typedef struct { void *data; int64_t len, cap; } wave_list;
 
 #define UNLIKELY(c) __builtin_expect(!!(c), 0)
+#define INLINE __attribute__((always_inline))
 #define COLD __attribute__((noreturn, noinline, cold))
 /// A C function under the name it has there.
 #define C_NAME(name) __asm__(C_NAME_OF(__USER_LABEL_PREFIX__) name)

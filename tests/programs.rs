@@ -133,6 +133,13 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
     ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
+    ("tests/run/blocks", &["0"], "<\n(\ns\n0\n)\n,\n>\nd\n000a\n", 0),
+    ("tests/run/blocks", &["1"], "<\n(\ns\n0\n)\n,\n>\nr\n<\n(\ns\n1\n)\n,\n>\nr\nd\n[a, b] 2\n", 0),
+    ("tests/run/blocks", &["2"], "<\n(\ns\n0\n)\n(\ns\n0\n)\nk0\n,\n(\ns\n0\n)\n(\ns\n0\n)\nk1\n,\n>\nr\n<\n(\ns\n1\n)\n(\ns\n1\n)\nk0\n,\n(\ns\n1\n)\n(\ns\n1\n)\nk1\n,\n>\nr\nd\n[a, b] 8\n", 0),
+    ("tests/run/blocks", &["3"], "<\n(\nf\ns\n0\n)\n,\n>\ne\nd\nbad\n", 0),
+    ("tests/run/blocks", &["4"], "<\n(\nf\ns\n0\n)\n,\n>\ne\nd\nbad\n", 0),
+    ("tests/run/blocks", &["5"], "<\n(\ns\n0\n)\n,\n>\nd\nouter\n", 0),
+    ("tests/run/blocks", &["6"], "<\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk0\n,\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk1\n,\n>\nr\n<\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk0\n,\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk1\n,\n>\nr\nd\n[aokokokok, bokokokok] 8\n", 0),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
 ];
@@ -152,10 +159,7 @@ fn wave(program: &str) -> PathBuf {
 
 /// Programs that are correct and use something of 0.2 that has no C yet, with the first thing that is refused for it.
 const UNBUILT: &[(&str, &str)] = &[
-    ("examples/hashmap", "the `access fn` `value_mut`"),
-    ("examples/merge", "the `iter fn` `blocks`"),
     ("examples/usage", "the type `dyn[filter]`"),
-    ("tests/run/accessors", "the `access fn` `cents`"),
     ("tests/run/audit_old", "`old` inside a closure"),
     ("tests/run/dyn", "the type `dyn[shape]`"),
     ("tests/run/once", "a `move fn`"),

@@ -1,0 +1,141 @@
+// Blocks that an `access fn` or `iter fn` calls: every way out of them, and all they can use from around them.
+import term
+
+type err = enum { bad, worse } derives eq, show
+type box_of = struct { items: vec[string], opened: i64 }
+    invariant opened >= 0
+
+access fn item(b: mut box_of, i: i64) -> mut string from b needs { alloc, io.term }
+    requires i >= 0 and i < len(b.items)
+    ensures b.opened == old(b.opened) + 1
+{
+    term.print("(")
+    defer term.print(")")
+    let note = "{i}"
+    yield mut b.items[i]
+    b.opened += 1
+    term.print(note)
+}
+
+access fn maybe_item(b: mut box_of, i: i64) -> mut string? from b needs { alloc, io.term } {
+    if i >= len(b.items) { return none }
+    with mut s = item(mut b, i) { yield some(mut s) }
+    term.print("!")
+}
+
+iter fn pairs(n: i64) -> string fails err needs { alloc, io.term } {
+    defer term.print(">")
+    term.print("<")
+    for i in 0..n {
+        let kept = "k{i}"
+        defer term.print(",")
+        for j in 0..2 { yield "{i}{j}" }
+        if i == 2 { fail worse }
+        term.print(kept)
+    }
+}
+
+// An `iter fn` over another one, whose block yields.
+iter fn numbered(n: i64) -> string fails err needs { alloc, io.term } {
+    var k = 0
+    for p in try pairs(n) {
+        if k == 5 { return }
+        k += 1
+        if k == 2 { continue }
+        yield "{k}:{p}"
+    }
+}
+
+fn some_box() -> box_of needs { alloc, io.term } {
+    var items = vec.new[string]()
+    push(mut items, "a")
+    push(mut items, "b")
+    box_of(items: move items, opened: 0)
+}
+
+fn may_fail(how: i64) -> string fails err needs { alloc, io.term } {
+    if how == 4 { fail bad }
+    "ok"
+}
+
+// Leaves two blocks, a loop and a statement at once, with something to free in each.
+fn leaves(how: i64) -> string fails err needs { alloc, io.term } {
+    var b = some_box()
+    let outer = "outer"
+    defer term.print("d")
+    errdefer term.print("e")
+    for round in 0..2 {
+        let mine = "{round}"
+        for p in pairs(2) catch e { return "{e}" } {
+            let deep = "{p}{mine}"
+            with mut s = item(mut b, round) {
+                defer term.print("s")
+                errdefer term.print("f")
+                let inside = "{deep}{s}"
+                if how == 0 { return move inside }
+                if how == 1 { break }
+                if how == 2 { continue }
+                if how == 3 { fail bad }
+                append(mut s, try may_fail(how))
+                if how == 5 { return copy outer }
+            }
+            term.print("n")
+        }
+        term.print("r")
+    }
+    "{b.items} {b.opened}"
+}
+
+// True only when every round ran, and nobody asks when the loop ends early.
+iter fn filled(v: mut vec[i64]) -> i64 needs { alloc }
+    ensures len(v) == old(len(v)) + 3
+{
+    for i in 0..3 {
+        push(mut v, i)
+        yield i
+    }
+}
+
+test "ensures of an iter fn" {
+    var v = vec.new[i64]()
+    for i in filled(mut v) { if i == 1 { break } }
+    assert "{v}" == "[0, 1]"
+    for i in filled(mut v) { _ = i }
+    assert len(v) == 5
+}
+
+test "one block in another" {
+    var said = ""
+    for p in numbered(9) catch e { return } { append(mut said, " {p}") }
+    assert said == " 1:00 3:10 4:11 5:20"
+    var b = some_box()
+    let word = "word"
+    with mut s = maybe_item(mut b, 0) { append(mut s, word) } else { assert false }
+    let got = with mut s = maybe_item(mut b, 7) { copy s } else { copy word[1..3] }
+    assert got == "or" and "{b.items}" == "[aword, b]" and b.opened == 1
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(x) }
+
+test "a block uses, moves and changes what is around it" {
+    var b = some_box()
+    let first = "first"
+    let second = "second"
+    var n = 2
+    var list = vec.new[string]()
+    with mut s = item(mut b, 1) {
+        push(mut list, move first)
+        let k = len(s)
+        n = apply(fn(x: i64) { x * n + k + len(second) }, 10)
+        list = vec.new[string]()
+        push(mut list, copy s)
+        push(mut list, "x")
+        for mut t in list { append(mut t, second) }
+    }
+    assert n == 27 and "{list}" == "[bsecond, xsecond]"
+}
+
+fn main(args: vec[string]) needs { alloc, io.term } {
+    let how = unwrap_or(str.parse_i64(args[1]), 0)
+    match catch leaves(how) { ok(s) => term.print(s), err(e) => term.print("{e}") }
+}

@@ -41,6 +41,13 @@ fn forever(n: i64) -> i64 needs {} { forever(n + 1) + 1 }
 fn even(n: i64) -> bool needs {} { if n == 0 { true } else { odd(n - 1) } }
 fn odd(n: i64) -> bool needs {} { if n == 0 { false } else { even(n - 1) } }
 
+access fn low_of(p: mut span) -> mut i64 from p needs {} { yield mut p.low }
+iter fn deeper(n: i64) -> i64 needs {} {
+    if n < 0 { yield n }
+    for x in deeper(n + 1) { yield x }
+}
+iter fn below(n: i64) -> i64 needs {} { for i in 0..n { yield i } }
+
 fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(f(x)) }
 
 fn check_all(name: str, n: i64) -> i64 needs { alloc } {
@@ -117,6 +124,13 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
         var p = span(low: 1, high: 2)
         swapped(mut p)
     }
+    if name == "invariant_lent" {
+        var p = span(low: 1, high: 2)
+        with mut low = low_of(mut p) { low = 3 }
+    }
+    if name == "in_block" { for i in below(3) { if v[i] == 0 { return 0 } } }
+    if name == "depth_block" { for x in deeper(n) { return x } }
+    if name == "depth_in_block" { for i in below(3) { return forever(i) } }
     if name == "invariant_back" { return backwards(n).low }
     if name == "depth" { return forever(n) }
     if name == "depth_shared" { if odd(100000) { return 1 } }
