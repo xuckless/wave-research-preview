@@ -37,6 +37,7 @@ name.
 | `tests/` | Programs that must pass, one or more per rule that must be refused, and what `check` remarks on without refusing |
 | `tools/parse.py` | Second parser for the published grammar |
 | `tools/mutate.py` | Switches off each check in turn; every one must be noticed |
+| `tools/holes.py` | Runs random programs that borrow, move and leave in many ways, and looks for a reference the checker should have refused |
 | `examples/` | Programs written from the spec; `blink`, `client` and `echo` use features after 0.2 and are refused by name |
 
 ```

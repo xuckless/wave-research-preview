@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Writes random programs that borrow, move and leave in many ways, and runs `wave check` on each.
+
+Usage: holes.py [SECONDS] [SEED]
+
+The interpreter stops with "internal error" when it meets a reference that the checker should have refused. Every
+program also watches itself: what is lent to be read is compared with a copy taken when it was bound, each linear value
+is counted in and out, and so is each `access fn` that was opened. A false assertion is therefore a hole in the checker.
+"""
+import os, random, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
+JOBS = 4
+
+LIBRARY = """
+type tok = linear struct { n: i64 }
+type bad = enum { bad }
+type purse = struct { cents: i64, name: string, items: vec[string] }
+interface named {
+    fn label(x: self) -> str from x needs {}
+    fn rename(x: mut self) needs { alloc }
+}
+impl named for purse {
+    fn label(x: purse) -> str from x needs {} { trim(x.name) }
+    fn rename(x: mut purse) needs { alloc } { append(mut x.name, "r") }
+}
+
+fn new_tok(live: mut i64) -> tok needs {} {
+    live += 1
+    tok(n: live)
+}
+fn end(t: move tok, live: mut i64) needs {} {
+    let tok(n) = move t
+    _ = n
+    live -= 1
+}
+fn end_two(t: move tok, n: i64, live: mut i64) needs {} { end(move t, mut live) }
+fn new_vec(n: i64) -> vec[string] needs { alloc } {
+    var v = vec.new[string]()
+    for i in 0..n { push(mut v, "item {i}") }
+    v
+}
+fn new_purse(n: i64) -> purse needs { alloc } { purse(cents: n, name: "purse {n}", items: new_vec(n)) }
+fn eat[t](x: move t) needs {} { }
+fn keep[t](x: move t) -> t needs {} { x }
+fn may_fail(n: i64) -> i64 fails bad needs {} { if n % 3 == 0 { fail bad } else { n } }
+fn first(v: vec[string]) -> string from v needs {} { v[0] }
+fn first_mut(v: mut vec[string]) -> mut string from v needs {} { mut v[0] }
+fn found(v: vec[string], n: i64) -> string? from v needs {} { if n < len(v) { some(v[n]) } else { none } }
+fn either(a: string, b: string, n: i64) -> string from a, b needs {} { if n > 1 { a } else { b } }
+fn name_of(p: mut purse) -> mut string from p needs {} { mut p.name }
+fn run(f: fn(i64) -> i64) -> i64 needs { f } { f(1) + f(2) }
+fn change(f: mut fn(i64)) needs { f } {
+    f(1)
+    f(2)
+}
+fn once(f: move fn(i64)) needs { f } { f(1) }
+
+access fn items_of(p: mut purse, open: mut i64) -> mut vec[string] from p needs { alloc } {
+    open += 1
+    yield mut p.items
+    clear(mut p.items)
+    push(mut p.items, "after")
+    open -= 1
+}
+access fn at(v: mut vec[string], n: i64, open: mut i64) -> mut string? from v needs { alloc } {
+    if n >= len(v) { return none }
+    open += 1
+    defer open -= 1
+    yield some(mut v[n])
+    push(mut v, "more")
+}
+access fn peek(v: vec[string], open: mut i64) -> string from v fails bad needs {} {
+    if len(v) == 0 { fail bad }
+    open += 1
+    yield v[0]
+    open -= 1
+}
+iter fn each(v: vec[string], open: mut i64) -> string from v needs {} {
+    open += 1
+    defer open -= 1
+    for s in v { yield s }
+}
+iter fn each_mut(v: mut vec[string], open: mut i64) -> mut string from v needs { alloc } {
+    open += 1
+    defer {
+        clear(mut v)
+        push(mut v, "gone")
+        open -= 1
+    }
+    for i in 0..len(v) { yield mut v[i] }
+}
+iter fn made(n: i64, open: mut i64) -> string needs { alloc } {
+    open += 1
+    defer open -= 1
+    for i in 0..n { yield "made {i}" }
+}
+"""
+
+# Type, and expressions that make one from nothing.
+MAKERS = {
+    "string": ['"ab c"', '"s {n}"', "keep(\"kept {n}\")"],
+    "vec[string]": ["new_vec(3)", "new_vec(1)"],
+    "purse": ["new_purse(2)"],
+    "option[string]": ['some("some {n}")', "none"],
+    "buf[string]": ["buf.new[string](4)"],
+    "map[string, string]": ["map.new[string, string]()"],
+    "dyn[named]": ["dyn[named](new_purse(1))"],
+    "tok": ["new_tok(mut live)"],
+}
+OWNED = list(MAKERS)
+# What can be lent from a place of a type: the type lent, how it is written, whether as `mut`, and the condition for it.
+# `{x}` is the place. A condition of "else" means that it may be absent.
+LENDERS = [
+    ("vec[string]", "string", "{x}[0]", None, "len({x}) > 0"),
+    ("vec[string]", "string", "{x}[len({x}) - 1]", None, "len({x}) > 0"),
+    ("vec[string]", "string", "first({x})", False, "len({x}) > 0"),
+    ("vec[string]", "string", "first_mut(mut {x})", True, "len({x}) > 0"),
+    ("vec[string]", "string", "found({x}, 1)", False, "else"),
+    ("vec[string]", "string", "at(mut {x}, 0, mut open)", True, "else"),
+    ("vec[string]", "string", "try peek({x}, mut open)", False, None),
+    ("vec[string]", "string", "peek({x}, mut open) catch e { return }", False, None),
+    ("string", "string", "either({x}, \"other\", n)", False, None),
+    ("purse", "string", "{x}.name", None, None),
+    ("purse", "string", "name_of(mut {x})", True, None),
+    ("purse", "vec[string]", "{x}.items", None, None),
+    ("purse", "vec[string]", "items_of(mut {x}, mut open)", True, None),
+    ("map[string, string]", "string", "lookup({x}, \"k\")", False, "else"),
+    ("map[string, string]", "string", "entry(mut {x}, \"k\", \"new\")", True, None),
+    ("buf[string]", "string", "{x}[0]", None, "len({x}) > 0"),
+    ("dyn[named]", "str", "label({x})", False, None),
+    ("string", "str", "trim({x})", False, None),
+    ("string", "str", "{x}[0..1]", False, "len({x}) > 1"),
+    ("str", "str", "trim({x})", False, None),
+]
+LOOPS = [
+    ("vec[string]", "string", "{x}", None),
+    ("vec[string]", "string", "each({x}, mut open)", False),
+    ("vec[string]", "string", "each_mut(mut {x}, mut open)", True),
+    ("vec[string]", "vec", "chunks(mut {x}, 2)", True),
+    ("string", "str", "words({x})", False),
+    ("buf[string]", "string", "{x}", None),
+    (None, "string", "made(2, mut open)", False),
+]
+# Changes to a place of a type.
+CHANGES = {
+    "string": ['append(mut {x}, "+")', '{x} = "new {n}"', 'eat(replace(mut {x}, "swapped"))'],
+    "vec[string]": ['push(mut {x}, "pushed")', "clear(mut {x})", "if len({x}) > 0 {{ eat(pop(mut {x})) }}", 'if len({x}) > 0 {{ {x}[0] = "set" }}',
+                    "{x} = new_vec(2)", "if len({x}) > 1 {{ swap(mut {x}, 0, 1) }}"],
+    "purse": ["{x} = new_purse(1)", "{x}.cents += 1", 'push(mut {x}.items, "in")', "{x}.items = new_vec(1)"],
+    "option[string]": ["{x} = none", '{x} = some("other {n}")', "eat(replace(mut {x}, none))"],
+    "buf[string]": ['if len({x}) < cap({x}) {{ push(mut {x}, "b") }}', "if len({x}) > 0 {{ eat(pop(mut {x})) }}"],
+    "map[string, string]": ['insert(mut {x}, "k", "v {n}")', '_ = remove(mut {x}, "k")'],
+    "dyn[named]": ["rename(mut {x})", "{x} = dyn[named](new_purse(2))"],
+    "tok": [],
+}
+READS = {
+    "string": "len({x})", "str": "len({x})", "vec[string]": "len({x})", "vec": "len({x})", "purse": "{x}.cents", "option[string]": "len(copy_of({x}))",
+    "buf[string]": "len({x})", "map[string, string]": "len({x})", "dyn[named]": "len(label({x}))", "tok": "{x}.n",
+}
+LIBRARY += '\nfn copy_of(o: option[string]) -> string needs { alloc } { match o { some(s) => copy s, none => "" } }\n'
+
+
+class Var:
+    def __init__(self, name, ty, mutable, owned, roots=()):
+        self.name, self.ty, self.mutable, self.owned = name, ty, mutable, owned
+        # The names it points into, each with whether it may change them.
+        self.roots = list(roots)
+
+
+class Writer:
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.count, self.lines, self.depth = 0, [], 1
+        self.scopes, self.held, self.loops, self.fallible = [[]], [], 0, False
+        # How often to ignore what is known to be refused.
+        self.rash = self.r.choice([0.0, 0.01, 0.05])
+
+    def put(self, text):
+        self.lines.append("    " * self.depth + text)
+
+    def name(self, stem):
+        self.count += 1
+        return f"{stem}{self.count}"
+
+    def pick(self, want, change=False, owned=False):
+        """A visible variable, mostly one that may be used like this here."""
+        rash = self.r.random() < self.rash
+        def free(v):
+            held = [m for n, m in self.held if n == v.name]
+            return not (any(held) or (held and change))
+        # What is moved in one branch only is refused, so a move mostly takes what its own block declared.
+        near = self.scopes[-1:] if owned and not rash and len(self.scopes) > 2 else self.scopes
+        fit = [v for s in near for v in s if (want is None or v.ty == want) and (rash or (free(v) and (v.mutable or not change or owned) and (v.owned or not owned)))]
+        return self.r.choice(fit) if fit else None
+
+    def block(self, size, binds=(), holds=(), tail=None):
+        held = len(self.held)
+        self.held += holds
+        self.scopes.append(list(binds))
+        self.depth += 1
+        watched = [(v, self.name("was")) for v in binds if not v.owned and not v.mutable and v.ty in ("string", "str")]
+        for v, was in watched:
+            self.put(f"let {was} = copy {v.name}")
+        left = self.body(size)
+        if not left:
+            for v, was in watched:
+                self.put(f"assert {v.name} == {was}")
+            if tail:
+                self.put(tail)
+        self.depth -= 1
+        # What this scope still owns and must use up.
+        self.scopes.pop()
+        del self.held[held:]
+        return left
+
+    def body(self, size):
+        """Statements. Says whether the last one leaves."""
+        for _ in range(size):
+            kind = self.r.choices(list(STATEMENTS), [s[1] for s in STATEMENTS.values()])[0]
+            if STATEMENTS[kind][0](self, size):
+                return True
+        # Linear values end here, unless a `defer` does it.
+        for v in list(self.scopes[-1]):
+            if v.ty == "tok" and v.owned and self.r.random() > self.rash:
+                self.put(f"end(move {v.name}, mut live)")
+                self.scopes[-1].remove(v)
+        return False
+
+    # ---- statements
+
+    def make(self, _):
+        ty = self.r.choice(OWNED)
+        mutable = self.r.random() < 0.7
+        x = self.name("x")
+        self.put(f"{'var' if mutable else 'let'} {x}: {ty} = {self.r.choice(MAKERS[ty])}")
+        self.scopes[-1].append(Var(x, ty, mutable, True))
+        if ty == "tok" and self.r.random() < 0.4:
+            self.put(f"defer end(move {x}, mut live)")
+            self.scopes[-1].pop()
+
+    def change(self, _):
+        if v := self.pick(None, change=True):
+            if CHANGES.get(v.ty):
+                self.put(self.r.choice(CHANGES[v.ty]).replace("{x}", v.name).replace("{{", "{").replace("}}", "}"))
+
+    def read(self, _):
+        if v := self.pick(None):
+            self.put(f"n = (n + {READS[v.ty].replace('{x}', v.name)}) % 7")
+
+    def move(self, _):
+        if v := self.pick(None, change=True, owned=True):
+            use = self.r.random()
+            if v.ty == "tok":
+                self.put(f"end(move {v.name}, mut live)")
+            elif use < 0.6:
+                self.put(f"eat(move {v.name})")
+            elif use < 0.8:
+                self.put(f"once(fn[move {v.name}](k: i64) {{ {v.name + ' = ' + self.r.choice(MAKERS[v.ty]) if v.mutable and v.ty in MAKERS else 'eat(move ' + v.name + ')'} }})")
+            else:
+                x = self.name("x")
+                self.put(f"var {x} = move {v.name}")
+                self.scopes[-1].append(Var(x, v.ty, True, True))
+            for s in self.scopes:
+                if v in s and self.r.random() > self.rash:
+                    s.remove(v)
+
+    def put_back(self, _):
+        if (v := self.pick(None, change=True, owned=True)) and v.ty != "tok" and v.mutable:
+            self.put(f"{v.name} = keep(move {v.name})")
+
+    def lend(self, size):
+        of, ty, text, marked, needs = self.r.choice(LENDERS)
+        mutable = marked if marked is not None else self.r.random() < 0.5
+        v = self.pick(of, change=mutable)
+        if not v or ("try" in text and not self.fallible):
+            return
+        x, text = self.name("r"), text.replace("{x}", v.name).replace("{ return }", f"{{ return {self.result()} }}")
+        bind = Var(x, ty, mutable, False, [(v.name, mutable)])
+        plain = needs != "else" and not any(o in text for o in ("open)", "try", "catch"))
+        guard = needs and needs != "else"
+        if plain and not guard and not mutable and self.r.random() < 0.4:
+            # A name for the rest of this scope.
+            self.put(f"let {x} = {text}")
+            self.scopes[-1].append(bind)
+            self.held.append((v.name, False))
+            return
+        if guard:
+            self.put(f"if {needs.replace('{x}', v.name)} {{")
+            self.depth += 1
+        value = self.r.random() < 0.3 and needs != "else"
+        self.put(f"{'n = ' if value else ''}with {'mut ' if mutable else ''}{x} = {text} {{")
+        left = self.block(size // 2, [bind], [(v.name, mutable)], tail=f"{READS[ty].replace('{x}', x)}" if value else None)
+        if needs == "else":
+            self.put("} else {")
+            left &= self.block(size // 3)
+        self.put("}")
+        if guard:
+            self.depth -= 1
+            self.put("}")
+        return left and not guard
+
+    def halves(self, size):
+        if v := self.pick("vec[string]", change=True):
+            a, b = self.name("r"), self.name("r")
+            both = self.r.random() < 0.5
+            self.put(f"if len({v.name}) > 1 {{ with mut {a}, mut {b} = {'split' if both else 'pair'}(mut {v.name}, {'1' if both else '0, 1'}) {{")
+            ty = "vec" if both else "string"
+            self.block(size // 2, [Var(a, ty, True, False), Var(b, ty, True, False)], [(v.name, True)])
+            self.put("} }" if both else "} else { } }")
+
+    def loop(self, size):
+        of, ty, text, marked = self.r.choice(LOOPS)
+        mutable = marked if marked is not None else self.r.random() < 0.5
+        v = self.pick(of, change=mutable) if of else None
+        if of and not v:
+            return
+        x = self.name("r")
+        self.put(f"for {'mut ' if mutable else ''}{x} in {text.replace('{x}', v.name if v else '')} {{")
+        self.loops += 1
+        self.block(size // 2, [Var(x, ty, mutable, False)], [(v.name, mutable)] if v else [])
+        self.loops -= 1
+        self.put("}")
+
+    def branch(self, size):
+        self.put(f"if n % 2 == {self.r.randrange(2)} {{")
+        before = [list(s) for s in self.scopes]
+        left = self.block(size // 2)
+        if left or self.r.random() < self.rash:
+            self.scopes = before
+        if self.r.random() < 0.5:
+            self.put("} else {")
+            left &= self.block(size // 3)
+        else:
+            left = False
+        self.put("}")
+        return left
+
+    def scope(self, size):
+        self.put("{")
+        left = self.block(size // 2)
+        self.put("}")
+        return left
+
+    def later(self, _):
+        v = self.pick(None, change=True)
+        if not v:
+            return
+        word = "errdefer" if self.fallible and self.r.random() < 0.5 else "defer"
+        if v.ty == "tok" and v.owned:
+            self.put(f"{word} end(move {v.name}, mut live)")
+            if word == "defer":
+                for s in self.scopes:
+                    if v in s:
+                        s.remove(v)
+        elif CHANGES.get(v.ty):
+            text = self.r.choice(CHANGES[v.ty]).replace("{x}", v.name).replace("{{", "{").replace("}}", "}")
+            self.put(f"{word} {{ {text} }}")
+
+    def match(self, size):
+        mode = self.r.choice(["", "mut ", "move "])
+        if v := self.pick("option[string]", change=bool(mode), owned=mode == "move "):
+            x = self.name("r")
+            self.put(f"match {mode}{v.name} {{ some({x}) => {{")
+            moved = mode == "move "
+            if moved:
+                for s in self.scopes:
+                    if v in s:
+                        s.remove(v)
+            left = self.block(size // 2, [Var(x, "string", mode == "mut ", moved)], [] if moved else [(v.name, mode == "mut ")])
+            self.put("}, none => {")
+            left &= self.block(size // 3)
+            self.put("} }")
+            return left
+
+    def closure(self, size):
+        v = self.pick(None, change=True)
+        saved, self.loops, fallible, self.fallible = self.loops, 0, self.fallible, False
+        if v and CHANGES.get(v.ty) and self.r.random() < 0.7:
+            k = self.name("k")
+            self.put(f"{self.r.choice(['change', 'once'])}(fn[mut {v.name}]({k}: i64) {{")
+            around, self.scopes = self.scopes, [[v]]
+            self.depth += 1
+            self.change(size)
+            self.depth -= 1
+            self.scopes = around
+            self.put("})")
+        elif v:
+            k = self.name("k")
+            self.put(f"n = run(fn({k}: i64) {{ {k} + {READS[v.ty].replace('{x}', v.name)} }}) % 7")
+        self.loops, self.fallible = saved, fallible
+
+    def leave(self, _):
+        ways = [("return", 1)] + [("break", 3), ("continue", 2)] * bool(self.loops) + [("fail bad", 3)] * self.fallible
+        way = self.r.choices([w[0] for w in ways], [w[1] for w in ways])[0]
+        # Everything linear in sight must be gone, so far as this leaves it.
+        inner = self.scopes if way in ("return", "fail bad") else self.scopes[-1:]
+        if any(v.ty == "tok" and v.owned for s in inner for v in s) and self.r.random() > self.rash:
+            return
+        if self.depth > 1:
+            self.put(f"return {self.result()}" if way == "return" else way)
+            return True
+
+    def result(self):
+        """What `go` lends, when it does."""
+        if not self.lends:
+            return ""
+        near = [v.name for s in self.scopes for v in s if v.ty in ("string", "str") and (v in self.scopes[0] or v.roots or self.r.random() < self.rash)]
+        return f"trim({self.r.choice(near)})" if near else '""'
+
+    def hoist(self, size):
+        """A reference that a block hands on to what is around it."""
+        of, ty, text, marked, needs = self.r.choice([l for l in LENDERS if l[3] is not True and l[4] is None and "try" not in l[2]])
+        v = self.pick(of)
+        if not v:
+            return
+        x, y, was = self.name("r"), self.name("r"), self.name("was")
+        self.put(f"let {y} = with {x} = {text.replace('{x}', v.name).replace('{ return }', f'{{ return {self.result()} }}')} {{")
+        left = self.block(size // 3, [Var(x, ty, False, False)], [(v.name, False)], tail=f"trim({x})" if ty in ("string", "str") else '""')
+        self.put("}")
+        if left:
+            return True
+        self.put(f"let {was} = copy {y}")
+        self.scopes[-1].append(Var(y, "str", False, False))
+        self.held.append((v.name, False))
+        # Checked when the function ends, unless something leaves first.
+        self.put(f"defer {{ assert {y} == {was} }}")
+
+    def two(self, _):
+        if self.fallible or self.r.random() < 0.5:
+            self.put(f"end_two(new_tok(mut live), {'try may_fail(n + 1)' if self.r.random() < self.rash else 'n'}, mut live)")
+
+    def attempt(self, _):
+        if self.fallible and (self.r.random() < self.rash or not any(v.ty == "tok" and v.owned for s in self.scopes for v in s)):
+            self.put("n = try may_fail(n + 1)")
+        else:
+            self.put(f"n = may_fail(n + 1) catch e{self.name('')} {{ {self.r.choice(['0', '1'])} }}")
+
+    # ---- the whole program
+
+    def program(self):
+        """A function that takes some of what it uses, and a test that calls it with fresh values."""
+        params = [Var(self.name("p"), self.r.choice(OWNED[:-1]), False, False) for _ in range(self.r.randrange(3))]
+        written, args = [], []
+        makes = []
+        for p in params:
+            mode = self.r.choice(["", "mut ", "move "])
+            p.mutable, p.owned = mode != "", mode == "move "
+            written.append(f"{p.name}: {mode}{p.ty}")
+            a = self.name("a")
+            makes.append(f"    var {a}: {p.ty} = {self.r.choice(MAKERS[p.ty])}")
+            args.append(f"{mode}{a}")
+        self.fallible = self.r.random() < 0.6
+        lenders = [p.name for p in params if not p.owned or self.r.random() < self.rash]
+        self.lends = bool(lenders) and self.r.random() < 0.5
+        if self.r.random() < self.rash:
+            lenders = lenders[:1]
+        self.scopes = [params]
+        self.scopes.append([])
+        start = f"fn go({', '.join(written + ['start: i64', 'live: mut i64', 'open: mut i64'])}){' -> str from ' + ', '.join(lenders) if self.lends else ''}{' fails bad' * self.fallible} needs {{ alloc }} {{"
+        self.put("var n = start")
+        if not self.body(self.r.randrange(5, 25)) and self.lends:
+            self.put(self.result())
+        call = f"go({', '.join(args + ['round', 'mut live', 'mut open'])})"
+        test = ["test \"go\" {", "    var live = 0", "    var open = 0", "    for round in 0..4 {"]
+        test += ["    " + m.replace("{n}", "{round}") for m in makes]
+        if self.lends:
+            changed = [f"            {self.r.choice(CHANGES[p.ty]).replace('{x}', a.split()[-1]).replace('{{', '{').replace('}}', '}').replace('{n}', '{round}')}" for p, a in zip(params, args) if p.name not in lenders]
+            test += [f"        with got = {call}{' catch e { continue }' if self.fallible else ''} {{", "            let was = copy got", *changed, "            assert got == was", "        }"]
+        else:
+            test += [f"        {call} catch e {{ }}" if self.fallible else f"        {call}"]
+        test += ["        assert live == 0", "        assert open == 0", "    }", "}"]
+        return "\n".join([LIBRARY, start] + self.lines + ["}"] + test) + "\n"
+
+
+STATEMENTS = {
+    "make": (Writer.make, 7), "change": (Writer.change, 8), "read": (Writer.read, 3), "move": (Writer.move, 3), "put_back": (Writer.put_back, 1),
+    "lend": (Writer.lend, 12), "halves": (Writer.halves, 2), "loop": (Writer.loop, 6), "branch": (Writer.branch, 4), "scope": (Writer.scope, 2),
+    "later": (Writer.later, 4), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
+}
+
+
+def attempt(seed, folder):
+    source = Writer(seed).program()
+    path = Path(folder) / f"{seed}.wave"
+    path.write_text(source)
+    out = subprocess.run([WAVE, "check", path], capture_output=True, text=True, timeout=60)
+    text = out.stdout + out.stderr
+    hole = "internal error" in text or "panicked" in text or "assertion is false" in text
+    if not hole:
+        path.unlink()
+    errors = [l.split(": ", 1)[1].split()[0] for l in text.split("\n") if ": E" in l]
+    return seed, hole, out.returncode == 0, errors, text
+
+
+def main():
+    seconds, seed = (int(a) for a in (sys.argv[1:] + ["50", "0"][len(sys.argv) - 1:]))
+    folder = tempfile.mkdtemp(prefix="wave-holes-")
+    end = time.time() + seconds
+    tried = accepted = ran = 0
+    codes, holes = {}, []
+    with ThreadPoolExecutor(JOBS) as pool:
+        while time.time() < end:
+            for s, hole, ok, errors, text in pool.map(lambda s: attempt(s, folder), range(seed, seed + 200)):
+                tried += 1
+                accepted += ok
+                # A trap that the program earned, such as an index past the end, comes after the checks.
+                ran += ok or errors == ["E0613"]
+                for code in set(errors):
+                    codes[code] = codes.get(code, 0) + 1
+                if hole:
+                    holes.append((s, text))
+            seed += 200
+    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap; {len(holes)} holes")
+    print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
+    for s, text in holes[:5]:
+        print(f"--- {folder}/{s}.wave\n{text.strip()[:800]}")
+    if not holes:
+        os.rmdir(folder)
+    return bool(holes)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
