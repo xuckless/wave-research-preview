@@ -8,11 +8,12 @@ Wave (working name) is a programming language for agents to write and people to 
 | Path | What |
 |---|---|
 | `SPEC.md` | The language |
-| `src/` | The 0.1 checker and interpreter, in Rust, no dependencies |
+| `src/` | The checker and interpreter, in Rust, no dependencies |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
 | `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
+| `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker |
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `proofs/` | Lean proofs of the core rules |
@@ -33,7 +34,7 @@ python3 tools/fuzz.py 60             # a minute of random programs, after `cargo
 ## Scope
 
 `SPEC.md`, section "Roadmap", decides which version holds a feature. One of a later version is reported as
-`E0001 not in 0.1`, never half-built.
+`E0001 not in 0.2`, never half-built.
 
 ## Code style
 
