@@ -27,6 +27,10 @@ fn slice_chunks(v: mut slice[i64], n: i64) needs {} {
     for mut c in chunks(mut v, n) { c[0] = 1 }
 }
 
+fn str_split(s: str, by: str) -> vec[string] needs { alloc } { collect(split(s, by)) }
+
+fn str_replace_all(s: str, old: str) -> string needs { alloc } { replace_all(s, old, "") }
+
 fn buf_new(n: i64) -> buf[i64] needs { alloc } { buf.new[i64](n) }
 
 fn buf_push(b: mut buf[i64]) needs {} { push(mut b, 1) }

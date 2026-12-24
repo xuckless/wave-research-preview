@@ -1,0 +1,2 @@
+// E0101 pieces of text have no length before they are collected
+fn f(s: str) -> i64 needs {} { len(split(s, ",")) }

@@ -6,7 +6,7 @@ use super::*;
 const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
-    ("string", "string"), ("str", "str"), ("items[str]", "str"), ("file", "string"), ("temp_file", "string"),
+    ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("file", "string"), ("temp_file", "string"),
     ("cstr", "str"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"),

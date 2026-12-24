@@ -1,0 +1,2 @@
+// E0110 only text is joined
+fn f(v: slice[i64]) -> string needs { alloc } { join(v, ",") }

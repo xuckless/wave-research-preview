@@ -1,0 +1,2 @@
+// E0502 new text needs memory
+fn f(s: str) -> i64 needs {} { len(replace_all(s, "a", "b")) }

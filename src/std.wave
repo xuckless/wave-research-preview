@@ -41,6 +41,11 @@ interface slice {
     fn pair[t: any](v: mut slice[t], i: i64, j: i64) -> mut two[t] from v needs {}
     fn split[t: any](v: mut slice[t], k: i64) -> mut two[slice[t]] from v needs {}
     fn chunks[t: any](v: mut slice[t], k: i64) -> mut items[slice[t]] from v needs {}
+    fn join(v: slice[string], between: str) -> string needs { alloc }
+}
+interface items {
+    // Copies the pieces that `split`, `lines` or `words` gives, to count them, index them or keep them.
+    fn collect(pieces: items[str]) -> vec[string] needs { alloc }
 }
 interface buf {
     fn new[t: any](cap: i64) -> buf[t] needs { alloc }
@@ -80,11 +85,24 @@ interface str {
     fn len(s: str) -> i64 needs {}
     fn bytes(s: str) -> slice[u8] from s needs {}
     fn words(s: str) -> items[str] from s needs {}
+    // Without their "\n" or "\r\n". A line end at the end of the text starts no further line.
+    fn lines(s: str) -> items[str] from s needs {}
+    // Empty pieces count, so there is always one more than there are separators. An empty separator traps.
+    fn split(s: str, by: str) -> items[str] from s, by needs {}
     fn trim(s: str) -> str from s needs {}
     fn find(s: str, what: str) -> option[i64] needs {}
+    fn contains(s: str, what: str) -> bool needs {}
     fn starts_with(s: str, what: str) -> bool needs {}
+    fn ends_with(s: str, what: str) -> bool needs {}
     fn parse_i64(s: str) -> option[i64] needs {}
     fn parse_f64(s: str) -> option[f64] needs {}
+    // From left to right, and never inside what was put in. An empty `old` traps.
+    fn replace_all(s: str, old: str, new: str) -> string needs { alloc }
+    // Nothing when `times` is zero or less.
+    fn repeat(s: str, times: i64) -> string needs { alloc }
+    // Only `a` to `z` and `A` to `Z` change.
+    fn ascii_upper(s: str) -> string needs { alloc }
+    fn ascii_lower(s: str) -> string needs { alloc }
 }
 interface blob {
     fn new(data: slice[u8]) -> blob needs { alloc }

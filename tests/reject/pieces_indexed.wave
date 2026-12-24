@@ -1,0 +1,2 @@
+// E0114 pieces of text are looped over or collected
+fn f(s: str) -> string needs { alloc } { copy split(s, ",")[0] }

@@ -35,6 +35,13 @@ fn option(v: Option<Value>) -> Value {
     }
 }
 
+fn text_of(v: &Value) -> &str {
+    match v {
+        Value::Str(s) => s,
+        _ => unreachable!("a list of `string` holds text"),
+    }
+}
+
 fn index_of(v: &Value) -> i128 {
     match v {
         Value::Int(n, _) => *n,
@@ -281,10 +288,54 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         // Nothing changes a blob, so a copy cannot be told from sharing.
         ("blob", "new") => own(cx, 0),
         ("blob", "bytes") => args[0].clone(),
-        ("str", "words") => {
+        ("str", "words" | "lines" | "split") => {
             let (p, s) = (place(0), cx.text(&args[0]));
+            let pieces: Vec<&str> = match name {
+                "words" => s.split_ascii_whitespace().collect(),
+                "lines" => s.lines().collect(),
+                _ => match cx.text(&args[1]) {
+                    "" => return cx.trap(at, "`split` by an empty text".into()),
+                    by => s.split(by).collect(),
+                },
+            };
             let start = |w: &str| w.as_ptr() as usize - s.as_ptr() as usize;
-            Value::List(s.split_ascii_whitespace().map(|w| Value::Ref(p.then(Step::Slice(start(w), start(w) + w.len())))).collect())
+            Value::List(pieces.into_iter().map(|w| Value::Ref(p.then(Step::Slice(start(w), start(w) + w.len())))).collect())
+        }
+        ("items", "collect") => {
+            let all: Vec<Value> = cx.items(&args[0]).iter().map(|v| cx.own(v.clone())).collect();
+            cx.spend(all.iter().map(|v| 1 + text_of(v).len()).sum(), at)?;
+            Value::List(all)
+        }
+        ("slice", "join") => {
+            let size = cx.items(&args[0]).iter().map(|v| text_of(v).len() + cx.text(&args[1]).len()).sum();
+            cx.spend(size, at)?;
+            let parts: Vec<&str> = cx.items(&args[0]).iter().map(text_of).collect();
+            Value::Str(parts.join(cx.text(&args[1])))
+        }
+        ("str", "replace_all") => match cx.text(&args[1]) {
+            "" => return cx.trap(at, "`replace_all` of an empty text".into()),
+            old => {
+                let s = cx.text(&args[0]);
+                let size = s.len().saturating_add(s.matches(old).count().saturating_mul(cx.text(&args[2]).len()));
+                cx.spend(size, at)?;
+                Value::Str(cx.text(&args[0]).replace(cx.text(&args[1]), cx.text(&args[2])))
+            }
+        },
+        ("str", "repeat") => {
+            let (s, times) = (cx.text(&args[0]).to_string(), index_of(&args[1]).max(0) as usize);
+            let size = s.len().saturating_mul(times);
+            let mut out = String::new();
+            if out.try_reserve_exact(size).is_err() {
+                return cx.exhausted(at, "out of memory".into());
+            }
+            cx.spend(size, at)?;
+            (0..if s.is_empty() { 0 } else { times }).for_each(|_| out.push_str(&s));
+            Value::Str(out)
+        }
+        ("str", "ascii_upper" | "ascii_lower") => {
+            cx.spend(cx.text(&args[0]).len(), at)?;
+            let s = cx.text(&args[0]);
+            Value::Str(if name == "ascii_upper" { s.to_ascii_uppercase() } else { s.to_ascii_lowercase() })
         }
         ("str", "trim") => {
             let s = cx.text(&args[0]);
@@ -293,7 +344,9 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("str", "find") => option(cx.text(&args[0]).find(cx.text(&args[1])).map(|i| whole(i as i128))),
         ("str", "parse_i64") => option(cx.text(&args[0]).parse::<i64>().ok().map(|n| whole(n.into()))),
+        ("str", "contains") => Value::Bool(cx.text(&args[0]).contains(cx.text(&args[1]))),
         ("str", "starts_with") => Value::Bool(cx.text(&args[0]).starts_with(cx.text(&args[1]))),
+        ("str", "ends_with") => Value::Bool(cx.text(&args[0]).ends_with(cx.text(&args[1]))),
         ("str", "parse_f64") => {
             let s = cx.text(&args[0]);
             let number = if is_decimal(s) { s.parse::<f64>().ok().filter(|x| x.is_finite()) } else { None };

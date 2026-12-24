@@ -54,6 +54,8 @@ const ROWS: &[Row] = &[
     ("slice", "split", Any, "if (UNLIKELY($1 < 0 || $1 > $0.len)) wave_trap($at, \"%lld does not split a length of %lld\", (long long)$1, (long long)$0.len); \
         $r = ($R){{$0.data, $1}, {$0.data + $1, $0.len - $1}};"),
     ("slice", "chunks", Any, "if (UNLIKELY($1 <= 0)) wave_trap($at, \"chunks of %lld\", (long long)$1); $r = ($R){$0, $1};"),
+    ("slice", "join", Any, "str_join($0.data, $0.len, $1)"),
+    ("items", "collect", Any, "$r.data = (void *)wave_nowhere; $V $t = $0; for (str $t_piece; next_piece(&$t, &$t_piece);) $R_push(&$r, string_copy($t_piece));"),
     ("buf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `buf` cannot hold %lld values\", (long long)$0); \
         $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
     ("buf", "push", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push` on a full `buf` of %lld\", (long long)$0->cap); $0->data[$0->len++] = $1"),
@@ -88,10 +90,18 @@ const ROWS: &[Row] = &[
         if ($1.index != $2.index) $r = ($R){&$0->data[$1.index].value, &$0->data[$2.index].value};"),
     ("str", "len", Any, "$0.len"),
     ("str", "bytes", Any, "{(uint8_t *)$0.data, $0.len}"),
-    ("str", "words", Any, "$0"),
+    ("str", "words", Any, "{.left = $0, .cut = WORDS}"),
+    ("str", "lines", Any, "{.left = $0, .cut = LINES}"),
+    ("str", "split", Any, "if (UNLIKELY(!$1.len)) wave_trap($at, \"`split` by an empty text\"); $r = ($R){.left = $0, .by = $1, .cut = SPLIT};"),
     ("str", "trim", Any, "str_trim($0)"),
     ("str", "find", Any, "$r.as.v1._0 = str_find($0, $1); $r.tag = $r.as.v1._0 >= 0;"),
+    ("str", "contains", Any, "str_find($0, $1) >= 0"),
     ("str", "starts_with", Any, "str_starts_with($0, $1)"),
+    ("str", "ends_with", Any, "str_ends_with($0, $1)"),
+    ("str", "replace_all", Any, "if (UNLIKELY(!$1.len)) wave_trap($at, \"`replace_all` of an empty text\"); $r = str_replace_all($0, $1, $2);"),
+    ("str", "repeat", Any, "str_repeat($0, $1)"),
+    ("str", "ascii_upper", Any, "str_flip_case($0, 'a')"),
+    ("str", "ascii_lower", Any, "str_flip_case($0, 'A')"),
     ("str", "parse_f64", Any, "$r.tag = parse_f64($0, &$r.as.v1._0);"),
     ("str", "parse_i64", Any, "$r.tag = parse_i64($0, &$r.as.v1._0);"),
     ("blob", "new", Any, "$r.data = (void *)wave_nowhere; $r.len = $0.len; \

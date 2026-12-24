@@ -1,0 +1,105 @@
+// Cutting, joining and changing text.
+
+// The pieces with a `|` between them, so that an empty one shows.
+fn shown(pieces: items[str]) -> string needs { alloc } { join(collect(pieces), "|") }
+
+fn field(line: str, at: i64) -> string needs { alloc } {
+    let fields = collect(split(line, ","))
+    if at < len(fields) { copy fields[at] } else { "" }
+}
+
+fn cut(s: str, by: str) -> items[str] from s, by needs {} { split(s, by) }
+
+fn last(s: str, by: str) -> str from s, by needs {} {
+    var from = 0
+    for piece in split(s, by) { from += len(piece) + len(by) }
+    for piece in split(s, by) {
+        from -= len(piece) + len(by)
+        if from == 0 { return piece }
+    }
+    s
+}
+
+test "split keeps empty pieces" {
+    assert shown(split("a,b,c", ",")) == "a|b|c"
+    assert shown(split(",a,,b,", ",")) == "|a||b|"
+    assert len(collect(split("", ","))) == 1 and len(collect(split(",", ","))) == 2
+    assert shown(split("abc", ",")) == "abc" and shown(split("a", "ab")) == "a"
+}
+
+test "a separator may be long, overlap itself and be anything" {
+    assert shown(split("a--b---c", "--")) == "a|b|-c"
+    assert shown(split("aaaa", "aa")) == "||" and shown(split("aaa", "aa")) == "|a"
+    assert shown(split("né€x€", "€")) == "né|x|" and shown(split("a\u{0}b", "\u{0}")) == "a|b"
+    assert shown(cut("a b", " ")) == "a|b" and last("a/b/cd", "/") == "cd" and last("", "/") == ""
+}
+
+test "the same pieces can be gone through again" {
+    let text = "{1},{2},{3}"
+    let pieces = split(text, ",")
+    var out = ""
+    for a in pieces {
+        for b in pieces { append(mut out, "{a}{b} ") }
+        if a == "2" { break }
+    }
+    assert out == "11 12 13 21 22 23 " and len(collect(pieces)) == 3 and len(collect(pieces)) == 3
+    var n = 0
+    let comma = ","
+    for piece in split("{text},{4}", "{comma}") { n += len(piece) }
+    assert n == 4 and field("x,y", 1) == "y" and field("x,y", 2) == ""
+}
+
+test "pieces that are kept are their own" {
+    var line = "one two"
+    let kept = collect(words(line))
+    append(mut line, " three")
+    assert "{kept}" == "[one, two]" and len(collect(words("  "))) == 0
+}
+
+test "lines" {
+    assert shown(lines("a\nb\n")) == "a|b" and shown(lines("a\nb")) == "a|b" and shown(lines("a\n\n")) == "a|"
+    assert len(collect(lines(""))) == 0 and len(collect(lines("\n"))) == 1 and shown(lines("\n\nx")) == "||x"
+    assert shown(lines("a\r\n\r\nb\r\n")) == "a||b"
+    // Only what stands right before a line end belongs to it.
+    assert shown(lines("a\rb\r\r\nc\r")) == "a\rb\r|c\r"
+}
+
+test "join" {
+    var none = vec.new[string]()
+    assert join(none, ",") == ""
+    push(mut none, "")
+    assert join(none, ",") == ""
+    push(mut none, "é")
+    assert join(none, ", ") == ", é" and join(none, "") == "é" and join(none[1..2], ",") == "é"
+    assert join(["a", "b"], "-") == "a-b" and join(collect(split("a,b,,", ",")), ",") == "a,b,,"
+}
+
+test "contains and ends_with" {
+    assert contains("abc", "bc") and contains("abc", "") and contains("", "") and not contains("", "a") and not contains("ab", "abc")
+    assert ends_with("abc", "bc") and ends_with("abc", "abc") and ends_with("a", "") and ends_with("", "")
+    assert not ends_with("bc", "abc") and not ends_with("", "a") and not ends_with("abc", "ab")
+    assert contains("n€", "€") and ends_with("n€", "€") and not contains("é", "è")
+}
+
+test "replace_all" {
+    assert replace_all("a-b-c", "-", "+") == "a+b+c" and replace_all("abc", "x", "y") == "abc" and replace_all("", "x", "y") == ""
+    assert replace_all("aaa", "aa", "b") == "ba" and replace_all("aaaa", "aa", "") == ""
+    // What was put in is not looked at again.
+    assert replace_all("aa", "a", "aa") == "aaaa" and replace_all("né", "é", "€€") == "n€€"
+    var s = "x"
+    s = replace_all(s, "x", "xyz")
+    assert s == "xyz"
+}
+
+test "repeat" {
+    assert repeat("ab", 3) == "ababab" and repeat("ab", 1) == "ab" and repeat("é", 2) == "éé"
+    assert repeat("ab", 0) == "" and repeat("ab", -1) == "" and repeat("", 9223372036854775807) == ""
+    var padded = repeat(" ", 4 - len("ab"))
+    append(mut padded, "ab")
+    assert padded == "  ab"
+}
+
+test "only the letters of English change case" {
+    assert ascii_upper("@az[`AZ\{} é ß ı") == "@AZ[`AZ\{} é ß ı" and ascii_lower("@AZ[`az\{} É İ \u{212a}") == "@az[`az\{} É İ \u{212a}"
+    assert ascii_upper("") == "" and ascii_lower("0-9") == "0-9"
+}

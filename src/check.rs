@@ -20,11 +20,12 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("pool", &["pool"]),
     ("option", &["option"]),
     ("blob", &["blob"]),
+    ("items", &["items"]),
     ("file", &["fs"]),
     ("temp_file", &["fs"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items"];
 
 /// Functions of later versions, which need no import.
 const LATER: &[&str] = &["spawn"];
@@ -32,7 +33,9 @@ const LATER: &[&str] = &["spawn"];
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "insert_at"),
-    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "trim"), ("str", "find"), ("str", "starts_with"), ("str", "parse_i64"), ("str", "parse_f64"),
+    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"),
+    ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
+    ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
     ("string", "append"), ("string", "from_bytes"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
@@ -78,6 +81,13 @@ fn walks(w: &World, p: &Program, f: &Func, open: &mut Vec<(String, String)>) -> 
     let found = parts.into_iter().find_map(|x| grows(w, p, x, open));
     open.pop();
     found
+}
+
+/// What to do with the pieces of a text, other than looping over them.
+const PIECES: &str = "pieces of text can only be looped over; `collect(…)` copies them into a `vec[string]`";
+
+fn of_text(ty: &Ty) -> bool {
+    *peel(ty) == Ty::of("items", Ty::named("str"))
 }
 
 /// Whether a call that needs this may pause.
@@ -863,6 +873,7 @@ impl Cx<'_> {
         if !ok {
             let fix = match (got, want) {
                 (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
+                (Ty::Named(g, _), Ty::Named(w, a)) if g == "items" && w == "vec" && a[0].is("string") => Some((PIECES.to_string(), Edit::around(at, "collect(", ")"))),
                 _ if is_number(got) && is_number(want) => Some((format!("convert it with `{want}(…)`"), Edit::around(at, &format!("{want}("), ")"))),
                 (_, Ty::Named(w, a)) if w == "option" && a[0] == *got => Some(("wrap it in `some(…)`".into(), Edit::around(at, "some(", ")"))),
                 (_, Ty::Named(w, a)) if w == "box" && a[0] == *got => Some(("write `box` in front".into(), Edit::around(at, "box (", ")"))),
@@ -1262,7 +1273,13 @@ impl Cx<'_> {
             "store" => (args[0].clone(), args[1].clone(), None),
             "pool" => (Ty::of("handle", args[0].clone()), args[0].clone(), None),
             "map" => return self.bad("E0114", at, "a map is not indexed; use `lookup(m, key)` or `entry(mut m, key, init)` with `with`".into()),
-            _ => return self.bad("E0114", at, format!("a `{}` cannot be indexed", base.ty)),
+            _ => {
+                let bad = self.bad("E0114", at, format!("a `{}` cannot be indexed", base.ty));
+                if of_text(&base.ty) {
+                    self.diags.last_mut().unwrap().hint(PIECES);
+                }
+                return bad;
+            }
         };
         if let (ExprKind::Binary(BinOp::Range, a, b), Some(slice)) = (&key.kind, slice) {
             let (a, b) = (self.expr_as(a, &key_ty), self.expr_as(b, &key_ty));
@@ -1639,7 +1656,13 @@ impl Cx<'_> {
         }
         match found.pop() {
             Some((sig, make)) => self.through(&sig, make, types, args, first, want, at, marks),
-            None => self.unknown(n, head.at),
+            None => {
+                let bad = self.unknown(n, head.at);
+                if first.is_some_and(|f| of_text(&f.ty)) {
+                    self.diags.last_mut().unwrap().hint(PIECES);
+                }
+                bad
+            }
         }
     }
 
@@ -1703,7 +1726,11 @@ impl Cx<'_> {
         }
         if args.len() != sig.params.len() {
             let params: Vec<String> = sig.params.iter().map(|p| if p.0.is_empty() { p.2.to_string() } else { format!("{}: {}", p.0, p.2) }).collect();
-            return self.bad("E0105", at, format!("`{name}({})` takes {} arguments, and here are {}", params.join(", "), sig.params.len(), args.len()));
+            let bad = self.bad("E0105", at, format!("`{name}({})` takes {} arguments, and here are {}", params.join(", "), sig.params.len(), args.len()));
+            if matches!(&make, Make::Fn(m) if !m.is_empty()) {
+                self.diags.last_mut().unwrap().habit(&format!("{name}/{}", args.len()));
+            }
+            return bad;
         }
         for (a, p) in args.iter().zip(&sig.params) {
             let label = a.label.as_ref().map(|l| l.text.as_str());

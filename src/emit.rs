@@ -1243,12 +1243,12 @@ impl<'a> Emit<'a> {
         // Its own copy: `items` is used up on the way, and C may not see that the others stay as they are.
         let over = self.name("over");
         let (head, places) = match kind.as_str() {
-            "items" if !args[0].is("str") => {
+            "items" => {
                 let (c, piece) = (self.c(&ty), self.c(&args[0]));
                 self.line(format!("{c} {over} = {v};"));
-                (format!("for ({piece} {i}; WAVE_NEXT_CHUNK({over}, {i});) "), vec![i.clone()])
+                let next = if args[0].is("str") { format!("next_piece(&{over}, &{i})") } else { format!("WAVE_NEXT_CHUNK({over}, {i})") };
+                (format!("for ({piece} {i}; {next};) "), vec![i.clone()])
             }
-            "items" => (format!("for (str {over} = {v}, {i}; next_word(&{over}, &{i});) "), vec![i.clone()]),
             "map" => (format!("for (int64_t {i} = 0; {i} < {v}->len; {i}++) if ({v}->data[{i}].live) "), vec![format!("{v}->data[{i}].key"), format!("{v}->data[{i}].value")]),
             _ => {
                 let c = self.c(&list);

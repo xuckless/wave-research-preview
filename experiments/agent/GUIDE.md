@@ -240,6 +240,26 @@ test "closures" {
 A closure lists what it changes, `fn[mut total]`, or takes, `fn[move x]`. It can only be passed down, not stored.
 `needs { f }` means "whatever `f` needs".
 
+## Text in pieces
+
+```wave
+fn second(line: str) -> i64 needs { alloc } {
+    let fields = collect(split(line, ","))
+    if len(fields) < 2 { return 0 }
+    unwrap_or(parse_i64(trim(fields[1])), 0)
+}
+
+test "pieces" {
+    var total = 0
+    for line in lines("a, 1\nb, 2\n") { total += second(line) }
+    assert total == 3
+    assert join(["a", "b"], "-") == "a-b"
+}
+```
+
+`split`, `lines` and `words` give views, which a `for` goes through without a copy. To count, index or keep them, `collect`
+copies them into a `vec[string]`.
+
 ## Files
 
 ```wave
@@ -263,9 +283,11 @@ Functions are called by name, `len(v)`, with no dot. Only `term`, `fs` and `math
 |---|---|
 | all numbers | `min(a, b)`, `max(a, b)`, `abs(a)`, `checked_add(a, b) -> option` |
 | `vec` | `vec.new[t]()`, `push(mut v, x)`, `pop(mut v)`, `insert_at(mut v, i, x)`, `remove_at(mut v, i)`, `clear(mut v)` |
-| `slice`, and so `vec` | `len(v)`, `v[i]`, `v[a..b]`, `swap(mut v, i, j)`, `sort(mut v)`, `sort_by(mut v, fn(a: t, b: t) { … })`, `sum(v)` |
+| `slice`, and so `vec` | `len(v)`, `v[i]`, `v[a..b]`, `swap(mut v, i, j)`, `sort(mut v)`, `sort_by(mut v, fn(a: t, b: t) { … })`, `sum(v)`; for text `join(v, between) -> string` |
 | `map` | `map.new[k, v]()`, `insert(mut m, key, value)`, `lookup(m, key)`, `entry(mut m, key, first)`, `remove(mut m, key)`, `contains(m, key)`, `len(m)` |
-| `str` | `len(s)`, `bytes(s)`, `trim(s)`, `for w in words(s)` (only in a loop; push a `copy w` to keep it), `find(s, what) -> option[i64]`, `starts_with(s, what)`, `parse_i64(s)`, `parse_f64(s)`, both `option` |
+| `str` | `len(s)`, `bytes(s)`, `trim(s)`, `find(s, what) -> option[i64]`, `contains(s, what)`, `starts_with(s, what)`, `ends_with(s, what)`, `parse_i64(s)`, `parse_f64(s)`, both `option` |
+| `str`, in pieces | `split(s, by)`, `lines(s)`, `words(s)`; `collect(…) -> vec[string]` |
+| `str`, giving a new `string` | `replace_all(s, old, new)`, `repeat(s, times)`, `ascii_upper(s)`, `ascii_lower(s)`, which change only `a` to `z` |
 | `string` | `append(mut s, more)`, `string.from_code(u32) -> option[string]`, `string.from_bytes(slice[u8]) -> option[string]` |
 | `option` | `is_some(o)`, `unwrap_or(move o, other)` |
 | any | `replace(mut place, new)` puts a new value there and gives back the old one |

@@ -1,0 +1,2 @@
+// E0105 text is changed by `replace_all`; `replace` puts a value in a place
+fn f(s: str) -> string needs { alloc } { replace(s, "a", "b") }

@@ -1,0 +1,2 @@
+// E0110 only pieces of text are collected
+fn f(v: mut vec[i64]) -> i64 needs { alloc } { len(collect(chunks(mut v, 2))) }

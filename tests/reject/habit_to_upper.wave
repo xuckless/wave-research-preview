@@ -1,0 +1,2 @@
+// E0101 the name says which letters change
+fn f(s: str) -> string needs { alloc } { to_upper(s) }

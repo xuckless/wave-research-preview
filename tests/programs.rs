@@ -290,6 +290,8 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("slice_pair", &[("overlap", "pair(mut v, i, 1)"), ("index", "pair(mut v, i, 1)")]),
     ("slice_split", &[("index", "split(mut v, i)"), ("index", "a[0]"), ("index", "b[0]")]),
     ("slice_chunks", &[("length", "chunks(mut v, n)")]),
+    ("str_split", &[("length", "split(s, by)")]),
+    ("str_replace_all", &[("length", "replace_all(s, old, \"\")")]),
     ("buf_new", &[("length", "buf.new[i64](n)")]),
     ("buf_push", &[("length", "push(mut b, 1)")]),
     ("buf_pop", &[("length", "pop(mut b)")]),

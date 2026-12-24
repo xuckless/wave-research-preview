@@ -87,17 +87,6 @@ fn read_tree(listing: str) -> tree fails line_err needs { alloc } {
     t
 }
 
-iter fn lines(s: str) -> str from s needs {} {
-    var from = 0
-    for i in 0..len(s) {
-        if s[i] == '\n' {
-            yield s[from..i]
-            from = i + 1
-        }
-    }
-    if from < len(s) { yield s[from..len(s)] }
-}
-
 fn report(t: tree, wanted: dyn[filter]) -> string needs { alloc } {
     var out = ""
     for v in below(t, t.root) {

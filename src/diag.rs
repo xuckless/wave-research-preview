@@ -61,7 +61,7 @@ impl Edit {
     }
 }
 
-/// Words from other languages, how they are spelled here, and the word to put in their place where that is all.
+/// Words from other languages, or a name of the library with a number of arguments that another language gives it, how they are spelled here, and the word to put in their place where that is all.
 const HABITS: &[(&str, &str, Option<&str>)] = &[
     ("Some", "some(x)", Some("some")), ("None", "none", Some("none")), ("Ok", "ok(x)", Some("ok")),
     ("Err", "err(e), or `fail e` to leave the function", Some("err")), ("null", "none", Some("none")), ("nil", "none", Some("none")),
@@ -69,6 +69,10 @@ const HABITS: &[(&str, &str, Option<&str>)] = &[
     ("self", "a named parameter", None), ("String", "string", Some("string")), ("Vec", "vec", Some("vec")), ("Option", "option", Some("option")),
     ("Result", "result", Some("result")), ("Box", "box", Some("box")), ("HashMap", "map", Some("map")), ("int", "i64", Some("i64")),
     ("string.new", "\"\"", None),
+    ("replace/3", "replace_all(s, old, new)", None), ("strip", "trim(s)", Some("trim")), ("splitlines", "lines(s)", Some("lines")),
+    ("startswith", "starts_with(s, what)", Some("starts_with")), ("endswith", "ends_with(s, what)", Some("ends_with")),
+    ("upper", "ascii_upper(s)", None), ("lower", "ascii_lower(s)", None),
+    ("to_upper", "ascii_upper(s)", Some("ascii_upper")), ("to_lower", "ascii_lower(s)", Some("ascii_lower")),
     ("float", "f64", Some("f64")), ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
 ];
 

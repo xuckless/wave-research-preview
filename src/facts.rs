@@ -30,6 +30,8 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("slice", "pair", "index"),
     ("slice", "split", "index"),
     ("slice", "chunks", "length"),
+    ("str", "split", "length"),
+    ("str", "replace_all", "length"),
     ("buf", "new", "length"),
     ("buf", "push", "length"),
     ("buf", "pop", "length"),

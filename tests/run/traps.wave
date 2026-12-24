@@ -184,6 +184,9 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
         _ = remove(mut p, h)
         return remove(mut p, h)
     }
+    if name == "split_empty" { for piece in split("ab", "") { return len(piece) } }
+    if name == "collect_empty" { return len(collect(split("ab", ""))) }
+    if name == "replace_empty" { return len(replace_all("ab", "", "x")) }
     if name == "stale_pair" {
         var p = pool.new[i64]()
         let h = add(mut p, 1)

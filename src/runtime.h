@@ -391,6 +391,67 @@ static int64_t str_find(str s, str what) {
   }
   return -1;
 }
+/// How text is cut. SPENT is a SPLIT that has given its last piece, which may be empty.
+enum { WORDS, LINES, SPLIT, SPENT };
+/// The rest of a text that is being cut.
+typedef struct { str left, by; uint8_t cut; } pieces;
+/// Takes the first `n` bytes off the front, and passes over `skip` more.
+static inline str str_take(str *left, int64_t n, int64_t skip) {
+  str piece = {left->data, n};
+  *left = (str){left->data + n + skip, left->len - n - skip};
+  return piece;
+}
+/// Takes the next piece off the front, or says there is none.
+static inline bool next_piece(pieces *p, str *piece) {
+  switch (p->cut) {
+    case WORDS: return next_word(&p->left, piece);
+    case LINES: {
+      if (!p->left.len) return false;
+      int64_t n = str_find(p->left, TEXT("\n"));
+      *piece = str_take(&p->left, n < 0 ? p->left.len : n, n >= 0);
+      if (n > 0 && piece->data[n - 1] == '\r') piece->len--;
+      return true;
+    }
+    case SPLIT: {
+      int64_t n = str_find(p->left, p->by);
+      if (n < 0) p->cut = SPENT;
+      *piece = n < 0 ? p->left : str_take(&p->left, n, p->by.len);
+      return true;
+    }
+    default: return false;
+  }
+}
+static string str_replace_all(str s, str old, str new) {
+  string out = string_empty;
+  for (int64_t n; (n = str_find(s, old)) >= 0;) {
+    string_push(&out, str_take(&s, n, old.len));
+    string_push(&out, new);
+  }
+  string_push(&out, s);
+  return out;
+}
+static string str_join(const string *v, int64_t n, str between) {
+  string out = string_empty;
+  for (int64_t i = 0; i < n; i++) {
+    if (i) string_push(&out, between);
+    string_push(&out, str_of(v[i]));
+  }
+  return out;
+}
+static string str_repeat(str s, int64_t times) {
+  string out = string_empty;
+  if (times <= 0 || !s.len) return out;
+  if (UNLIKELY(__builtin_mul_overflow(times, s.len, &out.cap) || __builtin_add_overflow(out.cap, 1, &out.cap))) wave_trap(0, "out of memory");
+  out.data = wave_alloc(out.cap, 1);
+  while (times--) string_push(&out, s);
+  return out;
+}
+/// Turns the 26 letters from `first` on into the other case.
+static string str_flip_case(str s, uint8_t first) {
+  string out = string_copy(s);
+  for (int64_t i = 0; i < out.len; i++) if ((uint8_t)(out.data[i] - first) < 26) out.data[i] ^= 0x20;
+  return out;
+}
 static bool parse_i64(str s, int64_t *out) {
   bool negative = s.len && s.data[0] == '-';
   int64_t i = s.len && (negative || s.data[0] == '+'), n = 0;
@@ -405,6 +466,9 @@ static bool parse_i64(str s, int64_t *out) {
 
 static inline bool str_starts_with(str s, str what) {
   return s.len >= what.len && (!what.len || memcmp(s.data, what.data, (size_t)what.len) == 0);
+}
+static inline bool str_ends_with(str s, str what) {
+  return s.len >= what.len && str_starts_with((str){s.data + (s.len - what.len), what.len}, what);
 }
 /// Passes over a run of digits, and says whether there was one.
 static inline bool wave_skip_digits(str s, int64_t *i) {

@@ -1,0 +1,2 @@
+// E0312 the pieces need the separator as long as they are looped over
+fn f(s: str, by: mut string) needs { alloc } { for piece in split(s, by) { append(mut by, piece) } }
