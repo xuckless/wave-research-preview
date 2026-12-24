@@ -20,11 +20,11 @@
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
 | `tools/parse.py` | Parser for the published grammar |
-| `examples/` | Six programs a model wrote from the spec, and `account.src`, a short tour of the syntax |
+| `examples/` | Six programs a model wrote from the spec, and `account.wave`, a short tour of the syntax |
 
 ```
 for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
-python3 tools/parse.py SPEC.md examples/*.src
+python3 tools/parse.py SPEC.md examples/*.wave
 python3 experiments/freeze_fuzz.py none 11 300000       # try coro, restore, scope or spawnfreeze to see a rule fail
 python3 experiments/roots_fuzz.py none 11 125000         # or the name of a rule, to switch it off
 (cd experiments/effhide && go build) && experiments/effhide/effhide <go module>   # DIRECT=1 for direct calls only

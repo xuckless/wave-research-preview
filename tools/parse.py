@@ -2,7 +2,7 @@
 """Recursive-descent parser for the grammar in SPEC.md. Two tokens of lookahead, no backtracking.
 
   parse.py SPEC.md        parse every ```lang block in a markdown file
-  parse.py file.src ...   parse source files
+  parse.py file.wave ...   parse source files
 Interpolated "{expr}" parts of strings are parsed too.
 """
 import re, sys
