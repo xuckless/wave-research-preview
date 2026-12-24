@@ -6,6 +6,7 @@ use std::io::Write;
 /// These are the same on every system that Wave compiles for.
 const NOT_A_DIRECTORY: i32 = 20;
 const IS_A_DIRECTORY: i32 = 21;
+const INVALID: i32 = 22;
 
 /// The variants of `fs_err` in `std.wave`, in order.
 fn fs_error(e: &std::io::Error) -> Value {
@@ -478,6 +479,17 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
             let i = number(cx);
             cx.open[i] = Open::Closed;
             Ok(Value::Unit)
+        }
+        "size" => {
+            let path = cx.text(&args[0]);
+            let size = match &cx.files {
+                Files::Real => std::fs::metadata(path).and_then(|m| {
+                    let why = if m.is_dir() { IS_A_DIRECTORY } else { INVALID };
+                    if m.is_file() { Ok(m.len() as i128) } else { Err(std::io::Error::from_raw_os_error(why)) }
+                }),
+                Files::Memory(m) => kept_at(m, path).map(|bytes| bytes.len() as i128),
+            };
+            size.map(whole)
         }
         "list" => {
             let path = cx.text(&args[0]);

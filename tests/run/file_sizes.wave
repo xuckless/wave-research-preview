@@ -1,0 +1,43 @@
+// What `fs.size` says of a file, and of what has no size. `check` keeps files in memory.
+import fs
+import term
+
+fn save(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes(text))
+    try await fs.persist(move tmp, path)
+}
+
+fn size_of(path: str) -> string needs { suspend, io.fs.read, alloc } {
+    let n = await fs.size(path) catch e { return "{e}" }
+    "{n}"
+}
+
+fn read(path: str) -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open(path) catch e { return "{e}" }
+    defer await fs.close(move f)
+    await fs.read_all(mut f) catch e { "{e}" }
+}
+
+test "a size is in bytes" {
+    await save("a/text", "né€") catch e { assert false }
+    await save("a/none", "") catch e { assert false }
+    assert await size_of("a/text") == "6" and await size_of("a/none") == "0"
+    await save("a/text", "n") catch e { assert false }
+    assert await size_of("a/text") == "1"
+}
+
+test "what is no file fails as reading it does" {
+    await save("a/b/c", "x") catch e { assert false }
+    for path in ["a", "a/", "a/b", "x", "a/x", "", "a/b/c/", "a/b/c/d", "a/b/cd"] {
+        assert await size_of(path) == await read(path)
+    }
+    assert await size_of("a/b") == "io_failed(21)" and await size_of("a/b/") == "io_failed(21)"
+    assert await size_of("a/b/c/d") == "not_a_directory" and await size_of("a/b/c/") == "not_a_directory"
+    assert await size_of("a/b/cd") == "not_found" and await size_of("") == "not_found"
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    term.print(await size_of(args[1]))
+}

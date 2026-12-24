@@ -841,6 +841,12 @@ static int file_read(str path, string *out) {
   if (!code) *out = string_copy(str_of(f->bytes));
   return code;
 }
+static int file_size(str path, int64_t *out) {
+  wave_kept *f;
+  int code = kept_at(path, &f);
+  if (!code) *out = f->bytes.len;
+  return code;
+}
 static int file_write(str path, str bytes) {
   wave_kept *f = wave_alloc(1, sizeof *f);
   *f = (wave_kept){string_copy(path), string_copy(bytes), wave_files};
@@ -889,6 +895,15 @@ static int file_read(str path, string *out) {
   if (fd >= 0) close(fd);
   if (code) string_drop(&bytes);
   else *out = bytes;
+  return code;
+}
+static int file_size(str path, int64_t *out) {
+  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
+  string name = string_copy(path);
+  struct stat own;
+  int code = stat((const char *)name.data, &own) ? errno : S_ISDIR(own.st_mode) ? EISDIR : S_ISREG(own.st_mode) ? 0 : EINVAL;
+  string_drop(&name);
+  if (!code) *out = own.st_size;
   return code;
 }
 static int dir_read(str path, wave_names *out) {

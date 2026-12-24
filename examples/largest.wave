@@ -1,4 +1,4 @@
-// Prints the largest text files under a directory, the largest first.
+// Prints the largest files under a directory, the largest first.
 import fs
 import term
 
@@ -11,13 +11,7 @@ fn is_before(a: sized, b: sized) -> bool needs {}
     a.size > b.size or (a.size == b.size and a.path < b.path)
 }
 
-fn size_of(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
-    var f = try await fs.open(path)
-    defer await fs.close(move f)
-    len(try await fs.read_all(mut f))
-}
-
-// Every text file under `root`. Links are not followed, so the walk ends even where they form a loop. What cannot be
+// Every file under `root`. Links are not followed, so the walk ends even where they form a loop. What cannot be
 // read is counted in `missed` and does not stop the rest.
 fn sizes(root: str, missed: mut i64) -> vec[sized] needs { suspend, io.fs.read, io.term, alloc } {
     var found = vec.new[sized]()
@@ -36,7 +30,7 @@ fn sizes(root: str, missed: mut i64) -> vec[sized] needs { suspend, io.fs.read, 
                 symlink | special => { },
                 regular => {
                     let path = "{at}/{entry.name}"
-                    let size = await size_of(path) catch e {
+                    let size = await fs.size(path) catch e {
                         term.print_error("{path}: {e}")
                         missed += 1
                         continue

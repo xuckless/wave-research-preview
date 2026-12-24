@@ -294,4 +294,4 @@ Functions are called by name, `len(v)`, with no dot. Only `term`, `fs` and `math
 | any | `replace(mut place, new)` puts a new value there and gives back the old one |
 | `math` | `math.sqrt(x)`, `math.floor(x)`, `math.round(x)`, `math.pow(x, y)` |
 | `term` | `term.print(s)` writes a line, `term.print_error(s)`, `term.read_line() -> option[string]` |
-| `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)` |
+| `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.list(path)`, a `vec` of entries with a `name` and a `kind` |

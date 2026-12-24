@@ -140,6 +140,9 @@ interface fs {
     fn write(f: mut temp_file, data: slice[u8]) fails fs_err needs { suspend, io.fs.write }
     fn persist(f: move temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
     fn discard(f: move temp_file) needs { suspend }
+    // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
+    // neither, such as a pipe, has no size: `io_failed(21)` and `io_failed(22)`.
+    fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }
     // Sorted by the bytes of the names, each once, without `.` and `..`. A symbolic link is named as one, not followed.
     fn list(path: str) -> vec[dir_entry] fails fs_err needs { suspend, io.fs.read, alloc }
 }

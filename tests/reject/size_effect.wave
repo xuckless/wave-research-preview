@@ -1,0 +1,3 @@
+// E0502 size needs io.fs.read
+import fs
+fn f(path: str) -> i64 fails fs_err needs { suspend } { try await fs.size(path) }
