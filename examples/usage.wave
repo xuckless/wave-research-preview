@@ -1,0 +1,162 @@
+// Adds up a listing of `size path` lines by folder, and prints the folders that a filter lets through.
+import fs
+import term
+
+type node_id = id
+type folder = struct { name: string, size: i64, inside: vec[node_id] }
+type tree = struct { nodes: store[node_id, folder], root: node_id }
+type line_err = enum { bad_line(i64) } derives eq, show
+
+// What to print. Each kind is a type of its own, chosen by an argument.
+interface filter {
+    fn passes(f: self, folder: folder, depth: i64) -> bool needs {}
+}
+type at_least = struct { size: i64 }
+type no_deeper = struct { depth: i64 }
+
+impl filter for at_least {
+    fn passes(f: at_least, folder: folder, depth: i64) -> bool needs {} { folder.size >= f.size }
+}
+impl filter for no_deeper {
+    fn passes(f: no_deeper, folder: folder, depth: i64) -> bool needs {} { depth <= f.depth }
+}
+
+fn new_folder(name: str) -> folder needs { alloc } {
+    folder(name: copy name, size: 0, inside: vec.new[node_id]())
+}
+
+fn new_tree() -> tree needs { alloc } {
+    var nodes = store.new[node_id, folder]()
+    let root = add(mut nodes, new_folder("/"))
+    tree(nodes: move nodes, root: root)
+}
+
+// The parts of a path, without the empty ones that `//` and a leading `/` leave.
+iter fn parts(path: str) -> str from path needs {} {
+    var from = 0
+    for i in 0..len(path) + 1 {
+        if i < len(path) and path[i] != '/' { continue }
+        if i > from { yield path[from..i] }
+        from = i + 1
+    }
+}
+
+fn child(t: mut tree, at: node_id, name: str) -> node_id needs { alloc } {
+    for c in t.nodes[at].inside {
+        if t.nodes[c].name == name { return c }
+    }
+    let made = add(mut t.nodes, new_folder(name))
+    push(mut t.nodes[at].inside, made)
+    made
+}
+
+fn record(t: mut tree, path: str, size: i64) needs { alloc } {
+    var at = t.root
+    t.nodes[at].size += size
+    for p in parts(path) {
+        at = child(mut t, at, p)
+        t.nodes[at].size += size
+    }
+}
+
+// Every folder below `at`, each before what it holds, with how deep it is.
+iter fn below(t: tree, at: node_id) -> visit needs { alloc } {
+    var todo = vec.new[visit]()
+    push(mut todo, visit(at: at, depth: 0))
+    while len(todo) > 0 {
+        let now = pop(mut todo)
+        yield now
+        let inside = len(t.nodes[now.at].inside)
+        for i in 0..inside { push(mut todo, visit(at: t.nodes[now.at].inside[inside - 1 - i], depth: now.depth + 1)) }
+    }
+}
+type visit = copy struct { at: node_id, depth: i64 }
+
+fn read_tree(listing: str) -> tree fails line_err needs { alloc } {
+    var t = new_tree()
+    var number = 0
+    for l in lines(listing) {
+        number += 1
+        if len(trim(l)) == 0 { continue }
+        let space = match find(l, " ") { some(i) => i, none => fail bad_line(number) }
+        match parse_i64(l[0..space]) {
+            some(size) => record(mut t, trim(l[space..len(l)]), size),
+            none => fail bad_line(number),
+        }
+    }
+    t
+}
+
+iter fn lines(s: str) -> str from s needs {} {
+    var from = 0
+    for i in 0..len(s) {
+        if s[i] == '\n' {
+            yield s[from..i]
+            from = i + 1
+        }
+    }
+    if from < len(s) { yield s[from..len(s)] }
+}
+
+fn report(t: tree, wanted: dyn[filter]) -> string needs { alloc } {
+    var out = ""
+    for v in below(t, t.root) {
+        with f = t.nodes[v.at] {
+            if not passes(wanted, f, v.depth) { continue }
+            for i in 0..v.depth { append(mut out, "  ") }
+            append(mut out, "{f.name} {f.size}\n")
+        }
+    }
+    out
+}
+
+fn choose(word: str, number: str) -> option[dyn[filter]] needs { alloc } {
+    match parse_i64(number) {
+        some(n) => if word == "size" {
+            some(dyn[filter](at_least(size: n)))
+        } else if word == "depth" {
+            some(dyn[filter](no_deeper(depth: n)))
+        } else { none },
+        none => none,
+    }
+}
+
+pub fn main(args: vec[string]) needs { io.fs.read, io.term, alloc } {
+    if len(args) != 4 {
+        term.print("usage: usage <listing> size|depth <number>")
+        return
+    }
+    match choose(args[2], args[3]) {
+        none => term.print("no such filter: {args[2]} {args[3]}"),
+        some(wanted) => {
+            var f = fs.open(args[1]) catch e {
+                term.print("cannot read {args[1]}: {e}")
+                return
+            }
+            defer fs.close(move f)
+            let text = fs.read_all(mut f) catch e {
+                term.print("cannot read {args[1]}: {e}")
+                return
+            }
+            let t = read_tree(text) catch e {
+                term.print("{e}")
+                return
+            }
+            term.print(trim(report(t, wanted)))
+        },
+    }
+}
+
+test "sizes add up to the root" {
+    let t = read_tree("5 /a/b\n7 /a//c\n\n1 d") catch e { return }
+    assert report(t, dyn[filter](at_least(size: 0))) == "/ 13\n  a 12\n    b 5\n    c 7\n  d 1\n"
+    assert report(t, dyn[filter](no_deeper(depth: 0))) == "/ 13\n"
+    assert report(t, dyn[filter](at_least(size: 7))) == "/ 13\n  a 12\n    c 7\n"
+}
+
+test "a bad line is named by its number" {
+    match catch read_tree("1 a\nx b") {
+        ok(_) => { assert false },
+        err(e) => { assert e == bad_line(2) },
+    }
+}

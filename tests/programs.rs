@@ -113,6 +113,8 @@ fn options_report_what_they_should() {
 
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
 
+const SIZES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sizes.txt");
+
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
@@ -125,6 +127,11 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/calc", &[], "usage: calc <expr>\n", 0),
     ("examples/words", &[HELLO], "the: 2\ncat: 1\nand: 1\ndog: 1\n", 0),
     ("examples/words", &["/does/not/exist"], "cannot read /does/not/exist: not_found\n", 0),
+    ("examples/usage", &[SIZES, "size", "40"], "/ 219\n  src 210\n    check.rs 120\n    flow.rs 60\n", 0),
+    ("examples/usage", &[SIZES, "depth", "1"], "/ 219\n  src 210\n  README.md 9\n", 0),
+    ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
+    ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
+    ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
 ];

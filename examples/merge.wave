@@ -1,0 +1,158 @@
+// Merges sorted files of numbers into one, which appears whole or not at all.
+import fs
+import term
+
+type merge_err = enum { bad_number(i64), unsorted(i64) } derives eq, show
+
+fn is_sorted(v: slice[i64]) -> bool needs {}
+    audit ensures result == all i in 1..len(v): v[i - 1] <= v[i]
+    example is_sorted([1, 2, 2])
+    example not is_sorted([2, 1])
+{
+    for i in 1..len(v) {
+        if v[i - 1] > v[i] { return false }
+    }
+    true
+}
+
+// Merges two sorted runs that lie one after the other, with room for the shorter one on the side.
+fn merge(v: mut slice[i64], half: i64, spare: mut buf[i64]) needs {}
+    requires half >= 0 and half <= len(v) and len(spare) == 0 and cap(spare) >= half
+    audit requires is_sorted(v[0..half]) and is_sorted(v[half..len(v)])
+    audit ensures is_sorted(v)
+    ensures len(spare) == 0
+{
+    for i in 0..half { push(mut spare, v[half - 1 - i]) }
+    var right = half
+    var to = 0
+    while len(spare) > 0 {
+        if right < len(v) and v[right] < spare[len(spare) - 1] {
+            v[to] = v[right]
+            right += 1
+        } else {
+            v[to] = pop(mut spare)
+        }
+        to += 1
+    }
+}
+
+fn sort_all(v: mut slice[i64]) needs { alloc }
+    audit ensures is_sorted(v)
+    audit ensures sum_wide(v) == sum_wide(old(v))
+{
+    let n = len(v)
+    var spare = buf.new[i64](n)
+    var run = 1
+    while run < n {
+        for mut pair in chunks(mut v, run * 2) {
+            if len(pair) > run { merge(mut pair, run, mut spare) }
+        }
+        run *= 2
+    }
+}
+
+fn sum_wide(v: slice[i64]) -> i64 needs {} {
+    var sum = 0
+    for x in v { sum = sum +% x }
+    sum
+}
+
+fn numbers(text: str, into: mut vec[i64]) fails merge_err needs { alloc } {
+    let from = len(into)
+    for w in words(text) {
+        match parse_i64(w) {
+            some(n) => push(mut into, n),
+            none => fail bad_number(len(into) - from + 1),
+        }
+        let last = len(into) - 1
+        if last > from and into[last - 1] > into[last] { fail unsorted(last - from + 1) }
+    }
+}
+
+fn close_all(files: move vec[file]) needs {} {
+    drain(move files, fn(f: move file) { fs.close(move f) })
+}
+
+// All of them, or none.
+fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { io.fs.read, alloc } {
+    var files = vec.new[file]()
+    errdefer close_all(move files)
+    for p in paths { push(mut files, try fs.open(p)) }
+    files
+}
+
+// Writes with `fill`, and puts the file in place only if that went well.
+fn replace_file(path: str, fill: fn(mut temp_file) fails fs_err) fails fs_err needs { io.fs.write, fill } {
+    var tmp = try fs.create_temp(path)
+    errdefer fs.discard(move tmp)
+    try fill(mut tmp)
+    try fs.persist(move tmp, path)
+}
+
+fn merge_files(to: str, from: slice[string]) -> i64 fails fs_err | merge_err needs { io.fs, alloc } {
+    var files = try open_all(from)
+    defer close_all(move files)
+    var all_numbers = vec.new[i64]()
+    for mut f in files {
+        let text = try fs.read_all(mut f)
+        try numbers(text, mut all_numbers)
+    }
+    sort_all(mut all_numbers)
+    try replace_file(to, fn(out: mut temp_file) {
+        for block in blocks(all_numbers, 100) { try fs.write(mut out, bytes(block)) }
+    })
+    len(all_numbers)
+}
+
+// The numbers as text, `size` lines at a time.
+iter fn blocks(v: slice[i64], size: i64) -> string needs { alloc }
+    requires size > 0
+{
+    var text = ""
+    for i in 0..len(v) {
+        append(mut text, "{v[i]}\n")
+        if (i + 1) % size == 0 { yield replace(mut text, "") }
+    }
+    if len(text) > 0 { yield replace(mut text, "") }
+}
+
+pub fn main(args: vec[string]) needs { io.fs, io.term, alloc } {
+    if len(args) < 3 {
+        term.print("usage: merge <to> <from> ...")
+        return
+    }
+    let n = merge_files(args[1], args[2..len(args)]) catch e {
+        term.print("nothing written: {e}")
+        return
+    }
+    term.print("{n} numbers")
+}
+
+fn write_text(path: str, text: str) fails fs_err needs { io.fs.write } {
+    try replace_file(path, fn(out: mut temp_file) { try fs.write(mut out, bytes(text)) })
+}
+
+fn read_text(path: str) -> string fails fs_err needs { io.fs.read, alloc } {
+    var f = try fs.open(path)
+    defer fs.close(move f)
+    try fs.read_all(mut f)
+}
+
+fn merged(a: str, b: str) -> string fails fs_err | merge_err needs { io.fs, alloc } {
+    try write_text("a", a)
+    try write_text("b", b)
+    _ = try merge_files("out", ["a", "b"])
+    try read_text("out")
+}
+
+test "files are merged in order" {
+    assert catch merged("1 4 9", "2 3 10 11") == ok("1\n2\n3\n4\n9\n10\n11\n")
+    assert catch merged("", "") == ok("")
+}
+
+test "nothing is written when one file is bad" {
+    assert catch merged("1 2", "3 x") == err(bad_number(2))
+    assert catch merged("1 2", "3 2") == err(unsorted(2))
+    assert catch read_text("out") == err(not_found)
+    assert catch merge_files("out", ["a", "nowhere"]) == err(not_found)
+}
