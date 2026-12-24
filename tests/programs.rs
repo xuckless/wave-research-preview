@@ -244,6 +244,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["facts", "shop.ticket"], &[r#""linear": true, "consumers": ["shop.close"]"#]),
     ("shop", &["facts", "shop.item"], &[r#""linear": false, "consumers": []"#]),
     ("shop", &["facts", "shop.limit"], &[r#""why": "`shop.limit` is neither"#]),
+    ("shop", &["facts", "show"], &[r#""why": "there is not exactly one `show` here; its full name is `shop.show`"#]),
     ("shop", &["facts", "shop.gone"], &[r#""why": "there is not exactly one `shop.gone` here"#]),
     ("broken", &["facts", "broken.half"], &[r#""why": "the program is refused, first at line 2: E0101"#]),
     // Signatures and clauses without bodies, whole types, the nearest tests that pass, and the line of each call.

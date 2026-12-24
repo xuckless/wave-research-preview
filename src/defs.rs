@@ -56,7 +56,11 @@ pub fn named<'a>(defs: &'a [Def], name: &str) -> Result<&'a Def, String> {
     let mut found = defs.iter().filter(|d| d.name == name);
     match (found.next(), found.next()) {
         (Some(def), None) => Ok(def),
-        _ => Err(format!("there is not exactly one `{name}` here")),
+        _ => {
+            let meant = defs.iter().find(|d| d.name.split_once('.').is_some_and(|n| n.1 == name));
+            let how = meant.map_or(String::new(), |d| format!("; its full name is `{}`", d.name));
+            Err(format!("there is not exactly one `{name}` here{how}"))
+        }
     }
 }
 
