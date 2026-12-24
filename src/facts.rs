@@ -418,7 +418,8 @@ fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
     if copies.is_empty() {
         return Err("no function here uses it with types that are known, so it is not compiled".into());
     }
-    let (ir, remarks) = crate::clang(&[crate::CLANG, REMARKS].concat(), &c)?;
+    let cpu = crate::cpu::usual().first().map_or(&[][..], |cpu| cpu.flags);
+    let (ir, remarks) = crate::clang(&[crate::CLANG, REMARKS, cpu].concat(), &c)?;
     let (_, frames) = crate::clang(MACHINE, &ir)?;
     let frame = |l: &str| {
         let (bytes, name) = l.split_once(" stack bytes in function '")?;

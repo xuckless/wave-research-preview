@@ -633,3 +633,50 @@ fn a_full_stack_names_a_function() {
     let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
     assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), want));
 }
+
+/// Each list of processors, and the widest vectors in its code.
+const CPUS: &[(&str, &str)] = &[("x86-64", "xmm"), ("x86-64-v3", "ymm"), ("x86-64-v4", "zmm"), ("x86-64-v4,x86-64,x86-64-v3", "zmm")];
+
+/// `tests/run/lanes.wave` prints the same whatever width its loops run at. What this machine cannot build or run is said.
+#[test]
+fn code_for_every_processor_gives_the_same_bits() {
+    let path = wave("tests/run/lanes");
+    let (ok, want) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path));
+    assert!(ok, "{want}");
+    let built = |cpus: &[&str], name: &str| {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lanes-{name}"));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out).args(cpus));
+        if ok { Ok(out) } else { Err(text) }
+    };
+    assert_eq!(output(&mut Command::new(built(&[], "usual").unwrap())), (true, want.clone()));
+    for (list, widest) in CPUS {
+        let program = match built(&["--cpu", list], list) {
+            Err(why) if why.contains("cannot build for") => return eprintln!("skipped, not even compiled: {why}"),
+            built => built.unwrap(),
+        };
+        let code = output(Command::new("objdump").arg("-d").arg(&program)).1;
+        let used = ["zmm", "ymm", "xmm"].into_iter().find(|w| code.contains(&format!("%{w}")));
+        assert_eq!(used, Some(*widest), "{list}");
+        assert!(!["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"].iter().any(|fused| code.contains(fused)), "{list} rounds once where it must round twice");
+        match Command::new(&program).output() {
+            Err(why) => eprintln!("compiled for {list} and not run: {why}"),
+            Ok(ran) if ran.status.code() == Some(2) => eprintln!("compiled for {list} and not run: {}", String::from_utf8_lossy(&ran.stderr).trim_end()),
+            Ok(ran) => assert_eq!(String::from_utf8_lossy(&ran.stdout), want, "{list}"),
+        }
+    }
+}
+
+/// `build` with these words is refused, and says why.
+const CPU_WORDS: &[(&[&str], &str)] = &[
+    (&["--cpu", "pentium"], "`pentium` is not a processor to build for. There are x86-64-v4, x86-64-v3, x86-64"),
+    (&["--cpu", "x86-64-v3,"], "`` is not a processor to build for"),
+    (&["--cpu", "x86-64-v3", "-o", "never.c"], "the C is the same for every processor"),
+];
+
+#[test]
+fn only_known_processors_are_built_for() {
+    for (words, why) in CPU_WORDS {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/run/lanes")).args(*words));
+        assert!(!ok && text.contains(why), "{words:?}: {text}");
+    }
+}

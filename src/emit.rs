@@ -11,6 +11,7 @@ use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, World, impl_module, int_
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 pub use library::traps as library_traps;
+pub use types::quoted;
 use types::*;
 
 mod expr;

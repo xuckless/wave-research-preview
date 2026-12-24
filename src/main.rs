@@ -1,6 +1,7 @@
 mod ast;
 mod check;
 mod context;
+mod cpu;
 mod defs;
 mod diag;
 mod edit;
@@ -25,11 +26,11 @@ use json::Json;
 use interp::{Files, Interp, Trap, Value};
 use std::collections::HashMap;
 use std::io::Write;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 
 const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--seed N]] FILE
        wave run FILE [ARGS]
-       wave build FILE [-o OUT] [--sanitize] [--tests]
+       wave build FILE [-o OUT] [--cpu NAMES] [--sanitize] [--tests]
        wave explain CODE
        wave fmt FILE
        wave edit FILE
@@ -40,7 +41,8 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
 `fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
 `context` gives what one needs to know to change a definition, which is named as in `check --json`: `calc.eval` in calc.wave.
 `facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
-`build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
+`build` compiles with Clang; an OUT that ends in `.c` is left as C. `--cpu x86-64-v3,x86-64-v4` puts code for each into one
+program, which takes the best that the processor under it can run. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
 pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm"];
@@ -190,13 +192,18 @@ fn context(module: &str, src: &str, def: &str, budget: usize) -> Result<Json, St
 /// What Clang prints for this input: its result and its remarks.
 fn clang(args: &[&str], input: &str) -> Result<(String, String), String> {
     let run = || {
-        let mut clang = Command::new("clang").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        clang.stdin.take().unwrap().write_all(input.as_bytes())?;
-        clang.wait_with_output()
+        fed(Command::new("clang").args(args).stdout(Stdio::piped()).stderr(Stdio::piped()), input)?.wait_with_output()
     };
     let out = run().map_err(|e: std::io::Error| format!("clang: {e}"))?;
     let said = |bytes| String::from_utf8_lossy(bytes).into_owned();
     if out.status.success() { Ok((said(&out.stdout), said(&out.stderr))) } else { Err("clang refused the C, which is a mistake in `wave`".into()) }
+}
+
+/// Starts `command` with `input` to read.
+fn fed(command: &mut Command, input: &str) -> std::io::Result<Child> {
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    child.stdin.take().unwrap().write_all(input.as_bytes())?;
+    Ok(child)
 }
 
 fn explained(code: &str) -> ExitCode {
@@ -273,6 +280,8 @@ impl Todo {
 
 struct Build {
     out: String,
+    /// The processors to hold code for, where somebody named them.
+    cpu: Option<String>,
     sanitize: bool,
     tests: bool,
 }
@@ -280,11 +289,12 @@ struct Build {
 impl Build {
     fn read(path: &str, mut words: &[&str]) -> Option<Build> {
         let stem = std::path::Path::new(path).file_stem()?.to_str()?;
-        let mut build = Build { out: stem.into(), sanitize: false, tests: false };
+        let mut build = Build { out: stem.into(), cpu: None, sanitize: false, tests: false };
         while let [word, rest @ ..] = words {
             words = rest;
             match (*word, rest) {
                 ("-o", [out, rest @ ..]) => (build.out, words) = (out.to_string(), rest),
+                ("--cpu", [list, rest @ ..]) => (build.cpu, words) = (Some(list.to_string()), rest),
                 ("--sanitize", _) => build.sanitize = true,
                 ("--tests", _) => build.tests = true,
                 _ => return None,
@@ -294,6 +304,19 @@ impl Build {
     }
 
     fn compile(&self, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
+        let to_c = self.out.ends_with(".c");
+        let cpus = match &self.cpu {
+            Some(_) if to_c => Err("the C is the same for every processor, so `--cpu` has no use there".into()),
+            Some(list) => cpu::named(list),
+            None => Ok(cpu::usual()),
+        };
+        let cpus = match cpus {
+            Ok(cpus) => cpus,
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(2);
+            }
+        };
         let c = match emit::emit(world, program, path, if self.tests { emit::Root::Tests } else { emit::Root::Main }) {
             Ok(done) => done.c,
             Err(refused) => {
@@ -301,22 +324,41 @@ impl Build {
                 return ExitCode::FAILURE;
             }
         };
-        if self.out.ends_with(".c") {
+        if to_c {
             return written(std::fs::write(&self.out, c), &self.out);
         }
-        let extra = if self.sanitize { SANITIZE } else { &[] };
-        let clang = Command::new("clang").args(CLANG).args(extra).args(["-o", &self.out]).stdin(Stdio::piped()).spawn();
-        let done = clang.and_then(|mut clang| {
-            clang.stdin.take().unwrap().write_all(c.as_bytes())?;
-            clang.wait()
-        });
-        match done {
-            Ok(status) if !status.success() => {
+        match self.clang(&c, &cpus, path) {
+            Ok(false) => {
                 eprintln!("clang refused the C for {path}, which is a mistake in `wave`");
                 ExitCode::from(2)
             }
             done => written(done.map(drop), "clang"),
         }
+    }
+
+    /// Compiles and links, and says whether Clang took it. Code for several processors is compiled at the same time.
+    fn clang(&self, c: &str, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<bool> {
+        let start = |c: &str, args: &[&str]| {
+            let checks = if self.sanitize { SANITIZE } else { &[] };
+            fed(Command::new("clang").args(CLANG).args(checks).args(args), c)
+        };
+        if cpus.is_empty() {
+            return Ok(start(c, &["-o", &self.out])?.wait()?.success());
+        }
+        let objects: Vec<String> = cpus.iter().map(|cpu| format!("{}.{}.o", self.out, cpu.name)).collect();
+        let one = |(cpu, object): (&&cpu::Cpu, &String)| start(c, &[cpu::ARCH, cpu.flags, &["-c", &format!("-Dmain={}", cpu::entry(cpu)), "-o", object]].concat());
+        let compiling: Vec<_> = cpus.iter().zip(&objects).map(one).collect();
+        let compiled: std::io::Result<Vec<_>> = compiling.into_iter().map(|child| child?.wait()).collect();
+        let linked = compiled.and_then(|all| {
+            let parts: Vec<&str> = objects.iter().map(String::as_str).collect();
+            // Every processor can run the last row, and with it what stands before the choice.
+            let args = [cpu::ARCH, cpu::X86.last().unwrap().flags, &["-o", &self.out, "-x", "none"], &parts].concat();
+            Ok(all.iter().all(|done| done.success()) && start(&cpu::chooser(path, cpus), &args)?.wait()?.success())
+        });
+        for object in objects {
+            let _ = std::fs::remove_file(object);
+        }
+        linked
     }
 }
 

@@ -1,0 +1,81 @@
+// Loops that Clang turns into vectors of whatever width the processor has. The output must not show which.
+import term
+import math
+
+fn next(seed: i64) -> i64 needs {} { (seed *% 1103515245 +% 12345) & 2147483647 }
+
+/// From very small to very large, of both signs, so the order of adding shows in the last digits.
+fn doubles(n: i64, from: i64) -> vec[f64] needs { alloc } {
+    var v = vec.new[f64]()
+    var seed = from
+    for i in 0..n {
+        seed = next(seed)
+        let size = if i % 3 == 0 { 1e-7 } else if i % 3 == 1 { 0.1 } else { 12345.678 }
+        push(mut v, f64(seed - 1073741824) * size)
+    }
+    move v
+}
+
+fn singles(v: slice[f64]) -> vec[f32] needs { alloc } {
+    var out = vec.new[f32]()
+    for x in v { push(mut out, f32(x)) }
+    move out
+}
+
+fn scale(v: mut slice[f64], w: slice[f64], by: f64) needs {} {
+    for i in 0..len(v) { v[i] = v[i] * by + w[i] / 3.0 }
+}
+
+fn scale_singles(v: mut slice[f32], w: slice[f32], by: f32) needs {} {
+    for i in 0..len(v) { v[i] = v[i] * by - w[i] }
+}
+
+fn largest(v: slice[f64]) -> f64 needs {} {
+    var most = v[0]
+    for x in v { most = max(most, x) }
+    most
+}
+
+fn mixed(v: slice[i64], key: i64) -> i64 needs {} {
+    var out = 0
+    for x in v { out = out ^ (x *% key +% (x >> 7)) }
+    out
+}
+
+fn small(v: slice[u8]) -> i64 needs {} {
+    var out = 0
+    for x in v { if x > 'f' { out += i64(x) } }
+    out
+}
+
+fn main(args: vec[string]) needs { alloc, io.term } {
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, 31, 33, 64, 100, 1000, 1025] {
+        var a = doubles(n, 42)
+        let b = doubles(n, 7)
+        var c = singles(a)
+        let d = singles(b)
+        term.print("{n}: {sum(a)} {dot(a, b)} {sum(c)} {dot(c, d)}")
+        scale(mut a, b, 1.1)
+        scale_singles(mut c, d, 1.1)
+        term.print("    {sum(a)} {sum(c)}")
+        if n > 0 { term.print("    {largest(a)} {math.sqrt(largest(a))} {a[n - 1]} {c[n / 2]}") }
+        var whole = vec.new[i64]()
+        var bytes = vec.new[u8]()
+        var seed = n
+        for _i in 0..n {
+            seed = next(seed)
+            push(mut whole, seed - 1073741824)
+            push(mut bytes, u8(seed % 256))
+        }
+        term.print("    {sum(whole)} {mixed(whole, 6364136223846793005)} {small(bytes)}")
+    }
+    // Not known to Clang, so that the chip divides. x86-64 gives the result a sign, and ARM64 none.
+    let none_left = f64(len(args) - 1)
+    var odd = doubles(20, 3)
+    odd[4] = none_left / none_left
+    odd[13] = -(none_left / none_left)
+    term.print("{sum(odd)} {dot(odd, odd)} {largest(odd)} {min(odd[4], 1.5)} {min(odd[13], 1.5)}")
+    odd[4] = 1.0 / none_left
+    odd[13] = -1.0 / none_left
+    term.print("{sum(odd)} {largest(odd)}")
+}
