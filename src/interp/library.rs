@@ -117,35 +117,43 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("slice", "sort_by") => {
-            // Binary insertion: stable, and `less` may trap at any point without leaving a half-sorted list.
-            let mut out: Vec<Value> = vec![];
-            for x in cx.items(&args[0]).to_vec() {
-                let (mut lo, mut hi) = (0, out.len());
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    let mark = cx.slots.len();
-                    let pair = vec![Value::Ref(cx.keep(x.clone())), Value::Ref(cx.keep(out[mid].clone()))];
-                    let less = matches!(cx.apply(&args[1], pair)?, Ok(Value::Bool(true)));
-                    cx.slots.truncate(mark);
-                    if less { hi = mid } else { lo = mid + 1 }
+            // Merges runs of 1, 2, 4 and so on. `WAVE_SORT` in the C runtime makes the same comparisons in the same
+            // order, since `less` may be seen making them.
+            let mut v = cx.items(&args[0]).to_vec();
+            let mut width = 1;
+            while width < v.len() {
+                let mut out: Vec<Value> = Vec::with_capacity(v.len());
+                for run in v.chunks(2 * width) {
+                    let (left, right) = run.split_at(width.min(run.len()));
+                    let (mut i, mut j) = (0, 0);
+                    while i < left.len() && j < right.len() {
+                        let mark = cx.slots.len();
+                        let pair = vec![Value::Ref(cx.keep(right[j].clone())), Value::Ref(cx.keep(left[i].clone()))];
+                        let less = matches!(cx.apply(&args[1], pair)?, Ok(Value::Bool(true)));
+                        cx.slots.truncate(mark);
+                        let next = if less { &mut j } else { &mut i };
+                        out.push(if less { right } else { left }[*next].clone());
+                        *next += 1;
+                    }
+                    out.extend(left[i..].iter().chain(&right[j..]).cloned());
                 }
-                out.insert(lo, x);
+                v = out;
+                width *= 2;
             }
-            cx.list_mut(&place(0)).clone_from_slice(&out);
+            cx.list_mut(&place(0)).clone_from_slice(&v);
             Value::Unit
         }
         ("slice", "count") => whole(cx.items(&args[0]).iter().filter(|v| cx.order(v, &args[1]).is_eq()).count() as i128),
         ("slice", "sum") => {
-            let items = cx.items(&args[0]).to_vec();
-            cx.add_up(items, e)?
+            let items = cx.items(&args[0]);
+            cx.add_up(items.first(), items.iter().map(|v| Ok(v.clone())), e)?
         }
         ("slice", "dot") => {
-            let (a, b) = (cx.items(&args[0]).to_vec(), cx.items(&args[1]).to_vec());
+            let (a, b) = (cx.items(&args[0]), cx.items(&args[1]));
             if a.len() != b.len() {
                 return cx.trap(at, format!("`dot` of lengths {} and {}", a.len(), b.len()));
             }
-            let products: Run<Vec<Value>> = a.iter().zip(&b).map(|(x, y)| cx.binary(BinOp::Mul, x, y, at)).collect();
-            cx.add_up(products?, e)?
+            cx.add_up(a.first(), a.iter().zip(b).map(|(x, y)| cx.binary(BinOp::Mul, x, y, at)), e)?
         }
         ("slice" | "pool", "pair") => {
             let p = place(0);
@@ -387,24 +395,24 @@ impl Interp<'_> {
     }
 
     /// Fractions are added in eight lanes, so compiled code can use vectors and still give the same bits.
-    fn add_up(&self, items: Vec<Value>, e: &Ex) -> Run<Value> {
-        let zero = if crate::types::is_float(&e.ty) || matches!(items.first(), Some(Value::Float(..))) {
-            let single = matches!(items.first(), Some(Value::Float(_, true))) || e.ty.is("f32");
+    fn add_up(&self, first: Option<&Value>, mut items: impl Iterator<Item = Run<Value>>, e: &Ex) -> Run<Value> {
+        let zero = if crate::types::is_float(&e.ty) || matches!(first, Some(Value::Float(..))) {
+            let single = matches!(first, Some(Value::Float(_, true))) || e.ty.is("f32");
             let mut lanes = vec![Value::Float(0.0, single); 8];
-            for (i, v) in items.iter().enumerate() {
-                lanes[i % 8] = self.binary(BinOp::Add, &lanes[i % 8], v, e.at)?;
+            for (i, v) in items.enumerate() {
+                lanes[i % 8] = self.binary(BinOp::Add, &lanes[i % 8], &v?, e.at)?;
             }
             while lanes.len() > 1 {
                 lanes = lanes.chunks(2).map(|p| self.binary(BinOp::Add, &p[0], &p[1], e.at)).collect::<Run<_>>()?;
             }
             return Ok(lanes.remove(0));
         } else {
-            let kind = match items.first() {
+            let kind = match first {
                 Some(Value::Int(_, k)) => *k,
                 _ => INTS.iter().position(|i| e.ty.is(i.0)).unwrap_or_else(|| int_kind("i64")),
             };
             Value::Int(0, kind)
         };
-        items.iter().try_fold(zero, |sum, v| self.binary(BinOp::Add, &sum, v, e.at))
+        items.try_fold(zero, |sum, v| self.binary(BinOp::Add, &sum, &v?, e.at))
     }
 }
