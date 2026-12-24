@@ -105,7 +105,7 @@ impl<'a> Emit<'a> {
             ExKind::Closure { params, body, .. } => self.closure(params, body, want),
             ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
                 (Some(f), Ty::Fn(to)) => {
-                    let (name, from) = self.instance(f, &[], &[], false);
+                    let (name, from) = self.instance(f, &[], &[], self.clause);
                     let thunk = self.bridge(&from, "", &format!("{name}(depth"), to);
                     let c = self.c(want);
                     if to.pointer { thunk } else { format!("(({c}){{{thunk}, 0}})") }

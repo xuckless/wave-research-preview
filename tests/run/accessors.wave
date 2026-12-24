@@ -175,3 +175,17 @@ test "a loop may end an iter fn early" {
     for mut x in bumps(mut v) { x += 1 }
     assert "{v}" == "[20, 30]"
 }
+
+iter fn counted(n: i64) -> i64 needs {}
+    audit requires total(n) >= 0
+{
+    for i in 0..n { yield i }
+}
+
+fn total(n: i64) -> i64 needs {} {
+    var sum = 0
+    for i in counted(n) { sum += i }
+    sum
+}
+
+test "a contract of an iter fn may loop over it" { assert total(4) == 6 }
