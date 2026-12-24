@@ -1,5 +1,16 @@
 # Wave (working name)
 
+The 0.1 checker and interpreter, in Rust with no dependencies:
+
+```sh
+cargo run -- check examples/graph.wave              # every rule, then its examples and tests
+cargo run -- run examples/calc.wave "2 + 3 * 4"     # the same, then main
+cargo test                                          # everything
+```
+
+Of version 0.1 in `SPEC.md`, still missing: JSON diagnostics with fixes, `explain`, `edit`, `fmt`, the C backend and
+calling C, vacuity checks that run inputs, and the ban on lending a field that an invariant mentions.
+
 | Path | What it is |
 |---|---|
 | `SPEC.md` | The current design |
@@ -19,8 +30,11 @@
 | `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
-| `tools/parse.py` | Parser for the published grammar |
-| `examples/` | Six programs a model wrote from the spec, and `account.wave`, a short tour of the syntax |
+| `src/` | The checker and interpreter; `src/std.wave` declares the library |
+| `tests/` | Programs that must pass, and one or more per rule that must be refused |
+| `tools/parse.py` | Second parser for the published grammar |
+| `tools/mutate.py` | Switches off each check in turn; every one must be noticed |
+| `examples/` | Programs written from the spec; `blink`, `client`, `echo` and `hashmap` use features after 0.1 and are refused by name |
 
 ```
 for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
