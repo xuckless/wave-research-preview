@@ -1,5 +1,6 @@
 // `split`, `chunks`, `buf`, and `drain` for what must be used up.
 import fs
+import term
 
 fn merge_sort(v: mut slice[i64]) needs { alloc } {
     if len(v) < 2 { return }
@@ -118,4 +119,31 @@ fn count_open(paths: slice[string]) -> i64 fails fs_err needs { io.fs, alloc } {
     let n = len(files)
     close_all(move files)
     n
+}
+
+type slot = id
+
+// `drain` takes from every container in order, which only output can show.
+fn main() needs { alloc, io.term } {
+    var s = store.new[slot, string]()
+    _ = add(mut s, "a")
+    _ = add(mut s, "b")
+    drain(move s, fn(x: move string) { term.print(x) })
+    var p = pool.new[string]()
+    let gone = add(mut p, "c")
+    _ = add(mut p, "d")
+    _ = add(mut p, "e")
+    _ = remove(mut p, gone)
+    drain(move p, fn(x: move string) { term.print(x) })
+    let a: array[string, 2] = ["f", "g"]
+    drain(move a, fn(x: move string) { term.print(x) })
+    drain(buf.new[string](0), fn(x: move string) { term.print(x) })
+}
+
+test "chunks longer than what is left" {
+    var v = numbers(3)
+    var n = 0
+    for mut c in chunks(mut v, 9223372036854775807) { n += len(c) }
+    for mut c in chunks(mut v[3..3], 1) { n += 100 + len(c) }
+    assert n == 3
 }

@@ -21,6 +21,9 @@ type Row = (&'static str, &'static str, On, &'static str);
 
 const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
 
+/// The elements go one by one, and then the room they were in.
+const DRAIN: &str = "for (int64_t $t = 0; $t < $0.len; $t++) $1.call($1.env, $depth, $0.data[$t]); if ($0.cap) wave_free($0.data);";
+
 const ROWS: &[Row] = &[
     ("core", "min", Any, "min_$N($0, $1)"),
     ("core", "max", Any, "max_$N($0, $1)"),
@@ -48,6 +51,23 @@ const ROWS: &[Row] = &[
     ("slice", "dot", Whole, "same_len($0.len, $1.len, $at); for (int64_t $t = 0; $t < $0.len; $t++) $r = add_$N($r, mul_$N($0.data[$t], $1.data[$t], $at), $at);"),
     ("slice", "dot", Fraction, "same_len($0.len, $1.len, $at); $r = dot_$N($0.data, $1.data, $0.len);"),
     ("slice", "pair", Any, "index_in($1, $0.len, $at); index_in($2, $0.len, $at); if ($1 != $2) $r = ($R){&$0.data[$1], &$0.data[$2]};"),
+    ("slice", "split", Any, "if (UNLIKELY($1 < 0 || $1 > $0.len)) wave_trap($at, \"%lld does not split a length of %lld\", (long long)$1, (long long)$0.len); \
+        $r = ($R){{$0.data, $1}, {$0.data + $1, $0.len - $1}};"),
+    ("slice", "chunks", Any, "if (UNLIKELY($1 <= 0)) wave_trap($at, \"chunks of %lld\", (long long)$1); $r = ($R){$0, $1};"),
+    ("buf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `buf` cannot hold %lld values\", (long long)$0); \
+        $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
+    ("buf", "push", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push` on a full `buf` of %lld\", (long long)$0->cap); $0->data[$0->len++] = $1"),
+    ("buf", "pop", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop` on an empty buf\"); $r = $0->data[--$0->len];"),
+    ("buf", "swap", Any, "WAVE_SWAP($T, *$0, $1, $2, $at)"),
+    ("buf", "pair", Any, "index_in($1, $0->len, $at); index_in($2, $0->len, $at); if ($1 != $2) $r = ($R){&$0->data[$1], &$0->data[$2]};"),
+    ("buf", "len", Any, "$0->len"),
+    ("buf", "cap", Any, "$0->cap"),
+    ("vec", "drain", Any, DRAIN),
+    ("buf", "drain", Any, DRAIN),
+    ("store", "drain", Any, DRAIN),
+    ("pool", "drain", Any, "for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) $1.call($1.env, $depth, $0.data[$t].value); \
+        if ($0.cap) wave_free($0.data); if ($0.free.cap) wave_free($0.free.data);"),
+    ("array", "drain", Any, "for (int64_t $t = 0; $t < $n; $t++) $1.call($1.env, $depth, $0.at[$t]);"),
     ("map", "new", Any, "$R_new()"),
     ("map", "len", Any, "$0->live"),
     ("map", "insert", Any, "$find if ($t_i < 0) $V_append($0, $1, $2, $t_h); \
@@ -72,6 +92,10 @@ const ROWS: &[Row] = &[
     ("str", "trim", Any, "str_trim($0)"),
     ("str", "find", Any, "$r.as.v1._0 = str_find($0, $1); $r.tag = $r.as.v1._0 >= 0;"),
     ("str", "parse_i64", Any, "$r.tag = parse_i64($0, &$r.as.v1._0);"),
+    ("blob", "new", Any, "$r.data = (void *)wave_nowhere; $r.len = $0.len; \
+        if ($0.len) { $r.copies = wave_alloc(8 + $0.len, 1); *$r.copies = 1; $r.data = memcpy($r.copies + 1, $0.data, (size_t)$0.len); }"),
+    ("blob", "len", Any, "$0->len"),
+    ("blob", "bytes", Any, "{$0->data, $0->len}"),
     ("string", "append", Any, "string_push($0, $1)"),
     ("array", "filled", Any, "for (int64_t $t = 0; $t < $n; $t++) $r.at[$t] = $copy($p0);"),
     ("array", "len", Any, "$n"),

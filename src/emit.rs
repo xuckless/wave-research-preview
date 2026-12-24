@@ -20,7 +20,7 @@ const RUNTIME: &str = include_str!("runtime.h");
 /// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
 const MAX_NESTING: usize = 64;
 /// Types without a C type yet.
-const NO_TYPE: &[&str] = &["buf", "blob", "dyn"];
+const NO_TYPE: &[&str] = &["dyn"];
 
 /// How an expression is wanted.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1055,13 +1055,18 @@ impl<'a> Emit<'a> {
         let Ty::Named(kind, args) = &ty else { return };
         let list = Ty::of("slice", args[0].clone());
         let v = match kind.as_str() {
-            "vec" | "slice" | "array" => self.value(seq, &list, How::Lend(mutable)),
+            "vec" | "slice" | "array" | "buf" => self.value(seq, &list, How::Lend(mutable)),
             "items" | "map" => self.value(seq, &ty, How::Lend(mutable)),
             _ => return drop(self.refuse(seq.at, format!("a loop over a `{ty}` that is not written out"))),
         };
         // Its own copy: `items` is used up on the way, and C may not see that the others stay as they are.
         let over = self.name("over");
         let (head, places) = match kind.as_str() {
+            "items" if !args[0].is("str") => {
+                let (c, piece) = (self.c(&ty), self.c(&args[0]));
+                self.line(format!("{c} {over} = {v};"));
+                (format!("for ({piece} {i}; WAVE_NEXT_CHUNK({over}, {i});) "), vec![i.clone()])
+            }
             "items" => (format!("for (str {over} = {v}, {i}; next_word(&{over}, &{i});) "), vec![i.clone()]),
             "map" => (format!("for (int64_t {i} = 0; {i} < {v}->len; {i}++) if ({v}->data[{i}].live) "), vec![format!("{v}->data[{i}].key"), format!("{v}->data[{i}].value")]),
             _ => {

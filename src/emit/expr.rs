@@ -787,10 +787,12 @@ impl<'a> Emit<'a> {
             }
             (_, Ty::Named(n, args)) if n == "two" => {
                 let c = self.raw(value, How::Lend(mutable)).c;
-                if other.is_none() {
+                // The halves of a `split` are views, and never the same one.
+                let views = self.is_view(&args[0]);
+                if other.is_none() && !views {
                     self.line(format!("if (UNLIKELY(!{c}.a)) wave_trap({}, \"`pair` was given the same element twice\");", at(value.at)));
                 }
-                let one = |part: &str| Got { c: format!("{c}.{part}"), ty: args[0].clone(), form: Form::Pointer };
+                let one = |part: &str| Got { c: format!("{c}.{part}"), ty: args[0].clone(), form: if views { Form::Value } else { Form::Pointer } };
                 (other.map(|_| format!("{c}.a")), vec![one("a"), one("b")])
             }
             _ => {

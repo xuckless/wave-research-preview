@@ -132,6 +132,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
     ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
+    ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
 ];
@@ -156,8 +157,6 @@ const UNBUILT: &[(&str, &str)] = &[
     ("examples/usage", "the type `dyn[filter]`"),
     ("tests/run/accessors", "the `access fn` `cents`"),
     ("tests/run/audit_old", "`old` inside a closure"),
-    ("tests/run/blobs", "`blob.new`"),
-    ("tests/run/containers", "`slice.split`"),
     ("tests/run/dyn", "the type `dyn[shape]`"),
     ("tests/run/once", "a `move fn`"),
 ];

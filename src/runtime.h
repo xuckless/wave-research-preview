@@ -1,7 +1,8 @@
-// The runtime of compiled Wave 0.1, copied to the top of every emitted C file.
+// The runtime of compiled Wave, copied to the top of every emitted C file.
 //
 // Two rules hold everywhere. A value of all zero bytes owns nothing, so dropping it does nothing. A `string` or `vec`
-// with `cap` 0 does not own its data, which is a literal or `wave_nowhere`; a data pointer is never null.
+// with `cap` 0 and a `blob` without `copies` do not own their data, which is a literal or `wave_nowhere`; a data pointer
+// is never null.
 //
 // WAVE_CHECKED counts allocations and fails the program if one is left. WAVE_TESTS keeps files in memory and prints nothing.
 #include <errno.h>
@@ -455,6 +456,13 @@ static inline uint64_t hash_text(uint64_t h, str s) {
     (v).data[i] = (v).data[j]; \
     (v).data[j] = x; \
   } while (0)
+
+/// Takes the next piece off the front, or says there is none.
+#define WAVE_NEXT_CHUNK(over, piece) ((over).left.len && ( \
+    (piece).data = (over).left.data, \
+    (piece).len = (over).left.len < (over).size ? (over).left.len : (over).size, \
+    (over).left.data += (piece).len, \
+    (over).left.len -= (piece).len, true))
 
 /// Merges runs of 1, 2, 4 and so on. `sort_by` in the interpreter makes the same comparisons in the same order.
 #define WAVE_SORT(NAME, T, F, LESS) \
