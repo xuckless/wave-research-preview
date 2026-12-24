@@ -829,6 +829,10 @@ impl Cx<'_> {
 
     fn name(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Ex {
         if let Some(i) = self.find(n) {
+            let moved_in = self.in_ensures && self.find("result").is_some_and(|r| i < r) && matches!(self.locals[i].origin, Origin::Owned { .. });
+            if moved_in && self.w.class(&self.locals[i].ty) != Class::Copy {
+                self.say("E0214", at, format!("`{n}` was moved in, so it is gone when the function returns")).fix = Some("look at it on entry: `old(…)`".into());
+            }
             return Ex { at, ty: self.locals[i].ty.clone(), kind: ExKind::Local(i) };
         }
         if let Some(ty) = self.w.consts.get(n) {
@@ -1161,7 +1165,15 @@ impl Cx<'_> {
         }
         match (n.as_str(), args) {
             ("old", [a]) if self.in_ensures => {
+                // Evaluated on entry, where parameters are whole and there is no result yet.
+                self.in_ensures = false;
                 let e = self.expr(&a.value, want);
+                self.in_ensures = true;
+                let (result, mut early) = (self.find("result"), false);
+                e.walk(&mut |x| early |= matches!(x.kind, ExKind::Local(i) if Some(i) == result));
+                if early {
+                    return self.bad("E0101", at, "there is no `result` on entry, which is when `old` looks".into());
+                }
                 return Ex { at, ty: e.ty.clone(), kind: ExKind::Old(Box::new(e)) };
             }
             ("some", [a]) if want.is_some_and(|w| w.is("maybe")) => {

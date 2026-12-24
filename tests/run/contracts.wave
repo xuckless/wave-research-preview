@@ -44,3 +44,11 @@ test "contracts hold" {
     var v = vec.new[i64]()
     add_all(mut v, 1)
 }
+
+fn size(v: move vec[i64]) -> i64 needs {}
+    ensures result == old(len(v))
+    example size(vec.new[i64]()) == 0
+{
+    let mine = move v
+    len(mine)
+}

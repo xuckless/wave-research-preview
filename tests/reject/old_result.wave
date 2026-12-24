@@ -1,0 +1,4 @@
+// E0101 `old` looks before there is a result.
+fn same(x: i64) -> i64 needs {}
+    ensures old(result) == x
+{ x }
