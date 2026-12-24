@@ -1,0 +1,531 @@
+//! C types for Wave types, and the functions every type needs: drop, copy, eq, order, show and hash.
+
+use super::*;
+
+/// Wave types with a C type of their own name. An open file is the text it holds.
+const NAMED: &[(&str, &str)] = &[
+    ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
+    ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
+    ("string", "string"), ("str", "str"), ("items", "str"), ("file", "string"), ("temp_file", "string"),
+];
+
+/// How a type is laid out. Names that start with `$` are made here and never come from a program.
+enum Shape {
+    Scalar,
+    Text,
+    /// Bytes that only the library looks into.
+    Opaque,
+    /// Element type, and whether it owns them.
+    List(Ty, bool),
+    Array(Ty, i128),
+    Struct(Vec<(String, Ty)>),
+    Enum(Vec<(String, Vec<Ty>)>),
+    OneOf(Vec<Ty>),
+    Box(Ty),
+    /// `$ref[t]`: a pointer that owns nothing.
+    Ref(Ty),
+    /// `$out[t, e]`: what a function that can fail gives back.
+    Out(Ty, Ty),
+    Two(Ty),
+    Map(Ty, Ty),
+    Pool(Ty),
+    Fn(Rc<FnTy>),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Glue {
+    Drop,
+    Copy,
+    Eq,
+    Order,
+    Show,
+    Hash,
+}
+
+pub fn reference(ty: &Ty) -> Ty {
+    Ty::of("$ref", ty.clone())
+}
+
+pub fn number(ty: &Ty) -> &str {
+    match ty {
+        Ty::Named(n, _) => n,
+        _ => unreachable!("a number type"),
+    }
+}
+
+/// A C string literal. Octal escapes end after three digits, and `\?` avoids trigraphs.
+pub fn quoted(s: &str) -> String {
+    let one = |b: u8| match b {
+        b'"' | b'\\' | b'?' => format!("\\{}", b as char),
+        b' '..=b'~' => (b as char).to_string(),
+        _ => format!("\\{b:03o}"),
+    };
+    format!("\"{}\"", s.bytes().map(one).collect::<String>())
+}
+
+/// Part of a C name that shows where it came from.
+fn hint(s: &str) -> String {
+    let words: Vec<&str> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).take(4).collect();
+    words.join("_")
+}
+
+impl Emit<'_> {
+    fn shape(&self, ty: &Ty) -> Shape {
+        let (name, args) = match ty {
+            Ty::Named(name, args) => (name.as_str(), args),
+            Ty::Fn(f) => return Shape::Fn(f.clone()),
+            Ty::Param(_) | Ty::Int(_) | Ty::Never => return Shape::Scalar,
+        };
+        match name {
+            "string" | "str" => Shape::Text,
+            "file" | "temp_file" | "items" => Shape::Opaque,
+            "vec" => Shape::List(args[0].clone(), true),
+            "store" => Shape::List(args[1].clone(), true),
+            "slice" => Shape::List(args[0].clone(), false),
+            "array" => Shape::Array(args[0].clone(), if let Ty::Int(n) = args[1] { n } else { unreachable!("lengths are known here") }),
+            "box" => Shape::Box(args[0].clone()),
+            "$ref" => Shape::Ref(args[0].clone()),
+            "$out" => Shape::Out(args[0].clone(), args[1].clone()),
+            "two" => Shape::Two(args[0].clone()),
+            "map" => Shape::Map(args[0].clone(), args[1].clone()),
+            "pool" => Shape::Pool(args[0].clone()),
+            "one_of" => Shape::OneOf(args.clone()),
+            _ => {
+                if let Some(fields) = self.w.fields(ty) {
+                    return Shape::Struct(fields.into_iter().map(|(n, t)| (n, self.real(&t))).collect());
+                }
+                let variants = self.w.variants(ty);
+                if variants.is_empty() { Shape::Scalar } else { Shape::Enum(variants.into_iter().map(|v| (v.2, v.3)).collect()) }
+            }
+        }
+    }
+
+    pub fn is_id(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(n, _) if matches!(self.w.types.get(n), Some(t) if matches!(t.shape, ShapeTy::Id)))
+    }
+
+    /// The C name of a type. Its definition comes later, unless a value of it is needed first.
+    pub fn c(&mut self, ty: &Ty) -> String {
+        match ty {
+            Ty::Never => return "unit".into(),
+            Ty::Named(n, _) => {
+                if let Some(c) = NAMED.iter().find(|k| k.0 == n) {
+                    return c.1.into();
+                }
+                if self.is_id(ty) {
+                    return "uint32_t".into();
+                }
+            }
+            Ty::Param(_) | Ty::Fn(_) | Ty::Int(_) => {}
+        }
+        let key = format!("{ty:?}");
+        if let Some(name) = self.types.get(&key) {
+            return name.clone();
+        }
+        let pointed = match self.shape(ty) {
+            Shape::Ref(inner) => return format!("{} *", self.c(&inner)),
+            Shape::Box(inner) => Some(self.c(&inner)),
+            _ => None,
+        };
+        let name = format!("t{}${}", self.types.len(), hint(&ty.to_string()));
+        self.types.insert(key, name.clone());
+        let line = match (pointed, ty) {
+            (Some(inner), _) => format!("typedef {inner} *{name};\n"),
+            (None, Ty::Fn(f)) if f.pointer => {
+                let (ret, params) = self.fn_parts(f);
+                format!("typedef {ret} (*{name})({params});\n")
+            }
+            _ => format!("typedef struct {name} {name};\n"),
+        };
+        self.forward.push_str(&line);
+        self.undefined.push(ty.clone());
+        name
+    }
+
+    /// The C result and parameter list of a function type.
+    pub fn fn_parts(&mut self, f: &FnTy) -> (String, String) {
+        let s = Signature::of_type(f);
+        let ret = self.out_type(&s);
+        let ret = self.c(&ret);
+        let params: String = s.params.iter().map(|(mode, ty)| format!(", {}", self.param_types(*mode, ty).join(", "))).collect();
+        (ret, format!("void *, int64_t{params}"))
+    }
+
+    /// Writes every definition still missing. Defining one may name more.
+    pub fn define_all(&mut self) {
+        while let Some(ty) = self.undefined.pop() {
+            self.define(&ty);
+        }
+    }
+
+    fn define(&mut self, ty: &Ty) {
+        let name = self.c(ty);
+        if !self.defined.insert(format!("{ty:?}")) {
+            return;
+        }
+        // What is held by value has to be complete first.
+        let text = match self.shape(ty) {
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::Box(_) | Shape::Ref(_) => return,
+            Shape::List(elem, owned) => {
+                let c = self.c(&elem);
+                if owned {
+                    self.methods.push_str(&format!("WAVE_VEC({name}, {c})\n"));
+                }
+                format!("struct {name} {{ {c} *data; int64_t len{}; }};\n", if owned { ", cap" } else { "" })
+            }
+            Shape::Array(elem, n) => {
+                self.define(&elem);
+                format!("struct {name} {{ {} at[{}]; }};\n", self.c(&elem), n.max(1))
+            }
+            Shape::Struct(fields) => {
+                let fields: String = fields.iter().map(|(n, t)| self.part(t, &format!("f_{n}"))).collect();
+                format!("struct {name} {{ {} }};\n", if fields.is_empty() { "char none;" } else { &fields })
+            }
+            Shape::Enum(variants) => {
+                let mut parts = String::new();
+                for (i, (_, tys)) in variants.iter().enumerate().filter(|v| !v.1.1.is_empty()) {
+                    let fields: String = tys.iter().enumerate().map(|(k, t)| self.part(t, &format!("_{k}"))).collect();
+                    parts.push_str(&format!("struct {{ {fields} }} v{i}; "));
+                }
+                let tag = if variants.len() > 256 { "uint32_t" } else { "uint8_t" };
+                format!("struct {name} {{ {tag} tag;{} }};\n", if parts.is_empty() { String::new() } else { format!(" union {{ {parts}}} as;") })
+            }
+            Shape::OneOf(tys) => {
+                let parts: String = tys.iter().enumerate().map(|(k, t)| self.part(t, &format!("e{k}"))).collect();
+                format!("struct {name} {{ uint8_t tag; union {{ {parts} }} as; }};\n")
+            }
+            Shape::Out(ok, err) => {
+                let parts = self.part(&ok, "ok") + &self.part(&err, "err");
+                format!("struct {name} {{ union {{ {parts} }}; bool failed; }};\n")
+            }
+            Shape::Two(elem) => {
+                let c = self.c(&elem);
+                format!("struct {name} {{ {c} *a, *b; }};\n")
+            }
+            Shape::Map(k, v) => {
+                let (kc, vc) = (self.c(&k), self.c(&v));
+                let (hash, eq) = (self.glue(Glue::Hash, &k), self.glue(Glue::Eq, &k));
+                self.entries.push_str(&format!("WAVE_MAP_ENTRY({name}, {kc}, {vc})\n"));
+                self.methods.push_str(&format!("WAVE_MAP({name}, {kc}, {vc}, {hash}, {eq})\n"));
+                format!("WAVE_MAP_TYPE({name})\n")
+            }
+            Shape::Pool(elem) => {
+                let c = self.c(&elem);
+                self.entries.push_str(&format!("WAVE_POOL_SLOT({name}, {c})\n"));
+                self.methods.push_str(&format!("WAVE_POOL({name}, {c})\n"));
+                format!("WAVE_POOL_TYPE({name})\n")
+            }
+            Shape::Fn(f) => {
+                let (ret, params) = self.fn_parts(&f);
+                if f.pointer {
+                    return;
+                }
+                format!("struct {name} {{ {ret} (*call)({params}); void *env; }};\n")
+            }
+        };
+        self.definitions.push_str(&text);
+    }
+
+    fn part(&mut self, ty: &Ty, name: &str) -> String {
+        self.define(ty);
+        format!("{} {name};", self.c(ty))
+    }
+
+    // ---- what a type can do
+
+    pub fn needs_drop(&self, ty: &Ty) -> bool {
+        match self.shape(ty) {
+            Shape::Text => ty.is("string"),
+            Shape::List(_, owned) => owned,
+            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) => true,
+            Shape::Array(elem, _) => self.needs_drop(&elem),
+            Shape::Struct(fields) => fields.iter().any(|f| self.needs_drop(&f.1)),
+            Shape::Enum(variants) => variants.iter().any(|v| v.1.iter().any(|t| self.needs_drop(t))),
+            Shape::OneOf(tys) => tys.iter().any(|t| self.needs_drop(t)),
+            Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Fn(_) => false,
+        }
+    }
+
+    /// Whether `ty` holds another `target` somewhere below.
+    fn reaches(&self, ty: &Ty, target: &Ty, seen: &mut Vec<Ty>) -> bool {
+        let parts = match self.shape(ty) {
+            Shape::List(t, true) | Shape::Array(t, _) | Shape::Box(t) | Shape::Pool(t) => vec![t],
+            Shape::Struct(fields) => fields.into_iter().map(|f| f.1).collect(),
+            Shape::Enum(variants) => variants.into_iter().flat_map(|v| v.1).collect(),
+            Shape::OneOf(tys) => tys,
+            Shape::Map(k, v) => vec![k, v],
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, false) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Fn(_) => vec![],
+        };
+        parts.into_iter().any(|p| {
+            let new = !seen.contains(&p);
+            if new {
+                seen.push(p.clone());
+            }
+            p == *target || new && self.reaches(&p, target, seen)
+        })
+    }
+
+    /// The name of the function that does `what` for `ty`, written on first use.
+    pub fn glue(&mut self, what: Glue, ty: &Ty) -> String {
+        let c = self.c(ty);
+        let name = format!("{}${}", format!("{what:?}").to_lowercase(), if self.is_id(ty) { "id" } else { &c });
+        if self.glued.insert(name.clone()) {
+            let head = match what {
+                Glue::Drop => format!("static void {name}(void *at)"),
+                Glue::Copy => format!("static {c} {name}(const {c} *x)"),
+                Glue::Eq => format!("static bool {name}(const {c} *x, const {c} *y)"),
+                Glue::Order => format!("static int {name}(const {c} *x, const {c} *y)"),
+                Glue::Show => format!("static void {name}(string *out, const {c} *x)"),
+                Glue::Hash => format!("static uint64_t {name}(uint64_t h, const {c} *x)"),
+            };
+            let body = match what {
+                Glue::Drop => format!("{c} *x = at; {}", self.drop_body(ty)),
+                Glue::Copy => self.copy_body(ty, &c),
+                Glue::Eq => self.eq_body(ty),
+                Glue::Order => self.order_body(ty),
+                Glue::Show => self.show_body(ty),
+                Glue::Hash => self.hash_body(ty),
+            };
+            self.heads.push_str(&format!("{head};\n"));
+            self.functions.push_str(&format!("{head} {{ {body} }}\n"));
+        }
+        name
+    }
+
+    /// A statement that drops what `place` holds, or nothing.
+    pub fn drop_of(&mut self, ty: &Ty, place: &str) -> String {
+        if !self.needs_drop(ty) {
+            return String::new();
+        }
+        format!("{}(&{place});", self.glue(Glue::Drop, ty))
+    }
+
+    /// `case` lines for the variants that have something to do.
+    fn switch(variants: &[(String, Vec<Ty>)], mut one: impl FnMut(usize, &str, &[Ty]) -> String) -> String {
+        let arms: String = variants.iter().enumerate().map(|(i, (name, tys))| (i, one(i, name, tys))).filter(|a| !a.1.is_empty()).map(|(i, s)| format!("case {i}: {s} break; ")).collect();
+        if arms.is_empty() { arms } else { format!("switch (x->tag) {{ {arms}}}") }
+    }
+
+    fn drop_body(&mut self, ty: &Ty) -> String {
+        match self.shape(ty) {
+            Shape::Text => "string_drop(x);".into(),
+            Shape::List(elem, _) => {
+                let each = self.drop_of(&elem, "x->data[i]");
+                let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
+                format!("{each}if (x->cap) wave_free(x->data);")
+            }
+            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
+            Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
+            Shape::Enum(variants) => Self::switch(&variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.drop_of(t, &format!("x->as.v{i}._{k}"))).collect()),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                Self::switch(&variants, |i, _, tys| self.drop_of(&tys[0], &format!("x->as.e{i}")))
+            }
+            Shape::Box(inner) if self.reaches(&inner, &inner, &mut vec![]) => format!("wave_drop_box(*x, {});", self.glue(Glue::Drop, &inner)),
+            Shape::Box(inner) => {
+                let inside = self.drop_of(&inner, "**x");
+                format!("if (*x) {{ {inside} wave_free(*x); }}")
+            }
+            Shape::Map(k, v) => {
+                let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data), wave_free(x->places);")
+            }
+            Shape::Pool(elem) => {
+                let each = self.drop_of(&elem, "x->data[i].value");
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data); if (x->free.cap) wave_free(x->free.data);")
+            }
+            Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Fn(_) => unreachable!("nothing to drop"),
+        }
+    }
+
+    /// A copy of the value at the pointer `from`.
+    pub fn copy_of(&mut self, ty: &Ty, from: &str) -> String {
+        if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { format!("*{from}") }
+    }
+
+    /// Starts from the same bytes, and replaces what is owned.
+    fn copy_body(&mut self, ty: &Ty, c: &str) -> String {
+        let parts = match self.shape(ty) {
+            Shape::Text => return "return string_copy(str_of(*x));".into(),
+            Shape::List(elem, _) => {
+                let each = self.copy_of(&elem, "&x->data[i]");
+                let elem = self.c(&elem);
+                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->len}}; if (!x->len) return y; y.data = wave_alloc(x->len, sizeof({elem})); for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
+            }
+            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) y.at[i] = {};", self.copy_of(&elem, "&x->at[i]")),
+            Shape::Struct(fields) => fields.iter().filter(|f| self.needs_drop(&f.1)).cloned().collect::<Vec<_>>().iter().map(|(n, t)| format!("y.f_{n} = {}; ", self.copy_of(t, &format!("&x->f_{n}")))).collect(),
+            Shape::Enum(variants) => Self::switch(&variants, |i, _, tys| {
+                tys.iter().enumerate().map(|(k, t)| if self.needs_drop(t) { format!("y.as.v{i}._{k} = {}; ", self.copy_of(t, &format!("&x->as.v{i}._{k}"))) } else { String::new() }).collect()
+            }),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                Self::switch(&variants, |i, _, tys| format!("y.as.e{i} = {};", self.copy_of(&tys[0], &format!("&x->as.e{i}"))))
+            }
+            Shape::Box(inner) => {
+                let copy = self.copy_of(&inner, "*x");
+                format!("y = wave_alloc(1, sizeof *y); *y = {copy};")
+            }
+            Shape::Map(k, v) => {
+                let (k, v) = (self.copy_of(&k, "&e->key"), self.copy_of(&v, "&e->value"));
+                format!("y = {c}_new(); for (int64_t i = 0; i < x->len; i++) {{ {c}_entry *e = &x->data[i]; if (e->live) {c}_append(&y, {k}, {v}, {c}_hash(&e->key)); }}")
+            }
+            Shape::Pool(elem) => {
+                let each = self.copy_of(&elem, "&x->data[i].value");
+                format!(
+                    "if (x->cap) {{ y.data = wave_alloc(x->cap, sizeof({c}_slot)); memcpy(y.data, x->data, (size_t)x->len * sizeof({c}_slot)); for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) y.data[i].value = {each}; }} \
+                     if (x->free.cap) {{ y.free.data = wave_alloc(x->free.cap, 4); memcpy(y.free.data, x->free.data, (size_t)x->free.len * 4); }}"
+                )
+            }
+            Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Fn(_) => String::new(),
+        };
+        format!("{c} y = *x; {parts} return y;")
+    }
+
+    /// Whether C compares these with its own operators.
+    pub fn is_scalar(&self, ty: &Ty) -> bool {
+        matches!(self.shape(ty), Shape::Scalar) && !ty.is("handle")
+    }
+
+    /// Whether the places `a` and `b` hold equal values.
+    fn eq_of(&mut self, ty: &Ty, a: &str, b: &str) -> String {
+        if self.is_scalar(ty) { format!("{a} == {b}") } else { format!("{}(&{a}, &{b})", self.glue(Glue::Eq, ty)) }
+    }
+
+    fn eq_body(&mut self, ty: &Ty) -> String {
+        let all = |parts: Vec<String>| if parts.is_empty() { "true".to_string() } else { parts.join(" && ") };
+        let list = |cx: &mut Self, elem: &Ty, at: &str, len: &str| format!("for (int64_t i = 0; i < {len}; i++) if (!({})) return false; return true;", cx.eq_of(elem, &format!("x->{at}[i]"), &format!("y->{at}[i]")));
+        match self.shape(ty) {
+            Shape::Text if ty.is("str") => "return str_eq(*x, *y);".into(),
+            Shape::Text => "return str_eq(str_of(*x), str_of(*y));".into(),
+            Shape::List(elem, _) => format!("if (x->len != y->len) return false; {}", list(self, &elem, "data", "x->len")),
+            Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
+            Shape::Struct(fields) => format!("return {};", all(fields.iter().map(|(n, t)| self.eq_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect())),
+            Shape::Enum(variants) => format!(
+                "if (x->tag != y->tag) return false; {} return true;",
+                Self::switch(&variants, |i, _, tys| if tys.is_empty() { String::new() } else { format!("return {};", all(tys.iter().enumerate().map(|(k, t)| self.eq_of(t, &format!("x->as.v{i}._{k}"), &format!("y->as.v{i}._{k}"))).collect())) })
+            ),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                format!("if (x->tag != y->tag) return false; {} return true;", Self::switch(&variants, |i, _, tys| format!("return {};", self.eq_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}")))))
+            }
+            Shape::Box(inner) => format!("return {};", self.eq_of(&inner, "**x", "**y")),
+            Shape::Scalar if ty.is("handle") => "return x->index == y->index && x->generation == y->generation;".into(),
+            Shape::Scalar => "return *x == *y;".into(),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => unreachable!("the checker asked for `eq`"),
+        }
+    }
+
+    fn order_of(&mut self, ty: &Ty, a: &str, b: &str) -> String {
+        format!("{}(&{a}, &{b})", self.glue(Glue::Order, ty))
+    }
+
+    /// The first part that differs decides.
+    fn order_body(&mut self, ty: &Ty) -> String {
+        let first = |parts: Vec<String>| parts.iter().map(|p| format!("if ((c = {p})) return c; ")).collect::<String>();
+        let steps = match self.shape(ty) {
+            Shape::Text if ty.is("str") => return "return str_order(*x, *y);".into(),
+            Shape::Text => return "return str_order(str_of(*x), str_of(*y));".into(),
+            Shape::List(elem, _) => {
+                let each = self.order_of(&elem, "x->data[i]", "y->data[i]");
+                return format!("for (int64_t i = 0; i < x->len && i < y->len; i++) {{ int c = {each}; if (c) return c; }} return (x->len > y->len) - (x->len < y->len);");
+            }
+            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", first(vec![self.order_of(&elem, "x->at[i]", "y->at[i]")])),
+            Shape::Struct(fields) => first(fields.iter().map(|(n, t)| self.order_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect()),
+            Shape::Enum(variants) => format!(
+                "if (x->tag != y->tag) return x->tag < y->tag ? -1 : 1; {}",
+                Self::switch(&variants, |i, _, tys| first(tys.iter().enumerate().map(|(k, t)| self.order_of(t, &format!("x->as.v{i}._{k}"), &format!("y->as.v{i}._{k}"))).collect()))
+            ),
+            Shape::OneOf(tys) => {
+                // Errors of different types go by the names of the types.
+                let rank = |t: &Ty| tys.iter().filter(|o| number(o) < number(t)).count().to_string();
+                let ranks = tys.iter().map(rank).collect::<Vec<_>>().join(", ");
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                let same = Self::switch(&variants, |i, _, tys| first(vec![self.order_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}"))]));
+                format!("static const uint8_t rank[] = {{{ranks}}}; if (x->tag != y->tag) return rank[x->tag] < rank[y->tag] ? -1 : 1; {same}")
+            }
+            Shape::Box(inner) => return format!("return {};", self.order_of(&inner, "**x", "**y")),
+            Shape::Scalar => return "return (*x > *y) - (*x < *y);".into(),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => unreachable!("the checker asked for `order`"),
+        };
+        format!("int c; (void)c; {steps} return 0;")
+    }
+
+    fn show_of(&mut self, ty: &Ty, place: &str) -> String {
+        format!("{}(out, &{place}); ", self.glue(Glue::Show, ty))
+    }
+
+    /// Text around the parts, with commas between.
+    fn show_parts(&mut self, before: &str, parts: Vec<(String, Ty, String)>, after: &str) -> String {
+        let mut out = format!("string_c(out, {}); ", quoted(before));
+        for (i, (label, ty, place)) in parts.iter().enumerate() {
+            let label = format!("{}{label}", if i > 0 { ", " } else { "" });
+            if !label.is_empty() {
+                out.push_str(&format!("string_c(out, {}); ", quoted(&label)));
+            }
+            out.push_str(&self.show_of(ty, place));
+        }
+        out + &format!("string_c(out, {});", quoted(after))
+    }
+
+    fn show_body(&mut self, ty: &Ty) -> String {
+        let list = |cx: &mut Self, elem: &Ty, at: &str, len: &str| {
+            let each = cx.show_of(elem, &format!("x->{at}[i]"));
+            format!("string_c(out, \"[\"); for (int64_t i = 0; i < {len}; i++) {{ if (i) string_c(out, \", \"); {each} }} string_c(out, \"]\");")
+        };
+        match self.shape(ty) {
+            Shape::Text if ty.is("str") => "string_push(out, *x);".into(),
+            Shape::Text => "string_push(out, str_of(*x));".into(),
+            Shape::List(elem, _) => list(self, &elem, "data", "x->len"),
+            Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
+            Shape::Struct(fields) => {
+                let parts = fields.into_iter().map(|(n, t)| (format!("{n}: "), t, format!("x->f_{n}"))).collect();
+                self.show_parts(&format!("{}(", number(ty)), parts, ")")
+            }
+            Shape::Enum(variants) => Self::switch(&variants, |i, name, tys| {
+                if tys.is_empty() {
+                    return format!("string_c(out, {});", quoted(name));
+                }
+                self.show_parts(&format!("{name}("), tys.iter().enumerate().map(|(k, t)| (String::new(), t.clone(), format!("x->as.v{i}._{k}"))).collect(), ")")
+            }),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                Self::switch(&variants, |i, _, tys| self.show_of(&tys[0], &format!("x->as.e{i}")))
+            }
+            Shape::Box(inner) => self.show_of(&inner, "**x"),
+            Shape::Scalar => match ty {
+                _ if self.is_id(ty) => "string_c(out, \"id \"); show_int(out, *x);".into(),
+                Ty::Named(n, _) if n == "handle" => "string_c(out, \"handle \"); show_int(out, x->index); string_c(out, \".\"); show_int(out, x->generation);".into(),
+                Ty::Named(n, _) if n == "bool" || n == "f32" || n == "f64" => format!("show_{n}(out, *x);"),
+                Ty::Named(n, _) if n == "u64" => "show_big(out, *x);".into(),
+                _ if int_range(ty).is_some() => "show_int(out, *x);".into(),
+                _ => "string_c(out, \"unit\");".into(),
+            },
+            // As in the interpreter: these are only ever shown when an assertion about their owner fails.
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => format!("string_c(out, {});", quoted("…")),
+        }
+    }
+
+    fn hash_of(&mut self, ty: &Ty, place: &str) -> String {
+        format!("h = {}(h, &{place}); ", self.glue(Glue::Hash, ty))
+    }
+
+    fn hash_body(&mut self, ty: &Ty) -> String {
+        let steps = match self.shape(ty) {
+            Shape::Text if ty.is("str") => return "return hash_text(h, *x);".into(),
+            Shape::Text => return "return hash_text(h, str_of(*x));".into(),
+            Shape::List(elem, _) => format!("h = wave_mix(h, (uint64_t)x->len); for (int64_t i = 0; i < x->len; i++) {}", self.hash_of(&elem, "x->data[i]")),
+            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hash_of(&elem, "x->at[i]")),
+            Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hash_of(t, &format!("x->f_{n}"))).collect(),
+            Shape::Enum(variants) => format!("h = wave_mix(h, x->tag); {}", Self::switch(&variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hash_of(t, &format!("x->as.v{i}._{k}"))).collect())),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                format!("h = wave_mix(h, x->tag); {}", Self::switch(&variants, |i, _, tys| self.hash_of(&tys[0], &format!("x->as.e{i}"))))
+            }
+            Shape::Box(inner) => self.hash_of(&inner, "**x"),
+            Shape::Scalar if ty.is("handle") => "h = wave_mix(h, (uint64_t)x->index << 32 | x->generation);".into(),
+            Shape::Scalar => "h = wave_mix(h, (uint64_t)*x);".into(),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) => unreachable!("the checker asked for `hash`"),
+        };
+        format!("{steps} return h;")
+    }
+}

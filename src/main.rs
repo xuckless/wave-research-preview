@@ -1,6 +1,7 @@
 mod ast;
 mod check;
 mod diag;
+mod emit;
 mod flow;
 mod hir;
 mod interp;
@@ -12,10 +13,18 @@ mod types;
 use diag::Diag;
 use interp::{Files, Interp, Trap, Value};
 use std::collections::HashMap;
-use std::process::ExitCode;
+use std::io::Write;
+use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "usage: wave check FILE
-       wave run FILE [ARGS]";
+       wave run FILE [ARGS]
+       wave build FILE [-o OUT] [--sanitize] [--tests]
+
+`build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
+never freed. `--tests` builds a program that runs the examples and tests.";
+/// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
+const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-w", "-lm"];
+const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
 const TRAPPED: u8 = 101;
 /// The interpreter recurses with the program, and stops it at a fixed depth before this runs out.
@@ -27,9 +36,17 @@ fn main() -> ExitCode {
 
 fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (runs, path) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check", path] => (false, path),
-        ["run", path, ..] => (true, path),
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (todo, path) = match words[..] {
+        ["check", path] => (Todo::Check, path),
+        ["run", path, ..] => (Todo::Run, path),
+        ["build", path, ref rest @ ..] => match Build::read(path, rest) {
+            Some(build) => (Todo::Build(build), path),
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -53,12 +70,16 @@ fn command() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if !runs {
+    if matches!(todo, Todo::Check) {
         return ExitCode::SUCCESS;
     }
-    if !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main") {
+    let tests = matches!(&todo, Todo::Build(b) if b.tests);
+    if !tests && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main") {
         eprintln!("{path} has no `fn main`");
         return ExitCode::from(2);
+    }
+    if let Todo::Build(build) = todo {
+        return build.compile(&world, &program, path);
     }
     // The program's own name comes first, as everywhere.
     match Interp::new(&world, &program, Files::Real).main(args[1..].to_vec()) {
@@ -67,6 +88,71 @@ fn command() -> ExitCode {
             eprintln!("{path}:{}:{}: trap: {}", t.at.line, t.at.col, t.message);
             t.calls.iter().for_each(|c| eprintln!("    in `{c}`"));
             ExitCode::from(TRAPPED)
+        }
+    }
+}
+
+enum Todo {
+    Check,
+    Run,
+    Build(Build),
+}
+
+struct Build {
+    out: String,
+    sanitize: bool,
+    tests: bool,
+}
+
+impl Build {
+    fn read(path: &str, mut words: &[&str]) -> Option<Build> {
+        let stem = std::path::Path::new(path).file_stem()?.to_str()?;
+        let mut build = Build { out: stem.into(), sanitize: false, tests: false };
+        while let [word, rest @ ..] = words {
+            words = rest;
+            match (*word, rest) {
+                ("-o", [out, rest @ ..]) => (build.out, words) = (out.to_string(), rest),
+                ("--sanitize", _) => build.sanitize = true,
+                ("--tests", _) => build.tests = true,
+                _ => return None,
+            }
+        }
+        Some(build)
+    }
+
+    fn compile(&self, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
+        let c = match emit::emit(world, program, path, self.tests) {
+            Ok(c) => c,
+            Err(refused) => {
+                refused.iter().for_each(|(at, what)| eprintln!("{path}:{}:{}: not yet in the C backend: {what}", at.line, at.col));
+                return ExitCode::FAILURE;
+            }
+        };
+        if self.out.ends_with(".c") {
+            return written(std::fs::write(&self.out, c), &self.out);
+        }
+        let extra = if self.sanitize { SANITIZE } else { &[] };
+        let clang = Command::new("clang").args(CLANG).args(extra).args(["-o", &self.out]).stdin(Stdio::piped()).spawn();
+        let done = clang.and_then(|mut clang| {
+            clang.stdin.take().unwrap().write_all(c.as_bytes())?;
+            clang.wait()
+        });
+        match done {
+            Ok(status) if !status.success() => {
+                eprintln!("clang refused the C for {path}, which is a mistake in `wave`");
+                ExitCode::from(2)
+            }
+            done => written(done.map(drop), "clang"),
+        }
+    }
+}
+
+fn written(done: std::io::Result<()>, what: &str) -> ExitCode {
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{what}: {e}");
+            ExitCode::from(2)
         }
     }
 }

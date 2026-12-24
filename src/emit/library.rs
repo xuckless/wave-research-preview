@@ -1,0 +1,214 @@
+//! What `std.wave` declares, as C. One row per function, or two where fractions are done differently.
+
+use super::*;
+
+enum On {
+    Any,
+    Whole,
+    Fraction,
+}
+use On::*;
+
+/// Module, name, which numbers it is for, and the C. A row that mentions `$r` fills it in, starting from zeros; any other
+/// is an expression. In a row:
+/// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`
+/// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$O` with a failure, `$E` the failure
+/// `$N` the name of a number type, `$n` an array's length
+/// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
+/// `$key` a pointer to a map's key, `$own` a copy of the key to keep
+/// `$sort` a function that sorts, by order or by the function given
+type Row = (&'static str, &'static str, On, &'static str);
+
+const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
+
+const ROWS: &[Row] = &[
+    ("core", "min", Any, "min_$N($0, $1)"),
+    ("core", "max", Any, "max_$N($0, $1)"),
+    ("core", "abs", Any, "abs_$N($0, $at)"),
+    ("core", "checked_add", Any, "$r.tag = try_add_$N($0, $1, &$r.as.v1._0);"),
+    ("core", "checked_sub", Any, "$r.tag = try_sub_$N($0, $1, &$r.as.v1._0);"),
+    ("core", "checked_mul", Any, "$r.tag = try_mul_$N($0, $1, &$r.as.v1._0);"),
+    ("core", "dbg", Any, "string $t = string_empty; $show(&$t, $p0); wave_dbg($t, $at); string_drop(&$t); (void)$r;"),
+    ("core", "replace", Any, "$r = *$0; *$0 = $1;"),
+    ("option", "is_some", Any, "$p0->tag == 1"),
+    ("option", "unwrap_or", Any, "if ($0.tag) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
+    ("vec", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
+    ("vec", "push", Any, "$V_push($0, $1)"),
+    ("vec", "pop", Any, "$V_pop($0, $at)"),
+    ("vec", "insert_at", Any, "$V_insert_at($0, $1, $2, $at)"),
+    ("vec", "remove_at", Any, "$V_remove_at($0, $1, $at)"),
+    ("vec", "clear", Any, "for (int64_t $t = 0; $t < $0->len; $t++) $drop(&$0->data[$t]); $0->len = 0; (void)$r;"),
+    ("slice", "len", Any, "$0.len"),
+    ("slice", "swap", Any, "WAVE_SWAP($T, $0, $1, $2, $at)"),
+    ("slice", "sort", Any, "$sort($0.data, $0.len, 0, $depth)"),
+    ("slice", "sort_by", Any, "$sort($0.data, $0.len, $1, $depth)"),
+    ("slice", "count", Any, "for (int64_t $t = 0; $t < $0.len; $t++) $r += $eq(&$0.data[$t], $p1);"),
+    ("slice", "sum", Whole, "for (int64_t $t = 0; $t < $0.len; $t++) $r = add_$N($r, $0.data[$t], $at);"),
+    ("slice", "sum", Fraction, "sum_$N($0.data, $0.len)"),
+    ("slice", "dot", Whole, "same_len($0.len, $1.len, $at); for (int64_t $t = 0; $t < $0.len; $t++) $r = add_$N($r, mul_$N($0.data[$t], $1.data[$t], $at), $at);"),
+    ("slice", "dot", Fraction, "same_len($0.len, $1.len, $at); $r = dot_$N($0.data, $1.data, $0.len);"),
+    ("slice", "pair", Any, "index_in($1, $0.len, $at); index_in($2, $0.len, $at); if ($1 != $2) $r = ($R){&$0.data[$1], &$0.data[$2]};"),
+    ("map", "new", Any, "$R_new()"),
+    ("map", "len", Any, "$0->live"),
+    ("map", "insert", Any, "$find if ($t_i < 0) $V_append($0, $1, $2, $t_h); \
+        else { $drop(&$0->data[$t_i].key); $dropU(&$0->data[$t_i].value); $0->data[$t_i].key = $1; $0->data[$t_i].value = $2; } (void)$r;"),
+    ("map", "lookup", Any, "$find if ($t_i >= 0) $r = &$0->data[$t_i].value;"),
+    ("map", "entry", Any, "$find if ($t_i < 0) $r = &$V_append($0, $own, $2, $t_h)->value; else { $dropU($p2); $r = &$0->data[$t_i].value; }"),
+    ("map", "remove", Any, "$find if ($t_i >= 0) { $r.tag = 1; $r.as.v1._0 = $0->data[$t_i].value; $drop(&$0->data[$t_i].key); $0->data[$t_i].live = false; $0->live--; }"),
+    ("map", "contains", Any, "$V_find($0, $key, $V_hash($key)) >= 0"),
+    ("store", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
+    ("store", "add", Any, "$V_add($0, $1, $at)"),
+    ("store", "len", Any, "$0->len"),
+    ("pool", "new", Any, "$R_new()"),
+    ("pool", "add", Any, "$V_add($0, $1, $at)"),
+    ("pool", "remove", Any, "$V_remove($0, $1, $at)"),
+    ("pool", "is_live", Any, "$V_is_live($0, $1)"),
+    ("pool", "len", Any, "$0->live"),
+    ("pool", "pair", Any, "if (UNLIKELY(!$V_is_live($0, $1) || !$V_is_live($0, $2))) wave_trap($at, \"`pair` was given a stale handle\"); \
+        if ($1.index != $2.index) $r = ($R){&$0->data[$1.index].value, &$0->data[$2.index].value};"),
+    ("str", "len", Any, "$0.len"),
+    ("str", "bytes", Any, "{(uint8_t *)$0.data, $0.len}"),
+    ("str", "words", Any, "$0"),
+    ("str", "trim", Any, "str_trim($0)"),
+    ("str", "find", Any, "$r.as.v1._0 = str_find($0, $1); $r.tag = $r.as.v1._0 >= 0;"),
+    ("str", "parse_i64", Any, "$r.tag = parse_i64($0, &$r.as.v1._0);"),
+    ("string", "append", Any, "string_push($0, $1)"),
+    ("array", "filled", Any, "for (int64_t $t = 0; $t < $n; $t++) $r.at[$t] = $copy($p0);"),
+    ("array", "len", Any, "$n"),
+    ("math", "sqrt", Any, "sqrt($0)"),
+    ("math", "sin", Any, "sin($0)"),
+    ("math", "cos", Any, "cos($0)"),
+    ("math", "pow", Any, "pow($0, $1)"),
+    ("math", "floor", Any, "floor($0)"),
+    ("math", "round", Any, "round($0)"),
+    ("term", "print", Any, "term_print($0)"),
+    ("term", "print_error", Any, "term_print_error($0)"),
+    ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
+    ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),
+    ("fs", "close", Any, "string_drop($p0)"),
+    ("fs", "create_temp", Any, "(void)$0; $r.ok = string_empty;"),
+    ("fs", "write", Any, "string_add($0, $1.data, $1.len); (void)$r;"),
+    ("fs", "persist", Any, "int $t = file_write($1, str_of($0)); string_drop($p0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "discard", Any, "string_drop($p0)"),
+];
+
+pub(super) fn row(module: &str, name: &str, on: Option<&Ty>) -> &'static str {
+    let fits = |r: &&Row| r.0 == module && r.1 == name && match r.2 {
+        Any => true,
+        Whole => on.is_some_and(|t| !is_float(t)),
+        Fraction => on.is_some_and(is_float),
+    };
+    ROWS.iter().find(fits).unwrap_or_else(|| panic!("{module}.{name} is declared in std.wave but not written here")).3
+}
+
+impl Emit<'_> {
+    /// Fills in a row and runs it. A row that lends an element gives a pointer to it, also to a number.
+    pub(super) fn library(&mut self, row: &str, declared: &Sig, types: &[Ty], sig: &Signature, args: &[String], span: Span) -> (String, Form) {
+        if self.state.dead {
+            return ("0".into(), Form::Value);
+        }
+        let element = declared.lends.is_some() && !self.is_view(&sig.ret) || peel_maybe(&sig.ret).is_some();
+        let (kind, form) = if element {
+            (reference(peel_maybe(&sig.ret).unwrap_or(&sig.ret)), Form::Pointer)
+        } else {
+            (self.out_type(sig), if sig.how == How::Own { Form::Owned } else { Form::Value })
+        };
+        let unit = kind.is("unit");
+        let (fresh, result) = (self.name("t"), if row.contains("$r") && !unit { self.name("r") } else { "0".into() });
+        let text = self.filled(&row.replace("$find", FIND), types, sig, args, &fresh, &result, span);
+        if unit {
+            self.line(format!("{text}{}", if text.ends_with([';', '}']) { "" } else { ";" }));
+            return ("0".into(), form);
+        }
+        let c = if self.clause && int_range(&kind).is_some() { "big".into() } else { self.c(&kind) };
+        if result != "0" {
+            self.line(format!("{c} {result} = {{0}};\n{text}"));
+            return (result, form);
+        }
+        let name = self.name("v");
+        self.line(format!("{c} {name} = {text};"));
+        (name, form)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn filled(&mut self, row: &str, types: &[Ty], sig: &Signature, args: &[String], fresh: &str, result: &str, span: Span) -> String {
+        let mut out = String::new();
+        let mut parts = row.split('$');
+        out.push_str(parts.next().unwrap());
+        for part in parts {
+            let (word, rest) = part.split_at(part.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(part.len()));
+            let glue = |cx: &mut Self, g: Glue, i: usize| match g {
+                Glue::Drop if !cx.needs_drop(&types[i]) => "NOTHING".to_string(),
+                Glue::Copy if !cx.needs_drop(&types[i]) => "PLAIN".to_string(),
+                g => cx.glue(g, &types[i]),
+            };
+            let new = match word {
+                "0" | "1" | "2" => args[word.parse::<usize>().unwrap()].clone(),
+                "p0" | "p1" | "p2" => {
+                    let i: usize = word[1..].parse().unwrap();
+                    let (mode, ty) = &sig.params[i];
+                    if *mode != Mode::Move && self.by_pointer(ty, *mode == Mode::Mut) {
+                        args[i].clone()
+                    } else {
+                        format!("(({}[1]){{{}}})", self.c(ty), args[i])
+                    }
+                }
+                "r" => result.into(),
+                "t" => fresh.into(),
+                "at" => at(span),
+                "depth" => self.bodies.last().unwrap().depth.into(),
+                "T" => self.c(&types[0]),
+                "U" => self.c(&types[1]),
+                "V" => self.c(&sig.params[0].1),
+                "R" => self.c(&sig.ret),
+                "O" => {
+                    let out = self.out_type(sig);
+                    self.c(&out)
+                }
+                "E" => self.c(&sig.err),
+                "N" => self.width(&types[0]).into(),
+                "n" => types[1].to_string(),
+                "drop" => glue(self, Glue::Drop, 0),
+                "dropU" => glue(self, Glue::Drop, 1),
+                "copy" => glue(self, Glue::Copy, 0),
+                "eq" => glue(self, Glue::Eq, 0),
+                "show" => glue(self, Glue::Show, 0),
+                "key" => match &sig.params[1].1 {
+                    ty if ty.is("str") => format!("(string[1]){{string_lent({})}}", args[1]),
+                    ty if sig.params[1].0 != Mode::Move && self.by_pointer(ty, false) => args[1].clone(),
+                    ty => format!("({}[1]){{{}}}", self.c(ty), args[1]),
+                },
+                "own" => match sig.params[1].1.clone() {
+                    ty if ty.is("str") => format!("string_copy({})", args[1]),
+                    ty if self.by_pointer(&ty, false) => self.copy_of(&ty, &args[1]),
+                    _ => args[1].clone(),
+                },
+                "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
+                _ => unreachable!("`${word}` means nothing in a row"),
+            };
+            out.push_str(&new);
+            out.push_str(rest);
+        }
+        out
+    }
+
+    /// A function that sorts a list of `ty`, by its own order or by a function of type `by`.
+    fn sorter(&mut self, ty: &Ty, by: Option<&Ty>) -> String {
+        let key = format!("sort {ty:?} {by:?}");
+        if let Some(name) = self.instances.get(&key) {
+            return name.clone();
+        }
+        let (name, c) = (self.name("sort"), self.c(ty));
+        let (f, less) = match by {
+            None => ("char".to_string(), format!("{}(a, b) < 0", self.glue(Glue::Order, ty))),
+            Some(by) => {
+                let star = if self.by_pointer(ty, false) { format!("({c} *)") } else { "*".into() };
+                (self.c(by), format!("f.call(f.env, depth, {star}a, {star}b)"))
+            }
+        };
+        self.methods.push_str(&format!("static inline bool less_{name}({f} f, int64_t depth, const {c} *a, const {c} *b) {{ return {less}; }}\nWAVE_SORT({name}, {c}, {f}, less_{name})\n"));
+        self.instances.insert(key, name.clone());
+        name
+    }
+}
