@@ -767,17 +767,19 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 
 | Wave | C |
 |---|---|
-| `i32`, `f64`, `c_int`, `c_ulong` and the like | The same scalar |
+| `i32`, `f64` and the like; `c_char`, `c_short`, `c_ushort`, `c_int`, `c_uint`, `c_long`, `c_ulong`, `c_longlong`, `c_ulonglong` | The same scalar |
 | `extern struct`, read or `mut` | `const` pointer or pointer, with C's layout |
 | `slice[t]` of scalars or extern structs | Pointer only, and never null, even when empty. The length is its own argument |
-| `string` as `cstr` | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
+| `string` as `cstr`, a type that only a parameter of an `extern "c"` has | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
 | `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
 | `option[cptr[db]]` | A pointer that may be null |
 
 - **Headers are checked.** The emitted C includes the real header and compares every declaration and struct layout with it. A wrong type or layout is a compile error. A wrong length is not, because C headers do not state lengths.
 - **Lengths must be stated.** An extern that takes a slice needs a `requires` about its length, such as `len(fds) >= 2` for `pipe`. Without one it is an error.
-- **C integer sizes** differ between targets. Converting to or from `c_ulong` and the like therefore needs `ffi`.
+- **C integer sizes** differ between targets. Converting to or from `c_ulong` and the like therefore needs `ffi`. A clause may do it when its function needs `ffi`.
 - **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.
+- **Null is never hidden.** If C gives back null where the result is no `option`, the program stops. Text from C is not a `string`: it may be null, may not be UTF-8, and belongs to C.
+- **What an extern may not say.** It has no type parameters, `fails`, `from` or `changes`, since nothing could check them.
 - **C that waits.** An extern that needs `suspend` runs on a separate thread and is called with `await`, so it cannot stall other tasks. It cannot be cancelled until it returns. The `core` profile has no spare thread, so such an extern is an error there.
 - **C that keeps a pointer** after the call breaks the rules. Nothing can detect that, so it is the binding author's duty.
 - Macros and variadic functions need a small C file in the package.
