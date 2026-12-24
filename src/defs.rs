@@ -1,0 +1,48 @@
+//! Definitions: what code is named by, instead of lines.
+
+use crate::ast::{File, ItemKind, Span};
+
+pub struct Def {
+    /// `bank.withdraw`, `bank.shape for square`, `bank.shape for square.area` or `bank.test "overdrawn"`.
+    pub name: String,
+    pub at: Span,
+}
+
+/// Every definition in a file. A method lies inside its `impl`, and follows it.
+pub fn all(module: &str, file: &File) -> Vec<Def> {
+    let mut out = Vec::new();
+    for item in &file.items {
+        let name = match &item.kind {
+            ItemKind::Type(t) => t.name.text.clone(),
+            ItemKind::Const(name, ..) | ItemKind::Interface(name, _) => name.text.clone(),
+            ItemKind::Fn(f) => f.head.name.text.clone(),
+            ItemKind::ExternC(head) => head.name.text.clone(),
+            ItemKind::Test(name, _) => format!("test \"{name}\""),
+            ItemKind::Impl { interface, target, .. } => format!("{} for {}", interface.text(), target.name()),
+        };
+        out.push(Def { name: format!("{module}.{name}"), at: item.at });
+        if let ItemKind::Impl { fns, .. } = &item.kind {
+            out.extend(fns.iter().map(|f| Def { name: format!("{module}.{name}.{}", f.head.name.text), at: f.at }));
+        }
+    }
+    out
+}
+
+/// The innermost definition around `at`.
+pub fn around(defs: &[Def], at: Span) -> Option<&Def> {
+    defs.iter().filter(|d| d.at.start <= at.start && at.end <= d.at.end).min_by_key(|d| d.at.end - d.at.start)
+}
+
+/// The same text has the same number, on every machine and in every version.
+pub fn number(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
+pub fn hash(text: &str) -> String {
+    format!("h:{:016x}", number(text))
+}
+
+/// Where `part` occurs in `whole`, also where two of them share letters.
+pub fn places<'a>(whole: &'a str, part: &'a str) -> impl Iterator<Item = usize> + 'a {
+    whole.char_indices().map(|c| c.0).filter(move |i| whole[*i..].starts_with(part))
+}

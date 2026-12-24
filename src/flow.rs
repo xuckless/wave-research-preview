@@ -278,7 +278,9 @@ impl<'a> Walk<'a> {
     fn say(&mut self, code: &'static str, at: Span, message: String, because: Vec<(Span, String)>, fix: Option<&str>) {
         // A deferred statement is walked once per exit, and one mistake there is one message.
         if !self.diags.iter().any(|d| d.code == code && d.at == at) {
-            self.diags.push(Diag { def: self.def.clone(), because, fix: fix.map(String::from), ..Diag::new(code, at, message) });
+            let mut d = Diag { def: self.def.clone(), because, ..Diag::new(code, at, message) };
+            fix.map(|note| d.hint(note));
+            self.diags.push(d);
         }
     }
 

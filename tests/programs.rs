@@ -62,10 +62,33 @@ fn remarks_are_made_where_due() {
         let src = std::fs::read_to_string(&p).unwrap();
         let word = src.split_whitespace().nth(1).unwrap().to_string();
         let (ok, text) = check(&p);
-        let right = if word == "nothing" { text.is_empty() } else { !text.is_empty() && text.lines().all(|l| l.contains(&format!(": {word} "))) };
+        let right = if word == "nothing" { text.is_empty() } else { !text.is_empty() && text.lines().filter(|l| !l.starts_with(' ')).all(|l| l.contains(&format!(": {word} "))) };
         (!ok || !right).then(|| format!("{}: wanted {word}, got: {text}", p.display()))
     });
     report(wrong.collect());
+}
+
+/// What `--fix` may do without asking leaves the program without the error, and without a new one.
+#[test]
+fn mechanical_fixes_cure_what_they_are_for() {
+    let mut cured = 0;
+    let wrong = programs("tests/reject").into_iter().filter_map(|p| {
+        let records = |p: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(p)).1;
+        let before = records(&p);
+        let safe = |l: &&str| l.contains(r#""class": "mechanical""#);
+        let left = before.lines().filter(|l| l.contains(r#""code": "E"#) && !safe(l)).count();
+        if before.lines().filter(safe).count() == 0 {
+            return None;
+        }
+        cured += 1;
+        let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fixed-{}", p.file_name().unwrap().to_str().unwrap()));
+        std::fs::copy(&p, &copy).unwrap();
+        let (ok, _) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--fix"]).arg(&copy));
+        let after = records(&copy);
+        (ok != (left == 0) || after.lines().filter(safe).count() > 0 || after.lines().count() > left).then(|| format!("{}: {before}became\n{after}", p.display()))
+    });
+    report(wrong.collect());
+    assert!(cured > 9, "only {cured} programs have a mechanical fix");
 }
 
 /// `tools/parse.py` was written separately from the same grammar.

@@ -1,0 +1,4 @@
+// E0190 only a names a point
+type point = struct { x: i64 }
+fn g(p: point) needs {} { }
+fn f(a: point, n: i64) needs {} { g(?) }

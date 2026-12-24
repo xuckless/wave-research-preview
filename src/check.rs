@@ -1,7 +1,7 @@
 //! Bodies: names, types, failures and effects. Each body is checked alone, against signatures only.
 
 use crate::ast::{self, *};
-use crate::diag::Diag;
+use crate::diag::{Class as Fixer, Diag, Edit};
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
 use crate::types::*;
 use std::collections::HashMap;
@@ -25,14 +25,6 @@ const NAMESPACES: &[(&str, &[&str])] = &[
 ];
 /// These hold types and need no import.
 const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob"];
-
-/// Words from other languages, and how they are spelled here.
-const HABITS: &[(&str, &str)] = &[
-    ("Some", "some(x)"), ("None", "none"), ("Ok", "ok(x)"), ("Err", "err(e), or `fail e` to leave the function"),
-    ("null", "none"), ("nil", "none"), ("True", "true"), ("False", "false"), ("println", "term.print(s)"),
-    ("print", "term.print(s)"), ("raise", "fail e"), ("throw", "fail e"), ("self", "a named parameter"),
-    ("String", "string"), ("Vec", "vec.new[t]()"), ("elif", "else if"),
-];
 
 /// Functions of later versions, which need no import.
 const LATER: &[&str] = &["spawn"];
@@ -121,6 +113,12 @@ struct Cx<'a> {
     left_loop: bool,
     /// The call that a `with` or a `for` is about to open, and the kind of function it opens.
     opened: Option<(Span, FnKind)>,
+    /// Whether the function being checked is public, and how it starts. Nothing else has a `needs`.
+    head: Option<(bool, Head)>,
+    /// The word `let` before each name that has one, by where the name starts.
+    lets: HashMap<usize, Span>,
+    /// Where the file defines each of its types.
+    types: HashMap<String, Span>,
 }
 
 /// What is written in front of a call.
@@ -129,6 +127,8 @@ struct Marks {
     /// `try` or `catch`.
     handled: bool,
     wait: Wait,
+    /// Where they start.
+    front: Span,
 }
 
 /// Takes the `await` off a call.
@@ -205,6 +205,9 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         in_audit: false,
         left_loop: false,
         opened: None,
+        head: None,
+        lets: HashMap::new(),
+        types: file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((t.name.text.clone(), i.at)) } else { None }).collect(),
     };
     let mut p = Program::default();
     for item in &file.items {
@@ -258,15 +261,33 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         for c in f.requires.iter().chain(&f.ensures) {
             if let Some(why) = grows(w, &p, c, &mut Vec::new()) {
                 cx.def = f.name.clone();
-                cx.say("E0602", c.at, format!("a plain clause runs on every call, so it must take constant time; this one {why}")).fix = Some("mark it `audit`: then it runs in `check` and tests only".into());
+                cx.say("E0602", c.at, format!("a plain clause runs on every call, so it must take constant time; this one {why}"));
             }
         }
     }
     for (i, at) in endless_frames(&p) {
         cx.def = p.fns[i].name.clone();
-        cx.say("E0703", at, "this can lead back to the function it is in, so the size of its frame is not known".into()).fix = Some("write `await box`".into());
+        cx.say("E0703", at, "this can lead back to the function it is in, so the size of its frame is not known".into()).put(at, "box ", "write `await box`");
+    }
+    for d in cx.diags.iter_mut().filter(|d| ["E0602", "E0607"].contains(&d.code)) {
+        let note = "mark the clause `audit`: then it runs in `check` and tests only";
+        match clause_at(file, d.at) {
+            Some(at) => d.put(at, "audit ", note),
+            None => d.hint("write a loop"),
+        };
     }
     (p, cx.diags)
+}
+
+/// The start of the plain `requires` or `ensures` around `at`.
+fn clause_at(file: &File, at: Span) -> Option<Span> {
+    let defs = file.items.iter().flat_map(|i| match &i.kind {
+        ItemKind::Fn(f) => std::slice::from_ref(f),
+        ItemKind::Impl { fns, .. } => fns,
+        ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::ExternC(_) | ItemKind::Test(..) => &[],
+    });
+    let plain = |c: &&Clause| !c.audit && matches!(c.kind, ClauseKind::Requires(_) | ClauseKind::Ensures(_));
+    defs.flat_map(|f| &f.clauses).filter(plain).map(|c| c.at).find(|c| c.start <= at.start && at.end <= c.end)
 }
 
 impl Cx<'_> {
@@ -274,6 +295,7 @@ impl Cx<'_> {
 
     fn open(&mut self, def: &str, generics: &[Generic], ret: Option<Ty>, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
         self.def = def.into();
+        self.head = None;
         self.generics = generics.to_vec();
         self.locals = Vec::new();
         self.scopes = vec![Vec::new()];
@@ -324,7 +346,18 @@ impl Cx<'_> {
         if !f.infer {
             // Pushed above, so each missing effect is reported once per function.
             let def = self.def.clone();
-            self.say("E0502", at, format!("{who} needs `{effect}`, which `{def}` does not declare")).fix = Some(format!("add `{effect}` to its `needs`"));
+            let head = self.head.clone();
+            let d = self.say("E0502", at, format!("{who} needs `{effect}`, which `{def}` does not declare"));
+            let note = format!("add `{effect}` to its `needs`");
+            match head {
+                None => d.hint(note),
+                // Granting an effect is the owner's business wherever others rely on its absence.
+                Some((public, _)) if public || effect == "ffi" => d.fix(Fixer::Authority, note, vec![]),
+                Some((_, h)) => d.fix(Fixer::Semantic, note, vec![match h.needs.last() {
+                    Some(last) => Edit::after(last.at, &format!(", {effect}")),
+                    None => Edit::Replace(h.needs_at, format!("needs {{ {effect} }}")),
+                }]),
+            };
         }
     }
 
@@ -338,7 +371,13 @@ impl Cx<'_> {
             return;
         }
         let def = self.def.clone();
-        self.say("E0122", at, format!("this can fail with `{ty}`, which `{def}` does not declare")).fix = Some(format!("add `{ty}` to its `fails`, or handle it with `catch e {{ … }}`"));
+        let head = self.head.clone();
+        let d = self.say("E0122", at, format!("this can fail with `{ty}`, which `{def}` does not declare"));
+        let edit = head.map(|(_, h)| match h.fails.last() {
+            Some(last) => Edit::after(last.at, &format!(" | {ty}")),
+            None => Edit::before(h.needs_at, &format!("fails {ty} ")),
+        });
+        d.fix(Fixer::Semantic, format!("add `{ty}` to its `fails`, or handle it with `catch e {{ … }}`"), edit.into_iter().collect());
     }
 
     // ---- functions
@@ -349,6 +388,7 @@ impl Cx<'_> {
         let yields = sig.kind != FnKind::Plain;
         self.open(&f.head.name.text, &sig.generics, Some(if yields { unit() } else { ret.clone() }), sig.lends, failures, sig.needs.clone());
         self.frame().yields = yields.then(|| ret.clone());
+        self.head = Some((public, f.head.clone()));
         for (p, (_, mode, ty)) in f.head.params.iter().zip(&sig.params) {
             let origin = match mode {
                 Mode::Read => Origin::Ref { mutable: false },
@@ -520,6 +560,7 @@ impl Cx<'_> {
         let leave = |kind| StKind::Do(Ex { at: s.at, ty: Ty::Never, kind });
         let kind = match &s.kind {
             StmtKind::Let { mutable, name, ty, value } => {
+                self.lets.insert(name.at.start, Span { end: s.at.start + "let".len(), ..s.at });
                 let mut value = match ty {
                     Some(t) => {
                         let ty = self.w.ty(t, &self.generics, &mut self.diags);
@@ -564,7 +605,7 @@ impl Cx<'_> {
             StmtKind::Assign { op, place, value } => {
                 let place = self.expr(place, None);
                 if matches!(place.kind, ExKind::Local(_)) && self.w.class(&place.ty) == Class::View {
-                    self.say("E0209", s.at, "a reference keeps pointing at one thing, so it is never reassigned".into()).fix = Some("bind the new one with its own `let`".into());
+                    self.say("E0209", s.at, "a reference keeps pointing at one thing, so it is never reassigned".into()).hint("bind the new one with its own `let`");
                 } else {
                     self.writable(&place);
                 }
@@ -589,11 +630,17 @@ impl Cx<'_> {
                 let own = std::mem::replace(&mut f.fails, fails);
                 // A function has said so already; a closure only collects.
                 for ty in own {
-                    self.say("E0122", at, format!("this can fail with `{ty}`, and a deferred statement may not fail")).fix = Some("handle it with `catch e { … }`".into());
+                    self.say("E0122", at, format!("this can fail with `{ty}`, and a deferred statement may not fail")).hint("handle it with `catch e { … }`");
                 }
                 StKind::Defer { on_error: *on_error, stmt }
             }
             StmtKind::Return(value) => {
+                if let Some((call, e)) = value.as_ref().and_then(err_of).filter(|_| self.find("Err").is_none()) {
+                    let edits = vec![Edit::up_to(s.at, e.at, "fail "), Edit::Replace(Span { start: e.at.end, ..call.at }, String::new())];
+                    let bad = self.bad("E0101", call.at, "`return Err(e)` is written `fail e`".into());
+                    self.diags.last_mut().unwrap().fix(Fixer::Mechanical, "write `fail`", edits);
+                    return St { at: s.at, kind: StKind::Do(bad) };
+                }
                 let lends = self.returns_lent();
                 let Some(ret) = self.frame().ret.clone() else {
                     let bad = self.bad("E0114", s.at, "a clause or a constant ends in its value, and has nothing to return from".into());
@@ -765,13 +812,14 @@ impl Cx<'_> {
         let ok = self.fits(got, want);
         if !ok {
             let fix = match (got, want) {
-                (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && w == "string") || (g == "slice" && w == "vec") => Some("write `copy` in front to own the data".to_string()),
-                _ if is_number(got) && is_number(want) => Some(format!("convert it with `{want}(…)`")),
-                (_, Ty::Named(w, a)) if w == "option" && a[0] == *got => Some("wrap it in `some(…)`".into()),
-                (_, Ty::Named(w, a)) if w == "box" && a[0] == *got => Some("write `box` in front".into()),
+                (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && w == "string") || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
+                _ if is_number(got) && is_number(want) => Some((format!("convert it with `{want}(…)`"), Edit::around(at, &format!("{want}("), ")"))),
+                (_, Ty::Named(w, a)) if w == "option" && a[0] == *got => Some(("wrap it in `some(…)`".into(), Edit::around(at, "some(", ")"))),
+                (_, Ty::Named(w, a)) if w == "box" && a[0] == *got => Some(("write `box` in front".into(), Edit::around(at, "box (", ")"))),
                 _ => None,
             };
-            self.say("E0110", at, format!("expected `{want}`, found `{got}`")).fix = fix;
+            let d = self.say("E0110", at, format!("expected `{want}`, found `{got}`"));
+            fix.map(|(note, edits)| d.fix(Fixer::Semantic, note, edits));
         }
         ok
     }
@@ -816,12 +864,15 @@ impl Cx<'_> {
         if !matches!(self.w.class(&e.ty), Class::Owned | Class::Linear) && !e.ty.runs_once() {
             return;
         }
+        let linear = self.w.class_in(&e.ty, &self.generics) >= Class::Linear;
         let ExKind::Local(i) = e.kind else {
             if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) {
                 let d = self.say("E0212", e.at, format!("a `{}` cannot be taken out of where it is stored", e.ty));
-                d.fix = Some("`copy` it, lend it with `with x = … { }`, or swap it out with `replace`".into());
+                let note = "`copy` it, lend it with `with x = … { }`, or swap it out with `replace`";
+                if linear { d.hint(note) } else { d.put(e.at, "copy ", note) };
             } else if e.lends(self.w).is_some() {
-                self.say("E0212", e.at, format!("this call only lends its `{}`, so it cannot be given away", e.ty)).fix = Some("`copy` it".into());
+                let d = self.say("E0212", e.at, format!("this call only lends its `{}`, so it cannot be given away", e.ty));
+                if linear { d } else { d.put(e.at, "copy ", "`copy` it") };
             }
             return;
         };
@@ -833,11 +884,13 @@ impl Cx<'_> {
             }
             Origin::Owned { .. } => {
                 let name = self.locals[i].name.clone();
-                self.say("E0212", e.at, format!("`{name}` is a `{}`, which is not copied silently", e.ty)).fix = Some(format!("`move {name}` or `copy {name}`"));
+                let d = self.say("E0212", e.at, format!("`{name}` is a `{}`, which is not copied silently", e.ty)).put(e.at, "move ", format!("`move {name}`"));
+                if linear { d } else { d.put(e.at, "copy ", format!("`copy {name}`")) };
             }
             Origin::Ref { .. } => {
                 let name = self.locals[i].name.clone();
-                self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away")).fix = Some(format!("`copy {name}`, or take the parameter by `move`"));
+                let d = self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away")).hint("take the parameter by `move`");
+                if linear { d } else { d.put(e.at, "copy ", format!("`copy {name}`")) };
             }
         }
     }
@@ -847,7 +900,7 @@ impl Cx<'_> {
         for e in e.tails() {
             let passed_on = e.ty.is("maybe") && e.lends(self.w) == Some(true);
             if e.ty != Ty::Never && !passed_on && !matches!(e.kind, ExKind::MutRef(_) | ExKind::SomeRef(_) | ExKind::NoRef) {
-                self.say("E0210", e.at, "this function lends its result to be changed, so say so".into()).fix = Some("write `mut` in front".into());
+                self.say("E0210", e.at, "this function lends its result to be changed, so say so".into()).put(e.at, "mut ", "write `mut` in front");
             }
         }
     }
@@ -869,13 +922,14 @@ impl Cx<'_> {
                 let l = &self.locals[*i];
                 if let Origin::Owned { mutable: false } | Origin::Ref { mutable: false } = l.origin {
                     let (name, first) = (l.name.clone(), l.at);
-                    let fix = match l.origin {
-                        Origin::Owned { .. } => format!("declare it with `var {name}`"),
-                        Origin::Ref { .. } => format!("take it as `mut`: `{name}: mut …`, or `mut {name}` in a `with`, `for` or `match mut`"),
-                    };
+                    let (origin, start) = (l.origin, self.lets.get(&first.start).copied());
                     let d = self.say("E0205", e.at, format!("`{name}` cannot be changed"));
                     d.because.push((first, "it is declared here".into()));
-                    d.fix = Some(fix);
+                    match (origin, start) {
+                        (Origin::Owned { .. }, Some(start)) => d.fix(Fixer::Semantic, format!("declare it with `var {name}`"), vec![Edit::Replace(start, "var".into())]),
+                        (Origin::Owned { .. }, None) => d.hint(format!("declare it with `var {name}`")),
+                        (Origin::Ref { .. }, _) => d.hint(format!("take it as `mut`: `{name}: mut …`, or `mut {name}` in a `with`, `for` or `match mut`")),
+                    };
                 }
             }
             ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..) if e.lends(self.w) == Some(true) || e.ty.is("two") => {}
@@ -899,9 +953,16 @@ impl Cx<'_> {
             ExprKind::Bool(b) => ex(Ty::named("bool"), ExKind::Bool(*b)),
             ExprKind::Str(parts) => self.string(parts, at),
             ExprKind::Hole => {
-                let want = want.map_or("a value whose type is not fixed yet".into(), |w| format!("a `{w}`"));
-                let names: Vec<String> = self.scopes.iter().flatten().map(|(n, i)| format!("{n}: {}", self.locals[*i].ty)).collect();
-                self.bad("E0190", at, format!("this hole takes {want}; in scope: {}", names.join(", ")))
+                let takes = want.map_or("a value whose type is not fixed yet".into(), |w| format!("a `{w}`"));
+                let fits = |ty: &Ty| want.is_none_or(|w| self.fits(ty, w));
+                let names: Vec<String> = self.scopes.iter().flatten().map(|(n, i)| (n, &self.locals[*i].ty)).filter(|(_, ty)| fits(ty)).map(|(n, ty)| format!("`{n}: {ty}`")).collect();
+                let names = if names.is_empty() { "nothing in scope fits".into() } else { format!("in scope: {}", names.join(", ")) };
+                let mut types = Vec::new();
+                want.iter().for_each(|w| w.names(&mut types));
+                let because = types.iter().filter_map(|n| Some((*self.types.get(n)?, format!("`{n}` is defined here")))).collect();
+                let bad = self.bad("E0190", at, format!("this hole takes {takes}; {names}"));
+                self.diags.last_mut().unwrap().because = because;
+                bad
             }
             ExprKind::Name(n) => self.name(n, want, at),
             ExprKind::Field(base, name) => {
@@ -921,7 +982,7 @@ impl Cx<'_> {
                 }
             }
             ExprKind::Index(base, items) => self.index(base, items, at),
-            ExprKind::Call(callee, args) => self.call(callee, args, want, at, Marks { handled: false, wait: Wait::No }),
+            ExprKind::Call(callee, args) => self.call(callee, args, want, at, Marks { handled: false, wait: Wait::No, front: at }),
             ExprKind::Unary(op, inner) => self.unary(*op, e, inner, want, at),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, at),
             ExprKind::Catch(inner, name, body) => {
@@ -929,7 +990,7 @@ impl Cx<'_> {
                 let ExprKind::Call(callee, args) = &call.kind else {
                     return self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
                 };
-                let mut value = self.call(callee, args, want, call.at, Marks { handled: true, wait });
+                let mut value = self.call(callee, args, want, call.at, Marks { handled: true, wait, front: at });
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
                     self.own(&mut value, false);
                 }
@@ -987,7 +1048,7 @@ impl Cx<'_> {
                 let bool = Ty::named("bool");
                 if !self.in_audit {
                     let word = if *all { "all" } else { "any" };
-                    self.say("E0607", at, format!("`{word}` walks a range, so it stands in an `audit` clause only")).fix = Some("mark the clause `audit`, or write a loop".into());
+                    self.say("E0607", at, format!("`{word}` walks a range, so it stands in an `audit` clause only"));
                 }
                 let range = self.expr(range, None);
                 let ty = match &range.ty {
@@ -1023,7 +1084,7 @@ impl Cx<'_> {
                 Part::Expr(e) => {
                     let e = self.expr(e, None);
                     if !self.w.meets(&e.ty, "show", &self.generics) {
-                        self.say("E0113", e.at, format!("a `{}` cannot be shown", e.ty)).fix = Some("add `derives show` to its type".into());
+                        self.say("E0113", e.at, format!("a `{}` cannot be shown", e.ty)).hint("add `derives show` to its type");
                     }
                     self.need("alloc", at, "building this string");
                     out.push(e);
@@ -1040,7 +1101,7 @@ impl Cx<'_> {
     fn name(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Ex {
         if let Some(i) = self.find(n) {
             if self.moved_in.as_ref().is_some_and(|m| m.contains(&i)) {
-                self.say("E0214", at, format!("`{n}` was moved in, so it is gone when the function returns")).fix = Some("look at it on entry: `old(…)`".into());
+                self.say("E0214", at, format!("`{n}` was moved in, so it is gone when the function returns")).fix(Fixer::Semantic, "look at it on entry: `old(…)`", Edit::around(at, "old(", ")"));
             }
             return Ex { at, ty: self.locals[i].ty.clone(), kind: ExKind::Local(i) };
         }
@@ -1051,7 +1112,7 @@ impl Cx<'_> {
             return Ex { at, ty: want.unwrap().clone(), kind: ExKind::NoRef };
         }
         match self.constructor(n, want, at) {
-            Ok(Some((sig, make))) if sig.params.is_empty() => return self.through(&sig, make, vec![], &[], None, want, at, Marks { handled: false, wait: Wait::No }),
+            Ok(Some((sig, make))) if sig.params.is_empty() => return self.through(&sig, make, vec![], &[], None, want, at, Marks { handled: false, wait: Wait::No, front: at }),
             Ok(Some((sig, _))) => return self.bad("E0105", at, format!("`{n}` carries {} values: `{n}(…)`", sig.params.len())),
             Err(bad) => return bad,
             Ok(None) => {}
@@ -1071,9 +1132,8 @@ impl Cx<'_> {
         if LATER.contains(&n) {
             return self.bad("E0001", at, format!("not in 0.2: `{n}`"));
         }
-        let habit = HABITS.iter().find(|h| h.0 == n).map(|h| format!("here it is `{}`", h.1));
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
-        self.diags.last_mut().unwrap().fix = habit;
+        self.diags.last_mut().unwrap().habit(n);
         bad
     }
 
@@ -1188,7 +1248,7 @@ impl Cx<'_> {
                     Some(w) if op == UnOp::Try => Some(w.clone()),
                     _ => None,
                 };
-                let mut call = self.call(callee, args, hint.as_ref(), call.at, Marks { handled: true, wait });
+                let mut call = self.call(callee, args, hint.as_ref(), call.at, Marks { handled: true, wait, front: at });
                 if op == UnOp::Catch {
                     self.own(&mut call, false);
                     let error = self.error_of(&call);
@@ -1242,10 +1302,12 @@ impl Cx<'_> {
                 let ExprKind::Call(callee, args) = &call.kind else {
                     let tries = matches!(call.kind, ExprKind::Unary(UnOp::Try, _));
                     let bad = self.bad("E0702", inner.at, "`await` goes in front of one call that can pause".into());
-                    self.diags.last_mut().unwrap().fix = tries.then(|| "write `try await`, in this order".into());
+                    if let (true, ExprKind::Unary(_, rest)) = (tries, &call.kind) {
+                        self.diags.last_mut().unwrap().fix(Fixer::Mechanical, "write `try await`, in this order", vec![Edit::up_to(at, rest.at, "try await ")]);
+                    }
                     return bad;
                 };
-                self.call(callee, args, want, call.at, Marks { handled: false, wait })
+                self.call(callee, args, want, call.at, Marks { handled: false, wait, front: at })
             }
         }
     }
@@ -1279,7 +1341,8 @@ impl Cx<'_> {
                 BinOp::Add if ty.is("string") || ty.is("str") => Some("join text with \"{a}{b}\" or `append(mut a, b)`"),
                 _ => None,
             };
-            self.say("E0113", at, format!("a `{ty}` does not work with this operator")).fix = derive.map(String::from);
+            let d = self.say("E0113", at, format!("a `{ty}` does not work with this operator"));
+            derive.map(|note| d.hint(note));
         }
     }
 
@@ -1303,7 +1366,11 @@ impl Cx<'_> {
             let shift = matches!(op, BinOp::Shl | BinOp::Shr) && int_range(&b.ty).is_some();
             if !shift && !self.fits(&b.ty, &a.ty) && !self.fits(&a.ty, &b.ty) {
                 let (x, y) = (a.ty.clone(), b.ty.clone());
-                self.say("E0110", at, format!("the two sides differ: `{x}` and `{y}`")).fix = (is_number(&x) && is_number(&y)).then(|| format!("convert one side, as in `{x}(…)`"));
+                let d = self.say("E0110", at, format!("the two sides differ: `{x}` and `{y}`"));
+                if is_number(&x) && is_number(&y) {
+                    d.fix(Fixer::Semantic, format!("convert the right side: `{x}(…)`"), Edit::around(b.at, &format!("{x}("), ")"));
+                    d.fix(Fixer::Semantic, format!("convert the left side: `{y}(…)`"), Edit::around(a.at, &format!("{y}("), ")"));
+                }
                 return Ex { at, ty: Ty::Never, kind: ExKind::Bad };
             }
             (a, b)
@@ -1397,7 +1464,7 @@ impl Cx<'_> {
             if let ExprKind::Name(m) = &module.kind {
                 if self.find(m).is_none() && self.w.modules.contains(m) {
                     if !ALWAYS.contains(&m.as_str()) && !self.imports.contains(m) {
-                        self.say("E0101", module.at, format!("`{m}` is not imported")).fix = Some(format!("add `import {m}`"));
+                        self.say("E0101", module.at, format!("`{m}` is not imported")).fix(Fixer::Mechanical, format!("add `import {m}`"), vec![Edit::AddImport(m.clone())]);
                     }
                     return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
                         Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
@@ -1406,6 +1473,14 @@ impl Cx<'_> {
                 }
             }
             let bad = self.bad("E0105", name.at, format!("there are no methods; write `{}(…)` with the value as its first argument", name.text));
+            let rest = match args.first() {
+                None => Some(Edit::Replace(Span { start: module.at.end, end: at.end, ..name.at }, ")".into())),
+                Some(a) if !a.mutable && a.label.is_none() => Some(Edit::Replace(Span { start: module.at.end, end: a.value.at.start, ..name.at }, ", ".into())),
+                Some(_) => None,
+            };
+            if let Some(rest) = rest {
+                self.diags.last_mut().unwrap().fix(Fixer::Semantic, format!("write `{}(…)`", name.text), vec![Edit::before(module.at, &format!("{}(", name.text)), rest]);
+            }
             return bad;
         }
         let ExprKind::Name(n) = &head.kind else {
@@ -1535,7 +1610,7 @@ impl Cx<'_> {
                 fails.push(open);
             }
             if !marks.handled && !fails.is_empty() {
-                self.say("E0119", at, format!("`{name}` can fail")).fix = Some("put `try` in front, or handle it with `catch e { … }`".into());
+                self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
             }
         }
         call
@@ -1601,7 +1676,7 @@ impl Cx<'_> {
             };
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {
-                self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).fix = Some(format!("add `derives {b}` or an `impl {b} for {ty}`"));
+                self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(format!("add `derives {b}` or an `impl {b} for {ty}`"));
             }
             let class = self.w.class_in(&ty, &self.generics);
             if class == Class::View || (class == Class::Linear && !g.bounds.iter().any(|b| b.text() == "any")) {
@@ -1626,7 +1701,7 @@ impl Cx<'_> {
         }
         let pauses = needs.iter().any(|n| self.may_pause(n));
         match (pauses, marks.wait) {
-            (true, Wait::No) => self.say("E0701", at, format!("`{name}` can pause")).fix = Some("put `await` in front".into()),
+            (true, Wait::No) => drop(self.say("E0701", at, format!("`{name}` can pause")).put(at, "await ", "put `await` in front")),
             (false, Wait::Inside | Wait::Boxed) => drop(self.say("E0702", at, format!("`{name}` cannot pause, so it takes no `await`"))),
             (true, Wait::Boxed) => self.need("alloc", at, "`await box`"),
             (true, Wait::Inside) | (false, Wait::No) => {}
@@ -1658,7 +1733,7 @@ impl Cx<'_> {
             match (mode, a.mutable) {
                 (Mode::Mut, true) => self.writable(&e),
                 (Mode::Mut, false) if matches!(ty, Ty::Fn(_)) && matches!(e.kind, ExKind::Closure { .. }) => {}
-                (Mode::Mut, false) => self.say("E0210", e.at, format!("`{name}` changes this argument, so say so")).fix = Some("write `mut` in front".into()),
+                (Mode::Mut, false) => drop(self.say("E0210", e.at, format!("`{name}` changes this argument, so say so")).put(e.at, "mut ", "write `mut` in front")),
                 (Mode::Read | Mode::Move, true) => drop(self.say("E0211", e.at, format!("`{name}` does not change this argument, so it takes no `mut`"))),
                 (Mode::Move, false) => {
                     if e.ty != Ty::Never && self.w.class(&ty) != Class::View && e.ty != ty {
@@ -1667,7 +1742,8 @@ impl Cx<'_> {
                     self.own(&mut e, false);
                 }
                 (Mode::Read, false) if matches!(e.kind, ExKind::Move(_)) => {
-                    self.say("E0211", e.at, format!("`{name}` only reads this argument, so it takes no `move`"));
+                    let ExKind::Move(inner) = &e.kind else { unreachable!() };
+                    self.say("E0211", e.at, format!("`{name}` only reads this argument, so it takes no `move`")).fix(Fixer::Semantic, "leave the `move` out", vec![Edit::up_to(e.at, inner.at, "")]);
                 }
                 (Mode::Read, false) => {}
             }
@@ -1675,7 +1751,7 @@ impl Cx<'_> {
             out.push((*mode, e));
         }
         if !marks.handled && !fails.is_empty() {
-            self.say("E0119", at, format!("`{name}` can fail")).fix = Some("put `try` in front, or handle it with `catch e { … }`".into());
+            self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
         let ty = ret.with(&solved);
         let ty = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ty) } else { ty };
@@ -1707,7 +1783,7 @@ impl Cx<'_> {
     /// A frame of unknown size cannot lie inside the caller's.
     fn unsized_frame(&mut self, call: &Ex, why: &str) {
         if matches!(call.kind, ExKind::Call { wait: Wait::Inside, .. }) {
-            self.say("E0703", call.at, format!("{why}, so the size of its frame is not known")).fix = Some("write `await box`".into());
+            self.say("E0703", call.at, format!("{why}, so the size of its frame is not known")).put(call.at, "box ", "write `await box`");
         }
     }
 
@@ -2000,6 +2076,14 @@ fn binds(p: &Pat) -> Vec<usize> {
     };
     out.sort();
     out
+}
+
+/// The `e` in `Err(e)`, with the whole of it.
+fn err_of(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match &e.kind {
+        ExprKind::Call(f, args) if matches!(&f.kind, ExprKind::Name(n) if n == "Err") && args.len() == 1 => Some((e, &args[0].value)),
+        _ => None,
+    }
 }
 
 /// A literal has no type of its own until something asks for one.

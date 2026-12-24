@@ -29,6 +29,17 @@ pub struct Type {
     pub kind: TypeKind,
 }
 
+impl Type {
+    /// Without its arguments.
+    pub fn name(&self) -> String {
+        match &self.kind {
+            TypeKind::Path(parts, _) => parts.join("."),
+            TypeKind::Int(n) => n.to_string(),
+            TypeKind::Fn(_) => "fn".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum TypeKind {
     Path(Vec<String>, Vec<Type>),
@@ -131,6 +142,8 @@ pub enum FnKind {
 
 #[derive(Debug)]
 pub struct FnDef {
+    /// Without `pub`, and without what kind of function it is.
+    pub at: Span,
     pub kind: FnKind,
     pub head: Head,
     pub clauses: Vec<Clause>,
@@ -146,6 +159,8 @@ pub struct Head {
     pub ret: Option<Ret>,
     pub fails: Vec<Path>,
     pub needs: Vec<Path>,
+    /// From the word `needs` to its closing brace.
+    pub needs_at: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +172,8 @@ pub struct Param {
 
 #[derive(Clone, Debug)]
 pub struct Ret {
+    /// Up to where `from` stands or would stand.
+    pub at: Span,
     pub mutable: bool,
     pub ty: Type,
     /// `t?`: may return nothing.

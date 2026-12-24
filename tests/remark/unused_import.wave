@@ -1,0 +1,5 @@
+// unused nothing is read from a file
+import fs
+import term
+
+fn f() needs { io.term } { term.print("x") }

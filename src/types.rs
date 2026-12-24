@@ -1,7 +1,7 @@
 //! Types, signatures and what the file declares. Bodies are not looked at here.
 
 use crate::ast::*;
-use crate::diag::Diag;
+use crate::diag::{Class as Fixer, Diag, Edit};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -291,7 +291,7 @@ impl World {
         for t in defs.iter().filter(|t| t.kind != Kind::Linear && endless.is_empty()) {
             if let Some(part) = self.parts(&t.name.text).into_iter().find(|p| self.class(p) == Class::Linear) {
                 let mut d = Diag::new("E0406", t.name.at, format!("`{}` holds a `{part}`, which must be used up, so it must itself be declared `linear`", t.name.text));
-                d.fix = Some(format!("`type {} = linear …`", t.name.text));
+                d.hint(format!("`type {} = linear …`", t.name.text));
                 diags.push(d);
             }
         }
@@ -430,7 +430,10 @@ impl World {
                 } else if let Some(info) = self.types.get(&name) {
                     info.generics.len()
                 } else {
-                    diags.push(Diag::new("E0101", t.at, format!("there is no type `{name}`")));
+                    let word = Span { end: t.at.start + name.len(), ..t.at };
+                    let mut d = Diag::new("E0101", word, format!("there is no type `{name}`"));
+                    d.habit(&name);
+                    diags.push(d);
                     return Ty::Never;
                 };
                 if arity != args.len() {
@@ -484,7 +487,15 @@ impl World {
         }
         let from: Vec<Name> = h.ret.as_ref().map_or_else(Vec::new, |r| r.from.clone());
         if from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
-            diags.push(Diag::new("E0301", h.name.at, format!("`{}` returns a reference, so it must say `from` which parameter", h.name.text)));
+            let mut d = Diag::new("E0301", h.name.at, format!("`{}` returns a reference, so it must say `from` which parameter", h.name.text));
+            // What is moved in dies with the call, and a small value has no part to point at.
+            let could = |p: &&(String, Mode, Ty)| p.1 != Mode::Move && self.class(&p.2) != Class::Copy && (p.1 == Mode::Mut || !matches!(lends, Some((true, _))));
+            let could: Vec<_> = params.iter().filter(could).collect();
+            let class = if could.len() == 1 { Fixer::Mechanical } else { Fixer::Semantic };
+            for (name, ..) in could {
+                d.fix(class, format!("write `from {name}` after the result's type"), vec![Edit::after(h.ret.as_ref().unwrap().at, &format!(" from {name}"))]);
+            }
+            diags.push(d);
         }
         for name in &from {
             match h.params.iter().find(|p| p.name.text == name.text) {
@@ -701,6 +712,20 @@ impl Ty {
 
     pub fn is(&self, name: &str) -> bool {
         matches!(self, Ty::Named(n, _) if n == name)
+    }
+
+    /// The names of the types it is made of, each once.
+    pub fn names(&self, out: &mut Vec<String>) {
+        match self {
+            Ty::Named(n, args) => {
+                if !out.contains(n) {
+                    out.push(n.clone());
+                }
+                args.iter().for_each(|a| a.names(out));
+            }
+            Ty::Fn(f) => f.params.iter().map(|p| &p.1).chain([&f.ret]).for_each(|t| t.names(out)),
+            Ty::Param(_) | Ty::Int(_) | Ty::Never => {}
+        }
     }
 
     /// A `move fn`: it is called exactly once, on every path.

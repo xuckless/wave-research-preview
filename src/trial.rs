@@ -31,7 +31,7 @@ fn pure(f: &Func) -> bool {
 fn seed(f: &Func) -> u64 {
     let clauses: Vec<&Ex> = f.clauses().collect();
     let text = format!("{:?}{clauses:?}{:?}", f.sig, f.body);
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    crate::defs::number(&text)
 }
 
 fn remark(f: &Func, word: &'static str, at: Span, why: String) -> Diag {
@@ -84,7 +84,9 @@ fn trapped(w: &World, f: &Func, call: String, t: &Trap) -> Diag {
     if f.sig.params.iter().all(|p| p.1 != Mode::Mut && literal(w, &p.2)) && w.meets(&f.sig.ret, "eq", &f.sig.generics) && !f.sig.ret.is("unit") {
         fix += &format!("; then add `example {call} == ?`");
     }
-    Diag { def: f.name.clone(), because, fix: Some(fix), ..Diag::new("E0614", f.at, message) }
+    let mut d = Diag { def: f.name.clone(), because, ..Diag::new("E0614", f.at, message) };
+    d.hint(fix);
+    d
 }
 
 /// Whether every value of the type can be written down in an `example`.

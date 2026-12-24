@@ -1,0 +1,6 @@
+// E0002 `var` says that it changes
+fn f() -> i64 needs {} {
+    let mut n = 1
+    n += 1
+    n
+}
