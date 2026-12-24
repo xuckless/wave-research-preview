@@ -487,12 +487,15 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/directories", "/lost", &[], "! not_found\n", 0),
     ("tests/run/directories", "/B.txt", &[], "! io_failed(20)\n", 0),
     ("tests/run/directories", "/shut", &[], "! denied\n", 0),
+    // `raw` is no text and `shut` cannot be opened, which the exit code tells.
+    ("examples/largest", "", &["2"], "30 ROOT/inner/a.txt\n20 ROOT/B.txt\n", 1),
+    ("examples/largest", "/inner", &["9"], "30 ROOT/inner/a.txt\n", 0),
 ];
 
 #[test]
 fn real_directories_are_read_alike() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let built = ["tests/run/directories"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
+    let built = ["tests/run/directories", "examples/largest"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
     // A socket's path must be short, so this is not in the folder for the built programs.
     let root = std::env::temp_dir().join(format!("wave-{}", std::process::id()));
     let shut = |mode| std::fs::set_permissions(root.join("shut"), std::fs::Permissions::from_mode(mode)).unwrap();

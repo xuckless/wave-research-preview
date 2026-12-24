@@ -1,0 +1,63 @@
+// Prints the largest text files under a directory, the largest first.
+import fs
+import term
+
+type sized = struct { path: string, size: i64 }
+
+fn is_before(a: sized, b: sized) -> bool needs {}
+    example is_before(sized(path: "b", size: 2), sized(path: "a", size: 1))
+    example is_before(sized(path: "a", size: 1), sized(path: "b", size: 1))
+{
+    a.size > b.size or (a.size == b.size and a.path < b.path)
+}
+
+fn size_of(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    len(try await fs.read_all(mut f))
+}
+
+// Every text file under `root`. Links are not followed, so the walk ends even where they form a loop. What cannot be
+// read is counted in `missed` and does not stop the rest.
+fn sizes(root: str, missed: mut i64) -> vec[sized] needs { suspend, io.fs.read, io.term, alloc } {
+    var found = vec.new[sized]()
+    var todo = vec.new[string]()
+    push(mut todo, copy root)
+    while len(todo) > 0 {
+        let at = pop(mut todo)
+        let entries = await fs.list(at) catch e {
+            term.print_error("{at}: {e}")
+            missed += 1
+            continue
+        }
+        for entry in entries {
+            match entry.kind {
+                directory => push(mut todo, "{at}/{entry.name}"),
+                symlink | special => { },
+                regular => {
+                    let path = "{at}/{entry.name}"
+                    let size = await size_of(path) catch e {
+                        term.print_error("{path}: {e}")
+                        missed += 1
+                        continue
+                    }
+                    push(mut found, sized(path: move path, size: size))
+                },
+            }
+        }
+    }
+    found
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let limit = if len(args) == 3 { unwrap_or(parse_i64(args[2]), 0) } else { 0 }
+    if limit <= 0 {
+        term.print_error("usage: largest <directory> <how many>")
+        return 2
+    }
+    var missed = 0
+    var found = await sizes(args[1], mut missed)
+    sort_by(mut found, fn(a: sized, b: sized) { is_before(a, b) })
+    for f in found[0..min(limit, len(found))] { term.print("{f.size} {f.path}") }
+    if missed > 0 { 1 } else { 0 }
+}
