@@ -328,6 +328,11 @@ impl World {
         self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("file"))).collect()))
     }
 
+    /// Whether a `Copy` type has an array inside. A slice of that must point at the original, so reading it lends it.
+    pub fn holds_array(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(n, args) if n == "array" || n != "handle" && args.iter().chain(&self.parts(n)).any(|t| self.holds_array(t)))
+    }
+
     pub fn class(&self, ty: &Ty) -> Class {
         self.class_within(ty, &mut Vec::new())
     }

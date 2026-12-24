@@ -433,6 +433,7 @@ impl Cx<'_> {
                 let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
                 let origin = match value.lends(self.w) {
                     Some(m) => Origin::Ref { mutable: m && *mutable },
+                    None if self.w.class(&ty) == Class::View => Origin::Ref { mutable: false },
                     None => Origin::Owned { mutable: *mutable },
                 };
                 StKind::Let(self.declare(name, ty, origin), value)

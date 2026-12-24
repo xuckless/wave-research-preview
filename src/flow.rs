@@ -132,6 +132,11 @@ impl Walk<'_> {
         self.w.class_in(ty, self.generics)
     }
 
+    /// Whether reading a value takes a copy, which holds nothing.
+    fn copied(&self, ty: &Ty) -> bool {
+        self.class(ty) == Class::Copy && !self.w.holds_array(ty)
+    }
+
     fn lends(&self) -> bool {
         self.sig.is_some_and(|s| s.lends.is_some()) && self.bodies.len() == 1
     }
@@ -222,19 +227,18 @@ impl Walk<'_> {
                 self.touch(&p, if mutable { Access::Change } else { Access::Read }, e.at);
                 vec![Root::Place(p, mutable)]
             }
-            None => {
-                let roots = self.value(e, true);
-                self.unnamed(e, roots)
-            }
+            None => self.value(e, true),
         }
     }
 
-    /// Adds the temporary that `e` itself makes. Literals and constants live forever, and copies have no owner.
+    /// Adds the temporary that `e` itself makes. Literals and constants live forever, copies have no owner, and what is
+    /// made of other expressions has the temporaries of those.
     fn unnamed(&mut self, e: &Ex, roots: Vec<Root>) -> Vec<Root> {
         let class = self.class(&e.ty);
-        let owned = matches!(class, Class::Owned | Class::Linear) && e.lends(self.w).is_none();
-        let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad);
-        if !owned || forever || !roots.is_empty() {
+        let owned = class != Class::View && !self.copied(&e.ty) && e.lends(self.w).is_none();
+        let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad | ExKind::NoRef | ExKind::SomeRef(_) | ExKind::MutRef(_));
+        let made_of_others = matches!(e.kind, ExKind::Field(..) | ExKind::Index(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..));
+        if !owned || forever || made_of_others || !roots.is_empty() {
             return roots;
         }
         if class == Class::Linear {
@@ -257,6 +261,11 @@ impl Walk<'_> {
             self.touch(&p, Access::Read, e.at);
             return if reference { vec![Root::Place(p, false)] } else { vec![] };
         }
+        let roots = self.parts(e, lend, reference);
+        if lend { self.unnamed(e, roots) } else { roots }
+    }
+
+    fn parts(&mut self, e: &Ex, lend: bool, reference: bool) -> Vec<Root> {
         match &e.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
             ExKind::Local(_) => unreachable!("a local is a place"),
@@ -306,7 +315,7 @@ impl Walk<'_> {
             }
             ExKind::Binary(_, a, b) | ExKind::Range(a, b) => {
                 let mark = self.holds.len();
-                let roots = self.value(a, self.class(&a.ty) != Class::Copy);
+                let roots = self.value(a, !self.copied(&a.ty));
                 self.hold(&roots, a.at);
                 self.value(b, false);
                 self.holds.truncate(mark);
@@ -367,7 +376,7 @@ impl Walk<'_> {
                 let mark = self.holds.len();
                 let held = match mode {
                     Mode::Move => self.value(value, false),
-                    _ if self.class(&value.ty) == Class::Copy && *mode == Mode::Read => self.value(value, false),
+                    _ if self.copied(&value.ty) && *mode == Mode::Read => self.value(value, false),
                     _ => self.lent(value, *mode == Mode::Mut),
                 };
                 self.hold(&held, value.at);
@@ -452,7 +461,7 @@ impl Walk<'_> {
         let (mark, pending) = (self.holds.len(), self.pending.len());
         let mut roots: Vec<Vec<Root>> = Vec::new();
         let waits = |cx: &Self, mode: Mode, e: &Ex| match mode {
-            Mode::Read => cx.place(e).filter(|_| cx.class(&e.ty) != Class::Copy),
+            Mode::Read => cx.place(e).filter(|_| !cx.copied(&e.ty)),
             Mode::Mut => cx.place(e),
             Mode::Move => None,
         };
@@ -467,8 +476,7 @@ impl Walk<'_> {
                 }
                 vec![]
             } else {
-                let found = self.value(e, self.class(&e.ty) != Class::Copy);
-                let found = self.unnamed(e, found);
+                let found = self.value(e, !self.copied(&e.ty));
                 self.hold(&found, e.at);
                 found
             });

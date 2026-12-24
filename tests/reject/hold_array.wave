@@ -1,0 +1,4 @@
+// E0312 an array passes as a slice, which points into it.
+fn change(a: slice[i64], b: mut array[i64, 2]) needs {} { b[0] = a[1] }
+
+fn twice(a: mut array[i64, 2]) needs {} { change(a, mut a) }

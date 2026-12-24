@@ -85,3 +85,21 @@ fn pass_on[t: any](a: move t) -> t needs {} { a }
 fn ring(v: mut vec[string]) needs { alloc } {
     with mut a, mut b = pair(mut v, 0, 1) { append(mut a, b) } else { }
 }
+
+fn head(a: array[i64, 3]) -> slice[i64] from a needs {} { a[0..2] }
+
+test "an array is lent like any list" {
+    assert sum([1, 2, 3]) == 6
+    let a = [4, 5, 6]
+    let h = head(a)
+    assert h[1] == 5 and len(h) == 2
+}
+
+fn or_else(s: str, other: str) -> str from s, other needs {} {
+    let word: str = "none"
+    if len(s) > 0 { s } else if len(other) > 0 { other } else { word }
+}
+
+test "a literal outlives everything" {
+    assert or_else("", "") == "none"
+}

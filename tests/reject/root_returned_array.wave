@@ -1,0 +1,2 @@
+// E0303 an array written here ends with the function.
+fn some_numbers(a: slice[i64]) -> slice[i64] from a needs {} { [1, 2, 3] }
