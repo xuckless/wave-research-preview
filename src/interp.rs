@@ -1014,7 +1014,9 @@ impl<'a> Interp<'a> {
             StKind::Let(i, e) => {
                 let v = self.reach(e)?;
                 self.fits(&v, e.at)?;
-                let reference = matches!(v, Value::Ref(_)) && self.w.class(&e.ty) == Class::View || e.lends(self.w).is_some();
+                // A whole value that is not moved is named where it is.
+                let named = Self::is_place(e) && self.w.class(&e.ty) >= Class::Owned;
+                let reference = matches!(v, Value::Ref(_)) && self.w.class(&e.ty) == Class::View || e.lends(self.w).is_some() || named;
                 self.slots[self.base + i] = Some(if reference { v } else { self.own(v) });
                 if reference {
                     // It may point at a literal, which has to live on.

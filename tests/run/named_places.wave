@@ -1,0 +1,59 @@
+// `let` of something inside another value names it in place, without a copy.
+type person = struct { name: string, tags: vec[string] } derives eq, show
+
+fn first_tag(p: person) -> str from p needs {} {
+    let tags = p.tags
+    let tag: str = tags[0]
+    trim(tag)
+}
+
+fn longest(names: vec[string]) -> i64 needs {} {
+    var most = 0
+    for i in 0..len(names) {
+        let name = names[i]
+        most = max(most, len(name))
+    }
+    most
+}
+
+fn made() -> person needs { alloc } {
+    var tags = vec.new[string]()
+    push(mut tags, " a ")
+    push(mut tags, "bcd")
+    person(name: "Ann", tags: move tags)
+}
+
+test "fields and elements" {
+    var p = made()
+    {
+        let name = p.name
+        let same: str = p.name
+        assert name == "Ann" and same == name
+        assert len(p.tags) == 2
+    }
+    append(mut p.name, "a")
+    assert p.name == "Anna"
+    assert first_tag(p) == "a"
+    assert longest(p.tags) == 3
+}
+
+test "a view of a whole variable" {
+    var text = "one two"
+    var v = vec.new[i64]()
+    push(mut v, 3)
+    {
+        let s: str = text
+        let w: slice[i64] = v
+        assert len(s) == 7 and w[0] == 3 and len(text) == 7
+    }
+    append(mut text, "!")
+    push(mut v, 4)
+    assert text == "one two!" and len(v) == 2
+}
+
+test "a copy is another value" {
+    var p = made()
+    let old = copy p.name
+    append(mut p.name, "x")
+    assert old == "Ann" and p.name == "Annx"
+}

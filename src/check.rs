@@ -581,7 +581,11 @@ impl Cx<'_> {
                     }
                     None => self.expr(value, None),
                 };
-                if value.lends(self.w).is_none() {
+                let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
+                // What lies inside another value is named where it is. A whole variable might be meant to move, so that is written.
+                let inside = !mutable && matches!(value.kind, ExKind::Field(..) | ExKind::Index(..)) && self.w.class(&value.ty) >= Class::Owned;
+                let view = self.w.class(&ty) == Class::View;
+                if value.lends(self.w).is_none() && !inside && !view {
                     self.own(&mut value, false);
                 }
                 self.present(&value);
@@ -589,11 +593,10 @@ impl Cx<'_> {
                     let how = if value.ty.is("unit") { "this gives nothing to name" } else { "this can only be opened by `with` or `for`" };
                     self.say("E0114", value.at, how.into());
                 }
-                let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
                 let origin = match value.lends(self.w) {
                     _ if ty.runs_once() => Origin::Owned { mutable: *mutable },
                     Some(m) => Origin::Ref { mutable: m && *mutable },
-                    None if self.w.class(&ty) == Class::View => Origin::Ref { mutable: false },
+                    None if view || inside => Origin::Ref { mutable: false },
                     None => Origin::Owned { mutable: *mutable },
                 };
                 StKind::Let(self.declare(name, ty, origin), value)

@@ -1,0 +1,6 @@
+// E0303 nothing holds the text that s would look into
+fn made() -> string needs { alloc } { "{1}" }
+fn f() -> i64 needs { alloc } {
+    let s: str = made()
+    len(s)
+}

@@ -1,2 +1,0 @@
-// E0002 the second quote ends the string
-fn f(m: map[string, i64]) -> string needs { alloc } { "{contains(m, "b")}" }

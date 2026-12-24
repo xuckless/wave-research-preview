@@ -1,0 +1,7 @@
+// E0303 the person is gone at the end of the statement
+type person = struct { name: string }
+fn made() -> person needs {} { person(name: "Ann") }
+fn f() -> i64 needs {} {
+    let name = made().name
+    len(name)
+}

@@ -1,0 +1,5 @@
+// E0212 a var owns what it holds
+fn f(v: vec[string]) needs { alloc } {
+    var s = v[0]
+    append(mut s, "x")
+}

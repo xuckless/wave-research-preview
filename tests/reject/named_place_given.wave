@@ -1,0 +1,6 @@
+// E0212 name is still part of p
+type person = struct { name: string }
+fn f(p: person, out: mut vec[string]) needs { alloc } {
+    let name = p.name
+    push(mut out, name)
+}

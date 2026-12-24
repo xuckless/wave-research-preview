@@ -1,0 +1,7 @@
+// E0312 name is part of p, so p may not change while it is there
+type person = struct { name: string }
+fn f(p: mut person) -> i64 needs { alloc } {
+    let name = p.name
+    append(mut p.name, "x")
+    len(name)
+}

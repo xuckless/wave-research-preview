@@ -82,6 +82,7 @@ Safety rests on one fact: a reference never outlives the construct that holds it
 
 - Every value has one owner: a local, a field or a container slot.
 - `let` binds an immutable local and `var` a mutable one. Shadowing is an error.
+- A `let` of something inside another value, `let name = p.name` or `let s = v[0]`, names it where it is. Its owner can be read and not changed until the block ends. A `var` owns what it holds, so it takes `copy`. A whole variable is given with `move` or `copy`, because either could be meant.
 - Assignment and `move` transfer ownership. The source is dead afterwards, tracked by definite initialisation inside the function.
 - Types declared `copy` (scalars, ids, handles, small plain structs) duplicate on use. Everything else needs `copy x`.
 - There are no partial moves. Destructure the whole value with `let pair(a, b) = move p`, or swap one field out with `replace(mut p.a, new)`.
@@ -117,7 +118,7 @@ Every second-class value has roots: the variables it may refer into. Whatever co
 
 Roots follow from the expression's shape:
 
-- A place, a slice `s[a..b]` or a converted `string` has the root of its variable.
+- A place, a slice `s[a..b]` or a converted `string` has the root of its variable. So `let name = p.name` and `let s: str = text` name what is there, without a copy.
 - A call has the roots of the arguments named in its `from` clause, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
 - A closure has the roots of its captures.
 - A block, `if`, `match` or `catch` has the roots of every arm.
