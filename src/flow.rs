@@ -1032,7 +1032,7 @@ impl<'a> Walk<'a> {
         let differ = self.scopes.iter().flat_map(|s| &s.locals).filter(|i| a[**i].is_some() != b[**i].is_some()).map(|i| (*i, a[*i].or(b[*i]).unwrap())).collect::<Vec<_>>();
         for (i, moved) in differ {
             let name = self.locals[i].name.clone();
-            self.say("E0207", at, format!("`{name}` is moved on one path to here and not on the other"), vec![(moved, "it is moved here".into())], Some("move it on both paths, or on neither"));
+            self.say("E0207", at, format!("`{name}` is moved on one path to here and not on the other"), vec![(moved, "it is moved here".into())], Some("move it on both paths, or on neither: `_ = move x` lets go of it, and `copy x` leaves it here"));
             self.state.as_mut().unwrap().moved[i] = Some(moved);
         }
         if let Some(yielded) = once {

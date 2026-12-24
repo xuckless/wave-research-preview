@@ -1813,7 +1813,13 @@ impl Cx<'_> {
         }
         for g in &sig.generics {
             let Some(ty) = solved.get(&format!("${}", g.name.text)).cloned() else {
-                return self.bad("E0116", at, format!("nothing here decides `{}`; write it: `{name}[…](…)`", g.name.text));
+                let how = match &make {
+                    Make::Variant(_) => format!("give the variable a type: `let x: {} = {name}{}`", sig.ret, if sig.params.is_empty() { "" } else { "(…)" }),
+                    // Without an argument its module is written in front.
+                    Make::Fn(m) if !m.is_empty() && sig.params.is_empty() => format!("write it: `{m}.{name}[…]()`"),
+                    Make::Fn(_) | Make::Method(_) | Make::Struct => format!("write it: `{name}[…](…)`"),
+                };
+                return self.bad("E0116", at, format!("nothing here decides `{}`; {how}", g.name.text));
             };
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {

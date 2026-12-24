@@ -53,6 +53,7 @@ fn errors_show_the_line_and_its_repair() {
         ("arm_statement", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("arm_assignment", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("semicolon", &["    > fn f(a: i64) -> i64 needs {} { let b = a"]),
+        ("move_one_path", &["    fix: move it on both paths, or on neither: `_ = move x` lets go of it, and `copy x` leaves it here"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
@@ -66,7 +67,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
