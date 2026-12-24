@@ -273,7 +273,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`.
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
-- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed. Floats do not derive `eq`, `hash` or `order`.
+- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
 - `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
 - `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
 - `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.
@@ -1259,7 +1259,7 @@ Source code names no vector instructions. The compiler shapes loops so that Clan
 | x86-64, opt in | `x86-64-v4` | 512-bit AVX-512, on 25% of them |
 | x86-64, opt in | `x86-64` | 128-bit SSE2, for old machines |
 
-The program checks the processor at startup and exits with a clear message if it lacks the target's instructions. A build may name several x86 targets. Loops are then compiled once for each, and the choice is made once at startup. Matrix units and GPUs are reached through FFI packages.
+The program checks the processor at startup and exits with a clear message if it lacks the target's instructions. A build may name several x86 targets: `wave build --cpu x86-64-v3,x86-64-v4` does, and in a package `cpu` in `wave.toml`. The whole program is then compiled once for each, and a small start that every x86-64 processor can run chooses once. `facts` measures the default target of the machine it runs on. Matrix units and GPUs are reached through FFI packages.
 
 Some code does not vectorise: pointer and id chasing, hash probes, sorting with branches, and loops where each step needs the last one's result.
 
