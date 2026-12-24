@@ -1,0 +1,2 @@
+// E0201 a user type cannot hold a view either
+fn f(v: vec[slice[i64]]) needs {} { }

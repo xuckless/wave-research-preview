@@ -76,9 +76,55 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).push(x);
             Value::Unit
         }
-        ("vec", "pop") => match cx.whole_list(&place(0)).pop() {
+        ("buf", "new") => match index_of(&args[0]) {
+            n @ 0.. => Value::Buf(vec![], n as usize),
+            n => return cx.trap(at, format!("a `buf` cannot hold {n} values")),
+        },
+        ("buf", "push") => {
+            let x = own(cx, 1);
+            match cx.at_mut(&place(0)) {
+                Value::Buf(v, cap) if v.len() < *cap => v.push(x),
+                Value::Buf(_, cap) => {
+                    let message = format!("`push` on a full `buf` of {cap}");
+                    return cx.trap(at, message);
+                }
+                _ => unreachable!("a buf was asked for"),
+            }
+            Value::Unit
+        }
+        ("buf", "cap") => match own(cx, 0) {
+            Value::Buf(_, cap) => whole(cap as i128),
+            _ => unreachable!("a buf was asked for"),
+        },
+        ("vec" | "buf" | "store" | "pool" | "array", "drain") => {
+            let all = match own(cx, 0) {
+                Value::List(vs) | Value::Buf(vs, _) => vs,
+                Value::Pool(vs) => vs.into_iter().filter_map(|s| s.1).collect(),
+                _ => unreachable!("a container was asked for"),
+            };
+            for x in all {
+                let _ = cx.apply(&args[1], vec![x])?;
+            }
+            Value::Unit
+        }
+        ("slice", "split") => {
+            let (p, len, k) = (place(0), cx.items(&args[0]).len(), index_of(&args[1]));
+            if k < 0 || k > len as i128 {
+                return cx.trap(at, format!("{k} does not split a length of {len}"));
+            }
+            Value::Two(p.then(Step::Slice(0, k as usize)), p.then(Step::Slice(k as usize, len)))
+        }
+        ("slice", "chunks") => {
+            let (p, len, k) = (place(0), cx.items(&args[0]).len(), index_of(&args[1]));
+            if k <= 0 {
+                return cx.trap(at, format!("chunks of {k}"));
+            }
+            let from = (0..len).step_by(usize::try_from(k).unwrap());
+            Value::List(from.map(|i| Value::Ref(p.then(Step::Slice(i, len.min(i + k as usize))))).collect())
+        }
+        ("vec" | "buf", "pop") => match cx.whole_list(&place(0)).pop() {
             Some(v) => v,
-            None => return cx.trap(at, "`pop` on an empty vec".into()),
+            None => return cx.trap(at, format!("`pop` on an empty {module}")),
         },
         ("vec", "insert_at" | "remove_at") => {
             let (i, x) = (index_of(&args[1]), args.get(2).map(|v| cx.own(v.clone())));
@@ -100,8 +146,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).clear();
             Value::Unit
         }
-        ("slice" | "store" | "array", "len") => whole(cx.items(&args[0]).len() as i128),
-        ("slice", "swap") => {
+        ("slice" | "store" | "array" | "buf", "len") => whole(cx.items(&args[0]).len() as i128),
+        ("slice" | "buf", "swap") => {
             let len = cx.items(&args[0]).len();
             let (i, j) = (index_of(&args[1]), index_of(&args[2]));
             if let Some(bad) = [i, j].into_iter().find(|i| *i < 0 || *i >= len as i128) {
@@ -147,7 +193,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let products: Run<Vec<Value>> = a.iter().zip(&b).map(|(x, y)| cx.binary(BinOp::Mul, x, y, at)).collect();
             cx.add_up(products?, e)?
         }
-        ("slice" | "pool", "pair") => {
+        ("slice" | "pool" | "buf", "pair") => {
             let p = place(0);
             match (cx.element(&p, &args[1], at)?, cx.element(&p, &args[2], at)?) {
                 (Some(a), Some(b)) if a == b => Value::Nothing,
@@ -353,7 +399,7 @@ impl Interp<'_> {
 
     fn whole_list(&mut self, p: &Place) -> &mut Vec<Value> {
         match self.at_mut(p) {
-            Value::List(v) => v,
+            Value::List(v) | Value::Buf(v, _) => v,
             _ => unreachable!("a vec was asked for"),
         }
     }

@@ -25,7 +25,7 @@ fn report(wrong: Vec<String>) {
 }
 
 /// Examples that use what the spec lists under "Later". They must be refused by name.
-const LATER: &[&str] = &["blink", "client", "echo", "hashmap"];
+const LATER: &[&str] = &["blink", "client", "echo"];
 
 fn is_later(p: &Path) -> bool {
     p.parent().unwrap().ends_with("examples") && LATER.contains(&p.file_stem().unwrap().to_str().unwrap())

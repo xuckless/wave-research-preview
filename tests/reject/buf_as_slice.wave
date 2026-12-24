@@ -1,0 +1,3 @@
+// E0110 only vec passes as a slice unasked
+fn f(b: buf[i64]) -> i64 needs {} { g(b) }
+fn g(v: slice[i64]) -> i64 needs {} { len(v) }

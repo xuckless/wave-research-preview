@@ -1,0 +1,2 @@
+// E0114 only with opens two halves
+fn f(v: mut vec[i64]) needs {} { let h = split(mut v, 1) }

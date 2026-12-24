@@ -1,0 +1,2 @@
+// E0312 the piece is part of v
+fn f(v: mut vec[i64]) needs {} { for mut c in chunks(mut v, 2) { c[0] = v[0] } }

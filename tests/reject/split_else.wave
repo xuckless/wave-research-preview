@@ -1,0 +1,2 @@
+// E0114 the halves are always there
+fn f(v: mut vec[i64]) needs {} { with mut a, mut b = split(mut v, 1) { } else { } }

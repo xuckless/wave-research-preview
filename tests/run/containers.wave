@@ -1,0 +1,121 @@
+// `split`, `chunks`, `buf`, and `drain` for what must be used up.
+import fs
+
+fn merge_sort(v: mut slice[i64]) needs { alloc } {
+    if len(v) < 2 { return }
+    let half = len(v) / 2
+    with mut a, mut b = split(mut v, half) {
+        merge_sort(mut a)
+        merge_sort(mut b)
+    }
+    var out = vec.new[i64]()
+    var i = 0
+    var j = half
+    while len(out) < len(v) {
+        if j == len(v) or i < half and v[i] <= v[j] {
+            push(mut out, v[i])
+            i += 1
+        } else {
+            push(mut out, v[j])
+            j += 1
+        }
+    }
+    for k in 0..len(v) { v[k] = out[k] }
+}
+
+fn numbers(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    for i in 0..n { push(mut v, i * 7 % 10) }
+    v
+}
+
+test "split gives two halves" {
+    var v = numbers(10)
+    merge_sort(mut v)
+    assert "{v}" == "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]"
+    with mut a, mut b = split(mut v, 0) { assert len(a) == 0 and len(b) == 10 }
+    with mut a, mut b = split(mut v[2..6], 1) {
+        a[0] = b[2]
+        swap(mut b, 0, 1)
+        with mut c, mut d = split(mut b, 2) { d[0] = c[0] }
+    }
+    assert "{v}" == "[0, 1, 5, 4, 3, 4, 6, 7, 8, 9]"
+}
+
+test "chunks are apart" {
+    var v = numbers(7)
+    var sizes = ""
+    for mut c in chunks(mut v, 3) {
+        append(mut sizes, "{len(c)}")
+        c[0] = 0
+        for mut x in c { x += 1 }
+    }
+    assert sizes == "331" and "{v}" == "[1, 8, 5, 1, 9, 6, 1]"
+}
+
+test "a buf is as long as it was made" {
+    var b = buf.new[string](3)
+    assert len(b) == 0 and cap(b) == 3
+    push(mut b, "x")
+    push(mut b, "y")
+    b[0] = "z"
+    swap(mut b, 0, 1)
+    with mut p, mut q = pair(mut b, 0, 1) { append(mut p, q) } else { assert false }
+    let c = copy b
+    assert pop(mut b) == "z" and b[0] == "yz" and len(c) == 2 and cap(c) == 3
+    for mut s in b { append(mut s, "!") }
+    assert "{b[0..1]}" == "[yz!]"
+}
+
+// A table with holes.
+fn put(t: mut buf[option[file]], i: i64, f: move file) needs {} {
+    match move replace(mut t[i], some(move f)) {
+        some(old) => fs.close(move old),
+        none => { },
+    }
+}
+
+fn close_all(files: move vec[file]) needs {} {
+    drain(move files, fn(f: move file) { fs.close(move f) })
+}
+
+fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { io.fs, alloc } {
+    var files = vec.new[file]()
+    errdefer close_all(move files)
+    for p in paths { push(mut files, try fs.open(p)) }
+    files
+}
+
+fn make(path: str) fails fs_err needs { io.fs } {
+    var t = try fs.create_temp(path)
+    errdefer fs.discard(move t)
+    try fs.write(mut t, bytes(path))
+    try fs.persist(move t, path)
+}
+
+test "drain uses up every file" {
+    make("a") catch e { assert false }
+    make("b") catch e { assert false }
+    let files = open_all(["a", "b"]) catch e { return }
+    close_all(move files)
+    assert catch count_open(["a", "c"]) == err(not_found)
+    let a = fs.open("a") catch e { return }
+    let b = fs.open("b") catch e {
+        fs.close(move a)
+        return
+    }
+    var table = buf.new[option[file]](2)
+    push(mut table, none)
+    put(mut table, 0, move a)
+    put(mut table, 0, move b)
+    drain(move table, fn(f: move option[file]) {
+        match move f { some(g) => fs.close(move g), none => { } }
+    })
+}
+
+fn count_open(paths: slice[string]) -> i64 fails fs_err needs { io.fs, alloc } {
+    let files = try open_all(paths)
+    let n = len(files)
+    close_all(move files)
+    n
+}

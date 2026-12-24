@@ -1,0 +1,6 @@
+// E0304 v ends with the function
+fn f(w: vec[i64]) -> slice[i64] from w needs { alloc } {
+    var v = vec.new[i64]()
+    for c in chunks(mut v, 2) { return c }
+    w
+}

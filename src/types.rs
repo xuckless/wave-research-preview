@@ -65,6 +65,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("string", 0, Builtin::Is(Class::Owned)),
     ("box", 1, Builtin::Holds(Class::Owned)),
     ("vec", 1, Builtin::Holds(Class::Owned)),
+    ("buf", 1, Builtin::Holds(Class::Owned)),
     ("map", 2, Builtin::Holds(Class::Owned)),
     ("store", 2, Builtin::Holds(Class::Owned)),
     ("pool", 1, Builtin::Holds(Class::Owned)),
@@ -73,7 +74,6 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("items", 1, Builtin::Is(Class::View)),
     ("two", 1, Builtin::Is(Class::View)),
     ("view", 1, Builtin::Is(Class::View)),
-    ("buf", 1, Builtin::Later),
     ("blob", 0, Builtin::Later),
     ("dyn", 1, Builtin::Later),
     ("atomic", 1, Builtin::Later),
@@ -409,7 +409,7 @@ impl World {
                     diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
                     return Ty::Never;
                 }
-                for a in args.iter().filter(|a| self.class(a) == Class::View && name != "items" && name != "view") {
+                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "two", "view"].contains(&name.as_str())) {
                     diags.push(Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument")));
                 }
                 Ty::Named(name, args)

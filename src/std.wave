@@ -26,6 +26,7 @@ interface vec {
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
     fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}
     fn clear[t](v: mut vec[t]) needs {}
+    fn drain[t: any](c: move vec[t], f: fn(move t)) needs { f }
 }
 interface slice {
     fn len[t: any](v: slice[t]) -> i64 needs {}
@@ -36,6 +37,18 @@ interface slice {
     fn sum[t: number](v: slice[t]) -> t needs {}
     fn dot[t: number](a: slice[t], b: slice[t]) -> t needs {}
     fn pair[t: any](v: mut slice[t], i: i64, j: i64) -> mut two[t] from v needs {}
+    fn split[t: any](v: mut slice[t], k: i64) -> mut two[slice[t]] from v needs {}
+    fn chunks[t: any](v: mut slice[t], k: i64) -> mut items[slice[t]] from v needs {}
+}
+interface buf {
+    fn new[t: any](cap: i64) -> buf[t] needs { alloc }
+    fn push[t: any](b: mut buf[t], x: move t) needs {}
+    fn pop[t: any](b: mut buf[t]) -> t needs {}
+    fn swap[t: any](b: mut buf[t], i: i64, j: i64) needs {}
+    fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut two[t] from b needs {}
+    fn len[t: any](b: buf[t]) -> i64 needs {}
+    fn cap[t: any](b: buf[t]) -> i64 needs {}
+    fn drain[t: any](c: move buf[t], f: fn(move t)) needs { f }
 }
 interface map {
     fn new[k: hash + eq, v]() -> map[k, v] needs { alloc }
@@ -50,6 +63,7 @@ interface store {
     fn new[k: any, t: any]() -> store[k, t] needs { alloc }
     fn add[k: any, t: any](s: mut store[k, t], x: move t) -> k needs { alloc }
     fn len[k: any, t: any](s: store[k, t]) -> i64 needs {}
+    fn drain[k: any, t: any](c: move store[k, t], f: fn(move t)) needs { f }
 }
 interface pool {
     fn new[t: any]() -> pool[t] needs { alloc }
@@ -57,6 +71,7 @@ interface pool {
     fn remove[t: any](p: mut pool[t], h: handle[t]) -> t needs {}
     fn is_live[t: any](p: pool[t], h: handle[t]) -> bool needs {}
     fn len[t: any](p: pool[t]) -> i64 needs {}
+    fn drain[t: any](c: move pool[t], f: fn(move t)) needs { f }
     fn pair[t: any](p: mut pool[t], a: handle[t], b: handle[t]) -> mut two[t] from p needs {}
 }
 interface str {
@@ -73,6 +88,7 @@ interface string {
 interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}
     fn len[t: any, n: int](a: array[t, n]) -> i64 needs {}
+    fn drain[t: any, n: int](c: move array[t, n], f: fn(move t)) needs { f }
 }
 interface math {
     fn sqrt(x: f64) -> f64 needs {}

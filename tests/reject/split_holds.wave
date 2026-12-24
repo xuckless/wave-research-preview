@@ -1,0 +1,2 @@
+// E0312 both halves are v
+fn f(v: mut vec[i64]) needs {} { with mut a, mut b = split(mut v, 1) { a[0] = v[1] } }

@@ -1,0 +1,9 @@
+// E0122 the rest would be lost
+import fs
+fn f(v: move vec[file]) fails fs_err needs { io.fs, alloc } {
+    drain(move v, fn(f: move file) {
+        var g = move f
+        defer fs.close(move g)
+        _ = try fs.read_all(mut g)
+    })
+}

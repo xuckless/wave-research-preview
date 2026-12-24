@@ -13,6 +13,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("str", &["str"]),
     ("vec", &["vec", "slice"]),
     ("array", &["array", "slice"]),
+    ("buf", &["buf"]),
     ("slice", &["slice"]),
     ("map", &["map"]),
     ("store", &["store"]),
@@ -22,7 +23,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("temp_file", &["fs"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf"];
 
 /// Words from other languages, and how they are spelled here.
 const HABITS: &[(&str, &str)] = &[
@@ -36,7 +37,7 @@ const HABITS: &[(&str, &str)] = &[
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "insert_at"),
     ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "trim"), ("str", "find"), ("str", "parse_i64"),
-    ("string", "append"), ("array", "filled"),
+    ("string", "append"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
 /// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.
@@ -549,7 +550,7 @@ impl Cx<'_> {
                 let mutable = binds.iter().any(|b| b.mutable);
                 let types = match peel(&seq.ty) {
                     Ty::Named(n, args) => match n.as_str() {
-                        "range" | "vec" | "slice" | "array" | "items" => vec![args[0].clone()],
+                        "range" | "vec" | "slice" | "array" | "buf" | "items" => vec![args[0].clone()],
                         "map" => args.clone(),
                         _ => vec![],
                     },
@@ -1010,7 +1011,7 @@ impl Cx<'_> {
         };
         let int = Ty::named("i64");
         let (key_ty, elem, slice) = match n.as_str() {
-            "vec" | "slice" | "array" => (int, args[0].clone(), Some(Ty::of("slice", args[0].clone()))),
+            "vec" | "slice" | "array" | "buf" => (int, args[0].clone(), Some(Ty::of("slice", args[0].clone()))),
             "string" | "str" => (int, Ty::named("u8"), Some(Ty::named("str"))),
             "store" => (args[0].clone(), args[1].clone(), None),
             "pool" => (Ty::of("handle", args[0].clone()), args[0].clone(), None),
@@ -1177,7 +1178,8 @@ impl Cx<'_> {
     fn with(&mut self, binds: &[Bind], value: &Expr, body: &ast::Block, other: Option<&ast::Block>, want: Option<&Ty>, at: Span) -> Ex {
         let value = self.opening(value, FnKind::Access);
         let (types, may_miss) = match &value.ty {
-            Ty::Named(n, args) if n == "two" => (vec![args[0].clone(), args[0].clone()], other.is_some()),
+            // The halves of a `split` are always there; a `pair` may be the same element twice.
+            Ty::Named(n, args) if n == "two" => (vec![args[0].clone(), args[0].clone()], other.is_some() && !args[0].is("slice")),
             Ty::Named(n, args) if n == "maybe" => (vec![args[0].clone()], true),
             ty => (vec![ty.clone()], matches!(&value.kind, ExKind::Index(base, _) if peel(&base.ty).is("pool")) && other.is_some()),
         };

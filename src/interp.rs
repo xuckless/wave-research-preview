@@ -25,6 +25,8 @@ pub enum Value {
     File(usize),
     /// Also arrays and stores. A box is not seen here at all.
     List(Vec<Value>),
+    /// What it holds, and how much it can.
+    Buf(Vec<Value>, usize),
     Struct(Rc<str>, Vec<Value>),
     Variant(Rc<str>, usize, Vec<Value>),
     Map(Map),
@@ -223,7 +225,17 @@ impl<'a> Interp<'a> {
 
     // ---- places
 
+    /// What is there, with text and lists seen as such however they are stored.
     fn look(&self, p: &Place) -> Look<'_> {
+        match self.follow(p) {
+            Look::Value(Value::Ref(p)) => self.look(p),
+            Look::Value(Value::Str(s)) => Look::Text(s),
+            Look::Value(Value::List(v) | Value::Buf(v, _)) => Look::List(v),
+            other => other,
+        }
+    }
+
+    fn follow(&self, p: &Place) -> Look<'_> {
         let mut now = match &self.slots[p.slot] {
             Some(v) => Look::Value(v),
             None => panic!("internal error: slot {} was moved, and the checker let it be read", p.slot),
@@ -231,10 +243,10 @@ impl<'a> Interp<'a> {
         for s in &p.steps {
             now = match (now, *s) {
                 (Look::Value(Value::Struct(_, vs) | Value::Variant(_, _, vs)), Step::Part(i)) => Look::Value(&vs[i]),
-                (Look::Value(Value::List(vs)), Step::Element(i)) => Look::Value(&vs[i]),
+                (Look::Value(Value::List(vs) | Value::Buf(vs, _)), Step::Element(i)) => Look::Value(&vs[i]),
                 (Look::List(vs), Step::Element(i)) => Look::Value(&vs[i]),
                 (Look::Value(Value::Pool(vs)), Step::Element(i)) => Look::Value(vs[i].1.as_ref().expect("internal error: a stale element was read")),
-                (Look::Value(Value::List(vs)), Step::Slice(a, b)) => Look::List(&vs[a..b]),
+                (Look::Value(Value::List(vs) | Value::Buf(vs, _)), Step::Slice(a, b)) => Look::List(&vs[a..b]),
                 (Look::List(vs), Step::Slice(a, b)) => Look::List(&vs[a..b]),
                 (Look::Value(Value::Str(s)), Step::Slice(a, b)) => Look::Text(&s[a..b]),
                 (Look::Text(s), Step::Slice(a, b)) => Look::Text(&s[a..b]),
@@ -243,12 +255,7 @@ impl<'a> Interp<'a> {
                 _ => panic!("internal error: a path that does not fit its value"),
             };
         }
-        match now {
-            Look::Value(Value::Ref(p)) => self.look(p),
-            Look::Value(Value::Str(s)) => Look::Text(s),
-            Look::Value(Value::List(v)) => Look::List(v),
-            other => other,
-        }
+        now
     }
 
     /// Follows a reference kept in a local, so that every path starts at the owner.
@@ -269,7 +276,7 @@ impl<'a> Interp<'a> {
                     v
                 }
                 (Value::Struct(_, vs) | Value::Variant(_, _, vs), Step::Part(i)) => &mut vs[i],
-                (Value::List(vs), Step::Element(i)) => &mut vs[std::mem::take(&mut shift) + i],
+                (Value::List(vs) | Value::Buf(vs, _), Step::Element(i)) => &mut vs[std::mem::take(&mut shift) + i],
                 (Value::Pool(vs), Step::Element(i)) => vs[i].1.as_mut().expect("internal error: a stale element was changed"),
                 (Value::Map(m), Step::Entry(i)) => &mut m.entries[i].as_mut().unwrap().1,
                 _ => panic!("internal error: a path that does not fit its value"),
@@ -290,7 +297,7 @@ impl<'a> Interp<'a> {
             }
         }
         match self.at_mut(&Place { slot: p.slot, steps: path.to_vec() }) {
-            Value::List(v) => {
+            Value::List(v) | Value::Buf(v, _) => {
                 let to = to.min(v.len());
                 &mut v[from..to]
             }
@@ -301,7 +308,8 @@ impl<'a> Interp<'a> {
     /// Follows references and copies what is there.
     fn own(&self, v: Value) -> Value {
         match v {
-            Value::Ref(p) => match self.look(&p) {
+            Value::Ref(p) => match self.follow(&p) {
+                Look::Value(Value::Ref(p)) => self.own(Value::Ref(p.clone())),
                 Look::Value(v) => v.clone(),
                 Look::Text(s) => Value::Str(s.into()),
                 Look::List(vs) => Value::List(vs.to_vec()),
@@ -897,7 +905,7 @@ impl<'a> Interp<'a> {
                     let name = self.variant_name(n, *i);
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
-                Value::File(_) | Value::List(_) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+                Value::File(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
@@ -1296,7 +1304,7 @@ fn in_clause(l: Leave, clause: Option<(Span, usize)>) -> Leave {
 fn size(v: &Value) -> usize {
     match v {
         Value::Str(s) => s.len(),
-        Value::List(vs) => vs.len(),
+        Value::List(vs) | Value::Buf(vs, _) => vs.len(),
         _ => 0,
     }
 }
@@ -1311,7 +1319,7 @@ fn trap_only(l: Leave) -> Option<Box<Trap>> {
 fn plain(v: &Value) -> Look<'_> {
     match v {
         Value::Str(s) => Look::Text(s),
-        Value::List(v) => Look::List(v),
+        Value::List(v) | Value::Buf(v, _) => Look::List(v),
         v => Look::Value(v),
     }
 }

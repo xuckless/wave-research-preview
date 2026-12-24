@@ -63,6 +63,11 @@ impl Interp<'_> {
                 let n = rng.below(LONGEST + 1);
                 Some(Value::List((0..n).map_while(|_| self.input(&args[0], rng, depth + 1)).collect()))
             }
+            "buf" => {
+                let Value::List(vs) = self.input(&Ty::of("vec", args[0].clone()), rng, depth)? else { unreachable!() };
+                let room = rng.below(LONGEST);
+                Some(Value::Buf(vs.clone(), vs.len() + room))
+            }
             "array" => {
                 let Ty::Int(n) = args[1] else { return None };
                 Some(Value::List((0..n).map(|_| self.input(&args[0], rng, depth + 1)).collect::<Option<_>>()?))
@@ -120,6 +125,7 @@ impl Interp<'_> {
                 format!("\"{}\"", escaped.collect::<String>())
             }
             Value::List(vs) => format!("[{}]", all(vs)),
+            Value::Buf(vs, cap) => format!("buf of {cap} [{}]", all(vs)),
             Value::Struct(n, vs) => {
                 let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
                 let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.written(v))).collect();
@@ -221,7 +227,7 @@ impl<'a> Interp<'a> {
                 let parts = self.w.variants(ty).into_iter().find(|v| v.1 == *i).map_or(vec![], |v| v.3);
                 vs.iter().zip(&parts).all(|(v, t)| self.sound(v, t))
             }
-            Value::List(vs) => vs.iter().all(|v| self.sound(v, if ty.is("store") { &args[1] } else { &args[0] })),
+            Value::List(vs) | Value::Buf(vs, _) => vs.iter().all(|v| self.sound(v, if ty.is("store") { &args[1] } else { &args[0] })),
             _ => true,
         }
     }
@@ -249,6 +255,10 @@ fn smaller(v: &Value) -> Vec<Value> {
         Value::List(vs) => {
             let without = (0..vs.len()).map(|i| Value::List([&vs[..i], &vs[i + 1..]].concat()));
             without.chain(in_place(vs, &|vs| Value::List(vs))).collect()
+        }
+        Value::Buf(vs, cap) => {
+            let shorter = vs.split_last().map(|(_, rest)| Value::Buf(rest.to_vec(), *cap));
+            shorter.into_iter().chain(in_place(vs, &|vs| Value::Buf(vs, *cap))).collect()
         }
         Value::Struct(n, vs) => in_place(vs, &|vs| Value::Struct(n.clone(), vs)),
         Value::Variant(n, i, vs) => in_place(vs, &|vs| Value::Variant(n.clone(), *i, vs)),

@@ -1,0 +1,6 @@
+// E0613 a buf does not grow
+test "full" {
+    var b = buf.new[i64](1)
+    push(mut b, 1)
+    push(mut b, 2)
+}
