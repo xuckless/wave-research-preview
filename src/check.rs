@@ -1620,6 +1620,8 @@ impl Cx<'_> {
             self.w.variants(ty).into_iter().map(|(o, i, n, tys)| (Pat::Variant(o, i, vec![]), n, tys)).collect()
         };
         let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));
+        // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.
+        let ctors = if head.is_none() && rows.iter().all(|r| matches!(r[0], Pat::Any | Pat::Bind(_))) { vec![] } else { ctors };
         // Numbers and text have no end of cases: a literal is one, and everything else is the other.
         let ctors = match head {
             Some(p) if ctors.is_empty() => vec![(p.clone(), String::new(), vec![])],
