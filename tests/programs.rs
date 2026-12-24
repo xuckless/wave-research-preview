@@ -115,6 +115,8 @@ const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
 
 const SIZES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sizes.txt");
 
+const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
+
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
@@ -132,6 +134,11 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
     ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
+    ("examples/jq", &["-c", ".[] | select(.born < 1900)", PEOPLE], "{\"name\":\"Ann\",\"born\":1815.0,\"tags\":[\"maths\",\"caf\\u00e9\"]}\n", 0),
+    ("examples/jq", &["{oldest: .[0].name, n: length}", PEOPLE], "{\n  \"oldest\": \"Ann\",\n  \"n\": 2\n}\n", 0),
+    ("examples/jq", &[".[].name.x", PEOPLE], "", 5),
+    ("examples/jq", &[".[", PEOPLE], "", 3),
+    ("examples/jq", &[".", "/does/not/exist"], "", 2),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
 ];
@@ -152,6 +159,7 @@ fn wave(program: &str) -> PathBuf {
 /// Programs that are correct and use something of 0.2 that has no C yet, with the first thing that is refused for it.
 const UNBUILT: &[(&str, &str)] = &[
     ("examples/hashmap", "the `access fn` `value_mut`"),
+    ("examples/jq", "the `iter fn` `characters`"),
     ("examples/merge", "the `iter fn` `blocks`"),
     ("examples/usage", "the type `dyn[filter]`"),
     ("tests/run/accessors", "the `access fn` `cents`"),
