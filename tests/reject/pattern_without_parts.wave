@@ -1,0 +1,2 @@
+// E0105 some carries a value
+fn f(a: option[i64]) -> i64 needs {} { match a { some => 1, none => 2 } }

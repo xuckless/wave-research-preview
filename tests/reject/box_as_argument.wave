@@ -1,0 +1,2 @@
+// E0110 a box is no i64 to store
+fn f(v: mut vec[i64], b: move box[i64]) needs { alloc } { push(mut v, move b) }

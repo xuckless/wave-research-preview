@@ -1,0 +1,3 @@
+// E0101 term has no such function
+import term
+fn f() needs { io.term } { term.shout("x") }

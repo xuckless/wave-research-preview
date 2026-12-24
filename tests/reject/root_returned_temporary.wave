@@ -1,0 +1,3 @@
+// E0303 the string ends with the statement
+fn make() -> string needs {} { " x " }
+fn f(s: str) -> str from s needs {} { trim(make()) }

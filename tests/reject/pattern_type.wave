@@ -1,0 +1,2 @@
+// E0110 text matches no number
+fn f(a: i64) -> i64 needs {} { match a { "x" => 1, _ => 2 } }

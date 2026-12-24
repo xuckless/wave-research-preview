@@ -1,0 +1,2 @@
+// E0210 the result is lent to be read
+fn f(v: mut vec[i64]) -> i64? from v needs {} { some(mut v[0]) }

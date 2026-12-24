@@ -1,0 +1,2 @@
+// E0114 one value, two names
+fn f(v: vec[i64]) needs {} { with a, b = v { } }

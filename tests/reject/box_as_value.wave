@@ -1,0 +1,2 @@
+// E0110 a box is read through, not taken apart
+fn f(b: box[i64]) needs {} { let a: i64 = b }

@@ -1,0 +1,2 @@
+// E0211 len only reads
+fn f(v: move vec[i64]) -> i64 needs {} { len(move v) }

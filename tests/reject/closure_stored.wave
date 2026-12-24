@@ -1,0 +1,2 @@
+// E0116 a closure is only passed down
+fn f() needs {} { let g = fn(a: i64) { a } }

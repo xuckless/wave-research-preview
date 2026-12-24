@@ -1,0 +1,2 @@
+// E0120 catch handles a call
+fn f() -> i64 needs {} { 3 catch e { 4 } }

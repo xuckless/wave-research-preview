@@ -1,0 +1,2 @@
+// E0114 a map is asked with lookup
+fn f(m: map[string, i64]) -> i64 needs {} { m["a"] }

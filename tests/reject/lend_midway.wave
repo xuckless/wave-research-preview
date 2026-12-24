@@ -1,0 +1,5 @@
+// E0114 mut lends only at the end
+fn f(a: mut i64) -> mut i64 from a needs {} {
+    mut a
+    mut a
+}

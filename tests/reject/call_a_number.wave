@@ -1,0 +1,2 @@
+// E0105 a number is no function
+fn f(a: i64) needs {} { a(1) }

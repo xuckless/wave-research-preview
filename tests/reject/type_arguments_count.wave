@@ -1,0 +1,2 @@
+// E0103 vec.new takes one type
+fn f() needs { alloc } { let v = vec.new[i64, i64]() }

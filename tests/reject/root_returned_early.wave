@@ -1,0 +1,5 @@
+// E0304 own ends with the function
+fn f(s: str) -> str from s needs { alloc } {
+    let own = copy s
+    return trim(own)
+}

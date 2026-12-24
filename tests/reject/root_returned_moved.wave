@@ -1,0 +1,2 @@
+// E0304 own dies with the call
+fn f(s: str, own: move string) -> str from s needs {} { trim(own) }

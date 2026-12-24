@@ -1,0 +1,2 @@
+// E0114 the function returns a value, not a place
+fn f(a: mut i64) -> i64 needs {} { mut a }

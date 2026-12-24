@@ -1,0 +1,2 @@
+// E0110 text does not convert
+fn f(s: str) -> i64 needs {} { i64(s) }

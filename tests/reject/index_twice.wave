@@ -1,0 +1,2 @@
+// E0114 one index at a time
+fn f(v: vec[i64]) -> i64 needs {} { v[0, 1] }

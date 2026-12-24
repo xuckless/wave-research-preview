@@ -1,0 +1,4 @@
+// E0116 a generic function is no value
+fn same[t](a: move t) -> t needs {} { a }
+fn g(h: fn(i64) -> i64) needs { h } { _ = h(1) }
+fn f() needs {} { g(same) }

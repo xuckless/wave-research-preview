@@ -1,0 +1,2 @@
+// E0114 a range is only looped over
+fn f() needs {} { let r = 0..3 }

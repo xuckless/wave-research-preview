@@ -1,0 +1,2 @@
+// E0120 try marks a call
+fn f() -> i64 needs {} { try 3 }

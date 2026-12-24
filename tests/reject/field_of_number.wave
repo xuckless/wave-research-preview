@@ -1,0 +1,2 @@
+// E0117 a number has no fields
+fn f(a: i64) -> i64 needs {} { a.x }

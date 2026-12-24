@@ -1,0 +1,2 @@
+// E0105 some carries a value
+fn f() -> option[i64] needs {} { some }
