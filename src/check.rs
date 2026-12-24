@@ -895,6 +895,7 @@ impl Cx<'_> {
                 (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
                 (Ty::Named(g, _), Ty::Named(w, a)) if g == "items" && w == "vec" && a[0].is("string") => Some((PIECES.to_string(), Edit::around(at, "collect(", ")"))),
                 _ if is_number(got) && is_number(want) => Some((format!("convert it with `{want}(…)`"), Edit::around(at, &format!("{want}("), ")"))),
+                (Ty::Named(g, _), Ty::Named(w, _)) if g == "maybe" && w == "option" => Some(("open it, and give away a copy: `with x = … { some(copy x) } else { none }`".into(), vec![])),
                 (_, Ty::Named(w, a)) if w == "option" && a[0] == *got => Some(("wrap it in `some(…)`".into(), Edit::around(at, "some(", ")"))),
                 (_, Ty::Named(w, a)) if w == "box" && a[0] == *got => Some(("write `box` in front".into(), Edit::around(at, "box (", ")"))),
                 _ => None,
@@ -1509,6 +1510,11 @@ impl Cx<'_> {
             // The halves of a `split` are always there; a `pair` may be the same element twice.
             Ty::Named(n, args) if n == "two" => (vec![args[0].clone(), args[0].clone()], other.is_some() && !args[0].is("slice")),
             Ty::Named(n, args) if n == "maybe" => (vec![args[0].clone()], true),
+            // It is meant as one that may be absent, and what follows is read that way.
+            Ty::Named(n, args) if n == "option" && other.is_some() => {
+                self.say("E0114", value.at, "`with … else` opens what is lent, and an `option` is a value".into()).hint("write `match x { some(y) => …, none => … }`");
+                (vec![args[0].clone()], true)
+            }
             ty => (vec![ty.clone()], matches!(&value.kind, ExKind::Index(base, _) if peel(&base.ty).is("pool")) && other.is_some()),
         };
         if types.len() != binds.len() {
@@ -1799,6 +1805,8 @@ impl Cx<'_> {
         // `t?` is wanted as `maybe[t]`, and only a call that may lend nothing gives one.
         let want = match want {
             Some(Ty::Named(n, of)) if n == "maybe" => matches!(sig.lends, Some((_, true))).then(|| &of[0]),
+            // An `option` is no lent part, so it says nothing about what is lent.
+            Some(w) if w.is("option") && matches!(sig.lends, Some((_, true))) => None,
             want => want,
         };
         // Where nothing is wanted, the arguments still decide the type, and the value is reported as unused.

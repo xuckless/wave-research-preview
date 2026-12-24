@@ -1,0 +1,2 @@
+// E0110 what `lookup` lends is no `option`
+fn find_at(m: map[string, i64], name: str) -> option[i64] needs {} { lookup(m, name) }

@@ -1,0 +1,4 @@
+// E0114 an `option` is opened with `match`
+fn g(a: option[string]) -> i64 needs {} {
+    with x = a { len(x) } else { 0 }
+}
