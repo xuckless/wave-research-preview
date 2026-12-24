@@ -84,9 +84,13 @@ def broken(r, text):
     return text[:at] + piece + text[at + r.randrange(3):]
 
 
+def clean(s):
+    """Half of a pair of surrogates is no character, and is printed as the mark for that."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", s)
+
+
 def readable(text):
     """The values in a text, comparable, with numbers by their exact worth."""
-    clean = lambda s: re.sub("[\ud800-\udfff]", "\ufffd", s)
     decoder = json.JSONDecoder(parse_float=decimal.Decimal, parse_int=decimal.Decimal, object_pairs_hook=lambda ps: ("object", [(clean(k), v) for k, v in ps]))
     out, at = [], 0
     while text[at:].strip():
@@ -107,7 +111,7 @@ def same(a, b, notes):
         return False
     if isinstance(a, (list, tuple)):
         return len(a) == len(b) and all(same(x, y, notes) for x, y in zip(a, b))
-    return a == b
+    return clean(a) == clean(b) if isinstance(a, str) else a == b
 
 
 def ask(command, options, q, path):
@@ -154,7 +158,12 @@ def main():
                 if good and (code or not same(readable(out), readable(text), notes) and "{" not in text) or not good and not code and len(readable(out)) == 1:
                     wrong.append(("JSON or not", text, q, out + err))
                 continue
-            real_code, real_out, real_err = ask(["jq"], ["-c"], q, f.name)
+            try:
+                real_code, real_out, real_err = ask(["jq"], ["-c"], q, f.name)
+            except subprocess.TimeoutExpired:
+                # It repeats a text as often as a number says, however large.
+                notes["left out: jq did not finish"] += 1
+                continue
             left_out = next((what for sign, what in LEFT_OUT.items() if re.search(sign, err)), None)
             if left_out and (out != real_out or not real_code):
                 notes[f"left out: {left_out}"] += 1
