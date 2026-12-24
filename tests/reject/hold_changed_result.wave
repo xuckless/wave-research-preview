@@ -1,0 +1,12 @@
+// E0312 the word is part of r, so r may not change while it is there
+type reader = struct { text: string, at: i64 }
+fn skip(r: mut reader) needs {} { r.at += 1 }
+fn word(r: mut reader) -> str from r needs {} {
+    r.at += 1
+    r.text[0..r.at]
+}
+fn f(r: mut reader) -> i64 needs {} {
+    let w = word(mut r)
+    skip(mut r)
+    len(w)
+}

@@ -118,7 +118,7 @@ Every second-class value has roots: the variables it may refer into. Whatever co
 Roots follow from the expression's shape:
 
 - A place, a slice `s[a..b]` or a converted `string` has the root of its variable.
-- A call has the roots of the arguments named in its `from` clause. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
+- A call has the roots of the arguments named in its `from` clause, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
 - A closure has the roots of its captures.
 - A block, `if`, `match` or `catch` has the roots of every arm.
 
@@ -162,6 +162,7 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 ```
 
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
+- A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
 - The body is checked against its own clause. The caller sees only the clause.
 - `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`. An `else` block runs with no hold.
 - Holds last while deferred statements run. A `defer` is checked at every exit where it runs, so it cannot change what a returned reference points into.
@@ -1355,6 +1356,8 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Do the hold rules stay sound with tasks inside functions that return references? | Yes for the joined core, proved |
 | Do linear values survive cancellation and early exit? | Yes for the core calculus, proved, given that an armed `errdefer` is an error at a normal exit |
 | Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
+| Should a `let` hold end at the last use of its name? | No. In the JSON tool, 1,279 lines, it would have accepted none of the 7 refused places by position, and 3 when followed along each path. The holds were too strong rather than too long: letting a read-only result leave its source readable accepts 3 as well, and the proof already covered it. One copy made only for the checker remains, which neither rule removes |
+| How does a function say that what it is given never pauses? | It is so unless `needs` says `await f`. Assuming the worst put 43 marks on the JSON tool, for callbacks that never pause |
 | Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
 | How large do task frames get? | Bounded by the overlay rule and reported per function. The echo server supplies the first real numbers |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
@@ -1364,7 +1367,6 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 
 | Question | How it gets decided |
 |---|---|
-| Should a `let` hold end at the last use of its name, instead of at the end of the block? Today `let a = trim(s)` blocks every change to `s` until the block ends, even when `a` is finished with. A parser that keeps its text and position in one struct meets this at once | Before 0.2 ships, by writing the JSON tool. Count each `E0312` that ending at the last use would have accepted, and how it was avoided: an extra block, a copy, or a struct split in two. Change the rule if that is more than 1 in 100 lines, or if any copy was made only to satisfy the checker. Only `let` would change, no signature would, and the proofs would have to be extended first |
 | Can a function fail before it calls a `move fn` it was given? Today it must call it on every path, because the closure may hold a linear value and its type does not say so | Count the cases in the JSON tool and the 0.3 programs. The candidates are a second type for closures that hold nothing linear, or keeping the rule |
 | Can an `iter fn` wrap another one and keep scratch state of its own? | Write the JSON tool's reader as iterators and see whether it needs this |
 | Is the name Wave usable? | Check trademarks, package names and the existing project, then keep or change it |

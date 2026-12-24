@@ -752,6 +752,49 @@ theorem program_safe (S body) (H : ∀ f, FnOk S body f) {e R} (O : Ok S 0 (fun 
       fun x h => absurd h (by omega)⟩ (fun _ d => d.elim) (fun _ _ => rfl)
   intro q; rw [q] at r; exact r
 
+/-! ## A read-only result of a `mut` parameter
+
+`fn word(r: mut reader) -> str from r`: the argument is passed by `mut`, and `from` gives back a read. The call is over, so its
+roots are held in the mode of the result: the caller may read `r` beside it, and may not write it. -/
+
+def wordSig : Sig := ⟨[true], [(0, false)]⟩
+/-- Changes its parameter, then returns a view of it. -/
+def wordBody : Expr := .seq (.write 0) (.refs [(0, false)])
+
+theorem word_ok (S body) (f : Nat) (hs : S f = wordSig) (hb : body f = wordBody) : FnOk S body f := by
+  refine ⟨[(0, false)], ?_, ?_⟩
+  · rw [hs, hb]
+    refine .seq (.write (by simp [start, wordSig, lvl])) (.refs ?_ ?_)
+    · intro a ha; simp at ha; subst ha; simp [start, wordSig, lvl]
+    · intro i j a b hi hj _ hm
+      have := List.mem_of_getElem? hi; simp at this; subst this; simp at hm
+  · intro a ha; rw [hs]; exact ⟨a, by simpa [wordSig] using ha, rfl, id⟩
+
+theorem word_roots : callRoots wordSig.frm [(0, true)] = [(0, false)] := rfl
+
+/-- `let a = word(mut r)`, then `r` and `a` are both read: accepted, so `program_safe` covers it. -/
+theorem read_beside_result (S : Nat → Sig) (f : Nat) (hs : S f = wordSig) :
+    Ok S 0 (fun _ => 0) (.own (.letE (.call f [(0, true)]) (.seq (.read 0) (.read 1)))) [] := by
+  have c : Ok S 1 (upd (fun _ => 0) 0 2) (.call f [(0, true)]) [(0, false)] := by
+    have := Ok.call (S := S) (n := 1) (G := upd (fun _ => 0) 0 2) (f := f) (xs := [(0, true)])
+      (by intro a ha; simp at ha; subst ha; simp [upd, lvl])
+      (by intro i j a b hi hj _ _
+          have hi := (List.getElem?_eq_some_iff.1 hi).1; have hj := (List.getElem?_eq_some_iff.1 hj).1
+          simp at hi hj; omega)
+      (by rw [hs]; rfl)
+    rw [hs, word_roots] at this; exact this
+  have r : Ok S 2 (upd (freeze (upd (fun _ => 0) 0 2) [(0, false)]) 1 2) (.seq (.read 0) (.read 1)) [] :=
+    .seq (.read (by simp [upd, freeze])) (.read (by simp [upd]))
+  exact .own (.letE c r) (by simp)
+
+/-- Writing `r` there is not accepted. -/
+theorem no_write_beside_result (S : Nat → Sig) (R) :
+    ¬ Ok S 2 (upd (freeze (upd (fun _ => 0) 0 2) [(0, false)]) 1 2) (.write 0) R := by
+  intro h; cases h with | write h => simp [upd, freeze] at h
+
 end Roots
 
 #print axioms Roots.program_safe
+#print axioms Roots.word_ok
+#print axioms Roots.read_beside_result
+#print axioms Roots.no_write_beside_result

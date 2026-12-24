@@ -706,8 +706,17 @@ impl<'a> Walk<'a> {
         self.pending.truncate(pending);
         match callee {
             Callee::Fn(_, _, sig) | Callee::Method(_, _, sig) => {
-                // The body of an `access fn` or `iter fn` is still running, with all its arguments.
-                sig.params.iter().zip(roots).filter(|(p, _)| sig.kind != FnKind::Plain || sig.from.contains(&p.0)).flat_map(|(_, r)| r).collect()
+                // The body of an `access fn` or `iter fn` is still running, with all its arguments, each in its own mode.
+                if sig.kind != FnKind::Plain {
+                    return roots.concat();
+                }
+                // A plain call is over: what is left is its result, which holds in the result's own mode.
+                let changes = matches!(sig.lends, Some((true, _)));
+                let held = |r: Root| match r {
+                    Root::Place(p, mutable) => Root::Place(p, mutable && changes),
+                    Root::Temporary(at) => Root::Temporary(at),
+                };
+                sig.params.iter().zip(roots).filter(|(p, _)| sig.from.contains(&p.0)).flat_map(|(_, r)| r).map(held).collect()
             }
             Callee::Value(_) => vec![],
         }

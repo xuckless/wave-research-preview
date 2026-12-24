@@ -1,0 +1,6 @@
+// E0312 slot may be written through s, so v may not even be read
+fn slot(v: mut vec[i64]) -> mut i64 from v needs {} { mut v[0] }
+fn f(v: mut vec[i64]) -> i64 needs {} {
+    with mut s = slot(mut v) { s = len(v) }
+    0
+}

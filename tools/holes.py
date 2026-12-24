@@ -51,7 +51,11 @@ fn first_mut(v: mut vec[string]) -> mut string from v needs {} { mut v[0] }
 fn found(v: vec[string], n: i64) -> string? from v needs {} { if n < len(v) { some(v[n]) } else { none } }
 fn either(a: string, b: string, n: i64) -> string from a, b needs {} { if n > 1 { a } else { b } }
 fn name_of(p: mut purse) -> mut string from p needs {} { mut p.name }
-fn run(f: fn(i64) -> i64) -> i64 needs { f } { await f(1) + await f(2) }
+fn signed(p: mut purse) -> str from p needs { alloc } {
+    append(mut p.name, "s")
+    trim(p.name)
+}
+fn run(f: fn(i64) -> i64) -> i64 needs { f } { f(1) + f(2) }
 fn change(f: mut fn(i64)) needs { f } {
     await f(1)
     await f(2)
@@ -125,6 +129,7 @@ LENDERS = [
     ("string", "string", "either({x}, \"other\", n)", False, None),
     ("purse", "string", "{x}.name", None, None),
     ("purse", "string", "name_of(mut {x})", True, None),
+    ("purse", "str", "signed(mut {x})", False, None),
     ("purse", "vec[string]", "{x}.items", None, None),
     ("purse", "vec[string]", "items_of(mut {x}, mut open)", True, None),
     ("map[string, string]", "string", "lookup({x}, \"k\")", False, "else"),
@@ -274,7 +279,7 @@ class Writer:
     def lend(self, size):
         of, ty, text, marked, needs = self.r.choice(LENDERS)
         mutable = marked if marked is not None else self.r.random() < 0.5
-        v = self.pick(of, change=mutable)
+        v = self.pick(of, change=mutable or "mut {x}" in text)
         if not v or ("try" in text and not self.fallible):
             return
         x, text = self.name("r"), text.replace("{x}", v.name).replace("{ return }", f"{{ return {self.result()} }}")
@@ -412,7 +417,7 @@ class Writer:
 
     def hoist(self, size):
         """A reference that a block hands on to what is around it."""
-        of, ty, text, marked, needs = self.r.choice([l for l in LENDERS if l[3] is not True and l[4] is None and "try" not in l[2]])
+        of, ty, text, marked, needs = self.r.choice([l for l in LENDERS if l[3] is not True and l[4] is None and "try" not in l[2] and "mut {x}" not in l[2]])
         v = self.pick(of)
         if not v:
             return
