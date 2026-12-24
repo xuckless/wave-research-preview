@@ -36,11 +36,12 @@ struct Parser<'a> {
     toks: Vec<Token>,
     i: usize,
     ids: usize,
+    lists: Vec<Span>,
 }
 
 /// Parses a whole file, and keeps its tokens for the check on later features.
 pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
-    let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0 };
+    let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0, lists: Vec::new() };
     let file = p.file()?;
     Ok((file, p.toks))
 }
@@ -115,7 +116,8 @@ impl Parser<'_> {
             }
             self.newlines();
         }
-        self.eat(close)?;
+        let at = self.eat(close)?;
+        self.lists.push(at);
         Ok(out)
     }
     /// One or more, with `sep` between.
@@ -159,7 +161,7 @@ impl Parser<'_> {
             }
             self.newlines();
         }
-        Ok(File { imports, items })
+        Ok(File { lists: std::mem::take(&mut self.lists), imports, items })
     }
 
     fn item(&mut self) -> Res<ItemKind> {
@@ -632,7 +634,7 @@ impl Parser<'_> {
             let col = at.col + 1 + raw[..from].chars().count() as u32;
             let start = at.start + 1 + from;
             let inner = Span { line: at.line, col, start, end: start + len - 1 };
-            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids };
+            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
                 return sub.fail("the end of the interpolation");

@@ -72,6 +72,8 @@ impl Path {
 
 #[derive(Debug)]
 pub struct File {
+    /// Where each comma-separated list closes. The formatter ends such a list with a comma if it covers several lines.
+    pub lists: Vec<Span>,
     pub imports: Vec<Path>,
     pub items: Vec<Item>,
 }

@@ -5,6 +5,7 @@ mod diag;
 mod emit;
 mod explain;
 mod flow;
+mod format;
 mod hir;
 mod interp;
 mod json;
@@ -26,8 +27,10 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
        wave run FILE [ARGS]
        wave build FILE [-o OUT] [--sanitize] [--tests]
        wave explain CODE
+       wave fmt FILE
 
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
+`fmt` lays the file out in the one way there is.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
@@ -59,6 +62,16 @@ fn command() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Todo::Fmt = todo {
+        return match format::format(&src) {
+            Ok(done) if done == src => ExitCode::SUCCESS,
+            Ok(done) => written(std::fs::write(path, done), path),
+            Err(d) => {
+                report::people(path, &d);
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = if let Todo::Check(options) = &todo { options.as_slice() } else { &[] };
     if options.contains(&Extra::Fix) {
         let fixed = fixed(&src);
@@ -114,6 +127,7 @@ enum Todo {
     Check(Vec<Extra>),
     Run,
     Build(Build),
+    Fmt,
 }
 
 /// What `check` does on request.
@@ -129,6 +143,7 @@ impl Todo {
     /// What to do, and the path of the program.
     fn read<'a>(words: &[&'a str]) -> Option<(Todo, &'a str)> {
         let mut rest = match words {
+            ["fmt", path] => return Some((Todo::Fmt, path)),
             ["run", path, ..] => return Some((Todo::Run, path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
             ["check", rest @ ..] => rest,
@@ -320,13 +335,13 @@ fn settle(src: &str, diags: &mut [Diag]) {
     }
 }
 
-/// `src` with every mechanical fix made, one after the other.
+/// `src` with every mechanical fix made, one after the other, and laid out.
 fn fixed(src: &str) -> String {
     let mut src = src.to_string();
     loop {
         let mut diags = check(&src).map_or_else(|r| r.diags, |(_, _, diags)| diags);
         settle(&src, &mut diags);
-        let Some(f) = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical) else { return src };
+        let Some(f) = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical) else { return format::format(&src).unwrap_or(src) };
         src = diag::applied(&src, &f.edits);
     }
 }
