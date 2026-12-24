@@ -1,0 +1,197 @@
+type both[a, b] = struct { left: a, right: b } derives eq, order, show, hash
+type tree[t] = enum { leaf, branch(box[tree[t]], t, box[tree[t]]) } derives show, eq
+type grid = copy struct { cells: array[i64, 4], w: i32 } derives eq, show
+type colour = copy enum { red, green, mix(u8, u8) } derives eq, order, hash, show
+type oops = enum { small(i64), named(string) } derives eq, show
+type other = enum { late } derives eq, show
+
+const NAMES: array[string, 3] = ["one", "two", "three"]
+const START: grid = grid(cells: [1, 2, 3, 4], w: 7)
+const DEEP: option[both[string, i64]] = some(both(left: "x", right: 5))
+const EDGE: i64 = -9223372036854775808
+const TOP: u64 = 18446744073709551615
+const TENTH: f64 = 0.1
+const SQUARE: i64 = times(12, 12)
+fn times(a: i64, b: i64) -> i64 needs {} { a * b }
+
+interface area { fn area(s: self) -> f64 fails other needs {}
+    fn title(s: self) -> string needs { alloc } }
+impl area for grid { fn area(s: grid) -> f64 fails other needs {} { if s.w < 0 { fail late }
+        f64(s.w) * 1.5 }
+    fn title(s: grid) -> string needs { alloc } { "grid {s.w}" } }
+impl area for colour { fn area(s: colour) -> f64 needs {} { match s { mix(a, b) => f64(a) + f64(b), _ => 0.5 } }
+    fn title(s: colour) -> string needs { alloc } { "{s}" } }
+
+fn total[s: area](x: s, n: i64) -> f64 fails s.area needs {} { try area(x) * f64(n) }
+fn titles[s: area](x: slice[s]) -> string needs { alloc } {
+    var out = ""
+    for y in x { append(mut out, title(y)) }
+    move out
+}
+
+fn grown[t: order](node: move tree[t], x: move t) -> tree[t] needs { alloc } {
+    match move node {
+        leaf => branch(box leaf, move x, box leaf),
+        branch(l, v, r) => {
+            if x < v { return branch(box grown(move l, move x), move v, box move r) }
+            branch(box move l, move v, box grown(move r, move x))
+        },
+    }
+}
+fn walk[t: any](node: tree[t], f: mut fn(t)) needs { f } {
+    match node {
+        leaf => {},
+        branch(l, v, r) => {
+            walk(l, mut f)
+            f(v)
+            walk(r, mut f)
+        },
+    }
+}
+
+fn apply[t, u](xs: slice[t], f: fn(t) -> u) -> vec[u] fails f needs { alloc, f } {
+    var out = vec.new[u]()
+    for x in xs { push(mut out, try f(x)) }
+    move out
+}
+fn count_if[t: any](xs: slice[t], f: fn(t) -> bool) -> i64 needs { f } {
+    var n = 0
+    for x in xs { if f(x) { n += 1 } }
+    n
+}
+fn each_pair(xs: mut slice[i64], f: mut fn(mut i64, i64)) needs { f } {
+    for i in 0..len(xs) { f(mut xs[i], i) }
+}
+fn strict(n: i64) -> i64 fails oops needs {} { if n > 2 { fail small(n) }
+    n * 2 }
+fn label(n: i64) -> string needs { alloc } { "<{n}>" }
+fn biggest[t: order](xs: slice[t]) -> t from xs needs {}
+    requires len(xs) > 0
+{
+    var best = 0
+    for i in 0..len(xs) { if xs[best] < xs[i] { best = i } }
+    xs[best]
+}
+fn slot[t](xs: mut vec[t], i: i64) -> mut t from xs needs {} { mut xs[i] }
+fn seek[t: eq](xs: slice[t], x: t) -> t? from xs needs {} {
+    for i in 0..len(xs) { if xs[i] == x { return some(xs[i]) } }
+    none
+}
+fn swap_two[a, b](p: move both[a, b]) -> both[b, a] needs {} {
+    let both(left, right) = move p
+    both(left: move right, right: move left)
+}
+
+test "constants" {
+    assert NAMES[1] == "two"
+    var mine = copy NAMES
+    append(mut mine[0], "!")
+    assert mine[0] == "one!" and NAMES[0] == "one"
+    var s = START
+    s.cells[2] = 9
+    assert s != START
+    assert START.cells[2] == 3
+    assert "{DEEP}" == "some(both(left: x, right: 5))"
+    assert EDGE + 1 == -9223372036854775807
+    assert TOP - 1 == 18446744073709551614
+    assert "{TENTH + 0.2} {EDGE} {TOP} {SQUARE}" == "0.30000000000000004 -9223372036854775808 18446744073709551615 144"
+}
+test "interfaces" {
+    let r = catch total(START, 2)
+    assert "{r}" == "ok(21.0)"
+    assert (total(START, 3) catch e { 0.0 }) == 31.5
+    var bad = START
+    bad.w = -1
+    assert (total(bad, 2) catch e { match e { late => -1.0 } }) == -1.0
+    assert total(mix(1, 2), 2) == 6.0
+    assert titles([red, mix(3, 4)]) == "redmix(3, 4)"
+    assert title(START) == "grid 7"
+}
+test "trees" {
+    var t: tree[string] = leaf
+    t = grown(move t, "m")
+    for w in words("q c x a d z b") { t = grown(move t, copy w) }
+    var out = ""
+    walk(t, fn[mut out](s: string) { append(mut out, s) })
+    assert out == "abcdmqxz"
+    var n: tree[i64] = leaf
+    for i in 0..40 { n = grown(move n, i * 7 % 40) }
+    var sum = 0
+    walk(n, fn[mut sum](x: i64) { sum = sum * 3 % 1000003 + x })
+    let again = copy n
+    assert again == n
+    assert sum > 0
+}
+test "closures" {
+    let xs = [1, 2, 3]
+    let k = 10
+    let v = apply(xs, fn(x: i64) { "{x * k}" })
+    assert "{v}" == "[10, 20, 30]"
+    assert "{apply(xs, label)}" == "[<1>, <2>, <3>]"
+    let r = catch apply(xs, strict)
+    assert r == err(small(3))
+    let r2 = catch apply(xs[0..2], strict)
+    assert "{r2}" == "ok([2, 4])"
+    let r3 = catch apply(xs, fn(x: i64) { if x == 2 { fail named("n{x}") }
+        try strict(x) })
+    assert "{r3}" == "err(named(n2))"
+    var log = ""
+    var ys = [5, 6, 7]
+    each_pair(mut ys, fn[mut log](y: mut i64, i: i64) { y += i * k
+        append(mut log, "{i}") })
+    assert ys == [5, 16, 27]
+    assert log == "012"
+    assert count_if(v, fn(s: string) { len(s) == 2 and count_if(xs, fn(q: i64) { q * k == 20 }) == 1 }) == 3
+}
+test "lending" {
+    var v = vec.new[string]()
+    push(mut v, "b")
+    push(mut v, "z{1}")
+    push(mut v, "c")
+    assert biggest(v) == "z1"
+    assert biggest([3, 9, 2]) == 9
+    with mut s = slot(mut v, 0) { append(mut s, "bb") }
+    append(mut slot(mut v, 2), "cc")
+    assert "{v}" == "[bbb, z1, ccc]"
+    var w = vec.new[i64]()
+    push(mut w, 4)
+    with mut x = slot(mut w, 0) { x += 3 }
+    assert w[0] == 7
+    let f = with x = seek(v, "z1") { copy x } else { "none" }
+    assert f == "z1"
+    let g = with x = seek([1, 2], 3) { x } else { -1 }
+    assert g == -1
+    assert swap_two(both(left: "l{1}", right: 3)) == both(left: 3, right: "l1")
+}
+test "hashing" {
+    var m = map.new[both[colour, i64], string]()
+    for i in 0..20 { insert(mut m, both(left: if i % 2 == 0 { green } else { mix(1, u8(i)) }, right: i / 2), "{i}") }
+    assert len(m) == 20
+    with s = lookup(m, both(left: green, right: 4)) { assert s == "8" } else { assert false }
+    var l = map.new[vec[string], i64]()
+    var key = vec.new[string]()
+    push(mut key, "a")
+    insert(mut l, copy key, 3)
+    assert contains(l, key)
+    push(mut key, "b")
+    assert not contains(l, key)
+}
+test "loops and early ends" {
+    var out = ""
+    var n = 0
+    while true {
+        n += 1
+        let s = "{n}"
+        defer append(mut out, s)
+        if n == 2 { continue }
+        if n > 4 { break }
+        for w in words("x y z") { if w == "y" { break }
+            append(mut out, w) }
+    }
+    assert out == "x12x3x45"
+    var i = 0
+    while len("{i}") < 2 and i < 100 { i += 1 }
+    assert i == 10
+    let b = i > 5 and len("{i}{i}") == 4 or false
+    assert b
+}
