@@ -1,0 +1,2 @@
+// E0002 only the opening brace is escaped
+fn f() -> string needs {} { "\{\}" }

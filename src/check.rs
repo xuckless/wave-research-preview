@@ -577,7 +577,8 @@ impl Cx<'_> {
                 if value.lends(self.w).is_none() {
                     self.own(&mut value, false);
                 }
-                if value.ty.is("unit") || value.ty.is("range") || value.ty.is("maybe") || value.ty.is("two") {
+                self.present(&value);
+                if value.ty.is("unit") || value.ty.is("range") || value.ty.is("two") {
                     let how = if value.ty.is("unit") { "this gives nothing to name" } else { "this can only be opened by `with` or `for`" };
                     self.say("E0114", value.at, how.into());
                 }
@@ -606,6 +607,7 @@ impl Cx<'_> {
                 if e.lends(self.w).is_none() {
                     self.own(&mut e, false);
                 }
+                self.present(&e);
                 StKind::Discard(e)
             }
             StmtKind::Assign { op, place, value } => {
@@ -1275,6 +1277,10 @@ impl Cx<'_> {
             }
             UnOp::Copy => {
                 let e = self.expr(inner, want);
+                self.present(&e);
+                if e.ty.is("maybe") {
+                    return Ex { at, ty: Ty::Never, kind: ExKind::Bad };
+                }
                 let class = self.w.class_in(&e.ty, &self.generics);
                 let ty = match &e.ty {
                     Ty::Named(n, _) if n == "str" => Ty::named("string"),
@@ -1474,7 +1480,16 @@ impl Cx<'_> {
                     }
                     return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
                         Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
-                        None => self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text)),
+                        None => {
+                            let e = self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text));
+                            let d = self.diags.last_mut().unwrap();
+                            if self.w.fns.contains_key(&("core".into(), name.text.clone())) {
+                                d.hint(format!("write `{}(…)`, with no module in front", name.text));
+                            } else {
+                                d.habit(&format!("{m}.{}", name.text));
+                            }
+                            e
+                        }
                     };
                 }
             }
@@ -1736,6 +1751,7 @@ impl Cx<'_> {
         }
         let mut out = Vec::new();
         for ((mut e, a), (pname, mode, ty)) in done.into_iter().flatten().zip(args).zip(&sig.params) {
+            self.present(&e);
             let ty = ty.with(&fresh).with(&solved);
             let stores = matches!(make, Make::Struct | Make::Variant(_));
             if !self.fit(&e.ty, &ty, e.at) {
@@ -1919,8 +1935,16 @@ impl Cx<'_> {
 
     // ---- match
 
+    /// A reference that may be absent has one way in: `with`, which says what happens without it.
+    fn present(&mut self, e: &Ex) {
+        if e.ty.is("maybe") {
+            self.say("E0114", e.at, "what this lends may be absent, so only `with` can open it".into()).hint("write `with x = … { … } else { … }`");
+        }
+    }
+
     fn matching(&mut self, mode: Mode, value: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
         let mut value = self.expr(value, None);
+        self.present(&value);
         match mode {
             Mode::Read => {}
             Mode::Mut => self.writable(&value),

@@ -1,0 +1,2 @@
+// E0002 `and` is a word of the language
+type op = enum { and, plus }

@@ -1,0 +1,2 @@
+// E0114 nothing says what happens when it is absent
+fn f(m: map[string, i64]) needs {} { _ = lookup(m, "a") }

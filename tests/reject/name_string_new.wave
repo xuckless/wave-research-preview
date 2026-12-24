@@ -1,0 +1,2 @@
+// E0101 an empty text is written ""
+fn f() -> string needs {} { string.new() }

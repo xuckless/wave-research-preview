@@ -68,6 +68,7 @@ const HABITS: &[(&str, &str, Option<&str>)] = &[
     ("True", "true", Some("true")), ("False", "false", Some("false")), ("println", "term.print(s)", None), ("print", "term.print(s)", None),
     ("self", "a named parameter", None), ("String", "string", Some("string")), ("Vec", "vec", Some("vec")), ("Option", "option", Some("option")),
     ("Result", "result", Some("result")), ("Box", "box", Some("box")), ("HashMap", "map", Some("map")), ("int", "i64", Some("i64")),
+    ("string.new", "\"\"", None),
     ("float", "f64", Some("f64")), ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
 ];
 

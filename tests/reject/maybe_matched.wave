@@ -1,0 +1,7 @@
+// E0114 only `with … else` opens what may be absent
+fn f(m: map[string, i64]) -> i64 needs {} {
+    match lookup(m, "a") {
+        some(v) => v,
+        none => 0,
+    }
+}

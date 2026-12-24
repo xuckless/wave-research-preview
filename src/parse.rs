@@ -86,7 +86,13 @@ impl Parser<'_> {
         if self.opt(s) { Ok(at) } else { self.fail(&format!("`{s}`")) }
     }
     fn name(&mut self) -> Res<Name> {
-        let Tok::Name(text) = &self.toks[self.i].tok else { return self.fail("a name") };
+        let text = match &self.toks[self.i].tok {
+            Tok::Name(text) => text,
+            Tok::Sym(k) if k.starts_with(char::is_alphabetic) => {
+                return Err(Diag::new("E0002", self.at(), format!("`{k}` is a word of the language, so it cannot be a name")));
+            }
+            _ => return self.fail("a name"),
+        };
         let name = Name { at: self.at(), text: text.clone() };
         self.i += 1;
         Ok(name)
@@ -633,7 +639,11 @@ impl Parser<'_> {
                 continue;
             }
             let from = raw.len() - rest.len() + 1;
-            let Some(len) = rest.find('}') else { return Err(Diag::new("E0002", at, "`{` in a string is never closed; write `\\{` for a brace".into())) };
+            let Some(len) = rest.find('}') else {
+                let begun = rest[1..].starts_with(char::is_alphabetic);
+                let how = if begun { "a quote inside `{ }` ends the string, so name that value with `let` first" } else { "write `\\{` for a brace" };
+                return Err(Diag::new("E0002", at, format!("`{{` in a string is never closed; {how}")));
+            };
             let col = at.col + 1 + raw[..from].chars().count() as u32;
             let start = at.start + 1 + from;
             let inner = Span { line: at.line, col, start, end: start + len - 1 };

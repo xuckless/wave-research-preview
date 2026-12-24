@@ -1,0 +1,3 @@
+// E0101 abs belongs to no module that is written
+import math
+fn f(x: i64) -> i64 needs {} { math.abs(x) }

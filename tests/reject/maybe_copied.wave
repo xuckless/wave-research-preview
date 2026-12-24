@@ -1,0 +1,2 @@
+// E0114 there may be nothing to copy
+fn f(m: map[string, i64]) needs { alloc } { _ = copy lookup(m, "a") }

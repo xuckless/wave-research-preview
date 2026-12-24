@@ -1,0 +1,3 @@
+// E0114 g cannot take something that may be absent
+fn g[t](_x: t) needs {} { }
+fn f(m: map[string, i64]) needs {} { g(lookup(m, "a")) }

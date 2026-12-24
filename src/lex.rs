@@ -158,7 +158,10 @@ pub fn character(chars: &mut std::str::Chars, at: Span) -> Result<char, Diag> {
                 *chars = body[end + 1..].chars();
                 u32::from_str_radix(&body[1..end], 16).ok().and_then(char::from_u32).ok_or_else(|| bad("not a Unicode character".into()))
             }
-            c => ESCAPES.iter().find(|(e, _)| Some(*e) == c).map(|(_, c)| *c).ok_or_else(|| bad("unknown escape".into())),
+            c => ESCAPES.iter().find(|(e, _)| Some(*e) == c).map(|(_, c)| *c).ok_or_else(|| match c {
+                Some('}') => bad("`}` takes no backslash; only `{` does".into()),
+                _ => bad("unknown escape; there are `\\n`, `\\r`, `\\t`, `\\\\`, `\\\"`, `\\{` and `\\u{…}`".into()),
+            }),
         },
         Some(c) => Ok(c),
     }

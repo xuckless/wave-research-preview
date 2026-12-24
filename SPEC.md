@@ -164,7 +164,7 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
 - The body is checked against its own clause. The caller sees only the clause.
-- `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`. An `else` block runs with no hold.
+- `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`, and in no other way. An `else` block runs with no hold.
 - Holds last while deferred statements run. A `defer` is checked at every exit where it runs, so it cannot change what a returned reference points into.
 - A plain function may not return a `mut` reference to a field named in an invariant. That takes an `access fn`.
 
