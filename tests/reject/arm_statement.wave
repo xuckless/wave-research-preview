@@ -1,0 +1,7 @@
+// E0002 an arm of a match is a value, so a statement needs braces
+fn f(a: option[i64]) needs {} {
+    match a {
+        some(x) => assert x == 1,
+        none => { },
+    }
+}

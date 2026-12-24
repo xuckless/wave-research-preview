@@ -1,0 +1,8 @@
+// E0002 the same for a change of a variable
+fn f(a: option[i64]) needs {} {
+    var y = 0
+    match a {
+        some(x) => y = x,
+        none => { },
+    }
+}

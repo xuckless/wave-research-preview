@@ -48,6 +48,11 @@ fn errors_show_the_line_and_its_repair() {
     const ROWS: &[(&str, &[&str])] = &[
         ("copy_silent", &["    |     let b = a", "    |             ^", "    >     let b = move a", "    >     let b = copy a"]),
         ("hold_let", &["    |     append(mut s, \"x\")", "    |                ^", "    |     let word = trim(s)"]),
+        ("arm_statement", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
+        ("arm_assignment", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
+        ("semicolon", &["    > fn f(a: i64) -> i64 needs {} { let b = a"]),
+        ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
+        ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
         let text = check(&programs("tests/reject").into_iter().find(|p| p.file_stem().unwrap() == *name).unwrap()).1;

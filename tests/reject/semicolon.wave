@@ -1,0 +1,2 @@
+// E0002 two statements on one line
+fn f(a: i64) -> i64 needs {} { let b = a; b + 1 }

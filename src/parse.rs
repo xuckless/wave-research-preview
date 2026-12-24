@@ -24,6 +24,7 @@ const PREFIX: &[(&str, UnOp)] = &[
     ("copy", UnOp::Copy), ("move", UnOp::Move), ("catch", UnOp::Catch),
 ];
 
+const IN_BRACES: &str = "this is a statement; where a value stands, put it in braces: `{ … }`";
 const ASSIGN: &[(&str, Option<BinOp>)] = &[
     ("=", None), ("+=", Some(BinOp::Add)), ("-=", Some(BinOp::Sub)), ("*=", Some(BinOp::Mul)), ("/=", Some(BinOp::Div)),
     ("%=", Some(BinOp::Rem)), ("+%=", Some(BinOp::AddWrap)), ("-%=", Some(BinOp::SubWrap)), ("*%=", Some(BinOp::MulWrap)),
@@ -266,7 +267,10 @@ impl Parser<'_> {
             self.i += 1;
             Shape::Id
         } else {
-            return self.fail("struct, enum or id");
+            return self.fail("struct, enum or id").map_err(|mut d| {
+                d.hint("a type has no second name; write it out where it is used, or put it into a `struct`");
+                d
+            });
         };
         let derives = if self.opt("derives") { self.chain(",", |p| p.name())? } else { Vec::new() };
         let mut invariants = Vec::new();
@@ -638,6 +642,12 @@ impl Parser<'_> {
                 let at = p.at();
                 let leaves = p.one_of(&["fail", "return", "break", "continue"]);
                 let body = if leaves { p.stmt()? } else { let e = p.expr()?; Stmt { at: p.since(at), kind: StmtKind::Expr(e) } };
+                if ASSIGN.iter().any(|a| p.is(a.0)) {
+                    return p.fail("`,` or `}`").map_err(|mut d| {
+                        d.hint(IN_BRACES);
+                        d
+                    });
+                }
                 Ok(Arm { patterns, body })
             })?;
             ExprKind::Match { mode, value, arms }
@@ -660,7 +670,17 @@ impl Parser<'_> {
             self.eat(":")?;
             ExprKind::Quant { all, name, range, body: Box::new(self.expr()?) }
         } else {
-            return self.fail("an expression");
+            let open_range = self.is("..") || self.i > 0 && matches!(self.toks[self.i - 1].tok, Tok::Sym(".."));
+            let statement = ["let", "var", "assert", "for", "while", "return", "fail", "break", "continue", "defer"].iter().any(|w| self.is(w));
+            return self.fail("an expression").map_err(|mut d| {
+                if open_range {
+                    d.hint("a range has both its ends: `v[0..b]`, `v[a..len(v)]`");
+                }
+                if statement {
+                    d.hint(IN_BRACES);
+                }
+                d
+            });
         };
         Ok(self.node(at, kind))
     }

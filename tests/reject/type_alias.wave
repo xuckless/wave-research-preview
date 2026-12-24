@@ -1,0 +1,2 @@
+// E0002 a second name for a type
+type path = vec[i64]

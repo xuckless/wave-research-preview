@@ -100,7 +100,11 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
             }
             (Some(Tok::Sym(op)), op.len())
         } else {
-            return Err(Diag::new("E0002", here(at, first.len_utf8()), format!("unexpected character `{first}`")));
+            let mut d = Diag::new("E0002", here(at, first.len_utf8()), format!("unexpected character `{first}`"));
+            if first == ';' {
+                d.fix(Class::Mechanical, "a new line ends a statement, and nothing else does", vec![Edit::Replace(d.at, "\n".into())]);
+            }
+            return Err(d);
         };
         let span = here(at, len);
         match tok {
