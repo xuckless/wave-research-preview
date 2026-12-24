@@ -130,6 +130,8 @@ struct Cx<'a> {
     opened: Option<(Span, FnKind)>,
     /// Whether the function being checked is public, and how it starts. Nothing else has a `needs`.
     head: Option<(bool, Head)>,
+    /// What the body being checked fails with only because something it was given does.
+    fails_like: Vec<Ty>,
     /// The word `let` before each name that has one, by where the name starts.
     lets: HashMap<usize, Span>,
     /// Where a `move` would make a name in a pattern own its value: in front of what is matched.
@@ -225,6 +227,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         left_loop: false,
         opened: None,
         head: None,
+        fails_like: Vec::new(),
         lets: HashMap::new(),
         matched: HashMap::new(),
         params: 0,
@@ -321,6 +324,7 @@ impl Cx<'_> {
     fn open(&mut self, def: &str, generics: &[Generic], ret: Option<Ty>, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
         self.def = def.into();
         self.head = None;
+        self.fails_like = Vec::new();
         self.generics = generics.to_vec();
         self.locals = Vec::new();
         self.params = 0;
@@ -486,6 +490,7 @@ impl Cx<'_> {
         self.scopes.pop();
         self.locals.iter_mut().zip(origins).for_each(|(l, origin)| l.origin = origin);
         *self.frame() = mine;
+        self.fails_like = sig.fails_like.iter().map(|n| Ty::Param(n.clone())).collect();
         let nothing = unit();
         let mut body = if sig.kind == FnKind::C {
             self.lengths(f, &requires);
@@ -1760,7 +1765,7 @@ impl Cx<'_> {
             let held = if ty.runs_once() { Ex { at: name_at, ty: ty.clone(), kind: ExKind::Move(Box::new(held)) } } else { held };
             *callee = Callee::Value(Box::new(held));
             let open = Ty::Param(name.clone());
-            if self.frames[0].fails.contains(&open) {
+            if self.fails_like.contains(&open) {
                 fails.push(open);
             }
             if !marks.handled && !fails.is_empty() {
@@ -1885,7 +1890,7 @@ impl Cx<'_> {
         if let (Make::Method(_), Some(Ty::Param(p))) = (&make, solved.get("$self")) {
             let like = format!("{p}.{name}");
             let f = &self.frames[0];
-            if !fails.is_empty() && f.fails.contains(&Ty::Param(like.clone())) {
+            if !fails.is_empty() && self.fails_like.contains(&Ty::Param(like.clone())) {
                 fails = vec![Ty::Param(like.clone())];
             }
             if !needs.iter().all(|n| f.needs.iter().any(|have| covers(have, n))) {
@@ -1998,7 +2003,7 @@ impl Cx<'_> {
                 (None, ExKind::Local(l)) => {
                     let name = self.locals[*l].name.clone();
                     let open = Ty::Param(name.clone());
-                    (f.fails.iter().cloned().chain(self.frames[0].fails.contains(&open).then_some(open)).collect(), vec![self.as_allowed(&name)])
+                    (f.fails.iter().cloned().chain(self.fails_like.contains(&open).then_some(open)).collect(), vec![self.as_allowed(&name)])
                 }
                 (needs, _) => (f.fails.clone(), needs.clone().unwrap_or_default()),
             },

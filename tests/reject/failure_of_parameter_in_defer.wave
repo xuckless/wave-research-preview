@@ -1,0 +1,2 @@
+// E0119 what f fails with would leave a deferred statement
+fn g(f: fn()) fails f needs { f } { defer f() }

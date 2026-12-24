@@ -30,3 +30,15 @@ test "a closure takes a closure that changes something" {
     twice(fn[mut n]() { n += 1 })
     assert n == 2
 }
+
+type unfit = enum { unfit }
+fn tidied(f: fn() fails unfit, seen: mut i64) needs { f } {
+    defer f() catch e { seen += 1 }
+    seen += 10
+}
+
+test "what fails in a deferred statement is handled there" {
+    var seen = 0
+    tidied(fn() { fail unfit }, mut seen)
+    assert seen == 11
+}

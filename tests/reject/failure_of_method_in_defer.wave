@@ -1,0 +1,4 @@
+// E0119 what step fails with would leave a deferred statement
+type oops = enum { no }
+interface part { fn step(p: self) fails oops needs {} }
+fn g[p: part](x: p) fails p.step needs { p.step } { defer step(x) }
