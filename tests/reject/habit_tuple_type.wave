@@ -1,0 +1,2 @@
+// E0002 a struct holds two values
+fn f(x: i64) -> (i64, bool) needs {} { x }

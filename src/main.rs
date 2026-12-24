@@ -281,7 +281,7 @@ struct Refused {
 /// The checked program, with the remarks that refuse nothing.
 fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> {
     let refused = |stage| move |diags| Refused { stage, diags };
-    let (file, toks) = parse::parse(src).map_err(|d| refused(Stage::Parse)(vec![d]))?;
+    let (file, toks) = parse::parse_all(src).map_err(refused(Stage::Parse))?;
     let later = scope::later(&toks);
     if !later.is_empty() {
         return Err(refused(Stage::Scope)(later));

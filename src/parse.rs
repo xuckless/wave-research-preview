@@ -37,13 +37,29 @@ struct Parser<'a> {
     i: usize,
     ids: usize,
     lists: Vec<Span>,
+    /// Mistakes whose meaning is plain, so parsing goes on behind them.
+    slips: Vec<Diag>,
 }
 
 /// Parses a whole file, and keeps its tokens for the check on later features.
 pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
-    let mut p = Parser { src, toks: lex(src, Span { line: 1, col: 1, start: 0, end: src.len() })?, i: 0, ids: 0, lists: Vec::new() };
-    let file = p.file()?;
-    Ok((file, p.toks))
+    parse_all(src).map_err(|mut found| found.swap_remove(0))
+}
+
+/// The same, with every mistake that can be told apart, in order.
+pub fn parse_all(src: &str) -> Result<(File, Vec<Token>), Vec<Diag>> {
+    let toks = lex(src, Span { line: 1, col: 1, start: 0, end: src.len() }).map_err(|d| vec![d])?;
+    let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), slips: Vec::new() };
+    let file = p.file();
+    let mut found = p.slips;
+    match file {
+        Ok(file) if found.is_empty() => Ok((file, p.toks)),
+        Ok(_) => Err(found),
+        Err(d) => {
+            found.push(d);
+            Err(found)
+        }
+    }
 }
 
 impl Parser<'_> {
@@ -80,6 +96,11 @@ impl Parser<'_> {
             _ => format!("`{}`", &self.src[t.at.start..t.at.end]),
         };
         Err(Diag::new("E0002", t.at, format!("expected {want}, found {found}")))
+    }
+    fn tuple(&self) -> Diag {
+        let mut d = Diag::new("E0002", self.at(), "there are no tuples; values that belong together are a `struct`".into());
+        d.hint("write `type pair = struct { a: i64, b: i64 }`, build it with `pair(a: 1, b: 2)`, and read `x.a`");
+        d
     }
     fn eat(&mut self, s: &str) -> Res<Span> {
         let at = self.at();
@@ -363,6 +384,9 @@ impl Parser<'_> {
             self.i += 1;
             return Ok(Type { at, kind: TypeKind::Int(n) });
         }
+        if self.is("(") {
+            return Err(self.tuple());
+        }
         let path = self.path_or("box")?;
         let args = if self.opt("[") { self.list("]", |p| p.ty())? } else { Vec::new() };
         Ok(Type { at: self.since(at), kind: TypeKind::Path(path.parts, args) })
@@ -394,10 +418,15 @@ impl Parser<'_> {
     fn stmt_kind(&mut self) -> Res<StmtKind> {
         let at = self.at();
         if let Some(mutable) = self.pick(&[("let", false), ("var", true)]) {
+            if self.is("(") {
+                return Err(self.tuple());
+            }
+            let mutable = mutable || self.is("mut");
             if self.is("mut") {
                 let mut d = Diag::new("E0002", self.since(at), "`let mut x` is written `var x`".into());
                 d.fix(Class::Mechanical, "write `var`", vec![Edit::up_to(at, self.toks[self.i + 1].at, "var ")]);
-                return Err(d);
+                self.slips.push(d);
+                self.i += 1;
             }
             let name = self.name()?;
             if self.opt("(") {
@@ -647,12 +676,13 @@ impl Parser<'_> {
             let col = at.col + 1 + raw[..from].chars().count() as u32;
             let start = at.start + 1 + from;
             let inner = Span { line: at.line, col, start, end: start + len - 1 };
-            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new() };
+            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), slips: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
                 return sub.fail("the end of the interpolation");
             }
             self.ids = sub.ids;
+            self.slips.append(&mut sub.slips);
             parts.push(Part::Text(std::mem::take(&mut text)));
             parts.push(Part::Expr(e));
             chars = rest[len + 1..].chars();

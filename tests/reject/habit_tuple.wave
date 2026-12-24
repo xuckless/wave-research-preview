@@ -1,0 +1,5 @@
+// E0002 a struct holds two values
+fn f() -> i64 needs {} {
+    let (a, b) = g()
+    a + b
+}
