@@ -1178,7 +1178,7 @@ impl<'a> Interp<'a> {
     }
 
     /// Calls a function held in a value.
-    pub fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
+    fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
         let (base, closure, moved) = match f {
             Value::Fn(name) => return self.enter(self.fns[&("", name.as_str())], args),
             Value::Closure(base, closure, moved) => (*base, *closure, moved.clone()),

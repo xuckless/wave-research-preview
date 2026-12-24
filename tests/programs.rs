@@ -90,6 +90,27 @@ fn every_code_has_a_bad_program() {
     report(codes.filter(|c| !tested.contains(&format!("E{c}"))).map(|c| format!("E{c} has no program in tests/reject")).collect());
 }
 
+/// Options, a program under `tests/options`, whether it passes, and the code of each remark in order.
+const OPTIONS: &[(&[&str], &str, bool, &[&str])] = &[
+    (&[], "clamp", true, &[]),
+    (&["--mutate"], "clamp", true, &["unspecified", "notices", "notices", "notices", "survived", "survived"]),
+    (&["--fuzz"], "clamp", false, &["E0614"]),
+    (&["--fuzz", "--seed", "7"], "clamp", false, &["E0614"]),
+    (&["--mutate"], "unreached", true, &["untested", "untested"]),
+    (&["--fuzz"], "unreached", true, &["untested", "untested"]),
+];
+
+#[test]
+fn options_report_what_they_should() {
+    let wrong = OPTIONS.iter().filter_map(|(options, program, passes, words)| {
+        let path = format!("{}/tests/options/{program}.wave", env!("CARGO_MANIFEST_DIR"));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("check").args(*options).arg(path));
+        let said: Vec<&str> = text.lines().filter(|l| !l.starts_with(' ')).filter_map(|l| l.split(' ').nth(1)).collect();
+        (ok != *passes || said != *words).then(|| format!("{options:?} {program}: {text}"))
+    });
+    report(wrong.collect());
+}
+
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
 
 /// Program, arguments, what it prints, and its exit code.

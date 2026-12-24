@@ -1,0 +1,10 @@
+// Nobody can make up a handle, and files are not there in a trial.
+import fs
+
+pub fn read(p: pool[i64], h: handle[i64]) -> i64 needs {} { p[h] }
+
+pub fn size(path: str) -> i64 fails fs_err needs { io.fs, alloc } {
+    var f = try fs.open(path)
+    defer fs.close(move f)
+    len(try fs.read_all(mut f))
+}

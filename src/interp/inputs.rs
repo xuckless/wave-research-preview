@@ -156,7 +156,7 @@ pub enum Outcome {
     Trapped(Box<Trap>),
 }
 
-const SHRINK_ROUNDS: usize = 400;
+const SHRINK_ROUNDS: usize = 2_000;
 
 impl<'a> Interp<'a> {
     pub fn trial(&mut self, f: &'a Func, args: &[Value], steps: u64) -> Outcome {
@@ -246,7 +246,10 @@ fn smaller(v: &Value) -> Vec<Value> {
     match v {
         Value::Int(n, k) => {
             let (_, lo, hi) = INTS[*k];
-            let mut out = vec![0, 1, -1, n / 2, n - n.signum()];
+            // Halving the last step finds the edge of a range quickly.
+            let nearer = (1..64).map(|k| n - n / (1 << k)).chain([n - n.signum()]);
+            let mut out: Vec<i128> = [0, 1, -1].into_iter().chain(nearer).collect();
+            out.dedup();
             out.retain(|m| (m.abs() < n.abs() || (*m == -n && *n < 0)) && *m >= lo && *m <= hi);
             out.into_iter().map(|m| Value::Int(m, *k)).collect()
         }

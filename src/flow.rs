@@ -212,7 +212,7 @@ impl<'a> Walk<'a> {
     fn unsaid(&mut self, f: &Func) {
         let fields = |p: &Place| Place { local: p.local, steps: p.steps.iter().take_while(|s| matches!(s, Step::Field(_))).copied().collect() };
         let mut said = Vec::new();
-        for c in f.all_requires().chain(f.all_ensures()) {
+        for c in f.clauses() {
             // `a.x` contains `a` as well, and says nothing about the rest of it.
             let mut inner: Vec<*const Ex> = Vec::new();
             c.walk(&mut |x| {

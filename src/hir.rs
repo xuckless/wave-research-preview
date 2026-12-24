@@ -170,7 +170,7 @@ pub enum Pat {
     Variant(String, usize, Vec<Pat>),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Program {
     pub fns: Vec<Func>,
     pub consts: Vec<(String, Ex)>,
@@ -184,6 +184,10 @@ pub struct Program {
 impl Func {
     pub fn all_requires(&self) -> impl Iterator<Item = &Ex> {
         self.requires.iter().chain(&self.audit_requires)
+    }
+
+    pub fn clauses(&self) -> impl Iterator<Item = &Ex> {
+        self.all_requires().chain(self.all_ensures())
     }
 
     pub fn all_ensures(&self) -> impl Iterator<Item = &Ex> {

@@ -1,6 +1,6 @@
-//! Tries contracts on made-up inputs. What was never tried, or never came out false, is reported as untested.
+//! Runs functions on made-up inputs: to try their contracts, to see what a broken body gets past, and to look for traps.
 
-use crate::ast::Span;
+use crate::ast::{Mode, Span};
 use crate::diag::Diag;
 use crate::hir::*;
 use crate::interp::inputs::{Outcome, Rng};
@@ -14,9 +14,12 @@ const INPUTS: usize = 100;
 const STEPS: u64 = 20_000;
 /// How many of those inputs each changed body runs on.
 const PER_MUTANT: usize = 24;
+/// How many inputs `check --fuzz` tries on each function.
+const FUZZED: usize = 5_000;
 
 pub fn vacuity(w: &World, p: &Program) -> Vec<Diag> {
-    p.fns.iter().filter(|f| pure(f) && f.all_requires().chain(f.all_ensures()).next().is_some()).flat_map(|f| try_clauses(w, p, f)).collect()
+    let promising = (0..p.fns.len()).filter(|i| pure(&p.fns[*i]) && p.fns[*i].clauses().next().is_some());
+    promising.flat_map(|i| try_clauses(w, p, i)).collect()
 }
 
 /// Only what needs at most `alloc` gives the same answer for the same input.
@@ -26,80 +29,153 @@ fn pure(f: &Func) -> bool {
 
 /// The definition decides its own inputs, so nothing changes until it does.
 fn seed(f: &Func) -> u64 {
-    let clauses: Vec<&Ex> = f.all_requires().chain(f.all_ensures()).collect();
+    let clauses: Vec<&Ex> = f.clauses().collect();
     let text = format!("{:?}{clauses:?}{:?}", f.sig, f.body);
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
+fn remark(f: &Func, word: &'static str, at: Span, why: String) -> Diag {
+    Diag { def: f.name.clone(), ..Diag::new(word, at, why) }
 }
 
 fn interp<'a>(w: &'a World, p: &'a Program) -> Interp<'a> {
     Interp::new(w, p, Files::Memory(HashMap::new()))
 }
 
-/// The types to make inputs of, or the parameter that none can be made for.
-fn types(cx: &Interp, f: &Func) -> Result<Vec<Ty>, String> {
-    let Some(map) = cx.stand_ins(f) else { return Err("a type parameter".into()) };
-    Ok(f.sig.params.iter().map(|p| p.2.with(&map)).collect())
-}
-
-fn one(cx: &mut Interp, f: &Func, tys: &[Ty], rng: &mut Rng) -> Result<Vec<Value>, String> {
-    tys.iter().zip(&f.sig.params).map(|(ty, p)| cx.input(ty, rng, 0).ok_or_else(|| format!("`{}: {ty}`", p.0))).collect()
-}
-
-fn written(cx: &Interp, f: &Func, args: &[Value]) -> String {
-    format!("{}({})", f.name, args.iter().map(|v| cx.written(v)).collect::<Vec<_>>().join(", "))
-}
-
-fn trapped(f: &Func, call: String, t: &Trap) -> Diag {
-    let because = vec![(t.at, t.message.clone())];
-    let message = format!("`{}` allows this call, and it traps: {call}", f.name);
-    Diag { def: f.name.clone(), because, fix: Some("fix the body, or say in `requires` what it cannot take".into()), ..Diag::new("E0614", f.at, message) }
-}
-
-fn try_clauses(w: &World, p: &Program, f: &Func) -> Vec<Diag> {
-    let untested = |at: Span, why: String| Diag { def: f.name.clone(), ..Diag::new("untested", at, why) };
-    let first = f.all_requires().chain(f.all_ensures()).next().unwrap().at;
+/// Makes up `n` inputs, and gives those that `f` returned from, with what went wrong if anything did.
+fn tried(w: &World, p: &Program, f: &Func, n: usize, mut rng: Rng) -> (Vec<Vec<Value>>, Option<Diag>) {
+    let untested = |why| Some(remark(f, "untested", f.clauses().next().map_or(f.at, |c| c.at), why));
+    let unmade = |what: String| untested(format!("no input can be made for {what}, so this was never tried"));
+    let (mut fine, mut trap) = (Vec::new(), None);
+    if !pure(f) {
+        return (fine, untested(format!("it needs {}, so only a `test` can run it", f.sig.needs.join(", "))));
+    }
     let mut cx = interp(w, p);
-    let mut rng = Rng(seed(f));
-    let mut allowed = Vec::new();
-    let tys = match types(&cx, f) {
-        Ok(tys) => tys,
-        Err(what) => return vec![untested(first, format!("no input can be made for {what}, so these clauses were never tried"))],
-    };
-    for _ in 0..INPUTS {
-        let mut args = match one(&mut cx, f, &tys, &mut rng) {
-            Ok(args) => args,
-            Err(what) => return vec![untested(first, format!("no input can be made for {what}, so these clauses were never tried"))],
-        };
+    let Some(map) = cx.stand_ins(f) else { return (fine, unmade("a type parameter".into())) };
+    let tys: Vec<Ty> = f.sig.params.iter().map(|p| p.2.with(&map)).collect();
+    for _ in 0..n {
+        let mut args = Vec::new();
+        for (ty, p) in tys.iter().zip(&f.sig.params) {
+            let Some(v) = cx.input(ty, &mut rng, 0) else { return (fine, unmade(format!("`{}: {ty}`", p.0))) };
+            args.push(v);
+        }
         match cx.trial(f, &args, STEPS) {
             Outcome::Refused => {}
-            Outcome::Fine | Outcome::Exhausted => allowed.push(args),
+            Outcome::Fine | Outcome::Exhausted => fine.push(args),
+            Outcome::Trapped(_) if trap.is_some() => {}
             Outcome::Trapped(_) => {
                 let t = cx.shrink(f, &tys, &mut args, STEPS).expect("it trapped before");
-                return vec![trapped(f, written(&cx, f, &args), &t)];
+                let call = format!("{}({})", f.name, args.iter().map(|v| cx.written(v)).collect::<Vec<_>>().join(", "));
+                trap = Some(trapped(w, f, call, &t));
             }
         }
     }
-    if allowed.is_empty() {
-        return vec![untested(first, format!("none of {INPUTS} inputs satisfies `requires`, so nothing was tried"))];
+    if fine.is_empty() && trap.is_none() {
+        trap = untested(format!("none of {n} inputs satisfies `requires`, so nothing was tried"));
     }
-    allowed.truncate(PER_MUTANT);
-    let mut open: Vec<&Ex> = f.all_ensures().collect();
-    for Mutant { mut func, .. } in mutants(w, f) {
-        for args in &allowed {
-            // A clause that came out false makes way for those after it.
-            while let Outcome::Trapped(t) = interp(w, p).trial(&func, args, STEPS) {
-                let before = func.all_ensures().count();
-                func.ensures.retain(|c| !t.broke(c));
-                func.audit_ensures.retain(|c| !t.broke(c));
-                open.retain(|c| !t.broke(c));
-                if func.all_ensures().count() == before {
-                    break;
-                }
-            }
+    (fine, trap)
+}
+
+fn trapped(w: &World, f: &Func, call: String, t: &Trap) -> Diag {
+    let because = vec![(t.at, t.message.clone())];
+    let message = format!("`{}` allows this call, and it traps: {call}", f.name);
+    let mut fix = "fix the body, or say in `requires` what it cannot take".to_string();
+    // What it should give is for the author to say: the value it gives now may be the bug.
+    if f.sig.params.iter().all(|p| p.1 != Mode::Mut && literal(w, &p.2)) && w.meets(&f.sig.ret, "eq", &f.sig.generics) && !f.sig.ret.is("unit") {
+        fix += &format!("; then add `example {call} == ?`");
+    }
+    Diag { def: f.name.clone(), because, fix: Some(fix), ..Diag::new("E0614", f.at, message) }
+}
+
+/// Whether every value of the type can be written down in an `example`.
+fn literal(w: &World, ty: &Ty) -> bool {
+    let Ty::Named(name, args) = ty else { return false };
+    let fields = w.fields(ty).unwrap_or_default().into_iter().map(|f| f.1);
+    let parts: Vec<Ty> = fields.chain(w.variants(ty).into_iter().flat_map(|v| v.3)).collect();
+    match name.as_str() {
+        "slice" | "array" => literal(w, &args[0]),
+        "string" | "str" | "bool" => true,
+        _ => crate::types::is_number(ty) || (w.variants(ty).len() + parts.len() > 0 && parts.iter().all(|t| literal(w, t))),
+    }
+}
+
+/// The clauses that come out false when function `i` runs on `inputs`. Each makes way for those after it.
+fn notice(w: &World, p: &mut Program, i: usize, inputs: &[Vec<Value>]) -> Vec<Span> {
+    let mut out = Vec::new();
+    for args in inputs {
+        while let Outcome::Trapped(t) = interp(w, p).trial(&p.fns[i], args, STEPS) {
+            let f = &mut p.fns[i];
+            let Some(at) = f.clauses().map(|c| c.at).find(|at| t.clause.is_some_and(|c| c.0 == *at)) else { break };
+            [&mut f.requires, &mut f.ensures, &mut f.audit_requires, &mut f.audit_ensures].into_iter().for_each(|cs| cs.retain(|c| c.at != at));
+            out.push(at);
         }
+    }
+    out
+}
+
+fn try_clauses(w: &World, p: &Program, i: usize) -> Vec<Diag> {
+    let f = &p.fns[i];
+    let (mut inputs, wrong) = tried(w, p, f, INPUTS, Rng(seed(f)));
+    if let Some(d) = wrong {
+        return vec![d];
+    }
+    inputs.truncate(PER_MUTANT);
+    let mut open: Vec<Span> = f.all_ensures().map(|c| c.at).collect();
+    let mut broken = p.clone();
+    for Mutant { func, .. } in mutants(w, f) {
         if open.is_empty() {
             break;
         }
+        broken.fns[i] = func;
+        let found = notice(w, &mut broken, i, &inputs);
+        open.retain(|at| !found.contains(at));
     }
-    open.iter().map(|c| untested(c.at, "no small change to the body made this clause false".into())).collect()
+    open.into_iter().map(|at| remark(f, "untested", at, "no small change to the body made this clause false".into())).collect()
+}
+
+/// `check --mutate`: which clauses and examples notice that a body was broken.
+pub fn mutate(w: &World, p: &Program) -> Vec<Diag> {
+    let mut out = Vec::new();
+    for (i, f) in p.fns.iter().enumerate().filter(|(_, f)| f.public || f.clauses().next().is_some() || !f.examples.is_empty()) {
+        let (inputs, wrong) = tried(w, p, f, INPUTS, Rng(seed(f)));
+        if let (true, true, Some(d)) = (inputs.is_empty(), f.examples.is_empty(), wrong) {
+            out.push(d);
+            continue;
+        }
+        let mut found: Vec<(Span, usize)> = f.all_ensures().map(|c| (c.at, 0)).chain(f.examples.iter().map(|e| (e.at, 0))).collect();
+        let mut broken = p.clone();
+        let (mut all, mut survived) = (0, Vec::new());
+        for Mutant { at, what, func } in mutants(w, f) {
+            broken.fns[i] = func;
+            let wrong = |e: &Example| {
+                let got = interp(w, &broken).alone(f.locals.len(), "example", |cx| cx.example(&e.value));
+                if e.traps { got.is_ok() } else { !matches!(got, Ok(Value::Bool(true))) }
+            };
+            let mut noticed: Vec<Span> = f.examples.iter().filter(|e| wrong(e)).map(|e| e.at).collect();
+            noticed.extend(notice(w, &mut broken, i, &inputs));
+            all += 1;
+            found.iter_mut().filter(|c| noticed.contains(&c.0)).for_each(|c| c.1 += 1);
+            if noticed.is_empty() {
+                survived.push(remark(f, "survived", at, format!("{what}, and no clause or example noticed")));
+            }
+        }
+        if f.public && all > 0 && survived.len() == all {
+            out.push(remark(f, "unspecified", f.at, format!("no clause or example notices any of {all} small changes to this public function")));
+            continue;
+        }
+        out.extend(found.into_iter().map(|(at, n)| remark(f, "notices", at, format!("{n} of {all} small changes to the body"))));
+        out.extend(survived);
+    }
+    out
+}
+
+/// `check --fuzz`: looks for a call that `requires` allows and that traps or breaks a promise.
+pub fn fuzz(w: &World, p: &Program, chosen: u64) -> Vec<Diag> {
+    let say = |mut d: Diag| {
+        if d.refuses() {
+            d.message += &format!(" (seed {chosen})");
+        }
+        d
+    };
+    p.fns.iter().filter_map(|f| tried(w, p, f, FUZZED, Rng(seed(f) ^ chosen)).1.map(say)).collect()
 }

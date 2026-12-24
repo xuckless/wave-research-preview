@@ -16,7 +16,7 @@ use interp::{Files, Interp, Trap, Value};
 use std::collections::HashMap;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: wave check FILE
+const USAGE: &str = "usage: wave check [--mutate] [--fuzz [--seed N]] FILE
        wave run FILE [ARGS]";
 /// What a program that trapped exits with.
 const TRAPPED: u8 = 101;
@@ -29,13 +29,9 @@ fn main() -> ExitCode {
 
 fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (runs, path) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check", path] => (false, path),
-        ["run", path, ..] => (true, path),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+    let Some((runs, path, extra)) = options(&args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
     };
     let src = match std::fs::read_to_string(path) {
         Ok(src) => src,
@@ -48,6 +44,19 @@ fn command() -> ExitCode {
         diags.extend(try_examples(&world, &program));
         if diags.is_empty() || !runs {
             diags.extend(trial::vacuity(&world, &program));
+        }
+        // What does not hold already needs no further search.
+        if !diags.iter().any(Diag::refuses) {
+            for e in &extra {
+                let found = match e {
+                    Extra::Mutate => trial::mutate(&world, &program),
+                    Extra::Fuzz(seed) => trial::fuzz(&world, &program, *seed),
+                };
+                // Each tries the contracts for itself, and may find the same.
+                let known = |d: &Diag| diags.iter().any(|k| (k.code, k.at, &k.message) == (d.code, d.at, &d.message));
+                let new: Vec<Diag> = found.into_iter().filter(|d| !known(d)).collect();
+                diags.extend(new);
+            }
         }
         if diags.iter().any(Diag::refuses) { Err(diags) } else { Ok((world, program, diags)) }
     });
@@ -73,6 +82,43 @@ fn command() -> ExitCode {
             eprintln!("{path}:{}:{}: trap: {}", t.at.line, t.at.col, t.message);
             t.calls.iter().for_each(|c| eprintln!("    in `{c}`"));
             ExitCode::from(TRAPPED)
+        }
+    }
+}
+
+/// What `check` does on request.
+enum Extra {
+    Mutate,
+    Fuzz(u64),
+}
+
+/// Whether the program runs, its path, and what else to check.
+fn options(args: &[String]) -> Option<(bool, &str, Vec<Extra>)> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["run", path, ..] = words[..] {
+        return Some((true, path, vec![]));
+    }
+    if words.first() != Some(&"check") {
+        return None;
+    }
+    let mut rest = &words[1..];
+    let mut extra = Vec::new();
+    loop {
+        rest = match rest {
+            ["--mutate", rest @ ..] => {
+                extra.push(Extra::Mutate);
+                rest
+            }
+            ["--fuzz", "--seed", n, rest @ ..] => {
+                extra.push(Extra::Fuzz(n.parse().ok()?));
+                rest
+            }
+            ["--fuzz", rest @ ..] => {
+                extra.push(Extra::Fuzz(0));
+                rest
+            }
+            [path] if !path.starts_with('-') => return Some((false, path, extra)),
+            _ => return None,
         }
     }
 }
