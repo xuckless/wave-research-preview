@@ -284,6 +284,14 @@ impl World {
                 diags.push(d);
             }
         }
+        // A type parameter is checked where the type is used.
+        for (t, d) in defs.iter().flat_map(|t| t.derives.iter().filter(|d| DERIVES.contains(&d.text.as_str())).map(move |d| (t, d))) {
+            let bound = Path { at: d.at, parts: vec![d.text.clone()] };
+            let generics: Vec<Generic> = t.generics.iter().map(|g| Generic { bounds: vec![bound.clone()], ..g.clone() }).collect();
+            if let Some(part) = self.parts(&t.name.text).iter().find(|p| !self.meets(p, &d.text, &generics)) {
+                diags.push(Diag::new("E0113", d.at, format!("`{}` holds a `{part}`, which has no `{}`", t.name.text, d.text)));
+            }
+        }
         for t in defs.iter().filter(|t| t.kind == Kind::Copy && endless.is_empty()) {
             for part in self.parts(&t.name.text) {
                 if self.class(&part) != Class::Copy {
@@ -569,7 +577,8 @@ impl World {
                 "bool" | "string" | "str" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
                 "file" | "temp_file" => false,
-                "option" | "result" | "array" | "box" | "vec" | "slice" | "one_of" => all(args),
+                "array" => all(&args[..1]),
+                "option" | "result" | "box" | "vec" | "slice" | "one_of" => all(args),
                 _ if is_number(ty) => !float || bound == "show",
                 _ => match self.types.get(name) {
                     Some(TypeInfo { shape: ShapeTy::Id, .. }) => bound != "show",
