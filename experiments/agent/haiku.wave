@@ -1,0 +1,867 @@
+import term
+import fs
+import math
+
+type json = enum { nul, boolean(bool), number(f64), text(string), list(vec[json]), object(map[string, json]) }
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+fn at(s: str, i: i64) -> u8 needs {} {
+    if i < len(s) { s[i] } else { 0 }
+}
+
+fn skip_ws(s: str, pos: mut i64) needs {} {
+    while pos < len(s) and is_space(s[pos]) { pos += 1 }
+}
+
+fn is_space(c: u8) -> bool needs {} {
+    c == ' ' or c == '\n' or c == '\t' or c == '\r'
+}
+
+fn is_digit(c: u8) -> bool needs {} {
+    c >= '0' and c <= '9'
+}
+
+fn hex_value(c: u8) -> i64 needs {} {
+    if is_digit(c) { i64(c) - i64('0') }
+    else if c >= 'a' and c <= 'f' { i64(c) - i64('a') + 10 }
+    else if c >= 'A' and c <= 'F' { i64(c) - i64('A') + 10 }
+    else { -1 }
+}
+
+fn hex4(s: str, pos: i64) -> i64 needs {} {
+    var n = 0
+    for i in 0..4 {
+        let d = hex_value(at(s, pos + i))
+        if d < 0 { return -1 }
+        n = n * 16 + d
+    }
+    n
+}
+
+fn parse_string(s: str, pos: mut i64) -> string fails string needs { alloc } {
+    pos += 1
+    var out = ""
+    while true {
+        var run = pos
+        while pos < len(s) and s[pos] != '"' and s[pos] != '\\' {
+            if s[pos] < ' ' { fail "control character in a text" }
+            pos += 1
+        }
+        append(mut out, s[run..pos])
+        if pos >= len(s) { fail "text is not closed" }
+        if s[pos] == '"' {
+            pos += 1
+            return out
+        }
+        pos += 1
+        let e = at(s, pos)
+        pos += 1
+        if e == 'n' { append(mut out, "\n") }
+        else if e == 't' { append(mut out, "\t") }
+        else if e == 'r' { append(mut out, "\r") }
+        else if e == 'b' { append(mut out, "\u{8}") }
+        else if e == 'f' { append(mut out, "\u{c}") }
+        else if e == '/' or e == '\\' or e == '"' { append(mut out, s[pos - 1..pos]) }
+        else if e == 'u' {
+            var code = hex4(s, pos)
+            if code < 0 { fail "bad \\u escape in a text" }
+            pos += 4
+            if code >= 0xD800 and code < 0xDC00 and at(s, pos) == '\\' and at(s, pos + 1) == 'u' {
+                let low = hex4(s, pos + 2)
+                if low >= 0xDC00 and low < 0xE000 {
+                    code = 0x10000 + (code - 0xD800) * 1024 + (low - 0xDC00)
+                    pos += 6
+                }
+            }
+            match string.from_code(u32(code)) {
+                some(ch) => append(mut out, ch),
+                none => append(mut out, "\u{fffd}"),
+            }
+        }
+        else { fail "bad escape in a text" }
+    }
+}
+
+fn parse_number(s: str, pos: mut i64) -> f64 fails string needs {} {
+    let start = pos
+    if at(s, pos) == '-' { pos += 1 }
+    while is_digit(at(s, pos)) { pos += 1 }
+    if at(s, pos) == '.' {
+        pos += 1
+        while is_digit(at(s, pos)) { pos += 1 }
+    }
+    if at(s, pos) == 'e' or at(s, pos) == 'E' {
+        pos += 1
+        if at(s, pos) == '+' or at(s, pos) == '-' { pos += 1 }
+        while is_digit(at(s, pos)) { pos += 1 }
+    }
+    match parse_f64(s[start..pos]) {
+        some(x) => x,
+        none => fail "bad number",
+    }
+}
+
+fn expect(s: str, pos: mut i64, c: u8) -> bool needs {} {
+    skip_ws(s, mut pos)
+    if at(s, pos) == c {
+        pos += 1
+        true
+    } else {
+        false
+    }
+}
+
+fn word(s: str, pos: mut i64, w: str) -> bool needs {} {
+    if pos + len(w) <= len(s) and s[pos..pos + len(w)] == w {
+        pos += len(w)
+        true
+    } else {
+        false
+    }
+}
+
+fn parse_value(s: str, pos: mut i64) -> json fails string needs { alloc } {
+    skip_ws(s, mut pos)
+    let c = at(s, pos)
+    if c == '{' {
+        pos += 1
+        var m = map.new[string, json]()
+        skip_ws(s, mut pos)
+        if at(s, pos) == '}' {
+            pos += 1
+            return object(move m)
+        }
+        while true {
+            skip_ws(s, mut pos)
+            if at(s, pos) != '"' { fail "expected a text key in an object" }
+            let key = try parse_string(s, mut pos)
+            if not expect(s, mut pos, ':') { fail "expected ':' in an object" }
+            let value = try parse_value(s, mut pos)
+            insert(mut m, move key, move value)
+            skip_ws(s, mut pos)
+            if at(s, pos) == ',' {
+                pos += 1
+            } else if at(s, pos) == '}' {
+                pos += 1
+                return object(move m)
+            } else {
+                fail "expected ',' or '}' in an object"
+            }
+        }
+    }
+    if c == '[' {
+        pos += 1
+        var items = vec.new[json]()
+        skip_ws(s, mut pos)
+        if at(s, pos) == ']' {
+            pos += 1
+            return list(move items)
+        }
+        while true {
+            push(mut items, try parse_value(s, mut pos))
+            skip_ws(s, mut pos)
+            if at(s, pos) == ',' {
+                pos += 1
+            } else if at(s, pos) == ']' {
+                pos += 1
+                return list(move items)
+            } else {
+                fail "expected ',' or ']' in a list"
+            }
+        }
+    }
+    if c == '"' { return text(try parse_string(s, mut pos)) }
+    if c == '-' or is_digit(c) { return number(try parse_number(s, mut pos)) }
+    if word(s, mut pos, "true") { return boolean(true) }
+    if word(s, mut pos, "false") { return boolean(false) }
+    if word(s, mut pos, "null") { return nul }
+    fail "unexpected character in JSON"
+}
+
+fn parse(s: str) -> json fails string needs { alloc } {
+    var pos = 0
+    let v = try parse_value(s, mut pos)
+    skip_ws(s, mut pos)
+    if pos != len(s) { fail "trailing characters after the JSON value" }
+    v
+}
+
+fn write_string(s: str, out: mut string) needs { alloc } {
+    append(mut out, "\"")
+    var start = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        var esc = ""
+        if c == '"' { esc = "\\\"" }
+        else if c == '\\' { esc = "\\\\" }
+        else if c == '\n' { esc = "\\n" }
+        else if c == '\t' { esc = "\\t" }
+        else if c == '\r' { esc = "\\r" }
+        else if c == '\u{8}' { esc = "\\b" }
+        else if c == '\u{c}' { esc = "\\f" }
+        else if c < ' ' { esc = "\\u00" }
+        if esc != "" {
+            append(mut out, s[start..i])
+            append(mut out, esc)
+            if c < ' ' and esc == "\\u00" {
+                let digits = "0123456789abcdef"
+                append(mut out, digits[i64(c) / 16..i64(c) / 16 + 1])
+                append(mut out, digits[i64(c) % 16..i64(c) % 16 + 1])
+            }
+            start = i + 1
+        }
+    }
+    append(mut out, s[start..len(s)])
+    append(mut out, "\"")
+}
+
+fn write_number(x: f64, out: mut string) needs { alloc } {
+    if x == math.floor(x) and abs(x) < 9000000000000000000.0 {
+        append(mut out, "{i64(x)}")
+    } else {
+        append(mut out, "{x}")
+    }
+}
+
+fn write_json(j: json, out: mut string) needs { alloc } {
+    match j {
+        nul => append(mut out, "null"),
+        boolean(b) => {
+            if b { append(mut out, "true") } else { append(mut out, "false") }
+        },
+        number(x) => write_number(x, mut out),
+        text(t) => write_string(t, mut out),
+        list(items) => {
+            append(mut out, "[")
+            var first = true
+            for item in items {
+                if not first { append(mut out, ",") }
+                first = false
+                write_json(item, mut out)
+            }
+            append(mut out, "]")
+        },
+        object(m) => {
+            append(mut out, "\{")
+            var first = true
+            for k, v in m {
+                if not first { append(mut out, ",") }
+                first = false
+                write_string(k, mut out)
+                append(mut out, ":")
+                write_json(v, mut out)
+            }
+            append(mut out, "}")
+        },
+    }
+}
+
+type binop = copy enum { add, sub, eq, ne, lt, le, gt, ge, both, either } derives eq
+type which = copy enum { negate, length_of, keys_of }
+
+type filter = enum {
+    identity,
+    field(string),
+    index(box[filter]),
+    iterate,
+    literal(json),
+    pipe(box[filter], box[filter]),
+    comma(box[filter], box[filter]),
+    binop(binop, box[filter], box[filter]),
+    select(box[filter]),
+    map_all(box[filter]),
+    collect(box[filter]),
+    object(vec[entry]),
+    builtin(which),
+}
+
+type entry = struct { key: string, value: filter }
+
+fn is_ident_start(c: u8) -> bool needs {} {
+    (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'
+}
+
+fn is_ident(c: u8) -> bool needs {} {
+    is_ident_start(c) or is_digit(c)
+}
+
+fn to_text(v: str) -> string needs { alloc } {
+    var out = ""
+    append(mut out, v)
+    out
+}
+
+fn ident(s: str, pos: mut i64) -> string needs { alloc } {
+    let start = pos
+    while is_ident(at(s, pos)) { pos += 1 }
+    to_text(s[start..pos])
+}
+
+fn token(s: str, pos: mut i64, t: str) -> bool needs {} {
+    skip_ws(s, mut pos)
+    word(s, mut pos, t)
+}
+
+fn keyword(s: str, pos: mut i64, kw: str) -> bool needs {} {
+    skip_ws(s, mut pos)
+    let end = pos + len(kw)
+    if word(s, mut pos, kw) and not is_ident(at(s, end)) { true } else { false }
+}
+
+fn comparison(s: str, pos: mut i64) -> option[binop] needs {} {
+    if token(s, mut pos, "==") { return some(eq) }
+    if token(s, mut pos, "!=") { return some(ne) }
+    if token(s, mut pos, "<=") { return some(le) }
+    if token(s, mut pos, ">=") { return some(ge) }
+    if token(s, mut pos, "<") { return some(lt) }
+    if token(s, mut pos, ">") { return some(gt) }
+    none
+}
+
+fn parse_filter(s: str) -> filter fails string needs { alloc } {
+    var pos = 0
+    let f = try parse_pipe(s, mut pos)
+    skip_ws(s, mut pos)
+    if pos != len(s) { fail "unexpected text at column {pos + 1} of the filter" }
+    f
+}
+
+fn parse_pipe(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    let left = try parse_comma(s, mut pos)
+    if token(s, mut pos, "|") {
+        let right = try parse_pipe(s, mut pos)
+        return pipe(box move left, box move right)
+    }
+    left
+}
+
+fn parse_objval(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    let left = try parse_or(s, mut pos)
+    if token(s, mut pos, "|") {
+        let right = try parse_objval(s, mut pos)
+        return pipe(box move left, box move right)
+    }
+    left
+}
+
+fn parse_comma(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    var left = try parse_or(s, mut pos)
+    while token(s, mut pos, ",") {
+        let right = try parse_or(s, mut pos)
+        left = comma(box move left, box move right)
+    }
+    left
+}
+
+fn parse_or(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    var left = try parse_and(s, mut pos)
+    while keyword(s, mut pos, "or") {
+        let right = try parse_and(s, mut pos)
+        left = binop(either, box move left, box move right)
+    }
+    left
+}
+
+fn parse_and(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    var left = try parse_cmp(s, mut pos)
+    while keyword(s, mut pos, "and") {
+        let right = try parse_cmp(s, mut pos)
+        left = binop(both, box move left, box move right)
+    }
+    left
+}
+
+fn parse_cmp(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    let left = try parse_add(s, mut pos)
+    match comparison(s, mut pos) {
+        some(op) => {
+            let right = try parse_add(s, mut pos)
+            binop(op, box move left, box move right)
+        },
+        none => left,
+    }
+}
+
+fn parse_add(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    var left = try parse_unary(s, mut pos)
+    while true {
+        if token(s, mut pos, "+") {
+            let right = try parse_unary(s, mut pos)
+            left = binop(add, box move left, box move right)
+        } else if token(s, mut pos, "-") {
+            let right = try parse_unary(s, mut pos)
+            left = binop(sub, box move left, box move right)
+        } else {
+            return left
+        }
+    }
+}
+
+fn parse_unary(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    skip_ws(s, mut pos)
+    if at(s, pos) == '-' {
+        return literal(number(try parse_number(s, mut pos)))
+    }
+    try parse_postfix(s, mut pos)
+}
+
+fn parse_postfix(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    var f = try parse_primary(s, mut pos)
+    while true {
+        if at(s, pos) == '.' and is_ident_start(at(s, pos + 1)) {
+            pos += 1
+            let name = ident(s, mut pos)
+            f = pipe(box move f, box field(move name))
+        } else if token(s, mut pos, "[") {
+            if token(s, mut pos, "]") {
+                f = pipe(box move f, box iterate)
+            } else {
+                let inside = try parse_pipe(s, mut pos)
+                if not token(s, mut pos, "]") { fail "expected ']' in the filter" }
+                f = pipe(box move f, box index(box move inside))
+            }
+        } else {
+            return f
+        }
+    }
+}
+
+fn parse_primary(s: str, pos: mut i64) -> filter fails string needs { alloc } {
+    skip_ws(s, mut pos)
+    if pos >= len(s) { fail "the filter ends too soon" }
+    let c = at(s, pos)
+    if c == '-' or is_digit(c) {
+        return literal(number(try parse_number(s, mut pos)))
+    }
+    if c == '.' {
+        pos += 1
+        if is_ident_start(at(s, pos)) {
+            let name = ident(s, mut pos)
+            return field(move name)
+        }
+        return identity
+    }
+    if c == '"' {
+        let t = try parse_string(s, mut pos)
+        return literal(text(move t))
+    }
+    if c == '(' {
+        pos += 1
+        let inside = try parse_pipe(s, mut pos)
+        if not token(s, mut pos, ")") { fail "expected ')' in the filter" }
+        return inside
+    }
+    if c == '[' {
+        pos += 1
+        if token(s, mut pos, "]") { return literal(list(vec.new[json]())) }
+        let inside = try parse_pipe(s, mut pos)
+        if not token(s, mut pos, "]") { fail "expected ']' in the filter" }
+        return collect(box move inside)
+    }
+    if c == '{' {
+        pos += 1
+        var entries = vec.new[entry]()
+        if token(s, mut pos, "}") { return object(move entries) }
+        while true {
+            skip_ws(s, mut pos)
+            var key = ""
+            if at(s, pos) == '"' {
+                key = try parse_string(s, mut pos)
+            } else if is_ident_start(at(s, pos)) {
+                key = ident(s, mut pos)
+            } else {
+                fail "expected a key in an object construction"
+            }
+            var value = field(copy key)
+            if token(s, mut pos, ":") { value = try parse_objval(s, mut pos) }
+            push(mut entries, entry(key: move key, value: move value))
+            if token(s, mut pos, ",") {
+            } else if token(s, mut pos, "}") {
+                return object(move entries)
+            } else {
+                fail "expected ',' or '}' in an object construction"
+            }
+        }
+    }
+    if is_ident_start(c) {
+        let name = ident(s, mut pos)
+        if name == "true" { return literal(boolean(true)) }
+        if name == "false" { return literal(boolean(false)) }
+        if name == "null" { return literal(nul) }
+        if name == "not" { return builtin(negate) }
+        if name == "length" { return builtin(length_of) }
+        if name == "keys" { return builtin(keys_of) }
+        if name == "select" or name == "map" {
+            if not token(s, mut pos, "(") { fail "expected '(' after {name}" }
+            let inside = try parse_pipe(s, mut pos)
+            if not token(s, mut pos, ")") { fail "expected ')' after the argument of {name}" }
+            if name == "select" { return select(box move inside) }
+            return map_all(box move inside)
+        }
+        fail "unknown name {name} in the filter"
+    }
+    fail "unexpected character in the filter at column {pos + 1}"
+}
+
+fn type_name(j: json) -> str from j needs {} {
+    match j {
+        nul => "null",
+        boolean(_) => "boolean",
+        number(_) => "number",
+        text(_) => "string",
+        list(_) => "array",
+        object(_) => "object",
+    }
+}
+
+fn truthy(j: json) -> bool needs {} {
+    match j {
+        nul => false,
+        boolean(b) => b,
+        _ => true,
+    }
+}
+
+fn rank(j: json) -> i64 needs {} {
+    match j {
+        nul => 0,
+        boolean(b) => if b { 2 } else { 1 },
+        number(_) => 3,
+        text(_) => 4,
+        list(_) => 5,
+        object(_) => 6,
+    }
+}
+
+fn order_of_text(a: str, b: str) -> i64 needs {} {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn order_of_numbers(a: f64, b: f64) -> i64 needs {} {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn sorted_keys(m: map[string, json]) -> vec[string] needs { alloc } {
+    var ks = vec.new[string]()
+    for k, _ in m { push(mut ks, copy k) }
+    sort(mut ks)
+    ks
+}
+
+fn compare(a: json, b: json) -> i64 needs { alloc } {
+    if rank(a) != rank(b) {
+        return if rank(a) < rank(b) { -1 } else { 1 }
+    }
+    match a {
+        number(x) => match b {
+            number(y) => order_of_numbers(x, y),
+            _ => 0,
+        },
+        text(x) => match b {
+            text(y) => order_of_text(x, y),
+            _ => 0,
+        },
+        list(xs) => match b {
+            list(ys) => compare_lists(xs, ys),
+            _ => 0,
+        },
+        object(x) => match b {
+            object(y) => compare_objects(x, y),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+fn compare_lists(xs: vec[json], ys: vec[json]) -> i64 needs { alloc } {
+    let n = min(len(xs), len(ys))
+    for i in 0..n {
+        let c = compare(xs[i], ys[i])
+        if c != 0 { return c }
+    }
+    order_of_numbers(f64(len(xs)), f64(len(ys)))
+}
+
+fn compare_objects(x: map[string, json], y: map[string, json]) -> i64 needs { alloc } {
+    let kx = sorted_keys(x)
+    let ky = sorted_keys(y)
+    let c = compare_lists(keys_as_list(kx), keys_as_list(ky))
+    if c != 0 { return c }
+    for k in kx {
+        with vx = lookup(x, k) {
+            with vy = lookup(y, k) {
+                let c2 = compare(vx, vy)
+                if c2 != 0 { return c2 }
+            } else { return 0 }
+        } else { return 0 }
+    }
+    0
+}
+
+fn keys_as_list(ks: vec[string]) -> vec[json] needs { alloc } {
+    var out = vec.new[json]()
+    for k in ks { push(mut out, text(copy k)) }
+    out
+}
+
+fn char_count(t: str) -> i64 needs {} {
+    var n = 0
+    for i in 0..len(t) {
+        let c = t[i]
+        if not (c >= 0x80 and c < 0xC0) { n += 1 }
+    }
+    n
+}
+
+fn field_of(input: json, name: str) -> json fails string needs { alloc } {
+    match input {
+        nul => nul,
+        object(m) => with v = lookup(m, name) { copy v } else { nul },
+        _ => fail "cannot index {type_name(input)} with \"{name}\"",
+    }
+}
+
+fn index_of(input: json, k: json) -> json fails string needs { alloc } {
+    match input {
+        nul => nul,
+        list(items) => match k {
+            number(x) => {
+                let n = f64(len(items))
+                var f = math.floor(x)
+                if f < 0.0 { f = f + n }
+                if f < 0.0 or f >= n { nul } else { copy items[i64(f)] }
+            },
+            _ => fail "cannot index array with a non-number",
+        },
+        _ => fail "cannot index {type_name(input)} with a number",
+    }
+}
+
+fn children(input: json, out: mut vec[json]) fails string needs { alloc } {
+    match input {
+        list(items) => {
+            for item in items { push(mut out, copy item) }
+        },
+        object(m) => {
+            for _, v in m { push(mut out, copy v) }
+        },
+        _ => fail "cannot iterate over {type_name(input)}",
+    }
+}
+
+fn add_values(x: json, y: json) -> json fails string needs { alloc } {
+    match x {
+        nul => copy y,
+        number(a) => match y {
+            number(b) => number(a + b),
+            nul => copy x,
+            _ => fail "cannot add a number and a {type_name(y)}",
+        },
+        text(a) => match y {
+            text(b) => {
+                var r = copy a
+                append(mut r, b)
+                text(move r)
+            },
+            nul => copy x,
+            _ => fail "cannot add a string and a {type_name(y)}",
+        },
+        list(a) => match y {
+            list(b) => {
+                var r = vec.new[json]()
+                for v in a { push(mut r, copy v) }
+                for v in b { push(mut r, copy v) }
+                list(move r)
+            },
+            nul => copy x,
+            _ => fail "cannot add an array and a {type_name(y)}",
+        },
+        _ => fail "cannot add {type_name(x)} and {type_name(y)}",
+    }
+}
+
+fn subtract_values(x: json, y: json) -> json fails string needs { alloc } {
+    match x {
+        number(a) => match y {
+            number(b) => number(a - b),
+            _ => fail "cannot subtract a {type_name(y)} from a number",
+        },
+        _ => fail "cannot subtract {type_name(y)} from {type_name(x)}",
+    }
+}
+
+fn apply_op(op: binop, x: json, y: json) -> json fails string needs { alloc } {
+    match op {
+        add => try add_values(x, y),
+        sub => try subtract_values(x, y),
+        eq => boolean(compare(x, y) == 0),
+        ne => boolean(compare(x, y) != 0),
+        lt => boolean(compare(x, y) < 0),
+        le => boolean(compare(x, y) <= 0),
+        gt => boolean(compare(x, y) > 0),
+        ge => boolean(compare(x, y) >= 0),
+        both => boolean(truthy(x) and truthy(y)),
+        either => boolean(truthy(x) or truthy(y)),
+    }
+}
+
+fn run_builtin(w: which, input: json) -> json fails string needs { alloc } {
+    match w {
+        negate => boolean(not truthy(input)),
+        length_of => match input {
+            nul => number(0.0),
+            text(t) => number(f64(char_count(t))),
+            list(items) => number(f64(len(items))),
+            object(m) => number(f64(len(m))),
+            number(x) => number(abs(x)),
+            _ => fail "{type_name(input)} has no length",
+        },
+        keys_of => match input {
+            object(m) => list(keys_as_list(sorted_keys(m))),
+            _ => fail "{type_name(input)} has no keys",
+        },
+    }
+}
+
+fn build_objects(entries: vec[entry], i: i64, input: json, acc: mut map[string, json], out: mut vec[json]) fails string needs { alloc } {
+    if i == len(entries) {
+        push(mut out, object(copy acc))
+        return
+    }
+    var vals = vec.new[json]()
+    try evaluate(entries[i].value, input, mut vals)
+    for v in vals {
+        insert(mut acc, copy entries[i].key, copy v)
+        try build_objects(entries, i + 1, input, mut acc, mut out)
+    }
+}
+
+fn evaluate(f: filter, input: json, out: mut vec[json]) fails string needs { alloc } {
+    match f {
+        identity => push(mut out, copy input),
+        field(name) => push(mut out, try field_of(input, name)),
+        index(e) => {
+            var keys = vec.new[json]()
+            try evaluate(e, input, mut keys)
+            for k in keys { push(mut out, try index_of(input, k)) }
+        },
+        iterate => try children(input, mut out),
+        literal(j) => push(mut out, copy j),
+        pipe(a, b) => {
+            var mid = vec.new[json]()
+            try evaluate(a, input, mut mid)
+            for x in mid { try evaluate(b, x, mut out) }
+        },
+        comma(a, b) => {
+            try evaluate(a, input, mut out)
+            try evaluate(b, input, mut out)
+        },
+        binop(op, a, b) => try evaluate_binop(op, a, b, input, mut out),
+        select(p) => {
+            var ok = vec.new[json]()
+            try evaluate(p, input, mut ok)
+            for t in ok {
+                if truthy(t) { push(mut out, copy input) }
+            }
+        },
+        map_all(p) => {
+            var items = vec.new[json]()
+            try children(input, mut items)
+            var res = vec.new[json]()
+            for item in items { try evaluate(p, item, mut res) }
+            push(mut out, list(move res))
+        },
+        collect(p) => {
+            var res = vec.new[json]()
+            try evaluate(p, input, mut res)
+            push(mut out, list(move res))
+        },
+        object(entries) => {
+            var acc = map.new[string, json]()
+            try build_objects(entries, 0, input, mut acc, mut out)
+        },
+        builtin(w) => push(mut out, try run_builtin(w, input)),
+    }
+}
+
+fn evaluate_binop(op: binop, a: filter, b: filter, input: json, out: mut vec[json]) fails string needs { alloc } {
+    var left = vec.new[json]()
+    try evaluate(a, input, mut left)
+    if op == both {
+        for x in left {
+            if not truthy(x) {
+                push(mut out, boolean(false))
+            } else {
+                var right = vec.new[json]()
+                try evaluate(b, input, mut right)
+                for y in right { push(mut out, boolean(truthy(y))) }
+            }
+        }
+        return
+    }
+    if op == either {
+        for x in left {
+            if truthy(x) {
+                push(mut out, boolean(true))
+            } else {
+                var right = vec.new[json]()
+                try evaluate(b, input, mut right)
+                for y in right { push(mut out, boolean(truthy(y))) }
+            }
+        }
+        return
+    }
+    var right = vec.new[json]()
+    try evaluate(b, input, mut right)
+    for y in right {
+        for x in left { push(mut out, try apply_op(op, x, y)) }
+    }
+}
+
+fn print_results(results: vec[json]) needs { io.term, alloc } {
+    for r in results {
+        var out = ""
+        write_json(r, mut out)
+        term.print(out)
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, io.fs.read, suspend, alloc } {
+    if len(args) != 3 {
+        term.print_error("usage: q FILTER FILE")
+        return 2
+    }
+    let text = await load(args[2]) catch e {
+        term.print_error("cannot read {args[2]}")
+        return 1
+    }
+    let doc = parse(text) catch msg {
+        term.print_error("bad JSON in {args[2]}: {msg}")
+        return 1
+    }
+    let f = parse_filter(args[1]) catch msg {
+        term.print_error("bad filter: {msg}")
+        return 3
+    }
+    var results = vec.new[json]()
+    evaluate(f, doc, mut results) catch msg {
+        print_results(results)
+        term.print_error(msg)
+        return 4
+    }
+    print_results(results)
+    0
+}
+
+test "filters" {
+    var out = vec.new[json]()
+    let doc = parse("[1, \{\"a\": 2}]") catch e { nul }
+    let f = parse_filter(".[1].a") catch e { identity }
+    evaluate(f, doc, mut out) catch e { return }
+    assert len(out) == 1
+}
