@@ -1,0 +1,5 @@
+// the type `buf[i64]`
+// Only the type of a part names it, and no expression does.
+type h = enum { a, b(buf[i64]) }
+fn f(x: h) -> i64 needs {} { match x { a => 1, b(_) => 2 } }
+fn main() -> i64 needs {} { f(a) }
