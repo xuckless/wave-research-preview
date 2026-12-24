@@ -167,12 +167,20 @@ impl<'a> Interp<'a> {
         self.eval(e).map_err(trap_only)
     }
 
-    /// Both sides of a comparison that came out false, to show them.
-    pub fn sides(&mut self, e: &Ex) -> Option<(String, String)> {
-        let ExKind::Binary(_, a, b) = &e.kind else { return None };
-        let a = self.eval(a).ok()?;
-        let b = self.eval(b).ok()?;
-        Some((self.show(&a), self.show(&b)))
+    /// Whether a condition holds. When a comparison does not, also what its sides were, so nothing has to run twice.
+    fn judged(&mut self, e: &Ex) -> Run<(bool, String)> {
+        let ExKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) = &e.kind else {
+            return Ok((self.truth(e)?, String::new()));
+        };
+        let a = self.eval(a)?;
+        let b = self.eval(b)?;
+        let holds = self.binary(*op, &a, &b, e.at)? == Value::Bool(true);
+        Ok((holds, if holds { String::new() } else { format!(": the sides are {} and {}", self.show(&a), self.show(&b)) }))
+    }
+
+    /// The same for an example, which has no effects and so may run again.
+    pub fn sides(&mut self, e: &Ex) -> String {
+        self.judged(e).map_or(String::new(), |j| j.1)
     }
 
     fn trap<T>(&self, at: Span, message: String) -> Run<T> {
@@ -873,8 +881,8 @@ impl<'a> Interp<'a> {
             StKind::Do(e) | StKind::Discard(e) => drop(self.eval(e)?),
             StKind::Defer { on_error, stmt } => defers.push((*on_error, stmt)),
             StKind::Assert(e) => {
-                if !self.truth(e)? {
-                    let sides = self.sides(e).map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
+                let (holds, sides) = self.judged(e)?;
+                if !holds {
                     return self.trap(s.at, format!("this assertion is false{sides}"));
                 }
             }
@@ -1105,11 +1113,9 @@ impl<'a> Interp<'a> {
     fn clauses(&mut self, clauses: &[Ex], word: &str, name: &str) -> Run<()> {
         for c in clauses {
             self.in_clause = true;
-            let ok = self.truth(c)?;
-            let sides = if ok { None } else { self.sides(c) };
+            let (holds, sides) = self.judged(c)?;
             self.in_clause = false;
-            if !ok {
-                let sides = sides.map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
+            if !holds {
                 return self.trap(c.at, format!("this `{word}` of `{name}` is false{sides}"));
             }
         }

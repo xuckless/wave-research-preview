@@ -52,3 +52,14 @@ fn size(v: move vec[i64]) -> i64 needs {}
     let mine = move v
     len(mine)
 }
+
+fn next(log: mut vec[i64]) -> i64 needs { alloc } {
+    push(mut log, len(log))
+    len(log)
+}
+
+test "a condition runs once" {
+    var log = vec.new[i64]()
+    assert next(mut log) == 1
+    assert len(log) == 1
+}

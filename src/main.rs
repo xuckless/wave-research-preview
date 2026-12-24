@@ -119,8 +119,7 @@ fn try_examples(world: &types::World, program: &hir::Program) -> Vec<Diag> {
             match (got, e.traps) {
                 (Ok(Value::Bool(true)), false) | (Err(Some(_)), true) => {}
                 (Ok(_), false) => {
-                    let sides = cx.sides(&e.value).map_or(String::new(), |(a, b)| format!(": the sides are {a} and {b}"));
-                    say("E0610", e.at, &f.name, format!("this example is false{sides}"));
+                    say("E0610", e.at, &f.name, format!("this example is false{}", cx.sides(&e.value)));
                 }
                 (Err(t), _) => say("E0611", e.at, &f.name, format!("this example did not finish: {}", trapped(t))),
                 (Ok(_), true) => say("E0612", e.at, &f.name, "this was meant to trap, and it returned".into()),
