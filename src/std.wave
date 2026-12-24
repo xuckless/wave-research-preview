@@ -3,7 +3,7 @@
 
 type file = linear struct { fd: i64 }
 type temp_file = linear struct { fd: i64 }
-type fs_err = enum { not_found, denied, exists, not_text, io_failed(i64) } derives eq, show
+type fs_err = enum { not_found, denied, exists, not_a_directory, not_text, io_failed(i64) } derives eq, show
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
 

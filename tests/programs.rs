@@ -505,7 +505,7 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/directories", "/inner/up/inner", &[], "a.txt regular\nup symlink\n", 0),
     ("tests/run/directories", "/none", &[], "! not_found\n", 0),
     ("tests/run/directories", "/lost", &[], "! not_found\n", 0),
-    ("tests/run/directories", "/B.txt", &[], "! io_failed(20)\n", 0),
+    ("tests/run/directories", "/B.txt", &[], "! not_a_directory\n", 0),
     ("tests/run/directories", "/shut", &[], "! denied\n", 0),
     // `raw` is no text and `shut` cannot be opened, which the exit code tells.
     ("examples/largest", "", &["2"], "30 ROOT/inner/a.txt\n20 ROOT/B.txt\n", 1),

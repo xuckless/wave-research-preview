@@ -791,9 +791,9 @@ static void wave_dbg(string shown, wave_at at) {
 // NO_CODE for a path that no system call was made for, or with BAD_NAME for a directory that holds a name which is no text.
 enum { NO_CODE = -1, BAD_NAME = -2 };
 /// The variants of `fs_err` in `std.wave`, in order.
-enum { NOT_FOUND, DENIED, EXISTS, NOT_TEXT, IO_FAILED };
-static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
-#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v4._0 = (code) == NO_CODE ? 0 : (code)})
+enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, NOT_TEXT, IO_FAILED };
+static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
+#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v5._0 = (code) == NO_CODE ? 0 : (code)})
 
 /// The variants of `entry_kind` in `std.wave`, in order.
 enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
@@ -820,9 +820,26 @@ static void names_settle(wave_names *names) {
 typedef struct wave_kept { string path, bytes; struct wave_kept *next; } wave_kept;
 static wave_kept *wave_files;
 
+static bool is_under(str path, str dir) { return path.len > dir.len && path.data[dir.len] == '/' && str_starts_with(path, dir); }
+/// The file at `path`, or why there is none. A directory is there once something was written into it.
+static int kept_at(str path, wave_kept **out) {
+  bool as_directory = path.len && path.data[path.len - 1] == '/';
+  if (as_directory) path.len--;
+  int code = ENOENT;
+  if (!path.len && !as_directory) return code;
+  for (wave_kept *f = wave_files; f; f = f->next) {
+    str at = str_of(f->path);
+    if (str_eq(at, path)) return *out = f, as_directory ? ENOTDIR : 0;
+    if (is_under(at, path)) code = EISDIR;
+    else if (code != EISDIR && is_under(path, at)) code = ENOTDIR;
+  }
+  return code;
+}
 static int file_read(str path, string *out) {
-  for (wave_kept *f = wave_files; f; f = f->next) if (str_eq(str_of(f->path), path)) return *out = string_copy(str_of(f->bytes)), 0;
-  return ENOENT;
+  wave_kept *f;
+  int code = kept_at(path, &f);
+  if (!code) *out = string_copy(str_of(f->bytes));
+  return code;
 }
 static int file_write(str path, str bytes) {
   wave_kept *f = wave_alloc(1, sizeof *f);
@@ -830,20 +847,21 @@ static int file_write(str path, str bytes) {
   wave_files = f;
   return 0;
 }
-/// A directory is there once something was written into it.
 static int dir_read(str path, wave_names *out) {
-  if (path.len && path.data[path.len - 1] == '/') path.len--;
-  for (wave_kept *f = wave_files; f; f = f->next) if (str_eq(str_of(f->path), path)) return ENOTDIR;
+  wave_kept *file;
+  int code = kept_at(path, &file);
+  if (code != EISDIR) return code ? code : ENOTDIR;
+  if (path.data[path.len - 1] == '/') path.len--;
   for (wave_kept *f = wave_files; f; f = f->next) {
     str at = str_of(f->path);
-    if (at.len <= path.len || at.data[path.len] != '/' || memcmp(at.data, path.data, (size_t)path.len)) continue;
+    if (!is_under(at, path)) continue;
     str name = {at.data + path.len + 1, at.len - path.len - 1};
     const uint8_t *end = memchr(name.data, '/', (size_t)name.len);
     if (end) name.len = end - name.data;
     wave_names_push(out, (wave_name){string_copy(name), end ? DIRECTORY : REGULAR});
   }
   names_settle(out);
-  return out->len ? 0 : ENOENT;
+  return 0;
 }
 static void wave_forget_files(void) {
   while (wave_files) {

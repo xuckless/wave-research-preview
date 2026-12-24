@@ -3,6 +3,10 @@
 use super::*;
 use std::io::Write;
 
+/// These are the same on every system that Wave compiles for.
+const NOT_A_DIRECTORY: i32 = 20;
+const IS_A_DIRECTORY: i32 = 21;
+
 /// The variants of `fs_err` in `std.wave`, in order.
 fn fs_error(e: &std::io::Error) -> Value {
     use std::io::ErrorKind as K;
@@ -10,8 +14,9 @@ fn fs_error(e: &std::io::Error) -> Value {
         K::NotFound => (0, vec![]),
         K::PermissionDenied => (1, vec![]),
         K::AlreadyExists => (2, vec![]),
-        K::InvalidData => (3, vec![]),
-        _ => (4, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
+        K::NotADirectory => (3, vec![]),
+        K::InvalidData => (4, vec![]),
+        _ => (5, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
     };
     Value::Variant("fs_err".into(), i, parts)
 }
@@ -404,19 +409,34 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
     }))
 }
 
+/// The file at `path`, or why there is none. A directory is there once something was written into it.
+fn kept_at<'a>(files: &'a HashMap<String, Vec<u8>>, path: &str) -> std::io::Result<&'a Vec<u8>> {
+    let under = |path: &str, dir: &str| path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+    let bare = path.strip_suffix('/').unwrap_or(path);
+    let missing = Err(std::io::ErrorKind::NotFound.into());
+    let why = match files.get(bare) {
+        _ if path.is_empty() => return missing,
+        Some(bytes) if bare == path => return Ok(bytes),
+        Some(_) => NOT_A_DIRECTORY,
+        None if files.keys().any(|f| under(f, bare)) => IS_A_DIRECTORY,
+        None if files.keys().any(|f| under(bare, f)) => NOT_A_DIRECTORY,
+        None => return missing,
+    };
+    Err(std::io::Error::from_raw_os_error(why))
+}
+
 fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, Value>> {
     let number = |cx: &Interp| match cx.own(args[0].clone()) {
         Value::File(i) => i,
         _ => unreachable!("a file"),
     };
-    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
     let done: std::io::Result<Value> = match name {
         "open" | "create_temp" => {
             let path = cx.text(&args[0]);
             let opened = match &cx.files {
                 _ if name == "create_temp" => Ok(Open::Writing(vec![])),
                 Files::Real => std::fs::read(path).map(Open::Reading),
-                Files::Memory(m) => m.get(path).cloned().map(Open::Reading).ok_or_else(missing),
+                Files::Memory(m) => kept_at(m, path).cloned().map(Open::Reading),
             };
             opened.map(|o| {
                 cx.open.push(o);
@@ -460,7 +480,6 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
             Ok(Value::Unit)
         }
         "list" => {
-            const NOT_A_DIRECTORY: i32 = 20;
             let path = cx.text(&args[0]);
             let found: std::io::Result<Vec<(String, usize)>> = match &cx.files {
                 Files::Real => std::fs::read_dir(path).and_then(|all| {
@@ -477,14 +496,15 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
                     }
                     Ok(found)
                 }),
-                Files::Memory(m) if m.contains_key(path.strip_suffix('/').unwrap_or(path)) => Err(std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)),
-                // A directory is there once something was written into it.
-                Files::Memory(m) => {
-                    let start = format!("{}/", path.strip_suffix('/').unwrap_or(path));
-                    let inside = m.keys().filter_map(|k| k.strip_prefix(&start));
-                    let found: Vec<_> = inside.map(|k| k.split_once('/').map_or((k.to_string(), 0), |(name, _)| (name.to_string(), 1))).collect();
-                    if found.is_empty() { Err(missing()) } else { Ok(found) }
-                }
+                Files::Memory(m) => match kept_at(m, path) {
+                    Ok(_) => Err(std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)),
+                    Err(e) if e.raw_os_error() == Some(IS_A_DIRECTORY) => {
+                        let start = format!("{}/", path.strip_suffix('/').unwrap_or(path));
+                        let inside = m.keys().filter_map(|k| k.strip_prefix(&start));
+                        Ok(inside.map(|k| k.split_once('/').map_or((k.to_string(), 0), |(name, _)| (name.to_string(), 1))).collect())
+                    }
+                    Err(e) => Err(e),
+                },
             };
             found.map(|mut found| {
                 found.sort();

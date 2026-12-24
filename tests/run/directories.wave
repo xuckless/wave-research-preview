@@ -49,7 +49,7 @@ test "names are sorted by their bytes and come once" {
 test "what is no directory fails" {
     await save("a/file") catch e { assert false }
     assert await listed("a/none") == "not_found"
-    assert await listed("a/file") == "io_failed(20)"
+    assert await listed("a/file") == "not_a_directory"
 }
 
 pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
