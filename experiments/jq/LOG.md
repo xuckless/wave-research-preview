@@ -156,24 +156,21 @@ infinity, where this tool stops at the largest.
 
 ## Speed
 
-A file of 40 MB from `big.py`: 240,253 records on an Apple M2 Pro. Median of five runs and the most memory used.
-**Other work kept the machine at a load of about 8**, so trust the ratios more than the numbers.
+A file of 40 MB from `big.py`: 240,253 records on an Apple M2 Pro. Median of five runs and the most memory used. The machine was
+in normal use, at a load of about 5, so trust the ratios more than the numbers.
 
 | Query | This tool | `jq` 1.7.1 | Node 22 |
 |---|---|---|---|
-| `length` | 0.46 s, 308 MB | 0.67 s, 456 MB | **0.43 s**, 344 MB |
-| `.` | **0.51 s**, 348 MB | 1.94 s, 487 MB | 0.85 s, 607 MB |
-| `map(select(.score > 50)) \| length` | 0.55 s, 422 MB | 0.77 s, 458 MB | **0.43 s**, 346 MB |
-| `.[] \| .place.lat` | 0.51 s, 309 MB | 0.75 s, 463 MB | **0.47 s**, 371 MB |
-| `map({id, n: (.tags \| length)})` | 0.61 s, 364 MB | 1.02 s, 573 MB | **0.49 s**, 374 MB |
+| `length` | 0.42 s, 308 MB | 0.61 s, 456 MB | **0.39 s**, 343 MB |
+| `.` | **0.50 s**, 348 MB | 1.91 s, 487 MB | 0.58 s, 608 MB |
+| `map(select(.score > 50)) \| length` | 0.53 s, 421 MB | 0.72 s, 458 MB | **0.40 s**, 346 MB |
+| `.[] \| .place.lat` | 0.46 s, 308 MB | 0.70 s, 464 MB | **0.34 s**, 372 MB |
+| `map({id, n: (.tags \| length)})` | 0.56 s, 364 MB | 0.96 s, 573 MB | **0.41 s**, 376 MB |
 
 - Node wins four of five. It ran the same work as a script of one line, with `JSON.parse`, which does not keep digits.
 - `.` flatters this tool. It prints numbers and texts as they came, while `jq` decodes and formats each one.
 - `jaq` and `gojq`, which are faster than `jq`, are not on the machine. No comparison with them was made.
 - Interpreted, 1 MB takes 81 s, mostly because of bug 2.
-- **What was timed.** The backend on this branch refuses `iter fn`, the only thing it refuses here. The times come from commit
-  `b0ac2aa` of the C backend's branch with the fix of bug 1 on top, and the program unchanged. With its three
-  iterators written out as loops, it builds on this branch too and is as fast.
 
 ```sh
 python3 experiments/jq/big.py 40 > /tmp/big.json
