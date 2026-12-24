@@ -316,7 +316,7 @@ fn depth(t: tree) -> i64 needs {}
 
 ### Generics and interfaces
 
-- A generic body is checked once against its bounds: `fn sort[t: ordered](v: mut slice[t])`.
+- A generic body is checked once against its bounds: `fn sort[t: order](v: mut slice[t])`.
 - A parameter may have several bounds, `[k: hash + eq]`, or be a whole number, `[n: int]`, for a type such as `array[t, n]`.
 - `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters.
 - An interface is implemented once, in the module of the type or of the interface.
