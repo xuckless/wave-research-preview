@@ -8,8 +8,8 @@ cargo run -- run examples/calc.wave "2 + 3 * 4"     # the same, then main
 cargo test                                          # everything
 ```
 
-Of version 0.1 in `SPEC.md`, still missing: JSON diagnostics with fixes, `explain`, `edit`, `fmt`, the C backend and
-calling C, vacuity checks that run inputs, and the ban on lending a field that an invariant mentions.
+`SPEC.md` has the roadmap from here to 1.0. Still missing from 0.1: the C backend and calling C, JSON diagnostics with
+fixes, `explain`, `edit`, `fmt`, and `await` on file io, which the checker still refuses.
 
 | Path | What it is |
 |---|---|

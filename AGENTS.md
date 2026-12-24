@@ -26,10 +26,10 @@ python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
 ```
 
-## Scope of 0.1
+## Scope
 
-The table "Version 0.1" in `SPEC.md` decides. A feature listed under "Later" is reported as `E0001 not in 0.1`,
-never half-built.
+`SPEC.md`, section "Roadmap", decides which version holds a feature. One of a later version is reported as
+`E0001 not in 0.1`, never half-built.
 
 ## Code style
 

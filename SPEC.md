@@ -37,7 +37,7 @@ Each rule is there because another one needs it.
 | Fit | Programs | Why |
 |---|---|---|
 | Best | Parsers, compilers, file formats, codecs, command-line tools, libraries called from C, and code written by agents and reviewed by people | Clear inputs and outputs, data in arrays and stores, little hidden state |
-| Good, once later stages exist | Network services, data processing, firmware | Need tasks, isolates or `core` |
+| Good, from 0.3 on | Network services, data processing, firmware | Need tasks, and firmware needs the `core` profile of 0.5 |
 | Poor | Kernels, allocators, garbage collectors, lock-free structures | They need raw pointers and shared slots, which the language forbids |
 | Good, once libraries exist | Graphical interfaces with state in one place, events as data and a `view` function | Fits the memory model, and `hook` connects it to the window system. Text, accessibility and native views are large missing libraries |
 | Poor | Interfaces built from widgets that point at each other; scripting, quick experiments, GPU and machine learning work | Shared objects do not fit; signatures cost typing; libraries do not exist |
@@ -70,7 +70,9 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
 | Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
 
-The grammar is also checked: every code block here parses with `tools/parse.py`, which implements the published grammar. So do the six programs in `examples/`, which a mid-size model wrote from this spec alone. All six parsed on its first attempt; the same exercise found that the language had no way to raise a failure. No compiler exists yet, so nothing here has been type-checked by a machine. Four rounds of adversarial review went into this text. The fourth found fifteen problems, mostly in new text about C, and this version answers them. More should be expected until the checker exists.
+The grammar is also checked: every code block here parses with two parsers written separately, `tools/parse.py` and the compiler's own. A mid-size model wrote six of the programs in `examples/` from this spec alone, and all six parsed on its first attempt. The same exercise found that the language had no way to raise a failure.
+
+A checker and an interpreter exist for 0.1, in `src/`. Each place that reports a type, hold or linear error was switched off in turn, and every time a test noticed. That shows the rules are tested. It does not show the checker has no holes: the proofs above are about core calculi, not about its Rust code. Four rounds of adversarial review went into this text, before the checker existed.
 
 ## Memory model
 
@@ -1225,16 +1227,6 @@ Some code does not vectorise: pointer and id chasing, hash probes, sorting with 
 
 Each rule maps to one stable family: E01 types and lookup, E02 modes and moves, E03 holds, E04 linear exits, E05 effects and authority, E06 contracts and vacuity, E07 tasks and isolates, E08 packages and ffi.
 
-### Bootstrap
-
-1. **Checker and interpreter** for version 0.1, written in Rust. Sixty tasks give a first look at whether agents can use it. That is a smoke test, too small to settle the thresholds below.
-2. **C backend** for version 0.1, with the kernels and the abstraction twins as its first benchmarks.
-3. **Tasks and exports:** `await`, nurseries, channels, atomics, `pub extern fn`, `hook`, `wave cc`.
-4. **Isolates, locks, interrupts** and the `core` profile, each after a proof or a working prototype.
-5. **The compiler in its own language**, last. It must rebuild itself byte for byte.
-
-No native backend is planned. Step 7 only reads the IR, so one could replace it if `-O0` builds become the slow part of an edit.
-
 ### Keeping the compiler honest
 
 - Every test runs in the interpreter, the thread lowering and the state-machine lowering. All three must agree.
@@ -1267,27 +1259,65 @@ Best of 11 runs on one Apple M2 Pro. Rust release builds do not check overflow.
 - **Three rows flatter the design.** Count and dot win through library algorithms that C and Rust could also use. The map uses a cheap seeded hash, while Rust's default resists deliberate collisions better. The tree is built once and freed at once, which is the best case for `store`.
 - **Not measured:** x86 run time, tasks, isolates, message copies, io, and scaling across cores. Clang does vectorise the block loops at 256 and 512 bits for x86.
 
-## Limits, costs and what is still open
+## Roadmap
 
-### Version 0.1
+There is one language, built in order. Every version is the same language with more of it switched on, and each one ends with a real program that could not be written before.
 
-The full design is too large to build or judge at once. Version 0.1 answers one question: can an agent write correct code under holds, effects and linear cleanup, using only compiler errors?
+| Version | Adds | The program that proves it | It ships when |
+|---|---|---|---|
+| **0.1** Functions | The checker, the interpreter and the C backend | A calculator and a word counter, as native programs | Compiled and interpreted runs agree on every test, and the sanitizers stay silent |
+| **0.2** The whole language on one thread | Accessors, iterators and the rest of the types; full contracts; speed | A JSON query tool in the style of `jq` | Random programs find no hole in the checker, and each library abstraction is within 5% of its C twin |
+| **0.3** Tasks | `await` that really waits, nurseries, channels, atomics, networking | An HTTP server, and a file search tool that uses every core | Both task lowerings and the interpreter agree, and the thread sanitizer stays silent |
+| **0.4** Neighbours | Exports, `hook`, C headers, packages, grants | A library called from C and Rust, and a window drawn through hooks | One real C library and one real interface framework are bound without a leak |
+| **0.5** Isolation | Isolates, locks, interrupts, the `core` profile | A service that survives its own bugs, and `blink` on a board | The proof in `Joined.lean` covers isolates and locks |
+| **0.9** Itself | The compiler, rewritten in this language | The compiler | It rebuilds itself byte for byte |
+| **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
 
-| In 0.1 | Later |
+### Rules for every version
+
+1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.
+2. **Versions add.** A program that one version accepts means the same in the next. The exception is a hole in the checker, which is closed at once and listed.
+3. **One spelling from the start.** Where a later version changes how something runs, its final form is already required. File io is the case that matters: it is written with `await` and needs `suspend` in every version, and before 0.3 it simply never pauses.
+4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release.
+5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
+6. **Syntax may change until the JSON tool is finished.** After that a change must come with a rewrite that `wave fmt` can apply.
+
+### What each version holds
+
+| | 0.1 | 0.2 |
+|---|---|---|
+| Types | Structs, enums, `match`, `option`, `result`, generics with bounds, interfaces | `dyn` |
+| Memory | Modes, holds, `from`, `with … else`, linear types, `defer`, `errdefer` | `access fn`, `iter fn`, `drain`, `split`, `chunks` |
+| Library | `vec`, `map`, `string`, `store`, `pool`, `box`, `term`, `math`, files | `buf`, `blob`, reading directories |
+| Functions | Closures passed down, constant calls | `move fn` |
+| Contracts | `requires`, `ensures`, `changes`, `invariant`, `example`, `traps`, `test` | `audit`, `all`, `any`, tried inputs, `--mutate`, `--fuzz` |
+| Tool | `check` with JSON errors, `run`, `build`, `explain`, `edit`, `fmt` | `facts`, `context` |
+| Machine code | C with a check on every operation; calling C | One check per block, vector loops, several processor targets |
+
+| Version | Holds |
 |---|---|
-| Structs, enums, `match`, `option`, `result` | `dyn`, `access fn`, `iter fn` |
-| Modes, holds, `from`, `with … else` | Tasks, nurseries, channels, atomics, locks, isolates, interrupts |
-| `vec`, `map`, `string`, `store`, `pool`, `box` | `blob` |
-| Generics with bounds, interfaces, closures passed down | `move fn` |
-| `needs`, `fails`, `defer`, `errdefer`, linear files | Runtime grants, signed `accept`, fetching packages |
-| `requires`, `ensures`, `changes`, `invariant`, `example`, `test` | `audit`, `all`, `any`, mutation, fuzzing, `--prove` |
-| `check` with JSON errors, `explain`, `edit`, `fmt` | `context` budgets, merging parallel agents |
-| Interpreter, then C with a check on every operation | Vector blocks, several processor targets |
-| Calling C, constant calls | Exports, `hook`, `wave cc`, `wave bind` |
+| 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
+| 0.4 | `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages, the lockfile, runtime grants, `accept` and the spec lock, merging edits by several agents |
+| 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
+| After 1.0 | `--prove` |
 
-File and terminal io simply block in 0.1, so its programs contain no `await` or `suspend`.
+### The runtime under tasks
 
-Removed outright, because nothing needed them: stepping an iterator by hand, and `test_error`, which belongs in the compiler's own tests.
+Tasks run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C.
+
+| This language says | libratev does |
+|---|---|
+| C receives numbers, never pointers it may keep | A driver is an integer handle; a stale one is refused |
+| A cancelled read returns only when the kernel has let go of the buffer | The driver owns every byte the kernel touches, and copies out on request |
+| The bookkeeping under tasks must be trusted as little as possible | Its shared bookkeeping is proved. Its code for each operating system is tested, not proved |
+
+Three things must be settled before 0.3 starts: what the copy costs next to lent buffers, how a cancelled operation maps to a finished one, and what happens on Linux older than 6.10, where it falls back to epoll.
+
+### Order inside the real programs
+
+The JSON tool comes first because it needs only text, enums and stores. A text processor in the style of `awk` is next, for the same reason. Search, file finding and disk usage wait for 0.3, since they need directories and every core. Each is compared with the fastest existing tool, not only with the best known one, on published inputs, with its losses shown.
+
+## Limits, costs and what is still open
 
 ### What is fixed and what may change
 
@@ -1295,9 +1325,9 @@ Removed outright, because nothing needed them: stepping an iterator by hand, and
 |---|---|
 | No stored references, no global mutable state, effects in signatures, traps end an isolate | Fixed. The proofs and most other rules depend on these |
 | C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
-| Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the first agent evaluation |
+| Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
 | Standard library names and signatures | Draft |
-| Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype |
+| Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype. Each waits for its version |
 | `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
 | The questions under Open | Undecided |
 
@@ -1338,7 +1368,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
 | Are portable vector types needed, such as four `i64` side by side? | Only if real programs have loops that `facts` shows cannot vectorise |
-| Should `derives json` be built in, and may packages define their own derives? | Write three real programs that read and write JSON, and count the lines a derive would remove. Package derives only if a second format needs them |
+| Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
 | How much of a real C header can `wave bind` handle? | Prototype it on zlib, SQLite and SDL, and count the declarations that need work by hand |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
@@ -1349,6 +1379,8 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### The evaluation that could kill it
+
+It can run once 0.2 is complete, since the tasks need no concurrency.
 
 240 tasks: 80 single functions, 80 repairs with planted hold, effect and linear faults, 50 multi-file changes, and 30 impossible or underspecified. Arms are Rust, Go, and this language with and without its reference card. Two frontier models and one open model run three seeds each, and every task has hidden tests.
 
