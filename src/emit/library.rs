@@ -46,7 +46,7 @@ const ROWS: &[Row] = &[
     ("slice", "sort", Any, "$sort($0.data, $0.len, 0, $depth)"),
     ("slice", "sort_by", Any, "$sort($0.data, $0.len, $1, $depth)"),
     ("slice", "count", Any, "for (int64_t $t = 0; $t < $0.len; $t++) $r += $eq(&$0.data[$t], $p1);"),
-    ("slice", "sum", Whole, "for (int64_t $t = 0; $t < $0.len; $t++) $r = add_$N($r, $0.data[$t], $at);"),
+    ("slice", "sum", Whole, "total_$N(0, $0.data, $0.len, $at)"),
     ("slice", "sum", Fraction, "sum_$N($0.data, $0.len)"),
     ("slice", "dot", Whole, "same_len($0.len, $1.len, $at); for (int64_t $t = 0; $t < $0.len; $t++) $r = add_$N($r, mul_$N($0.data[$t], $1.data[$t], $at), $at);"),
     ("slice", "dot", Fraction, "same_len($0.len, $1.len, $at); $r = dot_$N($0.data, $1.data, $0.len);"),

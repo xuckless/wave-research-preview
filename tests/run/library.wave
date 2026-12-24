@@ -159,3 +159,22 @@ test "a constant has variables of its own" {
     let r = five
     assert a == 100 and r == 5
 }
+
+fn added(v: slice[i64], from: i64) -> i64 needs {} {
+    var total = from
+    for x in v { total += x }
+    total
+}
+
+test "a sum that comes back from the edge is right, whatever block it is in" {
+    let big = 9223372036854775807
+    for at in [0, 1022, 1023, 1024, 2047, 2048] {
+        var v = vec.new[i64]()
+        for i in 0..2100 { push(mut v, if i == at { big } else if i == at + 1 { -big } else { 0 }) }
+        assert sum(v) == 0 and added(v, 0) == 0 and added(v, -1) == -1
+        v[at] = 4503599627370496
+        v[at + 1] = -4503599627370497
+        assert sum(v) == -1 and added(v, -5) == -6
+    }
+    assert added([], 5) == 5
+}

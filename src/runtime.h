@@ -256,6 +256,29 @@ static float sum_f32(const float *a, int64_t n) { WAVE_LANES(float, n, WAVE_TERM
 static double dot_f64(const double *a, const double *b, int64_t n) { WAVE_LANES(double, n, WAVE_TERM_TWO) }
 static float dot_f32(const float *a, const float *b, int64_t n) { WAVE_LANES(float, n, WAVE_TERM_TWO) }
 
+/// Adds the numbers of a list to `t`, one by one.
+#define WAVE_TOTAL(N, T) static T total_##N(T t, const T *v, int64_t n, wave_at at) { for (int64_t i = 0; i < n; i++) t = add_##N(t, v[i], at); return t; }
+WAVE_TOTAL(i8, int8_t)
+WAVE_TOTAL(i16, int16_t)
+WAVE_TOTAL(i32, int32_t)
+WAVE_TOTAL(u8, uint8_t)
+WAVE_TOTAL(u16, uint16_t)
+WAVE_TOTAL(u32, uint32_t)
+WAVE_TOTAL(u64, uint64_t)
+/// The same, with one check for each block of 1,024, which Clang turns into vector code. proofs/Blocks.lean shows that no
+/// step can overflow when the check holds. When it does not, the block runs again one by one, so a trap says the same.
+static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
+  enum { BLOCK = 1024 };
+  for (int64_t start = 0; start < n; start += BLOCK) {
+    int64_t end = n - start < BLOCK ? n : start + BLOCK;
+    uint64_t sum = 0, bits = 0;
+    for (int64_t i = start; i < end; i++) sum += (uint64_t)v[i], bits |= (uint64_t)(v[i] ^ (v[i] >> 63));
+    if (bits < 1ull << 52 && (uint64_t)t + (1ull << 62) < 1ull << 63) t += (int64_t)sum;
+    else for (int64_t i = start; i < end; i++) t = add_i64(t, v[i], at);
+  }
+  return t;
+}
+
 // ---- indexes
 
 static inline void index_in(int64_t i, int64_t len, wave_at at) { if (UNLIKELY((uint64_t)i >= (uint64_t)len)) trap_index("index ", i, "a length", len, at); }

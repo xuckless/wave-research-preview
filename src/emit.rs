@@ -1122,6 +1122,14 @@ impl<'a> Emit<'a> {
         self.state = before;
     }
 
+    /// The local that a loop body only adds the element to, and where. Such a loop needs one check for each block.
+    fn adds_up(&self, element: usize, body: &Block) -> Option<(usize, String)> {
+        let ([St { at: place, kind: StKind::Assign(Some(BinOp::Add), to, value) }], None) = (&body.stmts[..], &body.value) else { return None };
+        let (ExKind::Local(total), ExKind::Local(x)) = (&to.kind, &value.kind) else { return None };
+        let fits = *x == element && total != x && [*total, *x].iter().all(|i| self.local_type(*i).is("i64"));
+        fits.then(|| (*total, at(*place)))
+    }
+
     fn each(&mut self, binds: &'a [usize], seq: &'a Ex, body: &'a Block) {
         if seq.opens().is_some() {
             self.open_with(binds[0], seq, body, None, true, &unit(), How::Own);
@@ -1160,6 +1168,10 @@ impl<'a> Emit<'a> {
             _ => {
                 let c = self.c(&list);
                 self.line(format!("{c} {over} = {v};"));
+                if let Some((total, at)) = self.adds_up(binds[0], body) {
+                    let total = self.local(total);
+                    return self.line(format!("{total} = total_i64({total}, {over}.data, {over}.len, {at});"));
+                }
                 (format!("for (int64_t {i} = 0; {i} < {over}.len; {i}++) "), vec![format!("{over}.data[{i}]")])
             }
         };
