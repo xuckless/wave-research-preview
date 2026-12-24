@@ -1,0 +1,164 @@
+import fs
+import term
+
+type ticket = linear struct { id: i64 }
+type item = struct { name: string, count: i64 }
+    invariant count >= 0
+type shop = struct { items: vec[item], prices: vec[i64] }
+type shop_err = enum { sold_out(string), unknown }
+
+const limit: i64 = 100
+
+interface pricing {
+    fn price(p: self, count: i64) -> i64 needs { alloc }
+}
+
+type flat = struct { each: i64 }
+
+impl pricing for flat {
+    fn price(p: flat, count: i64) -> i64 needs { alloc } {
+        let note = "{count}"
+        p.each * count + len(note)
+    }
+}
+
+fn close(t: move ticket) -> i64 needs {} {
+    let ticket(id) = move t
+    id
+}
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+fn show(path: str) needs { suspend, io.fs, io.term, alloc } {
+    let found = await load(path) catch e { "" }
+    term.print(found)
+}
+
+fn total(v: slice[i64]) -> i64 needs {} {
+    var t = 0
+    for x in v { t += x }
+    t
+}
+
+fn mix(v: mut slice[u32], key: u32) needs {} {
+    for i in 0..len(v) { v[i] = v[i] ^ key }
+}
+
+fn average(v: slice[i64]) -> i64 needs {}
+    example average([1, 2, 3]) == 2
+{
+    total(v) / len(v)
+}
+
+fn share(n: i64, of: i64) -> i64 needs {}
+    requires of > 0 and of < limit
+    example share(7, 2) == 3
+    traps share(7, 0)
+{
+    n / of
+}
+
+fn half(n: i64) -> i64 needs {} {
+    n / 2 + 1 + n
+}
+
+type task = struct { run: fnptr(i64) -> i64 needs {} }
+
+fn choose(n: i64) -> i64 needs {} {
+    let t = task(run: half)
+    let run = t.run
+    run(n)
+}
+
+fn halves(n: i64) -> i64 needs {} {
+    share(n, 2)
+}
+
+fn idle() needs { io.term } { }
+
+fn first[t: order](v: slice[t], x: t) -> bool needs {} {
+    v[0] < x
+}
+
+fn starts(v: slice[i64]) -> bool needs {} {
+    first(v, 3)
+}
+
+type tree = struct { inner: vec[tree] } derives eq
+
+fn nested(a: tree, b: tree) -> bool needs {} {
+    a == b
+}
+
+fn each(v: slice[i64], f: fn(i64)) needs { f } {
+    for x in v { f(x) }
+}
+
+fn steps(n: i64) -> i64 needs {} {
+    if n <= 0 { 0 } else { 1 + steps(n - 1) }
+}
+
+fn cost[p: pricing](by: p, count: i64) -> i64 needs { p.price } {
+    price(by, count)
+}
+
+fn bill(count: i64) -> i64 needs { alloc } {
+    cost(flat(each: 3), count)
+}
+
+fn quote(by: dyn[pricing]) -> i64 needs { alloc } {
+    price(by, 1)
+}
+
+fn unused[t](x: t) -> i64 needs {} { 0 }
+
+iter fn evens(n: i64) -> i64 needs {} {
+    for i in 0..n { if i % 2 == 0 { yield i } }
+}
+
+fn sum_evens(n: i64) -> i64 needs {} {
+    var t = 0
+    for i in evens(n) { t += i }
+    t
+}
+
+pub fn sell(i: mut item) fails shop_err needs { alloc }
+    ensures i.count >= 0
+{
+    if i.count == 0 { fail sold_out(copy i.name) }
+    i.count -= 1
+}
+
+fn sell_all(s: mut shop) fails shop_err needs { alloc } {
+    for mut i in s.items { try sell(mut i) }
+}
+
+fn shuffle(b: mut buf[i64], i: i64) needs {} {
+    swap(mut b, i, 0)
+    with mut x, mut y = pair(mut b, i, 1) { x += y }
+}
+
+test "a sale" {
+    var i = item(name: "tea", count: 1)
+    sell(mut i) catch e { assert false }
+    assert i.count == 0
+}
+
+test "all sales" {
+    var s = shop(items: vec.new[item](), prices: vec.new[i64]())
+    push(mut s.items, item(name: "tea", count: 1))
+    sell_all(mut s) catch e { assert false }
+    assert s.items[0].count == 0
+}
+
+test "wrong" {
+    assert steps(3) == 4
+}
+
+test "a sum" {
+    assert total([4, 5]) == 9
+}

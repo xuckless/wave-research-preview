@@ -1,0 +1,11 @@
+fn half(n: i64) -> i64 needs {} {
+    m / 2 + one()
+}
+
+fn one() -> i64 needs {} {
+    1
+}
+
+test "half" {
+    assert half(2) == 2
+}

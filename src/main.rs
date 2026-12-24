@@ -5,6 +5,7 @@ mod diag;
 mod edit;
 mod emit;
 mod explain;
+mod facts;
 mod flow;
 mod format;
 mod hir;
@@ -31,13 +32,15 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
        wave explain CODE
        wave fmt FILE
        wave edit FILE
+       wave facts FILE DEF
 
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
 `fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
+`facts` lists where a definition such as `calc.eval` in calc.wave may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
-const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm"];
+pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm"];
 const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
 const TRAPPED: u8 = 101;
@@ -68,6 +71,9 @@ fn command() -> ExitCode {
     let module = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
     if let Todo::Edit = todo {
         return edit(path, module, &src);
+    }
+    if let Todo::Facts(def) = &todo {
+        return answered(def, facts(module, &src, def));
     }
     if let Todo::Fmt = todo {
         return match format::format(&src) {
@@ -138,6 +144,36 @@ fn edit(path: &str, module: &str, src: &str) -> ExitCode {
     }
 }
 
+/// Prints the answer to a question about a definition, or why there is none.
+fn answered(def: &str, answer: Result<Json, String>) -> ExitCode {
+    let code = if answer.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    println!("{}", answer.unwrap_or_else(|why| json::map([("schema", Json::Int(1)), ("def", json::text(def)), ("why", json::text(why))])));
+    code
+}
+
+fn first_error(diags: &[Diag]) -> String {
+    let d = diags.iter().find(|d| d.refuses()).expect("a refused program has an error");
+    format!("the program is refused, first at line {}: {} {}", d.at.line, d.code, d.message)
+}
+
+fn facts(module: &str, src: &str, def: &str) -> Result<Json, String> {
+    let (world, program, _) = check(src).map_err(|r| first_error(&r.diags))?;
+    let (file, _) = parse::parse(src).map_err(|d| first_error(&[d]))?;
+    facts::facts(&world, &program, src, &defs::all(module, &file), def)
+}
+
+/// What Clang prints for this input: its result and its remarks.
+fn clang(args: &[&str], input: &str) -> Result<(String, String), String> {
+    let run = || {
+        let mut clang = Command::new("clang").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        clang.stdin.take().unwrap().write_all(input.as_bytes())?;
+        clang.wait_with_output()
+    };
+    let out = run().map_err(|e: std::io::Error| format!("clang: {e}"))?;
+    let said = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    if out.status.success() { Ok((said(&out.stdout), said(&out.stderr))) } else { Err("clang refused the C, which is a mistake in `wave`".into()) }
+}
+
 fn explained(code: &str) -> ExitCode {
     let Some(e) = explain::ENTRIES.iter().find(|e| e.code == code) else {
         eprintln!("there is no code `{code}`");
@@ -153,6 +189,7 @@ enum Todo {
     Build(Build),
     Fmt,
     Edit,
+    Facts(String),
 }
 
 /// What `check` does on request.
@@ -169,6 +206,7 @@ impl Todo {
     fn read<'a>(words: &[&'a str]) -> Option<(Todo, &'a str)> {
         let mut rest = match words {
             ["fmt", path] => return Some((Todo::Fmt, path)),
+            ["facts", path, def] => return Some((Todo::Facts(def.to_string()), path)),
             ["edit", path] => return Some((Todo::Edit, path)),
             ["run", path, ..] => return Some((Todo::Run, path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
@@ -228,8 +266,8 @@ impl Build {
     }
 
     fn compile(&self, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
-        let c = match emit::emit(world, program, path, self.tests) {
-            Ok(c) => c,
+        let c = match emit::emit(world, program, path, if self.tests { emit::Root::Tests } else { emit::Root::Main }) {
+            Ok(done) => done.c,
             Err(refused) => {
                 refused.iter().for_each(|(at, what)| eprintln!("{path}:{}:{}: not yet in the C backend: {what}", at.line, at.col));
                 return ExitCode::FAILURE;

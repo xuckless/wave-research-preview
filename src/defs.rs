@@ -10,6 +10,12 @@ pub struct Def {
     pub body: Option<Span>,
 }
 
+impl Def {
+    pub fn source<'a>(&self, src: &'a str) -> &'a str {
+        &src[self.at.start..self.at.end]
+    }
+}
+
 /// Every definition in a file. A method lies inside its `impl`, and follows it.
 pub fn all(module: &str, file: &File) -> Vec<Def> {
     let mut out = Vec::new();
@@ -38,6 +44,15 @@ pub fn all(module: &str, file: &File) -> Vec<Def> {
 /// The innermost definition around `at`.
 pub fn around(defs: &[Def], at: Span) -> Option<&Def> {
     defs.iter().filter(|d| d.at.start <= at.start && at.end <= d.at.end).min_by_key(|d| d.at.end - d.at.start)
+}
+
+/// The one definition called `name`.
+pub fn named<'a>(defs: &'a [Def], name: &str) -> Result<&'a Def, String> {
+    let mut found = defs.iter().filter(|d| d.name == name);
+    match (found.next(), found.next()) {
+        (Some(def), None) => Ok(def),
+        _ => Err(format!("there is not exactly one `{name}` here")),
+    }
 }
 
 /// The same text has the same number, on every machine and in every version.

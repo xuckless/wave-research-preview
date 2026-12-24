@@ -10,6 +10,7 @@ use crate::interp::{Files, Interp, Value};
 use crate::types::{Class, FnTy, ShapeTy, Sig, Ty, World, impl_module, int_range, is_float, unit};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+pub use library::traps as library_traps;
 use types::*;
 
 mod expr;
@@ -18,7 +19,7 @@ mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
 /// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
-const MAX_NESTING: usize = 64;
+pub const MAX_NESTING: usize = 64;
 
 /// How an expression is wanted.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -150,8 +151,8 @@ enum Job<'a> {
 pub struct Emit<'a> {
     w: &'a World,
     p: &'a Program,
-    /// The program is its examples and tests, and checks its `audit` clauses.
-    tests: bool,
+    root: Root<'a>,
+    copies: Vec<String>,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
     // Names given out so far, by what they stand for.
     types: HashMap<String, String>,
@@ -212,7 +213,7 @@ fn union(tys: Vec<Ty>) -> Ty {
     }
 }
 
-fn nesting(ty: &Ty) -> usize {
+pub fn nesting(ty: &Ty) -> usize {
     match ty {
         Ty::Named(_, args) => 1 + args.iter().map(nesting).max().unwrap_or(0),
         Ty::Fn(f) => 1 + f.params.iter().map(|p| nesting(&p.1)).chain([nesting(&f.ret)]).max().unwrap(),
@@ -220,16 +221,41 @@ fn nesting(ty: &Ty) -> usize {
     }
 }
 
-fn at(s: Span) -> String {
-    format!("{:#x}", (s.line as u64) << 32 | s.col as u64)
+/// What a build is made for, and so where it starts.
+#[derive(Clone, Copy)]
+pub enum Root<'a> {
+    Main,
+    /// The examples and tests. This build checks the `audit` clauses.
+    Tests,
+    /// One function, in every copy that the program uses, to measure what Clang makes of it. It never runs.
+    Measured(&'a Func),
 }
 
-/// The program as one C file, or what cannot be compiled yet. With `tests`, the program is its examples and tests.
-pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, Vec<(Span, String)>> {
+pub struct Emitted {
+    pub c: String,
+    /// The C names of the function that is measured.
+    pub copies: Vec<String>,
+}
+
+/// A place of its own for each part of the source, also where two of them start together. Only `Root::Measured` uses it,
+/// since a trap shows its place as line and column.
+pub fn place(s: Span) -> u64 {
+    (s.start as u64 + 1) << 32 | s.end as u64
+}
+
+/// How the first and the last line of a loop in the C say which one it is.
+pub const MARK: &str = "/* loop ";
+pub fn mark(over: Span) -> String {
+    format!("{MARK}{}:{} */", over.line, over.col)
+}
+
+/// The program as one C file, or what cannot be compiled yet.
+pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Result<Emitted, Vec<(Span, String)>> {
     let mut cx = Emit {
         w,
         p,
-        tests,
+        root,
+        copies: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
         types: HashMap::new(),
         defined: HashSet::new(),
@@ -259,7 +285,11 @@ pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, V
         count: 0,
         refused: vec![],
     };
-    let start = if tests { cx.cases() } else { cx.start() };
+    let start = match root {
+        Root::Main => cx.start(),
+        Root::Tests => cx.cases(),
+        Root::Measured(f) => cx.measured(f),
+    };
     while let Some(job) = cx.jobs.pop_front() {
         cx.job(job);
         if !cx.refused.is_empty() {
@@ -270,11 +300,15 @@ pub fn emit(w: &World, p: &Program, path: &str, tests: bool) -> Result<String, V
     if !cx.refused.is_empty() {
         return Err(cx.refused);
     }
-    let defines = if tests { "#define WAVE_TESTS\n#define WAVE_CHECKED\n" } else { "" };
+    let defines = match root {
+        Root::Main => "",
+        Root::Tests => "#define WAVE_TESTS\n#define WAVE_CHECKED\n",
+        Root::Measured(_) => "#define WAVE_MEASURED\n",
+    };
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
     let sections = [defines, RUNTIME, &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
-    Ok(sections.join("\n"))
+    Ok(Emitted { c: sections.join("\n"), copies: cx.copies })
 }
 
 impl<'a> Emit<'a> {
@@ -300,6 +334,16 @@ impl<'a> Emit<'a> {
         format!("static int start(int count, char **args) {{ (void)count, (void)args; {before}{ret} code = {name}(0{args}); (void)code; {after}return {code}; }}\n")
     }
 
+    /// Asks for `f`, or for all that may use it when it is a copy for each set of types.
+    fn measured(&mut self, f: &'a Func) -> String {
+        let p = self.p;
+        let whole = |f: &&Func| f.sig.generics.is_empty() && f.sig.kind == FnKind::Plain;
+        for f in if whole(&f) { vec![f] } else { p.fns.iter().filter(whole).collect() } {
+            self.instance(f, &[], &[], false);
+        }
+        "static int start(int count, char **args) { (void)count, (void)args; return 0; }\n".into()
+    }
+
     /// Runs every example and test.
     fn cases(&mut self) -> String {
         let mut rows = String::new();
@@ -316,7 +360,7 @@ impl<'a> Emit<'a> {
                         cx.line(format!("held = {v};"));
                     }
                 });
-                rows.push_str(&format!("  {{{}, {}, {}, {name}}},\n", at(e.at), quoted(&format!("example of {}", f.name)), e.traps));
+                rows.push_str(&format!("  {{{}, {}, {}, {name}}},\n", self.at(e.at), quoted(&format!("example of {}", f.name)), e.traps));
             }
         }
         for (test, span, locals, body) in &p.tests {
@@ -330,7 +374,7 @@ impl<'a> Emit<'a> {
                 // Leaving early is not passing.
                 cx.line("held = true;".into());
             });
-            rows.push_str(&format!("  {{{}, {}, false, {name}}},\n", at(*span), quoted(&format!("test {test}"))));
+            rows.push_str(&format!("  {{{}, {}, false, {name}}},\n", self.at(*span), quoted(&format!("test {test}"))));
         }
         let count = rows.lines().count();
         format!("static const wave_case cases[] = {{\n{rows}  {{0}}\n}};\nstatic int start(int count, char **args) {{ (void)count, (void)args; return wave_try(cases, {count}) ? 1 : 0; }}\n")
@@ -385,6 +429,11 @@ impl<'a> Emit<'a> {
                 self.function(&format!("static bool {name}(const {c} *self, int64_t depth)"), &format!("bool held = false; (void)depth;\n{code}return held;\n"));
             }
         }
+    }
+
+    /// A place as C is given it.
+    fn at(&self, s: Span) -> String {
+        format!("{:#x}", if matches!(self.root, Root::Measured(_)) { place(s) } else { (s.line as u64) << 32 | s.col as u64 })
     }
 
     // ---- types where the walk stands
@@ -494,11 +543,11 @@ impl<'a> Emit<'a> {
 
     /// The clauses that this build checks.
     fn requires(&self, f: &'a Func) -> Vec<&'a Ex> {
-        if self.tests { f.all_requires().collect() } else { f.requires.iter().collect() }
+        if matches!(self.root, Root::Tests) { f.all_requires().collect() } else { f.requires.iter().collect() }
     }
 
     fn ensures(&self, f: &'a Func) -> Vec<&'a Ex> {
-        if self.tests { f.all_ensures().collect() } else { f.ensures.iter().collect() }
+        if matches!(self.root, Root::Tests) { f.all_ensures().collect() } else { f.ensures.iter().collect() }
     }
 
     /// What `sig` means for these type arguments, and for functions in `args` that fail as they do.
@@ -665,9 +714,21 @@ impl<'a> Emit<'a> {
             }
         }
         debug_assert!(self.bodies.is_empty() && self.scopes.is_empty() && body.captures.is_empty());
+        if let Root::Measured(of) = self.root {
+            // One that is opened has no code of its own, and is looked at inside those that open it.
+            let opened = of.sig.kind != FnKind::Plain;
+            if std::ptr::eq(of, f) {
+                self.copies.push(name.into());
+            }
+            if std::ptr::eq(of, f) && !opened {
+                inline = "__attribute__((noinline, used)) ";
+            } else if opened && f.sig.kind == FnKind::Plain {
+                inline = "__attribute__((used)) ";
+            }
+        }
         let head = format!("{inline}static {ret} {name}(int64_t depth{list})");
-        self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), at(f.at), quoted(&f.name)));
-        let deep = format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), at(f.at));
+        self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name)));
+        let deep = format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at));
         self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n"));
     }
 
@@ -720,7 +781,7 @@ impl<'a> Emit<'a> {
                 let name = self.name(&format!("invariant_{of}"));
                 self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
                 let message = format!("`{}` left a `{written}` that breaks this invariant", f.name);
-                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, depth + 1))) wave_trap({}, \"%s\", {});", at(clause.at), quoted(&message)));
+                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, depth + 1))) wave_trap({}, \"%s\", {});", self.at(clause.at), quoted(&message)));
             }
         }
     }
@@ -885,7 +946,7 @@ impl<'a> Emit<'a> {
         let (ty, how) = (self.local_type(i), self.bound(i));
         let var = format!("{}_{i}", self.locals[i].name);
         let (c, value) = match how {
-            How::Own if self.clause && int_range(&ty).is_some() => (self.c(&ty), format!("fit_{}({value}, {})", number(&ty), at(self.locals[i].at))),
+            How::Own if self.clause && int_range(&ty).is_some() => (self.c(&ty), format!("fit_{}({value}, {})", number(&ty), self.at(self.locals[i].at))),
             How::Own | How::Lend(_) => (self.variable_type(&ty, how), value.to_string()),
         };
         self.line(format!("{c} {var} = {value};"));
@@ -1029,7 +1090,7 @@ impl<'a> Emit<'a> {
             None => self.value(e, &Ty::named("bool"), How::Lend(false)),
         };
         let Some((_, a, b, ty)) = sides else {
-            return self.line(format!("if (UNLIKELY(!({holds}))) wave_trap({}, \"%s\", {});", at(span), quoted(what)));
+            return self.line(format!("if (UNLIKELY(!({holds}))) wave_trap({}, \"%s\", {});", self.at(span), quoted(what)));
         };
         let text = self.name("text");
         let ((), code) = self.nested(|cx| {
@@ -1037,7 +1098,7 @@ impl<'a> Emit<'a> {
             cx.show(&text, &a, &ty);
             cx.line(format!("string_c(&{text}, \" and \");"));
             cx.show(&text, &b, &ty);
-            cx.line(format!("wave_trap_text({}, {text});", at(span)));
+            cx.line(format!("wave_trap_text({}, {text});", cx.at(span)));
         });
         self.line(format!("if (UNLIKELY(!({holds}))) {{\n{code}}}"));
     }
@@ -1113,11 +1174,17 @@ impl<'a> Emit<'a> {
                     cx.line("if (!go) break;".into());
                     cx.round(body, LOOP);
                 });
-                self.braces("for (bool go;;) ", code);
+                self.looped(cond.at, "for (bool go;;) ", code);
                 // Every way out of `while true` is a jump or a `break`, and flow.rs found where nothing follows.
                 self.state.dead |= matches!(cond.kind, ExKind::Bool(true)) && !leaves(body);
             }
         }
+    }
+
+    /// Writes a loop over `over`.
+    fn looped(&mut self, over: Span, head: &str, code: String) {
+        let mark = mark(over);
+        self.braces(&format!("{mark} {head}"), format!("{code}{mark}\n"));
     }
 
     /// A loop body, after which every variable of the outside is as it was.
@@ -1134,7 +1201,7 @@ impl<'a> Emit<'a> {
         let ([St { at: place, kind: StKind::Assign(Some(BinOp::Add), to, value) }], None) = (&body.stmts[..], &body.value) else { return None };
         let (ExKind::Local(total), ExKind::Local(x)) = (&to.kind, &value.kind) else { return None };
         let fits = *x == element && total != x && [*total, *x].iter().all(|i| self.local_type(*i).is("i64"));
-        fits.then(|| (*total, at(*place)))
+        fits.then(|| (*total, self.at(*place)))
     }
 
     fn each(&mut self, binds: &'a [usize], seq: &'a Ex, body: &'a Block) {
@@ -1151,7 +1218,7 @@ impl<'a> Emit<'a> {
                 cx.round(body, LOOP);
             }));
             let c = self.c(&ty);
-            return self.braces(&format!("for ({c} {i} = {a}, end = {b}; {i} < end; {i}++) "), code);
+            return self.looped(seq.at, &format!("for ({c} {i} = {a}, end = {b}; {i} < end; {i}++) "), code);
         }
         let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
         let ty = peel(&self.real(&seq.ty)).clone();
@@ -1177,7 +1244,7 @@ impl<'a> Emit<'a> {
                 self.line(format!("{c} {over} = {v};"));
                 if let Some((total, at)) = self.adds_up(binds[0], body) {
                     let total = self.local(total);
-                    return self.line(format!("{total} = total_i64({total}, {over}.data, {over}.len, {at});"));
+                    return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", mark(seq.at)));
                 }
                 (format!("for (int64_t {i} = 0; {i} < {over}.len; {i}++) "), vec![format!("{over}.data[{i}]")])
             }
@@ -1191,12 +1258,12 @@ impl<'a> Emit<'a> {
             }
             cx.round(body, LOOP);
         }));
-        self.braces(&head, code);
+        self.looped(seq.at, &head, code);
     }
 }
 
 /// Whether the invariants of what `f` hands back or had `mut` access to are checked when it is done.
-fn checks_types(f: &Func) -> bool {
+pub fn checks_types(f: &Func) -> bool {
     f.public || f.sig.kind != FnKind::Plain
 }
 

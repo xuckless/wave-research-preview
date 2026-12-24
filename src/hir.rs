@@ -228,9 +228,9 @@ impl Ex {
         }
     }
 
-    pub fn walk(&self, f: &mut dyn FnMut(&Ex)) {
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Ex)) {
         f(self);
-        let mut parts: Vec<&Ex> = Vec::new();
+        let mut parts: Vec<&'a Ex> = Vec::new();
         self.parts(&mut parts);
         parts.into_iter().for_each(|p| p.walk(f));
     }
@@ -277,26 +277,57 @@ impl Ex {
             }
         }
     }
+
+    /// The same without the `move` in front.
+    pub fn moved(&self) -> &Ex {
+        if let ExKind::Move(e) = &self.kind { e } else { self }
+    }
+
+    /// The blocks directly inside this one, and the body of a closure. The arms of a `match` are expressions.
+    fn blocks(&self) -> Vec<&Block> {
+        match &self.kind {
+            ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Closure { body: b, .. } | ExKind::Quant { body: b, .. } | ExKind::If(_, b, _) => vec![b],
+            ExKind::With { body, other, .. } => [body].into_iter().chain(other).collect(),
+            _ => vec![],
+        }
+    }
 }
 
 impl Block {
+    /// Every expression inside, however deep.
+    pub fn exprs(&self) -> Vec<&Ex> {
+        let (mut parts, mut out) = (Vec::new(), Vec::new());
+        self.parts(&mut parts);
+        parts.into_iter().for_each(|p| p.walk(&mut |x| out.push(x)));
+        out
+    }
+
+    /// Every statement inside, however deep.
+    pub fn statements(&self) -> Vec<&St> {
+        let mut out = Vec::new();
+        self.own_statements(&mut out);
+        self.exprs().into_iter().flat_map(Ex::blocks).for_each(|b| b.own_statements(&mut out));
+        out
+    }
+
+    /// Those that are not inside an expression.
+    fn own_statements<'a>(&'a self, out: &mut Vec<&'a St>) {
+        for s in &self.stmts {
+            let mut s = s;
+            out.push(s);
+            while let StKind::Defer { stmt, .. } = &s.kind {
+                s = stmt;
+                out.push(s);
+            }
+            if let StKind::For { body, .. } | StKind::While(_, body) = &s.kind {
+                body.own_statements(out);
+            }
+        }
+    }
+
     /// Whether a loop runs anywhere inside.
     pub fn loops(&self) -> bool {
-        let direct = |s: &St| matches!(&s.kind, StKind::For { .. } | StKind::While(..));
-        let mut found = self.stmts.iter().any(|s| direct(s) || matches!(&s.kind, StKind::Defer { stmt, .. } if direct(stmt)));
-        let mut parts = Vec::new();
-        self.parts(&mut parts);
-        for p in parts {
-            p.walk(&mut |x| {
-                found |= match &x.kind {
-                    ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Closure { body: b, .. } => b.loops(),
-                    ExKind::If(_, b, _) => b.loops(),
-                    ExKind::With { body, other, .. } => body.loops() || other.as_ref().is_some_and(Block::loops),
-                    _ => false,
-                }
-            });
-        }
-        found
+        self.statements().iter().any(|s| matches!(s.kind, StKind::For { .. } | StKind::While(..)))
     }
 
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {

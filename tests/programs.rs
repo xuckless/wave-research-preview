@@ -3,7 +3,7 @@
 #[path = "../src/json.rs"]
 mod json;
 
-use json::{Json, map, text};
+use json::{Json, list, map, text};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -214,6 +214,88 @@ fn offered_fixes_can_be_made_by_edit() {
     }
     report(wrong);
     assert!(made > 45, "only {made} fixes with a change");
+}
+
+/// A question about `tests/ask/shop.wave`, or about another program there, and parts of the answer. Sizes and widths depend on the processor, so only whether there is one is written here.
+const ASKED: &[(&str, &[&str], &[&str])] = &[
+    // An effect is followed to the library, through an interface, and to where a parameter brings it in.
+    ("shop", &["facts", "shop.show"], &[r#"{"effect": "io.fs", "path": ["shop.show", "shop.load", "fs.open"]}"#, r#"{"trap": "memory", "path": ["shop.show", "shop.load", "fs.read_all"]}"#, r#""frame": {"bytes": "#, r#""stack": {"bytes": "#]),
+    ("shop", &["facts", "shop.bill"], &[r#"{"effect": "alloc", "path": ["shop.bill", "shop.cost", "shop.pricing for flat.price"]}"#, r#"{"trap": "overflow", "path": ["shop.bill", "shop.cost", "shop.pricing for flat.price"]}"#, r#""checks": []"#]),
+    ("shop", &["facts", "shop.each"], &[r#"{"effect": "f", "path": ["shop.each"]}"#, r#"{"trap": "in `f`", "path": ["shop.each"]}"#, r#""stack": {"why": "nothing is known of the stack under `f`"}"#, r#""nth": 1, "why": "call"#]),
+    ("shop", &["facts", "shop.cost"], &[r#"{"effect": "p.price", "path": ["shop.cost"]}"#, r#"{"trap": "in `p.price`""#]),
+    ("shop", &["facts", "shop.quote"], &[r#"{"effect": "alloc", "path": ["shop.quote", "pricing.price"]}"#, "in `price` of a `dyn[pricing]`"]),
+    ("shop", &["facts", "shop.choose"], &[r#"{"trap": "overflow", "path": ["shop.choose", "shop.half"]}"#, r#"{"trap": "in `run`, a `fnptr`", "path": ["shop.choose"]}"#]),
+    // Declared, and not used.
+    ("shop", &["facts", "shop.idle"], &[r#"{"effect": "io.term", "path": null}"#]),
+    // What Clang can prove is not listed, and what stands in a type's invariant names the type.
+    ("shop", &["facts", "shop.half"], &[r#""checks": [{"trap": "overflow", "text": "n / 2 + 1 + n", "nth": [1]}]"#]),
+    ("shop", &["facts", "shop.share"], &[r#""traps": [{"trap": "contract", "path": ["shop.share"]}]"#, r#""checks": [{"trap": "contract", "text": "of > 0 and of < limit", "nth": [1]}]"#]),
+    ("shop", &["facts", "shop.sell"], &[r#"{"trap": "contract", "def": "shop.item", "text": "count >= 0", "nth": [1]}"#]),
+    ("shop", &["facts", "shop.shuffle"], &[r#"{"trap": "index", "text": "swap(mut b, i, 0)", "nth": [1]}"#, r#"{"trap": "overlap", "text": "pair(mut b, i, 1)", "nth": [1]}"#]),
+    ("shop", &["facts", "shop.steps"], &[r#"{"trap": "stack", "path": ["shop.steps"]}"#, r#""stack": {"why": "`steps` calls itself"}"#]),
+    ("shop", &["facts", "shop.nested"], &[r#""stack": {"why": "copying, comparing"#]),
+    // Loops: one that becomes a call of the runtime, one that Clang widens, one it does not, and one in an `iter fn`.
+    ("shop", &["facts", "shop.total"], &[r#"{"text": "for x in v { t += x }", "nth": 1, "width": "#]),
+    ("shop", &["facts", "shop.mix"], &[r#"{"text": "for i in 0..len(v) { v[i] = v[i] ^ key }", "nth": 1, "width": "#, r#""traps": []"#]),
+    ("shop", &["facts", "shop.sum_evens"], &["`evens` runs it, in loops of its own"]),
+    ("shop", &["facts", "shop.evens"], &[r#""traps": []"#, r#""frame": {"why": "it becomes part of each function that opens it"}"#]),
+    ("shop", &["facts", "shop.unused"], &[r#""frame": {"why": "no function here uses it with types that are known"#]),
+    ("shop", &["facts", "shop.first"], &[r#""frame": {"bytes": "#, r#"{"trap": "index", "text": "v[0]", "nth": [1]}"#]),
+    ("shop", &["facts", "shop.ticket"], &[r#""linear": true, "consumers": ["shop.close"]"#]),
+    ("shop", &["facts", "shop.item"], &[r#""linear": false, "consumers": []"#]),
+    ("shop", &["facts", "shop.limit"], &[r#""why": "`shop.limit` is neither"#]),
+    ("shop", &["facts", "shop.gone"], &[r#""why": "there is not exactly one `shop.gone` here"#]),
+    ("broken", &["facts", "broken.half"], &[r#""why": "the program is refused, first at line 2: E0101"#]),
+];
+
+#[test]
+fn questions_are_answered() {
+    let wrong = ASKED.iter().filter_map(|(program, question, parts)| {
+        let run = Command::new(env!("CARGO_BIN_EXE_wave")).arg(question[0]).arg(wave(&format!("tests/ask/{program}"))).args(&question[1..]).output().unwrap();
+        let text = String::from_utf8(run.stdout).unwrap();
+        let answer = Json::read(&text);
+        let right = answer.is_some_and(|a| a.get("why").is_none() == run.status.success());
+        let missing: Vec<_> = parts.iter().filter(|p| !text.contains(**p)).collect();
+        (!right || !missing.is_empty()).then(|| format!("{question:?} does not say {missing:?}:\n{text}{}", String::from_utf8_lossy(&run.stderr)))
+    });
+    report(wrong.collect());
+}
+
+/// How each function of `tests/ask/traps.wave` may trap itself: every kind there is, and every library function that traps.
+const TRAPPING: &[(&str, &[(&str, &str)])] = &[
+    ("core_abs", &[("overflow", "abs(x)")]),
+    ("vec_pop", &[("length", "pop(mut v)")]),
+    ("vec_insert_at", &[("index", "insert_at(mut v, i, 1)")]),
+    ("vec_remove_at", &[("index", "remove_at(mut v, i)")]),
+    ("slice_swap", &[("index", "swap(mut v, i, 0)")]),
+    ("slice_sum", &[("overflow", "sum(v)")]),
+    ("slice_dot", &[("length", "dot(v, w)"), ("overflow", "dot(v, w)")]),
+    ("slice_pair", &[("overlap", "pair(mut v, i, 1)"), ("index", "pair(mut v, i, 1)")]),
+    ("slice_split", &[("index", "split(mut v, i)"), ("index", "a[0]"), ("index", "b[0]")]),
+    ("slice_chunks", &[("length", "chunks(mut v, n)")]),
+    ("buf_new", &[("length", "buf.new[i64](n)")]),
+    ("buf_push", &[("length", "push(mut b, 1)")]),
+    ("buf_pop", &[("length", "pop(mut b)")]),
+    ("buf_swap", &[("index", "swap(mut b, i, 0)")]),
+    ("buf_pair", &[("overlap", "pair(mut b, i, 1)"), ("index", "pair(mut b, i, 1)")]),
+    ("store_add", &[("length", "add(mut s, row(n: 1))")]),
+    ("pool_add", &[("length", "add(mut p, row(n: 1))")]),
+    ("pool_remove", &[("stale", "remove(mut p, h)")]),
+    // With an `else`, the same element twice is no trap.
+    ("pool_pair", &[("stale", "pair(mut p, h, g)")]),
+    ("fractions", &[("length", "dot(a, b)")]),
+    ("own", &[("assertion", "assert a != 3"), ("shift", "a << by"), ("conversion", "i32(a)"), ("overflow", "a / by + n"), ("division", "a / by"), ("index", "v[a]"), ("stale", "p[h]")]),
+];
+
+#[test]
+fn every_kind_of_trap_is_listed() {
+    let wrong = TRAPPING.iter().filter_map(|(name, want)| {
+        let run = Command::new(env!("CARGO_BIN_EXE_wave")).arg("facts").arg(wave("tests/ask/traps")).arg(format!("traps.{name}")).output().unwrap();
+        let answer = String::from_utf8(run.stdout).unwrap();
+        let want = list(want.iter().map(|(trap, at)| map([("trap", text(*trap)), ("text", text(*at)), ("nth", list([Json::Int(1)]))])));
+        (Json::read(&answer).unwrap().get("checks") != Some(&want)).then(|| format!("{name}: {answer}{}", String::from_utf8_lossy(&run.stderr)))
+    });
+    report(wrong.collect());
 }
 
 /// `tools/parse.py` was written separately from the same grammar.

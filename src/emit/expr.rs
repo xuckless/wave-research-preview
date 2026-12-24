@@ -138,7 +138,7 @@ impl<'a> Emit<'a> {
             return v;
         }
         let (name, c) = (self.name("n"), self.c(ty));
-        self.line(format!("{c} {name} = fit_{}({v}, {});", number(ty), at(span)));
+        self.line(format!("{c} {name} = fit_{}({v}, {});", number(ty), self.at(span)));
         name
     }
 
@@ -411,7 +411,7 @@ impl<'a> Emit<'a> {
     }
 
     fn element(&mut self, base: &str, ty: &Ty, key: Key, result: &Ty, span: Span) -> String {
-        let at = at(span);
+        let at = self.at(span);
         let Ty::Named(kind, args) = ty else { unreachable!("something with elements") };
         let (data, len) = if kind == "array" { (format!("{base}.at"), args[1].to_string()) } else { (format!("{base}.data"), format!("{base}.len")) };
         match (kind.as_str(), key) {
@@ -561,7 +561,7 @@ impl<'a> Emit<'a> {
             }
             ExKind::Neg(a) => {
                 let (v, ty) = self.operand(a);
-                let c = if is_float(&ty) { format!("-{v}") } else { format!("neg_{}({v}, {})", self.width(&ty), at(e.at)) };
+                let c = if is_float(&ty) { format!("-{v}") } else { format!("neg_{}({v}, {})", self.width(&ty), self.at(e.at)) };
                 small(self.temp(&ty, How::Lend(false), &c), ty)
             }
             ExKind::Not(a) => small(format!("(!{})", self.condition(a)), ty),
@@ -587,10 +587,10 @@ impl<'a> Emit<'a> {
                 let (v, from) = self.operand(a);
                 let (c, whole) = (self.c(&ty), int_range(&ty));
                 let v = match (int_range(&from), whole) {
-                    (Some((lo, hi)), Some((least, most))) if self.clause || lo < least || hi > most => format!("fit_{}({v}, {})", number(&ty), at(e.at)),
+                    (Some((lo, hi)), Some((least, most))) if self.clause || lo < least || hi > most => format!("fit_{}({v}, {})", number(&ty), self.at(e.at)),
                     // Through the larger type first, as the interpreter does.
                     (Some(_), None) => format!("({c})(double){v}"),
-                    (None, Some(_)) => format!("from_float_{}({v}, {})", number(&ty), at(e.at)),
+                    (None, Some(_)) => format!("from_float_{}({v}, {})", number(&ty), self.at(e.at)),
                     (Some(_), Some(_)) | (None, None) => format!("({c}){v}"),
                 };
                 small(self.temp(&ty, How::Lend(false), &v), ty)
@@ -654,7 +654,7 @@ impl<'a> Emit<'a> {
                 match int_range(&ty) {
                     None => self.lent(place, ty),
                     // Kept as wide as the clause counts, which a closure in it does not.
-                    Some(_) => small(if self.clause { place } else { format!("fit_{}({place}, {})", number(&ty), at(e.at)) }, ty),
+                    Some(_) => small(if self.clause { place } else { format!("fit_{}({place}, {})", number(&ty), self.at(e.at)) }, ty),
                 }
             }
             ExKind::Return(v) => {
@@ -712,7 +712,7 @@ impl<'a> Emit<'a> {
     }
 
     pub(super) fn arithmetic(&mut self, op: BinOp, a: &str, b: &str, ty: &Ty, span: Span) -> String {
-        let (n, wide, at) = (number(ty), self.width(ty), at(span));
+        let (n, wide, at) = (number(ty), self.width(ty), self.at(span));
         let plain = |sign: &str| if is_float(ty) || ty.is("bool") { format!("{a} {sign} {b}") } else { format!("({})({a} {sign} {b})", if self.clause { "big" } else { "int64_t" }) };
         let call = |name: &str| if is_float(ty) {
             format!("{a} {} {b}", match name { "add" => "+", "sub" => "-", "mul" => "*", _ => "/" })
@@ -814,7 +814,7 @@ impl<'a> Emit<'a> {
                 // The halves of a `split` are views, and never the same one.
                 let views = self.is_view(&args[0]);
                 if other.is_none() && !views {
-                    self.line(format!("if (UNLIKELY(!{c}.a)) wave_trap({}, \"`pair` was given the same element twice\");", at(value.at)));
+                    self.line(format!("if (UNLIKELY(!{c}.a)) wave_trap({}, \"`pair` was given the same element twice\");", self.at(value.at)));
                 }
                 let one = |part: &str| Got { c: format!("{c}.{part}"), ty: args[0].clone(), form: if views { Form::Value } else { Form::Pointer } };
                 (other.map(|_| format!("{c}.a")), vec![one("a"), one("b")])
@@ -1327,7 +1327,7 @@ impl<'a> Emit<'a> {
                     None => Err(format!("the constant `{name}`, which is a `{ty}`")),
                 },
                 Err(trap) => trap.map_or(Err(format!("the constant `{name}`, which does not finish")), |t| {
-                    Ok((format!("wave_trap({}, \"%s\", {})", at(t.at), quoted(&t.message)), Ty::Never))
+                    Ok((format!("wave_trap({}, \"%s\", {})", self.at(t.at), quoted(&t.message)), Ty::Never))
                 }),
             };
             self.consts.insert(name.into(), known);

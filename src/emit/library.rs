@@ -130,6 +130,11 @@ pub(super) fn row(module: &str, name: &str, on: Option<&Ty>) -> Option<&'static 
     ROWS.iter().find(fits).map(|r| r.3)
 }
 
+/// Whether a library function may trap at the place it is called from. `dbg` only prints the place.
+pub fn traps(module: &str, name: &str, on: Option<&Ty>) -> bool {
+    name != "dbg" && row(module, name, on).is_some_and(|r| r.contains("$at"))
+}
+
 impl Emit<'_> {
     /// Fills in a row and runs it. A row that lends an element gives a pointer to it, also to a number.
     pub(super) fn library(&mut self, row: &str, declared: &Sig, types: &[Ty], sig: &Signature, args: &[String], span: Span) -> (String, Form) {
@@ -184,7 +189,7 @@ impl Emit<'_> {
                 }
                 "r" => result.into(),
                 "t" => fresh.into(),
-                "at" => at(span),
+                "at" => self.at(span),
                 "depth" => self.bodies.last().unwrap().depth.into(),
                 "T" => self.c(&types[0]),
                 "U" => self.c(&types[1]),

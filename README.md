@@ -48,6 +48,7 @@ cargo run -- check --json FILE                      # one JSON record per proble
 cargo run -- explain E0312                          # the rule behind a code, a program it refuses and one that is fine
 cargo run -- fmt FILE                               # the one layout
 cargo run -- edit FILE < request.json               # changes by definition and hash, refused when they are out of date
+cargo run -- facts examples/calc.wave calc.eval      # how it may trap, the checks left, its stack, its loops, and whom it uses effects through
 cargo test
 ```
 

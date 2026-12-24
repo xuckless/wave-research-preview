@@ -10,7 +10,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `SPEC.md` | The language |
 | `src/` | The checker and interpreter, in Rust, no dependencies |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
-| `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet |
+| `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `facts` is asked about |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker |
@@ -29,6 +29,7 @@ cargo run -- check --json FILE      # one record per finding; --fix applies the 
 cargo run -- explain CODE           # the rule, a refused program and an accepted one
 cargo run -- fmt FILE               # the one layout
 cargo run -- edit FILE              # definition edits, as JSON on stdin
+cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops, and through whom it uses each effect
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed

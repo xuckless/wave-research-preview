@@ -1,0 +1,559 @@
+//! What a signature leaves out: where a function may trap, which checks Clang left in it, what it costs in stack, how wide
+//! its loops run, and through whom it uses each effect.
+//!
+//! The source says what might trap. Then the function is compiled with a number of its own for each check, and what is
+//! gone from Clang's result cannot happen.
+
+use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
+use crate::check::{impl_types, peel};
+use crate::defs::{self, Def};
+use crate::emit::{self, Emitted, Root};
+use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, StKind};
+use crate::json::{Json, list, map, text};
+use crate::report::anchor;
+use crate::types::{Class, Sig, Ty, World, bind_args, covers, impl_module, int_range, is_float, passed};
+use std::collections::{HashMap, HashSet};
+
+/// Every kind of trap that a check can end in, in the order they are listed.
+const TRAPS: &[&str] = &["overflow", "division", "shift", "conversion", "index", "length", "stale", "overlap", "assertion", "contract"];
+
+/// How a library function traps, where its row in the C backend passes on a place. Fractions do not overflow.
+const LIBRARY: &[(&str, &str, &str)] = &[
+    ("core", "abs", "overflow"),
+    ("vec", "pop", "length"),
+    ("vec", "insert_at", "index"),
+    ("vec", "remove_at", "index"),
+    ("slice", "swap", "index"),
+    ("slice", "sum", "overflow"),
+    ("slice", "dot", "length"),
+    ("slice", "dot", "overflow"),
+    ("slice", "pair", "index"),
+    ("slice", "split", "index"),
+    ("slice", "chunks", "length"),
+    ("buf", "new", "length"),
+    ("buf", "push", "length"),
+    ("buf", "pop", "length"),
+    ("buf", "swap", "index"),
+    ("buf", "pair", "index"),
+    ("store", "add", "length"),
+    ("pool", "add", "length"),
+    ("pool", "remove", "stale"),
+    ("pool", "pair", "stale"),
+];
+
+/// The second run of Clang only turns its own result into machine code, and says how large each frame is.
+const MACHINE: &[&str] = &["-x", "ir", "-", "-O3", "-Xclang", "-disable-llvm-passes", "-S", "-o", "/dev/null", "-Rpass-analysis=prologepilog"];
+const REMARKS: &[&str] = &["-S", "-emit-llvm", "-o", "-", "-Rpass=loop-vectorize", "-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"];
+
+/// The facts about `name`, or why there are none.
+pub fn facts(w: &World, p: &Program, src: &str, defs: &[Def], name: &str) -> Result<Json, String> {
+    let def = defs::named(defs, name)?;
+    let function = p.fns.iter().find(|f| defs::around(defs, f.at).is_some_and(|d| d.name == name));
+    let own = name.split_once('.').map_or(name, |n| n.1);
+    let found = match function {
+        Some(f) => of_function(w, p, src, defs, def, f),
+        None if w.types.contains_key(own) => of_type(w, p, defs, own),
+        None => return Err(format!("`{name}` is neither a function with a body nor a type")),
+    };
+    let head = [("schema", Json::Int(1)), ("def", text(name)), ("hash", text(defs::hash(def.source(src))))];
+    Ok(Json::Map(head.into_iter().chain(found).map(|(k, v)| (k.to_string(), v)).collect()))
+}
+
+/// The functions that a value which must be used up can be given to.
+fn of_type(w: &World, p: &Program, defs: &[Def], name: &str) -> Vec<(&'static str, Json)> {
+    let ty = Ty::Named(name.into(), w.types[name].generics.iter().map(|g| Ty::Param(g.name.text.clone())).collect());
+    let linear = w.class(&ty) == Class::Linear;
+    let takes = |f: &&Func| linear && f.sig.params.iter().any(|(_, mode, ty)| *mode == Mode::Move && mentions(ty, name));
+    vec![("linear", Json::Bool(linear)), ("consumers", list(p.fns.iter().filter(takes).map(|f| text(name_at(defs, f)))))]
+}
+
+fn mentions(ty: &Ty, name: &str) -> bool {
+    let mut names = Vec::new();
+    ty.names(&mut names);
+    names.iter().any(|n| n == name)
+}
+
+fn name_at<'a>(defs: &'a [Def], f: &Func) -> &'a str {
+    &defs::around(defs, f.at).expect("a function is a definition").name
+}
+
+/// A place that may trap.
+struct Site {
+    trap: &'static str,
+    at: Span,
+}
+
+fn of_function(w: &World, p: &Program, src: &str, defs: &[Def], def: &Def, f: &Func) -> Vec<(&'static str, Json)> {
+    let steps = reached(w, p, f);
+    let measured = measure(w, p, f);
+    let left = |s: &Site| measured.as_ref().map_or(true, |m| m.places.contains(&emit::place(s.at)));
+    let sites: Vec<Vec<Site>> = steps.iter().map(|s| sites(w, p, s.f).into_iter().filter(left).collect()).collect();
+    let path = |i: usize, last: Option<&str>| {
+        let mut out: Vec<String> = last.iter().map(|l| l.to_string()).collect();
+        let mut at = Some(i);
+        while let Some(i) = at {
+            out.push(name_at(defs, steps[i].f).into());
+            at = steps[i].from;
+        }
+        list(out.into_iter().rev().map(text))
+    };
+    let first_use = |effect: &str| steps.iter().enumerate().find_map(|(i, s)| Some((i, s.uses.iter().find(|u| covers(effect, &u.0))?.1.as_deref())));
+
+    let effects = f.sig.needs.iter().map(|e| map([("effect", text(e.as_str())), ("path", first_use(e).map_or(Json::Null, |(i, last)| path(i, last)))]));
+    let mut traps: Vec<(String, Json)> = Vec::new();
+    for trap in TRAPS {
+        let hit = sites.iter().position(|s| s.iter().any(|s| s.trap == *trap));
+        traps.extend(hit.map(|i| (trap.to_string(), path(i, None))));
+    }
+    traps.extend(first_use("alloc").map(|(i, last)| ("memory".into(), path(i, last))));
+    let endless = steps.iter().position(|s| returns_to(&steps, s.f));
+    traps.extend(endless.map(|i| ("stack".into(), path(i, None))));
+    for (i, s) in steps.iter().enumerate() {
+        for u in &s.unknown {
+            let trap = format!("in {u}");
+            if !traps.iter().any(|t| t.0 == trap) {
+                traps.push((trap, path(i, None)));
+            }
+        }
+    }
+
+    let stack = match (&measured, steps.iter().find_map(|s| s.unknown.first()), endless) {
+        (Err(why), ..) => Err(why.clone()),
+        (_, _, Some(i)) => Err(format!("`{}` calls itself", steps[i].f.name)),
+        (_, Some(u), None) => Err(format!("nothing is known of the stack under {u}")),
+        (Ok(m), None, None) => m.stack.clone(),
+    };
+    let size = |bytes: Result<u64, String>| match bytes {
+        Ok(n) => map([("bytes", Json::Int(n as i64))]),
+        Err(why) => map([("why", text(why))]),
+    };
+    vec![
+        ("effects", list(effects)),
+        ("traps", list(traps.into_iter().map(|(trap, path)| map([("trap", text(trap)), ("path", path)])))),
+        ("checks", checks(src, defs, def, &sites[0])),
+        ("frame", size(measured.as_ref().map_err(String::clone).and_then(|m| m.frame.clone()))),
+        ("stack", size(stack)),
+        ("loops", loops(src, def, f, &measured)),
+    ]
+}
+
+/// The checks that are left in the body. The same text with the same trap is one entry.
+fn checks(src: &str, defs: &[Def], def: &Def, sites: &[Site]) -> Json {
+    let mut checks: Vec<(&str, &str, &str, Vec<Json>)> = Vec::new();
+    for s in sites {
+        // A type's invariant stands outside this definition.
+        let home = defs::around(defs, s.at).unwrap_or(def);
+        let (quoted, nth) = anchor(src, Some(home), s.at);
+        let nth = Json::Int(nth as i64);
+        match checks.iter_mut().find(|c| (c.0, c.1, c.2) == (s.trap, home.name.as_str(), quoted)) {
+            Some(c) if c.3.contains(&nth) => {}
+            Some(c) => c.3.push(nth),
+            None => checks.push((s.trap, &home.name, quoted, vec![nth])),
+        }
+    }
+    list(checks.into_iter().map(|(trap, home, quoted, nth)| {
+        let mut entry = vec![("trap".to_string(), text(trap)), ("text".into(), text(quoted)), ("nth".into(), Json::List(nth))];
+        if home != def.name {
+            entry.insert(1, ("def".into(), text(home)));
+        }
+        Json::Map(entry)
+    }))
+}
+
+fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) -> Json {
+    let mut loops: Vec<(Span, Span, Option<String>)> = Vec::new();
+    for s in f.body.statements() {
+        match &s.kind {
+            StKind::For { seq, .. } => loops.push((s.at, seq.at, seq.opens().map(|o| o.name.clone()))),
+            StKind::While(cond, _) => loops.push((s.at, cond.at, None)),
+            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Yield(_) => {}
+        }
+    }
+    loops.sort_by_key(|l| l.0.start);
+    list(loops.into_iter().map(|(at, over, opened)| {
+        let (quoted, nth) = anchor(src, Some(def), at);
+        let width = match (measured, opened) {
+            (_, Some(name)) => Err(format!("`{name}` runs it, in loops of its own")),
+            (Err(why), None) => Err(why.clone()),
+            (Ok(m), None) => m.width(over),
+        };
+        let width = width.map_or_else(|why| ("why", text(why)), |n| ("width", Json::Int(n)));
+        map([("text", text(quoted)), ("nth", Json::Int(nth as i64)), width])
+    }))
+}
+
+// ---- what a call may reach
+
+/// A function that a call may reach, with what its type parameters stand for there.
+struct Step<'a> {
+    f: &'a Func,
+    types: HashMap<String, Ty>,
+    /// Whom it was first reached from.
+    from: Option<usize>,
+    calls: Vec<&'a Func>,
+    /// Each effect it uses by itself, and the library function that needs it, if one does.
+    uses: Vec<(String, Option<String>)>,
+    /// What it calls that only its callers or a running program know.
+    unknown: Vec<String>,
+}
+
+/// `f` and everything it may call, nearest first.
+fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
+    let step = |f, types, from| Step { f, types, from, calls: vec![], uses: vec![], unknown: vec![] };
+    let mut steps = vec![step(f, HashMap::new(), None)];
+    let mut i = 0;
+    while i < steps.len() {
+        let mut found: Vec<(&Func, HashMap<String, Ty>)> = Vec::new();
+        for (x, locals) in exprs(p, steps[i].f) {
+            let s = &mut steps[i];
+            let mut alloc = || s.uses.push(("alloc".into(), None));
+            match &x.kind {
+                ExKind::Join(_) | ExKind::Box(_) | ExKind::Dyn(_) => alloc(),
+                ExKind::Copy(e) if !w.copies_at_once(&e.ty) => alloc(),
+                ExKind::FnName(name) => found.extend(function(p, "", name).map(|f| (f, HashMap::new()))),
+                // Its calls are done by now, but it may hold functions.
+                ExKind::Const(name) => p.consts.iter().find(|c| c.0 == *name).unwrap().2.walk(&mut |x| if let ExKind::FnName(name) = &x.kind {
+                    found.extend(function(p, "", name).map(|f| (f, HashMap::new())));
+                }),
+                // Whether it is called here or handed on, only the caller knows what it does. Further down it was seen
+                // where it was written.
+                ExKind::Local(n) if i == 0 && matches!(&x.ty, Ty::Fn(t) if !t.pointer) && *n < s.f.sig.params.len() => {
+                    let name = &locals[*n].name;
+                    s.uses.push((name.clone(), None));
+                    s.unknown.push(format!("`{name}`"));
+                }
+                ExKind::Call { callee, types, wait, .. } => {
+                    if *wait == Wait::Boxed {
+                        alloc();
+                    }
+                    let types: Vec<Ty> = types.iter().map(|t| t.with(&s.types)).collect();
+                    match callee {
+                        Callee::Fn(module, name, sig) => match function(p, module, name) {
+                            Some(f) => found.push((f, bind_args(&f.sig.generics, &types))),
+                            None => {
+                                let shown = if module.is_empty() { name.clone() } else { format!("{module}.{name}") };
+                                if module.is_empty() {
+                                    s.unknown.push(format!("the C function `{name}`"));
+                                }
+                                s.uses.extend(own_needs(sig).map(|n| (n.clone(), Some(shown.clone()))));
+                            }
+                        },
+                        Callee::Method(interface, name, sig) => match types.last() {
+                            Some(Ty::Named(own, _)) if own != "dyn" => {
+                                found.extend(function(p, &impl_module(interface, own), name).and_then(|f| Some((f, bind_args(&f.sig.generics, &impl_types(sig, &types, &f.sig)?)))));
+                            }
+                            Some(Ty::Param(own)) => {
+                                s.uses.push((format!("{own}.{name}"), None));
+                                s.unknown.push(format!("`{own}.{name}`"));
+                            }
+                            _ => {
+                                s.uses.extend(own_needs(sig).map(|n| (n.clone(), Some(format!("{interface}.{name}")))));
+                                s.unknown.push(format!("`{name}` of a `dyn[{interface}]`"));
+                            }
+                        },
+                        Callee::Value(held) => {
+                            let ExKind::Local(n) = held.moved().kind else { unreachable!("only a named function is called") };
+                            let (Ty::Fn(t), name) = (&held.ty, &locals[n].name) else { continue };
+                            s.uses.extend(t.needs.iter().flatten().map(|n| (n.clone(), Some(name.clone()))));
+                            if t.pointer {
+                                s.unknown.push(format!("`{name}`, a `fnptr`"));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (f, types) in found {
+            steps[i].calls.push(f);
+            // One that calls itself with ever larger types has no end, and is refused by the backend.
+            let known = steps.iter().any(|s| std::ptr::eq(s.f, f) && s.types == types) || types.values().any(|t| emit::nesting(t) > emit::MAX_NESTING);
+            if !known {
+                steps.push(step(f, types, Some(i)));
+            }
+        }
+        i += 1;
+    }
+    steps
+}
+
+/// Whether calling `f` may lead back to it.
+fn returns_to(steps: &[Step], f: &Func) -> bool {
+    let (mut todo, mut seen): (Vec<&Func>, Vec<&Func>) = (vec![f], vec![]);
+    while let Some(next) = todo.pop() {
+        for call in steps.iter().filter(|s| std::ptr::eq(s.f, next)).flat_map(|s| &s.calls) {
+            if std::ptr::eq(*call, f) {
+                return true;
+            }
+            if !seen.iter().any(|s| std::ptr::eq(*s, *call)) {
+                seen.push(call);
+                todo.push(call);
+            }
+        }
+    }
+    false
+}
+
+fn function<'a>(p: &'a Program, module: &str, name: &str) -> Option<&'a Func> {
+    p.fns.iter().find(|f| f.module == module && f.name == name)
+}
+
+/// The effects a signature needs whatever it is given.
+fn own_needs(sig: &Sig) -> impl Iterator<Item = &String> {
+    sig.needs.iter().filter(|n| !sig.params.iter().any(|p| p.0 == passed(n)))
+}
+
+/// What a release build checks around the body of `f`: its plain clauses, and the invariants of what it hands back. Each
+/// comes with the locals it speaks of.
+fn clauses<'a>(p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
+    let handed = f.sig.params.iter().filter(|p| p.1 == Mode::Mut).map(|p| &p.2).chain([&f.sig.ret]);
+    let kept = |i: &&(String, Vec<Local>, Ex)| emit::checks_types(f) && handed.clone().any(|ty| ty.is(&i.0));
+    let own = f.requires.iter().chain(&f.ensures).map(|c| (c, &f.locals[..]));
+    own.chain(p.invariants.iter().filter(kept).map(|i| (&i.2, &i.1[..]))).collect()
+}
+
+/// Every expression that a call of `f` runs in a release build, with the locals it speaks of.
+fn exprs<'a>(p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
+    let mut out: Vec<_> = f.body.exprs().into_iter().map(|x| (x, &f.locals[..])).collect();
+    clauses(p, f).into_iter().for_each(|(c, locals)| c.walk(&mut |x| out.push((x, locals))));
+    out
+}
+
+// ---- what may trap
+
+/// The checks that `f` makes itself.
+fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
+    let mut out: Vec<Site> = clauses(p, f).into_iter().map(|c| Site { trap: "contract", at: c.0.at }).collect();
+    let all: Vec<&Ex> = exprs(p, f).into_iter().map(|x| x.0).collect();
+    // `with x = p[h] else { … }` asks first.
+    let asked: Vec<&Ex> = all.iter().filter_map(|x| match &x.kind {
+        ExKind::With { value, other: Some(_), .. } if matches!(value.kind, ExKind::Index(..)) => Some(&**value),
+        _ => None,
+    }).collect();
+    out.extend(all.iter().filter(|x| !asked.iter().any(|a| std::ptr::eq(*a, **x))).flat_map(|x| traps(w, x)));
+    for s in f.body.statements() {
+        let trap = match &s.kind {
+            StKind::Assign(Some(op), place, _) => arithmetic(*op, &place.ty),
+            StKind::Assert(_) => Some("assertion"),
+            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(None, ..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => None,
+        };
+        out.extend(trap.map(|trap| Site { trap, at: s.at }));
+    }
+    out.sort_by_key(|s| s.at.start);
+    out
+}
+
+/// How this expression itself may trap, apart from its parts, and where C says it did.
+fn traps(w: &World, x: &Ex) -> Vec<Site> {
+    let one = match &x.kind {
+        // By a number that is written down, and is neither 0 nor -1.
+        ExKind::Binary(BinOp::Div | BinOp::Rem, _, by) if matches!(by.kind, ExKind::Int(1..)) => None,
+        ExKind::Binary(op, ..) => arithmetic(*op, &x.ty),
+        ExKind::Neg(_) => arithmetic(BinOp::Sub, &x.ty),
+        ExKind::Convert(e) => {
+            let fits = match (int_range(peel(&e.ty)), int_range(&x.ty)) {
+                (Some((lo, hi)), Some((least, most))) => lo >= least && hi <= most,
+                _ => is_float(&x.ty),
+            };
+            (!fits).then_some("conversion")
+        }
+        ExKind::Index(base, _) => Some(if peel(&base.ty).is("pool") { "stale" } else { "index" }),
+        ExKind::With { value, other: None, .. } if matches!(&value.ty, Ty::Named(n, of) if n == "two" && w.class(&of[0]) != Class::View) => return vec![Site { trap: "overlap", at: value.at }],
+        ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if emit::library_traps(module, name, types.first()) => {
+            let kinds: Vec<&str> = LIBRARY.iter().filter(|l| (l.0, l.1) == (module, name)).map(|l| l.2).collect();
+            assert!(!kinds.is_empty(), "`{module}.{name}` traps, and nothing says how");
+            return kinds.into_iter().filter(|k| *k != "overflow" || !is_float(&x.ty)).map(|trap| Site { trap, at: x.at }).collect();
+        }
+        ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
+        | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Range(..) | ExKind::Call { .. } | ExKind::Struct(_) | ExKind::Variant(..)
+        | ExKind::SomeRef(_) | ExKind::NoRef | ExKind::Array(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Truncate(_) | ExKind::Box(_)
+        | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::MutRef(_) | ExKind::Try(_) | ExKind::CatchResult(_)
+        | ExKind::CatchBlock(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::Quant { .. }
+        | ExKind::Closure { .. } | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => None,
+    };
+    one.map(|trap| Site { trap, at: x.at }).into_iter().collect()
+}
+
+fn arithmetic(op: BinOp, ty: &Ty) -> Option<&'static str> {
+    if is_float(ty) {
+        return None;
+    }
+    match op {
+        BinOp::Add | BinOp::Sub | BinOp::Mul => Some("overflow"),
+        BinOp::Div | BinOp::Rem => Some("division"),
+        BinOp::Shl | BinOp::Shr => Some("shift"),
+        BinOp::Or | BinOp::And | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Range | BinOp::AddWrap | BinOp::SubWrap
+        | BinOp::BitOr | BinOp::BitXor | BinOp::MulWrap | BinOp::BitAnd => None,
+    }
+}
+
+// ---- what Clang makes of it
+
+struct Measured {
+    c: String,
+    /// The checks that are still there.
+    places: HashSet<u64>,
+    /// Of the largest copy, with whatever was put into it.
+    frame: Result<u64, String>,
+    stack: Result<u64, String>,
+    /// What Clang says about each loop: the lines it names, and the width or what stood in the way.
+    remarks: Vec<(Vec<usize>, Result<i64, String>)>,
+}
+
+fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
+    let refused = |r: Vec<(Span, String)>| format!("not yet in the C backend: {}", r.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(", "));
+    let Emitted { c, copies } = emit::emit(w, p, "", Root::Measured(f)).map_err(refused)?;
+    if copies.is_empty() {
+        return Err("no function here uses it with types that are known, so it is not compiled".into());
+    }
+    let (ir, remarks) = crate::clang(&[crate::CLANG, REMARKS].concat(), &c)?;
+    let (_, frames) = crate::clang(MACHINE, &ir)?;
+    let frame = |l: &str| {
+        let (bytes, name) = l.split_once(" stack bytes in function '")?;
+        Some((name.split('\'').next()?.to_string(), bytes.rsplit(' ').next()?.parse().ok()?))
+    };
+    let frames: HashMap<String, u64> = frames.lines().filter_map(frame).collect();
+    let (frame, stack) = if f.sig.kind == FnKind::Plain {
+        let own = copies.iter().filter_map(|n| frames.get(n)).max().ok_or("Clang did not say how large its frame is");
+        (Ok(*own?), Calls::read(&ir, frames.clone()).deepest(&copies))
+    } else {
+        let why = "it becomes part of each function that opens it";
+        (Err(why.into()), Err(why.into()))
+    };
+    Ok(Measured { places: places(&ir), frame, stack, remarks: read_remarks(&remarks), c })
+}
+
+/// Every number in the code large enough to be a place. A declaration lists ranges, which are none.
+fn places(ir: &str) -> HashSet<u64> {
+    let code = ir.lines().filter(|l| !l.starts_with(['!', '@']) && !l.starts_with("define"));
+    let parts = code.flat_map(|l| l.split("range(").enumerate().map(|(i, part)| if i == 0 { part } else { part.split_once(')').map_or("", |p| p.1) }));
+    parts.flat_map(|p| p.split(|c: char| !c.is_ascii_digit())).filter_map(|n| n.parse().ok()).filter(|n: &u64| n >> 32 != 0).collect()
+}
+
+/// Clang first says what stood in the way, perhaps several things, and then that it did not do it.
+fn read_remarks(all: &str) -> Vec<(Vec<usize>, Result<i64, String>)> {
+    let (mut out, mut lines, mut why) = (Vec::new(), Vec::new(), Vec::<&str>::new());
+    for l in all.lines() {
+        let Some((place, said)) = l.split_once(": remark: ") else { continue };
+        lines.extend(place.split(':').nth(1).and_then(|n| n.parse::<usize>().ok()));
+        let said = said.rsplit_once(" [-Rpass").map_or(said, |s| s.0);
+        let width = said.strip_prefix("vectorized loop (vectorization width: ").and_then(|w| w.split(',').next()?.parse().ok());
+        if let Some(reason) = said.strip_prefix("loop not vectorized: ") {
+            if !why.contains(&reason) {
+                why.push(reason);
+            }
+        } else {
+            let why = std::mem::take(&mut why);
+            out.push((std::mem::take(&mut lines), width.ok_or_else(|| why.join("; "))));
+        }
+    }
+    out
+}
+
+/// The loop of the runtime that adds up whole numbers. One here that only does that becomes a call of it.
+const TOTAL: &str = "/* loop total_i64 */";
+
+impl Measured {
+    /// The width of the loop over `over`, or why it has none. Of several copies the worst one counts.
+    fn width(&self, over: Span) -> Result<i64, String> {
+        let mark = emit::mark(over);
+        let calls = self.c.lines().any(|l| l.contains(&mark) && l.contains(" = total_i64("));
+        let mark = if calls { TOTAL } else { &mark };
+        let loops = self.loops();
+        // Clang names the start of a loop, or where in it the trouble is.
+        let about = |lines: &[usize]| lines.iter().rev().find_map(|n| loops.iter().filter(|l| l.1 <= *n && *n <= l.2).min_by_key(|l| l.2 - l.1));
+        let mut seen: Vec<&Result<i64, String>> = self.remarks.iter().filter(|r| about(&r.0).is_some_and(|l| l.0 == mark)).map(|r| &r.1).collect();
+        seen.sort_by_key(|s| s.as_ref().ok());
+        seen.first().map_or(Err("Clang reports no vector code for it".into()), |s| (*s).clone())
+    }
+
+    /// The mark, first and last line of each loop in the C.
+    fn loops(&self) -> Vec<(&str, usize, usize)> {
+        let (mut out, mut open): (Vec<(&str, usize, usize)>, Vec<(&str, usize)>) = (Vec::new(), Vec::new());
+        for (l, n) in self.c.lines().zip(1..) {
+            if l.contains(TOTAL) {
+                out.push((TOTAL, n, n));
+            } else if l.starts_with(emit::MARK) && !l.contains(" = total_i64(") {
+                let mark = &l[..l.find("*/").unwrap() + 2];
+                match open.last() {
+                    Some(o) if o.0 == mark => out.extend(open.pop().map(|o| (o.0, o.1, n))),
+                    _ => open.push((mark, n)),
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Who calls whom in what Clang left, by C name.
+#[derive(Default)]
+struct Calls {
+    frames: HashMap<String, u64>,
+    direct: HashMap<String, Vec<String>>,
+    /// Functions whose address is passed on, and which may be called from there.
+    lent: HashMap<String, Vec<String>>,
+    /// Those that free what a box holds. They wait in a list, so one runs at a time however deep the boxes nest.
+    queued: HashMap<String, Vec<String>>,
+}
+
+impl Calls {
+    fn read(ir: &str, frames: HashMap<String, u64>) -> Calls {
+        let mut out = Calls { frames, ..Calls::default() };
+        let mut inside = String::new();
+        for l in ir.lines() {
+            let mut names = l.split('@').skip(1).map(|part| match part.strip_prefix('"') {
+                Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+                None => part.split_at(part.find(|c: char| !(c.is_ascii_alphanumeric() || "_.$".contains(c))).unwrap_or(part.len())),
+            }).map(|(name, rest)| (name.to_string(), rest.starts_with('(')));
+            if l.starts_with("define") || l.starts_with('@') {
+                inside = names.next().map_or(String::new(), |n| n.0);
+            }
+            if l.starts_with("define") || l.starts_with(['!', '}']) {
+                continue;
+            }
+            let queues = l.contains("@wave_drop_box(");
+            for (name, called) in names {
+                let kind = if called { &mut out.direct } else if queues { &mut out.queued } else { &mut out.lent };
+                let to = kind.entry(inside.clone()).or_default();
+                if !to.contains(&name) {
+                    to.push(name);
+                }
+            }
+        }
+        out
+    }
+
+    /// An upper bound for the stack under any of `copies`, without what the C library uses.
+    fn deepest(&self, copies: &[String]) -> Result<u64, String> {
+        let (mut known, mut freed) = (HashMap::new(), 0);
+        for name in copies.iter().chain(self.queued.values().flatten()) {
+            self.under(name, &mut known, &mut vec![])?;
+        }
+        for name in self.queued.values().flatten() {
+            freed = freed.max(known[name]);
+        }
+        Ok(copies.iter().map(|c| known[c]).max().unwrap_or(0) + freed)
+    }
+
+    fn under<'c>(&'c self, name: &'c str, known: &mut HashMap<String, u64>, open: &mut Vec<&'c str>) -> Result<u64, String> {
+        if let Some(n) = known.get(name) {
+            return Ok(*n);
+        }
+        if open.contains(&name) {
+            return Err("copying, comparing, printing or freeing a value here goes as deep as the value nests".into());
+        }
+        open.push(name);
+        let (mut deepest, mut lent) = (0, 0);
+        for n in self.direct.get(name).into_iter().flatten() {
+            deepest = deepest.max(self.under(n, known, open)?);
+        }
+        // At worst they call each other.
+        for n in self.lent.get(name).into_iter().flatten() {
+            lent += self.under(n, known, open)?;
+        }
+        open.pop();
+        let all = self.frames.get(name).copied().unwrap_or(0) + deepest + lent;
+        known.insert(name.into(), all);
+        Ok(all)
+    }
+}

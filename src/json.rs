@@ -20,6 +20,10 @@ pub fn map<const N: usize>(entries: [(&str, Json); N]) -> Json {
     Json::Map(entries.map(|(k, v)| (k.to_string(), v)).to_vec())
 }
 
+pub fn list(items: impl IntoIterator<Item = Json>) -> Json {
+    Json::List(items.into_iter().collect())
+}
+
 const ESCAPES: &[(char, char)] = &[('"', '"'), ('\\', '\\'), ('/', '/'), ('b', '\u{8}'), ('f', '\u{c}'), ('n', '\n'), ('r', '\r'), ('t', '\t')];
 
 impl Display for Json {

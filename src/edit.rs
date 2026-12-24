@@ -47,7 +47,7 @@ pub fn reply(module: &str, src: &str, request: &Json, refused: Option<String>) -
     let defs = read(module, src).map_or(Vec::new(), |r| r.1);
     let named: Vec<&str> = ops(request).unwrap_or_default().iter().filter_map(|op| op.str("def")).collect();
     let shown = defs.iter().filter(|d| named.contains(&d.name.as_str())).map(|d| {
-        let source = &src[d.at.start..d.at.end];
+        let source = d.source(src);
         map([("def", text(d.name.as_str())), ("hash", text(defs::hash(source))), ("source", text(source))])
     });
     map([
@@ -84,9 +84,8 @@ fn change(src: &str, file: &File, defs: &[Def], op: &Json) -> Result<(Edit, Opti
         }
         "replace_body" | "replace_text" => {
             let name = field("def")?;
-            let mut found = defs.iter().enumerate().filter(|d| d.1.name == name);
-            let (Some((i, def)), None) = (found.next(), found.next()) else { return Err(format!("there is not exactly one `{name}` here")) };
-            let whole = &src[def.at.start..def.at.end];
+            let def = defs::named(defs, name)?;
+            let whole = def.source(src);
             if field("expect")? != defs::hash(whole) {
                 return Err(format!("`{name}` has changed since; look at it again"));
             }
@@ -103,7 +102,7 @@ fn change(src: &str, file: &File, defs: &[Def], op: &Json) -> Result<(Edit, Opti
                 let start = def.at.start + at;
                 Edit::Replace(Span { start, end: start + old.len(), ..def.at }, new.into())
             };
-            Ok((edit, Some(i)))
+            Ok((edit, defs.iter().position(|d| std::ptr::eq(d, def))))
         }
         _ => Err(format!("there is no operation `{kind}`")),
     }

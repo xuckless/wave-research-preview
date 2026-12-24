@@ -49,10 +49,8 @@ fn changed(src: &str, edits: &[Edit]) -> String {
 /// One record, on one line.
 pub fn json(src: &str, defs: &[Def], d: &Diag) -> Json {
     let def = defs::around(defs, d.at);
-    let whole = def.map_or(src, |f| &src[f.at.start..f.at.end]);
-    let from = def.map_or(0, |f| f.at.start);
-    let quoted = quote(src, d.at);
-    let nth = defs::places(whole, quoted).take_while(|i| *i <= d.at.start - from).count();
+    let whole = def.map_or(src, |f| f.source(src));
+    let (quoted, nth) = anchor(src, def, d.at);
     let because = |(at, why): &(Span, String)| map([("def", named(defs::around(defs, *at))), ("text", text(quote(src, *at))), ("why", text(why.as_str()))]);
     map([
         ("schema", Json::Int(1)),
@@ -69,12 +67,19 @@ pub fn json(src: &str, defs: &[Def], d: &Diag) -> Json {
     ])
 }
 
+/// What stands at `at`, and which of the places in its definition with that text it is.
+pub fn anchor<'a>(src: &'a str, def: Option<&Def>, at: Span) -> (&'a str, usize) {
+    let (whole, from) = def.map_or((src, 0), |d| (d.source(src), d.at.start));
+    let quoted = quote(src, at);
+    (quoted, defs::places(whole, quoted).take_while(|i| *i <= at.start - from).count())
+}
+
 fn named(def: Option<&Def>) -> Json {
     def.map_or(Json::Null, |d| text(d.name.as_str()))
 }
 
 /// The source at `at`, up to the end of its first line.
-fn quote(src: &str, at: Span) -> &str {
+pub fn quote(src: &str, at: Span) -> &str {
     src[at.start..at.end].lines().next().unwrap_or("")
 }
 

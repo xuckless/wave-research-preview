@@ -36,7 +36,12 @@ typedef struct { void *data; int64_t len, cap; } wave_list;
 
 #define UNLIKELY(c) __builtin_expect(!!(c), 0)
 #define INLINE __attribute__((always_inline))
+#ifdef WAVE_MEASURED
+/// `wave facts` looks for the place of each trap in what Clang leaves, so none may be built into the function that traps.
+#define COLD __attribute__((noreturn, noinline, cold, used))
+#else
 #define COLD __attribute__((noreturn, noinline, cold))
+#endif
 /// A C function under the name it has there.
 #define C_NAME(name) __asm__(C_NAME_OF(__USER_LABEL_PREFIX__) name)
 #define C_NAME_OF(prefix) C_NAME_TEXT(prefix)
@@ -273,12 +278,8 @@ static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
     int64_t end = n - start < BLOCK ? n : start + BLOCK;
     uint64_t sum = 0;
     int32_t least = 0, most = 0; // of the upper halves, so every number lies in -2^52 .. 2^52
-    for (int64_t i = start; i < end; i++) {
-      int32_t upper = (int32_t)(v[i] >> 32);
-      sum += (uint64_t)v[i];
-      least = upper < least ? upper : least;
-      most = upper > most ? upper : most;
-    }
+#define WAVE_UPPER(i) ((int32_t)(v[i] >> 32))
+    /* loop total_i64 */ for (int64_t i = start; i < end; i++) sum += (uint64_t)v[i], least = WAVE_UPPER(i) < least ? WAVE_UPPER(i) : least, most = WAVE_UPPER(i) > most ? WAVE_UPPER(i) : most;
     if (least >= -(1 << 20) && most < 1 << 20 && (uint64_t)t + (1ull << 62) < 1ull << 63) t += (int64_t)sum;
     else for (int64_t i = start; i < end; i++) t = add_i64(t, v[i], at);
   }
