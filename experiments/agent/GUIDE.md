@@ -47,7 +47,8 @@ test "areas" { assert area(square(2.0)) == 4.0 }
 
 - `args[0]` is the program's name. `main` may give back a `u8`, the exit code.
 - The last expression of a block is its value. There are no semicolons. `if` and `match` are expressions.
-- `{x}` inside a text puts a value there. Write `\{` for a plain `{`, and `}` as it is. No quotes inside `{ }`. Escapes: `\n \t \r \\ \" \{ \u{1f600}`.
+- `{x}` inside a text puts a value there. Write `\{` for a plain `{`, and `}` as it is. Any value can stand there, as in
+  `"{count_of(m, "a")}"`. Escapes: `\n \t \r \\ \" \{ \u{1f600}`.
 - Every function writes `needs { … }`, its effects: `alloc` for heap memory, `io.term`, `io.fs.read`, `suspend` for waiting.
   Write `needs {}` for none.
 
@@ -137,7 +138,8 @@ test "modes" {
 - A parameter is read by default. `mut` lets the function change it, `move` hands it over. The caller writes the same word.
 - Building a struct, an enum or a `box`, `push` and `insert` all take what they are given: `leaf(move x)`, `box move x`,
   `push(mut v, move x)`. A value that a call has just returned needs no `move`.
-- Taking something out of a place needs a copy: `let path = copy args[1]`. Or hand it on as it is, `load(args[1])`.
+- `let s = args[1]` names what is in there, without a copy. While `s` is there, `args` can be read and not changed. To keep it,
+  store it or change it, take a copy: `var s = copy args[1]`.
 - A value that nothing uses is an error. Drop it with `_ = pop(mut v)`.
 - Something moved cannot be used again. `copy x` makes a second one.
 - Nothing is copied silently, except numbers, `bool` and types declared `copy`.
