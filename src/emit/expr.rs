@@ -1467,7 +1467,11 @@ impl<'a> Emit<'a> {
         let named = if let ExKind::Move(e) | ExKind::MutRef(e) = &e.kind { e } else { e };
         match named.kind {
             ExKind::Local(i) if matches!(named.ty, Ty::Fn(_)) => self.local_type(i),
-            _ => self.real(&e.ty),
+            _ => match self.real(&e.ty) {
+                // One in a box passes as what it is.
+                ty if matches!(peel(&ty), Ty::Fn(_)) => peel(&ty).clone(),
+                ty => ty,
+            },
         }
     }
 

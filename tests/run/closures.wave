@@ -93,3 +93,12 @@ test "the order in which a type names its effects says nothing" {
     assert len(both) == 2
 }
 fn replaced(f: mut fnptr(i64) needs { io.term, alloc }) needs {} { f = noted }
+
+test "a function in a box passes as the function" {
+    let b = box odd
+    assert (applied(1, b) catch _ { 9 }) == 9
+    assert applied(1, box plain) == 2
+    for c in [true, false] {
+        assert (applied(1, if c { plain } else { b }) catch _ { 9 }) == (if c { 2 } else { 9 })
+    }
+}

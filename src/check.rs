@@ -2224,9 +2224,9 @@ impl Cx<'_> {
             if !self.fit(&e.ty, &ty, e.at) {
                 e.ty = Ty::Never;
             }
-            match (&e.ty, &ty) {
+            match (peel(&e.ty), &ty) {
                 // The callee may put another function there, so what it may do has to be the same on both sides.
-                (Ty::Fn(_), Ty::Fn(f)) if *mode == Mode::Mut && f.pointer && e.ty != ty => self.fit_exact(&e, &ty),
+                (got @ Ty::Fn(_), Ty::Fn(f)) if *mode == Mode::Mut && f.pointer && *got != ty => self.fit_exact(&e, &ty),
                 (Ty::Fn(_), Ty::Fn(declared)) => {
                     self.closure_allowed(sig, pname, &e, declared);
                     // The emitter lends room for the frame of a function that is named in a call whose own frame lies here.
@@ -2345,7 +2345,7 @@ impl Cx<'_> {
     fn does(&self, e: &Ex) -> (Vec<Ty>, Vec<String>) {
         let (mut fails, mut needs) = (vec![], vec![]);
         for from in e.origins() {
-            let Ty::Fn(f) = &from.ty else { continue };
+            let Ty::Fn(f) = peel(&from.ty) else { continue };
             let name = if let ExKind::Local(i) = from.kind { Some(&self.locals[i].name) } else { None };
             let own = name.map(|n| Ty::Param(n.clone())).filter(|f| self.fails_like.contains(f));
             fails.extend(f.fails.iter().cloned().chain(own).filter(|f| !fails.contains(f)).collect::<Vec<_>>());
@@ -2358,7 +2358,7 @@ impl Cx<'_> {
     /// A function that one of several branches gives does what any of them may do.
     fn chosen(&self, mut e: Ex) -> Ex {
         if let Ty::Fn(f) = &e.ty {
-            let ((fails, needs), pointer) = (self.does(&e), e.origins().iter().all(|o| matches!(&o.ty, Ty::Fn(f) if f.pointer)));
+            let ((fails, needs), pointer) = (self.does(&e), e.origins().iter().all(|o| matches!(peel(&o.ty), Ty::Fn(f) if f.pointer)));
             e.ty = Ty::Fn(Rc::new(FnTy { pointer, fails, needs: Some(needs), ..(**f).clone() }));
         }
         e
@@ -2369,7 +2369,7 @@ impl Cx<'_> {
     /// whether it was the caller's.
     fn no_room(&mut self, e: &Ex, to: &Ty, open: Option<&str>) -> bool {
         let Ty::Fn(to) = to else { return false };
-        let bare = e.origins().into_iter().any(|o| matches!(&o.ty, Ty::Fn(f) if f.pointer && f.needs.iter().flatten().any(|n| pauses(n))));
+        let bare = e.origins().into_iter().any(|o| matches!(peel(&o.ty), Ty::Fn(f) if f.pointer && f.needs.iter().flatten().any(|n| pauses(n))));
         if to.pointer || !bare {
             return false;
         }

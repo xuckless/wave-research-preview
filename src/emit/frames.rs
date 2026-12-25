@@ -234,7 +234,7 @@ impl<'a> Emit<'a> {
     /// stands for is the caller's to say, so there it is enough that anything in the program does.
     pub(super) fn told(&self, e: &Ex) -> String {
         let alloc = |needs: &[String]| needs.iter().any(|n| n == "alloc");
-        e.origins().iter().any(|o| match (&o.ty, &o.kind) {
+        e.origins().iter().any(|o| match (peel(&o.ty), &o.kind) {
             (_, ExKind::Closure { .. }) => false,
             // Only one that is named right in the call has room.
             (_, ExKind::FnName(_)) => !matches!(e.kind, ExKind::FnName(_)),

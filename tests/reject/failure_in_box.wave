@@ -1,0 +1,5 @@
+// E0122 a function in a box may fail as it does without one
+type bad = enum { bad }
+fn no(x: i64) fails bad needs {} { if x > 0 { fail bad } }
+fn run(f: fn(i64)) needs { f } { f(1) }
+fn main() needs { alloc } { run(box no) }

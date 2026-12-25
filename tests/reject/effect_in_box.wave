@@ -1,0 +1,8 @@
+// E0503 a function in a box passes as a function, and does no less for that
+import term
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn silent(f: fn(i64) needs {}) needs {} { f(1) }
+fn main() needs { alloc } {
+    let b = box loud
+    silent(b)
+}
