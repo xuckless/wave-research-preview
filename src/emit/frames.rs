@@ -284,10 +284,10 @@ impl<'a> Emit<'a> {
         self.declared = declared;
     }
 
-    /// Defines the frame of what is called `name`. Pointers to it may come before.
+    /// Defines the frame of what is called `name`, and the room in which one is lent. Pointers to both may come before.
     pub(super) fn define_frame(&mut self, name: &str, holds: Vec<String>, before: &str, fields: &str) {
-        self.forward.push_str(&format!("typedef struct {name}_frame {name}_frame;\n"));
-        self.frames.push((name.into(), holds, format!("{before}struct {name}_frame {{{fields}}};\n")));
+        self.forward.push_str(&format!("typedef struct {name}_frame {name}_frame;\ntypedef struct {name}_room {name}_room;\n"));
+        self.frames.push((name.into(), holds, format!("{before}struct {name}_frame {{{fields}}};\nstruct {name}_room {{ wave_box box; {name}_frame frame; }};\n")));
     }
 
     /// Every frame, after those that are part of it. The checker keeps a frame from being part of itself.

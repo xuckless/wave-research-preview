@@ -1086,7 +1086,7 @@ impl<'a> Emit<'a> {
             None => String::new(),
             Some(_) if !lends => ", 0".into(),
             Some(name) => {
-                let room = self.room("lent", &format!("struct {{ wave_box box; {name}_frame frame; }}"));
+                let room = self.room("lent", &format!("{name}_room"));
                 self.part_of_home(name);
                 self.line(format!("{room}.box.place = FREE;"));
                 format!(", &{room}.box")
