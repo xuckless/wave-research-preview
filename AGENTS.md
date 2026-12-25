@@ -10,6 +10,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `SPEC.md` | The language |
 | `src/` | The checker and interpreter, in Rust, no dependencies |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
+| `src/tasks.h` | What compiled tasks will stand on: turns, nurseries, channels, a thread for each task. Tested by `tests/c/tasks.py`; the emitter does not use it yet |
 | `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
@@ -34,6 +35,7 @@ cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
+python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
 ```
 
