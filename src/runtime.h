@@ -236,6 +236,28 @@ WAVE_INT(u16, uint16_t, uint16_t, 16, 0)
 WAVE_INT(u32, uint32_t, uint32_t, 32, 0)
 WAVE_INT(u64, uint64_t, uint64_t, 64, 0)
 
+/// For the first try at a loop, which src/emit/quick.rs writes: the sum wraps, and says so. A sum that stops at the edge
+/// of its type is another one exactly then, and Clang makes vector code of it, as it does not of `__builtin_add_overflow`.
+#define WAVE_SURE(N, T, U, W) \
+  static inline T sure_add_##N(T a, T b, bool *wrapped) { T r = (T)((U)a + (U)b); *wrapped |= r != __builtin_elementwise_add_sat(a, b); return r; } \
+  static inline T sure_sub_##N(T a, T b, bool *wrapped) { T r = (T)((U)a - (U)b); *wrapped |= r != __builtin_elementwise_sub_sat(a, b); return r; } \
+  static inline T sure_mul_##N(T a, T b, bool *wrapped) { W w = (W)a * (W)b; *wrapped |= w != (W)(T)w; return (T)w; }
+_Static_assert(sizeof(__builtin_elementwise_add_sat((int8_t)0, (int8_t)0)) == 1, "this Clang widens small numbers first");
+WAVE_SURE(i8, int8_t, uint8_t, int32_t)
+WAVE_SURE(i16, int16_t, uint16_t, int32_t)
+WAVE_SURE(i32, int32_t, uint32_t, int64_t)
+WAVE_SURE(i64, int64_t, uint64_t, big)
+WAVE_SURE(u8, uint8_t, uint8_t, uint32_t)
+WAVE_SURE(u16, uint16_t, uint16_t, uint32_t)
+WAVE_SURE(u32, uint32_t, uint32_t, uint64_t)
+WAVE_SURE(u64, uint64_t, uint64_t, ubig)
+static inline int64_t sure_add(int64_t a, int64_t b, bool *sure) { int64_t r; if (__builtin_add_overflow(a, b, &r)) *sure = false; return r; }
+static inline int64_t sure_sub(int64_t a, int64_t b, bool *sure) { int64_t r; if (__builtin_sub_overflow(a, b, &r)) *sure = false; return r; }
+static inline int64_t sure_mul(int64_t a, int64_t b, bool *sure) { int64_t r; if (__builtin_mul_overflow(a, b, &r)) *sure = false; return r; }
+static inline void sure_in(int64_t i, int64_t len, bool *sure) { if ((uint64_t)i >= (uint64_t)len) *sure = false; }
+/// Whether a counter may still go 2^62 either way.
+static inline bool sure_room(int64_t n) { return (uint64_t)n + (1ull << 62) < 1ull << 63; }
+
 // Inside a contract clause. The smallest 128-bit number is out of reach of 64-bit operands except through products.
 #define WIDE "128 bits"
 static inline big add_big(big a, big b, wave_at at) { big r; if (UNLIKELY(__builtin_add_overflow(a, b, &r))) trap_fit(a, "+", b, WIDE, at); return r; }

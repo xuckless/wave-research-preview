@@ -257,7 +257,7 @@ Only overflow in `+`, `-` and `*` may trap late, so that a loop can run as vecto
 
 - A delay never crosses a loop exit, a call, an effect or 1,024 iterations, and a wrapped value never chooses an address or a branch.
 - A wrapped value may be stored only in memory the loop holds mutably. No other code can read it before the check, and nothing in the isolate runs after a trap.
-- The trap record then names the loop and the block of iterations, not the exact operands. The interpreter reports the first trap. Differential tests compare whether a run trapped, not which overflow came first.
+- A block that went wrong runs again from its start with every check, so the trap is the one that the interpreter reports: the first, with its place and its operands. What the first run left in variables is forgotten, and it wrote to no list that the block reads.
 
 ## Types and generics
 
@@ -1376,8 +1376,10 @@ The aim is the C++ one: a feature you do not use costs nothing, and one you use 
 
 Source code names no vector instructions. The compiler shapes loops so that Clang can vectorise them.
 
-- **Blocks.** A loop runs in blocks of up to 1,024 iterations. The stop flag is polled between blocks, and overflow is checked once per block where the delay rule allows it.
-- **Bounds.** One check covers the whole index range before the loop. If it fails, the loop runs with a check on every access, so the trap is the same. A variable that starts at zero or more and only goes up is known never to be negative, so `while i < len(v)` alone proves `v[i]`.
+- **Blocks.** A loop runs in blocks of up to 1,024 iterations. The stop flag is polled between blocks, and overflow is checked once per block where the delay rule allows it. A counter that only has small numbers added is looked at before a block, and cannot overflow in it.
+- **Bounds.** One check covers the whole index range before the loop, when each index is a sum or a product of the loop's number and of what the loop leaves alone. If it fails, the loop runs with a check on every access, so the trap is the same.
+- **Which loops.** So far a `for` over a range of `i64` or over a list, whose body only reads and writes numbers in lists and variables and chooses with `if`. One that calls, leaves or loops keeps its checks, and so does one with sums of whole numbers that writes to a list it reads. `facts` still lists the checks, since the second copy of the loop has them.
+- **Never negative.** A variable that starts at zero or more and only goes up is known never to be negative, so `while i < len(v)` alone proves `v[i]`.
 - **No aliasing tests.** `restrict` tells Clang that a mutable slice overlaps nothing.
 - **Reported.** `facts` gives each loop's vector width, or the reason it has none, taken from Clang's own remarks. A sum of `i64` on ARM64 is the exception: the runtime uses an instruction that Clang never picks, and `facts` gives the width of the version for other chips. An edit that loses vectorisation is therefore visible.
 

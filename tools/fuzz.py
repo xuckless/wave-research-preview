@@ -3,14 +3,14 @@
 must print the same and stop the same way. Half of them have tasks: those are compiled twice, as state machines and, with the
 hidden option `--threads`, with a thread for each task. They run on simulated time in several orders, and for those of
 turns.py a model says as well what must come out. Those of frames.py show whether each signature is true that says no
-`alloc`.
+`alloc`. An eighth is loops over numbers, of loops.py.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import frames, tasks, turns
+import frames, loops, tasks, turns
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -523,7 +523,7 @@ def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
     source, binaries = folder / f"{seed}.wave", {folder / str(seed): []}
     model = {1: turns.Program, 3: tasks.Program, 7: frames.Program}.get(seed % 8 if seed % 8 == 7 else seed % 4, lambda _: None)(seed)
-    source.write_text(model.text if model else Gen(seed).program())
+    source.write_text(model.text if model else loops.Program(seed).text if seed % 8 == 2 else Gen(seed).program())
     if model:
         binaries[folder / f"{seed}-threads"] = ["--threads"]
     for binary, how in binaries.items():

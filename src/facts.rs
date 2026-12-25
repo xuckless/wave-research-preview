@@ -65,7 +65,7 @@ const LARGE: i64 = 4096;
 
 /// The second run of Clang only turns its own result into machine code, and says how large each frame is.
 const MACHINE: &[&str] = &["-x", "ir", "-", "-O3", "-Xclang", "-disable-llvm-passes", "-S", "-o", "/dev/null", "-Rpass-analysis=prologepilog"];
-const REMARKS: &[&str] = &["-S", "-emit-llvm", "-o", "-", "-Rpass=loop-vectorize", "-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"];
+const REMARKS: &[&str] = &["-S", "-emit-llvm", "-o", "-", "-Rpass=loop-(vectorize|idiom)", "-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"];
 
 /// The facts about `name`, or why there are none.
 pub fn facts(w: &World, p: &Program, src: &str, defs: &[Def], name: &str) -> Result<Json, String> {
@@ -481,7 +481,12 @@ fn read_remarks(all: &str) -> Vec<(Vec<usize>, Result<i64, String>)> {
     let (mut out, mut lines, mut why) = (Vec::new(), Vec::new(), Vec::<&str>::new());
     for l in all.lines() {
         let Some((place, said)) = l.split_once(": remark: ") else { continue };
-        lines.extend(place.split(':').nth(1).and_then(|n| n.parse::<usize>().ok()));
+        let line = place.split(':').nth(1).and_then(|n| n.parse::<usize>().ok());
+        if let Some((_, call)) = said.split_once(" llvm.") {
+            out.push((line.into_iter().collect(), Err(format!("Clang calls `{}` instead", call.split('.').next().unwrap()))));
+            continue;
+        }
+        lines.extend(line);
         let said = said.rsplit_once(" [-Rpass").map_or(said, |s| s.0);
         let width = said.strip_prefix("vectorized loop (vectorization width: ").and_then(|w| w.split(',').next()?.parse().ok());
         if let Some(reason) = said.strip_prefix("loop not vectorized: ") {

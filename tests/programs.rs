@@ -332,6 +332,9 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // Loops: one that becomes a call of the runtime, one that Clang widens, one it does not, and one in an `iter fn`.
     ("shop", &["facts", "shop.total"], &[r#"{"text": "for x in v { t += x }", "nth": 1, "width": "#]),
     ("shop", &["facts", "shop.mix"], &[r#"{"text": "for i in 0..len(v) { v[i] = v[i] ^ key }", "nth": 1, "width": "#, r#""traps": []"#]),
+    ("shop", &["facts", "shop.clear"], &[r#"{"text": "for i in from..to { v[i] = 0 }", "nth": 1, "why": "Clang calls `memset` instead"}"#]),
+    // One with checks that are looked at before it or once in a while, and still listed.
+    ("shop", &["facts", "shop.plus"], &[r#"{"text": "for i in 0..len(v) { v[i] = by[i] + 1 }", "nth": 1, "width": "#, r#"{"trap": "index", "text": "by[i]", "nth": [1]}"#]),
     ("shop", &["facts", "shop.sum_evens"], &["`evens` runs it, in loops of its own"]),
     ("shop", &["facts", "shop.evens"], &[r#""traps": []"#, r#""frame": {"why": "it becomes part of each function that opens it"}"#]),
     ("shop", &["facts", "shop.unused"], &[r#""frame": {"why": "no function here uses it with types that are known"#]),

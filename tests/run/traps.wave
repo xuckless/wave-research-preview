@@ -249,10 +249,85 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     LIMIT
 }
 
+// Loops that are tried without checks first. Each goes wrong in the middle, and has to say where.
+fn long_list(n: i64, at: i64, odd: i32) -> vec[i32] needs { alloc } {
+    var v = vec.new[i32]()
+    for i in 0..n { push(mut v, if i == at { odd } else { 3 }) }
+    move v
+}
+
+fn sums(c: mut slice[i32], a: slice[i32], b: slice[i32]) needs {} {
+    for i in 0..len(c) { c[i] = a[i] + b[i] }
+}
+
+fn times(c: mut slice[i32], a: slice[i32]) needs {} {
+    for i in 0..len(c) { c[i] = a[i] * 1000000 }
+}
+
+fn less(c: mut slice[i32], a: slice[i32], by: i64) needs {} {
+    for i in 0..len(c) { c[i] = a[i - by] }
+}
+
+fn back(c: mut slice[i32], a: slice[i32], last: i64) needs {} {
+    for i in 0..len(c) { c[i] = a[last - i * 2] }
+}
+
+fn far(c: mut slice[i32], a: slice[i32], by: i64) needs {} {
+    for i in 0..len(c) { c[i] = a[i] ^ trunc[i32](i * by) }
+}
+
+fn threes(v: slice[i32], from: i64) -> i64 needs {} {
+    var n = from
+    for x in v { if x == 3 { n += 1 } }
+    n
+}
+
+fn summed(v: slice[i32], from: i64) -> i64 needs {} {
+    var n = from
+    for x in v { n -= i64(x) }
+    n
+}
+
+// As much as one step may add, or the loop is not tried without checks.
+fn steep(v: slice[i32]) -> i64 needs {} {
+    var n = 0
+    for x in v { if x > 0 { n += 4503599627370496 } }
+    n
+}
+
+fn leaps(v: slice[i32]) -> i64 needs {} {
+    var n = 0
+    for x in v { if x > 0 { n += 1152921504606846976 } }
+    n
+}
+
+// Neither the first index nor the last one is the largest.
+fn hill(c: mut slice[i32], a: slice[i32]) needs {} {
+    for i in 0..61 { c[i] = a[i * (60 - i)] }
+}
+
+fn in_loops(name: str, n: i64) -> i64 needs { alloc } {
+    let a = long_list(3000, 1500, 2147483647)
+    var c = long_list(3000, 0, 0)
+    if name == "loop_sum" { sums(mut c, a, a) }
+    if name == "loop_second" { sums(mut c, long_list(3000, 0, 1), long_list(2000, 0, 1)) }
+    if name == "loop_product" { times(mut c, a) }
+    if name == "loop_below" { less(mut c, a, n) }
+    if name == "loop_above" { less(mut c, a, -n) }
+    if name == "loop_down" { back(mut c, a, 4000) }
+    if name == "loop_far" { far(mut c, a, 6148914691236517) }
+    if name == "loop_counter" { return threes(a, 9223372036854775807 - 2000) }
+    if name == "loop_steep" { return steep(a) }
+    if name == "loop_leaps" { return leaps(a) }
+    if name == "loop_hill" { hill(mut c, a[0..500]) }
+    if name == "loop_adding" { return summed(a, -9223372036854775807 + 6000) }
+    n
+}
+
 fn main(args: vec[string]) -> i64 needs { alloc, io.term } {
     if len(args) < 2 { return 0 }
     term.print("before")
-    let n = check_all(args[1], 1)
+    let n = in_loops(args[1], check_all(args[1], 1))
     term.print("after {n}")
     0
 }

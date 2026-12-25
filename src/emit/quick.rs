@@ -1,0 +1,443 @@
+//! A first try at a simple loop, with its checks in front of it or gathered, so that Clang can make vector code of it.
+//!
+//! It holds the same loop twice. The quick one comes first and may only do what is listed here: read and write numbers in
+//! lists and variables, and choose between them. When it cannot show that a run of iterations traps nowhere, that run
+//! has not happened as far as the program can tell, and the loop with every check goes on from its start. So a trap is
+//! the same one, at the same place.
+//!
+//! - **Indexes** are sums and products of the loop's number and of things the loop leaves alone, with the number in one
+//!   factor of a product at most. Such a value only rises or only falls, and so does each part of it. What neither
+//!   overflows nor leaves the list in the first and in the last iteration does so in none between them.
+//! - **Counters** are `i64` and only have small numbers added. Within 2^62 of zero before a block of 1,024 iterations,
+//!   they cannot overflow in it.
+//! - **Other sums** wrap, and one flag says for the whole block whether any did. Then the block runs again. That finds
+//!   what the first run found, because the variables are written back only after a good block, and a loop with such sums
+//!   writes to no list it also reads. A wrapped value never chooses a branch or an address.
+
+use super::expr::{fraction, literal};
+use super::*;
+
+/// How many iterations go between two looks at the flag.
+const BLOCK: i128 = 1024;
+
+/// What becomes of a variable from outside of the loop.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    /// At most so much is added in an iteration, one way or the other.
+    Counter(i128),
+    /// Something else is put into it.
+    Set,
+}
+
+struct Quick<'a> {
+    /// The loop's number, when it has one, and the list whose length it stays under.
+    index: Option<usize>,
+    under: Option<&'a Ex>,
+    /// What the names inside stand for in C.
+    names: HashMap<usize, String>,
+    /// Those that never change, by what they were made of.
+    lets: HashMap<usize, &'a Ex>,
+    outside: Vec<(usize, Fate)>,
+    /// What the loop leaves alone, read once in front of it: each with its name.
+    kept: Vec<(String, String)>,
+    /// What must hold in the first iteration and in the last one, with `NUMBER` for the loop's number.
+    ends: Vec<String>,
+    /// Locals that hold, or are in, a list that is read or written.
+    read: HashSet<usize>,
+    written: HashSet<usize>,
+    /// Locals inside that may hold a wrapped value.
+    wrapped: HashSet<usize>,
+    /// Whether what was written last may have wrapped.
+    wraps: bool,
+    flag: bool,
+}
+
+const NUMBER: &str = "@";
+
+/// The most that adding `e` changes a number by, when that is easy to see.
+fn reach_of(e: &Ex) -> Option<i128> {
+    match &e.kind {
+        ExKind::Int(n) => Some(n.abs()),
+        ExKind::Convert(a) => int_range(&a.ty).map(|(lo, hi)| hi.max(-lo)),
+        _ => None,
+    }
+}
+
+/// The local that a place without an index starts at.
+fn root(e: &Ex) -> Option<usize> {
+    match &e.kind {
+        ExKind::Local(i) => Some(*i),
+        ExKind::Field(b, _) => root(b),
+        _ => None,
+    }
+}
+
+impl Quick<'_> {
+    /// Whether `e` is a place that the loop has not made itself.
+    fn around(&self, e: &Ex) -> Option<()> {
+        root(e).filter(|i| !self.names.contains_key(i)).map(|_| ())
+    }
+
+    fn need(&mut self, end: String) {
+        if !self.ends.contains(&end) {
+            self.ends.push(end);
+        }
+    }
+}
+
+impl<'a> Emit<'a> {
+    /// The quick version of a loop over the numbers `i`, from `from` to `end`, and the head of the loop that does the rest;
+    /// or `None` when there is none or it would gain nothing. In a loop over a list, `bind` is the element in `data` with
+    /// that number. Else it is the number itself.
+    pub(super) fn quick(&mut self, bind: usize, seq: &'a Ex, data: Option<&str>, body: &'a Block, (i, from, end): (&str, &str, &str)) -> Option<(String, String)> {
+        if self.clause || self.state.dead || !self.is_simple(&self.local_type(bind)) || self.locals[bind].origin == (Origin::Ref { mutable: true }) {
+            return None;
+        }
+        let under = match &seq.kind {
+            ExKind::Range(from, to) if matches!(from.kind, ExKind::Int(0..)) => self.length_of(to),
+            _ => None,
+        };
+        let mut q = Quick {
+            index: data.is_none().then_some(bind), under, names: HashMap::new(), lets: HashMap::new(), outside: self.fates(body)?, kept: vec![],
+            ends: vec![], read: HashSet::new(), written: HashSet::new(), wrapped: HashSet::new(), wraps: false, flag: false,
+        };
+        let number = self.name("n");
+        q.names.insert(bind, data.map_or(number.clone(), |d| format!("{d}[{number}]")));
+        q.read.extend(data.and(root(seq)));
+        for (local, _) in &q.outside {
+            let name = self.name(&self.locals[*local].name);
+            q.names.insert(*local, name);
+        }
+        let (done, code) = self.nested(|cx| cx.quick_block(body, &mut q));
+        done?;
+        let counts = q.outside.iter().any(|o| matches!(o.1, Fate::Counter(_)));
+        if q.ends.is_empty() && !q.flag && !counts || q.flag && !q.read.is_disjoint(&q.written) {
+            return None;
+        }
+        let last = self.name("end");
+        let mut out = format!("int64_t {i} = {from}, {last} = {end};\nif ({i} < {last}) {{\nbool sure = true;\n");
+        for at in [i.to_string(), format!("({last} - 1)")] {
+            out.extend(q.ends.iter().map(|e| format!("{};\n", e.replace(NUMBER, &at))));
+        }
+        out.extend(q.kept.iter().map(|(value, name)| format!("__typeof__({value}) {name} = {value};\n")));
+        // Without anything to look at in between, all of it is one block.
+        let stop = if q.flag || counts { format!("(uint64_t){last} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {last}") } else { last.clone() };
+        out += &format!("while (sure && {i} < {last}) {{\nconst int64_t stop = {stop};\nbool wrapped = false;\n");
+        let mut back = String::new();
+        for (local, fate) in &q.outside {
+            let (ty, name, place) = (self.local_type(*local), &q.names[local], self.local(*local));
+            out += &format!("{} {name} = {place};\n", self.c(&ty));
+            if let Fate::Counter(_) = fate {
+                out += &format!("if (!sure_room({name})) break;\n");
+            }
+            back += &format!("{place} = {name};\n");
+        }
+        let ((), code) = self.nested(|cx| cx.looped(mark(seq.at), &format!("for (int64_t {number} = {i}; {number} < stop; {number}++) "), code));
+        out += &format!("{code}if (wrapped) break;\n{back}{i} = stop;\n}}\n}}\n");
+        Some((out, format!("for (; {i} < {last}; {i}++) ")))
+    }
+
+    /// What the body does to the variables around it, or `None` when that is not simple.
+    fn fates(&mut self, body: &Block) -> Option<Vec<(usize, Fate)>> {
+        let all = body.statements();
+        let inside: HashSet<usize> = all.iter().filter_map(|s| if let StKind::Let(i, _) = s.kind { Some(i) } else { None }).collect();
+        let mut out: Vec<(usize, Fate)> = vec![];
+        for s in all {
+            let StKind::Assign(op, Ex { kind: ExKind::Local(i), .. }, value) = &s.kind else { continue };
+            if inside.contains(i) {
+                continue;
+            }
+            let ty = self.local_type(*i);
+            let fate = match op {
+                Some(BinOp::Add | BinOp::Sub) if ty.is("i64") => Fate::Counter(reach_of(value)?),
+                Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) => return None,
+                _ if int_range(&ty).is_some() || ty.is("bool") => Fate::Set,
+                _ => return None,
+            };
+            match out.iter_mut().find(|o| o.0 == *i) {
+                None => out.push((*i, fate)),
+                Some((_, all)) => *all = match (*all, fate) {
+                    (Fate::Counter(a), Fate::Counter(b)) => Fate::Counter(a + b),
+                    (Fate::Set, Fate::Set) => Fate::Set,
+                    (Fate::Counter(_), Fate::Set) | (Fate::Set, Fate::Counter(_)) => return None,
+                },
+            }
+        }
+        out.iter().all(|o| if let Fate::Counter(by) = o.1 { by * BLOCK <= 1 << 62 } else { true }).then_some(out)
+    }
+
+    fn quick_block(&mut self, b: &'a Block, q: &mut Quick<'a>) -> Option<()> {
+        for s in &b.stmts {
+            match &s.kind {
+                StKind::Let(i, e) => {
+                    let ty = self.local_type(*i);
+                    if !self.is_simple(&ty) {
+                        return None;
+                    }
+                    let (v, wraps) = self.quick_value(e, q)?;
+                    let name = self.name(&self.locals[*i].name);
+                    let c = self.c(&ty);
+                    self.line(format!("{c} {name} = {v};"));
+                    if wraps {
+                        q.wrapped.insert(*i);
+                    }
+                    if let Origin::Owned { mutable: true } = self.locals[*i].origin {} else {
+                        q.lets.insert(*i, e);
+                    }
+                    q.names.insert(*i, name);
+                }
+                StKind::Assign(op, to, value) => {
+                    let ty = self.real(&to.ty);
+                    if !self.is_simple(&ty) {
+                        return None;
+                    }
+                    let (place, counts) = match &to.kind {
+                        ExKind::Local(i) => (q.names[i].clone(), q.outside.iter().any(|o| o.0 == *i && o.1 != Fate::Set)),
+                        ExKind::Index(list, k) => {
+                            q.written.insert(root(list)?);
+                            if op.is_some() {
+                                q.read.insert(root(list)?);
+                            }
+                            (self.quick_element(list, k, q)?, false)
+                        }
+                        _ => return None,
+                    };
+                    let (v, mut wraps) = self.quick_value(value, q)?;
+                    let v = match op {
+                        None => v,
+                        Some(op) if counts => format!("{place} {} {v}", if *op == BinOp::Add { "+" } else { "-" }),
+                        Some(op) => {
+                            q.wraps = false;
+                            let v = self.quick_sum(*op, &place, &v, value, &ty, q)?;
+                            wraps |= q.wraps;
+                            v
+                        }
+                    };
+                    if let (ExKind::Local(i), true) = (&to.kind, wraps) {
+                        if q.outside.iter().any(|o| o.0 == *i) {
+                            return None;
+                        }
+                        q.wrapped.insert(*i);
+                    }
+                    self.line(format!("{place} = {v};"));
+                }
+                StKind::Do(e) => self.quick_choice(e, q)?,
+                StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => return None,
+            }
+        }
+        b.value.as_ref().map_or(Some(()), |e| self.quick_choice(e, q))
+    }
+
+    /// Something that is worth nothing.
+    fn quick_choice(&mut self, e: &'a Ex, q: &mut Quick<'a>) -> Option<()> {
+        match &e.kind {
+            ExKind::Unit => Some(()),
+            ExKind::Block(b) if b.ty.is("unit") => self.quick_block(b, q),
+            ExKind::If(c, then, other) if then.ty.is("unit") => {
+                let (c, false) = self.quick_value(c, q)? else { return None };
+                let (done, code) = self.nested(|cx| cx.quick_block(then, q));
+                done?;
+                self.braces(&format!("if ({c}) "), code);
+                let Some(other) = other else { return Some(()) };
+                let (done, code) = self.nested(|cx| cx.quick_choice(other, q));
+                done?;
+                self.braces("else ", code);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    /// A number, or a truth value: what stays in a register.
+    fn is_simple(&self, ty: &Ty) -> bool {
+        !varies(ty) && int_range(ty).is_some() || is_float(ty) || ty.is("bool")
+    }
+
+    /// `e` in C, and whether it may have wrapped.
+    fn quick_value(&mut self, e: &'a Ex, q: &mut Quick<'a>) -> Option<(String, bool)> {
+        let before = std::mem::take(&mut q.wraps);
+        let v = self.quick_part(e, q)?;
+        Some((v, std::mem::replace(&mut q.wraps, before)))
+    }
+
+    /// `e` as C without a check and without an effect, so nothing depends on the order.
+    fn quick_part(&mut self, e: &'a Ex, q: &mut Quick<'a>) -> Option<String> {
+        let ty = self.real(&e.ty);
+        if !self.is_simple(&ty) {
+            return None;
+        }
+        let c = self.c(&ty);
+        Some(match &e.kind {
+            ExKind::Int(n) => format!("(({c}){})", literal(*n)),
+            ExKind::Float(x) => fraction(*x, ty.is("f32")),
+            ExKind::Bool(b) => b.to_string(),
+            ExKind::Local(i) if q.names.contains_key(i) => {
+                q.wraps |= q.wrapped.contains(i);
+                q.names[i].clone()
+            }
+            ExKind::Local(_) | ExKind::Field(..) => self.quick_kept(e, q)?,
+            ExKind::Index(list, k) => {
+                q.read.insert(root(list)?);
+                format!("(({c}){})", self.quick_element(list, k, q)?)
+            }
+            ExKind::Neg(a) if is_float(&ty) => format!("(-{})", self.quick_part(a, q)?),
+            ExKind::Not(a) => format!("(!{})", self.quick_part(a, q)?),
+            ExKind::BitNot(a) => format!("(({c}){}{})", if ty.is("bool") { "!" } else { "~" }, self.quick_part(a, q)?),
+            ExKind::Truncate(a) => format!("(({c}){})", self.quick_part(a, q)?),
+            ExKind::Convert(a) => {
+                let from = self.real(&a.ty);
+                let v = self.quick_part(a, q)?;
+                match (int_range(&from), int_range(&ty)) {
+                    (Some((lo, hi)), Some((least, most))) if lo >= least && hi <= most => format!("(({c}){v})"),
+                    (Some(_), None) => format!("(({c})(double){v})"),
+                    (None, None) => format!("(({c}){v})"),
+                    (_, Some(_)) => return None,
+                }
+            }
+            ExKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                // The first chooses whether the second is looked at.
+                let (a, false) = self.quick_value(a, q)? else { return None };
+                format!("({a} {} {})", if *op == BinOp::And { "&&" } else { "||" }, self.quick_part(b, q)?)
+            }
+            ExKind::Binary(op, a, b) if compares(*op) => {
+                let sign = match op {
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    _ => ">=",
+                };
+                format!("({} {sign} {})", self.quick_part(a, q)?, self.quick_part(b, q)?)
+            }
+            ExKind::Binary(op, a, b) => {
+                if let (true, Some(ends)) = (ty.is("i64"), self.quick_ends(e, q)) {
+                    q.need(format!("(void){ends}"));
+                    let sign = match op { BinOp::Add => "+", BinOp::Sub => "-", _ => "*" };
+                    return Some(format!("({} {sign} {})", self.quick_part(a, q)?, self.quick_part(b, q)?));
+                }
+                let (x, y) = (self.quick_part(a, q)?, self.quick_part(b, q)?);
+                self.quick_sum(*op, &x, &y, b, &ty, q)?
+            }
+            ExKind::If(cond, then, Some(other)) if then.stmts.is_empty() => {
+                let (cond, false) = self.quick_value(cond, q)? else { return None };
+                let other = match &other.kind {
+                    ExKind::Block(b) if b.stmts.is_empty() => b.value.as_deref()?,
+                    _ => other,
+                };
+                format!("(({c})({cond} ? {} : {}))", self.quick_part(then.value.as_deref()?, q)?, self.quick_part(other, q)?)
+            }
+            ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } => match (module.as_str(), name.as_str(), &args[..]) {
+                ("core", "min" | "max", [(_, a), (_, b)]) => format!("{name}_{}({}, {})", number(&ty), self.quick_part(a, q)?, self.quick_part(b, q)?),
+                _ => {
+                    let list = self.length_of(e)?;
+                    self.quick_list(list, q)?.1
+                }
+            },
+            _ => return None,
+        })
+    }
+
+    /// `a op b`, for one that cannot trap or whose overflow the flag can tell. `right` is where `b` came from.
+    fn quick_sum(&mut self, op: BinOp, a: &str, b: &str, right: &Ex, ty: &Ty, q: &mut Quick<'a>) -> Option<String> {
+        let (n, c) = (number(ty).to_string(), self.c(ty));
+        let sign = match op { BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/", _ => "" };
+        if is_float(ty) {
+            return (!sign.is_empty()).then(|| format!("({a} {sign} {b})"));
+        }
+        let small = if let ExKind::Int(n) = right.kind { Some(n) } else { None };
+        Some(match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul if int_range(ty).is_some() && (op != BinOp::Mul || width(int_range(ty)?) < 64) => {
+                (q.wraps, q.flag) = (true, true);
+                format!("sure_{}_{n}({a}, {b}, &wrapped)", match op { BinOp::Add => "add", BinOp::Sub => "sub", _ => "mul" })
+            }
+            BinOp::Div | BinOp::Rem if small? > 0 => format!("(({c})({a} {} {b}))", if op == BinOp::Div { "/" } else { "%" }),
+            BinOp::Shl | BinOp::Shr if (0..width(int_range(ty)?) as i128).contains(&small?) => format!("{}_{n}({a}, {b}, 0)", if op == BinOp::Shl { "shl" } else { "shr" }),
+            BinOp::AddWrap => format!("add_wrap_{n}({a}, {b})"),
+            BinOp::SubWrap => format!("sub_wrap_{n}({a}, {b})"),
+            BinOp::MulWrap => format!("mul_wrap_{n}({a}, {b})"),
+            BinOp::BitAnd => format!("(({c})({a} & {b}))"),
+            BinOp::BitOr => format!("(({c})({a} | {b}))"),
+            BinOp::BitXor => format!("(({c})({a} ^ {b}))"),
+            _ => return None,
+        })
+    }
+
+    /// A number or a truth value that the loop leaves alone: a list it writes to never holds the variable it is in.
+    fn quick_kept(&mut self, e: &'a Ex, q: &mut Quick<'a>) -> Option<String> {
+        q.around(e)?;
+        let place = self.resolve(e, &mut vec![].into_iter()).0;
+        Some(self.keep_one(&place, "kept", q))
+    }
+
+    fn keep_one(&mut self, value: &str, hint: &str, q: &mut Quick<'a>) -> String {
+        if let Some((_, name)) = q.kept.iter().find(|k| k.0 == value) {
+            return name.clone();
+        }
+        let name = self.name(hint);
+        q.kept.push((value.into(), name.clone()));
+        name
+    }
+
+    /// The list whose length `e` is.
+    fn length_of(&self, e: &'a Ex) -> Option<&'a Ex> {
+        match &e.kind {
+            ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if name == "len" && library::row(module, name, None, false).is_some() => root(&args[0].1).map(|_| &args[0].1),
+            _ => None,
+        }
+    }
+
+    /// Where the elements of a list are and how many there are.
+    fn quick_list(&mut self, list: &'a Ex, q: &Quick<'a>) -> Option<(String, String)> {
+        q.around(list)?;
+        let (base, ty) = self.opened(list, &mut vec![].into_iter());
+        match peel(&ty) {
+            Ty::Named(kind, args) if kind == "array" => Some((format!("&{base}.at[0]"), args[1].to_string())),
+            Ty::Named(kind, _) if matches!(kind.as_str(), "vec" | "slice" | "buf" | "str" | "string") => Some((format!("{base}.data"), format!("{base}.len"))),
+            _ => None,
+        }
+    }
+
+    /// An element, by an index that both ends of the loop show to be inside.
+    fn quick_element(&mut self, list: &'a Ex, k: &'a Ex, q: &mut Quick<'a>) -> Option<String> {
+        let (data, len) = self.quick_list(list, q)?;
+        let ends = self.quick_ends(k, q)?;
+        // `v[i]` with `i` in `0..len(v)` has no check that Clang keeps.
+        let shown = ends == NUMBER && q.under.is_some_and(|u| self.quick_list(u, q).is_some_and(|u| u.0 == data));
+        if !shown {
+            q.need(format!("sure_in({ends}, {len}, &sure)"));
+        }
+        let data = self.keep_one(&data, "data", q);
+        let before = q.ends.len();
+        let k = self.quick_part(k, q)?;
+        // What is needed for the parts of the index has just been said for all of it.
+        q.ends.truncate(before);
+        Some(format!("{data}[{k}]"))
+    }
+
+    /// An `i64` that only rises or only falls from one iteration to the next, with a look at whether it overflows.
+    fn quick_ends(&mut self, e: &'a Ex, q: &Quick<'a>) -> Option<String> {
+        if !self.real(&e.ty).is("i64") {
+            return None;
+        }
+        match &e.kind {
+            ExKind::Int(n) => Some(format!("((int64_t){})", literal(*n))),
+            ExKind::Local(i) if q.index == Some(*i) => Some(NUMBER.into()),
+            ExKind::Local(i) if q.lets.contains_key(i) => self.quick_ends(q.lets[i], q),
+            ExKind::Local(i) if q.names.contains_key(i) => None,
+            ExKind::Local(_) | ExKind::Field(..) => q.around(e).map(|_| self.resolve(e, &mut vec![].into_iter()).0),
+            ExKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), a, b) => {
+                let (a, b) = (self.quick_ends(a, q)?, self.quick_ends(b, q)?);
+                if *op == BinOp::Mul && a.contains(NUMBER) && b.contains(NUMBER) {
+                    return None;
+                }
+                Some(format!("sure_{}({a}, {b}, &sure)", match op { BinOp::Add => "add", BinOp::Sub => "sub", _ => "mul" }))
+            }
+            ExKind::Call { .. } => {
+                let list = self.length_of(e)?;
+                self.quick_list(list, q).map(|l| l.1)
+            }
+            _ => None,
+        }
+    }
+}

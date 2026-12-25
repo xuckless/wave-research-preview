@@ -451,7 +451,7 @@ impl<'a> Emit<'a> {
         }
     }
 
-    fn opened(&mut self, e: &'a Ex, keys: &mut std::vec::IntoIter<Key>) -> (String, Ty) {
+    pub(super) fn opened(&mut self, e: &'a Ex, keys: &mut std::vec::IntoIter<Key>) -> (String, Ty) {
         let (mut place, mut ty) = self.resolve(e, keys);
         while let Ty::Named(n, args) = &ty {
             if n != "box" {

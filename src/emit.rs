@@ -18,6 +18,7 @@ use types::*;
 mod expr;
 mod frames;
 mod library;
+mod quick;
 mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
@@ -344,6 +345,11 @@ pub fn place(s: Span) -> u64 {
 pub const MARK: &str = "/* loop ";
 pub fn mark(over: Span) -> String {
     format!("{MARK}{}:{} */", over.line, over.col)
+}
+
+/// Of a loop that `quick` tries first: what does the rest of it, with every check.
+fn rest(over: Span) -> String {
+    format!("{MARK}rest {}:{} */", over.line, over.col)
 }
 
 /// How the name of what is measured of a frame ends.
@@ -1493,16 +1499,15 @@ impl<'a> Emit<'a> {
                     cx.line("if (!go) break;".into());
                     cx.round(body, LOOP);
                 });
-                self.looped(cond.at, "for (bool go;;) ", code);
+                self.looped(mark(cond.at), "for (bool go;;) ", code);
                 // Every way out of `while true` is a jump or a `break`, and flow.rs found where nothing follows.
                 self.state.dead |= matches!(cond.kind, ExKind::Bool(true)) && !leaves(body);
             }
         }
     }
 
-    /// Writes a loop over `over`.
-    fn looped(&mut self, over: Span, head: &str, code: String) {
-        let mark = mark(over);
+    /// Writes a loop with its mark.
+    fn looped(&mut self, mark: String, head: &str, code: String) {
         self.braces(&format!("{mark} {head}"), format!("{code}{mark}\n"));
     }
 
@@ -1532,16 +1537,21 @@ impl<'a> Emit<'a> {
         if let ExKind::Range(a, b) = &seq.kind {
             let ty = self.real(&a.ty);
             let (a, b) = (self.value(a, &ty, How::Own), self.value(b, &ty, How::Own));
+            let c = self.c(&ty);
+            let quick = if ty.is("i64") { self.quick(binds[0], seq, None, body, (&i, &a, &b)) } else { None };
             let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
                 cx.bind(binds[0], &i, cx.scopes.len() - 1);
                 cx.round(body, LOOP);
             }));
+            if let Some((quick, head)) = quick {
+                self.line(quick);
+                return self.looped(rest(seq.at), &head, code);
+            }
             // Loops share the name `end`, unless it may have to go into a frame.
             let end = if self.machine { self.name("end") } else { "end".into() };
-            let c = self.c(&ty);
             self.declare(&c, &end);
             let declared = self.declare(&c, &i);
-            return self.looped(seq.at, &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
+            return self.looped(mark(seq.at), &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
         }
         let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
         let ty = peel(&self.real(&seq.ty)).clone();
@@ -1553,7 +1563,7 @@ impl<'a> Emit<'a> {
             _ => return drop(self.refuse(seq.at, format!("a loop over a `{ty}` that is not written out"))),
         };
         // Its own copy: `items` is used up on the way, and C may not see that the others stay as they are.
-        let over = self.name("over");
+        let (over, mut quick) = (self.name("over"), None);
         let (head, places) = match kind.as_str() {
             "items" => {
                 let (c, piece) = (self.c(&ty), self.c(&args[0]));
@@ -1572,6 +1582,7 @@ impl<'a> Emit<'a> {
                     let total = self.local(total);
                     return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", mark(seq.at)));
                 }
+                quick = self.quick(binds[0], seq, Some(&format!("{over}.data")), body, (&i, "0", &format!("{over}.len")));
                 (format!("for ({} = 0; {i} < {over}.len; {i}++) ", self.declare("int64_t", &i)), vec![format!("{over}.data[{i}]")])
             }
         };
@@ -1584,7 +1595,13 @@ impl<'a> Emit<'a> {
             }
             cx.round(body, LOOP);
         }));
-        self.looped(seq.at, &head, code);
+        match quick {
+            Some((quick, head)) => {
+                self.line(quick);
+                self.looped(rest(seq.at), &head, code);
+            }
+            None => self.looped(mark(seq.at), &head, code),
+        }
     }
 }
 
