@@ -203,7 +203,7 @@ fn talk(at: i64, text: str) -> string needs { suspend, io.net.connect, io.clock,
     await net.write(mut c, data) catch e { return "{e}" }
     await clock.sleep(ms(5000))
     await net.finish(mut c) catch _ { }
-    await net.read_all(mut c) catch e { "{e}" }
+    await net.read_all(mut c, 1 << 20) catch e { "{e}" }
 }
 
 // What each of three members hears, who come in this order and speak in the same.
@@ -265,7 +265,7 @@ fn past_a_slow_one(count: i64) -> string fails net_err | timed_out needs { suspe
         try await chatter(mut from, mut to, count, mut got)
         took = (clock.now() - start) / 1_000_000
         await clock.sleep(ms(patience / 2))
-        slow = await net.read_all(mut idle) catch e { "{e}" }
+        slow = await net.read_all(mut idle, 1 << 20) catch e { "{e}" }
     } catch _ { }
     "{got} {took} {len(slow) > 0 and len(slow) < count * longest_line}"
 }

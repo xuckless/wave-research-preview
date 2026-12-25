@@ -30,8 +30,9 @@ fn waits(how: str) fails net_err needs { suspend, io, alloc } {
     var p = try await joined(mut l)
     defer await parted(move p)
     if how == "read" { _ = try await net.read(mut p.near, 1) }
-    if how == "read_all" { _ = try await net.read_all(mut p.near) }
+    if how == "read_all" { _ = try await net.read_all(mut p.near, 100) }
     if how == "write" { try await net.write(mut p.near, bytes(repeat("x", 65537))) }
+    if how == "limit" { _ = try await net.read_all(mut p.near, 0 - 1) }
     await nursery n {
         spawn(n, fn[mut l] {
             match move catch await net.accept(mut l) {

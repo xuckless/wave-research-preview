@@ -67,7 +67,7 @@ fn patience(addr: str) -> i64 fails net_err needs { suspend, io.net.connect, io.
     let start = clock.now()
     var c = try await net.connect(addr)
     defer await net.close(move c)
-    let rest = try await net.read_all(mut c)
+    let rest = try await net.read_all(mut c, 4096)
     assert len(rest) == 0
     (clock.now() - start) / 1_000_000
 }

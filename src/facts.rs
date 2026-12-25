@@ -54,6 +54,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("net", "accept", "cleanup"),
     ("net", "read", "length"),
     ("net", "read", "cleanup"),
+    ("net", "read_all", "length"),
     ("net", "read_all", "cleanup"),
     ("net", "write", "cleanup"),
     ("net", "finish", "cleanup"),

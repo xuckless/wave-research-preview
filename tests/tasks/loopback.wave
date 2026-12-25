@@ -209,7 +209,7 @@ fn called_back(l: mut listener, near: mut conn, far: mut conn) fails net_err nee
     }
     try await net.write(mut far, bytes("only the beginning"))
     await nursery n within ms(5) {
-        term.print(try await net.read_all(mut near))
+        term.print(try await net.read_all(mut near, 100))
     } catch e {
         term.print("read_all: {e}")
     }
@@ -221,7 +221,7 @@ fn no_text(near: move conn, far: mut conn) needs { suspend, io, alloc } {
     let bad: array[u8, 2] = [104, 255]
     await net.write(mut c, bad) catch e { term.print("{e}") }
     await net.close(move c)
-    match move catch await net.read_all(mut far) {
+    match move catch await net.read_all(mut far, 100) {
         ok(text) => { term.print("{text}") },
         err(e) => { term.print("{e}") },
     }

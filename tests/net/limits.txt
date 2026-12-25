@@ -1,0 +1,20 @@
+0 of 0: all 0
+1 of 0: too_much, then 0
+5000 of 0: too_much, then 4999
+999 of 1000: all 999
+1000 of 1000: all 1000
+1001 of 1000: too_much, then 0
+6000 of 1000: too_much, then 4999
+65534 of 65535: all 65534
+65535 of 65535: all 65535
+65536 of 65535: too_much, then 0
+70535 of 65535: too_much, then 4999
+65535 of 65536: all 65535
+65536 of 65536: all 65536
+65537 of 65536: too_much, then 0
+70536 of 65536: too_much, then 4999
+199999 of 200000: all 199999
+200000 of 200000: all 200000
+200001 of 200000: too_much, then 0
+205000 of 200000: too_much, then 4999
+200000 of 9223372036854775807: all 200000

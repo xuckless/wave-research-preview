@@ -1,0 +1,63 @@
+// How much `read_all` takes from a stranger: at the limit, one byte below and one above. After `too_much` the connection
+// goes on behind the byte that was one too many, and one can still write.
+import net
+import term
+
+const MOST: i64 = 9223372036854775807
+
+fn sent(c: move conn, size: i64) -> i64 fails net_err needs { suspend, alloc } {
+    var ours = move c
+    defer await net.close(move ours)
+    try await net.write(mut ours, bytes(repeat("a", size)))
+    try await net.finish(mut ours)
+    len(try await net.read_all(mut ours, 5))
+}
+
+fn rest(c: mut conn) -> i64 fails net_err needs { suspend, alloc } {
+    var count = 0
+    while true {
+        let some = try await net.read(mut c, 10_000)
+        if len(some) == 0 { return count }
+        count += len(some)
+    }
+}
+
+fn taken(l: mut listener, size: i64, limit: i64) fails net_err needs { suspend, io, alloc } {
+    let port = net.port(l)
+    var answer = 0
+    try await nursery n {
+        spawn(n, fn[port, size, mut answer] {
+            let c = try await net.connect("localhost:{port}")
+            answer = try await sent(move c, size)
+        })
+        var c = try await net.accept(mut l)
+        defer await net.close(move c)
+        match move catch await net.read_all(mut c, limit) {
+            ok(text) => { term.print("{size} of {limit}: all {len(text)}") },
+            err(e) => { term.print("{size} of {limit}: {e}, then {try await rest(mut c)}") },
+        }
+        try await net.write(mut c, bytes("fits"))
+    }
+    assert answer == 4
+}
+
+fn all_of_it() fails net_err needs { suspend, io, alloc } {
+    var l = try await net.listen("localhost:0")
+    defer await net.close(move l)
+    for limit in [0, 1000, 65535, 65536, 200_000] {
+        for size in [limit - 1, limit, limit + 1, limit + 5000] {
+            if size >= 0 { try await taken(mut l, size, limit) }
+        }
+    }
+    try await taken(mut l, 200_000, MOST)
+}
+
+fn main() needs { suspend, io, alloc } {
+    await all_of_it() catch e { term.print("failed: {e}") }
+    term.print("over")
+    _ = term.read_line()
+}
+
+test "no byte more than the limit" {
+    await all_of_it() catch e { assert "{e}" == "" }
+}

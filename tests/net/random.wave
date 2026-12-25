@@ -54,7 +54,7 @@ fn talk(c: mut conn, time: i64, seen: mut told) needs { suspend, io.clock, alloc
     }
     await afterwards(mut c.outgoing, mut sent, mut seen)
     await nursery n within ms(time % 2) {
-        _ = try await net.read_all(mut c)
+        _ = try await net.read_all(mut c, 1000)
     } catch _ {
         seen.late += 1
     }

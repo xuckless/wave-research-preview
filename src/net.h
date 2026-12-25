@@ -5,10 +5,10 @@
 // Only a program that is made to be checked has simulated time. From any other one Clang takes that network out.
 
 /// The variants of `net_err` in `std.wave`, in order.
-enum { NET_BAD_ADDRESS, NET_UNKNOWN_HOST, NET_REFUSED, NET_UNREACHABLE, NET_DISCONNECTED, NET_IN_USE, NET_DENIED, NET_EXHAUSTED, NET_NOT_TEXT, NET_IO_FAILED };
+enum { NET_BAD_ADDRESS, NET_UNKNOWN_HOST, NET_REFUSED, NET_UNREACHABLE, NET_DISCONNECTED, NET_IN_USE, NET_DENIED, NET_EXHAUSTED, NET_NOT_TEXT, NET_TOO_MUCH, NET_IO_FAILED };
 /// An error that no system has a number for, as `error` below.
 #define WAVE_NET(tag) ((1 << 16) + (tag))
-#define NET_ERR(E, code) ((E){.tag = wave_net_tag(code), .as.v9._0 = (code)})
+#define NET_ERR(E, code) ((E){.tag = wave_net_tag(code), .as.v10._0 = (code)})
 
 /// As much as is read at once.
 enum { READS = 64 << 10 };
@@ -24,7 +24,7 @@ typedef struct wave_net {
   int32_t *half;            // of a `write` or `finish`: the half that it uses
   int fd;                   // the one that it gives, or -1
   int error;                // RATEV_E… or WAVE_NET(…), or 0
-  int64_t most;             // what is asked for
+  int64_t most;             // of a `read`: what is asked for. Of a `read_all`: how much is not too much
   str left;                 // the address, or what is still to be written. It is lent until the operation ends
   string read;
 } wave_net;
@@ -50,6 +50,11 @@ static bool wave_host_port(str s, str *host, uint16_t *port) {
   *port = (uint16_t)number;
   // 1025 is what C's own lookup has room for.
   return number <= UINT16_MAX && host->len > 0 && host->len < 1025 && !memchr(host->data, 0, (size_t)host->len) && (brackets || !memchr(host->data, ':', (size_t)host->len));
+}
+/// How much is to come next at most. A `read_all` asks for one byte past its limit, to know whether there is one.
+static int64_t wave_net_wants(const wave_net *n) {
+  if (n->w.kind == IN_READ) return n->most;
+  return n->most - n->read.len < READS ? n->most - n->read.len + 1 : READS;
 }
 /// Room for `more` bytes behind those that are there.
 static uint8_t *wave_string_room(string *s, int64_t more) {
@@ -128,13 +133,14 @@ static wave_tried wave_try_read(wave_tasks *x, wave_net *n) {
   struct wave_socket *all = x->loop.sockets.data, *s = &all[n->on];
   if (s->state == CUT) return n->error = WAVE_NET(NET_DISCONNECTED), ENDED;
   if (!s->len) return all[s->other].state == CLOSED || all[s->other].state == ENDS ? ENDED : WAITS_ON;
-  int64_t count = wave_some_of(x, s->len < n->most ? s->len : n->most), first = count < ROOM - s->start ? count : ROOM - s->start;
+  int64_t wants = wave_net_wants(n), count = wave_some_of(x, s->len < wants ? s->len : wants), first = count < ROOM - s->start ? count : ROOM - s->start;
   uint8_t *to = wave_string_room(&n->read, count);
   memcpy(to, s->unread + s->start, (size_t)first);
   memcpy(to + first, s->unread, (size_t)(count - first));
   n->read.data[n->read.len += count] = 0;
   s->start = (s->start + count) % ROOM, s->len -= count;
-  return n->w.kind == IN_READ ? ENDED : MOVED;
+  if (n->w.kind == IN_READ) return ENDED;
+  return n->read.len > n->most ? n->error = WAVE_NET(NET_TOO_MUCH), ENDED : MOVED;
 }
 static wave_tried wave_try_write(wave_tasks *x, wave_net *n) {
   if (!n->left.len) return ENDED;
@@ -240,7 +246,8 @@ static uint8_t wave_net_tag(int code) { return code < WAVE_NET(0) ? wave_system_
 
 /// Every operation. `text` is lent until it ends.
 static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, int32_t *half, str text, int64_t most, wave_at at) {
-  if (UNLIKELY(most < 1)) wave_trap(at, "`net.read` asks for at least one byte, not for %lld", (long long)most);
+  if (UNLIKELY(most < 0 && kind == IN_READ_ALL)) wave_trap(at, "the limit of `net.read_all` is %lld bytes", (long long)most);
+  if (UNLIKELY(most < 1 && kind == IN_READ)) wave_trap(at, "`net.read` asks for at least one byte, not for %lld", (long long)most);
   *n = (wave_net){.on = on, .half = half, .fd = -1, .most = most, .left = text, .read = string_empty};
   if (!wave_begins(t, &n->w, kind, at)) return GONE;
   wave_pause(&n->w);

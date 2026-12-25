@@ -235,8 +235,10 @@ static void wave_net_next(wave_net *n, int result) {
       if (result >= 0) wave_no_delay(n->fd = result);
       break;
     case IN_READ_ALL:
-      if (result > 0) return wave_net_ask(n, RATEV_RECV);
-      break;
+      if (result <= 0) break;
+      if (n->read.len > n->most) return wave_net_over(n, -WAVE_NET(NET_TOO_MUCH));
+      n->op.len = (uint64_t)wave_net_wants(n);
+      return wave_net_ask(n, RATEV_RECV);
     case IN_WRITE:
       if (result < 0) break;
       n->left.data += result, n->left.len -= result;
@@ -370,7 +372,7 @@ static void wave_net_begin(wave_net *n) {
     case IN_LISTEN: case IN_CONNECT: return wave_net_look_up(n);
     case IN_ACCEPT: return wave_net_ask(n, RATEV_READABLE);
     case IN_READ: case IN_READ_ALL:
-      n->op.len = n->most < RATEV_MAX_DATA ? (uint64_t)n->most : RATEV_MAX_DATA;
+      n->op.len = wave_net_wants(n) < RATEV_MAX_DATA ? (uint64_t)wave_net_wants(n) : RATEV_MAX_DATA;
       return wave_net_ask(n, RATEV_RECV);
     case IN_WRITE: return n->left.len ? wave_net_ask(n, RATEV_SEND) : wave_net_over(n, 0);
     case IN_FINISH:

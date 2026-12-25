@@ -200,7 +200,7 @@ const ROWS: &[Row] = &[
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.fd, $w.fd}; }"),
     ("net", "read", Any, "$net{wave_net_start(t, &$w, IN_READ, *WAVE_INCOMING($0), NULL, (str){0}, $1, $at)} if (!t->gone) { \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.read.data, $w.read.len, $w.read.cap}; }"),
-    ("net", "read_all", Any, "$net{wave_net_start(t, &$w, IN_READ_ALL, *WAVE_INCOMING($0), NULL, (str){0}, READS, $at)} if (!t->gone) { \
+    ("net", "read_all", Any, "$net{wave_net_start(t, &$w, IN_READ_ALL, *WAVE_INCOMING($0), NULL, (str){0}, $1, $at)} if (!t->gone) { \
         if (!$w.error && !wave_is_utf8($w.read.data, $w.read.len)) string_drop(&$w.read), $w.error = WAVE_NET(NET_NOT_TEXT); \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.read; }"),
     ("net", "write", Any, "$net{wave_net_start(t, &$w, IN_WRITE, *WAVE_OUTGOING($0), WAVE_OUTGOING($0), (str){$1.data, $1.len}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),

@@ -10,6 +10,9 @@ fn check_status(reply: str) fails client_err needs {} {
     if reply[9..12] != "200" { fail bad_status }
 }
 
+// A file of more than 64 MiB is not taken: the server is a stranger, and all of it lies in memory.
+const MOST: i64 = 64 << 20
+
 fn download(addr: str, path: str, dest: str)
     fails net_err | fs_err | client_err
     needs { suspend, io.net.connect, io.fs.write, alloc }
@@ -18,7 +21,7 @@ fn download(addr: str, path: str, dest: str)
     defer await net.close(move c)
     let request = "GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n"
     try await net.write(mut c, bytes(request))
-    let reply = try await net.read_all(mut c)
+    let reply = try await net.read_all(mut c, MOST)
     try check_status(reply)
     var tmp = try await fs.create_temp(dest)
     errdefer await fs.discard(move tmp)

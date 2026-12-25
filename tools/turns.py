@@ -37,8 +37,8 @@ fn read[t: any + net.reads](name: str, c: mut t, most: i64) needs { suspend, io,
     }
 }
 
-fn read_all[t: any + net.reads](name: str, c: mut t) needs { suspend, io, alloc } {
-    match move catch await net.read_all(mut c) {
+fn read_all[t: any + net.reads](name: str, c: mut t, limit: i64) needs { suspend, io, alloc } {
+    match move catch await net.read_all(mut c, limit) {
         ok(text) => { told(name, bytes(text)) },
         err(e) => { term.print("{name} {e}") },
     }
@@ -222,7 +222,7 @@ class Program:
                 own, seen = [x for x in own if x not in gives], [x for x in seen if x not in gives]
                 out.append(self.spawn(n, [x for x in theirs if x not in gives], seen, small + 1, depth, gives))
             elif kind == "read": out.append(("read", self.name("read "), reads, self.r.choice(ASKED)))
-            elif kind == "read_all": out.append(("read_all", self.name("read_all "), reads))
+            elif kind == "read_all": out.append(("read_all", self.name("read_all "), reads, self.r.choice(ASKED)))
             elif kind == "write": out.append(("write", self.name("write "), writes, self.r.choice(SENT)))
             elif kind == "finish": out.append(("finish", self.name("finish "), writes))
             elif kind == "halves": out.append(self.halves(c, seen, small, depth, deferred))
@@ -273,7 +273,7 @@ class Program:
                 put(f"await drain(move {s[2]}, fn({x}: move i64) {{\n{pad}    {pause}term.print(\"{s[1]} {{{x}}}\")\n{pad}}})")
                 put(f'term.print("{s[1]} done")')
             elif kind == "read": put(f'await read("{s[1]}", mut {s[2]}, {s[3]})')
-            elif kind == "read_all": put(f'await read_all("{s[1]}", mut {s[2]})')
+            elif kind == "read_all": put(f'await read_all("{s[1]}", mut {s[2]}, {s[3]})')
             elif kind == "finish": put(f'await finish("{s[1]}", mut {s[2]})')
             elif kind == "halves": braces(f"with mut {s[2]} = {s[1]}.incoming {{ with mut {s[3]} = {s[1]}.outgoing", s[4], "} }")
             elif kind == "write": put(f'await write("{s[1]}", mut {s[2]}, {s[3]})')
@@ -517,13 +517,14 @@ class Run:
             if c.other.closed or c.other.sends == "nothing": return b"",
         return op
 
-    def read_all(self, c):
-        some, got = self.read(c, 65536), b""
+    def read_all(self, c, limit):
+        got = b""
         def op():
             nonlocal got
-            new = some()
+            new = self.read(c, min(65536, limit - len(got) + 1))()
             if new in (None, ("disconnected",)): return new
             got += new[0]
+            if len(got) > limit: return "too_much",
             return "more" if new[0] else (got,)
         return op
 
@@ -687,7 +688,7 @@ class Run:
             env[s[2]] = env[s[3]] = env[s[1]]
             yield from self.block(s[4], env, me, [])
         elif kind in ("read", "read_all", "write", "finish"):
-            got = yield from self.ask(me, {"read": self.read, "read_all": self.read_all, "write": self.write, "finish": self.finish}[kind](env[s[2]], *({"read": s[3:], "write": [b"0123456789abc" * s[3]] if s[3:] else []}.get(kind, []))))
+            got = yield from self.ask(me, {"read": self.read, "read_all": self.read_all, "write": self.write, "finish": self.finish}[kind](env[s[2]], *({"read": s[3:], "read_all": s[3:], "write": [b"0123456789abc" * s[3]] if s[3:] else []}.get(kind, []))))
             if isinstance(got, bytes):
                 sum = 0
                 for b in got: sum = (sum * 31 + b) % 1_000_003

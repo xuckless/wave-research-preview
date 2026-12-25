@@ -410,7 +410,7 @@ fn told(addr: str, parts: slice[string]) -> string needs { suspend, io.net.conne
         await net.write(mut c, bytes(part)) catch _ { break }
         await clock.sleep(ms(1000))
     }
-    await net.read_all(mut c) catch e { "{e}" }
+    await net.read_all(mut c, 1 << 20) catch e { "{e}" }
 }
 
 // What a client that sends these parts gets from a server of its own.
@@ -486,7 +486,7 @@ test "what can be read in two ways is refused, and nothing after it is read" {
 fn heard(c: mut conn) -> string fails net_err needs { suspend, io.clock, alloc } {
     let start = clock.now()
     try await net.write(mut c, bytes("BREW / HTTP/1.1\r\nHost: a\r\n\r\n"))
-    let got = try await net.read_all(mut c)
+    let got = try await net.read_all(mut c, 1 << 20)
     "{clock.now() - start} {got}"
 }
 

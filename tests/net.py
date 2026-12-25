@@ -141,9 +141,9 @@ PEERS = [
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "halves": False}
+ALONE = {"ways": False, "waits": True, "halves": False, "limits": False}
 # Programs of tests/tasks that have the network of a test.
-IN_MEMORY = ["loopback", "halves"]
+IN_MEMORY = ["loopback", "halves", "limits"]
 
 
 class Server:
@@ -346,7 +346,7 @@ MISTAKES = [
     ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
     ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback in memory"]),
-    ("in memory: a seed does not cut up what is read", "int64_t count = wave_some_of(x, s->len < n->most ? s->len : n->most)", "int64_t count = (s->len < n->most ? s->len : n->most)", "address,undefined", ["loopback in memory"]),
+    ("in memory: a seed does not cut up what is read", "count = wave_some_of(x, s->len < wants ? s->len : wants)", "count = (s->len < wants ? s->len : wants)", "address,undefined", ["loopback in memory"]),
     ("in memory: whoever closes early is not noticed", "  } else if (s->len) wave_cut(&all[s->other]);", "  }", "address,undefined", ["loopback in memory"]),
     ("in memory: a closed listener forgets who waits", "wave_cut(&all[all[c].other]), ", "", "address,undefined", ["loopback in memory"]),
     ("in memory: a closed port stays taken", "    *at = s->next;\n", "", "address,undefined", ["loopback in memory"]),
@@ -355,6 +355,10 @@ MISTAKES = [
     ("in memory: what a cancelled read_all had is not freed", "  string_drop(&((wave_net *)w)->read);\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: the network waits for the clock", "  if (wave_on_loop(x) && wave_try_all(x)) return wave_fire_due(x);\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: an end is told before the rest is read", "  if (!s->len) return all[s->other].state == CLOSED || all[s->other].state == ENDS ? ENDED : WAITS_ON;", "  if (all[s->other].state == CLOSED || all[s->other].state == ENDS) return ENDED;\n  if (!s->len) return WAITS_ON;", "address,undefined", ["loopback in memory"]),
+    ("a limit is one byte too large", "return n->read.len > n->most ? n->error", "return n->read.len > n->most + 1 ? n->error", "address,undefined", ["limits in memory"]),
+    ("a limit is one byte too small", "if (n->read.len > n->most) return wave_net_over", "if (n->read.len >= n->most) return wave_net_over", "address,undefined", ["limits"]),
+    ("nobody asks for the byte past the limit", "n->most - n->read.len + 1 : READS", "n->most - n->read.len : READS", "address,undefined", ["limits", "limits in memory"]),
+    ("a limit does not cut down what is asked for", "      n->op.len = (uint64_t)wave_net_wants(n);\n", "", "address,undefined", ["limits"]),
     ("a cut write leaves its half open", "      *n->half = n->left.len ? CUT_OFF : n->on;\n", "", "address,undefined", ["random", "halves"]),
     ("a finished half may send again", "if (result >= 0) *n->half = FINISHED;", "", "address,undefined", ["random"]),
     ("to finish ends the reading half too", "n->op.len = RATEV_SHUT_WRITE;", "n->op.len = RATEV_SHUT_WRITE | RATEV_SHUT_READ;", "address,undefined", ["random", "halves"]),

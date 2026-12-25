@@ -532,7 +532,7 @@ Concurrency is stackless tasks inside nurseries. Every pause is written `await`,
 ```lang
 fn fetch(c: mut conn, path: str) -> string fails net_err needs { suspend, alloc } {
     try await send_line(mut c, path)
-    try await read_all(mut c)
+    try await read_all(mut c, 1 << 20)
 }
 
 fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
@@ -1297,7 +1297,7 @@ const usage: str = r##"usage: raw FILE
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
-| `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
+| `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
@@ -1334,12 +1334,13 @@ The numbers of a `repeatable` are fixed. It is xoshiro256** 1.0, whose state is 
 - `listen` gives a `listener`, `accept` and `connect` give a `conn`. Both are linear, and `close` takes either.
 - An address is a host and a port, such as `example.com:443`, `127.0.0.1:80` or `[::1]:80`. The addresses of a name are tried in turn. A listener on port 0 gets a free port, which `port` tells.
 - `read` waits for the first bytes, and gives what there is, up to the number asked for. Nothing means that the other end sends no more; one can still write then. Asking for less than one byte traps.
+- `read_all(mut c, limit)` gives all that the other end sends as text, if that is at most `limit` bytes. One byte more, and it fails with `too_much`. Whoever sends may be a stranger, so the limit has to be written, and the library never reads more than one byte past it. A limit below zero traps. `fs.read_all` has none, because files are the user's own and `fs.size` tells the length before.
 - `write` ends when the system has taken all of it, which does not say that it arrived. Small messages are not held back to be sent together.
 - A `conn` has two halves: `c.incoming`, a `reading`, and `c.outgoing`, a `writing`. `read` and `read_all` take the whole or its `incoming`, `write` and `finish` the whole or its `outgoing`, and `close` only the whole.
 - Each operation asks for what it uses with `mut`. So one task at a time uses a half, and two tasks can use the two halves at once, as below. Nobody closes a connection, or a listener, while another task waits on it.
 - A half stays where it is. Only `net` makes a `conn`, and nobody takes one apart, so its halves have one owner and end together.
 - `finish` says that nothing more is sent, and one can still read. The other end reads what is left, and then nothing. A `write` after it is `disconnected`, even one of no bytes. To finish again changes nothing and is no failure. The connection still has to be closed.
-- Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. What a cancelled `read_all` had read is gone.
+- Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. What a cancelled `read_all` had read is gone, and so it is after `too_much`: the `limit` and one byte. In both cases one can still read what comes after that, and write.
 - After a cancelled `write` a part may have been sent, and whatever came next would be read as the rest of it. So then each later `write` and `finish` is `disconnected`, while one can still read. If nothing had been sent, the half is as good as before. The next `write` tells which it was. A `write` that failed after a part is no different.
 
 ```lang

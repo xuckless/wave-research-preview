@@ -2,7 +2,7 @@
 //! operation is tried whenever the runtime looks, until it has happened. `src/net.h` has the same for compiled programs,
 //! and takes the same numbers from a seed.
 
-use super::net::{Asked, Doing, Sends, Why, halves, host_and_port, net_error};
+use super::net::{Asked, Doing, Sends, Why, halves, host_and_port, net_error, next_of};
 use super::tasks::Given;
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -81,12 +81,12 @@ impl Interp<'_> {
                 Err(waits) => if waits { Waits(doing) } else { failed(ErrorKind::ConnectionReset) },
                 Ok(bytes) => Ended(Ok(Value::List(bytes.into_iter().map(|b| Value::Int(b.into(), int_kind("u8"))).collect()))),
             },
-            Doing::ReadingAll(c, mut all) => match self.arrived(c, ROOM) {
-                Err(waits) => if waits { Waits(Doing::ReadingAll(c, all)) } else { failed(ErrorKind::ConnectionReset) },
+            Doing::ReadingAll(c, limit, mut all) => match self.arrived(c, next_of(limit, &all)) {
+                Err(waits) => if waits { Waits(Doing::ReadingAll(c, limit, all)) } else { failed(ErrorKind::ConnectionReset) },
                 Ok(bytes) if bytes.is_empty() => String::from_utf8(all).map_or_else(|_| failed(ErrorKind::InvalidData), |s| Ended(Ok(Value::Str(s)))),
                 Ok(bytes) => {
                     all.extend(bytes);
-                    Moved(Doing::ReadingAll(c, all))
+                    if all.len() > limit { Ended(Err(Why::TooMuch)) } else { Moved(Doing::ReadingAll(c, limit, all)) }
                 }
             },
             Doing::Writing(c, bytes, from) => self.goes_out(c, bytes, from),

@@ -9,7 +9,7 @@ type conn = linear struct { pub incoming: reading, pub outgoing: writing }
 type reading = linear struct { }
 type writing = linear struct { }
 type listener = linear struct { }
-type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, io_failed(i64) } derives eq, show
+type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, too_much, io_failed(i64) } derives eq, show
 type env_err = enum { not_text } derives eq, show
 type repeatable = struct { }
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
@@ -220,7 +220,8 @@ interface net {
     // These take a `conn`, or the half of it that they use: `mut c.incoming` to read, and `mut c.outgoing` to write.
     // Waits for the first bytes, and gives what there is, up to `most`. Nothing once the other end sends no more.
     fn read[t: any + net.reads](c: mut t, most: i64) -> vec[u8] fails net_err needs { suspend, alloc }
-    fn read_all[t: any + net.reads](c: mut t) -> string fails net_err needs { suspend, alloc }
+    // All that the other end sends, if that is at most `limit` bytes. One more and it fails with `too_much`.
+    fn read_all[t: any + net.reads](c: mut t, limit: i64) -> string fails net_err needs { suspend, alloc }
     // Waits until the system has taken all of it. When it is called back, a part may have been sent.
     fn write[t: any + net.writes](c: mut t, data: slice[u8]) fails net_err needs { suspend }
     // Says that nothing more is sent, and reading goes on. The other end reads what is left, and then nothing.

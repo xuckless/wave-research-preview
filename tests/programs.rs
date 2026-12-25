@@ -898,7 +898,9 @@ const NET_STOPS: &[(&str, &str, Option<&str>, &str)] = &[
     ("nobody", "read", Some("0"), "32:38: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read` at 32:38\n"),
     ("nobody", "read_all", Some("0"), "33:42: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read_all` at 33:42\n"),
     ("nobody", "write", Some("0"), "34:35: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.write` at 34:35\n"),
-    ("nobody", "accept", Some("0"), "42:19: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read` at 42:19\n  task 1, spawned at 36:18, waits in `net.accept` at 37:36\n"),
+    ("nobody", "accept", Some("0"), "43:19: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read` at 43:19\n  task 1, spawned at 37:18, waits in `net.accept` at 38:36\n"),
+    ("nobody", "limit", Some("0"), "35:39: trap: the limit of `net.read_all` is -1 bytes\n"),
+    ("nobody", "limit", None, "35:39: trap: the limit of `net.read_all` is -1 bytes\n"),
     ("stuck", "", Some("1"), "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
     // This takes the five seconds.
     ("stuck", "", None, "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
@@ -1012,7 +1014,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {

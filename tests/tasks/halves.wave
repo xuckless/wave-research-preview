@@ -22,7 +22,7 @@ fn parted(p: move pair) needs { suspend } {
 fn exchange(r: mut reading, w: mut writing, data: str) -> string fails net_err needs { suspend, alloc } {
     var got = ""
     try await nursery n {
-        spawn(n, fn[mut r, mut got] { got = try await net.read_all(mut r) })
+        spawn(n, fn[mut r, mut got] { got = try await net.read_all(mut r, 1 << 22) })
         spawn(n, fn[mut w, data] {
             try await net.write(mut w, bytes(data))
             try await net.finish(mut w)
@@ -88,7 +88,7 @@ fn one_called_back(a: mut conn, b: mut conn) fails net_err needs { suspend, io, 
     try await nursery n {
         spawn(n, fn[mut b, mut got] {
             await clock.sleep(ms(40))
-            got = try await net.read_all(mut b)
+            got = try await net.read_all(mut b, 1 << 22)
         })
         with mut r = a.incoming {
             with mut w = a.outgoing {

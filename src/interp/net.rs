@@ -44,6 +44,7 @@ pub enum Why {
     System(Error),
     BadAddress,
     UnknownHost,
+    TooMuch,
 }
 
 impl From<Error> for Why {
@@ -58,6 +59,7 @@ pub(super) fn net_error(why: Why) -> Value {
     let (i, parts) = match &why {
         Why::BadAddress => (0, vec![]),
         Why::UnknownHost => (1, vec![]),
+        Why::TooMuch => (9, vec![]),
         Why::System(e) => match (e.kind(), e.raw_os_error()) {
             (_, Some(FULL_PROCESS | FULL_SYSTEM | NO_ROOM)) => (7, vec![]),
             (K::ConnectionRefused, _) => (2, vec![]),
@@ -67,7 +69,7 @@ pub(super) fn net_error(why: Why) -> Value {
             (K::PermissionDenied, _) => (6, vec![]),
             (K::AddrNotAvailable | K::OutOfMemory, _) => (7, vec![]),
             (K::InvalidData, _) => (8, vec![]),
-            (_, n) => (9, vec![Value::Int(n.unwrap_or(0).into(), int_kind("i64"))]),
+            (_, n) => (10, vec![Value::Int(n.unwrap_or(0).into(), int_kind("i64"))]),
         },
     };
     Value::Variant("net_err".into(), i, parts)
@@ -91,7 +93,8 @@ pub enum Doing {
     Opening(UnixStream, Receiver<Result<Open, Why>>),
     Accepting(usize),
     Reading(usize, usize),
-    ReadingAll(usize, Vec<u8>),
+    /// How much is not too much, and what has come.
+    ReadingAll(usize, usize, Vec<u8>),
     /// The bytes, and how many of them went out.
     Writing(usize, Vec<u8>, usize),
     Finishing(usize),
@@ -109,6 +112,11 @@ pub(super) fn host_and_port(s: &str) -> Option<(&str, u16)> {
     let digits = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
     let host = inner.or((!host.contains(':')).then_some(host))?;
     (digits && !host.is_empty() && host.len() < 1025 && !host.contains('\0')).then(|| Some((host, port.parse().ok()?)))?
+}
+
+/// How much a `read_all` asks for next: one byte past its limit, to know whether there is one.
+pub(super) fn next_of(limit: usize, all: &[u8]) -> usize {
+    (limit - all.len()).saturating_add(1).min(READS)
 }
 
 /// The `conn` with this number.
@@ -166,7 +174,11 @@ impl Interp<'_> {
                 _ => unreachable!("a number"),
             },
             "accept" => Doing::Accepting(number(self)),
-            "read_all" => Doing::ReadingAll(number(self), vec![]),
+            "read_all" => match self.own(args[1].clone()) {
+                Value::Int(limit @ 0.., _) => Doing::ReadingAll(number(self), limit as usize, vec![]),
+                Value::Int(limit, _) => return self.trap(at, format!("the limit of `net.read_all` is {limit} bytes")),
+                _ => unreachable!("a number"),
+            },
             "write" => Doing::Writing(number(self), self.bytes(&args[1]), 0),
             "finish" => Doing::Finishing(number(self)),
             "listen" | "connect" if !self.tasks.is_real() => Doing::Calling(self.text(&args[0]).to_string(), name == "listen"),
@@ -263,7 +275,7 @@ impl Interp<'_> {
             Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
             Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
             Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
-            Doing::Reading(i, _) | Doing::ReadingAll(i, _) => (self.conn(*i).as_raw_fd(), POLLIN),
+            Doing::Reading(i, _) | Doing::ReadingAll(i, ..) => (self.conn(*i).as_raw_fd(), POLLIN),
             Doing::Writing(i, ..) => (self.conn(*i).as_raw_fd(), POLLOUT),
         }
     }
@@ -286,15 +298,15 @@ impl Interp<'_> {
                     read => Ok(read.map(|n| Value::List(bytes[..n].iter().map(|b| Value::Int((*b).into(), int_kind("u8"))).collect())).map_err(Why::from)),
                 }
             }
-            Doing::ReadingAll(i, mut all) => {
-                let mut bytes = vec![0; READS];
+            Doing::ReadingAll(i, limit, mut all) => {
+                let mut bytes = vec![0; next_of(limit, &all)];
                 match self.conn(i).read(&mut bytes) {
-                    Err(e) if later(&e) => Err(Doing::ReadingAll(i, all)),
+                    Err(e) if later(&e) => Err(Doing::ReadingAll(i, limit, all)),
                     Err(e) => Ok(Err(e.into())),
                     Ok(0) => Ok(String::from_utf8(all).map(Value::Str).map_err(|_| Error::from(ErrorKind::InvalidData).into())),
                     Ok(n) => {
                         all.extend(&bytes[..n]);
-                        Err(Doing::ReadingAll(i, all))
+                        if all.len() > limit { Ok(Err(Why::TooMuch)) } else { Err(Doing::ReadingAll(i, limit, all)) }
                     }
                 }
             }
