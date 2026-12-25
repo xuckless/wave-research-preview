@@ -70,6 +70,8 @@ fn may_fail(n: i64) -> i64 fails bad needs {} { if n % 3 == 0 { fail bad } else 
 fn first(v: vec[string]) -> string from v needs {} { v[0] }
 fn first_mut(v: mut vec[string]) -> mut string from v needs {} { mut v[0] }
 fn found(v: vec[string], n: i64) -> string? from v needs {} { if n < len(v) { some(v[n]) } else { none } }
+fn new_maybe(n: i64) -> option[string] needs { alloc } { if n > 1 { some("maybe {n}") } else { none } }
+fn wrapped(o: option[string]) -> option[string] from o needs {} { o }
 fn either(a: string, b: string, n: i64) -> string from a, b needs {} { if n > 1 { a } else { b } }
 fn name_of(p: mut purse) -> mut string from p needs {} { mut p.name }
 fn signed(p: mut purse) -> str from p needs { alloc } {
@@ -442,7 +444,29 @@ class Writer:
             self.put(f"{word} {{ {text} }}")
             self.later_used.add(v.name)
 
+    def match_new(self, size):
+        """What nobody has is consumed, and what `wrapped` lends only looks like that."""
+        x, lent = self.name("r"), self.r.random() < 0.5
+        v = self.pick("option[string]")
+        if lent and not v:
+            v = Var(self.name("x"), "option[string]", False, True)
+            self.put(f"let {v.name}: {v.ty} = new_maybe(n + 1)")
+            self.scopes[-1].append(v)
+        steals = lent and self.r.random() < 0.3
+        self.put(f"match {f'wrapped({v.name})' if lent else self.r.choice(['some("some {n}")', 'new_maybe(n)'])} {{ some({x}) => {{")
+        if steals:
+            self.put(f"eat(move {x})")
+        left = self.block(size // 2, [] if steals else [Var(x, "string", False, not lent)], [(v.name, False)] if lent else [])
+        self.put("}, none => {")
+        left &= self.block(size // 3)
+        self.put("} }")
+        if steals and not left:
+            self.put(f"n += match {v.name} {{ some({x}) => len({x}), none => 0 }}")
+        return left
+
     def match(self, size):
+        if self.r.random() < 0.4:
+            return self.match_new(size)
         mode = self.r.choice(["", "mut ", "move "])
         if v := self.pick("option[string]", change=bool(mode), owned=mode == "move "):
             x = self.name("r")

@@ -32,14 +32,14 @@ fn told(name: str, data: slice[u8]) needs { io.term, alloc } {
 }
 
 fn read[t: any + net.reads](name: str, c: mut t, most: i64) needs { suspend, io, alloc } {
-    match move catch await net.read(mut c, most) {
+    match catch await net.read(mut c, most) {
         ok(data) => { told(name, data) },
         err(e) => { term.print("{name} {e}") },
     }
 }
 
 fn read_all[t: any + net.reads](name: str, c: mut t, limit: i64) needs { suspend, io, alloc } {
-    match move catch await net.read_all(mut c, limit) {
+    match catch await net.read_all(mut c, limit) {
         ok(text) => { told(name, bytes(text)) },
         err(e) => { term.print("{name} {e}") },
     }
@@ -282,7 +282,7 @@ class Program:
             elif kind in ("listen", "connect", "accept", "serve"):
                 call = f'accept(mut {s[2]})' if kind in ("accept", "serve") else f'{kind}("localhost:{s[3]}")'
                 x, new, e = s[2] if kind in ("listen", "connect") else s[3], self.name("new"), self.name("e")
-                put(f"match move catch await net.{call} {{")
+                put(f"match catch await net.{call} {{")
                 put(f"    ok({new}) => {{")
                 put(f'        term.print("{s[1]} done")')
                 at = depth + 2
