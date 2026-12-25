@@ -9,14 +9,14 @@ use crate::source::{Source, apart, short, whole};
 use crate::table::Table;
 use std::collections::{HashMap, HashSet};
 use std::ffi;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     Named(String, Vec<Ty>),
     Param(String),
-    Fn(Rc<FnTy>),
+    Fn(Arc<FnTy>),
     /// A number as a type argument, as in `array[t, 4]`.
     Int(i128),
     /// The type of an expression that never finishes.
@@ -307,14 +307,14 @@ pub struct World {
     pub types: Table<String, TypeInfo>,
     /// The enums that have a variant of each name, in the order of their names.
     variants: Table<String, Vec<String>>,
-    pub source: Rc<Source>,
+    pub source: Arc<Source>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
     pub items: Table<String, Known>,
     /// By module and name. The functions of the first file are in module "".
-    pub fns: Table<(String, String), Rc<Sig>>,
+    pub fns: Table<(String, String), Arc<Sig>>,
     pub consts: Table<String, Ty>,
-    pub interfaces: Table<String, Vec<Rc<Sig>>>,
+    pub interfaces: Table<String, Vec<Arc<Sig>>>,
     /// What the methods of each interface of the program are called, known before any signature is read.
     methods: Table<String, Vec<String>>,
     pub modules: Vec<String>,
@@ -396,7 +396,7 @@ fn leads(module: &str, own: &str) -> bool {
 }
 
 /// Reads the library, then the files. Every problem found is returned; the world is usable for what was fine.
-pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
+pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
     let std = library();
     let mut w = World::default();
     let mut diags = Vec::new();
@@ -411,7 +411,7 @@ pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
             for head in heads {
                 let opened = OPENED.contains(&(module.text.as_str(), head.name.text.as_str()));
                 let sig = w.sig(if opened { FnKind::Access } else { FnKind::Plain }, head, &mut diags);
-                w.fns.insert((module.text.clone(), head.name.text.clone()), Rc::new(sig));
+                w.fns.insert((module.text.clone(), head.name.text.clone()), Arc::new(sig));
             }
         }
     }
@@ -474,14 +474,14 @@ pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
                 w.foreign(&sig, f, &mut diags);
                 // C has no way to copy, drop or store one.
                 sig.generics.iter_mut().for_each(|g| g.bounds.push(crate::ast::Path { at: g.name.at, parts: vec!["any".into()] }));
-                w.fns.insert(w.function_key(&f.head.name), Rc::new(sig));
+                w.fns.insert(w.function_key(&f.head.name), Arc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
                 let sig = w.sig(*kind, head, &mut diags);
                 if kind.opens() {
                     w.yields(&sig, head, &mut diags);
                 }
-                w.fns.insert(w.function_key(&head.name), Rc::new(sig));
+                w.fns.insert(w.function_key(&head.name), Arc::new(sig));
             }
             ItemKind::Impl { generics, interface, target, fns } => w.implement(generics, interface, target, fns, &mut diags),
             ItemKind::Test(..) => {}
@@ -649,7 +649,7 @@ impl World {
         // `self` is the implementing type, so it acts as one more type parameter.
         let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
         let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
-        let sigs = heads.iter().map(|h| Rc::new(self.sig(FnKind::Plain, &with_self(h), diags))).collect();
+        let sigs = heads.iter().map(|h| Arc::new(self.sig(FnKind::Plain, &with_self(h), diags))).collect();
         self.interfaces.insert(self.mine(name), sigs);
     }
 
@@ -1082,7 +1082,7 @@ impl World {
                 diags.push(d);
                 // The rest is read as if it were fixed.
                 let Ty::Fn(f) = ty else { unreachable!("a function type") };
-                Ty::Fn(Rc::new(FnTy { needs: Some(vec![]), ..(*f).clone() }))
+                Ty::Fn(Arc::new(FnTy { needs: Some(vec![]), ..(*f).clone() }))
             }
             TypeKind::Path(parts, args) => {
                 let name = parts.join(".");
@@ -1159,7 +1159,7 @@ impl World {
         }
         let fails = f.fails.iter().map(|p| self.ty(&path_type(p), generics, diags)).collect();
         let needs = f.needs.as_ref().map(|ps| ps.iter().filter_map(|p| self.effect(p, false, diags)).collect());
-        Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: f.mode, params, ret, fails, needs }))
+        Ty::Fn(Arc::new(FnTy { pointer: f.pointer, mode: f.mode, params, ret, fails, needs }))
     }
 
     /// An effect, or the name of something whose effects are meant, which is `given`.
@@ -1375,7 +1375,7 @@ impl World {
                     diags.push(Diag::new("E0122", def.head.name.at, format!("`{name}` lets `{theirs}` fail, so this has to say `fails {theirs}` too")));
                 }
             }
-            self.fns.insert((impl_module(&name, type_name), want.name.clone()), Rc::new(sig));
+            self.fns.insert((impl_module(&name, type_name), want.name.clone()), Arc::new(sig));
         }
         for f in fns.iter().filter(|f| !wanted.iter().any(|w| w.name == f.head.name.text)) {
             diags.push(Diag::new("E0108", f.head.name.at, format!("`{name}` has no `fn {}`", f.head.name.text)));
@@ -1384,7 +1384,7 @@ impl World {
 
     /// The function that `s.get` in the clauses of `sig` means, where `ty` stands for `s`. What is inside a `dyn` is not
     /// known, so that does all that its interface allows.
-    pub fn behind(&self, sig: &Sig, ty: &Ty, of: &str, method: &str) -> Option<&Rc<Sig>> {
+    pub fn behind(&self, sig: &Sig, ty: &Ty, of: &str, method: &str) -> Option<&Arc<Sig>> {
         let Ty::Named(name, args) = ty else { return None };
         if name == "dyn" {
             return self.interfaces.get(&args[0].to_string())?.iter().find(|s| s.name == method);
@@ -1474,7 +1474,7 @@ impl World {
             },
             interface => {
                 // A call through a table takes its frame from the heap.
-                let boxes = |s: &Rc<Sig>| ["suspend", "alloc"].map(|e| s.needs.iter().any(|n| n == e)) == [true, false];
+                let boxes = |s: &Arc<Sig>| ["suspend", "alloc"].map(|e| s.needs.iter().any(|n| n == e)) == [true, false];
                 let built = name == "dyn" && args[0].is(interface) && !self.interfaces[interface].iter().any(boxes);
                 built || self.implemented(ty, interface, generics)
             }
@@ -1658,7 +1658,7 @@ impl Ty {
     /// `f: mut fn(t)` reads as a mode, and it is also part of the function type.
     pub fn passed(self, mode: Mode) -> Ty {
         match self {
-            Ty::Fn(f) if mode != Mode::Read && !f.pointer => Ty::Fn(Rc::new(FnTy { mode, ..(*f).clone() })),
+            Ty::Fn(f) if mode != Mode::Read && !f.pointer => Ty::Fn(Arc::new(FnTy { mode, ..(*f).clone() })),
             ty => ty,
         }
     }
@@ -1675,7 +1675,7 @@ impl Ty {
                     _ => Ty::Named(n.clone(), args),
                 }
             }
-            Ty::Fn(f) => Ty::Fn(Rc::new(FnTy {
+            Ty::Fn(f) => Ty::Fn(Arc::new(FnTy {
                 pointer: f.pointer,
                 mode: f.mode,
                 params: f.params.iter().map(|(m, t)| (*m, t.with(map))).collect(),
@@ -1723,7 +1723,7 @@ mod tests {
 
     #[test]
     fn types_of_the_library_show_their_module() {
-        let (w, _) = collect(Rc::default());
+        let (w, _) = collect(Arc::default());
         let built_in = BUILTIN.iter().filter(|b| !matches!(b.2, Builtin::Later)).map(|b| b.0);
         let bare: Vec<&str> = w.types.keys().map(String::as_str).chain(built_in).filter(|n| !LANGUAGE.contains(n) && w.module_of(n).is_none()).collect();
         assert!(bare.is_empty(), "in no module: {bare:?}");

@@ -1,6 +1,7 @@
 //! Runs functions on made-up inputs: to try their contracts, to see what a broken body gets past, and to look for traps.
 
 use crate::ast::{Mode, Span};
+use crate::crew;
 use crate::diag::Diag;
 use crate::hir::*;
 use crate::interp::inputs::{Outcome, Rng};
@@ -18,9 +19,8 @@ const PER_MUTANT: usize = 24;
 const FUZZED: usize = 5_000;
 
 pub fn vacuity(w: &World, p: &Program) -> Vec<Diag> {
-    let promising = (0..p.fns.len()).filter(|i| w.source.own(p.fns[*i].at) && pure(&p.fns[*i]) && p.fns[*i].clauses().next().is_some());
-    let mut broken = None;
-    promising.flat_map(|i| try_clauses(w, p, i, &mut broken)).collect()
+    let promising: Vec<usize> = (0..p.fns.len()).filter(|i| w.source.own(p.fns[*i].at) && pure(&p.fns[*i]) && p.fns[*i].clauses().next().is_some()).collect();
+    crew::all(promising.len(), || None, |broken, i| try_clauses(w, p, promising[i], broken)).into_iter().flatten().collect()
 }
 
 /// Only what needs at most `alloc` gives the same answer for the same input.
@@ -147,38 +147,38 @@ fn try_clauses(w: &World, p: &Program, i: usize, broken: &mut Option<Program>) -
 
 /// `check --mutate`: which clauses and examples notice that a body was broken.
 pub fn mutate(w: &World, p: &Program) -> Vec<Diag> {
-    let mut out = Vec::new();
-    for (i, f) in p.fns.iter().enumerate().filter(|(_, f)| w.source.own(f.at)).filter(|(_, f)| f.public || f.clauses().next().is_some() || !f.examples.is_empty()) {
-        let (inputs, wrong) = tried(w, p, f, INPUTS, Rng(seed(f)));
-        if let (true, true, Some(d)) = (inputs.is_empty(), f.examples.is_empty(), wrong) {
-            out.push(d);
-            continue;
-        }
-        let mut found: Vec<(Span, usize)> = f.all_ensures().map(|c| (c.at, 0)).chain(f.examples.iter().map(|e| (e.at, 0))).collect();
-        let mut broken = p.clone();
-        let (mut all, mut survived) = (0, Vec::new());
-        for Mutant { at, what, func } in mutants(w, f) {
-            broken.fns[i] = func;
-            let wrong = |e: &Example| {
-                let got = interp(w, &broken).alone(f.locals.len(), "example", |cx| cx.example(&e.value));
-                if e.traps { got.is_ok() } else { !matches!(got, Ok(Value::Bool(true))) }
-            };
-            let mut noticed: Vec<Span> = f.examples.iter().filter(|e| wrong(e)).map(|e| e.at).collect();
-            noticed.extend(notice(w, &mut broken, i, &inputs));
-            all += 1;
-            found.iter_mut().filter(|c| noticed.contains(&c.0)).for_each(|c| c.1 += 1);
-            if noticed.is_empty() {
-                survived.push(remark(f, "survived", at, format!("{what}, and no clause or example noticed")));
-            }
-        }
-        if f.public && all > 0 && survived.len() == all {
-            out.push(remark(f, "unspecified", f.at, format!("no clause or example notices any of {all} small changes to this public function")));
-            continue;
-        }
-        out.extend(found.into_iter().map(|(at, n)| remark(f, "notices", at, format!("{n} of {all} small changes to the body"))));
-        out.extend(survived);
+    let promised: Vec<usize> = (0..p.fns.len()).filter(|i| w.source.own(p.fns[*i].at)).filter(|i| p.fns[*i].public || p.fns[*i].clauses().next().is_some() || !p.fns[*i].examples.is_empty()).collect();
+    crew::all(promised.len(), || p.clone(), |broken, i| noticed(w, p, promised[i], broken)).into_iter().flatten().collect()
+}
+
+/// `broken` is a copy of the program, and left as it was.
+fn noticed(w: &World, p: &Program, i: usize, broken: &mut Program) -> Vec<Diag> {
+    let f = &p.fns[i];
+    let (inputs, wrong) = tried(w, p, f, INPUTS, Rng(seed(f)));
+    if let (true, true, Some(d)) = (inputs.is_empty(), f.examples.is_empty(), wrong) {
+        return vec![d];
     }
-    out
+    let mut found: Vec<(Span, usize)> = f.all_ensures().map(|c| (c.at, 0)).chain(f.examples.iter().map(|e| (e.at, 0))).collect();
+    let (mut all, mut survived) = (0, Vec::new());
+    for Mutant { at, what, func } in mutants(w, f) {
+        broken.fns[i] = func;
+        let wrong = |e: &Example| {
+            let got = interp(w, broken).alone(f.locals.len(), "example", |cx| cx.example(&e.value));
+            if e.traps { got.is_ok() } else { !matches!(got, Ok(Value::Bool(true))) }
+        };
+        let mut noticed: Vec<Span> = f.examples.iter().filter(|e| wrong(e)).map(|e| e.at).collect();
+        noticed.extend(notice(w, broken, i, &inputs));
+        all += 1;
+        found.iter_mut().filter(|c| noticed.contains(&c.0)).for_each(|c| c.1 += 1);
+        if noticed.is_empty() {
+            survived.push(remark(f, "survived", at, format!("{what}, and no clause or example noticed")));
+        }
+    }
+    broken.fns[i] = f.clone();
+    if f.public && all > 0 && survived.len() == all {
+        return vec![remark(f, "unspecified", f.at, format!("no clause or example notices any of {all} small changes to this public function"))];
+    }
+    found.into_iter().map(|(at, n)| remark(f, "notices", at, format!("{n} of {all} small changes to the body"))).chain(survived).collect()
 }
 
 /// `check --fuzz`: looks for a call that `requires` allows and that traps or breaks a promise.
@@ -189,5 +189,6 @@ pub fn fuzz(w: &World, p: &Program, chosen: u64) -> Vec<Diag> {
         }
         d
     };
-    p.fns.iter().filter(|f| w.source.own(f.at)).filter_map(|f| tried(w, p, f, FUZZED, Rng(seed(f) ^ chosen)).1.map(say)).collect()
+    let own: Vec<&Func> = p.fns.iter().filter(|f| w.source.own(f.at)).collect();
+    crew::all(own.len(), || (), |(), i| tried(w, p, own[i], FUZZED, Rng(seed(own[i]) ^ chosen)).1.map(say)).into_iter().flatten().collect()
 }

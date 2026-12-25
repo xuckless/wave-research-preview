@@ -1393,7 +1393,7 @@ impl<'a> Emit<'a> {
             }
             return self.instances[&key].clone();
         }
-        self.c(&Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Read, params: vec![(Mode::Move, lent)], ret: Ty::named("bool"), fails: vec![], needs: None })))
+        self.c(&Ty::Fn(Arc::new(FnTy { pointer: false, mode: Mode::Read, params: vec![(Mode::Move, lent)], ret: Ty::named("bool"), fails: vec![], needs: None })))
     }
 
     /// `yield`: calls the block. An `access fn` goes on however the block was left, and an `iter fn` ends when told to.
