@@ -810,7 +810,7 @@ fn sanitized(program: &Path) -> Command {
 }
 
 /// What stops `tests/tasks/deadlocks.wave`, by its argument. The interpreter alone says through which calls a trap came,
-/// and has room for fewer tasks and calls: `ONLY_RUN` never runs compiled.
+/// and has room for fewer tasks and calls: what is in `ONLY_RUN` stops nothing as state machines, and never runs as threads.
 const STUCK: &[(&str, &str)] = &[
     ("sender", "23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 23:11\n  task 1, spawned at 24:18, waits in `recv` at 14:68; senders are held by the main task, task 1\n  task 2, spawned at 28:18, waits in `recv` at 14:68; senders are held by task 2\n"),
     ("cycle", "14:68: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `recv` at 14:68; senders are held by the main task\n  task 1, spawned at 39:18, waits in `recv` at 14:68; senders are held by the main task\n"),
@@ -850,8 +850,12 @@ fn what_stops_a_program_with_tasks_is_told() {
         let out = play("tests/tasks/deadlocks", "0", how);
         let said = String::from_utf8_lossy(&out.stderr);
         let right = out.status.code() == Some(101) && out.stdout.is_empty() && said.split_once("deadlocks.wave:").is_some_and(|(_, said)| said == *why_not || ["calls", "edge"].contains(how) && said.starts_with(why_not));
-        if !right || ONLY_RUN.contains(how) {
-            return (!right).then(|| format!("{how}: {said}"));
+        if !right {
+            return Some(format!("{how}: {said}"));
+        }
+        if ONLY_RUN.contains(how) {
+            let (ok, said) = output(sanitized(&programs[0].1).env("WAVE_SEED", "0").arg(how));
+            return (!ok).then(|| format!("{how}, compiled: {said}"));
         }
         programs.iter().find_map(|(name, program)| {
             let built = play_built(program, "0", how);
