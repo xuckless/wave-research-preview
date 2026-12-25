@@ -69,7 +69,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorems `block_ok` and `sizes_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
 | Speed close to C is reachable | Measured on compiler output for five kernels, and on hand-written C for ten | See Performance. `experiments/backend/run.out` and `experiments/perf/kernels.c`, Apple M2 Pro |
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
-| Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
+| Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go, Python and Bun (`experiments/export`) |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
 | No data race between the items of a `par for` | Argued, and tested | The body is checked as a function that takes nothing along and changes nothing outside. `tests/reject/par_*.wave` are the ways around that were tried, and `tests/par.py` runs random programs under ThreadSanitizer. `Freeze.lean` covers the same rule for tasks |
 | Tasks mean the same as state machines and as one thread per task | Tested on compiler output: both against the interpreter, on random programs and several orders, and against a model for part of them. Not proved | `tools/fuzz.py` and `tests/tasks/`, on simulated time. Iterators, `dyn` and function values that wait are only in the second. Real io is not compared |
@@ -1102,9 +1102,12 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 
 | Command | Does |
 |---|---|
-| `wave new`, `wave run`, `wave build`, `wave test` | Start, run, build and test a project |
+| `wave new`, `wave run`, `wave build`, `wave test` | Start, run, build and test a project. `wave new shop --from web` starts with an example of the package `web` |
 | `wave check` | Every check in this spec, without running Clang on the program |
-| `wave add`, `wave update` | Change dependencies; both show new effects before anything is accepted |
+| `wave add`, `wave remove`, `wave update` | Change dependencies; new effects are shown before anything is accepted |
+| `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew |
+| `wave vendor`, `wave cache` | Copy the dependencies into the project; show or empty what is cached |
+| `wave publish` | Checks the package, works out its next version and makes the tag |
 | `wave build --lib` | Builds a library and a C header from the exported functions |
 | `wave cc` | Acts as a C compiler, for any supported target |
 | `wave bind zlib.h` | Reads a C header with Clang and drafts the `extern` declarations |
@@ -1113,11 +1116,13 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 ```toml
 [package]
 name = "png"
-toolchain = "0.1"
+version = "1.5.0"
+toolchain = "0.4"
 needs = ["alloc", "ffi"]
+public = ["png", "png.chunk"]
 
 [deps]
-bytes = { git = "https://example.com/bytes", version = "1.4" }
+bytes = { git = "https://example.com/bytes", version = "1.4", needs = ["alloc"] }
 
 [c]
 library = "z"
@@ -1127,6 +1132,101 @@ sources = ["zlib/*.c"]
 [target.linux-x64]
 cpu = ["x86-64-v3", "x86-64-v4"]
 ```
+
+### What a package looks like
+
+```
+png/
+  wave.toml        facts about the package, and the ceiling of each dependency
+  wave.lock        the exact content of every dependency, and its public effects
+  spec.lock        what the package promises to others
+  png.wave         the front: what others get with `import png`
+  chunk.wave       a module of its own
+  examples/        programs that use the package as any other user would
+```
+
+- **The front** is the module with the package's name. A program has `main.wave`. A package may have both, and then it is a tool that can also be imported.
+- **Three kinds of import look the same.** `import fs` is the library, `import chunk` a file of the package, `import png` a dependency. If one name could mean two of them, it is an error, and the file or the dependency is renamed. No order decides.
+- **Others see the front only,** and the modules that `public` lists, as `import png.chunk`. What such a module shows in a public signature must come from a module that others can import too, so nobody gets a value of a type that they cannot name.
+- **Tests stand beside the code.** `wave check` also checks `examples/`. An example cannot reach what is private, so it shows whether the package can be used at all.
+- There is no folder that must be there, no list of files, and no setting that changes what the code means.
+
+### Dependencies
+
+- **`wave add` shows, then asks.** It fetches the package, and shows its version, its size, what it brings along and the effects of each. Accepting writes the ceiling into `wave.toml`. This is an `authority` change, so an agent can prepare it and not accept it.
+- **There is no install step.** `wave check` and `wave build` fetch what `wave.lock` names and nothing else, compare the content hash, and keep it once per machine. After that they need no network. They never change `wave.lock`: where it does not fit `wave.toml`, they stop and say which command brings it up to date.
+- **Two packages side by side.** A dependency may have a `path` next to its `git`. The path counts while the package is built itself, and is ignored where it is somebody's dependency. No further file describes a group of packages.
+- **Major versions are different packages.** 1 and 2 of one package may be in a program together, and their types do not mix. This does not hold for a C library, of which a program has one.
+
+### Where things live
+
+Everything that is fetched or can be made again is in one folder per user. A project holds its source and what it built.
+
+| What | Where |
+|---|---|
+| The folder | `~/Library/Caches/wave` on macOS, `~/.cache/wave` or `$XDG_CACHE_HOME/wave` on Linux, `%LocalAppData%\wave` on Windows. `WAVE_CACHE` names another |
+| Dependencies | `packages/<content hash>/` in it, unpacked once and shared by all projects |
+| Results of the compiler | `results/<key>` in it: checked bodies, tests that passed, and object files, also shared |
+| What was built | `out/<target>/` in the project, which `wave new` tells git to ignore |
+
+- **No copies per project.** Ten projects with the same version of a package have it once. The path has the hash in it and not the name, so two versions never mix.
+- **Dependencies are read-only.** To change one, fetch its source yourself and set its `path`. A fetched package is unpacked under another name and moved into place when its hash is right, so a broken download or two builds at once leave nothing half done.
+- **The key of a result is everything it depends on:** the input, the settings, the target and the versions of `wave` and Clang. So a result is never out of date, only unused. Going back to an earlier branch finds the earlier results.
+- **The folder can be deleted at any time.** A build then takes longer, and gives the same bytes. Each entry has a checksum. One that does not fit is thrown away and made again.
+- **It stays small by itself.** Results that nobody used for 30 days go, and the oldest go first above 5 GB. Both numbers are first guesses. `wave cache` shows what is there, and `wave cache clean` empties it.
+- **`wave vendor`** copies the dependencies into `vendor/` in the project, for a build that must work when their servers are gone. If the folder is there, it is used, and its hashes must fit `wave.lock`.
+- **On a build server** the folder is kept between runs. Only results that a trusted branch made should be given to others, since a checksum shows damage and not intent.
+
+### Upgrading
+
+`wave update png` takes the newest version with the same major number, and `--major` goes further. It changes nothing at first and reports:
+
+```
+png 1.4.0 -> 1.5.0
+  effects   io.net.connect is new                 above the ceiling, needs accept
+  png.decode
+    fails   too_large is new in png_err           unhandled at app.load, thumbs.make
+  used here: 3 of its 14 public functions, 2 unchanged
+```
+
+- The report is the difference between two spec locks, cut down to what this program uses, and the errors of a `check` with the new version. The tests run with it before `wave.lock` changes.
+- **What it does not see** is a change of behaviour that no signature, contract or example mentions. For that there are only the program's own tests.
+- **A new effect is the alarm.** A package for pictures that suddenly asks for the network stops here, and stops an unattended update as well.
+- Nothing is updated by itself, so a repaired hole does not arrive by itself either. A package withdraws a bad version with `withdrawn = ["1.4.2"]` in a later `wave.toml`. `wave outdated` reads that from each dependency, and `wave check` repeats what it last learned as a warning.
+
+### Making a package for others
+
+1. `wave new png --lib` makes the folder with a front, an example and a test.
+2. `wave check` holds it to its own ceiling, from the first line on. A smaller ceiling is worth something, since every user sees it.
+3. `wave publish` runs every check, compares the public specs with those of the last tag, and says the lowest version that the change allows:
+
+| Compared with the last version | Next version | Before 1.0 |
+|---|---|---|
+| Something is `weakened`, or a public effect is new | Major | Minor |
+| Only `strengthened`, or something new | Minor | Patch |
+| No public spec changed | Patch | Patch |
+
+An `unknown` change is shown, and the author decides. The author may choose a higher number, never a lower one. The command makes a tag in git and does not push it.
+
+- **A package is a git address.** There is no registry, so nobody can occupy a name, and nobody can look one up either. A registry can come later as an index of addresses and hashes. Nothing in a program would change.
+- **A package has no way to run code** on the machine that adds, checks or builds it. There is no install script, no macro and no plugin of the compiler.
+
+### Frameworks
+
+A framework is a package that calls the program. It has three ways to do that, and all of them are in its signatures: a function it is given, an `interface` that the program implements, and a `dyn` for things of many kinds.
+
+- **The program keeps `main`.** It calls the framework and hands over its state. Nothing registers itself, since importing runs no code and there are no global variables.
+- **Effects stay with whoever causes them.** A framework says `needs { f }` for the function it is given. If the program's function reads files, this shows in the program and does not widen the ceiling of the framework.
+- **No annotations and no reflection.** A router is a value that the program builds, and a `match` on the path is often enough.
+- **To begin with one,** `wave new shop --from web` copies one of the framework's `examples/`. It is ordinary code from then on, with no tie to the framework but the dependency.
+
+### Libraries for other languages
+
+`wave build --lib` makes one library and one header, and whatever can call C can use them. The prototype in `experiments/export` was called from C, C++, Rust, Swift, Go, Python and Bun. A call from Bun cost about 21 ns there, on a busy machine, so a library for it should do much in one call.
+
+To make this comfortable, `wave build --lib --for bun` is planned to write a folder that `bun add` accepts: the library for each platform, and a TypeScript file with the types, the errors as exceptions, and objects that are freed. It is written from the same facts as the header. Other languages follow if someone needs them.
+
+### C in a package
 
 A package brings in a C library in one of three ways:
 
@@ -1572,6 +1672,8 @@ Some code does not vectorise: pointer and id chasing, hash probes, sorting with 
 - A test result is keyed by the hashes of every body it ran.
 - Constant calls are evaluated during `check` with a step limit, under their own key. A contract violation there is a compile error.
 - Early cutoff: if a changed function keeps its signature, no caller is rechecked.
+- The C of a program is split, and each piece is keyed by its text and Clang's options. A change to one body then compiles one piece. How large a piece should be is open, since functions in different pieces are inlined only at link time, which costs what the cache saves.
+- Results live in one folder per user, see "Where things live". Nothing is cached yet.
 
 ### Error codes
 
@@ -1745,7 +1847,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | Version | Holds |
 |---|---|
 | 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
-| 0.4 | `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages, the lockfile, runtime grants, `accept` and the spec lock, merging edits by several agents |
+| 0.4 | `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
 | 0.9 | `--prove` |
 
@@ -1840,6 +1942,10 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | How much of a real C header can `wave bind` handle? | Prototype it on zlib, SQLite and SDL, and count the declarations that need work by hand |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
+| Do packages work as designed? Nothing of it is built or tried: the front, the upgrade report, the version that `wave publish` works out | Split the JSON tool into a package and a program that uses it, make ten changes to the package, and count how many of those that break the program the report names |
+| How large are the pieces of C that are compiled and cached apart? | Measure a change of one body in the JSON tool: one piece, one for each module, and many, with and without inlining at link time, and the speed of the program each time |
+| Can a package ship a rewrite, so that `check --fix` carries its users over a renamed function? | Only if the ten changes above show that it would help. It must be data, never code |
+| How does a user hear of a hole whose author is gone, and who may withdraw a version then? | Before 1.0. A public list, such as OSV, is a candidate |
 | Do hooks cover a real user interface framework? | Bind one window, one hit test and one audio stream through hooks, and count the C written by hand |
 | Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
