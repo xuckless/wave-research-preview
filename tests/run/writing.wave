@@ -1,0 +1,15 @@
+// `term.write` gives out bytes, whatever they are, and says when nobody reads them any more.
+import term
+
+pub fn main(args: vec[string]) -> u8 needs { io.term } {
+    if not term.write([0xc3, 0xa9, ' ']) { return 3 }
+    if not term.write(bytes("one\ntwo")) { return 3 }
+    term.print(".")
+    // A pipe holds some of it before its other end is missed.
+    if len(args) > 1 {
+        for _ in 0..100_000 {
+            if not term.write(bytes("a line for somebody who has left\n")) { return 3 }
+        }
+    }
+    0
+}

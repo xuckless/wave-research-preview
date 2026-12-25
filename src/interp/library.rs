@@ -565,6 +565,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             }
             Value::Unit
         }
+        ("term", "write") => {
+            let data = cx.bytes(&args[0]);
+            Value::Bool(matches!(cx.files, Files::Memory(_)) || std::io::stdout().write_all(&data).is_ok())
+        }
         ("term", "read_line") => {
             let mut line = String::new();
             let read = if matches!(cx.files, Files::Real) { std::io::stdin().read_line(&mut line).unwrap_or(0) } else { 0 };

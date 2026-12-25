@@ -1195,6 +1195,15 @@ static void term_print_error(str s) {
   wave_say(stderr, s);
 #endif
 }
+static bool term_write(const uint8_t *data, int64_t len) {
+#ifdef WAVE_TESTS
+  return (void)data, (void)len, true;
+#else
+  // One call of `fwrite` is one step for other threads.
+  fwrite(data, 1, (size_t)len, stdout);
+  return !ferror(stdout);
+#endif
+}
 static bool term_read_line(string *out) {
 #ifdef WAVE_TESTS
   return false;

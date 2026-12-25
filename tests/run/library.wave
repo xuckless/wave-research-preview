@@ -136,8 +136,10 @@ test "a failed save leaves nothing" {
     assert catch await save("a", bytes("hi"), true) == err(denied)
     let missing = catch await fs.open("a")
     match move missing {
-        ok(f) => { await fs.close(move f)
-            assert false },
+        ok(f) => {
+            await fs.close(move f)
+            assert false
+        },
         err(e) => { assert e == not_found },
     }
     await save("a", bytes("hi"), false) catch e { assert false }
@@ -222,8 +224,6 @@ test "text from bytes" {
     assert string.from_bytes(b[0..2]) == none and string.from_bytes([0xff]) == none and string.from_bytes([0xed, 0xa0, 0x80]) == none
 }
 
-test "secrets are compared whole" {
-    // Eight bytes are compared at a time, and the rest one by one.
 test "bytes are found in bytes" {
     let data: array[u8, 8] = [0, 0xff, 7, 0xff, 7, 7, 8, 0]
     assert find_bytes(data, [0xff, 7, 7]) == some(3) and find_bytes(data, [7]) == some(2) and find_bytes(data, [0]) == some(0)
@@ -240,6 +240,8 @@ test "bytes are found in bytes" {
     }
 }
 
+test "secrets are compared whole" {
+    // Eight bytes are compared at a time, and the rest one by one.
     for n in 0..20 {
         let a = repeat("s", n)
         assert same_bytes(bytes(a), bytes(repeat("s", n))) and not same_bytes(bytes(a), bytes(repeat("s", n + 1)))

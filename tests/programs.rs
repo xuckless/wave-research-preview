@@ -579,6 +579,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/sorting", &[], "1 0\n2 1\n3 2\n4 3\n5 4\n6 5\n7 6\n8 7\n9 8\n10 9\n11 10\n12 11\n13 12\n14 13\n15 14\n16 15\n17 16\n18 17\n19 18\n20 19\n21 20\n21 19\n21 20\n22 19\n23 22\n23 19\n20 18\n20 0\n22 18\n20 1\n22 17\n20 2\n22 16\n21 2\n22 15\n21 3\n23 15\n21 4\n23 14\n21 5\n23 13\n21 6\n23 12\n21 7\n19 12\n19 7\n19 8\n19 9\n", 0),
     ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[p, second]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
+    ("tests/run/writing", &[], "é one\ntwo.\n", 0),
     ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180\n", 0),
 ];
 
@@ -642,6 +643,18 @@ fn compiled_programs_print_the_same() {
         Ok(program) => wrong_output(&mut Command::new(program), run),
         Err(text) => Some(text),
     });
+}
+
+#[test]
+fn a_program_hears_that_nobody_reads_it() {
+    let built = build(&wave("tests/run/writing"), "closed", &[]).unwrap();
+    let mut run = Command::new(env!("CARGO_BIN_EXE_wave"));
+    run.arg("run").arg(wave("tests/run/writing"));
+    for command in [&mut run, &mut Command::new(built)] {
+        let mut child = command.arg("on").stdout(std::process::Stdio::piped()).spawn().unwrap();
+        drop(child.stdout.take());
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
 }
 
 /// The programs that people get have another allocator than those made to be checked, and Clang has a freer hand.
