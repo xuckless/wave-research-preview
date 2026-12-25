@@ -1,3 +1,4 @@
+import clock
 import net
 import term
 
@@ -23,10 +24,7 @@ fn session(c: move conn) needs { suspend, io.clock, io.term, alloc } {
     }
 }
 
-fn serve(addr: str) fails net_err needs { suspend, io.net.listen, io.clock, io.term, alloc } {
-    var server = try await net.listen(addr)
-    defer await net.close(move server)
-    term.print("port {net.port(server)}")
+fn serve(server: mut listener) fails net_err needs { suspend, io.net.listen, io.clock, io.term, alloc } {
     try await nursery n {
         while true {
             let c = try await net.accept(mut server)
@@ -38,7 +36,61 @@ fn serve(addr: str) fails net_err needs { suspend, io.net.listen, io.clock, io.t
 pub fn main(args: vec[string]) needs { suspend, io.net.listen, io.clock, io.term, alloc } {
     // Port 0 asks for any that is free.
     let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
-    await serve(addr) catch e {
+    var server = await net.listen(addr) catch e {
+        term.print("cannot listen: {e}")
+        return
+    }
+    defer await net.close(move server)
+    term.print("port {net.port(server)}")
+    await serve(mut server) catch e {
         term.print("server failed: {e}")
     }
+}
+
+// Sends `text`, and reads until as much came back. Neither end reads while it writes, so a text that does not fit into
+// what lies between them would stop both.
+fn answer(addr: str, text: str) -> string fails net_err needs { suspend, io.net.connect, alloc } {
+    var c = try await net.connect(addr)
+    defer await net.close(move c)
+    try await net.write(mut c, bytes(text))
+    var got: vec[u8] = vec.new()
+    while len(got) < len(text) {
+        let some = try await net.read(mut c, 4096)
+        if len(some) == 0 { break }
+        for b in some { push(mut got, b) }
+    }
+    unwrap_or(string.from_bytes(got), "no text")
+}
+
+// Says nothing, and gives the time after which the server hangs up.
+fn patience(addr: str) -> i64 fails net_err needs { suspend, io.net.connect, io.clock, alloc } {
+    let start = clock.now()
+    var c = try await net.connect(addr)
+    defer await net.close(move c)
+    let rest = try await net.read_all(mut c)
+    assert len(rest) == 0
+    (clock.now() - start) / 1_000_000
+}
+
+type visit = struct { long: string, short: string, waited: i64 }
+
+// The server never ends by itself, so the nursery ends it once the visitors are gone.
+fn visited(seen: mut visit) fails net_err | timed_out needs { suspend, io, alloc } {
+    var server = try await net.listen("127.0.0.1:0")
+    defer await net.close(move server)
+    let addr = "127.0.0.1:{net.port(server)}"
+    try await nursery n within ms(60000) {
+        spawn(n, fn[mut server] { try await serve(mut server) })
+        seen.long = try await answer(addr, repeat("0123456789", 3000))
+        seen.short = try await answer(addr, "hello")
+        seen.waited = try await patience(addr)
+    }
+}
+
+test "what is sent comes back, and who is silent is sent away" {
+    var seen = visit(long: "", short: "", waited: 0)
+    await visited(mut seen) catch e { assert e == timed_out }
+    assert seen.long == repeat("0123456789", 3000)
+    assert seen.short == "hello"
+    assert seen.waited == 30000
 }

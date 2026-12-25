@@ -1,3 +1,4 @@
+import clock
 import fs
 import net
 import term
@@ -44,4 +45,63 @@ pub fn main(args: vec[string])
     await fetch_to(args[1], args[2], args[3]) catch e {
         term.print("fetch failed: {e}")
     }
+}
+
+// A server for one visitor. It reads the request up to its empty line, says `reply`, and gives what it was asked.
+fn answer_once(server: mut listener, reply: str) -> string fails net_err needs { suspend, io.net.listen, alloc } {
+    var c = try await net.accept(mut server)
+    defer await net.close(move c)
+    var request: vec[u8] = vec.new()
+    while not ends_with(unwrap_or(string.from_bytes(request), ""), "\r\n\r\n") {
+        let some = try await net.read(mut c, 100)
+        if len(some) == 0 { break }
+        for b in some { push(mut request, b) }
+    }
+    try await net.write(mut c, bytes(reply))
+    unwrap_or(string.from_bytes(request), "no text")
+}
+
+fn fetched(reply: str, asked: mut string) -> string
+    fails net_err | fs_err | client_err | timed_out
+    needs { suspend, io, alloc }
+{
+    var server = try await net.listen("127.0.0.1:8080")
+    defer await net.close(move server)
+    try await nursery n {
+        spawn(n, fn[mut server, mut asked] { asked = try await answer_once(mut server, reply) })
+        // The listener is there already, and the other task accepts when its turn comes.
+        try await fetch_to("127.0.0.1:8080", "/a", "copy.txt")
+    }
+    var f = try await fs.open("copy.txt")
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+test "a page is kept, and asked for as it should be" {
+    var asked = ""
+    let reply = "HTTP/1.0 200 OK\r\n\r\nhello"
+    let kept = await fetched(reply, mut asked) catch e { "{e}" }
+    assert kept == reply
+    assert asked == "GET /a HTTP/1.0\r\nHost: 127.0.0.1:8080\r\n\r\n"
+}
+
+test "an error page is not kept" {
+    var asked = ""
+    let kept = await fetched("HTTP/1.0 404 Not Found\r\n\r\n", mut asked) catch e { "{e}" }
+    assert kept == "bad_status"
+    let left = catch await fs.size("copy.txt")
+    assert left == err(not_found)
+}
+
+fn asks_nobody() fails net_err | fs_err | client_err | timed_out needs { suspend, io, alloc } {
+    let server = try await net.listen("127.0.0.1:8080")
+    defer await net.close(move server)
+    try await fetch_to("127.0.0.1:8080", "/", "copy.txt")
+}
+
+test "a server that says nothing is given up" {
+    let start = clock.now()
+    let how = catch await asks_nobody()
+    assert "{how}" == "err(timed_out)"
+    assert clock.now() - start == 10_000_000_000
 }
