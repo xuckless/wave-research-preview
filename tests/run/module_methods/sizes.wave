@@ -1,0 +1,7 @@
+pub interface sized {
+    fn size(x: self) -> i64 needs {}
+}
+
+impl sized for i64 {
+    fn size(x: i64) -> i64 needs {} { 8 }
+}

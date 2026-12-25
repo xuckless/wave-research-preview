@@ -287,6 +287,8 @@ pub struct World {
     pub impls: Vec<(String, String)>,
     /// The parameters and the whole type of each of those, in the same order.
     targets: Vec<(Vec<Generic>, Ty)>,
+    /// The interfaces that a type's own module implements for it, by the type.
+    given: HashMap<String, Vec<String>>,
 }
 
 pub fn unit() -> Ty {
@@ -544,6 +546,13 @@ impl World {
             }
         }
         Diag::new("E0101", at, format!("there is no {what} `{name}`"))
+    }
+
+    /// Whether a call at `at` finds the methods of `interface` for the type `ty`. Those that no other file knows of
+    /// would otherwise clash with what it has itself.
+    pub fn in_reach(&self, interface: &str, ty: &str, at: Span) -> bool {
+        let given = self.given.get(ty).is_some_and(|all| all.iter().any(|i| i == interface));
+        given || self.home(interface).is_none_or(|m| m == self.source.module(at) || self.source.imports(m, at))
     }
 
     /// What to say where `module` stands for one of the program that this file does not import.
@@ -1171,6 +1180,9 @@ impl World {
         }
         self.impls.push(key);
         self.targets.push((self.bounded(generics), ty.clone()));
+        if self.home(type_name) == Some(self.source.module(interface.at)) {
+            self.given.entry(type_name.clone()).or_default().push(name.clone());
+        }
         let this = HashMap::from([("self".to_string(), ty.clone())]);
         for want in &wanted {
             let Some(def) = fns.iter().find(|f| f.head.name.text == want.name) else {

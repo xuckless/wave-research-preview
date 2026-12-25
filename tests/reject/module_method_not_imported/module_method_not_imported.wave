@@ -1,0 +1,4 @@
+// E0101 a method for a type of the language, whose interface is in a file that is not imported
+import words
+
+fn main() needs {} { assert size(5) == words.most() }

@@ -1,0 +1,16 @@
+// Whose methods a call finds, where several files implement some for one type.
+import numbers
+import term
+import things
+
+interface big {
+    fn size(x: self) -> i64 needs {}
+}
+
+impl big for i64 {
+    fn size(x: i64) -> i64 needs {} { x }
+}
+
+fn main() needs { alloc, io.term } {
+    term.print("{size(5)} {things.word()} {numbers.two(5)} {size(things.new())}")
+}

@@ -1634,7 +1634,7 @@ impl Cx<'_> {
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
         let shape = |name: &str| self.w.types.get(name).map(|t| &t.shape);
         let made = self.w.one_of_a_module(at, |name, own| own == n && matches!(shape(name), Some(ShapeTy::Struct(_))));
-        let imported = |name: &str| self.types.contains_key(name) || self.imports(apart(name).0, at);
+        let imported = |name: &str| self.types.contains_key(name) || self.w.source.imports(apart(name).0, at);
         let owner = self.w.one_of_a_module(at, |name, _| imported(name) && matches!(shape(name), Some(ShapeTy::Enum(vs)) if vs.iter().any(|v| v.0 == n)));
         let told = |found: Option<&str>| found.map(|name| (self.w.whose(name), self.w.spelled(name, at)));
         let (made, owner) = (told(made), told(owner));
@@ -1654,10 +1654,6 @@ impl Cx<'_> {
             d.put(at, &format!("{of}."), format!("{whose} has a variant of that name: `{of}.{n}`"));
         }
         bad
-    }
-
-    fn imports(&self, module: &str, at: Span) -> bool {
-        self.w.source.part(at).is_some_and(|p| p.file.imports.iter().any(|i| i.text() == module))
     }
 
     /// The signature of a struct or variant called `n`, or of the variant of the enum `of`. A variant of the wanted type
@@ -2168,7 +2164,7 @@ impl Cx<'_> {
             }
             if let ExprKind::Name(m) = &module.kind {
                 if let Some(home) = self.module(m, module.at) {
-                    if self.w.modules.contains(m) && !ALWAYS.contains(&m.as_str()) && !self.imports(m, module.at) {
+                    if self.w.modules.contains(m) && !ALWAYS.contains(&m.as_str()) && !self.w.source.imports(m, module.at) {
                         self.say("E0101", module.at, format!("`{m}` is not imported")).fix(Fixer::Mechanical, format!("add `import {m}`"), vec![Edit::AddImport(module.at, m.clone())]);
                     }
                     if self.w.source.has(&home) && let Err(bad) = self.allowed(self.w.private(&whole(&home, &name.text), name.at)) {
@@ -2311,7 +2307,12 @@ impl Cx<'_> {
                 // The text it is given has to be empty, so only `"{x}"` calls a `show`.
                 for (i, _) in self.w.impls.iter().filter(|i| i.1 == *t && i.0 != "show" && self.w.private(&i.0, at).is_none()) {
                     let m = impl_module(i, t);
-                    found.extend(self.w.fns.get(&(m.clone(), n.clone())).map(|s| (s.clone(), Make::Fn(m))));
+                    let Some(sig) = self.w.fns.get(&(m.clone(), n.clone())) else { continue };
+                    if self.w.in_reach(i, t, at) {
+                        found.push((sig.clone(), Make::Fn(m)));
+                    } else {
+                        private = private.or_else(|| self.w.unimported(short(apart(i).0), head.at));
+                    }
                 }
             }
             Some(Ty::Param(p)) => {

@@ -106,6 +106,10 @@ impl Source {
         self.parts.get(self.number(at))
     }
 
+    pub fn imports(&self, module: &str, at: Span) -> bool {
+        self.part(at).is_some_and(|p| p.file.imports.iter().any(|i| i.text() == module))
+    }
+
     pub fn path(&self, at: Span) -> &str {
         self.part(at).map_or("", |p| &p.path)
     }

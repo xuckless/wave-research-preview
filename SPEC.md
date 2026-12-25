@@ -1111,6 +1111,7 @@ fn main() needs { alloc, io.term } {
 - The program's modules follow the rules of the library's, see Types of a module: `shapes.square` for a type, `area(s)` for a function whose first argument has a type of that module, `shapes.unit()` for every other. A type or an interface called like its module has nothing in front: the `tree` of `tree.wave` is `tree`, and the importing file has no other `tree` (`E0102`). Constants are written with their module too.
 - A name that a file uses with a module in front needs that import. A call through the type of its argument does not.
 - Only what is `pub` can be used from another file (`E0127`). A private function never clashes with one elsewhere. Values of a private type may be given out by a `pub` function; other files can keep and pass them on and cannot name the type.
+- An `impl` in the module of its type adds to the namespace of that type. Any other, such as one for `i64`, gives its methods only to the module of the interface and to files that import that module (`E0101`). So no file changes what a call in another one means.
 - The variants of an enum are as public as the enum. Only those of the file's own types and of the language are written alone where nothing tells the type.
 - Imports in a circle are an error, which shows all of it (`E0901`).
 - `main` counts only in the root. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own, and its imports are then looked for from its own folder.

@@ -1,0 +1,4 @@
+// Only a method of what is imported is used.
+import sizes
+
+pub fn two(n: i64) -> i64 needs {} { size(n) * 2 }

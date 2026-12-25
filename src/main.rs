@@ -467,7 +467,7 @@ fn check(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag>), 
     program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| (t.1.start..t.1.end).contains(&d.at.start)));
     diags.extend(flow::check(&world, &program));
-    diags.extend(source.parts.iter().flat_map(scope::unused));
+    diags.extend(source.parts.iter().flat_map(|p| scope::unused(&source, p)));
     diags.sort_by_key(|d| d.at.start);
     if diags.iter().any(Diag::refuses) {
         return Err(refused(Stage::Bodies)(diags));

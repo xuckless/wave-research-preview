@@ -118,7 +118,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -700,6 +700,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/modules/modules", &[], "point(x: 3, tag: own)\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),
     ("tests/run/module_fields/module_fields", &[], "5 3 15 mine purse(cents: 15, label: mine) 15\nsmall 5\n", 0),
     ("tests/run/module_names/module_names", &[], "point(x: 1) main.point(x: 2) printf.point(x: 3)\n2 40 600\n1 10 100\n2 11 101 1001\ntrue false true\n[main.point(x: 2)] [printf.point(x: 3)]\n2\n", 0),
+    ("tests/run/module_methods/module_methods", &[], "5 8 16 100\n", 0),
     ("tests/run/module_opens/module_opens", &[], "1 one\n20 two\n23 21\n8 15\n6 4950\n4950\n700 801\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
