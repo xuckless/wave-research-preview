@@ -1,4 +1,4 @@
-// The echo server and the tests without io of the table in ../README.md.
+// The echo server, a small HTTP server and the tests without io of the table in ../README.md.
 import channel
 import clock
 import net
@@ -69,7 +69,7 @@ fn sent() -> i64 fails closed needs { suspend, par, alloc } {
     sum
 }
 
-fn session(c: move conn) needs { suspend, alloc } {
+fn echo(c: move conn) needs { suspend, alloc } {
     var sock = move c
     defer await net.close(move sock)
     while true {
@@ -79,14 +79,36 @@ fn session(c: move conn) needs { suspend, alloc } {
     }
 }
 
-fn echo() fails net_err needs { suspend, io, alloc } {
+const reply: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, World!"
+
+// Like the C server, it looks only for the empty line that ends a request. examples/http.wave reads what is in front of it.
+fn small_http(c: move conn) needs { suspend, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    let last = bytes("\r\n\r\n")
+    // How much of `last` has come so far.
+    var seen = 0
+    while true {
+        let data = await net.read(mut sock, 16384) catch _ { return }
+        if len(data) == 0 { return }
+        for b in data {
+            seen = if b == last[seen] { seen + 1 } else if b == '\r' { 1 } else { 0 }
+            if seen == len(last) {
+                seen = 0
+                await net.write(mut sock, bytes(reply)) catch _ { return }
+            }
+        }
+    }
+}
+
+fn serve(is_http: bool) fails net_err needs { suspend, io, alloc } {
     var l = try await net.listen("127.0.0.1:0")
     defer await net.close(move l)
     term.print("{net.port(l)}")
     try await nursery n {
         while true {
             let c = try await net.accept(mut l)
-            spawn(n, fn[move c] { await session(move c) })
+            spawn(n, fn[move c] { if is_http { await small_http(move c) } else { await echo(move c) } })
         }
     }
 }
@@ -107,10 +129,10 @@ pub fn main(args: vec[string]) needs { suspend, par, io, alloc } {
     } else if mode == "crowd" {
         told(start, await waited(1, 100_000))
     } else if mode == "echo" {
-        await echo() catch e {
-            term.print("{e}")
-        }
+        await serve(false) catch e { term.print("{e}") }
+    } else if mode == "http" {
+        await serve(true) catch e { term.print("{e}") }
     } else {
-        term.print("usage: tasks echo|spawn|channel|wait|crowd one")
+        term.print("usage: tasks echo|http|spawn|channel|wait|crowd one")
     }
 }

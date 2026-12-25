@@ -1,6 +1,6 @@
 # The rivals of Wave's tasks
 
-Wave has the echo server and the tests without io, in `wave/`, and no HTTP server yet. This folder holds what they are
+Wave has the echo server, a small HTTP server and the tests without io, in `wave/`. This folder holds what they are
 measured against, the load generator and the harness.
 
 ```sh
@@ -95,7 +95,9 @@ one thread. Read the rows with this in mind:
 - **All three time the work alone**, by their own clock, without the start of the program.
 - **With a thread for each task**, as `wave build FILE --threads` still does for comparison, `wait` takes 0.9 s, so
   9 us for a task.
-- **`echo` has not been measured in full.** The server reads 16 KiB at a time and sets `TCP_NODELAY`.
+- **`echo` and `http` have not been measured in full.** `wave/echo.out` and `wave/http.out` are short trials. Both
+  servers read 16 KiB at a time and set `TCP_NODELAY`. `http one` looks only for the end of a request, so set it
+  against the C server. `http.out` has `examples/http.wave` too, which does what Go and hyper do, but for the date.
 
 ## Adding Wave
 

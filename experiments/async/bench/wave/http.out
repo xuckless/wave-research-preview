@@ -1,0 +1,19 @@
+HTTP, 64 connections, one core, median of 5 runs of 1.5 s, taking turns.
+A trial only: others used the computer too, with a load of 3.2 before and 5.5 after on 10 cores.
+"wave" is `http one` in tasks.wave, which looks for the end of a request only, as C does. "wave, whole" is
+examples/http.wave, which reads and checks the request as Go and hyper do. It sends no date.
+
+server       cores  requests/s  spread  p50 us  p99 us  us/request  peak MiB  reply
+c            one       121,047      7%     532     989         7.9       2.8   78 B
+wave         one       122,393      6%     546     676         8.1       2.9   78 B
+go           one        75,080      3%     849    1443        13.2      15.0  115 B
+tokio        one       111,286      3%     592     703         8.8       3.5  115 B
+wave, whole  one       104,278      1%     614     969         9.5       3.3   78 B
+
+Echo, 4096 B messages, 256 connections, in the same trial. Three of Wave's connections were opened a second time.
+
+server       cores  requests/s  spread  p50 us  p99 us  us/request  peak MiB
+c            one       114,891      3%    2224    4094         8.5       6.8
+go           one       104,223      9%    2486    3085         9.4      14.9
+tokio        one       111,594      1%    2332    2820         8.8       6.3
+wave         one       103,951      3%    2492    2852         9.5       8.1
