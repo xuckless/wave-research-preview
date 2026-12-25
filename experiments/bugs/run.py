@@ -107,7 +107,7 @@ ROWS = [
     ("regresshion", "fixed.wave", "runs Timeout before authentication", "fixed"),
     ("log4shell", "bug.wave", "refused E0502", "refused"),
     ("log4shell", "bug_declared.wave", "runs [info] // The logger declares", "signature"),
-    ("log4shell", "bug_net.wave", "later", "later"),
+    ("log4shell", "bug_net.wave", "checks", "signature"),
     ("log4shell", "fixed.wave", "runs [info] ${file:bug.wave}", "fixed"),
     ("path_traversal", "bug.c", "c none served: pw=hunter2", "evidence"),
     ("path_traversal", "bug.wave", "runs served: pw=hunter2", "survives"),

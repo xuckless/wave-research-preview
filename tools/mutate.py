@@ -34,8 +34,8 @@ def instrument(text):
 
 
 def build():
-    # `explain` holds programs from the tests.
-    for d in ("src", "tests"):
+    # `explain` holds programs from the tests, and `driver` what comes from elsewhere.
+    for d in ("src", "tests", "vendor"):
         shutil.copytree(ROOT / d, COPY / d, dirs_exist_ok=True)
     shutil.copy(ROOT / "Cargo.toml", COPY)
     for f in FILES:

@@ -1,4 +1,5 @@
-// The real lookup, JNDI, reaches the network. `net` is a 0.3 module, so this is refused by name.
+// The real lookup, JNDI, reaches the network. Accepted, and `io.net.connect` stands on `log` and every caller. It is only
+// checked here and never run, since it would look up a name.
 import net
 import term
 

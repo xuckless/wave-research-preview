@@ -20,9 +20,9 @@ Each bug is counted once, by what happens to its natural Wave version, `bug.wave
 | Survives | 4 | logic race across `await`, symlink TOCTOU, path traversal, timing leak |
 | Cannot be tested yet | 1 | regreSSHion (interrupts 0.5) |
 
-By variant, the 83 Wave programs split into 21 refused, 17 traps, 3 visible in a signature, 15 that survive, 6
+By variant, the 83 Wave programs split into 21 refused, 17 traps, 4 visible in a signature, 15 that survive, 5
 refused only because their feature comes in a later version, and 21 fixed versions that are accepted. At first 80 split
-into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, and three that survive were added.
+into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, three that survive were added, and one waited for `net`.
 
 A trap is not prevention. It turns a memory-corruption bug into a crash, which is still a denial of service. In 0.2 a
 trap ends the whole process. Isolates, which would limit a trap to one request, come in 0.5.
@@ -69,7 +69,7 @@ doubt.
 | [Docker cp](https://www.openwall.com/lists/oss-security/2019/05/28/1) | CVE-2018-15664, 2018, no evidence | Path checked, then a symlink swapped in before use (CWE-362) | Survives, shown running: the secret was read through the link | `fs.open` still follows links. `fs.open_under` does not, and is the fix | Not compared |
 | Deadlock | Pattern | Two waits on each other | Trap: both the channel cycle and the kept sender pass every check, and stop with a list of who waits for whom | A deadlock beside a timer or other work that goes on is only seen once that ends. Mutexes are 0.5 | Not compared |
 | [regreSSHion](https://www.qualys.com/2024/07/01/cve-2024-6387/regresshion.txt) | CVE-2024-6387, 2024, no confirmed exploitation | `syslog()` from a SIGALRM handler (CWE-364) | No signal handlers exist. `interrupt fn` is 0.5 and may need only `par` and `ffi` | Cannot be tested yet | Not compared |
-| [Log4Shell](https://logging.apache.org/security.html) | CVE-2021-44228, 2021, exploited (KEV) | User text expanded as lookups that reach out (CWE-917) | An undeclared file read is refused (E0502). Declared, it runs, and `io.fs.read` stands on `log` and every caller | `net` is 0.3. Effects say which kind of access, not which file | Not compared |
+| [Log4Shell](https://logging.apache.org/security.html) | CVE-2021-44228, 2021, exploited (KEV) | User text expanded as lookups that reach out (CWE-917) | An undeclared file read is refused (E0502). Declared, it runs, and `io.fs.read` stands on `log` and every caller | With `net`, `io.net.connect` does the same. Effects say which kind of access, not which file | Not compared |
 | Path traversal; [Shellshock](https://www.openwall.com/lists/oss-security/2014/09/24/11) | CWE-22; CVE-2014-6271, 2014, exploited (KEV) | `../` in a name; text reaching a shell | Survives, shown running, with `fs.open` and a built path. `io.proc` is not in 0.2 | `fs.open_under` is the fix for who uses it. Grants that narrow paths are planned for 0.4 | Not compared |
 | [goto fail](https://www.imperialviolet.org/2014/02/22/applebug.html) | CVE-2014-1266, 2014, no evidence | A duplicated jump skips the signature check (CWE-295) | Refused: E0123 nothing reaches this; an unused `bool` and an empty `catch e { }` are E0115 | `_ = check()` and `catch _ { }`, which say that ignoring it is meant | Not compared |
 | [xz backdoor](https://www.openwall.com/lists/oss-security/2024/03/29/4) | CVE-2024-3094, 2024, no evidence of use | Planted code changes the host's authentication (CWE-506) | No globals to change. Reaching out is refused (E0502) unless declared, and then `io.fs.write` stands on a decompressor | With `ffi`, the signature says only `ffi`; what C does is not checked | Not compared |
