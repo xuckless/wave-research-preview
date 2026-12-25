@@ -217,7 +217,7 @@ const IO_ROWS: &[Row] = &[
         if (!$t.error && !wave_is_utf8($t.read.data, $t.read.len)) string_drop(&$t.read), $t.error = NO_TEXT; \
         if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.read; }"),
     ("net", "write", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_write(t, &$t, *$0, (str){$1.data, $1.len}, $at)) && $t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true};"),
-    ("net", "port", Any, "wave_net_port(*$p0)"),
+    ("net", "port", Any, "ratev_local_port(*$p0)"),
     ("net", "close", Any, "ratev_close($0)"),
 ];
 

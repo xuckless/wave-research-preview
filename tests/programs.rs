@@ -95,7 +95,7 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "tests/tasks", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    let all = ["tests/run", "tests/tasks", "tests/net", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
 }
 
@@ -426,7 +426,7 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/tasks", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&p));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -745,6 +745,22 @@ fn an_extern_struct_lies_as_in_c() {
 fn tasks_take_turns_as_the_model_says() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/tasks.py")));
     assert!(ok, "{text}");
+}
+
+/// Sockets, files and C that waits: programs in both ways, against peers in Python and a driver that answers at random.
+#[test]
+fn sockets_end_in_every_way() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/net.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
+/// Both say so in the same words, and at the same place.
+#[test]
+fn simulated_time_has_no_network() {
+    let program = wave("tests/net/serve");
+    let built = build(&program, "no_net", &["--sanitize"]).unwrap();
+    let runs = [Command::new(env!("CARGO_BIN_EXE_wave")).args(["run", "--seed", "1"]).arg(&program).args(["1", "1"]).output().unwrap(), Command::new(built).env("WAVE_SEED", "1").args(["1", "1"]).output().unwrap()];
+    report(runs.iter().filter(|r| !why(r).ends_with("serve.wave:42:23: trap: there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\n")).map(why).collect());
 }
 
 /// The first line of a program that is correct, but not compiled yet, says what is missing.

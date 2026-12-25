@@ -1,0 +1,122 @@
+// Calls everything back at any moment, on the driver of `driver.c`. What is read and written is 0, 1, 2, … on each
+// connection, however often the time ran out in between.
+import net
+import term
+
+const period: i64 = 251
+
+type told = struct { opened: i64, reads: i64, writes: i64, failed: i64, late: i64 } derives eq, show
+
+fn numbers(from: i64, count: i64) -> vec[u8] needs { alloc } {
+    var v: vec[u8] = vec.new()
+    for i in from..from + count { push(mut v, u8(i % period)) }
+    v
+}
+
+fn read_some(c: mut conn, next: mut i64) fails net_err needs { suspend, alloc } {
+    for _ in 0..4 {
+        for b in try await net.read(mut c, 500) {
+            assert i64(b) == next % period
+            next += 1
+        }
+    }
+}
+
+fn talk(c: mut conn, time: i64, seen: mut told) needs { suspend, io.clock, alloc } {
+    var next = 0
+    for i in 0..6 {
+        await nursery n within ms((time + i) % 2) {
+            try await read_some(mut c, mut next)
+            seen.reads += 1
+        } catch e {
+            match e {
+                timed_out => { seen.late += 1 },
+                _ => { seen.failed += 1 },
+            }
+        }
+    }
+    var sent = 0
+    for i in 0..3 {
+        match catch await net.write(mut c, numbers(sent, 3000 * i)) {
+            ok(_) => { seen.writes += 1 },
+            err(_) => {
+                seen.failed += 1
+                return
+            },
+        }
+        sent += 3000 * i
+    }
+    // Nobody can say how much of this goes out, so it is the last.
+    await nursery n within ms(time % 2) {
+        try await net.write(mut c, numbers(sent, 9000))
+        let rest = try await net.read_all(mut c)
+        assert len(rest) >= 0
+        seen.writes += 1
+    } catch _ {
+        seen.late += 1
+    }
+}
+
+fn accepted(l: mut listener, time: i64, seen: mut told) needs { suspend, io, alloc } {
+    await nursery n within ms(time % 3 * 9) {
+        match move catch await net.accept(mut l) {
+            ok(new) => {
+                var c = move new
+                defer await net.close(move c)
+                seen.opened += 1
+                await talk(mut c, time / 2, mut seen)
+            },
+            err(e) => {
+                // Nothing else is a reason to fail for a listener.
+                assert e == exhausted
+                seen.failed += 1
+            },
+        }
+    } catch _ {
+        seen.late += 1
+    }
+}
+
+fn connected(time: i64, seen: mut told) needs { suspend, io, alloc } {
+    await nursery n within ms(time % 3 * 9) {
+        // A name has several addresses, and looking it up takes a thread.
+        var c = try await net.connect(if time % 2 == 0 { "localhost:1" } else { "127.0.0.1:1" })
+        defer await net.close(move c)
+        seen.opened += 1
+        await talk(mut c, time, mut seen)
+    } catch e {
+        match e {
+            timed_out => { seen.late += 1 },
+            _ => { seen.failed += 1 },
+        }
+    }
+}
+
+fn rounds() fails net_err needs { suspend, io, alloc } {
+    var a = told(opened: 0, reads: 0, writes: 0, failed: 0, late: 0)
+    var b = copy a
+    for i in 0..60 {
+        await nursery n {
+            let j = i
+            spawn(n, fn[mut a, move i] {
+                var l = try await net.listen("127.0.0.1:0")
+                defer await net.close(move l)
+                for k in 0..4 { await accepted(mut l, i + k, mut a) }
+            })
+            spawn(n, fn[mut b, move j] {
+                for k in 0..4 { await connected(j + k, mut b) }
+            })
+        } catch e { fail e }
+    }
+    for t in [move a, move b] {
+        assert t.opened > 0 and t.reads > 0 and t.writes > 0 and t.failed > 0 and t.late > 0
+    }
+}
+
+pub fn main() needs { suspend, io, alloc } {
+    await rounds() catch e {
+        term.print("failed: {e}")
+    }
+    term.print("over")
+    _ = term.read_line()
+}

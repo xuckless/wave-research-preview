@@ -93,6 +93,7 @@ fn called_back(l: mut listener) fails net_err needs { suspend, io, alloc } {
     }
     try await net.write(mut p.far, bytes("still here"))
     term.print("then {len(try await net.read(mut p.near, 100))}")
+    try await net.write(mut p.far, bytes("only the beginning"))
     await nursery n within ms(20) {
         let text = try await net.read_all(mut p.near)
         term.print("read_all {text}")
@@ -113,7 +114,7 @@ fn connect_called_back() fails net_err needs { suspend, io, alloc } {
     let l = try await net.listen("127.0.0.1:0")
     defer await net.close(move l)
     let port = net.port(l)
-    for host in ["localhost", "127.0.0.1"] {
+    for host in ["localhost", "127.0.0.1", "localhost", "localhost", "localhost", "localhost"] {
         await nursery n within ms(0) {
             let c = try await net.connect("{host}:{port}")
             await net.close(move c)

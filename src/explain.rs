@@ -57,7 +57,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0116", "reject/array_empty", "explain/E0116",
         "A type that nothing decides is written down.";
     "E0117", "reject/field_unnamed", "explain/E0117",
-        "A struct is built with every field named, in order, and only the fields it has can be read. What is in a `file` is private to `fs`.";
+        "A struct is built with every field named, in order, and only the fields it has can be read. What is in a `file` is private to `fs`, and what is in a `conn` to `net`.";
     "E0118", "reject/shadow", "explain/E0118",
         "A name means one thing. A second variable with the same name is refused while the first can be seen.";
     "E0119", "reject/failure_unmarked", "explain/E0119",

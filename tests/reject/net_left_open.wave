@@ -1,0 +1,6 @@
+// E0402 a connection is closed on every path
+import net
+fn f() fails net_err needs { suspend, io.net.connect } {
+    var c = try await net.connect("127.0.0.1:80")
+    try await net.write(mut c, bytes("x"))
+}

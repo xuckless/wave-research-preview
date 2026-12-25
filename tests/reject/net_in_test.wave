@@ -1,0 +1,8 @@
+// E0613 the network in memory is not there yet
+import net
+test "a server" {
+    match move catch await net.listen("127.0.0.1:0") {
+        ok(l) => { await net.close(move l) },
+        err(_) => { },
+    }
+}

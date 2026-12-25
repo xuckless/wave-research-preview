@@ -1,0 +1,6 @@
+// E0502 to connect needs an effect, and using what is open does not
+import net
+fn f(addr: str) fails net_err needs { suspend } {
+    let c = try await net.connect(addr)
+    await net.close(move c)
+}

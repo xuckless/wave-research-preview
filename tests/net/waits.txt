@@ -1,0 +1,7 @@
+a timer meanwhile, in time: true
+130 calls, in time: true
+timed_out
+those that had begun, in time: true
+timed_out, and read 108
+err(is_a_directory)
+ok()

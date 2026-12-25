@@ -429,12 +429,6 @@ static step wave_net_write(task *t, wave_net *n, int fd, str data, wave_at at) {
   return PAUSED;
 }
 
-static int64_t wave_net_port(int listener) {
-  union { struct sockaddr any; struct sockaddr_in four; struct sockaddr_in6 six; } a = {0};
-  getsockname(listener, &a.any, &(socklen_t){sizeof a});
-  return ntohs(a.any.sa_family == AF_INET6 ? a.six.sin6_port : a.four.sin_port);
-}
-
 // ---- how the scheduler asks
 
 /// Only on the thread that opened the driver.

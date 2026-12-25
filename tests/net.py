@@ -1,0 +1,344 @@
+"""Programs that use `net`, interpreted and compiled, against peers written here with plain sockets.
+
+  python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled, and tests/net/random.wave
+                                  on the driver of tests/net/driver.c, which answers at random
+  python3 tests/net.py all        the same, compiled under Clang's checks and under the thread sanitizer, and then with
+                                  each of MISTAKES put into a copy of the runtime, which some row has to notice
+
+Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
+"""
+import os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+from collections import Counter
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
+DRIVER = os.path.join(ROOT, "vendor", "libratev")
+PATIENCE = 40
+SEEDS = 3
+FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CHECKED", "-fno-sanitize-recover=all"]
+SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-fsanitize=thread"}
+
+# ---- peers: what each connection does, and what the server then says of it
+
+
+def dial(port):
+    s = socket.create_connection(("127.0.0.1", port), PATIENCE)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return s
+
+
+def expect(s, data):
+    got = bytearray()
+    while len(got) < len(data):
+        more = s.recv(1 << 20)
+        assert more, f"the connection ended after {len(got)} of {len(data)} bytes"
+        got += more
+    assert got == data, "other bytes came back"
+
+
+def ended(s):
+    try:
+        assert s.recv(1) == b"", "more came than was sent"
+    except ConnectionResetError:
+        pass
+
+
+def talks(s):
+    for size in (1, 5, 4096, 16384, 16385, 100_000):
+        data = os.urandom(size)
+        s.sendall(data)
+        expect(s, data)
+
+
+def half_closes(s):
+    """Finishes sending before it reads, and still gets everything."""
+    data = os.urandom(200_000)
+    s.sendall(data)
+    s.shutdown(socket.SHUT_WR)
+    expect(s, data)
+    ended(s)
+
+
+def reads_late(s):
+    """Lets the server's writes fill up what the system holds, so that they go out in parts."""
+    data = os.urandom(6_000_000)
+    sender = threading.Thread(target=s.sendall, args=(data,))
+    sender.start()
+    time.sleep(0.2)
+    expect(s, data)
+    sender.join()
+
+
+def drips(s):
+    for byte in b"slowly":
+        s.sendall(bytes([byte]))
+        time.sleep(0.01)
+    expect(s, b"slowly")
+
+
+def resets(s):
+    s.sendall(b"gone")
+    expect(s, b"gone")
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+
+def leaves(s):
+    pass
+
+
+def is_silent(s):
+    ended(s)
+
+
+def never_reads(s):
+    """Sends until nothing more fits, and waits for the server to give up."""
+    s.settimeout(0.1)
+    try:
+        while True:
+            s.send(bytes(1 << 16))
+    except socket.timeout:
+        pass
+    except (ConnectionResetError, BrokenPipeError):
+        return
+    s.settimeout(PATIENCE)
+    try:
+        while s.recv(1 << 20):
+            pass
+    except ConnectionResetError:
+        pass
+
+
+# What happens, the time each connection has in milliseconds, how many there are and at once, the most files the server may
+# have open, and what it says of each in the end. `exhausted` may be said besides, where files are limited.
+PEERS = [
+    ("talks", talks, 20_000, 8, 4, None, "ended"),
+    ("many", talks, 20_000, 200, 200, None, "ended"),
+    ("half_closes", half_closes, 20_000, 4, 4, None, "ended"),
+    ("reads_late", reads_late, 20_000, 2, 2, None, "ended"),
+    ("drips", drips, 20_000, 4, 4, None, "ended"),
+    ("resets", resets, 20_000, 8, 4, None, "disconnected"),
+    ("leaves", leaves, 20_000, 40, 8, None, "ended"),
+    ("is_silent", is_silent, 100, 20, 20, None, "timed_out"),
+    ("never_reads", never_reads, 700, 3, 3, None, "timed_out"),
+    ("too_many", drips, 20_000, 40, 40, 24, "ended"),
+]
+
+# Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands beside
+# them.
+ALONE = {"ways": False, "waits": True}
+
+
+class Server:
+    def __init__(self, command, args, files=None):
+        def limit():
+            if files:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
+        self.errors = tempfile.TemporaryFile()
+        self.p = subprocess.Popen([*command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, preexec_fn=limit, env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1", "MallocScribble": "1"})
+        self.lines, self.more = [], threading.Condition()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.p.stdout:
+            with self.more:
+                self.lines.append(line.decode().rstrip("\n"))
+                self.more.notify()
+        with self.more:
+            self.lines.append(None)
+            self.more.notify()
+
+    def line(self):
+        with self.more:
+            if not self.more.wait_for(lambda: self.lines, PATIENCE):
+                raise AssertionError("it says nothing")
+            return self.lines.pop(0)
+
+    def until(self, last):
+        said = []
+        while (line := self.line()) != last:
+            if line is None:
+                raise AssertionError(f"it ended: {self.why()}")
+            said.append(line)
+        return said
+
+    def why(self):
+        self.p.wait(PATIENCE)
+        self.errors.seek(0)
+        return f"code {self.p.returncode}, {self.errors.read().decode(errors='replace')[:1500]}"
+
+    def open_files(self):
+        """What it has open, by number and kind, without the libraries that the system maps."""
+        out = subprocess.run(["lsof", "-a", "-p", str(self.p.pid), "-d", "0-9999", "-Fft"], capture_output=True, text=True).stdout
+        return re.findall(r"^f(\d+)\nt(\w+)", out, re.M)
+
+    def end(self):
+        self.p.stdin.close()
+        why = self.why()
+        assert self.p.returncode == 0 and why == "code 0, ", why
+
+    def stop(self):
+        if self.p.poll() is None:
+            self.p.kill()
+            self.p.wait()
+        self.errors.close()
+
+
+def meet(command, row):
+    name, peer, time_each, count, at_once, files, says = row
+    server = Server(command, [time_each, count], files)
+    problems, gate, threads = [], threading.Semaphore(at_once), []
+
+    def one(port):
+        try:
+            for again in reversed(range(50 if files else 1)):
+                try:
+                    with dial(port) as s:
+                        return peer(s)
+                except (ConnectionError, AssertionError):
+                    # macOS turns away whoever it has no file for. One may ask again.
+                    if not again:
+                        raise
+                    time.sleep(0.03)
+        except Exception as e:
+            problems.append(f"{type(e).__name__}: {e}")
+        finally:
+            gate.release()
+
+    try:
+        first = server.line()
+        assert first and first.isdigit(), f"no port but {first}: {server.why()}"
+        before = server.open_files()
+        for _ in range(count):
+            gate.acquire()
+            threads.append(threading.Thread(target=one, args=(int(first),)))
+            threads[-1].start()
+            # Gently: many at once disturb the network of the whole computer.
+            time.sleep(0.002)
+        for t in threads:
+            t.join(PATIENCE)
+        said = Counter(server.until("over"))
+        if files:
+            assert said.pop("exhausted", 0), "it never ran out of files"
+        assert not problems, Counter(problems)
+        # Whether one that leaves or resets is seen by a read or by a write is up to the system.
+        assert said == Counter({says: count}), dict(said)
+        # The listener is closed by now. Whatever else is still open was forgotten.
+        after = server.open_files()
+        assert len(after) == len(before) - 1, f"open before: {before}, after: {after}"
+        server.end()
+    finally:
+        server.stop()
+
+
+def alone(command, name):
+    with open(os.path.join(ROOT, "tests", "net", name + ".txt")) as f:
+        wanted = f.read().splitlines()
+    server = Server(command, [])
+    try:
+        said = server.until("over")
+        left = [kind for _, kind in server.open_files() if kind.startswith("IPv")]
+        assert not left, f"{len(left)} sockets are open in the end"
+        assert said == wanted, "\n" + "\n".join(f"  {a!r}, not {b!r}" for a, b in zip([*said, None], [*wanted, None]) if a != b)
+        server.end()
+    finally:
+        server.stop()
+
+
+def at_random(command):
+    for seed in range(SEEDS):
+        out = subprocess.run(command, env={**os.environ, "SEED": str(seed)}, input="", capture_output=True, text=True, timeout=PATIENCE)
+        assert (out.returncode, out.stdout, out.stderr) == (0, "over\n", ""), f"seed {seed}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
+
+
+def rows(run, built, only=None):
+    """What went wrong, by row. `run` gives the command for a program."""
+    wrong = {}
+    every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n])]
+    for name, one in [*every, *([("random", lambda: at_random(run("random")))] if built else [])]:
+        if not only or name in only:
+            try:
+                one()
+            except (AssertionError, subprocess.TimeoutExpired, OSError) as e:
+                wrong[name] = str(e)
+    return wrong
+
+
+# ---- building
+
+
+def program(name):
+    return os.path.join(ROOT, "tests", "net", name + ".wave")
+
+
+def clang(args, text=None):
+    out = subprocess.run(["clang", *args], input=text, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[:2000]
+
+
+def compiled(folder, how, mistake=None, names=("serve", *ALONE, "random")):
+    """Builds both parts, perhaps with one place of the runtime changed."""
+    folder = tempfile.mkdtemp(dir=folder)
+    driver = os.path.join(folder, "driver.o")
+    parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
+    clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, "-x", "c", "-", "-c", "-o", driver], "".join(f'#include "{p}"\n' for p in parts))
+    stand_in = os.path.join(folder, "stand_in.o")
+    clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, os.path.join(ROOT, "tests", "net", "driver.c"), "-c", "-o", stand_in])
+    for name in names:
+        c = os.path.join(folder, name + ".c")
+        subprocess.run([WAVE, "build", program(name), "-o", c], check=True, timeout=60)
+        text = open(c).read()
+        if mistake:
+            assert text.count(mistake[1]) == 1, f"{mistake[0]}: {text.count(mistake[1])} places are like that"
+            text = text.replace(mistake[1], mistake[2])
+        clang([*FLAGS, SANITIZERS[how], "-x", "c", "-", "-x", "none", stand_in if name == "random" else driver, "-lm", "-o", os.path.join(folder, name)], text)
+    return lambda name: [os.path.join(folder, name)]
+
+
+# What is wrong, what is there, what stands there instead, the checks it is built with and the rows that are run.
+MISTAKES = [
+    ("a wait ends without the driver's answer", "if (n->op.user) return wave_enqueue(&w->who->x->io.asked, w);", "if (n->op.user) return w->who->x->io.out--, wave_over(w, CALLED_OFF);", "address,undefined", ["ways", "random"]),
+    ("what happened after a cancel is lost", "n->w.state == CALLED_BACK && result == -RATEV_ECANCELED;", "n->w.state == CALLED_BACK;", "address,undefined", ["random"]),
+    ("a cancelled connect leaves its socket", "if (n->w.kind == IN_CONNECT && n->fd >= 0) ratev_close(n->fd);", "", "address,undefined", ["random"]),
+    ("the socket of a refused address stays open", "if (n->fd >= 0) ratev_close(n->fd);\n    n->fd = result", "n->fd = result", "address,undefined", ["random"]),
+    ("a part that was sent counts for all", "if (n->left.len) return wave_net_ask(n, RATEV_SEND);", "", "address,undefined", ["reads_late", "random"]),
+    ("the rest is sent from the start", "n->left.data += result, n->left.len -= result;", "n->left.len -= result;", "address,undefined", ["reads_late", "random"]),
+    ("one that left again fails the listener", "if (result == -RATEV_EAGAIN || result == -RATEV_ECONNABORTED)", "if (0)", "address,undefined", ["random"]),
+    ("a cancelled operation goes on", "if (n->w.state == CALLED_BACK) return wave_net_over(n, -RATEV_ECANCELED);\n  n->op.opcode", "n->op.opcode", "address,undefined", ["random"]),
+    ("what was read before a cancel is not freed", "    string_drop(&n->read);\n    n->fd = -1", "    n->fd = -1", "address,undefined", ["ways", "random"]),
+    ("a lookup is freed while a thread has it", "l->of = NULL, n->lookup = NULL;", "l->of = NULL;", "address,undefined", ["random"]),
+    ("a call into C is not waited for", "if (!wave_call_end((wave_call *)w)) return;", "wave_call_end((wave_call *)w);", "address,undefined", ["waits"]),
+    ("a call that is over tells nobody", "    ratev_driver_notify(wave_helpers.driver);\n", "", "address,undefined", ["waits"]),
+    ("more than 64 calls run at once", "HELPERS = 64", "HELPERS = 200", "address,undefined", ["waits"]),
+    ("timers wait for sockets", "patience = due <= now ? 0 :", "patience = 1 ? -1 :", "address,undefined", ["is_silent"]),
+    ("a socket in flight is no reason to wait", "if (!x->timers.len && !x->io.out) wave_deadlock(x);", "if (!x->timers.len) wave_deadlock(x);", "address,undefined", ["ways"]),
+    ("whether a call has begun is read without the lock", "static bool wave_call_end(wave_call *c) {\n  pthread_mutex_lock(&wave_helpers.lock);\n  bool begun = c->begun;", "static bool wave_call_end(wave_call *c) {\n  bool begun = c->begun;\n  pthread_mutex_lock(&wave_helpers.lock);", "thread", ["random"]),
+    ("helper threads count memory without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", ["waits"]),
+]
+
+
+def main():
+    folder = tempfile.mkdtemp(prefix="wave_net_", dir=os.environ.get("TMPDIR"))
+    failed = 0
+    try:
+        for name in ["serve", *ALONE]:
+            subprocess.run([WAVE, "build", program(name), "-o", os.path.join(folder, name)], check=True, timeout=60)
+        random = compiled(folder, "address,undefined", names=["random"])
+        ways = [("wave run", lambda name: [WAVE, "run", program(name)], False), ("compiled", lambda name: random(name) if name == "random" else [os.path.join(folder, name)], True)]
+        thorough = sys.argv[1:] == ["all"]
+        if thorough:
+            ways += [(how, compiled(folder, how), True) for how in SANITIZERS]
+        for how, run, built in ways:
+            wrong = rows(run, built)
+            failed += len(wrong)
+            print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "")
+        for mistake in MISTAKES if thorough else []:
+            wrong = rows(compiled(folder, mistake[3], mistake, ["serve" if n not in ALONE and n != "random" else n for n in mistake[4]]), True, mistake[4])
+            failed += not wrong
+            print(f"{mistake[0]}: " + (", ".join(f"{n} ({w.strip().splitlines()[0][:110]})" for n, w in wrong.items()) if wrong else "NOT NOTICED"), flush=True)
+    finally:
+        shutil.rmtree(folder)
+    sys.exit(failed > 0)
+
+
+if __name__ == "__main__":
+    main()

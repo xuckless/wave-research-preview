@@ -11,7 +11,8 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/` | The checker and interpreter, in Rust, no dependencies |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
 | `src/tasks.h` | What compiled tasks stand on: turns, nurseries, channels, a thread for each task that waits. Only programs with tasks hold it. `tests/c/tasks.py` tests it alone |
-| `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C |
+| `src/io.h`, `src/driver.rs` | Sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
+| `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
@@ -37,6 +38,7 @@ cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
+python3 tests/net.py all             # sockets, files and C that waits, the same way
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
 ```

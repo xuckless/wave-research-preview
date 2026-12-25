@@ -811,8 +811,8 @@ impl Cx<'_> {
                 if value.ty != Ty::Never && (!value.ty.is(&path.text) || fields.len() != names.len()) {
                     self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));
                 }
-                if self.w.sealed(&value.ty) {
-                    self.say("E0117", path.at, format!("only `fs` takes a `{}` apart", value.ty)).hint("close it");
+                if let Some(module) = self.w.sealed(&value.ty) {
+                    self.say("E0117", path.at, format!("only `{module}` takes a `{}` apart", value.ty)).hint("close it");
                 }
                 let types = fields.into_iter().map(|f| f.1).chain(std::iter::repeat(Ty::Never));
                 let origin = Origin::Owned { mutable: *mutable };
@@ -1225,7 +1225,7 @@ impl Cx<'_> {
             ExprKind::Name(n) => self.name(n, want, at),
             ExprKind::Field(base, name) => {
                 let base = self.expr(base, None);
-                let Some(fields) = self.w.fields(peel(&base.ty)).filter(|_| !self.w.sealed(peel(&base.ty))) else {
+                let Some(fields) = self.w.fields(peel(&base.ty)).filter(|_| self.w.sealed(peel(&base.ty)).is_none()) else {
                     if base.ty == Ty::Never {
                         return ex(Ty::Never, ExKind::Bad);
                     }
@@ -1446,8 +1446,8 @@ impl Cx<'_> {
             if self.w.opaque(&Ty::named(n)) {
                 return Err(self.bad("E0801", at, format!("only C knows what a `{n}` is, so only C makes one")));
             }
-            if self.w.sealed(&Ty::named(n)) {
-                return Err(self.bad("E0117", at, format!("only `fs` makes a `{n}`, by opening or creating one")));
+            if let Some(module) = self.w.sealed(&Ty::named(n)) {
+                return Err(self.bad("E0117", at, format!("only `{module}` makes a `{n}`, by opening or creating one")));
             }
             return Ok(Some((owned(n, any(info), fields.clone(), this(n, info)), Make::Struct)));
         }
@@ -2140,7 +2140,8 @@ impl Cx<'_> {
             };
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {
-                self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(format!("add `derives {b}` or an `impl {b} for {ty}`"));
+                let hint = if b == "net.socket" { "only what `net` opened has it".into() } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
+                self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(hint);
             }
             let class = self.w.class_in(&ty, &self.generics);
             if class == Class::View || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any")) {

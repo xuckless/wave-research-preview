@@ -138,9 +138,8 @@ const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones. `int` marks a whole-number parameter, and `net.socket` is
 /// what `net.close` takes.
 const BOUNDS: &[&str] = &["any", "int", "number", "net.socket"];
-/// What only `fs` and `net` make and take apart, and whether it is a socket. Having one is the permission to use it, so
-/// nobody may forge one.
-const SEALED: &[(&str, bool)] = &[("file", false), ("temp_file", false), ("conn", true), ("listener", true)];
+/// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
+const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("listener", "net")];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -526,9 +525,9 @@ impl World {
         matches!(ty, Ty::Named(n, _) if matches!(self.types.get(n), Some(TypeInfo { kind: Kind::Extern, shape: ShapeTy::Struct(fields), .. }) if fields.is_empty()))
     }
 
-    /// Whether only the library can make and take apart a `ty`.
-    pub fn sealed(&self, ty: &Ty) -> bool {
-        SEALED.iter().any(|s| ty.is(s.0))
+    /// The module that alone can make and take apart a `ty`.
+    pub fn sealed(&self, ty: &Ty) -> Option<&'static str> {
+        SEALED.iter().find(|s| ty.is(s.0)).map(|s| s.1)
     }
 
     /// Whether `ty` has a type in C where it `meets` it.
@@ -855,11 +854,11 @@ impl World {
             "any" => true,
             "number" => is_number(ty),
             "int" => false,
-            "net.socket" => SEALED.contains(&(name, true)),
+            "net.socket" => SEALED.contains(&(name, "net")),
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
-                _ if self.sealed(ty) => false,
+                _ if self.sealed(ty).is_some() => false,
                 "array" => all(&args[..1]),
                 "option" | "result" | "box" | "vec" | "slice" | "one_of" => all(args),
                 _ if is_number(ty) => !float || bound == "show",

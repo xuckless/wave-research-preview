@@ -1,0 +1,14 @@
+// E0312 a listener cannot be closed while a task waits on it
+import net
+fn f(l: move listener) needs { suspend, io.net.listen, alloc } {
+    var here = move l
+    await nursery n {
+        spawn(n, fn[mut here] {
+            match move catch await net.accept(mut here) {
+                ok(c) => { await net.close(move c) },
+                err(_) => { },
+            }
+        })
+        await net.close(move here)
+    }
+}
