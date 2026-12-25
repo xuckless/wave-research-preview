@@ -848,24 +848,33 @@ static uint32_t wave_slot_taken(wave_free_slots *h) {
 
 // ---- maps
 
-/// `entry` counts from one; zero is an empty place.
+/// `entry` counts from one; zero is an empty place. The top bit of a key's `hash` is set, so that no key has the zero that
+/// a removed entry leaves here: a search then walks past it without a look at the entry, whose key is gone.
 typedef struct { uint32_t hash, entry; } wave_place;
 
-/// Entries stay in the order they came in, and `places` finds them by hash. A removed entry keeps its place, so that
-/// searches walk past it, until the next `_rebuild`.
+/// Entries stay in the order they came in, and `places` finds them by hash. A removed entry keeps its place until the next
+/// `_rebuild`.
 #define WAVE_MAP_TYPE(M) typedef struct M##_entry M##_entry; struct M { M##_entry *data; int64_t len, cap, live; wave_place *places; int64_t mask; };
 #define WAVE_MAP_ENTRY(M, K, V) struct M##_entry { K key; V value; bool live; };
 #define WAVE_MAP(M, K, V, HASH, EQ) \
   static inline M M##_new(void) { return (M){.data = (void *)wave_nowhere}; } \
-  static inline uint32_t M##_hash(const K *key) { return (uint32_t)(HASH(wave_seed, key) >> 32); } \
+  static inline uint32_t M##_hash(const K *key) { return (uint32_t)(HASH(wave_seed, key) >> 32) | 1u << 31; } \
   /* The entry with this key, or -1. */ \
   static inline int64_t M##_find(const M *m, const K *key, uint32_t hash) { \
     if (!m->places) return -1; \
     for (int64_t p = hash & m->mask; m->places[p].entry; p = (p + 1) & m->mask) { \
       int64_t i = (int64_t)m->places[p].entry - 1; \
-      if (m->places[p].hash == hash && m->data[i].live && EQ(&m->data[i].key, key)) return i; \
+      if (m->places[p].hash == hash && EQ(&m->data[i].key, key)) return i; \
     } \
     return -1; \
+  } \
+  /* Entry `i`, found by `hash`, whose key and value the caller has taken. */ \
+  static void M##_forget(M *m, uint32_t hash, int64_t i) { \
+    int64_t p = hash & m->mask; \
+    while (m->places[p].entry != (uint32_t)(i + 1)) p = (p + 1) & m->mask; \
+    m->places[p].hash = 0; \
+    m->data[i].live = false; \
+    m->live--; \
   } \
   static void M##_place(M *m, uint32_t hash, int64_t i) { \
     int64_t p = hash & m->mask; \

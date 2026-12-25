@@ -110,7 +110,7 @@ const ROWS: &[Row] = &[
         else { $drop(&$0->data[$t_i].key); $dropU(&$0->data[$t_i].value); $0->data[$t_i].key = $1; $0->data[$t_i].value = $2; } (void)$r;"),
     ("map", "lookup", Any, "$find if ($t_i >= 0) $r = &$0->data[$t_i].value;"),
     ("map", "entry", Any, "$find if ($t_i < 0) $r = &$V_append($0, $own, $2, $t_h)->value; else { $dropU($p2); $r = &$0->data[$t_i].value; }"),
-    ("map", "remove", Any, "$find if ($t_i >= 0) { $r.tag = 1; $r.as.v1._0 = $0->data[$t_i].value; $drop(&$0->data[$t_i].key); $0->data[$t_i].live = false; $0->live--; }"),
+    ("map", "remove", Any, "$find if ($t_i >= 0) { $r.tag = 1; $r.as.v1._0 = $0->data[$t_i].value; $drop(&$0->data[$t_i].key); $V_forget($0, $t_h, $t_i); }"),
     ("map", "contains", Any, "$V_find($0, $key, $V_hash($key)) >= 0"),
     ("store", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
     ("store", "add", Any, "$V_add($0, $1, $at)"),

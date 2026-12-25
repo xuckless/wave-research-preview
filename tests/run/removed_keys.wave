@@ -1,0 +1,44 @@
+// A key that was removed is never found again, whatever has come since, and its text is gone. Beside each map goes a list that
+// says what must be in it.
+fn step(seed: mut i64) -> i64 needs {} {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed / 65536
+}
+
+fn text_of(k: i64) -> string needs { alloc } { if k == 0 { "" } else { "key {k}, on the heap" } }
+
+test "numbers and texts, added and removed at random" {
+    var seed = 7
+    var numbers = map.new[i64, i64]()
+    var texts = map.new[string, i64]()
+    var model = vec.new[i64]()
+    for k in 0..40 { push(mut model, -1) }
+    for round in 0..4000 {
+        let k = step(mut seed) % 40
+        let there = model[k] >= 0
+        assert contains(numbers, k) == there and contains(texts, text_of(k)) == there
+        // For a while more are added, and then more are removed.
+        if step(mut seed) % 8 < (if round / 500 % 2 == 0 { 5 } else { 2 }) {
+            insert(mut numbers, k, round)
+            insert(mut texts, text_of(k), round)
+            model[k] = round
+        } else {
+            let gone = if there { some(model[k]) } else { none }
+            assert remove(mut numbers, k) == gone and remove(mut texts, text_of(k)) == gone
+            model[k] = -1
+        }
+        var n = 0
+        for at in 0..40 {
+            if model[at] >= 0 { n += 1 }
+            with v = lookup(numbers, at) { assert v == model[at] } else { assert model[at] < 0 }
+        }
+        assert len(numbers) == n and len(texts) == n
+    }
+    for k in 0..40 { with v = lookup(texts, text_of(k)) { assert v == model[k] } else { assert model[k] < 0 } }
+    var seen = 0
+    for k, v in numbers {
+        assert model[k] == v
+        seen += 1
+    }
+    assert seen == len(numbers)
+}
