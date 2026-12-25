@@ -2470,7 +2470,10 @@ impl Cx<'_> {
     /// A function that one of several branches gives does what any of them may do.
     fn chosen(&self, mut e: Ex) -> Ex {
         if let Ty::Fn(f) = &e.ty {
-            let ((fails, needs), pointer) = (self.does(&e), e.origins().iter().all(|o| matches!(peel(&o.ty), Ty::Fn(f) if f.pointer)));
+            let ((fails, mut needs), pointer) = (self.does(&e), e.origins().iter().all(|o| matches!(peel(&o.ty), Ty::Fn(f) if f.pointer)));
+            // `io` of one says `io.term` of another as well.
+            let all = needs.clone();
+            needs.retain(|n| !all.iter().any(|a| a != n && covers(a, n)));
             e.ty = Ty::Fn(Rc::new(FnTy { pointer, fails, needs: Some(needs), ..(**f).clone() }));
         }
         e

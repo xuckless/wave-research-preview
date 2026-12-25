@@ -122,3 +122,14 @@ test "the first return decides what a closure gives" {
         assert is_some(found) == (n == 1)
     }
 }
+
+fn all_io(x: i64) needs { io } { if x > 9 { term.print("x") } }
+fn some_io(x: i64) needs { io.term } { if x > 9 { term.print("x") } }
+
+test "what either of two functions does is written the shortest way" {
+    for n in 0..2 {
+        let f = if n == 0 { some_io } else { all_io }
+        let g: fnptr(i64) needs { io } = f
+        g(n)
+    }
+}
