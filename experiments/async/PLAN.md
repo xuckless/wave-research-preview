@@ -16,7 +16,7 @@ The spec's table: nurseries, `spawn`, cancellation, deadlines, channels, `par fo
 | 1 | Check tasks | Types, holds, captures and exits of `nursery`, `spawn`, `within`; frame rule for loops over a recursive `iter fn` | `check.rs`, `flow.rs`, `scope.rs`, `types.rs`, `explain.rs`, `hir.rs`, `tools/holes.py` | A `reject/` file for each rule, mutants, random programs | large |
 | 2 | Interpret tasks | One baton per task, virtual clock, ordered queue, `clock.sleep`, channels, signals. **This is the reference** | `interp.rs`, `interp/`, `std.wave` | `tests/run`, replays from a seed | large |
 | 3 | Compile, a thread per task | The runtime's scopes, queue and timers in C; a cancelled exit at each `await` | `emit.rs`, `emit/`, `runtime.h` | Same output as step 2, all sanitizers, `fuzz.py` with tasks | medium |
-| 4 | Compile, state machines | Frames | `emit.rs`, `emit/expr.rs`, a new `emit/frame.rs` | Three-way `fuzz.py`; frame sizes in `facts` | large |
+| 4 | Compile, state machines | Frames | `emit.rs`, `emit/expr.rs`, `emit/frames.rs` | Three-way `fuzz.py`; frame sizes in `facts` | large |
 | 5 | Real io | libratev, helper threads, `net`, real `clock`, waiting externs, files that pause | `runtime.h`, `emit/library.rs`, `std.wave`, the build | Echo server, its cancel tests | medium |
 | 6 | Loopback for tests | `net` in memory on the simulated runtime | `interp/library.rs`, `runtime.h` | The server's own `test` blocks; then the HTTP server | medium |
 | 7 | Every core | Atomics, `par for`, a pool of workers | `check.rs`, `emit/`, `runtime.h`, `interp.rs` | Thread sanitizer, switches at each atomic; then the file search | large |
@@ -28,63 +28,59 @@ Steps 1 to 3 already give useful programs: concurrent work with deadlines, on si
 
 ## 2. How a task becomes C
 
-The two lowerings are:
+Built. The two lowerings are:
 
-- **Baton.** Each task is a thread with an ordinary stack. Only the holder of the baton runs. `await` of an operation that must wait gives the baton to the runtime. The C is nearly today's.
-- **State machine.** A function that waits becomes `step f(task *t, f_frame *f)`, which returns `PAUSED`, `DONE` or `GONE` (cancelled). Its frame holds the state number, parameters, result, every local alive across a pause, and a union of its callees' frames.
+- **State machines.** What `wave build` does. A function that waits becomes `step f(task *, void *frame)`, which returns `PAUSED`, `CALLS`, `DONE` or `GONE` (cancelled). One thread runs all tasks.
+- **Threads.** `wave build FILE --threads`, an option that the usage leaves out, for `tools/fuzz.py` and `tests/programs.rs`. Each task has a thread with an ordinary stack, and only the holder of a baton runs. It is simple enough to be believed, so the other is compared with it.
 
-Both sit on one runtime: same queue, scopes, timers and operations. They then differ only in how a pause is written, and that is what the comparison checks.
+Both sit on one runtime: same queue, scopes, timers and operations. The emitter walks the tree once and writes the same C for both. `src/emit/frames.rs` holds what differs: how a pause is written, how a function that waits is called, and what lies in a frame.
 
-`echo_loop` from `examples/echo.wave`, by hand, shortened from `echo.c`, where it runs:
+A loop that sleeps and then sends, as it is compiled (names shortened, one way out left out):
 
 ```c
-typedef struct {
-  int at, error;
-  conn *c;                 // `mut c`: points into the caller's frame, which never moves
-  string data;             // alive across the second await
-  union { net_read_f read; net_write_f write; } callee;
-} echo_loop_f;
+struct produce_frame {
+  int at, depth; wave_tx p0; int64_t p1; out_unit_closed ret;   // what a caller fills in and reads
+  int64_t i, end, r;                                            // what is needed after a pause
+  union { wave_wait wait; block_frame block; } callee;          // one at a time
+};
 
-static step echo_loop(task *t, echo_loop_f *f) {
+static step produce(task *t, void *frame_) {
+  produce_frame *frame = frame_;
   step s;
-  switch (f->at) {
-  case 0:
-    for (;;) {
-      f->callee.read = (net_read_f){0};
-      f->at = 1;
-  case 1:
-      if ((s = net_read(t, &f->callee.read, f->c, 4096)) == PAUSED) return PAUSED;
-      if (s == GONE) return GONE;                      // nothing is live here
-      if (f->callee.read.error) return f->error = f->callee.read.error, DONE;
-      f->data = f->callee.read.ok;
-      if (f->data.len == 0) { put(f->data.data); break; }
-      f->callee.write = (net_write_f){0};
-      f->at = 2;
-  case 2:
-      if ((s = net_write(t, &f->callee.write, f->c, f->data.data, f->data.len)) == PAUSED) return PAUSED;
-      put(f->data.data);                               // `data` is, so all three ways out free it
-      if (s == GONE) return GONE;
-      if (f->callee.write.error) return f->error = f->callee.write.error, DONE;
+  switch (frame->at) { case 1: goto resume1; case 2: goto resume2; }
+  for (frame->i = 0, frame->end = frame->p1; frame->i < frame->end; frame->i++) {
+    int64_t v = rem_i64(frame->i, 2, 0xc0000001e);              // needed before the pause only
+    ...
+    if ((s = wave_sleep(t, &frame->callee.wait, frame->r, 0xc0000000f)) == PAUSED) {
+      frame->at = 1;
+      return PAUSED;
+      resume1: s = wave_waited(&frame->callee.wait);
     }
+    t->gone = s == GONE;
+    if (UNLIKELY(t->gone)) { ...; goto leave; }                 // the same way out as in the other lowering
+    ...
+    frame->callee.block.at = 0; frame->callee.block.lent = slot;
+    resume2: ;
+    if ((s = block(t, &frame->callee.block)) <= CALLS) { frame->at = 2; return s; }
   }
-  return DONE;
+  leave: ;
+  return t->gone ? GONE : DONE;
 }
 ```
 
-Its frame is 128 bytes; the whole session with a deadline and a `defer` is 360, and a task adds 64 **[measured]**.
+- **Temporaries.** The walk already writes every call and every operation as a statement of its own and names each result, in the order in which Wave evaluates. So a pause always stands between two statements, and expressions need no pass that flattens them.
+- **What is alive.** There is no IR, and none was needed. Every variable of the C has a name of its own and is declared through one function, and every way through the text goes down the page, except for loops. So once a function is written, a pass over its text sees from where to where each variable is needed: to its last use, to the end of a loop that comes back to it, or to the end of its C scope if its address is taken. If a place to go on from lies in between, it moves into the frame; otherwise it stays a C local. Two of one type share a field if the one is over before the other begins.
+- **What that saves [measured].** All locals in the frame, over the programs in `tests/tasks/`: 114 KB. Only those that cross a pause: 78 KB. With shared fields: 74 KB. A `defer` that waits is written once for each way out, so there sharing saves up to 40%. Looking closer at addresses that are taken only for the length of a call would have saved another 3% and was left out.
+- **Going on.** `switch` and `goto` at the top, into blocks and loops alike. C allows that, since no array here has a length that is only known at run time.
+- **Cancelled.** `t->gone` is the one truth in both lowerings: set where a wait was cut off, off while cleanup runs, on again on the way out.
+- **Which functions wait.** Each copy decides for itself. `fn each(f: fn(i64)) needs { await f }` is a plain C function where the `f` it gets never pauses. An `access fn` or `iter fn` that does not wait has a second copy for blocks that do.
+- **Accessors.** The body of a `with` or `for` is a step function with a frame beside that of the accessor, which holds a pointer to it.
+- **Function values.** Whoever makes a function value lends room for one call of it, since only it knows the size, and says so in the value. If several tasks use the value at once, the others take their frames from the heap. A name in a call that is written `await box` lends nothing, because it may lead back to the function it is in.
+- **Deep chains.** Such a call, and each `await box`, has a `wave_box` in front of its frame. The task keeps a chain of them and `wave_drive` goes on in the innermost, so a chain of any depth takes no C stack, and coming back to it takes no longer than for the first call. Embedded frames are reached by calling down from there.
+- **Depth.** `depth` lies in the frame, so all three ways of running trap at the same call.
+- **C that waits** still blocks the thread, and so all tasks. Step 5 gives it a helper thread.
 
-What must change in the emitter **[read]**:
-
-- **There is no IR.** `emit.rs` writes C in one walk, though `SPEC.md`, "Compiler", says there is one. Two ways: build it, or add a pass that finds what is alive across each pause. I recommend the pass, and correcting the spec. If step 4 turns out to need more, that is the moment for an IR.
-- **Locals.** Temporaries (`v$27`, `(string[1]){…}`) are C locals. In a function that waits, one that crosses a pause moves into the frame. A first version may put all of them there and measure.
-- **Exits.** The existing clean-up code gets a third kind of exit, cancelled: like an error, but `catch` does not see it and `ensures` is not checked.
-- **`restrict`** must go from pointers kept in a frame.
-- **Accessors.** A `with` or `for` body is a separate C function today, called from inside the accessor. If the body waits, the accessor becomes a resumable frame inside the caller's.
-- **Closures.** For `needs { await f }`, whoever makes the closure lends the room for its frame, since only it knows the size.
-- **Depth.** `int64_t depth` becomes the task context. All three ways of running must count calls alike, or they trap at different depths.
-- **Statics.** `wave_live`, `wave_drops`, `wave_files` and `wave_seed` in `runtime.h` are shared by all threads. The baton hides this; `par for` does not.
-
-**Resuming.** Either call down again from the top, or keep the innermost frame and resume there. At 1 deep they cost the same (5 ns), at 8 it is 8 against 5 ns, at 64 it is 300 against 5 ns **[measured]**. Start from the top, which is simpler, and make `await box` a frame of its own that is resumed directly, so deep recursion stays linear.
+`tests/tasks/` runs in all three ways, and `tools/fuzz.py` compares them on random programs. Clang's address sanitizer runs there with `detect_stack_use_after_return`, which finds a pointer to a variable that should have been in the frame.
 
 ## 3. libratev
 
@@ -161,7 +157,7 @@ Tasks add 1 to 8% over the same thing by hand on libratev, which is inside the s
 
 ## 6. What stays unknown until built
 
-Frame sizes and compile time from the real emitter; the interpreter's speed with batons; anything on Linux (io_uring, epoll) or Windows; whether real programs need lent buffers; how many tasks the baton lowering can hold (macOS allows 4,096 threads in a process).
+The interpreter's speed with batons; anything on Linux (io_uring, epoll) or Windows; whether real programs need lent buffers.
 
 ## 7. Decisions for the owner
 

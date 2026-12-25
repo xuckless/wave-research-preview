@@ -69,7 +69,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
 | Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
-| Tasks mean the same as state machines and as one thread per task | One thread per task: tested on compiler output, against the interpreter and a model. State machines: tested on one program lowered to C by hand | `tools/fuzz.py` and `tests/tasks/`. `experiments/async/agree.c`: 2,000 seeds and 62,934 events with equal traces, on simulated time. No iterator or closure that waits is in it |
+| Tasks mean the same as state machines and as one thread per task | Tested on compiler output: both against the interpreter, on random programs and several orders, and against a model for part of them. Not proved | `tools/fuzz.py` and `tests/tasks/`, on simulated time. Iterators, `dyn` and function values that wait are only in the second. Real io is not compared |
 | Tasks add little to the cost of io | Measured on hand-written C | 1 to 8% on a round trip of up to 4 KB, next to the same by hand on libratev, which is inside the spread; 5 to 6 ns for a wait that another task ends (`experiments/async`, Apple M2 Pro) |
 | Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
 
@@ -1500,7 +1500,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
 | Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
 | Does development need a backend of its own, beside C? | Time an unoptimised rebuild of the compiler in 0.9. If it takes over a second with the work split across cores and only the changed parts compiled, prototype one for ARM64 |
-| How large do task frames get? | Bounded by the overlay rule and reported per function. By hand, a session of the echo server with a deadline and a `defer` takes 360 bytes, and a task adds 64. What the compiler reaches is not known yet |
+| How large do task frames get? | Bounded by the overlay rule and reported per function. On one Mac, a task that waits once takes 224 bytes, 112 of them the task itself. A consumer with a loop and a `defer` that waits takes 256, and its caller's frame comes on top. What a real server needs is not known yet |
 | Do the tasks of a nursery run on several cores? | No. Only `par for` does, and `await par for` when its body waits |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
 | Which effect does using an open file or socket need? | Only `suspend`, since the parameter shows it. In `examples/echo.wave` this leaves `io.net.listen` on the two functions that do listen |

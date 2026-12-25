@@ -2,8 +2,9 @@
 //
 // Every task belongs to one thread's `wave_tasks`, and one of them runs at a time. The first part is the scheduler: turns,
 // scopes, timers, nurseries, signals and channels. It knows nothing of how a task pauses. An operation answers
-// PAUSED when the task has to let others go first, and `wave_waited` says later how that ended. The last part is one way
-// to pause: a thread for each task, of which only the holder of the baton runs. State machines are another.
+// PAUSED when the task has to let others go first, and `wave_waited` says later how that ended. The last parts are the two
+// ways to pause: state machines, which is what programs get, and a thread for each task, of which only the holder of the
+// baton runs, to compare them with.
 //
 // Like everything in runtime.h, a value of all zero bytes is one that has not begun and owns nothing.
 #include <stddef.h>
