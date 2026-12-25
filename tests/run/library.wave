@@ -221,3 +221,19 @@ test "text from bytes" {
     assert string.from_bytes(b) == some("a\u{e9}\u{1f600}")
     assert string.from_bytes(b[0..2]) == none and string.from_bytes([0xff]) == none and string.from_bytes([0xed, 0xa0, 0x80]) == none
 }
+
+test "secrets are compared whole" {
+    // Eight bytes are compared at a time, and the rest one by one.
+    for n in 0..20 {
+        let a = repeat("s", n)
+        assert same_bytes(bytes(a), bytes(repeat("s", n))) and not same_bytes(bytes(a), bytes(repeat("s", n + 1)))
+        for i in 0..n {
+            let b = "{repeat("s", i)}t{repeat("s", n - i - 1)}"
+            assert not same_bytes(bytes(a), bytes(b)) and same_bytes(bytes(b), bytes(copy b))
+        }
+    }
+    // Two differences do not cancel each other.
+    let one: array[u8, 2] = [1, 2]
+    let other: array[u8, 2] = [2, 1]
+    assert not same_bytes(one, other) and same_bytes(bytes(blob.new(one)), one)
+}

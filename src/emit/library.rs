@@ -54,6 +54,7 @@ const ROWS: &[Row] = &[
     ("slice", "split", Any, "if (UNLIKELY($1 < 0 || $1 > $0.len)) wave_trap($at, \"%lld does not split a length of %lld\", (long long)$1, (long long)$0.len); \
         $r = ($R){{$0.data, $1}, {$0.data + $1, $0.len - $1}};"),
     ("slice", "chunks", Any, "if (UNLIKELY($1 <= 0)) wave_trap($at, \"chunks of %lld\", (long long)$1); $r = ($R){$0, $1};"),
+    ("slice", "same_bytes", Any, "wave_same_bytes($0.data, $0.len, $1.data, $1.len)"),
     ("slice", "join", Any, "str_join($0.data, $0.len, $1)"),
     ("items", "collect", Any, "$r.data = (void *)wave_nowhere; $V $t = $0; for (str $t_piece; next_piece(&$t, &$t_piece);) $R_push(&$r, string_copy($t_piece));"),
     ("buf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `buf` cannot hold %lld values\", (long long)$0); \

@@ -250,6 +250,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("slice", "count") => whole(cx.items(&args[0]).iter().filter(|v| cx.order(v, &args[1]).is_eq()).count() as i128),
+        ("slice", "same_bytes") => {
+            let (a, b) = (cx.items(&args[0]), cx.items(&args[1]));
+            Value::Bool(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| index_of(x) == index_of(y)))
+        }
         ("slice", "sum") => {
             let items = cx.items(&args[0]);
             cx.add_up(items.first(), items.iter().map(|v| Ok(v.clone())), e)?

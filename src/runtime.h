@@ -507,6 +507,25 @@ static bool parse_i64(str s, int64_t *out) {
   return true;
 }
 
+/// Takes a time that depends on the lengths alone. For all that Clang knows, the empty `asm` reads and changes `differ`, so
+/// no round can be left out, and none can end the loop.
+static bool wave_same_bytes(const uint8_t *a, int64_t n, const uint8_t *b, int64_t m) {
+  if (n != m) return false;
+  uint64_t differ = 0;
+  int64_t i = 0;
+  for (; n - i >= 8; i += 8) {
+    uint64_t x, y;
+    memcpy(&x, a + i, 8);
+    memcpy(&y, b + i, 8);
+    differ |= x ^ y;
+    __asm__ volatile("" : "+r"(differ));
+  }
+  for (; i < n; i++) {
+    differ |= a[i] ^ b[i];
+    __asm__ volatile("" : "+r"(differ));
+  }
+  return !differ;
+}
 static inline bool str_starts_with(str s, str what) {
   return s.len >= what.len && (!what.len || memcmp(s.data, what.data, (size_t)what.len) == 0);
 }
