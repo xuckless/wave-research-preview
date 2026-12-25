@@ -440,6 +440,16 @@ static void wave_io_look(wave_tasks *x, int64_t patience) {
   pthread_mutex_unlock(&x->io.lock);
 }
 
+/// `net`, `fs`, waiting C and the threads of an `await par for` all need it, so none of them is blamed.
+COLD static void wave_no_driver(int error) {
+  const char *why = "for a reason that it does not name";
+  switch (error) {
+#define WAVE_WHY(name, value) case value: why = strerror(name); break;
+    RATEV_ERRORS(WAVE_WHY)
+#undef WAVE_WHY
+  }
+  wave_trap(0, "the system refused what tasks need to wait for files, sockets and other threads: %s%s", why, error == RATEV_EMFILE ? ". `ulimit -n` says how many this program may have open, and can allow more" : "");
+}
 static void wave_io_open(wave_tasks *x) {
   if (x->clock == VIRTUAL) return;
   pthread_mutex_init(&x->io.lock, NULL);
@@ -450,7 +460,7 @@ static void wave_io_open(wave_tasks *x) {
   // Whoever started that thread goes on without it.
   if (x->number && x->io.driver < 0) return;
 #endif
-  if (x->io.driver < 0) wave_trap(0, "the driver of `net` did not start: %lld", (long long)-x->io.driver);
+  if (x->io.driver < 0) wave_no_driver((int)-x->io.driver);
   pthread_mutex_lock(&wave_helpers.lock);
   wave_helpers.homes[WAVE_NUMBER(x)].driver = x->io.driver;
   pthread_mutex_unlock(&wave_helpers.lock);
