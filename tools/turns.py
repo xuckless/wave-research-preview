@@ -7,6 +7,7 @@ import random
 
 HEAD = """import channel
 import clock
+import net
 import signal
 import term
 
@@ -23,15 +24,49 @@ fn send(name: str, tx: sender[i64], d: i64, uses: bool) fails closed needs { sus
 
 fn with_slot(slot: move channel.slot[i64], uses: bool) needs { par } { if uses { put(move slot, 7) } else { _ = move slot } }
 
+fn told(name: str, data: slice[u8]) needs { io.term, alloc } {
+    var sum = 0
+    for b in data { sum = (sum * 31 + i64(b)) % 1_000_003 }
+    term.print("{name} {len(data)} {sum}")
+}
+
+fn read(name: str, c: mut conn, most: i64) needs { suspend, io, alloc } {
+    match move catch await net.read(mut c, most) {
+        ok(data) => { told(name, data) },
+        err(e) => { term.print("{name} {e}") },
+    }
+}
+
+fn read_all(name: str, c: mut conn) needs { suspend, io, alloc } {
+    match move catch await net.read_all(mut c) {
+        ok(text) => { told(name, bytes(text)) },
+        err(e) => { term.print("{name} {e}") },
+    }
+}
+
+fn write(name: str, c: mut conn, times: i64) needs { suspend, io, alloc } {
+    await net.write(mut c, bytes(repeat("0123456789abc", times))) catch e {
+        term.print("{name} {e}")
+        return
+    }
+    term.print("{name} wrote")
+}
+
 """
 ERRORS = ["one", "two", "three"]
 TIMES = [-1, 0, 1, 1, 2, 2, 3, 5]
 LEAVES = ("fail", "return", "break", "continue")
+# How often 13 bytes are sent at once, and how many are asked for. One direction has room for 65,536.
+SENT = [0, 1, 1, 2, 3, 20, 5000, 6000]
+ASKED = [1, 7, 30, 100, 100_000]
+# Two that several want, one that nobody has, and the first two that a port 0 is given.
+PORTS = [0, 0, 1, 1, 2]
+CALLED = [1, 1, 2, 3, 49152, 49152, 49153]
 
 
 def inside(s):
     """The blocks directly inside a statement."""
-    return {"loop": s[2:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4]}.get(s[0], ())
+    return {"loop": s[2:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:]}.get(s[0], ())
 
 
 def fails(block, name=None):
@@ -42,6 +77,8 @@ def fails(block, name=None):
             if fails(s[4]) if s[4] is not None else can_fail(s): return True
         elif s[0] == "spawn":
             if name == s[1] and fails(s[3]) or name and fails(s[3], name): return True
+        elif s[0] == "serve":
+            if name == s[4] and fails(s[5]) or name and fails(s[5], name): return True
         elif any(fails(b, name) for b in inside(s)): return True
     return False
 
@@ -54,9 +91,11 @@ def can_fail(s):
 class Program:
     def __init__(self, seed):
         self.r, self.count = random.Random(seed), 0
+        self.net = self.r.random() < 0.5
         self.body = self.channels(self.r.randrange(1, 4))
         seen = [v for s in self.body for v in ([("tx", s[1]), ("rx", s[2])] if s[0] == "chan" else [s])]
         rest = self.block(seen, 6, [], {"fail", "return"}, 0)
+        if self.net: rest = self.network(seen) + rest
         # Most of them get stuck somewhere, which a deadline turns into a cancellation.
         self.body += [("nursery", self.name("n"), 40, rest, [])] if self.r.random() < 0.7 else rest
         self.lines = []
@@ -74,6 +113,34 @@ class Program:
     def channels(self, n):
         return [self.r.choice([("chan", self.name("tx"), self.name("rx"), self.r.randrange(1, 4)), ("signal", self.name("s"))]) for _ in range(n)]
 
+    def network(self, seen):
+        """Some who listen and some who call them."""
+        n, outer, tasks = self.name("n"), list(seen), []
+        for _ in range(self.r.randrange(1, 3)):
+            l, inner = self.name("l"), self.name("n")
+            rounds = [self.serve(l, inner, seen) for _ in range(self.r.randrange(1, 3))]
+            some = self.block([*seen, ("listener", l)], 2, [(inner, list(seen))], {"break", "continue"}, 2) if self.r.random() < 0.3 else []
+            serving = ("nursery", inner, None, [("loop", self.r.randrange(1, 4), some + rounds)], None)
+            if can_fail(serving): serving = (*serving[:4], [])
+            tasks.append(("spawn", n, [], [("listen", self.name("listen "), l, self.r.choice(PORTS), [serving])], ()))
+        for _ in range(self.r.randrange(1, 5)):
+            wait = [("sleep", self.r.choice(TIMES))] if self.r.random() < 0.5 else []
+            tasks.append(("spawn", n, [], wait + [self.connect(seen, 1)], ()))
+        s = ("nursery", n, self.r.choice([None, 3, 8, 20]), self.r.sample(tasks, len(tasks)) if self.r.random() < 0.3 else tasks, None)
+        return [(*s[:4], self.block(outer, 1, [], {"fail"}, 2)) if can_fail(s) else s]
+
+    def connect(self, seen, depth):
+        c = self.name("c")
+        return ("connect", self.name("connect "), c, self.r.choice(CALLED), self.talk(c, seen, depth))
+
+    def serve(self, l, n, seen):
+        c = self.name("c")
+        return ("serve", self.name("serve "), l, c, n, self.talk(c, seen, 2))
+
+    def talk(self, c, seen, depth):
+        """A block in which `c` is a connection. A task inside cannot have it too."""
+        return self.block([*(v for v in seen if v[0] not in ("conn", "listener")), ("conn", c)], 6, [], {"return"}, depth + 1)
+
     def block(self, seen, size, open, ways, depth, deferred=False):
         """`seen` is what may be used, by kind, `open` the nurseries, and `ways` those in which it may be left early."""
         seen, out, last, own = list(seen), [], [], []  # `own` is what may be moved from here
@@ -81,9 +148,10 @@ class Program:
             found = [v[at] for v in seen if v[0] == kind]
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
-            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave"],
-                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways))])[0]
-            tx, rx, sig = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1)
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "read", "read_all", "write", "listen", "connect", "accept", "serve"],
+                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
+                                   *([30, 2, 30] if any_of("conn", 1) else [0] * 3), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2)])[0]
+            tx, rx, sig, c, l = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1), any_of("conn", 1), any_of("listener", 1)
             small = (size + 1) // 2
             if kind == "say": out.append(("say", self.name("say ")))
             elif kind == "sleep":
@@ -133,6 +201,17 @@ class Program:
                 gives = [x for x in own if self.r.random() < 0.3]
                 own, seen = [x for x in own if x not in gives], [x for x in seen if x not in gives]
                 out.append(self.spawn(n, [x for x in theirs if x not in gives], seen, small + 1, depth, gives))
+            elif kind == "read": out.append(("read", self.name("read "), c, self.r.choice(ASKED)))
+            elif kind == "read_all": out.append(("read_all", self.name("read_all "), c))
+            elif kind == "write": out.append(("write", self.name("write "), c, self.r.choice(SENT)))
+            elif kind == "listen":
+                l = self.name("l")
+                out.append(("listen", self.name("listen "), l, self.r.choice(PORTS), self.block([*seen, ("listener", l)], small, open, ways, depth + 1, deferred)))
+            elif kind == "connect": out.append(self.connect(seen, depth))
+            elif kind == "accept":
+                c = self.name("c")
+                out.append(("accept", self.name("accept "), l, c, self.talk(c, seen, depth)))
+            elif kind == "serve": out.append(self.serve(l, open[-1][0], open[-1][1]))
             elif kind == "leave":
                 out.append((self.r.choice(sorted(ways)), self.r.choice(ERRORS)))
                 return out if not last else out[:-1] + last
@@ -140,6 +219,7 @@ class Program:
 
     def spawn(self, n, theirs, seen, size, depth, gives=()):
         """A task, which sometimes gets a sender of its own, and all that its parent `gives` away."""
+        theirs, seen = ([v for v in some if v[0] not in ("conn", "listener")] for some in (theirs, seen))
         takes = [(self.name("tx"), v[1]) for v in seen if v[0] == "tx" and self.r.random() < 0.2]
         return ("spawn", n, takes, self.block([*theirs, *(("tx", x) for x, _ in takes), *gives], size, [], {"fail", "return"}, depth + 2), gives)
 
@@ -170,6 +250,23 @@ class Program:
                 x = self.name("x")
                 put(f"await drain(move {s[2]}, fn({x}: move i64) {{\n{pad}    {pause}term.print(\"{s[1]} {{{x}}}\")\n{pad}}})")
                 put(f'term.print("{s[1]} done")')
+            elif kind == "read": put(f'await read("{s[1]}", mut {s[2]}, {s[3]})')
+            elif kind == "read_all": put(f'await read_all("{s[1]}", mut {s[2]})')
+            elif kind == "write": put(f'await write("{s[1]}", mut {s[2]}, {s[3]})')
+            elif kind in ("listen", "connect", "accept", "serve"):
+                call = f'accept(mut {s[2]})' if kind in ("accept", "serve") else f'{kind}("localhost:{s[3]}")'
+                x, new, e = s[2] if kind in ("listen", "connect") else s[3], self.name("new"), self.name("e")
+                put(f"match move catch await net.{call} {{")
+                put(f"    ok({new}) => {{")
+                put(f'        term.print("{s[1]} done")')
+                at = depth + 2
+                if kind == "serve": self.lines.append("    " * at + f"spawn({s[4]}, fn[move {new}]() {{"); at += 1
+                self.lines += ["    " * at + f"var {x} = move {new}", "    " * at + f"defer await net.close(move {x})"]
+                self.write(s[-1], at)
+                if kind == "serve": self.lines.append("    " * (at - 1) + "})")
+                put("    },")
+                put(f'    err({e}) => {{ term.print("{s[1]} {{{e}}}") }},')
+                put("}")
             elif kind == "fail": put(f"fail {s[1]}")
             elif kind in LEAVES: put(kind)
             elif kind == "loop": braces(f"for {self.name('_i')} in 0..{s[1]}", s[2])
@@ -226,9 +323,19 @@ class Channel:
     def __init__(self, room): self.room, self.items, self.senders, self.slots, self.shut, self.gone, self.getting, self.asking, self.draining = room, [], 1, 0, False, False, [], [], None
 
 
+class End:
+    """One end of a connection, and what is on its way there."""
+    def __init__(self): self.other, self.unread, self.closed, self.cut = None, b"", False, False
+
+    def close(self):
+        self.closed = True
+        if self.unread: self.other.cut, self.other.unread = True, b""
+
+
 class Run:
     def __init__(self, body, seed):
         self.body, self.draw = body, Draw(seed) if seed else None
+        self.asked, self.listening, self.port = [], {}, 49151
         self.said, self.tasks, self.ready, self.clock, self.alarms, self.age, self.turns = [], [], [], 0, [], 0, 0
 
     def all(self):
@@ -246,9 +353,12 @@ class Run:
             while True:
                 if self.turns >= 64: self.look()
                 while not self.ready:
+                    if self.goes_on():
+                        self.ring()
+                        continue
                     if not self.alarms: raise Trap("deadlock: no task can go on, and nothing is left that could wake one")
                     self.clock = max(self.clock, min(self.alarms, key=lambda a: a[:2])[0])
-                    self.look()
+                    self.ring()
                 task = self.ready.pop(self.draw.below(len(self.ready)) if self.draw and self.ready[1:] else 0)
                 self.turns += 1
                 try: next(task.steps)
@@ -260,6 +370,10 @@ class Run:
     # ---- time, and being called back
 
     def look(self):
+        self.goes_on()
+        self.ring()
+
+    def ring(self):
         self.turns = 0
         while due := [a for a in self.alarms if a[0] <= self.clock]:
             alarm = min(due, key=lambda a: a[:2])
@@ -329,6 +443,76 @@ class Run:
             self.look()
             self.wake(me)
             yield
+
+    # ---- the network
+
+    def goes_on(self):
+        """Tries each operation once. It gives nothing if it cannot go on, a part of what it did, or its result."""
+        any = False
+        for task in list(self.asked):
+            got = task.op()
+            any = any or got is not None
+            if isinstance(got, tuple):
+                self.asked.remove(task)
+                self.wake(task, got[0])
+        return any
+
+    def ask(self, me, op):
+        self.begins(me)
+        me.op = op
+        return (yield from self.wait(me, self.asked))
+
+    def part(self, n): return n - self.draw.below(n) if self.draw and n > 1 else n
+
+    def listen(self, port):
+        def op():
+            nonlocal port
+            if port == 0:
+                port = self.port = self.port + 1
+            if port in self.listening: return "in_use",
+            self.listening[port] = []
+            return port,
+        return op
+
+    def connect(self, port):
+        def op():
+            if port not in self.listening: return "refused",
+            near, far = End(), End()
+            near.other, far.other = far, near
+            self.listening[port].append(far)
+            return near,
+        return op
+
+    def read(self, c, most):
+        def op():
+            if c.cut: return "disconnected",
+            if c.unread:
+                n = self.part(min(len(c.unread), most))
+                got, c.unread = c.unread[:n], c.unread[n:]
+                return got,
+            if c.other.closed: return b"",
+        return op
+
+    def read_all(self, c):
+        some, got = self.read(c, 65536), b""
+        def op():
+            nonlocal got
+            new = some()
+            if new in (None, ("disconnected",)): return new
+            got += new[0]
+            return "more" if new[0] else (got,)
+        return op
+
+    def write(self, c, data):
+        def op():
+            nonlocal data
+            if data:
+                if c.cut or c.other.closed: return "disconnected",
+                n = self.part(min(len(data), 65536 - len(c.other.unread)))
+                if not n: return None
+                c.other.unread, data = c.other.unread + data[:n], data[n:]
+            return "more" if data else ("wrote",)
+        return op
 
     # ---- channels
 
@@ -463,6 +647,30 @@ class Run:
                     if e.kind != "continue": raise
         elif kind == "defer": later.append(s[1:])
         elif kind == "spawn": self.spawn(s, env)
+        elif kind in ("read", "read_all", "write"):
+            got = yield from self.ask(me, {"read": self.read, "read_all": self.read_all, "write": self.write}[kind](env[s[2]], *({"read": s[3:], "write": [b"0123456789abc" * s[3]] if s[3:] else []}.get(kind, []))))
+            if isinstance(got, bytes):
+                sum = 0
+                for b in got: sum = (sum * 31 + b) % 1_000_003
+                got = f"{len(got)} {sum}"
+            self.said.append(f"{s[1]} {got}")
+        elif kind in ("listen", "connect", "accept", "serve"):
+            if kind in ("listen", "connect"): op, x = getattr(self, kind)(s[3]), s[2]
+            else: op, x = (lambda waiting=self.listening[env[s[2]]]: (waiting.pop(0),) if waiting else None), s[3]
+            new = yield from self.ask(me, op)
+            self.said.append(f"{s[1]} {new if isinstance(new, str) else 'done'}")
+            if isinstance(new, str): return
+            # It is closed as by a `defer` at the start of the block.
+            body = [("close", x), *s[-1]]
+            if kind == "serve": self.spawn(("spawn", s[4], [], body, []), {**env, x: new})
+            else: yield from self.block(body, {**env, x: new}, me, [])
+        elif kind == "close": later.append((False, [("closes", s[1])]))
+        elif kind == "closes":
+            it = env[s[1]]
+            if isinstance(it, End): it.close()
+            else:
+                for c in self.listening.pop(it): c.other.cut, c.other.unread, c.closed = True, b"", True
+            yield from self.happened(me)
         elif kind == "nursery": yield from self.nursery(s, env, me)
 
     def sleep(self, d, me):
