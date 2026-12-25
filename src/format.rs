@@ -174,7 +174,7 @@ fn bodies(file: &File) -> Vec<usize> {
 /// The tokens with what stands between them. A comma behind the last thing in a list is left out: its layout says whether it has one.
 fn pieces<'a>(src: &'a str, toks: &'a [Token], lists: &[usize]) -> Vec<Piece<'a>> {
     let mut out = Vec::new();
-    let (mut done, mut starts) = (0, false);
+    let (mut done, mut starts) = (0, true);
     let mut rest = toks.iter().filter(|t| t.tok != Tok::Newline).skip(1);
     for t in toks {
         if t.tok == Tok::Newline {
