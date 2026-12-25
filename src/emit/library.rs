@@ -485,7 +485,11 @@ impl Emit<'_> {
         self.instances.insert(key, name.clone());
         let Some((unsigned, flip)) = by.is_none().then(|| whole_number(ty)).flatten() else { return name };
         let numbers = self.name("sort");
-        self.methods.push_str(&format!("WAVE_SORT_NUMBERS({numbers}, {c}, {unsigned}, {flip}, {name})\n"));
+        let (takes, gives) = if tasks { ("task *t, ", "t, ") } else { ("", "") };
+        self.methods.push_str(&format!(
+            "WAVE_SORT_NUMBERS(long_{numbers}, {c}, {unsigned}, {flip})\n\
+             static void {numbers}({c} *v, int64_t n, char f, {takes}int64_t depth) {{ if (!long_{numbers}(v, n)) {name}(v, n, f, {gives}depth); }}\n"
+        ));
         self.instances.insert(format!("sort {ty:?} {by:?}"), numbers.clone());
         numbers
     }

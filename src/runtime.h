@@ -1025,15 +1025,15 @@ static inline uint64_t hash_text(uint64_t h, str s) {
   }
 
 /// Whole numbers in their own order, by eight bits at a time from the lowest. Bits that all have in common cost nothing.
-/// SHORTER sorts the lists for which that is too much to begin with. FLIP is the sign, which would put -1 above 1.
-#define WAVE_SORT_NUMBERS(NAME, T, U, FLIP, SHORTER) \
-  static void NAME(T *v, int64_t n, char f, int64_t depth) { \
-    if (n < 400) { SHORTER(v, n, f, depth); return; } \
+/// False for a short list, for which that is too much to begin with. FLIP is the sign, which would put -1 above 1.
+#define WAVE_SORT_NUMBERS(NAME, T, U, FLIP) \
+  static bool NAME(T *v, int64_t n) { \
+    if (n < 400) return false; \
     int64_t rises = 1, falls = 1; \
     while (rises < n && v[rises - 1] <= v[rises]) rises++; \
-    if (rises == n) return; \
+    if (rises == n) return true; \
     while (falls < n && v[falls] < v[falls - 1]) falls++; \
-    if (falls == n) { for (int64_t i = 0, j = n - 1; i < j; i++, j--) { T x = v[i]; v[i] = v[j]; v[j] = x; } return; } \
+    if (falls == n) { for (int64_t i = 0, j = n - 1; i < j; i++, j--) { T x = v[i]; v[i] = v[j]; v[j] = x; } return true; } \
     T *room = wave_alloc(n, sizeof(T)), *from = v, *to = room; \
     int64_t (*counts)[256] = wave_alloc(sizeof(T), sizeof *counts); \
     memset(counts, 0, sizeof(T) * sizeof *counts); \
@@ -1047,6 +1047,7 @@ static inline uint64_t hash_text(uint64_t h, str s) {
     } \
     if (from != v) memcpy(v, from, (size_t)n * sizeof(T)); \
     wave_free(counts, sizeof(T), sizeof *counts), wave_free(room, n, sizeof(T)); \
+    return true; \
   }
 
 // ---- pools

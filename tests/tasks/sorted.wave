@@ -1,0 +1,20 @@
+// Numbers are sorted by their digits once there are enough of them, also where every function is handed the task it runs in.
+import clock
+import term
+
+fn mixed(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    for i in 0..n { push(mut v, (i * 7919) % n - n / 2) }
+    move v
+}
+
+fn main() needs { suspend, io.clock, io.term, alloc } {
+    await clock.sleep(ms(1))
+    for n in [5, 399, 400, 3001] {
+        var v = mixed(n)
+        sort(mut v)
+        var right = true
+        for i in 0..n { right = right and v[i] == i - n / 2 }
+        term.print("{n} {right}")
+    }
+}

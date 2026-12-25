@@ -552,6 +552,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par_inner", &[], "120\n", 0),
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),
     ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", 0),
+    ("tests/tasks/sorted", &[], "5 true\n399 true\n400 true\n3001 true\n", 0),
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
     ("examples/calc", &["2 + 3 * (4 - 1)"], "11\n", 0),
     ("examples/calc", &["-(8 / 2) - -1"], "-3\n", 0),
