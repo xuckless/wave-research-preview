@@ -1,0 +1,289 @@
+// Every task here is cancelled in the middle of something, one millisecond later each time, and says what it still does.
+import channel
+import clock
+import fs
+import term
+
+type bad = enum { seven(string), odd } derives eq, show
+type held = linear struct { name: string }
+
+fn hold(name: str) -> held needs { alloc, io.term } {
+    term.print("  + {name}")
+    held(name: copy name)
+}
+
+fn let_go(h: move held) needs { io.term, alloc } {
+    let held(name) = move h
+    term.print("  - {name}")
+}
+
+fn slow(name: str, d: i64) -> string fails bad needs { suspend, io.clock, alloc, io.term } {
+    defer term.print("  {name} left")
+    errdefer term.print("  {name} without a result")
+    let kept = "{name}!"
+    await clock.sleep(ms(d))
+    if name == "seven" { fail seven("{kept} fails") }
+    kept
+}
+
+fn three(a: move string, b: move array[string, 2], c: string) -> string needs { alloc } { "{a} {b[0]} {b[1]} {c}" }
+
+// What is already made for a call is dropped once.
+fn in_a_call() -> string fails bad needs { suspend, io.clock, alloc, io.term } {
+    let first = try await slow("a", 1)
+    three("{first}?", ["x", "y{first}"], try await slow("b", 2))
+}
+
+fn in_a_field() -> string fails bad needs { suspend, io.clock, alloc, io.term } {
+    let every = [try await slow("c", 1), try await slow("d", 1), "{try await slow("e", 1)}."]
+    "{every}"
+}
+
+// The rest of an `access fn` runs however its block ends.
+access fn opened(name: string) -> string from name fails bad needs { suspend, io.clock, alloc, io.term } {
+    let mine = try await slow(name, 1)
+    defer term.print("  {name} shut")
+    yield name
+    term.print("  after {name} and {mine}")
+}
+
+fn in_a_with() -> i64 fails bad needs { suspend, io.clock, alloc, io.term } {
+    let name = "door"
+    with x = try await opened(name) {
+        let y = "{x}{x}"
+        with z = try await opened(y) {
+            await clock.sleep(ms(1))
+            if len(z) > 3 { return len(z) }
+        }
+    }
+    0
+}
+
+iter fn numbers(n: i64) -> i64 needs { suspend, io.clock, alloc, io.term } {
+    let text = "numbers to {n}"
+    defer term.print("  {text} end")
+    for i in 0..n {
+        await clock.sleep(ms(1))
+        yield i
+    }
+}
+
+fn in_a_loop() -> i64 needs { suspend, io.clock, alloc, io.term } {
+    var sum = 0
+    for i in await numbers(9) {
+        let text = "round {i}"
+        defer term.print("  {text}")
+        if i == 1 { continue }
+        if i == 4 { break }
+        await clock.sleep(ms(1))
+        sum += i + len(text)
+    }
+    sum
+}
+
+fn twice(f: fn(i64) -> string) -> string needs { await f, alloc } { "{await f(1)} {await f(2)}" }
+
+fn in_closures() -> string needs { suspend, io.clock, alloc, io.term } {
+    let a = "outer"
+    await twice(fn(n: i64) {
+        let b = "{a}{n}"
+        await twice(fn(m: i64) {
+            let c = "{b}{m}"
+            defer term.print("  {c}")
+            await clock.sleep(ms(1))
+            copy c
+        })
+    })
+}
+
+fn in_a_catch(log: mut string) -> i64 needs { suspend, io.clock, alloc, io.term } {
+    let h = hold("caught")
+    defer let_go(move h)
+    let n = await slow("seven", 1) catch e {
+        let text = "{e}"
+        append(mut log, text)
+        await clock.sleep(ms(2))
+        append(mut log, "!")
+        "none"
+    }
+    len(n)
+}
+
+// Its cleanup takes a while, and nothing outside ends that.
+fn with_cleanup(fails_too: bool) -> held fails bad needs { suspend, io.clock, alloc, io.term } {
+    let h = hold("linear")
+    errdefer let_go(move h)
+    defer {
+        term.print("  cleans")
+        await clock.sleep(ms(2))
+        await nursery n {
+            spawn(n, fn() { await clock.sleep(ms(1)) })
+            term.print("  cleans more")
+        }
+        term.print("  is clean")
+    }
+    await clock.sleep(ms(2))
+    if fails_too { fail odd }
+    move h
+}
+
+interface waits { fn go(s: self, n: i64) -> string needs { suspend, io.clock, alloc } }
+type one = struct { name: string } derives eq
+type other = struct { by: i64 } derives eq
+impl waits for one {
+    fn go(s: one, n: i64) -> string needs { suspend, io.clock, alloc } {
+        let mine = "{s.name}{n}"
+        await clock.sleep(ms(n))
+        mine
+    }
+}
+impl waits for other {
+    fn go(s: other, n: i64) -> string needs { suspend, io.clock, alloc } {
+        await clock.sleep(ms(n * s.by))
+        "other {n}"
+    }
+}
+
+fn generic[t: waits](x: t) -> string needs { suspend, io.clock, alloc } {
+    let before = "before"
+    let got = await go(x, 1)
+    "{before} {got}"
+}
+
+fn in_generics() -> string needs { suspend, io.clock, alloc } { "{await generic(one(name: "one"))} {await generic(other(by: 2))}" }
+
+fn in_a_dyn() -> string needs { suspend, io.clock, alloc } {
+    let every = [dyn[waits](one(name: "boxed")), dyn[waits](other(by: 2))]
+    var out = ""
+    for d in every { append(mut out, await box go(d, 1)) }
+    out
+}
+
+fn down(n: i64, d: i64) -> i64 needs { suspend, io.clock, alloc } {
+    let text = "{n}"
+    if n == 0 {
+        await clock.sleep(ms(d))
+        return 0
+    }
+    len(text) + await box down(n - 1, d)
+}
+
+// Ways out of a nursery that something else overtakes.
+fn out_of_a_nursery(how: i64) -> string fails bad needs { suspend, io.clock, alloc, io.term } {
+    let around = "around"
+    errdefer term.print("  {around}")
+    for round in 0..2 {
+        let text = "round {round}"
+        let got = await nursery n {
+            spawn(n, fn[move text]() {
+                defer term.print("  task in {text}")
+                await clock.sleep(ms(2))
+                if how == 3 { fail seven(copy text) }
+            })
+            if how == 0 { return "returned {round}" }
+            if how == 1 { continue }
+            if how == 2 { break }
+            "{around} {round}"
+        } catch e { "caught {e}" }
+        term.print("  {got}")
+    }
+    "at the end"
+}
+
+fn collect(rx: receiver[i64]) -> i64 needs { suspend } {
+    var sum = 0
+    while true {
+        match await recv(rx) {
+            some(n) => { sum += n },
+            none => { break },
+        }
+    }
+    sum
+}
+
+fn in_channels() -> i64 fails closed needs { suspend, io.clock, par, alloc, io.term } {
+    let channel(tx, rx) = channel.new[i64](1)
+    defer term.print("  channel done")
+    var sum = 0
+    try await nursery n {
+        spawn(n, fn[mut sum]() { sum = await collect(rx) })
+        spawn(n, fn[move tx]() {
+            for i in 0..3 {
+                with slot = try await reserve(tx) {
+                    await clock.sleep(ms(1))
+                    put(move slot, i)
+                }
+            }
+        })
+    }
+    sum
+}
+
+// An operation on a file is done at once, and still gives the others a turn.
+fn in_files(rounds: mut i64) fails bad needs { suspend, io.fs.read, io.clock, alloc } {
+    try await nursery n {
+        spawn(n, fn[mut rounds]() {
+            let text = "no such file"
+            while true {
+                assert is_missing(catch await fs.size(text))
+                rounds += 1
+            }
+        })
+        spawn(n, fn() {
+            for _ in 0..3 { await clock.sleep(ms(0)) }
+            fail odd
+        })
+    }
+}
+
+fn is_missing(got: result[i64, fs_err]) -> bool needs {} {
+    match got {
+        err(not_found) => true,
+        _ => false,
+    }
+}
+
+// Whoever is cancelled has no result to promise anything about.
+fn promised(log: mut string) -> i64 needs { suspend, io.clock, alloc }
+    requires len(log) == 0
+    ensures result == 5 and len(log) == 4
+{
+    defer append(mut log, "!")
+    await clock.sleep(ms(2))
+    append(mut log, "abc")
+    5
+}
+
+fn after(k: i64, what: str, got: string) needs { alloc, io.term } { term.print("{what} for {k} ms: {got}") }
+
+fn main() needs { suspend, io, par, alloc } {
+    var rounds = 0
+    let files = catch await in_files(mut rounds)
+    after(0, "files", "{files} {rounds}")
+    for k in 1..5 {
+        after(k, "call", "{catch await nursery n within ms(k) { try await in_a_call() }}")
+        after(k, "field", "{catch await nursery n within ms(k) { try await in_a_field() }}")
+        after(k, "with", "{catch await nursery n within ms(k) { try await in_a_with() }}")
+        after(k * 2, "loop", "{catch await nursery n within ms(k * 2) { await in_a_loop() }}")
+        after(k, "closures", "{catch await nursery n within ms(k) { await in_closures() }}")
+        after(k, "generics", "{catch await nursery n within ms(k) { await in_generics() }}")
+        after(k, "dyn", "{catch await nursery n within ms(k) { await in_a_dyn() }}")
+        after(k, "deep", "{catch await nursery n within ms(k) { await box down(9900, 2) }}")
+        after(k, "channels", "{catch await nursery n within ms(k) { try await in_channels() }}")
+        var kept = ""
+        after(k, "promise", "{catch await nursery n within ms(k) { await promised(mut kept) }}")
+        term.print("{kept}")
+        var log = ""
+        let caught = catch await nursery n within ms(k) { await in_a_catch(mut log) }
+        after(k, "catch", "{caught} {log}")
+        for how in 0..4 {
+            after(k, "way out {how}", "{catch await nursery n within ms(k) { try await out_of_a_nursery(how) }}")
+        }
+        for fails_too in [false, true] {
+            await nursery n within ms(k) {
+                let h = try await with_cleanup(fails_too)
+                let_go(move h)
+            } catch e { term.print("cleanup for {k} ms: {e}") }
+        }
+    }
+}

@@ -7,10 +7,14 @@ const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
     ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("file", "string"), ("temp_file", "string"),
-    ("cstr", "str"),
+    ("cstr", "str"), ("signal", "wave_signal"), ("sender", "wave_tx"), ("receiver", "wave_rx"), ("channel.slot", "wave_slot"),
+    ("clock.duration", "int64_t"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"),
 ];
+
+/// What takes part in a channel, and how it stops doing so.
+const ENDS: &[(&str, &str)] = &[("sender", "wave_sender_drop(*x);"), ("receiver", "wave_receiver_drop(*x);"), ("channel.slot", "wave_slot_drop(x);")];
 
 pub fn named(ty: &str) -> Option<&'static str> {
     NAMED.iter().find(|k| k.0 == ty).map(|k| k.1)
@@ -53,11 +57,15 @@ enum Shape {
     Fn(Rc<FnTy>),
     /// A box and what its value can do, for the interface with this name.
     Dyn(String),
+    /// An end of a channel or room in it, with what drops it.
+    End(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Glue {
     Drop,
+    /// Gives the senders in a value to a task.
+    Hold,
     Copy,
     Eq,
     Order,
@@ -99,9 +107,12 @@ impl<'a> Emit<'a> {
             Ty::Fn(f) => return Shape::Fn(f.clone()),
             Ty::Param(_) | Ty::Int(_) | Ty::Never => return Shape::Scalar,
         };
+        if let Some(end) = ENDS.iter().find(|e| e.0 == name) {
+            return Shape::End(end.1);
+        }
         match name {
             "string" | "str" => Shape::Text,
-            "file" | "temp_file" | "cstr" => Shape::Opaque,
+            "file" | "temp_file" | "cstr" | "signal" => Shape::Opaque,
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),
@@ -175,7 +186,7 @@ impl<'a> Emit<'a> {
         let ret = self.out_type(&s);
         let ret = self.c(&ret);
         let params: String = s.params.iter().map(|(mode, ty)| format!(", {}", self.param_types(*mode, ty).join(", "))).collect();
-        (ret, format!("void *, int64_t{params}"))
+        (ret, format!("void *, {}{params}", if self.p.tasks { "task *, int64_t" } else { "int64_t" }))
     }
 
     /// Writes every definition still missing. Defining one may name more.
@@ -192,7 +203,7 @@ impl<'a> Emit<'a> {
         }
         // What is held by value has to be complete first.
         let text = match self.shape(ty) {
-            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::Box(_) | Shape::Ref(_) => return,
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::Box(_) | Shape::Ref(_) | Shape::End(_) => return,
             Shape::List(elem, kept) => {
                 let c = self.c(&elem);
                 if kept == Kept::Grows {
@@ -279,7 +290,7 @@ impl<'a> Emit<'a> {
         match self.shape(ty) {
             Shape::Text => ty.is("string"),
             Shape::List(_, kept) => kept != Kept::Lent,
-            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) => true,
+            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) | Shape::End(_) => true,
             Shape::Array(elem, _) => self.needs_drop(&elem),
             Shape::Struct(fields) => fields.iter().any(|f| self.needs_drop(&f.1)),
             Shape::Enum(variants) => variants.iter().any(|v| v.1.iter().any(|t| self.needs_drop(t))),
@@ -288,22 +299,22 @@ impl<'a> Emit<'a> {
         }
     }
 
-    /// Whether `ty` holds another `target` somewhere below.
-    fn reaches(&self, ty: &Ty, target: &Ty, seen: &mut Vec<Ty>) -> bool {
+    /// Whether `ty` holds a type that `is` one somewhere below.
+    fn reaches(&self, ty: &Ty, is: &dyn Fn(&Ty) -> bool, seen: &mut Vec<Ty>) -> bool {
         let parts = match self.shape(ty) {
             Shape::List(t, Kept::Grows | Kept::Fixed) | Shape::Array(t, _) | Shape::Box(t) | Shape::Pool(t) => vec![t],
             Shape::Struct(fields) => fields.into_iter().map(|f| f.1).collect(),
             Shape::Enum(variants) => variants.into_iter().flat_map(|v| v.1).collect(),
             Shape::OneOf(tys) => tys,
             Shape::Map(k, v) => vec![k, v],
-            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) => vec![],
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => vec![],
         };
         parts.into_iter().any(|p| {
             let new = !seen.contains(&p);
             if new {
                 seen.push(p.clone());
             }
-            p == *target || new && self.reaches(&p, target, seen)
+            is(&p) || new && self.reaches(&p, is, seen)
         })
     }
 
@@ -314,6 +325,7 @@ impl<'a> Emit<'a> {
         if self.glued.insert(name.clone()) {
             let head = match what {
                 Glue::Drop => format!("static void {name}(void *at)"),
+                Glue::Hold => format!("static void {name}(void *at, uint64_t who)"),
                 Glue::Copy => format!("static {c} {name}(const {c} *x)"),
                 Glue::Eq => format!("static bool {name}(const {c} *x, const {c} *y)"),
                 Glue::Order => format!("static int {name}(const {c} *x, const {c} *y)"),
@@ -322,6 +334,7 @@ impl<'a> Emit<'a> {
             };
             let body = match what {
                 Glue::Drop => format!("{c} *x = at; {}", self.drop_body(ty)),
+                Glue::Hold => format!("{c} *x = at; {}", self.hold_body(ty)),
                 Glue::Copy => self.copy_body(ty, &c),
                 Glue::Eq => self.eq_body(ty),
                 Glue::Order => self.order_body(ty),
@@ -340,6 +353,42 @@ impl<'a> Emit<'a> {
             return String::new();
         }
         format!("{}(&{place});", self.glue(Glue::Drop, ty))
+    }
+
+    /// Whether a value of this type may have a sender in it that a deadlock would name. What is in a `dyn` or in a closure
+    /// is not known, and what is in a channel belongs to nobody.
+    pub fn sends(&self, ty: &Ty) -> bool {
+        let sender = |t: &Ty| t.is("sender");
+        sender(ty) || self.reaches(ty, &sender, &mut vec![])
+    }
+
+    /// A statement that gives the senders at `place` to the task `who`, or nothing.
+    pub fn hold_of(&mut self, ty: &Ty, place: &str, who: &str) -> String {
+        if !self.sends(ty) {
+            return String::new();
+        }
+        format!("{}(&{place}, {who});", self.glue(Glue::Hold, ty))
+    }
+
+    fn hold_body(&mut self, ty: &Ty) -> String {
+        match self.shape(ty) {
+            Shape::End(_) => "wave_sender_hold(*x, who);".into(),
+            Shape::List(elem, _) => format!("for (int64_t i = 0; i < x->len; i++) {}", self.hold_of(&elem, "x->data[i]", "who")),
+            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hold_of(&elem, "x->at[i]", "who")),
+            Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hold_of(t, &format!("x->f_{n}"), "who")).collect(),
+            Shape::Enum(variants) => Self::switch(&variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hold_of(t, &format!("x->as.v{i}._{k}"), "who")).collect()),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                Self::switch(&variants, |i, _, tys| self.hold_of(&tys[0], &format!("x->as.e{i}"), "who"))
+            }
+            Shape::Box(inner) => format!("if (*x) {}", self.hold_of(&inner, "**x", "who")),
+            Shape::Map(k, v) => {
+                let each = self.hold_of(&k, "x->data[i].key", "who") + &self.hold_of(&v, "x->data[i].value", "who");
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }}")
+            }
+            Shape::Pool(elem) => format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {}", self.hold_of(&elem, "x->data[i].value", "who")),
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("no sender in it"),
+        }
     }
 
     /// `case` lines for the variants that have something to do.
@@ -364,13 +413,14 @@ impl<'a> Emit<'a> {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
                 Self::switch(&variants, |i, _, tys| self.drop_of(&tys[0], &format!("x->as.e{i}")))
             }
-            Shape::Box(inner) if self.reaches(&inner, &inner, &mut vec![]) => format!("wave_drop_box(*x, {});", self.glue(Glue::Drop, &inner)),
+            Shape::Box(inner) if self.reaches(&inner, &|t| *t == inner, &mut vec![]) => format!("wave_drop_box(*x, {});", self.glue(Glue::Drop, &inner)),
             Shape::Box(inner) => {
                 let inside = self.drop_of(&inner, "**x");
                 format!("if (*x) {{ {inside} wave_free(*x); }}")
             }
             // It may hold anything, also another one of these.
             Shape::Dyn(_) => "if (x->self) wave_drop_box(x->self, x->of->drop);".into(),
+            Shape::End(drop) => drop.into(),
             Shape::Map(k, v) => {
                 let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
                 format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data), wave_free(x->places);")
@@ -412,6 +462,8 @@ impl<'a> Emit<'a> {
                 format!("y = wave_alloc(1, sizeof *y); *y = {copy};")
             }
             Shape::Dyn(_) => "y.self = x->of->copy(x->self);".into(),
+            // The checker keeps the other end and the room from being copied.
+            Shape::End(_) => "y = wave_sender_copy(*x);".into(),
             Shape::Map(k, v) => {
                 let (k, v) = (self.copy_of(&k, "&e->key"), self.copy_of(&v, "&e->value"));
                 format!("y = {c}_new(); for (int64_t i = 0; i < x->len; i++) {{ {c}_entry *e = &x->data[i]; if (e->live) {c}_append(&y, {k}, {v}, {c}_hash(&e->key)); }}")
@@ -458,7 +510,7 @@ impl<'a> Emit<'a> {
             Shape::Box(inner) => format!("return {};", self.eq_of(&inner, "**x", "**y")),
             Shape::Scalar if ty.is("handle") => "return x->index == y->index && x->generation == y->generation;".into(),
             Shape::Scalar => "return *x == *y;".into(),
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("the checker asked for `eq`"),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => unreachable!("the checker asked for `eq`"),
         }
     }
 
@@ -492,7 +544,7 @@ impl<'a> Emit<'a> {
             }
             Shape::Box(inner) => return format!("return {};", self.order_of(&inner, "**x", "**y")),
             Shape::Scalar => return "return (*x > *y) - (*x < *y);".into(),
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("the checker asked for `order`"),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => unreachable!("the checker asked for `order`"),
         };
         format!("int c; (void)c; {steps} return 0;")
     }
@@ -548,7 +600,7 @@ impl<'a> Emit<'a> {
                 _ => "string_c(out, \"unit\");".into(),
             },
             // As in the interpreter: these are only ever shown when an assertion about their owner fails.
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => format!("string_c(out, {});", quoted("…")),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => format!("string_c(out, {});", quoted("…")),
         }
     }
 
@@ -571,7 +623,7 @@ impl<'a> Emit<'a> {
             Shape::Box(inner) => self.hash_of(&inner, "**x"),
             Shape::Scalar if ty.is("handle") => "h = wave_mix(h, (uint64_t)x->index << 32 | x->generation);".into(),
             Shape::Scalar => "h = wave_mix(h, (uint64_t)*x);".into(),
-            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) => unreachable!("the checker asked for `hash`"),
+            Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => unreachable!("the checker asked for `hash`"),
         };
         format!("{steps} return h;")
     }
@@ -625,6 +677,6 @@ impl<'a> Emit<'a> {
             Mode::Read | Mode::Mut if self.by_pointer(ty, mode == Mode::Mut) => (String::new(), format!("({c} *)env")),
             Mode::Read | Mode::Mut => (String::new(), format!("*({c} *)env")),
         };
-        Some((first, format!("{name}(depth, {value}"), sig))
+        Some((first, format!("{name}({}, {value}", self.passed("depth")), sig))
     }
 }

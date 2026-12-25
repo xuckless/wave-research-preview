@@ -424,7 +424,22 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             None => d.hint("write a loop"),
         };
     }
+    p.tasks = has_tasks(w, &p);
     (p, cx.diags)
+}
+
+/// The modules whose functions stand on the runtime of tasks.
+const ON_TASKS: &[&str] = &["clock", "signal", "channel"];
+
+fn has_tasks(w: &World, p: &Program) -> bool {
+    let mut locals = p.fns.iter().map(|f| &f.locals).chain(p.tests.iter().map(|t| &t.2)).flatten();
+    let mut bodies = p.fns.iter().map(|f| &f.body).chain(p.tests.iter().map(|t| &t.3));
+    let starts = |e: &Ex| match &e.kind {
+        ExKind::Nursery { .. } => true,
+        ExKind::Call { callee: Callee::Fn(module, ..), .. } => ON_TASKS.contains(&module.as_str()),
+        _ => false,
+    };
+    locals.any(|l| w.holds_shared(&l.ty)) || bodies.any(|b| b.exprs().into_iter().any(starts))
 }
 
 /// The start of the plain `requires` or `ensures` around `at`.
@@ -1741,7 +1756,9 @@ impl Cx<'_> {
             let why = fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | ");
             self.say("E0119", at, format!("this nursery can fail with `{why}`")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
-        self.diags.push(if size.is_some() { Diag::unbuilt(at, "a nursery of a fixed size") } else { Diag::uncompiled(at, "a nursery") });
+        if size.is_some() {
+            self.diags.push(Diag::unbuilt(at, "a nursery of a fixed size"));
+        }
         let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, size, within, body, fails } };
         self.kept(&e);
         e
@@ -2200,13 +2217,9 @@ impl Cx<'_> {
             self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
         let ty = ret.with(&solved);
-        let uncompiled = sig.params.iter().map(|p| &p.2).chain([&sig.ret]).any(Ty::uncompiled);
-        if uncompiled {
-            self.diags.push(Diag::uncompiled(at, &format!("`{name}`")));
-        }
         // A clause that is checked or left out must not make a difference. The library's `len` and the like only look.
         let changes = match &make {
-            Make::Fn(module) => uncompiled || !self.w.modules.contains(module),
+            Make::Fn(module) => !self.w.modules.contains(module) || sig.params.iter().any(|p| self.w.holds_shared(&p.2)),
             Make::Method(_) => true,
             Make::Variant(_) | Make::Struct => false,
         };

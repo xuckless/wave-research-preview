@@ -194,7 +194,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], tasks: Tasks::default(), shares: p.uncompiled.is_some() }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], tasks: Tasks::default(), shares: p.tasks }
     }
 
     /// Runs `main` and returns the exit code.

@@ -1,0 +1,183 @@
+// Nurseries inside whatever else a function can be in the middle of.
+import channel
+import clock
+import signal
+import term
+
+type bad = enum { seven(string), odd } derives eq, show
+type big = struct { name: string, at: array[i64, 200], more: array[string, 2] }
+
+access fn door(name: string) -> string from name needs { suspend, io.clock, alloc, io.term } {
+    let key = "key to {name}"
+    await nursery n {
+        spawn(n, fn() { await clock.sleep(ms(1)) })
+        term.print("  opens with {key}")
+    }
+    yield name
+    term.print("  shuts {name}")
+}
+
+// The task is started from the block that `door` runs, and the ways out lead through two nurseries and that block.
+fn from_a_block(how: i64) -> string fails bad needs { suspend, io.clock, alloc, io.term } {
+    let name = "house"
+    var count = 0
+    for round in 0..3 {
+        let text = "{round}{how}"
+        let got = await nursery out {
+            with x = await door(name) {
+                let inner = "{x} {text}"
+                defer term.print("  left {inner}")
+                try await nursery n within ms(4) {
+                    let mine = "mine {inner}"
+                    spawn(out, fn[move mine, mut count]() {
+                        await clock.sleep(ms(2))
+                        term.print("  task has {mine}")
+                        count += 1
+                    })
+                    spawn(n, fn() {
+                        await clock.sleep(ms(1))
+                        if how == 4 { fail seven("{text} from a task") }
+                    })
+                    if how == 0 { return "returned {text}" }
+                    if how == 1 { continue }
+                    if how == 2 { break }
+                    if how == 3 { fail seven("{text} from the block") }
+                    if how == 5 { await clock.sleep(ms(9)) }
+                    term.print("  end of the block")
+                }
+                len(inner)
+            }
+        } catch e {
+            term.print("  caught {e}")
+            -1
+        }
+        term.print("  got {got}")
+    }
+    "after {count}"
+}
+
+// Only the first failure is kept, and what the block gave is lost with it.
+fn failures(how: i64) -> string fails bad needs { suspend, io.clock, alloc } {
+    await nursery n within ms(5) {
+        for i in 0..3 {
+            let j = i
+            spawn(n, fn[move i]() {
+                defer await clock.sleep(ms(3 - i))
+                await clock.sleep(ms(if i == 0 { 1 } else { 2 }))
+                fail seven("task {i}")
+            })
+            spawn(n, fn[move j]() {
+                await clock.sleep(ms(1))
+                fail seven("other {j}")
+            })
+        }
+        if how == 0 { return "returned" }
+        if how == 1 {
+            // Cleanup is not cut off, so by then a task has failed.
+            for _ in 0..1 { defer await clock.sleep(ms(2)) }
+            fail seven("block {how}")
+        }
+        if how == 2 { fail seven("block at once") }
+        "result {how}"
+    } catch e {
+        match move e {
+            timed_out => { fail seven("late") },
+            seven(text) => { fail seven(move text) },
+            odd => { fail odd },
+        }
+    }
+}
+
+// What does not fit in a few words goes along as well.
+fn large(n: i64) -> big needs { alloc } { big(name: "big {n}", at: array.filled(n), more: ["x{n}", "y{n}"]) }
+
+fn captures() needs { suspend, io.clock, alloc, io.term } {
+    await nursery n {
+        for i in 0..20 {
+            let b = large(i)
+            spawn(n, fn[move b, move i]() {
+                await clock.sleep(ms(20 - i % 3))
+                if i % 7 == 0 { term.print("  {b.name} {b.at[199]} {b.more}") }
+            })
+        }
+    }
+}
+
+fn give(tx: sender[i64], n: i64) fails closed needs { suspend, par } { with slot = try await reserve(tx) { hand(move slot, n) } }
+fn hand(slot: move channel.slot[i64], n: i64) needs { par } { if n % 2 == 0 { put(move slot, n) } else { _ = move slot } }
+
+type ask = struct { n: i64, back: sender[string] }
+
+// An answer comes back on a sender that went along with the question.
+fn answers() -> string fails closed needs { suspend, io.clock, par, alloc } {
+    let channel(tx, rx) = channel.new[ask](2)
+    var out = ""
+    try await nursery n {
+        spawn(n, fn[move rx]() {
+            while true {
+                match await recv(rx) {
+                    some(a) => { assert offer(a.back, "{a.n * 2} ") },
+                    none => { break },
+                }
+            }
+        })
+        let channel(back, got) = channel.new[string](9)
+        spawn(n, fn[move tx, move back]() {
+            for i in 0..3 {
+                with slot = try await reserve(tx) { put(move slot, ask(n: i, back: copy back)) }
+            }
+        })
+        while true {
+            match await recv(got) {
+                some(s) => { append(mut out, s) },
+                none => { break },
+            }
+        }
+    }
+    out
+}
+
+fn signals() needs { suspend, io.clock, alloc, io.term } {
+    let s = signal.new()
+    await nursery n {
+        for i in 0..3 {
+            spawn(n, fn[move i]() {
+                await wait(s)
+                term.print("  {i} was woken")
+                notify(s)
+            })
+        }
+        await clock.sleep(ms(1))
+        notify(s)
+    }
+}
+
+fn pair(a: move string, b: move result[string, timed_out]) -> string needs { alloc } { "{a} {b}" }
+
+fn main() needs { suspend, io, par, alloc } {
+    for how in 0..7 {
+        term.print("way {how}")
+        let got = catch await from_a_block(how)
+        term.print("{got}")
+        for k in 1..7 {
+            let late = catch await nursery n within ms(k) { try await from_a_block(how) }
+            term.print("{how} within {k}: {late}")
+        }
+    }
+    for how in 0..4 { term.print("{catch await failures(how)}") }
+    await captures()
+    term.print("{catch await answers()}")
+    await signals()
+    let channel(tx, rx) = channel.new[i64](3)
+    for i in 0..4 { await give(tx, i) catch _ { } }
+    _ = move tx
+    await drain(move rx, fn(x: move i64) {
+        await clock.sleep(ms(1))
+        term.print("drained {x}")
+    })
+    let half = "half"
+    term.print(pair("{half}!", catch await nursery n within ms(1) {
+        spawn(n, fn() { await clock.sleep(ms(9)) })
+        "whole {half}"
+    }))
+}

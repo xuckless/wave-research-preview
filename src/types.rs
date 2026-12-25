@@ -105,9 +105,6 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("cstr", 0, Builtin::Is(Class::View)),
 ];
 
-/// Types that no compiled program can use yet.
-const UNCOMPILED: &[&str] = &["signal", "sender", "receiver", "channel.slot", "clock.duration", "channel", "closed", "timed_out"];
-
 /// What can change through a read reference, and whether `copy` makes another one of it.
 const SHARED: &[(&str, bool)] = &[("sender", true), ("receiver", false), ("signal", false)];
 
@@ -118,20 +115,19 @@ const OPENED: &[(&str, &str)] = &[("channel", "reserve")];
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Has {
     Runs,
-    Interprets,
     Refuses,
 }
 
 const EFFECTS: &[(&str, Has)] = &[
     ("alloc", Has::Runs),
     ("suspend", Has::Runs),
-    ("par", Has::Interprets),
+    ("par", Has::Runs),
     ("lock", Has::Refuses),
     ("io.fs.read", Has::Runs),
     ("io.fs.write", Has::Runs),
     ("io.net.connect", Has::Refuses),
     ("io.net.listen", Has::Refuses),
-    ("io.clock", Has::Interprets),
+    ("io.clock", Has::Runs),
     ("io.rand", Has::Refuses),
     ("io.env", Has::Refuses),
     ("io.term", Has::Runs),
@@ -657,11 +653,7 @@ impl World {
                 for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "two", "view"].contains(&name.as_str())) {
                     diags.push(Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument")));
                 }
-                let ty = Ty::Named(name, args);
-                if ty.uncompiled() {
-                    diags.push(Diag::uncompiled(t.at, &format!("the type `{}`", parts.join("."))));
-                }
-                ty
+                Ty::Named(name, args)
             }
         }
     }
@@ -679,10 +671,6 @@ impl World {
         // `io` stands for whatever of it there is.
         match EFFECTS.iter().filter(|(e, _)| covers(&name, e)).map(|e| e.1).min() {
             Some(Has::Runs) => Some(name),
-            Some(Has::Interprets) => {
-                diags.push(Diag::uncompiled(p.at, &format!("the effect `{name}`")));
-                Some(name)
-            }
             None => {
                 diags.push(Diag::new("E0501", p.at, format!("there is no effect `{name}`")));
                 None
@@ -963,11 +951,6 @@ impl Ty {
 
     pub fn is(&self, name: &str) -> bool {
         matches!(self, Ty::Named(n, _) if n == name)
-    }
-
-    /// Whether only the interpreter runs what uses this.
-    pub fn uncompiled(&self) -> bool {
-        UNCOMPILED.iter().any(|n| self.is(n))
     }
 
     /// The names of the types it is made of, each once.

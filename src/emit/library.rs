@@ -9,12 +9,35 @@ enum On {
 }
 use On::*;
 
+/// How a library function that may pause takes its part in the turns, where there are tasks.
+pub enum Turns {
+    None,
+    /// The row pauses by itself, and may be cut off there.
+    Pauses,
+    /// It is done at once, unless the task is cancelled already. Then others may get a turn.
+    AtOnce,
+    /// The same for what uses something up: it is always done.
+    Finishes,
+    /// It hands its elements to a function that may pause, and finishes what it began.
+    Shielded,
+}
+
+pub fn turns(module: &str, name: &str) -> Turns {
+    match (module, name) {
+        ("fs", "close" | "discard" | "persist") => Turns::Finishes,
+        ("fs", _) => Turns::AtOnce,
+        (_, "drain") => Turns::Shielded,
+        _ => Turns::Pauses,
+    }
+}
+
 /// Module, name, which numbers it is for, and the C. A row that mentions `$r` fills it in, starting from zeros; any other
 /// is an expression. In a row:
 /// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`
 /// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$O` with a failure, `$E` the failure
 /// `$N` the name of a number type, `$n` an array's length
 /// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
+/// `$dropper` `$holder` the first of these, and the one that gives its senders to a task, as pointers to functions
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
 /// `$sort` a function that sorts, by order or by the function given
 type Row = (&'static str, &'static str, On, &'static str);
@@ -31,6 +54,8 @@ const ROWS: &[Row] = &[
     ("core", "checked_add", Any, "$r.tag = try_add_$N($0, $1, &$r.as.v1._0);"),
     ("core", "checked_sub", Any, "$r.tag = try_sub_$N($0, $1, &$r.as.v1._0);"),
     ("core", "checked_mul", Any, "$r.tag = try_mul_$N($0, $1, &$r.as.v1._0);"),
+    ("core", "ms", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1000000), &$r))) wave_trap($at, \"ms(%lld) in nanoseconds does not fit in `i64`\", (long long)$0);"),
+    ("core", "sec", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1000000000), &$r))) wave_trap($at, \"sec(%lld) in nanoseconds does not fit in `i64`\", (long long)$0);"),
     ("core", "dbg", Any, "string $t = string_empty; $show(&$t, $p0); wave_dbg($t, $at); string_drop(&$t); (void)$r;"),
     ("core", "replace", Any, "$r = *$0; *$0 = $1;"),
     ("option", "is_some", Any, "$p0->tag == 1"),
@@ -123,6 +148,19 @@ const ROWS: &[Row] = &[
     ("term", "print", Any, "term_print($0)"),
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
+    ("clock", "sleep", Any, "wave_wait $t; PAUSE(&$t, wave_sleep(t, &$t, $0, $at)); (void)$r;"),
+    ("signal", "new", Any, "{0}"),
+    ("signal", "notify", Any, "wave_notify($0)"),
+    ("signal", "wait", Any, "wave_wait $t; PAUSE(&$t, wave_wait_for(t, &$t, $0, $at)); (void)$r;"),
+    ("channel", "new", Any, "$r.f_rx = wave_channel_new(t, $0, sizeof($T), $dropper, $holder, &$r.f_tx, $at);"),
+    // `$1` is the block, as for an `access fn`.
+    ("channel", "reserve", Any, "wave_wait $t; if (!PAUSE(&$t, wave_reserve(t, &$t, *$0, $at))) { \
+        if ($t.state == REFUSED) $r.failed = true; else $1.call($1.env, $depth, (wave_slot){(*$0)->to}); }"),
+    ("channel", "put", Any, "wave_slot $t = $0; wave_put(&$t, $p1);"),
+    ("channel", "offer", Any, "wave_offer(*$0, $p1)"),
+    ("channel", "recv", Any, "wave_wait $t; if (!PAUSE(&$t, wave_recv(t, &$t, *$0, &$r.as.v1._0, $at))) $r.tag = $t.state == HAPPENED;"),
+    ("channel", "drain", Any, "wave_wait $t; PAUSE(&$t, wave_drain(t, &$t, $0, $at)); \
+        for ($T $t_x; wave_channel_take($0, &$t_x);) $1.call($1.env, $depth, $t_x); wave_receiver_drop($0);"),
     ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "open_under", Any, "int $t = file_read_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),
@@ -152,12 +190,42 @@ pub fn traps(module: &str, name: &str, on: Option<&Ty>) -> bool {
 }
 
 impl Emit<'_> {
+    /// Runs an operation of the library in the way that `turns` says.
+    pub(super) fn in_turn<T>(&mut self, turns: Turns, span: Span, run: impl FnOnce(&mut Self) -> T) -> T {
+        let turn = format!("wave_turn(t, {});", self.at(span));
+        match turns {
+            Turns::None => run(self),
+            Turns::Pauses => {
+                let out = run(self);
+                self.cut("t->gone");
+                out
+            }
+            Turns::AtOnce => {
+                self.cut("t->scope->cancelled");
+                let out = run(self);
+                self.line(turn);
+                out
+            }
+            Turns::Finishes => {
+                let out = run(self);
+                self.line(turn);
+                out
+            }
+            Turns::Shielded => {
+                let shield = self.shield();
+                let out = run(self);
+                self.line(format!("wave_leave(&{shield});"));
+                out
+            }
+        }
+    }
+
     /// Fills in a row and runs it. A row that lends an element gives a pointer to it, also to a number.
     pub(super) fn library(&mut self, row: &str, declared: &Sig, types: &[Ty], sig: &Signature, args: &[String], span: Span) -> (String, Form) {
         if self.state.dead {
             return ("0".into(), Form::Value);
         }
-        let element = declared.lends.is_some() && !self.is_view(&sig.ret) || peel_maybe(&sig.ret).is_some();
+        let element = sig.yields.is_none() && declared.lends.is_some() && !self.is_view(&sig.ret) || peel_maybe(&sig.ret).is_some();
         let (kind, form) = if element {
             (reference(peel_maybe(&sig.ret).unwrap_or(&sig.ret)), Form::Pointer)
         } else {
@@ -206,7 +274,7 @@ impl Emit<'_> {
                 "r" => result.into(),
                 "t" => fresh.into(),
                 "at" => self.at(span),
-                "depth" => self.bodies.last().unwrap().depth.into(),
+                "depth" => self.deeper(),
                 "T" => self.c(&types[0]),
                 "U" => self.c(&types[1]),
                 "V" => self.c(&sig.params[0].1),
@@ -219,6 +287,8 @@ impl Emit<'_> {
                 "N" => self.width(&types[0]).into(),
                 "n" => types[1].to_string(),
                 "drop" => glue(self, Glue::Drop, 0),
+                "dropper" => if self.needs_drop(&types[0]) { self.glue(Glue::Drop, &types[0]) } else { "wave_nothing".into() },
+                "holder" => if self.sends(&types[0]) { self.glue(Glue::Hold, &types[0]) } else { "0".into() },
                 "dropU" => glue(self, Glue::Drop, 1),
                 "copy" => glue(self, Glue::Copy, 0),
                 "eq" => glue(self, Glue::Eq, 0),
@@ -249,14 +319,24 @@ impl Emit<'_> {
             return name.clone();
         }
         let (name, c) = (self.name("sort"), self.c(ty));
+        // The runtime passes on one thing, so where there are tasks the one that runs goes with the function.
+        let tasks = self.p.tasks;
         let (f, less) = match by {
             None => ("char".to_string(), format!("{}(a, b) < 0", self.glue(Glue::Order, ty))),
             Some(by) => {
                 let star = if self.by_pointer(ty, false) { format!("({c} *)") } else { "*".into() };
-                (self.c(by), format!("f.call(f.env, depth, {star}a, {star}b)"))
+                let call = if tasks { "f.by.call(f.by.env, f.t, depth" } else { "f.call(f.env, depth" };
+                (self.c(by), format!("{call}, {star}a, {star}b)"))
             }
         };
-        self.methods.push_str(&format!("static inline bool less_{name}({f} f, int64_t depth, const {c} *a, const {c} *b) {{ return {less}; }}\nWAVE_SORT({name}, {c}, {f}, less_{name})\n"));
+        let (inner, given) = if tasks { (format!("in_{name}"), format!("by_{name}")) } else { (name.clone(), f.clone()) };
+        if tasks {
+            self.methods.push_str(&format!("typedef struct {{ {f} by; task *t; }} {given};\n"));
+        }
+        self.methods.push_str(&format!("static inline bool less_{name}({given} f, int64_t depth, const {c} *a, const {c} *b) {{ return {less}; }}\nWAVE_SORT({inner}, {c}, {given}, less_{name})\n"));
+        if tasks {
+            self.methods.push_str(&format!("static void {name}({c} *v, int64_t n, {f} f, task *t, int64_t depth) {{ {inner}(v, n, ({given}){{f, t}}, depth); }}\n"));
+        }
         self.instances.insert(key, name.clone());
         name
     }

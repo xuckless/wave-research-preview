@@ -1,7 +1,6 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
 use crate::ast::{BinOp, Mode, Span, Wait};
-use crate::diag::Diag;
 use crate::types::{Sig, Ty};
 use std::rc::Rc;
 
@@ -184,8 +183,8 @@ pub struct Program {
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
     pub invariants: Vec<(String, Vec<Local>, Ex)>,
-    /// The first thing that only the interpreter can run yet.
-    pub uncompiled: Option<Diag>,
+    /// Whether anything in it needs the runtime of tasks: a nursery, a channel, a signal or a timer.
+    pub tasks: bool,
 }
 
 impl Pat {
@@ -385,6 +384,16 @@ impl St {
             });
         }
         out
+    }
+
+    /// Whether anything in it may pause.
+    pub fn waits(&self) -> bool {
+        let (mut waits, mut parts) = (false, Vec::new());
+        self.parts(&mut parts);
+        for p in parts {
+            p.walk(&mut |x| waits |= matches!(x.kind, ExKind::Nursery { .. } | ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }));
+        }
+        waits
     }
 
     fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {

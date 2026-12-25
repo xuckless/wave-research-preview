@@ -15,11 +15,13 @@ use crate::types::{Class, Sig, Ty, World, bind_args, covers, impl_module, int_ra
 use std::collections::{HashMap, HashSet};
 
 /// Every kind of trap that a check can end in, in the order they are listed.
-const TRAPS: &[&str] = &["overflow", "division", "shift", "conversion", "index", "length", "stale", "overlap", "assertion", "contract"];
+const TRAPS: &[&str] = &["overflow", "division", "shift", "conversion", "index", "length", "stale", "overlap", "assertion", "contract", "deadlock", "cleanup"];
 
 /// How a library function traps, where its row in the C backend passes on a place. Fractions do not overflow.
 const LIBRARY: &[(&str, &str, &str)] = &[
     ("core", "abs", "overflow"),
+    ("core", "ms", "overflow"),
+    ("core", "sec", "overflow"),
     ("vec", "pop", "length"),
     ("vec", "insert_at", "index"),
     ("vec", "remove_at", "index"),
@@ -41,6 +43,13 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("pool", "add", "length"),
     ("pool", "remove", "stale"),
     ("pool", "pair", "stale"),
+    // In cleanup it may be what takes more than five seconds.
+    ("clock", "sleep", "cleanup"),
+    ("signal", "wait", "deadlock"),
+    ("channel", "new", "length"),
+    ("channel", "reserve", "deadlock"),
+    ("channel", "recv", "deadlock"),
+    ("channel", "drain", "deadlock"),
 ];
 
 /// The second run of Clang only turns its own result into machine code, and says how large each frame is.
@@ -376,12 +385,14 @@ fn traps(w: &World, x: &Ex) -> Vec<Site> {
             let texts = args.iter().zip(&sig.params).filter(|(_, p)| p.2.is("cstr"));
             return texts.map(|((_, a), _)| Site { trap: "conversion", at: a.at }).collect();
         }
+        // It waits for its tasks, and says when their cleanup takes too long.
+        ExKind::Nursery { .. } => return ["deadlock", "cleanup"].map(|trap| Site { trap, at: x.at }).into(),
         ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
         | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Range(..) | ExKind::Call { .. } | ExKind::Struct(_) | ExKind::Variant(..)
         | ExKind::SomeRef(_) | ExKind::NoRef | ExKind::Array(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Truncate(_) | ExKind::Box(_)
         | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::MutRef(_) | ExKind::Try(_) | ExKind::CatchResult(_)
         | ExKind::CatchBlock(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::Quant { .. }
-        | ExKind::Closure { .. } | ExKind::Nursery { .. } | ExKind::Spawn { .. } | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => None,
+        | ExKind::Closure { .. } | ExKind::Spawn { .. } | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => None,
     };
     one.map(|trap| Site { trap, at: x.at }).into_iter().collect()
 }

@@ -123,10 +123,6 @@ fn command() -> ExitCode {
     if matches!(todo, Todo::Check(_)) {
         return ExitCode::SUCCESS;
     }
-    if let (Todo::Build(_), Some(d)) = (&todo, &program.uncompiled) {
-        report::people(path, &src, d);
-        return ExitCode::FAILURE;
-    }
     let tests = matches!(&todo, Todo::Build(b) if b.tests);
     if !tests && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
         eprintln!("{path} has no `fn main`");
@@ -179,9 +175,6 @@ fn first_error(diags: &[Diag]) -> String {
 
 fn facts(module: &str, src: &str, def: &str) -> Result<Json, String> {
     let (world, program, _) = check(src).map_err(|r| first_error(&r.diags))?;
-    if let Some(d) = &program.uncompiled {
-        return Err(first_error(std::slice::from_ref(d)));
-    }
     let (file, _) = parse::parse(src).map_err(|d| first_error(&[d]))?;
     facts::facts(&world, &program, src, &defs::all(module, &file), def)
 }
@@ -420,10 +413,8 @@ fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> 
     }
     let declared = diags;
     let (mut program, found) = check::check(&world, &file);
-    // What only a later version or the interpreter runs refuses nothing yet, so that it hides no mistake.
-    let (mut unbuilt, diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
-    let (uncompiled, mut diags): (Vec<Diag>, Vec<Diag>) = diags.into_iter().partition(|d| d.code == diag::UNCOMPILED);
-    program.uncompiled = uncompiled.into_iter().min_by_key(|d| d.at.start).map(|d| Diag { code: "E0001", ..d });
+    // What only a later version runs refuses nothing yet, so that it hides no mistake.
+    let (mut unbuilt, mut diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
     // A body with a type error hides its own later checks, and nobody else's.
     program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| d.def == format!("test \"{}\"", t.0)));

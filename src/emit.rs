@@ -3,7 +3,7 @@
 //! There is no IR in between. The typed tree already has every name, copy, move and check written out, and flow.rs has
 //! shown that moves agree on all paths, so drops and defers are placed while walking it once, exit by exit.
 
-use crate::ast::{BinOp, FnKind, Mode, Span};
+use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
@@ -19,6 +19,8 @@ mod library;
 mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
+/// Only a program with tasks has this, and passes the task that runs from function to function.
+const TASKS: &str = include_str!("tasks.h");
 /// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
 pub const MAX_NESTING: usize = 64;
 
@@ -55,9 +57,18 @@ struct Slot {
     live: Option<usize>,
 }
 
+/// What a scope belongs to.
+enum Kind {
+    Block,
+    /// Where temporaries live.
+    Statement,
+    /// A deferred statement. Nothing outside of it cuts it off.
+    Deferred,
+    Nursery(Gate),
+}
+
 struct Scope<'a> {
-    /// Belongs to a statement, where temporaries live, and not to a block.
-    statement: bool,
+    kind: Kind,
     slots: Vec<Slot>,
     /// Each with what it takes, for an `errdefer`.
     defers: Vec<(Option<Vec<usize>>, &'a St)>,
@@ -69,6 +80,8 @@ struct Scope<'a> {
 enum Exit {
     Normal,
     Error,
+    /// The task was cancelled while it paused.
+    Gone,
 }
 
 /// What is known where the walk stands: whether anything gets here, and which locals and temporaries hold a value.
@@ -116,12 +129,53 @@ const CALLED: Jumps = ["stop = true; goto leave;", "goto leave;"];
 
 /// A block that runs as a function of its own, called by the `access fn` or `iter fn` that lends to it. That function is
 /// always inlined unless it calls itself, and then so is the block: what is left is the body around the block.
-struct Around {
-    /// The variable outside that says where the block was left: 0 when it never ran, 1 at its end, and then one number
-    /// for each of `exits`. The caller goes on from there once the function that lent has finished.
+type Around = Ways;
+
+/// The ways out of a block that has to be followed by something else before they go on.
+struct Ways {
+    /// The variable that says how the block was left. For one that is called: 0 when it never ran, 1 at its end. For that
+    /// of a nursery: 0 at its end, `FAILED` when it failed itself. After that comes one number for each of `exits`.
     left: String,
-    exits: Vec<(Exit, usize, &'static str, State)>,
+    exits: Vec<Way>,
 }
+
+struct Way {
+    how: Exit,
+    /// The outermost scope that is left.
+    depth: usize,
+    jump: String,
+    state: State,
+}
+
+/// How `left` says that the block of a nursery failed itself.
+const FAILED: usize = 1;
+
+impl Ways {
+    /// Notes one more way out, and returns its number.
+    fn add(&mut self, way: Way) -> usize {
+        self.exits.push(way);
+        self.exits.len() + 1
+    }
+}
+
+/// The end of a nursery's block, where every way out of it waits for the tasks. Its variables in C all end in `id`:
+/// `nursery$`, `left$`, the first `error$` and the one that is the block's own, `mine$`, and the label `joined$`.
+struct Gate {
+    /// The local that `spawn` names.
+    name: usize,
+    id: usize,
+    /// The body that these variables are in.
+    owner: usize,
+    err: Ty,
+    /// What each kind of task takes along.
+    rooms: Vec<String>,
+    ways: Ways,
+    /// How things stand outside when it fails. The checker made sure that this is the same wherever it does.
+    failed: Option<State>,
+}
+
+/// How a function ends whose task was cancelled. Whoever called it sees `gone`, and nothing in its result.
+const GONE: &str = "memset(&ret, 0, sizeof ret); t->gone = true; goto leave;";
 
 /// A C function being written: a Wave function, a closure inside one, or a block that is called.
 struct Body {
@@ -190,6 +244,8 @@ pub struct Emit<'a> {
     clause: bool,
     /// Whether the function being written is called from a clause, however far up. Contracts rest in all it calls.
     bare: bool,
+    /// Whether the function being written can be cut off.
+    cuts: bool,
     count: usize,
     refused: Vec<(Span, String)>,
 }
@@ -286,6 +342,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
         out: String::new(),
         clause: false,
         bare: false,
+        cuts: false,
         count: 0,
         refused: vec![],
     };
@@ -311,7 +368,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
     };
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
-    let sections = [defines, RUNTIME, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
+    let runtime = if p.tasks { [RUNTIME, TASKS].concat() } else { RUNTIME.into() };
+    let sections = [defines, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies })
 }
 
@@ -344,7 +402,28 @@ impl<'a> Emit<'a> {
         }
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);
-        format!("static int start(int count, char **args) {{ (void)count, (void)args; {before}{ret} code = {name}(0{args}); (void)code; {after}return {code}; }}\n")
+        let (open, close) = self.playing();
+        format!("static int start(int count, char **args) {{ (void)count, (void)args; {open}{before}{ret} code = {name}({}{args}); (void)code; {after}{close}return {code}; }}\n", self.passed("0"))
+    }
+
+    /// What begins and ends the thread on which all tasks take turns. Its first task is the one that runs.
+    fn playing(&self) -> (&'static str, &'static str) {
+        if self.p.tasks { ("wave_tasks tasks; task *t = wave_tasks_begin(&tasks); ", "wave_tasks_close(&tasks); ") } else { ("", "") }
+    }
+
+    /// The first parameters of every function: which task runs, where there are any, and how many calls deep.
+    fn context(&self) -> &'static str {
+        if self.p.tasks { "task *t, int64_t depth" } else { "int64_t depth" }
+    }
+
+    /// What is passed on for them.
+    fn passed(&self, depth: &str) -> String {
+        if self.p.tasks { format!("t, {depth}") } else { depth.into() }
+    }
+
+    /// The same from where the walk stands.
+    fn deeper(&self) -> String {
+        self.passed(self.bodies.last().unwrap().depth)
     }
 
     /// Asks for `f`, or for all that may use it when it is a copy for each set of types.
@@ -398,7 +477,8 @@ impl<'a> Emit<'a> {
         self.enter(HashMap::new(), locals, vec![]);
         let code = self.body(Signature::plain(unit()), "depth", |cx| run(cx));
         self.bodies.pop();
-        self.function(&format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{code}return held;\n"));
+        let (open, close) = self.playing();
+        self.function(&format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{open}{code}{close}return held;\n"));
         name
     }
 
@@ -439,7 +519,7 @@ impl<'a> Emit<'a> {
                     cx.line(format!("held = {v};"));
                 });
                 self.bodies.pop();
-                self.function(&format!("static bool {name}(const {c} *self, int64_t depth)"), &format!("bool held = false; (void)depth;\n{code}return held;\n"));
+                self.function(&format!("static bool {name}(const {c} *self, {})", self.context()), &format!("bool held = false; (void)depth;\n{code}return held;\n"));
             }
         }
     }
@@ -655,7 +735,7 @@ impl<'a> Emit<'a> {
     /// Writes the code of one C function with `run`. What leaves early jumps to its end. The caller pops the `Body`.
     fn body(&mut self, sig: Signature, depth: &'static str, run: impl FnOnce(&mut Self)) -> String {
         self.bodies.push(Body { sig, depth, base: self.scopes.len(), loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around: None });
-        let ((), code) = self.nested(|cx| cx.scoped(true, run));
+        let ((), code) = self.nested(|cx| cx.scoped(Kind::Statement, run));
         let ahead = std::mem::take(&mut self.bodies.last_mut().unwrap().ahead);
         format!("{ahead}{code}leave: ;\n")
     }
@@ -690,6 +770,7 @@ impl<'a> Emit<'a> {
             return;
         }
         self.enter(map, &f.locals, sig.params.iter().map(|p| p.1.clone()).collect());
+        self.cuts = false;
         self.naturals = naturals(&f.body);
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
@@ -710,7 +791,9 @@ impl<'a> Emit<'a> {
             // Clauses run after everything the body owns is gone.
             self.state.dead = false;
             let ((), after) = self.nested(|cx| {
-                cx.scoped(true, |cx| cx.afterwards(f, &ensures, &sig));
+                let ((), checks) = cx.nested(|cx| cx.scoped(Kind::Statement, |cx| cx.afterwards(f, &ensures, &sig)));
+                // A call that was cut off promises nothing.
+                cx.line(if cx.cuts && !checks.is_empty() { format!("if (!t->gone) {{\n{checks}}}") } else { checks });
                 for (name, ty, _) in cx.olds.clone().into_values() {
                     let drop = cx.drop_of(&ty, &name);
                     cx.line(drop);
@@ -743,7 +826,7 @@ impl<'a> Emit<'a> {
                 inline = "__attribute__((used)) ";
             }
         }
-        let head = format!("{inline}static {ret} {name}(int64_t depth{list})");
+        let head = format!("{inline}static {ret} {name}({}{list})", self.context());
         self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name)));
         let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
         self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n"));
@@ -798,14 +881,14 @@ impl<'a> Emit<'a> {
                 let name = self.name(&format!("invariant_{of}"));
                 self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
                 let message = format!("`{}` left a `{written}` that breaks this invariant", f.name);
-                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, depth + 1))) wave_trap({}, \"%s\", {});", self.at(clause.at), quoted(&message)));
+                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, {}))) wave_trap({}, \"%s\", {});", self.passed("depth + 1"), self.at(clause.at), quoted(&message)));
             }
         }
     }
 
     fn clauses(&mut self, clauses: &[&'a Ex], word: &str, name: &str) {
         for c in clauses {
-            self.scoped(true, |cx| {
+            self.scoped(Kind::Statement, |cx| {
                 cx.clause = true;
                 cx.demand(c, c.at, &format!("this `{word}` of `{name}` is false"));
                 cx.clause = false;
@@ -841,8 +924,8 @@ impl<'a> Emit<'a> {
     }
 
     /// Runs `run` in a scope of its own and frees what is left in it.
-    fn scoped<T>(&mut self, statement: bool, run: impl FnOnce(&mut Self) -> T) -> T {
-        self.scopes.push(Scope { statement, slots: vec![], defers: vec![], ahead: String::new() });
+    fn scoped<T>(&mut self, kind: Kind, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.scopes.push(Scope { kind, slots: vec![], defers: vec![], ahead: String::new() });
         let (got, code) = self.nested(|cx| {
             let got = run(cx);
             if !cx.state.dead {
@@ -864,8 +947,8 @@ impl<'a> Emit<'a> {
         let defers = std::mem::take(&mut self.scopes[i].defers);
         for (takes, s) in defers.iter().rev() {
             // Moving a value that an `errdefer` would use up switches that `errdefer` off.
-            if takes.as_ref().is_none_or(|t| how == Exit::Error && t.iter().all(|i| self.state.live[*i])) {
-                self.stmt(s);
+            if takes.as_ref().is_none_or(|t| how != Exit::Normal && t.iter().all(|i| self.state.live[*i])) {
+                self.deferred(s);
             }
         }
         self.scopes[i].defers = defers;
@@ -880,28 +963,89 @@ impl<'a> Emit<'a> {
         self.scopes.extend(inner);
     }
 
+    /// Runs a deferred statement. One that may pause does so under a shield.
+    fn deferred(&mut self, s: &'a St) {
+        if !(self.p.tasks && s.waits()) {
+            return self.stmt(s);
+        }
+        let shield = self.shield();
+        self.scoped(Kind::Deferred, |cx| cx.stmt(s));
+        self.line(format!("wave_leave(&{shield});"));
+    }
+
+    /// Opens a scope that nothing outside cancels, and returns its name.
+    fn shield(&mut self) -> String {
+        let shield = self.name("shield");
+        self.line(format!("scope {shield}; wave_shield(t, &{shield});"));
+        shield
+    }
+
     /// Leaves every scope from `depth` inwards, and then does `jump`.
-    fn exit(&mut self, how: Exit, depth: usize, jump: &'static str) {
+    fn exit(&mut self, how: Exit, depth: usize, jump: &str) {
         if self.state.dead {
             return;
         }
         let state = self.state.clone();
-        let edge = self.bodies.last().unwrap().base;
-        for i in (depth.max(edge)..self.scopes.len()).rev() {
+        let base = self.bodies.last().unwrap().base;
+        // The rest of the way is written where the nursery ends, or where the block was called.
+        let gate = self.gate(depth.max(base));
+        for i in (gate.map_or(depth.max(base), |g| g + 1)..self.scopes.len()).rev() {
             self.clean(i, how);
         }
-        if depth < edge { self.cross(how, depth, jump) } else { self.line(jump.into()) }
+        let way = Way { how, depth, jump: jump.into(), state: self.state.clone() };
+        if let Some(g) = gate {
+            let Kind::Nursery(gate) = &mut self.scopes[g].kind else { unreachable!("found as one") };
+            gate.failed.get_or_insert_with(|| way.state.clone());
+            let (left, k, id) = (gate.ways.left.clone(), gate.ways.add(way), gate.id);
+            self.line(format!("{left} = {k}; goto joined${id};"));
+        } else if depth < base {
+            self.cross(way);
+        } else {
+            if let Some(Scope { kind: Kind::Nursery(gate), .. }) = depth.checked_sub(1).and_then(|i| self.scopes.get_mut(i)) {
+                gate.failed.get_or_insert(way.state);
+            }
+            self.line(jump.into());
+        }
         self.state = State { dead: true, ..state };
     }
 
-    /// Leaves a block for a place outside. The rest of the way is written where the block was called.
-    fn cross(&mut self, how: Exit, depth: usize, jump: &'static str) {
-        let (b, state) = (self.bodies.len() - 1, self.state.clone());
+    /// Leaves a block that is called for a place outside.
+    fn cross(&mut self, way: Way) {
+        let b = self.bodies.len() - 1;
         let around = self.bodies[b].around.as_mut().expect("only a block is left for outside");
-        around.exits.push((how, depth, jump, state));
-        let (left, k) = (around.left.clone(), around.exits.len() + 1);
+        let (left, k) = (around.left.clone(), around.add(way));
         let left = self.reach(b, b - 1, &left, "int");
         self.line(format!("{left} = {k};\n{}", CALLED[0]));
+    }
+
+    /// The innermost nursery among the scopes from `depth` on.
+    fn gate(&self, depth: usize) -> Option<usize> {
+        self.scopes[depth..].iter().rposition(|s| matches!(s.kind, Kind::Nursery(_))).map(|i| depth + i)
+    }
+
+    /// Whether anything can cut the code off here: the end of its task, or of a nursery around it.
+    fn cancellable(&self) -> bool {
+        self.scopes.iter().rev().find_map(|s| match s.kind {
+            Kind::Nursery(_) => Some(true),
+            Kind::Deferred => Some(false),
+            Kind::Statement | Kind::Block => None,
+        }).unwrap_or(true)
+    }
+
+    /// Follows whatever may have been cut off. Then there is no result, and this function ends the same way.
+    fn cut(&mut self, when: &str) {
+        if self.state.dead || !self.cancellable() {
+            return;
+        }
+        self.cuts = true;
+        let before = self.state.clone();
+        // What still runs here is not cut off.
+        let ((), code) = self.nested(|cx| {
+            cx.line("t->gone = false;".into());
+            cx.go_home(Exit::Gone, GONE);
+        });
+        self.state = before;
+        self.line(format!("if (UNLIKELY({when})) {{\n{code}}}"));
     }
 
     /// The Wave function or closure being written, whatever block of it the walk is in.
@@ -997,7 +1141,7 @@ impl<'a> Emit<'a> {
     }
 
     fn inside(&mut self, b: &'a Block, want: &Ty, how: How, result: &str) {
-        self.scoped(false, |cx| {
+        self.scoped(Kind::Block, |cx| {
             b.stmts.iter().for_each(|s| cx.stmt(s));
             if let Some(v) = &b.value {
                 cx.arm(v, want, how, result);
@@ -1008,7 +1152,7 @@ impl<'a> Emit<'a> {
     /// The final expression of a path. Temporaries end here when a value leaves, and with the whole statement when a
     /// reference does.
     fn arm(&mut self, e: &'a Ex, want: &Ty, how: How, result: &str) {
-        self.scoped(how == How::Own, |cx| {
+        self.scoped(if how == How::Own { Kind::Statement } else { Kind::Block }, |cx| {
             let v = cx.value(e, want, how);
             cx.fill(result, &v);
         });
@@ -1085,6 +1229,14 @@ impl<'a> Emit<'a> {
 
     fn fail_with(&mut self, v: &str, from: &Ty) {
         self.take(v);
+        if let Some(g) = self.gate(self.bodies[self.home()].base) {
+            let Kind::Nursery(Gate { id, owner, err, .. }) = &self.scopes[g].kind else { unreachable!("found as one") };
+            let (id, owner, to) = (*id, *owner, err.clone());
+            let (err, c) = (self.widened(v, from, &to), self.c(&to));
+            let mine = self.reach(self.bodies.len() - 1, owner, &format!("mine${id}"), &c);
+            self.line(format!("{mine} = {err};"));
+            return self.exit(Exit::Error, g + 1, &format!("left${id} = {FAILED}; goto joined${id};"));
+        }
         let to = self.bodies.last().unwrap().sig.err.clone();
         let err = self.widened(v, from, &to);
         let (ret, out) = self.returned();
@@ -1093,7 +1245,7 @@ impl<'a> Emit<'a> {
     }
 
     /// Leaves the whole function.
-    fn go_home(&mut self, how: Exit, jump: &'static str) {
+    fn go_home(&mut self, how: Exit, jump: &str) {
         self.exit(how, self.bodies[self.home()].base, jump);
     }
 
@@ -1122,7 +1274,7 @@ impl<'a> Emit<'a> {
     }
 
     fn stmt(&mut self, s: &'a St) {
-        self.scoped(true, |cx| cx.statement(s));
+        self.scoped(Kind::Statement, |cx| cx.statement(s));
     }
 
     fn statement(&mut self, s: &'a St) {
@@ -1184,7 +1336,7 @@ impl<'a> Emit<'a> {
             StKind::For { binds, seq, body } => self.each(binds, seq, body),
             StKind::While(cond, body) => {
                 let ((), code) = self.nested(|cx| {
-                    cx.scoped(true, |cx| {
+                    cx.scoped(Kind::Statement, |cx| {
                         let c = cx.value(cond, &Ty::named("bool"), How::Lend(false));
                         // What the condition made is freed before the loop goes on or ends.
                         cx.line(format!("go = {c};"));
@@ -1231,7 +1383,7 @@ impl<'a> Emit<'a> {
         if let ExKind::Range(a, b) = &seq.kind {
             let ty = self.real(&a.ty);
             let (a, b) = (self.value(a, &ty, How::Own), self.value(b, &ty, How::Own));
-            let ((), code) = self.nested(|cx| cx.scoped(false, |cx| {
+            let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
                 cx.bind(binds[0], &i, cx.scopes.len() - 1);
                 cx.round(body, LOOP);
             }));
@@ -1267,7 +1419,7 @@ impl<'a> Emit<'a> {
                 (format!("for (int64_t {i} = 0; {i} < {over}.len; {i}++) "), vec![format!("{over}.data[{i}]")])
             }
         };
-        let ((), code) = self.nested(|cx| cx.scoped(false, |cx| {
+        let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
             for (b, place) in binds.iter().zip(&places) {
                 let ty = cx.local_type(*b);
                 let How::Lend(mutable) = cx.bound(*b) else { unreachable!("a loop lends its elements") };

@@ -104,6 +104,10 @@ fn main(args: vec[string]) needs { suspend, io, alloc } {
         }
     }
     if how == "calls" { await nursery n { spawn(n, fn() { await down(0) }) } }
+    if how == "edge" {
+        // The calls of a task are counted from its start: one more than fits.
+        await nursery n { spawn(n, fn() { _ = await deeper(9999) }) }
+    }
     if how == "deep" {
         await nursery n { for _i in 0..4 { spawn(n, fn() { _ = await deeper(9000) }) } }
     }

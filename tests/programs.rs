@@ -348,9 +348,9 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
     ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { fd: i64 }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
-    // A method that is known where it is called, and a program that only the interpreter runs.
+    // A method that is known where it is called, and a function that waits for its tasks.
     ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
-    ("bells", &["facts", "bells.ring"], &["E0001 not in 0.2"]),
+    ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}]"#]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
     // What there is no room for is named.
@@ -687,7 +687,7 @@ fn real_directories_are_read_alike() {
 /// `check` has run them already, so a failure here is the compiler's.
 #[test]
 fn examples_and_tests_hold_when_compiled() {
-    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
+    let all: Vec<PathBuf> = ["tests/run", "tests/tasks", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
     all_of(&all, |p| match build(p, "tests", &["--tests"]) {
         Ok(program) => Some(output(&mut Command::new(program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
         Err(text) => Some(text),
@@ -740,7 +740,7 @@ fn an_extern_struct_lies_as_in_c() {
     assert_eq!(Command::new(&out).status().unwrap().code(), Some(0));
 }
 
-/// The runtime of tasks, before the emitter uses it: random programs in both lowerings, against a model in Python.
+/// The runtime of tasks alone: random programs in both lowerings, against a model in Python.
 #[test]
 fn tasks_take_turns_as_the_model_says() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/tasks.py")));
@@ -765,17 +765,8 @@ fn what_is_not_compiled_yet_is_named() {
     });
 }
 
-/// No program with tasks is compiled yet, and the first of what is missing is named.
-#[test]
-fn tasks_are_not_compiled_yet() {
-    all_of(&programs("tests/tasks"), |p| {
-        let said = build(p, "tasks", &[]).err().unwrap_or_default();
-        let one = said.lines().filter(|l| !l.starts_with(' ')).count() == 1;
-        (!one || !said.contains(": E0001 not in 0.2: ") || !said.contains(" in a compiled program, while `check` and `run` take it")).then(|| format!("{}: {said}", p.display()))
-    });
-}
-
-/// What stops `tests/tasks/deadlocks.wave`, by its argument.
+/// What stops `tests/tasks/deadlocks.wave`, by its argument. The interpreter alone says through which calls a trap came,
+/// and has room for fewer tasks and calls: `ONLY_RUN` never runs compiled.
 const STUCK: &[(&str, &str)] = &[
     ("sender", "23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 23:11\n  task 1, spawned at 24:18, waits in `recv` at 14:68; senders are held by the main task, task 1\n  task 2, spawned at 28:18, waits in `recv` at 14:68; senders are held by task 2\n"),
     ("cycle", "14:68: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `recv` at 14:68; senders are held by the main task\n  task 1, spawned at 39:18, waits in `recv` at 14:68; senders are held by the main task\n"),
@@ -785,23 +776,60 @@ const STUCK: &[(&str, &str)] = &[
     ("cleanup", "85:15: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `clock.sleep` at 88:23\n"),
     ("trap", "69:28: trap: 1 / 0 divides by zero\n    in `deep`\n    in `main`\n"),
     ("calls", "80:4: trap: the stack is full: 10000 calls deep, in `down`\n"),
-    ("deep", "108:53: trap: the stacks are full: the tasks that wait are more than 30000 calls deep together\n"),
-    ("many", "116:56: trap: too many tasks wait at once: the interpreter has threads for 500\n"),
-    ("room", "111:32: trap: a channel has room for at least one item, not for 0\n    in `main`\n"),
-    ("time", "114:42: trap: sec(18000000000) in nanoseconds does not fit in `i64`\n    in `main`\n"),
+    ("edge", "72:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    ("deep", "112:53: trap: the stacks are full: the tasks that wait are more than 30000 calls deep together\n"),
+    ("many", "120:56: trap: too many tasks wait at once: the interpreter has threads for 500\n"),
+    ("room", "115:32: trap: a channel has room for at least one item, not for 0\n    in `main`\n"),
+    ("time", "118:42: trap: sec(18000000000) in nanoseconds does not fit in `i64`\n    in `main`\n"),
 ];
+
+const ONLY_RUN: &[&str] = &["deep", "many"];
 
 fn play(program: &str, seed: &str, arg: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_wave")).args(["run", "--seed", seed]).arg(wave(program)).arg(arg).output().unwrap()
 }
 
+/// A compiled program, on simulated time and with the order that `run --seed` has.
+fn play_built(program: &Path, seed: &str, arg: &str) -> std::process::Output {
+    Command::new(program).env("WAVE_SEED", seed).arg(arg).output().unwrap()
+}
+
+/// What it says when it stops, without the calls that led there.
+fn why(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.starts_with("    in `")).map(|l| format!("{l}\n")).collect()
+}
+
 #[test]
 fn what_stops_a_program_with_tasks_is_told() {
-    all_of(STUCK, |(how, why)| {
+    let program = build(&wave("tests/tasks/deadlocks"), "stuck", &[]).unwrap();
+    all_of(STUCK, |(how, why_not)| {
         let out = play("tests/tasks/deadlocks", "0", how);
         let said = String::from_utf8_lossy(&out.stderr);
-        let right = out.status.code() == Some(101) && out.stdout.is_empty() && said.split_once("deadlocks.wave:").is_some_and(|(_, said)| said == *why || *how == "calls" && said.starts_with(why));
-        (!right).then(|| format!("{how}: {said}"))
+        let right = out.status.code() == Some(101) && out.stdout.is_empty() && said.split_once("deadlocks.wave:").is_some_and(|(_, said)| said == *why_not || ["calls", "edge"].contains(how) && said.starts_with(why_not));
+        if !right || ONLY_RUN.contains(how) {
+            return (!right).then(|| format!("{how}: {said}"));
+        }
+        let built = play_built(&program, "0", how);
+        (built.status.code() != Some(101) || !built.stdout.is_empty() || why(&built) != why(&out)).then(|| format!("{how}, compiled: {}", why(&built)))
+    });
+}
+
+/// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
+
+#[test]
+fn compiled_tasks_take_the_same_turns() {
+    all_of(PLAYED, |(name, seeds)| {
+        let path = format!("tests/tasks/{name}");
+        let program = match build(&wave(&path), "played", &[]) {
+            Ok(program) => program,
+            Err(text) => return Some(text),
+        };
+        (0..*seeds).map(|n| n.to_string()).find_map(|seed| {
+            let (run, built) = (play(&path, &seed, "5"), play_built(&program, &seed, "5"));
+            let same = run.status.success() && built.status.code() == run.status.code() && built.stdout == run.stdout && built.stderr == run.stderr;
+            (!same).then(|| format!("{name}, seed {seed}:\n{}{}\nand compiled:\n{}{}", String::from_utf8_lossy(&run.stdout), why(&run), String::from_utf8_lossy(&built.stdout), why(&built)))
+        })
     });
 }
 
