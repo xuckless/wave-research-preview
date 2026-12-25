@@ -1324,7 +1324,7 @@ fn naturals(body: &Block) -> HashSet<usize> {
             | ExKind::NoRef | ExKind::Array(_) | ExKind::Neg(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Binary(..) | ExKind::Convert(_)
             | ExKind::Truncate(_) | ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::Try(_)
             | ExKind::CatchResult(_) | ExKind::CatchBlock(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::Quant { .. } | ExKind::Return(_)
-            | ExKind::Fail(_) | ExKind::Closure { .. } | ExKind::Break | ExKind::Continue => {}
+            | ExKind::Fail(_) | ExKind::Closure { .. } | ExKind::Nursery { .. } | ExKind::Spawn { .. } | ExKind::Break | ExKind::Continue => {}
         }
     }
     all.retain(|i| !lent.iter().any(|e| matches!(e.kind, ExKind::Local(l) if l == *i)));
