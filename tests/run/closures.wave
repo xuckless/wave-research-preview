@@ -42,3 +42,14 @@ test "what fails in a deferred statement is handled there" {
     tidied(fn() { fail unfit }, mut seen)
     assert seen == 11
 }
+
+fn odd(x: i64) -> i64 fails unfit needs {} {
+    if x == 1 { fail unfit }
+    x
+}
+fn applied(x: i64, f: fn(i64) -> i64) -> i64 fails f needs { f } { try f(x) }
+fn passed_on(x: i64, f: fn(i64) -> i64) -> i64 fails f needs { f } { try applied(x, f) }
+
+test "what is passed on fails as it does" {
+    assert (passed_on(1, odd) catch _ { 9 }) == 9
+}

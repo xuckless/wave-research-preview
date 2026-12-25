@@ -1466,7 +1466,7 @@ impl<'a> Emit<'a> {
     fn given(&self, e: &Ex) -> Ty {
         let named = if let ExKind::Move(e) | ExKind::MutRef(e) = &e.kind { e } else { e };
         match named.kind {
-            ExKind::Local(i) if self.machine && matches!(named.ty, Ty::Fn(_)) => self.local_type(i),
+            ExKind::Local(i) if matches!(named.ty, Ty::Fn(_)) => self.local_type(i),
             _ => self.real(&e.ty),
         }
     }
