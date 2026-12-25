@@ -567,7 +567,8 @@ def one(seed, folder):
         code, out, err = run([WAVE, "build", source, "-o", binary, *how])
         if code == 1 and ": E" in out:
             source.unlink()
-            return None if "E0002" not in out else f"{seed}: does not parse: {out[:200]}"
+            # These mean that a generator writes a language of the past.
+            return f"{seed}: is out of date: {out[:200]}" if "E0002" in out or "there is no type" in out else None
         if code:
             return f"{source} {how}: does not build: {out[:300]} {err}"
     for n in SEEDS if model else INPUTS:
