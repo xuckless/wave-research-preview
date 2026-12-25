@@ -1,7 +1,7 @@
 //! Where every task keeps its locals and temporaries.
 
 use super::Value;
-use std::ops::{Index, IndexMut, Range};
+use std::ops::{Index, IndexMut};
 
 /// A slot's number names the task and the place on its stack, so that a task can refer to what another one owns.
 const OWN: u32 = 32;
@@ -52,15 +52,6 @@ impl Stack {
     /// Whether the task that runs has this slot.
     pub fn owns(&self, slot: usize) -> bool {
         Stack::task(slot) == Stack::task(self.first)
-    }
-
-    /// Empties some slots, for `put_back` to fill again.
-    pub fn take(&mut self, slots: &Range<usize>) -> Vec<Option<Value>> {
-        slots.clone().map(|i| self[i].take()).collect()
-    }
-
-    pub fn put_back(&mut self, slots: Range<usize>, vs: Vec<Option<Value>>) {
-        slots.zip(vs).rev().for_each(|(i, v)| self[i] = v);
     }
 
     // ---- several tasks

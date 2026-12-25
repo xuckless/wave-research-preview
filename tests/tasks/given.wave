@@ -25,6 +25,22 @@ fn walk(n: i64) fails bad | worse needs { suspend, io.clock, io.term, alloc } {
     try await twice(n - 1, fn(k: i64) { try await box walk(k) })
 }
 
+// A closure that runs again while tasks of its first run still use what that run has.
+fn again() needs { suspend, io.clock, io.term, alloc } {
+    let f: fn(fn(i64) needs { suspend, io.clock, io.term, alloc }, i64) needs { suspend, io.clock, io.term, alloc } =
+        fn(k: fn(i64) needs { suspend, io.clock, io.term, alloc }, x: i64) {
+            await nursery n {
+                spawn(n, fn() {
+                    await clock.sleep(ms(1))
+                    term.print("task of {x}")
+                })
+                await k(x + 1)
+            }
+            term.print("done {x}")
+        }
+    await f(fn(y: i64) { await f(fn(_: i64) { await clock.sleep(ms(5)) }, y) }, 1)
+}
+
 fn main() needs { suspend, io, alloc } {
     for k in [3, 6] {
         term.print("{catch await twice(k, say)}")
@@ -33,4 +49,5 @@ fn main() needs { suspend, io, alloc } {
         term.print("{catch await twice(k, fn(n: i64) { try await say(n + 1) })}")
     }
     await walk(4) catch _ { }
+    await again()
 }

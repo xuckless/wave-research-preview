@@ -1360,8 +1360,9 @@ impl<'a> Interp<'a> {
         let closure = unsafe { &*closure };
         let ExKind::Closure { params, locals, body, .. } = &closure.kind else { unreachable!() };
         let before = self.base;
-        if !self.slots.owns(base) {
-            // It belongs to another task, which may be running it too.
+        let mine = base + locals.0..base + locals.1;
+        if !self.slots.owns(base) || mine.clone().any(|i| self.slots[i].is_some()) {
+            // Another task may be running it too, or it runs already, further out, and tasks may refer to its locals there.
             let (first, given) = (self.slots.len(), args.into_iter().chain(moved).collect());
             let frame = self.frame(base, closure, given);
             self.slots.extend(frame);
@@ -1379,15 +1380,12 @@ impl<'a> Interp<'a> {
             return out;
         }
         self.base = base;
-        // It may be running already, further out, and that run keeps its own locals.
-        let mine = base + locals.0..base + locals.1;
-        let outer = self.slots.take(&mine);
         for (p, v) in params.iter().zip(args.into_iter().chain(moved)) {
             self.slots[base + p] = Some(v);
         }
         let out = self.block(body);
         let out = self.finish(out, false);
-        self.slots.put_back(mine, outer);
+        mine.rev().for_each(|i| self.slots[i] = None);
         self.base = before;
         out
     }
