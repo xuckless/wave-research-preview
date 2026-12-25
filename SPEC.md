@@ -424,7 +424,7 @@ There are three ways out of a function besides returning. A failure is expected 
 
 ### Failure
 
-- `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`.
+- `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
@@ -1517,6 +1517,7 @@ Each of these was accepted and is refused now.
 | A constant that cannot be computed, such as `const a: i64 = 1 / 0` | The program trapped where it used the constant, or nobody ever heard of it | `E0615` |
 | `needs { s }`, where `s` is a type parameter and no method is named | It allowed every method of `s`, and callers did not see them | `E0501` |
 | A `return` in a closure given to `fn() -> t`, with another type than the final value | A value of one type was used as another, and a function hid what it does | `E0110`, `E0503`, `E0122` |
+| A nursery whose tasks fail with `bad[i64]` and with `bad[string]` | A `match` on the failure took a value of one type for the other | `E0107` |
 
 ### What each version holds
 

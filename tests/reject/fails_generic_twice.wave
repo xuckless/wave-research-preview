@@ -1,0 +1,11 @@
+// E0107 a `bad(n)` would hold a number or a text, and nothing says which
+type wrong[t] = enum { bad(t), other }
+fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn text() -> wrong[string] needs { alloc } { bad("seven") }
+fn go() -> i64 needs { alloc, suspend } {
+    await nursery n {
+        spawn(n, fn() { fail number(7) })
+        spawn(n, fn() { fail text() })
+    } catch e { match e { bad(n) => { return n }, other => { return 2 } } }
+    0
+}

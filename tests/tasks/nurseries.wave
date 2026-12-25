@@ -147,3 +147,25 @@ fn drained(v: move vec[file]) needs { suspend, io.fs, io.clock, alloc } {
 }
 
 fn main() needs { suspend, io, alloc } { }
+
+type wrong[t] = enum { bad(t), other }
+type late = enum { late }
+
+fn wrong_text() -> wrong[string] needs { alloc } { bad("seven") }
+
+test "a generic error is in a union once, and another nursery may fail with another one" {
+    let r = catch await nursery n {
+        spawn(n, fn() { fail wrong_text() })
+        spawn(n, fn() { fail late })
+    }
+    match r {
+        err(e) => match e { bad(text) => { assert text == "seven" }, other | late => { assert false } },
+        ok(_) => { assert false }
+    }
+    await nursery n {
+        spawn(n, fn() {
+            let e: wrong[i64] = bad(7)
+            fail e
+        })
+    } catch e { assert (match e { bad(x) => x, other => 0 }) == 7 }
+}

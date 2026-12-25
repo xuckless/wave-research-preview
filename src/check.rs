@@ -1638,7 +1638,17 @@ impl Cx<'_> {
     fn error_of(&mut self, call: &Ex) -> Ty {
         match &call.kind {
             ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if fails.len() == 1 => fails[0].clone(),
-            ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty() => Ty::Named("one_of".into(), fails.clone()),
+            ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty() => {
+                // Its variants are known by the name of the enum.
+                let twice = fails.iter().enumerate().find_map(|(i, a)| match a {
+                    Ty::Named(n, _) => fails[..i].iter().find(|b| b.is(n)).map(|b| (b, a, n)),
+                    _ => None,
+                });
+                match twice {
+                    Some((a, b, n)) => self.bad("E0107", call.at, format!("this can fail with `{a}` and with `{b}`, and a `{n}` would be either")).ty,
+                    None => Ty::Named("one_of".into(), fails.clone()),
+                }
+            }
             ExKind::Bad => Ty::Never,
             ExKind::Spawn { .. } => {
                 let bad = self.bad("E0120", call.at, "`spawn` only starts a task, and cannot fail".into()).ty;
@@ -2710,6 +2720,8 @@ impl Cx<'_> {
             }
             PatternKind::Variant(path, parts) => {
                 let Some((owner, i, n, tys)) = self.w.variants(ty).into_iter().find(|v| v.2 == path.text()) else {
+                    // The names inside are used further on.
+                    parts.iter().for_each(|p| drop(self.pattern(p, &Ty::Never, origin, again)));
                     return wrong(self, &format!("`{}`", path.text()));
                 };
                 if tys.len() != parts.len() {
