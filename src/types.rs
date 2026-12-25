@@ -530,7 +530,9 @@ impl World {
             };
         };
         let of_args = args.iter().map(|a| self.class_within(a, open)).max().unwrap_or(Class::Copy);
-        if let Some((_, _, b)) = BUILTIN.iter().find(|b| b.0 == name) {
+        // This is asked for each argument that the interpreter passes, and most names differ at their start.
+        let start = name.as_bytes().first();
+        if let Some((_, _, b)) = BUILTIN.iter().find(|b| b.0.as_bytes().first() == start && b.0 == name) {
             return match b {
                 Builtin::Is(c) => *c,
                 Builtin::Holds(c) => of_args.max(*c),

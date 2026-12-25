@@ -1,0 +1,66 @@
+// The bytes of a text are looked at where the text is, and must do all that another list of `u8` does.
+type held = struct { name: string, n: i64 }
+
+fn same(a: slice[u8], b: slice[u8]) -> bool needs {} { a == b and not (a < b) and a <= b }
+
+fn middle(s: str) -> slice[u8] from s needs {} { bytes(s)[1..len(s) - 1] }
+
+fn any_of(v: slice[i64], f: fn(i64) -> bool) -> bool needs { f } {
+    for n in v { if f(n) { return true } }
+    false
+}
+
+fn listed(v: slice[u8]) -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    for b in v { push(mut out, b) }
+    move out
+}
+
+fn first_word(v: slice[u8]) -> i64 needs {} {
+    for i in 0..len(v) {
+        match v[i] {
+            ' ' => { return i },
+            _ => { },
+        }
+    }
+    len(v)
+}
+
+test "one by one" {
+    let s = "wave é"
+    let b = bytes(s)
+    assert len(b) == 7
+    assert b[0] == 'w'
+    assert b[5] == 195
+    with x = b[1] { assert x == 'a' }
+    assert first_word(b) == 4
+    var sum = 0
+    for x in b[4..7] { sum += i64(x) }
+    assert sum == 32 + 195 + 169
+    for x in b[1..3] {
+        assert any_of([1, 2], fn(n: i64) { i64(x) == 96 + n * n * n * n * n or n == 2 })
+    }
+}
+
+test "against other lists" {
+    let s = "abc"
+    let v = listed(bytes(s))
+    assert same(bytes(s), v)
+    assert same(v, bytes(s))
+    assert same(bytes("xabcx")[1..4], bytes(s))
+    assert bytes("abd") > v
+    assert v < bytes("abcd")
+    assert bytes("") == bytes("x")[0..0]
+}
+
+test "as a whole" {
+    let h = held(name: "hello", n: 1)
+    assert middle(h.name) == bytes("ell")
+    assert middle(h.name)[1..2] == bytes("l")
+    assert "{bytes(h.name)[0..2]}" == "[104, 101]"
+    assert count(bytes(h.name), 'l') == 2
+    let kept = copy bytes("copied")
+    assert len(kept) == 6
+    assert some("el") == string.from_bytes(bytes(h.name)[1..3])
+    assert same_bytes(bytes("abc"), bytes(blob.new(bytes("abc"))))
+}

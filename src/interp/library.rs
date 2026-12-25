@@ -1,6 +1,7 @@
 //! What `std.wave` declares, done by the interpreter. One arm per function.
 
 use super::*;
+use std::borrow::Cow;
 use std::io::Write;
 
 /// These are the same on every system that Wave compiles for.
@@ -259,7 +260,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("slice", "count") => whole(cx.items(&args[0]).iter().filter(|v| cx.order(v, &args[1]).is_eq()).count() as i128),
         ("slice", "same_bytes") => {
             let (a, b) = (cx.items(&args[0]), cx.items(&args[1]));
-            Value::Bool(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| index_of(x) == index_of(y)))
+            Value::Bool(a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| index_of(x) == index_of(y)))
         }
         ("slice", "sum") => {
             let items = cx.items(&args[0]);
@@ -270,7 +271,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             if a.len() != b.len() {
                 return cx.trap(at, format!("`dot` of lengths {} and {}", a.len(), b.len()));
             }
-            cx.add_up(a.first(), a.iter().zip(b).map(|(x, y)| cx.binary(BinOp::Mul, x, y, at)), e)?
+            cx.add_up(a.first(), a.iter().zip(b.iter()).map(|(x, y)| cx.binary(BinOp::Mul, x, y, at)), e)?
         }
         ("slice" | "pool" | "buf", "pair") => {
             let p = place(0);
@@ -340,7 +341,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("pool", "is_live") => Value::Bool(cx.element(&place(0), &args[1], at)?.is_some()),
         ("pool", "len") => whole(cx.pool(&place(0)).iter().filter(|s| s.1.is_some()).count() as i128),
         ("str", "len") => whole(cx.text(&args[0]).len() as i128),
-        ("str", "bytes") => Value::List(cx.text(&args[0]).bytes().map(|b| Value::Int(b.into(), int_kind("u8"))).collect()),
+        ("str", "bytes") => Value::Ref(place(0).then(Step::Bytes)),
         // Nothing changes a blob, so a copy cannot be told from sharing.
         ("blob", "new") => own(cx, 0),
         ("blob", "bytes") => args[0].clone(),
@@ -365,7 +366,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("slice", "join") => {
             let size = cx.items(&args[0]).iter().map(|v| text_of(v).len() + cx.text(&args[1]).len()).sum();
             cx.spend(size, at)?;
-            let parts: Vec<&str> = cx.items(&args[0]).iter().map(text_of).collect();
+            let all = cx.items(&args[0]);
+            let parts: Vec<&str> = all.iter().map(text_of).collect();
             Value::Str(parts.join(cx.text(&args[1])))
         }
         ("str", "replace_all") => match cx.text(&args[1]) {
@@ -611,16 +613,17 @@ impl Interp<'_> {
         match v {
             Value::Ref(p) => match self.look(p) {
                 Look::Text(s) => s,
-                Look::Value(_) | Look::List(_) => unreachable!("text was asked for"),
+                Look::Value(_) | Look::Bytes(_) | Look::List(_) => unreachable!("text was asked for"),
             },
             _ => unreachable!("text arguments are lent"),
         }
     }
 
-    fn items(&self, v: &Value) -> &[Value] {
+    fn items(&self, v: &Value) -> Cow<'_, [Value]> {
         match v {
             Value::Ref(p) => match self.look(p) {
-                Look::List(v) => v,
+                Look::List(v) => v.into(),
+                Look::Bytes(s) => byte_values(s).into(),
                 Look::Value(_) | Look::Text(_) => unreachable!("a list was asked for"),
             },
             _ => unreachable!("lists are lent"),

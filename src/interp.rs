@@ -67,6 +67,8 @@ enum Step {
     Part(usize),
     Element(usize),
     Slice(usize, usize),
+    /// A text as a list of its bytes.
+    Bytes,
     Key(usize),
     Entry(usize),
 }
@@ -89,6 +91,8 @@ impl Place {
 enum Look<'a> {
     Value(&'a Value),
     Text(&'a str),
+    /// Of a text, so they are not values of their own.
+    Bytes(&'a [u8]),
     List(&'a [Value]),
 }
 
@@ -308,6 +312,9 @@ impl<'a> Interp<'a> {
                 (Look::List(vs), Step::Slice(a, b)) => Look::List(&vs[a..b]),
                 (Look::Value(Value::Str(s)), Step::Slice(a, b)) => Look::Text(&s[a..b]),
                 (Look::Text(s), Step::Slice(a, b)) => Look::Text(&s[a..b]),
+                (Look::Value(Value::Str(s)), Step::Bytes) => Look::Bytes(s.as_bytes()),
+                (Look::Text(s), Step::Bytes) => Look::Bytes(s.as_bytes()),
+                (Look::Bytes(s), Step::Slice(a, b)) => Look::Bytes(&s[a..b]),
                 (Look::Value(Value::Map(m)), Step::Key(i)) => Look::Value(&m.entries[i].as_ref().unwrap().0),
                 (Look::Value(Value::Map(m)), Step::Entry(i)) => Look::Value(&m.entries[i].as_ref().unwrap().1),
                 _ => panic!("internal error: a path that does not fit its value"),
@@ -370,6 +377,7 @@ impl<'a> Interp<'a> {
                 Look::Value(Value::Ref(p)) => self.own(Value::Ref(p.clone())),
                 Look::Value(v) => v.clone(),
                 Look::Text(s) => Value::Str(s.into()),
+                Look::Bytes(s) => Value::List(byte_values(s)),
                 Look::List(vs) => Value::List(vs.to_vec()),
             },
             v => v,
@@ -441,6 +449,7 @@ impl<'a> Interp<'a> {
         let len = match self.look(base) {
             Look::List(v) => v.len(),
             Look::Text(s) => s.len(),
+            Look::Bytes(s) => s.len(),
             Look::Value(Value::Pool(slots)) => {
                 let Value::Handle(i, generation) = key else { panic!("internal error: a pool without a handle") };
                 return Ok(slots.get(*i).filter(|s| s.0 == *generation && s.1.is_some()).map(|_| Step::Element(*i)));
@@ -479,14 +488,16 @@ impl<'a> Interp<'a> {
     fn read(&self, p: Place, ty: &Ty) -> Value {
         // A character of a string is not stored as a value of its own.
         if let Some((Step::Element(i), before)) = p.steps.split_last() {
-            if let Look::Text(s) = self.look(&Place { slot: p.slot, steps: before.to_vec() }) {
-                return Value::Int(s.as_bytes()[*i].into(), int_kind("u8"));
+            match self.look(&Place { slot: p.slot, steps: before.to_vec() }) {
+                Look::Text(s) => return byte_value(s.as_bytes()[*i]),
+                Look::Bytes(s) => return byte_value(s[*i]),
+                Look::Value(_) | Look::List(_) => {}
             }
         }
         match self.look(&p) {
             Look::Value(v @ (Value::Struct(..) | Value::Variant(..))) if self.w.class(ty) == Class::Copy => v.clone(),
             Look::Value(Value::Struct(..) | Value::Variant(..) | Value::Map(_) | Value::Pool(_) | Value::End(_)) => Value::Ref(p),
-            Look::Text(_) | Look::List(_) => Value::Ref(p),
+            Look::Text(_) | Look::Bytes(_) | Look::List(_) => Value::Ref(p),
             Look::Value(v) => v.clone(),
         }
     }
@@ -956,7 +967,7 @@ impl<'a> Interp<'a> {
         match v {
             Value::Ref(p) => match self.look(p) {
                 Look::Value(v @ Value::Float(..)) => Some(v.clone()),
-                Look::Value(_) | Look::Text(_) | Look::List(_) => None,
+                Look::Value(_) | Look::Text(_) | Look::Bytes(_) | Look::List(_) => None,
             },
             v @ Value::Float(..) => Some(v.clone()),
             _ => None,
@@ -975,6 +986,9 @@ impl<'a> Interp<'a> {
         };
         match (look(a, &pa), look(b, &pb)) {
             (Look::Text(x), Look::Text(y)) => x.cmp(y),
+            (Look::Bytes(x), Look::Bytes(y)) => x.cmp(y),
+            (Look::List(x), Look::Bytes(y)) => self.order_all(x, &byte_values(y)),
+            (Look::Bytes(x), Look::List(y)) => self.order_all(&byte_values(x), y),
             (Look::List(x), Look::List(y)) => self.order_all(x, y),
             (Look::Value(x), Look::Value(y)) => match (x, y) {
                 (Value::Unit, Value::Unit) => Ordering::Equal,
@@ -1002,6 +1016,7 @@ impl<'a> Interp<'a> {
         };
         match look {
             Look::Text(s) => s.into(),
+            Look::Bytes(s) => format!("{s:?}"),
             Look::List(vs) => format!("[{}]", all(vs)),
             Look::Value(v) => match v {
                 Value::Unit => "unit".into(),
@@ -1202,18 +1217,19 @@ impl<'a> Interp<'a> {
 
     fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
         let p = self.lent(seq)?;
-        let rounds: Vec<Vec<Place>> = match self.look(&p) {
-            Look::List(vs) => vs.iter().enumerate().map(|(i, v)| vec![if let Value::Ref(p) = v { p.clone() } else { p.then(Step::Element(i)) }]).collect(),
+        let rounds: Vec<Vec<Value>> = match self.look(&p) {
+            Look::List(vs) => vs.iter().enumerate().map(|(i, v)| vec![if let Value::Ref(p) = v { Value::Ref(p.clone()) } else { Value::Ref(p.then(Step::Element(i))) }]).collect(),
+            Look::Bytes(s) => s.iter().map(|b| vec![byte_value(*b)]).collect(),
             Look::Value(Value::Map(m)) => {
                 let live = (0..m.entries.len()).filter(|i| m.entries[*i].is_some());
-                live.map(|i| vec![p.then(Step::Key(i)), p.then(Step::Entry(i))]).collect()
+                live.map(|i| vec![Value::Ref(p.then(Step::Key(i))), Value::Ref(p.then(Step::Entry(i)))]).collect()
             }
             _ => unreachable!("the checker allows no other loop"),
         };
         let mark = self.slots.len();
-        for places in rounds {
-            for (b, p) in binds.iter().zip(places) {
-                self.slots[self.base + b] = Some(Value::Ref(p));
+        for round in rounds {
+            for (b, v) in binds.iter().zip(round) {
+                self.slots[self.base + b] = Some(v);
             }
             if self.round(body)? {
                 break;
@@ -1575,6 +1591,14 @@ fn plain(v: &Value) -> Look<'_> {
         Value::List(v) | Value::Buf(v, _) => Look::List(v),
         v => Look::Value(v),
     }
+}
+
+fn byte_value(b: u8) -> Value {
+    Value::Int(b.into(), int_kind("u8"))
+}
+
+fn byte_values(s: &[u8]) -> Vec<Value> {
+    s.iter().map(|b| byte_value(*b)).collect()
 }
 
 fn int_kind(name: &str) -> usize {
