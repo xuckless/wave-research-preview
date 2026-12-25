@@ -415,6 +415,7 @@ WAVE_C_INT(c_long, long, unsigned long, LONG_MIN)
 WAVE_C_INT(c_ulong, unsigned long, unsigned long, 0)
 WAVE_C_INT(c_longlong, long long, unsigned long long, LLONG_MIN)
 WAVE_C_INT(c_ulonglong, unsigned long long, unsigned long long, 0)
+WAVE_C_INT(c_size, size_t, size_t, 0)
 /// Adds up `n` numbers, a multiple of 4 and at most 1,024, and says whether they are so small that no step of it can
 /// overflow when it starts within 2^62. proofs/Blocks.lean shows that the limits below are right.
 #if defined(__AARCH64EL__) && defined(__ARM_FEATURE_QRDMX) && !defined(WAVE_MEASURED)

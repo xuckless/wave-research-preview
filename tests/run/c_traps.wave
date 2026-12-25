@@ -14,6 +14,10 @@ extern "c" fn labs(n: c_long) -> c_long needs { ffi }
     ensures result < 10
 extern "c" fn posix_memalign(at: mut option[cptr[block]], to: c_ulong, n: c_ulong) -> c_int needs { ffi }
 extern "c" fn free(at: move option[cptr[block]]) needs { ffi }
+type timespec = extern struct { tv_sec: c_long, tv_nsec: c_long }
+    invariant tv_sec < 1000
+extern "c" fn timespec_get(now: mut option[timespec], base: c_int) -> c_int needs { ffi }
+extern "c" fn setlocale(part: c_int, name: option[cstr]) -> option[cptr[text]] needs { ffi }
 
 fn main(args: vec[string]) needs { ffi, alloc } {
     let name = copy args[1]
@@ -23,6 +27,14 @@ fn main(args: vec[string]) needs { ffi, alloc } {
     if name == "text by pointer" { _ = measure("\u{0}") }
     if name == "null" { _ = strstr("ab", name) }
     if name == "length" { _ = memcmp(bytes("ab"), bytes("a"), 2) }
+    if name == "optional text" {
+        _ = setlocale(0, none)
+        _ = setlocale(0, some("{name}\u{0}more"))
+    }
+    if name == "optional struct" {
+        var now = some(timespec(tv_sec: 0, tv_nsec: 0))
+        _ = timespec_get(mut now, 1)
+    }
     if name == "over" {
         var at: option[cptr[block]] = none
         _ = posix_memalign(mut at, 16, 64)

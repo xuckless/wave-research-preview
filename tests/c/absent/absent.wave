@@ -1,0 +1,30 @@
+// C takes null for what is not there: a text, a slice, a struct.
+type spot = extern struct { x: c_int, y: c_int }
+    invariant x >= 0
+
+extern "c" fn length_or(text: option[cstr], other: c_int) -> c_int needs { ffi }
+extern "c" fn sum_or(of: option[slice[c_int]], n: c_size, other: c_int) -> c_int needs { ffi }
+    requires i64(n) <= len(of)
+extern "c" fn spot_sum(at: option[spot]) -> c_int needs { ffi }
+extern "c" fn move_spot(at: mut option[spot], by: c_int) -> c_int needs { ffi }
+
+fn ask(name: string, given: bool) -> c_int needs { ffi } {
+    length_or(if given { some(name) } else { none }, -2)
+}
+
+fn main() -> i64 needs { alloc, ffi } {
+    let name = "Ada"
+    if length_or(some(name), 0) != 3 or length_or(none, 9) != 9 or length_or(some("{name}{name}"), 0) != 6 { return 1 }
+    if ask(name, true) != 3 or ask(name, false) != -2 { return 2 }
+    let measure = length_or
+    if measure(some(name), 0) != 3 or measure(none, 4) != 4 { return 7 }
+    let numbers = [c_int(1), 2, 3]
+    let more = copy numbers[0..2]
+    if sum_or(some(numbers), 3, 0) != 6 or sum_or(some(numbers[1..3]), 2, 0) != 5 or sum_or(some(more), 1, 0) != 1 { return 3 }
+    if sum_or(none, 0, 7) != 7 or sum_or(some([]), 0, 7) != 0 { return 4 }
+    var at = some(spot(x: 1, y: 2))
+    if spot_sum(at) != 3 or spot_sum(none) != -1 or move_spot(mut at, 5) != 1 or spot_sum(at) != 8 { return 5 }
+    var nowhere: option[spot] = none
+    if move_spot(mut nowhere, 5) != 0 { return 6 }
+    0
+}

@@ -29,7 +29,7 @@ const STANDARD: &[&str] = &[
 /// The numbers of both languages. The first that fits a type of C is what a hint offers for it.
 const NUMBERS: &[(&str, &str)] = &[
     ("c_char", "char"), ("c_short", "short"), ("c_ushort", "unsigned short"), ("c_int", "int"), ("c_uint", "unsigned int"), ("c_long", "long"), ("c_ulong", "unsigned long"),
-    ("c_longlong", "long long"), ("c_ulonglong", "unsigned long long"), ("bool", "_Bool"), ("f32", "float"), ("f64", "double"), ("i8", "signed char"), ("u8", "unsigned char"),
+    ("c_size", "size_t"), ("c_longlong", "long long"), ("c_ulonglong", "unsigned long long"), ("bool", "_Bool"), ("f32", "float"), ("f64", "double"), ("i8", "signed char"), ("u8", "unsigned char"),
     ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"),
 ];
 
@@ -369,7 +369,7 @@ impl Second<'_> {
         if in_number(ty).is_some() {
             return self.number(h, ty, diag);
         }
-        if name == "option" && mode == Mode::Mut {
+        if name == "option" && args[0].is("cptr") && mode == Mode::Mut {
             // C puts a pointer there.
             let place = self.name(&format!("*({h})0"), diag);
             self.ask(format!("SAID(!CONST({h}));"), diag.clone());
@@ -428,7 +428,7 @@ impl Second<'_> {
         for (((_, mode, ty), param), theirs) in sig.params.iter().zip(&f.head.params).zip(params) {
             let word = match mode { Mode::Read => "", Mode::Mut => "mut ", Mode::Move => "move " };
             let mut diag = Diag::new("E0811", param.ty.at, format!("`{name}` takes `{}` here in C, which is no `{word}{ty}`", theirs[0]));
-            suggest(&mut diag, param.ty.at, &theirs[1]);
+            suggest(&mut diag, param.ty.at, theirs);
             let h = self.name(&theirs[0], &diag);
             self.passed(&h, *mode, ty, name, &diag);
             called.push(h);
@@ -436,7 +436,8 @@ impl Second<'_> {
         let ret = f.head.ret.as_ref();
         let mut diag = Diag::new("E0811", ret.map_or(at, |r| r.ty.at), if ret.is_some() { format!("`{name}` is `{text}` in C, which gives back no `{}`", sig.ret) } else { format!("`{name}` is `{text}` in C, and what it gives back is not mentioned here") });
         if let Some(r) = ret {
-            suggest(&mut diag, r.ty.at, text.split(" (").next().unwrap());
+            let theirs = text.split(" (").next().unwrap();
+            suggest(&mut diag, r.ty.at, &[theirs.into(), theirs.into()]);
         }
         let given: Vec<String> = called.iter().map(|h| format!("*({h} *)0")).collect();
         let h = self.name(&format!("((__typeof__({name}) *)0)({})", given.join(", ")), &diag);
@@ -498,10 +499,10 @@ fn in_number(ty: &Ty) -> Option<&'static str> {
     NUMBERS.iter().find(|n| ty.is(n.0)).map(|n| n.1)
 }
 
-/// Offers the type that stands for one of C, where there is no doubt.
-fn suggest(diag: &mut Diag, at: Span, theirs: &str) {
-    let number = NUMBERS.iter().find(|n| n.1 == theirs).map(|n| n.0);
-    if let Some(ours) = number.or((theirs == "const char *").then_some("cstr")) {
+/// Offers the type that stands for one of C, as it is written or for what that stands, where there is no doubt.
+fn suggest(diag: &mut Diag, at: Span, theirs: &[String; 2]) {
+    let number = theirs.iter().find_map(|t| NUMBERS.iter().find(|n| n.1 == t)).map(|n| n.0);
+    if let Some(ours) = number.or((theirs[1] == "const char *").then_some("cstr")) {
         diag.fix(Class::Semantic, format!("it is `{ours}`"), vec![Edit::Replace(at, ours.into())]);
     }
 }

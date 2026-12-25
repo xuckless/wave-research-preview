@@ -1,0 +1,2 @@
+// E0801 a number is never null
+extern "c" fn abs(n: option[c_int]) -> c_int needs { ffi }

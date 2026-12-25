@@ -950,6 +950,12 @@ impl<'a> Emit<'a> {
         let mut code = self.body(sig.clone(), "depth + 1", |cx| {
             let all: Vec<usize> = (0..sig.params.len()).collect();
             list = cx.receive(&sig.params, &all);
+            for (i, view) in sig.params.iter().enumerate().filter_map(|(i, p)| Some((i, p.1.absent_view()?))) {
+                let (v, c, name) = (cx.bodies[0].vars[&i].clone(), cx.c(view), cx.name("given"));
+                cx.line(format!("{c} {name} = {v}.tag ? {v}.as.v1._0 : ({c}){{0}};"));
+                cx.bodies[0].vars.insert(i, name);
+                cx.param_types[i] = view.clone();
+            }
             if !cx.bare {
                 cx.clauses(&requires, "requires", &f.name);
                 before = cx.keep_olds(&ensures);
@@ -1043,7 +1049,13 @@ impl<'a> Emit<'a> {
             (false, Some(_)) => format!("({ok}.tag ? &{ok}.as.v1._0 : 0)"),
             (false, None) => format!("(&{ok})"),
         };
-        let changed = sig.params.iter().enumerate().filter(|(_, p)| p.0 == Mode::Mut).map(|(i, p)| (format!("({})", self.bodies[0].vars[&i]), p.1.clone(), f.sig.params[i].2.to_string(), "true"));
+        let changed = sig.params.iter().enumerate().filter(|(_, p)| p.0 == Mode::Mut).map(|(i, p)| {
+            let (v, written) = (&self.bodies[0].vars[&i], f.sig.params[i].2.to_string());
+            match &p.1 {
+                Ty::Named(n, of) if n == "option" && f.sig.kind == FnKind::C && !of[0].is("cptr") => (format!("({v}->tag ? &{v}->as.v1._0 : 0)"), of[0].clone(), written, "true"),
+                ty => (format!("({v})"), ty.clone(), written, "true"),
+            }
+        });
         let returned = (result, peel_maybe(&sig.ret).unwrap_or(&sig.ret).clone(), f.sig.ret.to_string(), if fails { "!ret.failed" } else { "true" });
         for (place, ty, written, when) in changed.chain([returned]).collect::<Vec<_>>() {
             for (which, (of, _, clause)) in self.p.invariants.iter().enumerate().filter(|(_, i)| ty.is(&i.0) && f.guards(self.w, &i.0)) {

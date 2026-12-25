@@ -1,0 +1,2 @@
+// E0801 text from C is no `cstr`
+extern "c" fn getenv(name: cstr) -> option[cstr] needs { ffi }

@@ -1,0 +1,7 @@
+// E0312 what `some` lends to C cannot change meanwhile
+extern "c" fn swap(a: option[slice[u8]], b: mut slice[u8], n: c_size) needs { ffi }
+    requires i64(n) <= len(a) and i64(n) <= len(b)
+fn main() needs { ffi } {
+    var data: array[u8, 2] = [1, 2]
+    swap(some(data), mut data, 2)
+}

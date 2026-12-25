@@ -22,7 +22,7 @@ extern "c" fn truth(b: bool) -> bool needs { ffi }
 extern "c" fn single(f: f32) -> f32 needs { ffi }
 extern "c" fn twice(f: f64) -> f64 needs { ffi }
 extern "c" fn mixed_up(c: c_int, s: c_uint) -> c_int needs { ffi }
-extern "c" fn counted(n: c_ulong, m: c_long) -> c_ulong needs { ffi }
+extern "c" fn counted(n: c_size, m: c_long) -> c_ulong needs { ffi }
 extern "c" fn nothing() needs { ffi }
 extern "c" fn type_(n: c_int) -> c_int needs { ffi }
 extern "c" fn renamed(n: c_int) -> c_int needs { ffi }
@@ -41,7 +41,8 @@ extern "c" fn reads_any(p: slice[f64], n: c_ulong) needs { ffi }
     requires i64(n) / 8 <= len(p)
 extern "c" fn fills_any(p: mut point, n: c_ulong) needs { ffi }
     requires n <= 16
-extern "c" fn says(text: cstr) needs { ffi }
+extern "c" fn says(text: option[cstr]) needs { ffi }
+extern "c" fn alters_two(p: mut option[point]) needs { ffi }
 extern "c" fn row_of(r: row) needs { ffi }
 
 // A name that a header has is that type, `thing` is what it is first used for, and `void *` takes any of them.

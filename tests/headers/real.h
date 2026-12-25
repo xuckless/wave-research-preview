@@ -48,6 +48,7 @@ void nothing(void);
 
 void reads(const struct point *p);
 void alters(struct point *p);
+void alters_two(struct point *p);
 void watched(volatile struct point *p);
 void by_value(struct point p);
 void reads_pairs(const pair *p, size_t n);

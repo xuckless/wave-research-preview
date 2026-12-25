@@ -649,7 +649,7 @@ impl Cx<'_> {
                 Mode::Mut => Origin::Ref { mutable: true },
                 Mode::Move => Origin::Owned { mutable: true },
             };
-            self.declare(&p.name, ty.clone(), origin);
+            self.declare(&p.name, ty.absent_view().unwrap_or(ty).clone(), origin);
         }
         self.params = self.locals.len();
         // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
@@ -2514,7 +2514,9 @@ impl Cx<'_> {
                 self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(hint);
             }
             let class = self.w.class_in(&ty, &self.generics);
-            if class == Class::View || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any")) {
+            // As an argument for C, `some(text)` only lends it.
+            let lent = want.is_some_and(|w| w.absent_view() == Some(&ty));
+            if class == Class::View && !lent || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any")) {
                 self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop, copy or store it"));
             }
         }
@@ -2592,7 +2594,9 @@ impl Cx<'_> {
                     if e.ty != Ty::Never && self.w.class(&ty) != Class::View && e.ty != ty {
                         self.fit_exact(&e, &ty);
                     }
-                    self.own(&mut e, false);
+                    if !matches!(make, Make::Variant(_)) || self.w.class(&ty) != Class::View {
+                        self.own(&mut e, false);
+                    }
                 }
                 (Mode::Read, false) if matches!(e.kind, ExKind::Move(_)) => {
                     let ExKind::Move(inner) = &e.kind else { unreachable!() };

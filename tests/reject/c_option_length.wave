@@ -1,0 +1,2 @@
+// E0802 a slice that may be absent has a length too
+extern "c" fn write(to: c_int, data: option[slice[u8]], n: c_size) -> c_long needs { ffi }

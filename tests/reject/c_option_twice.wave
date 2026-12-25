@@ -1,0 +1,3 @@
+// E0801 one null cannot say which of the two is `none`
+type db = extern struct {}
+extern "c" fn free(p: option[option[cptr[db]]]) needs { ffi }

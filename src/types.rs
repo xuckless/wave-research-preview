@@ -115,6 +115,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("c_ulong", 0, Builtin::Is(Class::Copy)),
     ("c_longlong", 0, Builtin::Is(Class::Copy)),
     ("c_ulonglong", 0, Builtin::Is(Class::Copy)),
+    ("c_size", 0, Builtin::Is(Class::Copy)),
     ("cptr", 1, Builtin::Holds(Class::Copy)),
     ("cstr", 0, Builtin::Is(Class::View)),
 ];
@@ -188,7 +189,10 @@ const IN_C: &[(&str, &[Meets])] = &[
     ("array", &[Meets::Field]),
     ("cstr", &[Meets::Read]),
     ("cptr", &[Meets::Read, Meets::Move, Meets::Result]),
-    ("option", &[Meets::Read, Meets::Mut, Meets::Move, Meets::Result, Meets::Field]),
+    // Null where it is `none`.
+    ("option of a cptr", &[Meets::Read, Meets::Mut, Meets::Move, Meets::Result, Meets::Field]),
+    ("option of an extern struct", &[Meets::Read, Meets::Mut]),
+    ("option of a view", &[Meets::Read]),
     ("unit", &[Meets::Result]),
 ];
 
@@ -891,20 +895,32 @@ impl World {
 
     /// Whether `ty` has a type in C where it `meets` it.
     pub fn in_c(&self, ty: &Ty, meets: Meets) -> bool {
-        let Ty::Named(name, args) = ty else { return *ty == Ty::Never };
-        let row = match self.types.get(name) {
-            _ if is_number(ty) || name == "bool" => "a number",
-            Some(TypeInfo { kind: Kind::Extern { .. }, .. }) if !self.opaque(ty) => "an extern struct",
-            _ => name,
-        };
+        let Ty::Named(_, args) = ty else { return *ty == Ty::Never };
+        let row = self.row_in_c(ty);
         let inside = match row {
             "slice" => self.in_c(&args[0], Meets::Element),
             // C has no array of nothing.
             "array" => self.in_c(&args[0], Meets::Field) && matches!(args[1], Ty::Int(1..)),
-            "option" => args[0].is("cptr"),
+            "option of a view" => self.in_c(&args[0], Meets::Read),
             _ => true,
         };
         inside && IN_C.iter().any(|c| c.0 == row && c.1.contains(&meets))
+    }
+
+    /// The name of its row in `IN_C`, if it has one.
+    fn row_in_c<'t>(&self, ty: &'t Ty) -> &'t str {
+        let Ty::Named(name, args) = ty else { return "" };
+        match self.types.get(name) {
+            _ if is_number(ty) || name == "bool" => "a number",
+            Some(TypeInfo { kind: Kind::Extern { .. }, .. }) if !self.opaque(ty) => "an extern struct",
+            _ if name == "option" => match self.row_in_c(&args[0]) {
+                "cptr" => "option of a cptr",
+                "cstr" | "slice" => "option of a view",
+                "an extern struct" => "option of an extern struct",
+                _ => "option",
+            },
+            _ => name,
+        }
     }
 
     /// What a declaration of a C function may say.
@@ -960,6 +976,16 @@ impl World {
             diags.push(Diag::new("E0801", t.at, "`cstr` is how a `string` passes to C, so it stands only in the parameters of an `extern \"c\"`".into()));
         }
         ty
+    }
+
+    /// A type in a declaration of a C function. Only there a view may be absent, which C gets as null.
+    fn given_to_c(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
+        match &t.kind {
+            TypeKind::Path(name, of) if *name == ["option"] && matches!(&of[..], [Type { kind: TypeKind::Path(view, _), .. }] if *view == ["cstr"] || *view == ["slice"]) => {
+                Ty::of("option", self.written(&of[0], generics, diags))
+            }
+            _ => self.written(t, generics, diags),
+        }
     }
 
     /// Like `ty`, where also those types may stand that only C can use.
@@ -1088,7 +1114,7 @@ impl World {
             }
         }
         let generics = self.bounded(&h.generics);
-        let read = if kind == FnKind::C { World::written } else { World::ty };
+        let read = if kind == FnKind::C { World::given_to_c } else { World::ty };
         let params: Vec<_> = h.params.iter().map(|p| {
             let ty = match &p.ty.kind {
                 TypeKind::Fn(f) => self.function(p.ty.at, f, &generics, diags),
@@ -1448,6 +1474,7 @@ pub const INTS: &[(&str, i128, i128)] = &[
     ("c_ulong", 0, ffi::c_ulong::MAX as i128),
     ("c_longlong", ffi::c_longlong::MIN as i128, ffi::c_longlong::MAX as i128),
     ("c_ulonglong", 0, ffi::c_ulonglong::MAX as i128),
+    ("c_size", 0, usize::MAX as i128),
 ];
 
 /// Whether this is a number whose size is up to the target's C.
@@ -1489,6 +1516,14 @@ impl Ty {
 
     pub fn is(&self, name: &str) -> bool {
         matches!(self, Ty::Named(n, _) if n == name)
+    }
+
+    /// The view in an `option`, as only a parameter of a C function has one. Clauses see the view, which is empty if absent.
+    pub fn absent_view(&self) -> Option<&Ty> {
+        match self {
+            Ty::Named(n, of) if n == "option" && (of[0].is("cstr") || of[0].is("slice")) => Some(&of[0]),
+            _ => None,
+        }
     }
 
     /// The names of the types it is made of, each once.
@@ -1593,7 +1628,7 @@ mod tests {
     /// What belongs to the language. Any other type would take a word from programs, so it stands behind its module.
     const LANGUAGE: &[&str] = &[
         "bool", "unit", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "result", "box", "dyn", "handle", "timed_out", "cptr", "cstr",
-        "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong",
+        "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_size",
     ];
 
     #[test]

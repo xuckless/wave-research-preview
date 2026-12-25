@@ -950,7 +950,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 
 | Wave | C |
 |---|---|
-| `i32`, `f64` and the like; `c_char`, `c_short`, `c_ushort`, `c_int`, `c_uint`, `c_long`, `c_ulong`, `c_longlong`, `c_ulonglong` | The same scalar |
+| `i32`, `f64` and the like; `c_char`, `c_short`, `c_ushort`, `c_int`, `c_uint`, `c_long`, `c_ulong`, `c_longlong`, `c_ulonglong`; `c_size` for `size_t` | The same scalar |
 | `extern struct`, read or `mut` | `const` pointer or pointer, with C's layout |
 | `slice[t]` of scalars or extern structs | Pointer only, and never null, even when empty. The length is its own argument |
 | `string` as `cstr`, a type that only a parameter of an `extern "c"` has | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
@@ -958,6 +958,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `option[cptr[db]]`, also as a field of an `extern struct` | A pointer that may be null |
 | `cptr[stmt]`, where `type stmt = linear extern struct {}` | A pointer to something that has to be ended once, by a function that takes it by `move` |
 | `mut option[cptr[db]]` | `db **`, a place where C puts a pointer |
+| `option[cstr]`, `option[slice[t]]` and `option` of an `extern struct`, read or for the last also `mut` | The pointer that it has without the `option`, or null for `none` |
 
 - **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
   - A number has the kind, the size and the sign that it has in C, so an enum is the number that Clang takes for it. `c_char` alone is a `char`, since its sign depends on the target, and `i8` is a `signed char`. In a slice, a `u8` is any byte.
@@ -990,6 +991,7 @@ extern "c" fn sqlite3_finalize(s: move option[cptr[sqlite3_stmt]]) -> c_int need
   - **A pointer that is only lent** as a result, such as the connection that `sqlite3_db_handle` finds for a statement, must not be ended. It gets a type of its own, `type lent_db = extern struct {}`, which a function that ends the other one does not take. How long it may be used, nobody checks.
   - What a pointer needs to stay alive is not checked either: a statement may be used after its connection was closed.
   - An extern that takes one by `move` may not need `suspend`. A task can be called off before the call begins, and then nobody would have ended it.
+- **What may be absent.** `some(name)` as an argument for C only lends `name`, so nothing is moved or copied. Only the parameter of an extern can have such an `option` of a view. In a clause the slice is meant itself, and `len(data)` is 0 if it is `none`. So a C function that is told of a length gets null only together with a length of 0.
 - **A place for a pointer.** C gets the address of a `mut option[cptr[db]]`, and what it leaves there is `none` if it is null. If `db` is linear, the place must be `none` before the call. Otherwise the program stops, because the pointer in it would be lost. Many functions of C put something there although they fail, so look at the place and not only at the result.
 - **C integer sizes** differ between targets. Converting to or from `c_ulong` and the like therefore needs `ffi`. A clause may do it when its function needs `ffi`.
 - **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.

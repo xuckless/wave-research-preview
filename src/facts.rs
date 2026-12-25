@@ -467,7 +467,7 @@ fn traps(w: &World, x: &Ex) -> Vec<Site> {
         }
         ExKind::Call { callee: Callee::Fn(_, _, sig), args, .. } if sig.kind == FnKind::C => {
             // Text with a zero inside is refused.
-            let texts = args.iter().zip(&sig.params).filter(|(_, p)| p.2.is("cstr"));
+            let texts = args.iter().zip(&sig.params).filter(|(_, p)| p.2.absent_view().unwrap_or(&p.2).is("cstr"));
             return texts.map(|((_, a), _)| Site { trap: "conversion", at: a.at }).collect();
         }
         // It waits for its tasks, and says when their cleanup takes too long.

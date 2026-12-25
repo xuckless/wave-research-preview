@@ -1,0 +1,2 @@
+// E0801 a view that may be absent is only for C
+fn show(name: option[cstr]) needs {} { }

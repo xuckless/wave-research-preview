@@ -10,7 +10,7 @@ const NAMED: &[(&str, &str)] = &[
     ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("channel.sender", "wave_tx"), ("channel.receiver", "wave_rx"), ("channel.slot", "wave_slot"),
     ("clock.duration", "int64_t"), ("proc.child", "void *"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
-    ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"),
+    ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"), ("c_size", "c_size"),
 ];
 
 /// What takes part in a channel, and how it stops doing so.

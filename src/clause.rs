@@ -111,7 +111,7 @@ impl<'a> Shapes<'a> {
 
     /// The slices that a C function takes and whose length no clause bounds from below. C is not told how long they are.
     pub fn unmeasured(&self, f: &Func) -> Vec<usize> {
-        let taken = |i: &usize| f.sig.kind == FnKind::C && f.sig.params[*i].2.is("slice");
+        let taken = |i: &usize| f.sig.kind == FnKind::C && f.sig.params[*i].2.absent_view().unwrap_or(&f.sig.params[*i].2).is("slice");
         let clauses: Vec<&Ex> = f.requires.iter().flat_map(parts).collect();
         // One slice may be as long as another, if that one is measured.
         let mut left: Vec<usize> = (0..f.sig.params.len()).filter(taken).collect();

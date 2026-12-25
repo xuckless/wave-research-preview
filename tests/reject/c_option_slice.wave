@@ -1,0 +1,2 @@
+// E0201 a slice cannot be kept in an `option` either
+fn show(name: option[slice[u8]]) needs {} { }

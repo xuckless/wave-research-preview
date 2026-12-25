@@ -1,0 +1,4 @@
+[c]
+library = "absent"
+headers = ["absent.h"]
+sources = ["absent.c"]

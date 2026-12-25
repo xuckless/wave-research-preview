@@ -1620,8 +1620,9 @@ impl<'a> Emit<'a> {
                 *v = self.narrow(std::mem::take(v), ty, if *mode == Mode::Mut { How::Lend(true) } else { How::Own }, a.at);
             }
         }
-        for ((v, (_, a)), _) in values.iter().zip(args).zip(&sig.params).filter(|(_, p)| p.1.is("cstr")) {
-            self.line(format!("if (UNLIKELY(memchr({v}.data, 0, (size_t){v}.len))) wave_trap({}, \"C would take the zero in this text for its end\");", self.at(a.at)));
+        for ((v, (_, a)), (_, ty)) in values.iter().zip(args).zip(&sig.params).filter(|(_, p)| p.1.absent_view().unwrap_or(&p.1).is("cstr")) {
+            let (there, v) = if ty.is("cstr") { (String::new(), v.clone()) } else { (format!("{v}.tag && "), format!("{v}.as.v1._0")) };
+            self.line(format!("if (UNLIKELY({there}memchr({v}.data, 0, (size_t){v}.len))) wave_trap({}, \"C would take the zero in this text for its end\");", self.at(a.at)));
         }
         values.iter().for_each(|v| self.take(v));
         let fails = sig.err != Ty::Never;
@@ -1709,10 +1710,11 @@ impl<'a> Emit<'a> {
             // A pointer that has to be used up is lent as a reference to it, and C gets the pointer itself.
             let place = if *mode != Mode::Move && self.by_pointer(ty, *mode == Mode::Mut) { format!("(*{v})") } else { v.clone() };
             let pointer = |c: String| if *mode == Mode::Mut { format!("{c} *") } else { format!("const {c} *") };
-            let (c, arg) = match ty {
+            let (c, arg) = match ty.absent_view().unwrap_or(ty) {
                 Ty::Named(n, of) if n == "slice" => (pointer(self.c(&of[0])), format!("{v}.data")),
                 Ty::Named(n, _) if n == "cstr" => (pointer("char".into()), format!("(const char *){v}.data")),
                 Ty::Named(n, _) if n == "cptr" => (self.c(ty), place),
+                Ty::Named(n, of) if n == "option" && !of[0].is("cptr") => (pointer(self.c(&of[0])), format!("({place}.tag ? &{place}.as.v1._0 : 0)")),
                 Ty::Named(n, of) if n == "option" && *mode == Mode::Mut => {
                     if self.w.class(ty) == Class::Linear {
                         self.line(format!("if (UNLIKELY({place}.as.v1._0)) wave_trap({}, \"`%s` would put another pointer over a `%s` that nobody ended\", {}, {});", self.at(f.at), quoted(&f.name), quoted(&of[0].to_string())));

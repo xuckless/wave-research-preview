@@ -532,6 +532,8 @@ impl<'a> Walk<'a> {
                 parts.iter().for_each(|p| drop(self.value(p, false)));
                 vec![]
             }
+            // An absent view for C lends what it has.
+            ExKind::Variant(_, parts) if reference && e.ty.absent_view().is_some() => parts.iter().flat_map(|p| self.value(p, true)).collect(),
             ExKind::Struct(parts) | ExKind::Variant(_, parts) | ExKind::Array(parts) => {
                 let pending = self.pending.len();
                 for p in parts {
