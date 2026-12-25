@@ -446,6 +446,10 @@ static void wave_io_open(wave_tasks *x) {
   pthread_cond_init(&x->io.answer, NULL);
   x->io.thread = pthread_self();
   x->io.driver = ratev_driver_open(256);
+#ifdef WAVE_ACROSS
+  // Whoever started that thread goes on without it.
+  if (x->number && x->io.driver < 0) return;
+#endif
   if (x->io.driver < 0) wave_trap(0, "the driver of `net` did not start: %lld", (long long)-x->io.driver);
   pthread_mutex_lock(&wave_helpers.lock);
   wave_helpers.homes[WAVE_NUMBER(x)].driver = x->io.driver;

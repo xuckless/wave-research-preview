@@ -54,7 +54,8 @@ typedef struct wave_guest {
   wave_note stop;
   uint8_t *stack;
   pthread_t thread;
-  _Atomic bool ready;
+  /// REFUSED_DRIVER: the system had no driver for it, so it ended.
+  _Atomic(enum { STARTS, READY, REFUSED_DRIVER }) start;
 } wave_guest;
 
 static uint64_t wave_who(void) { return wave_here ? wave_here->runs->id : NOBODY; }
@@ -174,10 +175,13 @@ static void *wave_guest_thread(void *p) {
   if (room) sigaltstack(&(stack_t){.ss_sp = room, .ss_size = 1 << 16}, 0);
 #endif
   task *t = wave_tasks_open(&g->x, REAL, 0);
-  t->run = wave_guest_main, t->frame = g;
-  atomic_store(&g->ready, true);
-  wave_drive(t);
-  wave_tasks_close(&g->x);
+  if (g->x.io.driver < 0) atomic_store(&g->start, REFUSED_DRIVER);
+  else {
+    t->run = wave_guest_main, t->frame = g;
+    atomic_store(&g->start, READY);
+    wave_drive(t);
+    wave_tasks_close(&g->x);
+  }
   wave_thread_over();
 #if !__has_feature(address_sanitizer)
   sigaltstack(&(stack_t){.ss_flags = SS_DISABLE}, 0);
@@ -208,8 +212,11 @@ static int wave_threads_for(int64_t count, int *all) {
     pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
     bool runs = !pthread_create(&g->thread, &how, wave_guest_thread, g);
     pthread_attr_destroy(&how);
-    if (!runs) {
+    // One after the other, so that those which run have the first numbers. It waits for the lock before it can rest.
+    while (runs && atomic_load(&g->start) == STARTS) sched_yield();
+    if (!runs || atomic_load(&g->start) == REFUSED_DRIVER) {
       // The system is not asked again.
+      if (runs) pthread_join(g->thread, NULL);
       most = wave_threads.count;
       wave_helper_ends[MOST_HELPERS + g->x.number - 1] = 0;
       munmap(stack, WAVE_STACK);
@@ -221,8 +228,6 @@ static int wave_threads_for(int64_t count, int *all) {
   }
   int there = *all = wave_threads.count;
   pthread_mutex_unlock(&wave_threads.lock);
-  // Nothing may be sent to a thread before it has its driver and its inbox, whoever started it.
-  for (int i = 1; i < there; i++) while (!atomic_load(&((wave_guest *)wave_threads.all[i])->ready)) sched_yield();
   return count < there ? (int)count : there;
 }
 /// The main task has ended, so every loop is over, and what still lies in an inbox are offers that were withdrawn.
