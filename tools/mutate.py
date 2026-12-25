@@ -102,6 +102,18 @@ def packages():
     return [(words, first(p), p) for words, p in found if first(p) not in SKIP_CODES]
 
 
+def places(files=FILES):
+    """Each place of these files that reports an error: where it is, how the copy names it and which kind of run finds it, and its line."""
+    # The added lines shift the copy: a place is silenced by its line there, and shown by its line here.
+    report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let place")
+    sites = []
+    for f in files:
+        here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
+        # A helper that passes its caller's line on is not a place of its own.
+        sites += [(f"{f}:{i}", (f"{Path(f).name}:{j}", BUILT.get(f, "checked")), l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
+    return sites
+
+
 def main():
     wave = build()
     programs = [(p, p.read_text(errors="replace").split()[1]) for d in ("reject", "remark") for p in roots(ROOT / "tests" / d) if p.stem not in SKIP]
@@ -127,14 +139,8 @@ def main():
         return False
 
     assert not any(noticed("nothing", of) for of in programs), "the copy must behave like the checker"
-    # The added lines shift the copy: a place is silenced by its line there, and shown by its line here.
-    report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let place")
-    sites = []
     # Such as `tools/mutate.py headers.rs`.
-    for f in sys.argv[1:] or FILES:
-        here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
-        # A helper that passes its caller's line on is not a place of its own.
-        sites += [(f"{f}:{i}", (f"{Path(f).name}:{j}", BUILT.get(f, "checked")), l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
+    sites = places(sys.argv[1:] or FILES)
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         results = list(pool.map(lambda s: noticed(*s[1]), sites))
     missed = [(here, line) for (here, _, line), ok in zip(sites, results) if not ok]
