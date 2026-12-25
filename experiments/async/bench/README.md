@@ -47,10 +47,11 @@ each core. Read the two apart. Wave can only be set against `one`.
   a date. The C server only looks for the empty line that ends a request, and sends a fixed reply. Its reply is 78
   bytes, the others' 115. So the C row is a floor, not a rival of equal skill.
 - **Nothing about networks.** Everything is on `127.0.0.1`. No loss, no delay, no slow peer.
-- **Nothing about many cores.** The generator shares the computer with the server. In the trial, throughput stayed near
-  the same number of requests with one core or all of them, and with more generator threads, while neither side had its
-  cores full. Two pairs at once got little more than one pair. So something they share is the limit, probably the
-  loopback in the kernel; that is not shown. The `all` rows show what more threads cost, not what they give.
+- **Nothing about many cores.** The generator shares the computer with the server. In the trial, at 64 and 256
+  connections, all cores gave about the same requests per second as one core, and more generator threads did not raise
+  it, although most of the ten cores were not the server's. Two pairs of server and generator at once got only about
+  15 % more than one pair, in one short try on a loaded computer. So something they share may be the limit, such as the
+  loopback in the kernel; that is not shown. The `all` rows show what more threads cost, not what they can give.
 - **Latency is closed loop.** A slow server is asked less often, so its p99 looks better than under a fixed rate.
 - **The tasks tests are tiny.** A task there does nothing, and Go and Tokio do not do the same thing: Tokio gives each
   task a handle to wait on, Go counts them down.
