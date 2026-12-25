@@ -1,0 +1,9 @@
+The part of libratev that a program with `net` or helper threads needs, unchanged.
+
+From    https://github.com/xuckless/libratev
+Commit  d6cd95d995f0abaa6d252d5fa9f9a4237053a79d (ABI 3.2)
+Licence MIT or Apache-2.0, as you choose: LICENSE-MIT, LICENSE-APACHE with NOTICE
+
+`src/driver.rs` puts these files into `wave`, compiles them once for each set of flags and keeps the objects. To take a
+newer commit, copy the same files over, change the line above, and run `cargo test`. A mistake in them is mended there and
+not here.
