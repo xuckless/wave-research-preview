@@ -122,7 +122,7 @@ NAMES = {"S": "`clock.sleep`", "W": "`wait`", "R": "`recv`", "T": "`reserve`", "
 
 
 class Scope:
-    """A nursery, a shield or the program. `ended` is why a nursery was cancelled itself, and `limit` when its cleanup must be over."""
+    """A nursery, a shield or the program. `ended` is why a nursery was cancelled itself, and `limit` how it stands with the time for its cleanup."""
     def __init__(self, up, owner, at=0, shield=False):
         self.up, self.owner, self.at, self.shield = up, owner, at, shield
         self.tasks, self.ended, self.deadline, self.limit, self.joining = [], None, None, None, None
@@ -198,6 +198,7 @@ class Model:
             if kind == "sleep": self.end_wait(what, "happened")
             elif kind == "within": self.cancel(what, "late")
             elif any(self.cleaning(t, what) for t in self.under(what)): self.overrun(what)
+            else: what.limit = "late"
 
     def timer(self, due, kind, what):
         self.ages += 1
@@ -253,10 +254,10 @@ class Model:
             if s.ended and self.cleaning(task, s):
                 # What was cancelled along with a scope around it has no time of its own.
                 along = any(o.ended for o in self.until_shield(s.up))
-                if s.limit is None and not along:
-                    s.limit = self.now + 5000 * MS
-                    self.timer(s.limit + 1, "cleanup", s)
-                elif s.limit is not None and s.limit < self.now: self.overrun(s)
+                if along or s.limit == "timed": continue
+                # Once the time ran out, the next look finds this.
+                self.timer(self.now if s.limit == "late" else self.now + 5000 * MS + 1, "cleanup", s)
+                s.limit = "timed"
 
     def until_shield(self, scope):
         for s in scope.around():
@@ -282,7 +283,7 @@ class Model:
                 op, at, _ = t.wait
                 text += f", waits in {NAMES[op]} at {at}:1"
                 if op == "R":
-                    held = list(dict.fromkeys(s[0] for s in t.receiving_from.senders))
+                    held = sorted({s[0] for s in t.receiving_from.senders})
                     text += "; senders are held by " + ", ".join(f"task {n}" if n else "the main task" for n in held)
             yield text
 
@@ -563,11 +564,12 @@ MISTAKES = [
     ("what need not wait is no turn", "if (++x->turns < TURNS) return DONE;", "if (true) return DONE;"),
     ("cleanup has no limit", "  if (w->who->scope->shielded) wave_clean_up(w->who);\n", ""),
     ("cleanup that was waiting already has no limit", "if (cleans) { wave_clean_up(t); continue; }", "if (cleans) continue;"),
+    ("cleanup that begins after its time is up has no limit", "    else if (!n->timer.place) wave_timer_set(t->x, &n->timer, CLEANUP, wave_later(t->x, 0));\n", ""),
     ("exactly five seconds are too long", "WAVE_CLEANUP_TIME + 1", "WAVE_CLEANUP_TIME"),
     ("a finished task's memory is not used again", "  t->next = n->free;\n  n->free = t;\n  WAVE_HIDE(t + 1, n->room);\n  if (!n->s.first", "  if (!n->s.first"),
     ("a slot counts twice once it holds an item", "  c->reserved--;\n  if (w ||", "  if (w ||"),
     ("drain does not wait for reserved slots", "  if (!c->reserved) return wave_at_once(w, HAPPENED);", "  if (true) return wave_at_once(w, HAPPENED);"),
-    ("a sender that moves keeps its old holder", "{ s->holder = ((const task *)frame - 1)->id; }", "{ (void)s, (void)frame; }"),
+    ("a sender that moves keeps its old holder", "{ if (s) s->holder = holder; }", "{ (void)s, (void)holder; }"),
     ("no thread left goes unnoticed", "      pthread_create(&b->thread, &how, wave_baton_main, b))", "      (pthread_create(&b->thread, &how, wave_baton_main, b), false))"),
     ("the baton is passed on before the thread waits for it", "    me->state = WAITS;\n    wave_resume(next);\n", "    wave_resume(next);\n    me->state = WAITS;\n", "thread"),
 ]

@@ -53,6 +53,7 @@ struct task {
   wave_baton *baton;      // when tasks are threads
   uint64_t id;
   wave_at at;
+  bool gone;              // what was just called was cut off, so there is no result, and the caller ends too
 } __attribute__((aligned(16)));
 
 typedef struct { wave_wait *first, *last; } wave_queue;
@@ -115,6 +116,7 @@ struct wave_tasks {
   int turns;
   struct { wave_timer **data; int64_t len, cap; } timers;
   uint64_t ages, spawned;
+  task *runs;
   scope top;
   task main;
   wave_baton own, *idle;
@@ -207,7 +209,7 @@ static task *wave_next(wave_tasks *x) {
   task *t = *at;
   if (!(*at = t->after)) x->last = before;
   x->ready--;
-  return t;
+  return x->runs = t;
 }
 
 // ---- waits
@@ -343,8 +345,6 @@ static void wave_cancel(nursery *n, int why) {
   }
 }
 
-COLD static void wave_overrun(nursery *n);
-
 /// `t` waits under a shield. Each cancelled scope around that has five seconds from the first such moment on. One that was
 /// cancelled together with the scope around it began no sooner, so only the outermost is timed.
 static void wave_clean_up(task *t) {
@@ -355,9 +355,12 @@ static void wave_clean_up(task *t) {
     nursery *n = (nursery *)s;
     // To be ready after exactly five seconds is still in time.
     if (n->timer.kind != CLEANUP) wave_timer_set(t->x, &n->timer, CLEANUP, wave_later(t->x, WAVE_CLEANUP_TIME + 1));
-    else if (!n->timer.place) wave_overrun(n);
+    // The time ran out while nobody cleaned up. The next look finds this.
+    else if (!n->timer.place) wave_timer_set(t->x, &n->timer, CLEANUP, wave_later(t->x, 0));
   }
 }
+
+COLD static void wave_overrun(nursery *n);
 
 static void wave_fire(wave_timer *t) {
   switch (t->kind) {
@@ -445,43 +448,48 @@ static void wave_ended(task *t) {
 
 // ---- channels
 
-/// One end that sends. `holder` is the task it belongs to, which a deadlock names.
+/// No task has a sender that lies in a channel.
+#define NOBODY UINT64_MAX
+/// One end that sends. `holder` is the task it belongs to, which a deadlock names. It goes along when the sender does.
 typedef struct wave_sender { wave_channel *to; struct wave_sender *prev, *next; uint64_t holder; } wave_sender;
 /// The receiver is a pointer to this. Whoever waits for an item finds no item, and whoever waits for room finds no room, so
 /// nobody can overtake.
 struct wave_channel {
   enum { TAKES, DRAINS, SHUT } state;
+  wave_tasks *x;
   size_t size;
   int64_t cap, start, len, reserved;
   void (*drop)(void *);
+  void (*hold)(void *, uint64_t); // gives the senders in an item to a task
   wave_queue receivers, reservers; // also `drain` waits among the receivers, of which none is left then
   wave_sender *first, *last;
   _Alignas(16) uint8_t items[];
 };
+/// The two ends as a program has them.
+typedef wave_sender *wave_tx;
+typedef wave_channel *wave_rx;
 /// Room for one item. One that was given away by `put` is zero.
 typedef struct { wave_channel *in; } wave_slot;
 
-static void wave_sender_link(wave_channel *c, wave_sender *s, const task *t) {
-  *s = (wave_sender){.to = c, .prev = c->last, .holder = t->id};
+static wave_sender *wave_sender_new(wave_channel *c) {
+  wave_sender *s = wave_alloc(1, sizeof *s);
+  *s = (wave_sender){.to = c, .prev = c->last, .holder = c->x->runs->id};
   if (c->last) c->last->next = s; else c->first = s;
-  c->last = s;
+  return c->last = s;
 }
-static wave_channel *wave_channel_new(task *t, int64_t cap, size_t size, void (*drop)(void *), wave_sender **sender, wave_at at) {
+static wave_channel *wave_channel_new(task *t, int64_t cap, size_t size, void (*drop)(void *), void (*hold)(void *, uint64_t), wave_sender **sender, wave_at at) {
   if (UNLIKELY(cap < 1)) wave_trap(at, "a channel has room for at least one item, not for %lld", (long long)cap);
   size_t bytes = wave_bytes(cap, size);
   if (UNLIKELY(__builtin_add_overflow(bytes, sizeof(wave_channel), &bytes))) wave_trap(0, "out of memory");
   wave_channel *c = wave_alloc(1, bytes);
-  *c = (wave_channel){.size = size, .cap = cap, .drop = drop};
-  wave_sender_link(c, *sender = wave_alloc(1, sizeof(wave_sender)), t);
+  *c = (wave_channel){.x = t->x, .size = size, .cap = cap, .drop = drop, .hold = hold};
+  *sender = wave_sender_new(c);
   return c;
 }
-static wave_sender *wave_sender_copy(task *t, const wave_sender *of) {
-  wave_sender *s = wave_alloc(1, sizeof *s);
-  wave_sender_link(of->to, s, t);
-  return s;
-}
-/// For a sender that moved into the task whose captures begin at `frame`.
-static void wave_sender_moved(wave_sender *s, const void *frame) { s->holder = ((const task *)frame - 1)->id; }
+static wave_sender *wave_sender_copy(const wave_sender *of) { return wave_sender_new(of->to); }
+static void wave_sender_hold(wave_sender *s, uint64_t holder) { if (s) s->holder = holder; }
+/// The task whose captures begin at `frame`, as the holder of what moved there.
+static uint64_t wave_task_of(const void *frame) { return ((const task *)frame - 1)->id; }
 
 static void wave_channel_ends(wave_channel *c) { if (!c->first && c->state == SHUT) wave_free(c); }
 static void wave_sender_drop(wave_sender *s) {
@@ -503,6 +511,10 @@ static void wave_room(wave_channel *c) {
   }
 }
 static uint8_t *wave_item(wave_channel *c, int64_t i) { return c->items + (size_t)((c->start + i) % c->cap) * c->size; }
+static void wave_item_move(wave_channel *c, void *to, const void *from, uint64_t holder) {
+  memcpy(to, from, c->size);
+  if (c->hold) c->hold(to, holder);
+}
 
 /// After DONE, `state` says HAPPENED, or REFUSED when no receiver is left. The caller then has a slot in this channel.
 static step wave_reserve(task *t, wave_wait *w, const wave_sender *s, wave_at at) {
@@ -522,9 +534,9 @@ static void wave_slot_drop(wave_slot *s) {
 static void wave_put(wave_slot *s, void *item) {
   wave_channel *c = s->in;
   wave_wait *w = c->state == TAKES ? wave_serve(&c->receivers, HAPPENED) : NULL;
-  if (w) memcpy(w->into, item, c->size);
+  if (w) wave_item_move(c, w->into, item, w->who->id);
   else if (c->state == SHUT) c->drop(item);
-  else memcpy(wave_item(c, c->len++), item, c->size);
+  else wave_item_move(c, wave_item(c, c->len++), item, NOBODY);
   // The item took the room, unless it went on at once.
   c->reserved--;
   if (w || c->state != TAKES) wave_room(c);
@@ -542,7 +554,7 @@ static bool wave_offer(const wave_sender *s, void *item) {
 /// Takes the oldest item, if there is one.
 static bool wave_channel_take(wave_channel *c, void *into) {
   if (!c->len) return false;
-  memcpy(into, wave_item(c, 0), c->size);
+  wave_item_move(c, into, wave_item(c, 0), c->x->runs->id);
   c->start = (c->start + 1) % c->cap;
   c->len--;
   wave_room(c);
@@ -601,13 +613,14 @@ static string wave_list_tasks(const wave_tasks *x, const char *why) {
     string_c(&out, " at ");
     wave_show_place(&out, t->wait->at);
     if (t->wait->kind != IN_RECV) continue;
+    // By number, and each task once.
     const char *before = "; senders are held by ";
-    for (const wave_sender *s = t->wait->channel->first; s; s = s->next) {
-      const wave_sender *same = t->wait->channel->first;
-      while (same->holder != s->holder) same = same->next;
-      if (same != s) continue;
+    for (uint64_t from = 0, next; from != NOBODY; from = next + 1) {
+      next = NOBODY;
+      for (const wave_sender *s = t->wait->channel->first; s; s = s->next) if (s->holder >= from && s->holder < next) next = s->holder;
+      if (next == NOBODY) break;
       string_c(&out, before);
-      wave_show_task(&out, s->holder);
+      wave_show_task(&out, next);
       before = ", ";
     }
   }
@@ -699,18 +712,39 @@ static step wave_await(wave_wait *w, step s) {
   }
   return wave_waited(w);
 }
+/// Runs one operation, and answers whether it was cut off.
+#define PAUSE(W, OPERATION) (t->gone = wave_await(W, OPERATION) == GONE)
+
+/// The turn of an operation that was done at once and cannot be called back any more, such as one on a file.
+static void wave_turn(task *t, wave_at at) {
+  wave_wait w = {.who = t, .at = at};
+  wave_await(&w, wave_at_once(&w, HAPPENED));
+}
 
 // ---- the program
 
 /// The thread that calls this becomes the main task, which is running already.
 static task *wave_tasks_open(wave_tasks *x, int clock, uint64_t seed) {
-  *x = (wave_tasks){.clock = clock, .seed = seed, .turns = 1};
+  *x = (wave_tasks){.clock = clock, .seed = seed, .turns = 1, .runs = &x->main};
   x->top = (scope){.kind = TOP, .owner = &x->main};
   x->main = (task){.x = x, .scope = &x->top, .outer = &x->top, .baton = &x->own};
   x->own = (wave_baton){.state = HOLDS, .stack = wave_stack_end - GUARD};
   pthread_mutex_init(&x->own.lock, NULL);
   pthread_cond_init(&x->own.turn, NULL);
   return &x->main;
+}
+/// A test plays on simulated time. So does a program made to be checked, when WAVE_SEED says in which order: it then does
+/// what `wave run --seed` does. No other program looks for that name.
+static task *wave_tasks_begin(wave_tasks *x) {
+#ifdef WAVE_CHECKED
+  const char *seed = getenv("WAVE_SEED");
+  if (seed) return wave_tasks_open(x, VIRTUAL, strtoull(seed, NULL, 10));
+#endif
+#ifdef WAVE_TESTS
+  return wave_tasks_open(x, VIRTUAL, 0);
+#else
+  return wave_tasks_open(x, REAL, 0);
+#endif
 }
 /// The main task has ended, so every nursery is over and every thread is idle.
 static void wave_tasks_close(wave_tasks *x) {

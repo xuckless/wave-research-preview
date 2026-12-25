@@ -84,9 +84,9 @@ static captures *start_task(task *t, captures *c, const node *s, step (*run)(tas
   memcpy(k->around, c->around, sizeof k->around);
   for (int i = 0; i < CHANNELS; i++) {
     if (!c->senders[i]) continue;
-    if (s->b >> i & 1) k->senders[i] = wave_sender_copy(t, c->senders[i]);
+    if (s->b >> i & 1) k->senders[i] = wave_sender_copy(c->senders[i]);
     else if (s->b >> (i + CHANNELS) & 1) k->senders[i] = c->senders[i], c->senders[i] = NULL;
-    if (k->senders[i]) wave_sender_moved(k->senders[i], k);
+    wave_sender_hold(k->senders[i], wave_task_of(k));
   }
   return k;
 }
@@ -319,7 +319,7 @@ static void run_program(const program *p, bool machines) {
   task *t = wave_tasks_open(&w->x, VIRTUAL, p->seed);
   m->c = (captures){.w = w, .body = p->body};
   t->frame = m;
-  for (int i = 0; i < CHANNELS; i++) w->channels[i] = wave_channel_new(t, p->caps[i], sizeof(int *), item_drop, &m->c.senders[i], 1);
+  for (int i = 0; i < CHANNELS; i++) w->channels[i] = wave_channel_new(t, p->caps[i], sizeof(int *), item_drop, NULL, &m->c.senders[i], 1);
   if (machines) t->run = task_as_machine, drive(t);
   else task_on_thread(t, m);
   for (int i = 0; i < CHANNELS; i++) if (!w->drained[i]) wave_receiver_drop(w->channels[i]);
@@ -486,7 +486,7 @@ static void alone_stack(task *t) {
 static void nothing_to_drop(void *p) { (void)p; }
 static void alone_room(task *t) {
   wave_sender *s;
-  wave_channel_new(t, 0, 8, nothing_to_drop, &s, (wave_at)4 << 32 | 2);
+  wave_channel_new(t, 0, 8, nothing_to_drop, NULL, &s, (wave_at)4 << 32 | 2);
 }
 /// Ends a chain of nested nurseries that no recursion could follow: 20,000 owners, each waiting for the next.
 typedef struct { int64_t left; int at; nursery n; wave_wait w; int64_t *ended; } nested;
@@ -615,7 +615,7 @@ static void bench_start(task *t, bench *f) {
     *(worker *)wave_spawn(t, &f->nursery, m ? switches_m : switches, 1) = (worker){.left = f->n / 2, .mine = &f->b, .other = &f->a};
   } else {
     wave_sender *s;
-    wave_channel *c = wave_channel_new(t, f->what == MESSAGE ? 64 : 1, 8, nothing_to_drop, &s, 1);
+    wave_channel *c = wave_channel_new(t, f->what == MESSAGE ? 64 : 1, 8, nothing_to_drop, NULL, &s, 1);
     *(worker *)wave_spawn(t, &f->nursery, m ? sends_m : sends, 1) = (worker){.left = f->n, .c = c, .s = s};
     *(worker *)wave_spawn(t, &f->nursery, m ? receives_m : receives, 1) = (worker){.c = c};
   }
