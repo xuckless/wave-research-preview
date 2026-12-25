@@ -25,8 +25,10 @@ SANITIZERS = {"address,undefined": ["-fsanitize=address,undefined", "-DWAVE_CHEC
 # The sanitizers have an answer of their own to a full stack, and need more of it for each call than there is.
 # With the last two the system soon has no room for another stack. The program takes the first one itself.
 STACKS = {"no helper": 1, "two helpers": 3}
-CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys(STACKS, SANITIZERS["address,undefined"])}
-ONLY = {**dict.fromkeys(["run/par_for", "tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS]), "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+# So it does for a driver. The program opens the first one itself.
+DRIVERS = {"second driver fails": 1, "fourth driver fails": 3}
+CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
@@ -65,6 +67,7 @@ def built(folder, name, how, mistake=None):
     assert text.returncode == 0, text.stdout[:500] + text.stderr[:500]
     text = open(out + ".c").read()
     few = [("the stacks", "  return stack == MAP_FAILED", f"  static int given;\n  return given++ >= {STACKS[how]} || stack == MAP_FAILED")] if how in STACKS else []
+    few += [("the drivers", "  x->io.driver = ratev_driver_open(256);", f"  static _Atomic int given;\n  x->io.driver = given++ >= {DRIVERS[how]} ? -EMFILE : ratev_driver_open(256);")] if how in DRIVERS else []
     for what, old, new in [*few, ("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
         assert text.count(old) >= 1, f"{what}: there is no {old}"
         text = text.replace(old, new)
@@ -144,6 +147,8 @@ MISTAKES = [
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
     ("a thread with tasks keeps the room for boxes that wait", "  wave_tasks_close(&g->x);\n  wave_thread_over();", "  wave_tasks_close(&g->x);\n  wave_line_over();", "address,undefined", "tasks/par_across"),
+    ("a thread without a driver is counted", "    if (!runs || atomic_load(&g->start) == REFUSED_DRIVER) {", "    if (!runs) {", "fourth driver fails", "tasks/par_across"),
+    ("a thread is given work before it is ready", "    while (runs && atomic_load(&g->start) == STARTS) sched_yield();\n", "", "address,undefined", "tasks/par_across"),
     ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
     ("channels have no lock", "  for (int tries = 0; atomic_exchange_explicit(l, 1, memory_order_acquire); tries++) {", "  for (int tries = 0; false; tries++) {", "address,undefined", "tasks/par_across"),
     ("a thread sleeps without another look at its inbox", "  bool more = atomic_load(&x->inbox);", "  bool more = false;", "address,undefined", "tasks/par_across"),
