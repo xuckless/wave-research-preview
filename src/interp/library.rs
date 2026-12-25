@@ -560,17 +560,21 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
                 _ => unreachable!("math.{name} is declared but not written"),
             }, false)
         }
-        ("term", "print" | "print_error") => {
-            // A closed pipe is not this program's mistake, and checks print nothing.
-            if matches!(cx.files, Files::Real) {
-                let s = cx.text(&args[0]);
-                let _ = if name == "print" { writeln!(std::io::stdout(), "{s}") } else { writeln!(std::io::stderr(), "{s}") };
-            }
+        // Checks print nothing.
+        ("term", "print" | "print_error" | "write") if matches!(cx.files, Files::Memory(_)) => if name == "write" { Value::Bool(true) } else { Value::Unit },
+        ("term", "print") => {
+            cx.printed(writeln!(std::io::stdout(), "{}", cx.text(&args[0])));
+            Value::Unit
+        }
+        ("term", "print_error") => {
+            let _ = writeln!(std::io::stderr(), "{}", cx.text(&args[0]));
             Value::Unit
         }
         ("term", "write") => {
-            let data = cx.bytes(&args[0]);
-            Value::Bool(matches!(cx.files, Files::Memory(_)) || std::io::stdout().write_all(&data).is_ok())
+            let done = std::io::stdout().write_all(&cx.bytes(&args[0]));
+            let arrived = done.is_ok();
+            cx.printed(done);
+            Value::Bool(arrived)
         }
         ("term", "read_line") => {
             let mut line = String::new();

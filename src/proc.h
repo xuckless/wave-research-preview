@@ -460,7 +460,7 @@ static void wave_child_begin(wave_net *n, wave_child *c) {
   n->w.who->x->io.out++;
   if (n->w.kind != IN_START && n->w.kind != IN_RUN) return wave_child_goes_on(n, c);
   // What this program said before comes first where both write to one place.
-  fflush(stdout);
+  wave_flush();
   c->of = n, c->starts = true;
   wave_call_begin(&c->call, wave_child_spawn, c, wave_child_started, n->w.at);
 }

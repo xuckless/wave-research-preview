@@ -43,7 +43,7 @@ else:
     IN_THE_ALLOCATOR.append(("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"))
 # The same for the C of tests/c/lines.wave, where C has memory of its own.
 IN_A_PROGRAM = [
-    ("a line that C allocated is kept as a text", "if (ok) *out = string_copy((str){(uint8_t *)line, n});\n  free(line);", "if (ok) *out = (string){(uint8_t *)line, n, n + 1}; else free(line);"),
+    ("a line that C allocated is kept as a text", "    if (n > 0) string_add(&line, part, n);\n  }\n  free(part);", "    if (n > 0) line = (string){(uint8_t *)part, n, n + 1};\n  }"),
     ("a text is given to C to free", "if (s->cap) wave_free(s->data, s->cap, 1);", "if (s->cap) free(s->data);"),
 ]
 

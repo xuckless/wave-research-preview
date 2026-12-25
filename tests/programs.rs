@@ -654,6 +654,38 @@ fn compiled_programs_print_the_same() {
     });
 }
 
+/// Linux alone has a file that is always full.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_was_printed_does_not_get_lost_in_silence() {
+    // One that says nothing about its end, and one that has a code of its own.
+    for (name, args, wanted) in [("tests/run/bodies", &[][..], 1), ("examples/jq", &[".[].name.x", PEOPLE][..], 5), ("examples/jq", &[".", PEOPLE][..], 1)] {
+        let built = build(&wave(name), &format!("full-{wanted}"), &[]).unwrap();
+        let mut run = Command::new(env!("CARGO_BIN_EXE_wave"));
+        run.arg("run").arg(wave(name));
+        for command in [&mut run, &mut Command::new(built)] {
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let out = command.args(args).current_dir(env!("CARGO_MANIFEST_DIR")).stdout(full).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(wanted), "{name}: {said}");
+            assert_eq!(said.contains("not all that was printed has arrived: No space left on device"), wanted == 1, "{name}: {said}");
+        }
+    }
+}
+
+#[test]
+fn nobody_has_to_read_what_is_printed() {
+    let built = build(&wave("tests/run/bodies"), "unread", &[]).unwrap();
+    let mut run = Command::new(env!("CARGO_BIN_EXE_wave"));
+    run.arg("run").arg(wave("tests/run/bodies"));
+    for command in [&mut run, &mut Command::new(built)] {
+        let (reads, writes) = std::io::pipe().unwrap();
+        drop(reads);
+        let out = command.stdout(writes).output().unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr)), (Some(0), "".into()));
+    }
+}
+
 #[test]
 fn a_program_hears_that_nobody_reads_it() {
     let built = build(&wave("tests/run/writing"), "closed", &[]).unwrap();

@@ -402,7 +402,7 @@ static void wave_idle(wave_tasks *x) {
   if (!x->timers.len && !x->io.out) wave_deadlock(x);
 #endif
   // Whoever reads what this program prints may be the one that is waited for.
-  fflush(stdout);
+  wave_flush();
   int64_t patience = -1;
   if (x->timers.len) {
     uint64_t due = x->timers.data[0]->due, now = wave_now(x);

@@ -57,6 +57,8 @@ pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-a
 const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
 const TRAPPED: u8 = 101;
+/// And one that ended as it should, while some of what it printed did not arrive.
+const LOST: u8 = 1;
 /// How many tokens a reply to `context` may take when nobody says.
 const BUDGET: usize = 4000;
 /// The interpreter recurses with the program, and stops it at a fixed depth before this runs out.
@@ -135,7 +137,7 @@ fn command() -> ExitCode {
     }
     // The program's own name comes first, as everywhere.
     let (order, from) = if let Todo::Run(Some(seed)) = todo { (Order::Played(seed), 3) } else { (Order::Real, 1) };
-    match played(&world, &program, Files::Real, order, |cx| cx.main(args[from..].to_vec())) {
+    match played(&world, &program, Files::Real, order, |cx| cx.main(args[from..].to_vec()).map(|code| cx.over(path, code))) {
         Ok(code) => ExitCode::from(code),
         Err(t) => {
             eprintln!("{path}:{}:{}: trap: {}", t.at.line, t.at.col, t.message);

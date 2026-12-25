@@ -68,7 +68,7 @@ static const char *wave_file;
 
 // ---- traps
 
-enum { TRAPPED = 101, LEAKED = 99, MAX_CALLS = 10000 };
+enum { TRAPPED = 101, LEAKED = 99, LOST = 1, MAX_CALLS = 10000 };
 
 #ifdef WAVE_PAR
 /// Items on two threads may stop the program at the same time. Only the first gets to say why.
@@ -1164,14 +1164,24 @@ typedef struct { uint32_t hash, entry; } wave_place;
 
 // ---- terminal
 
+/// The system's number for why something that was printed did not arrive, for the first that did not. That nobody reads it
+/// any more, or that there was no output from the start, is no such reason.
+static _Atomic int wave_lost;
+static void wave_lose(void) {
+  int why = errno, none = 0;
+  if (why != EPIPE && why != EBADF) atomic_compare_exchange_strong(&wave_lost, &none, why);
+}
+static void wave_flush(void) {
+  if (UNLIKELY(fflush(stdout))) wave_lose();
+}
 #ifndef WAVE_TESTS
 static void wave_say(FILE *to, str s) {
 #ifdef WAVE_PAR
   // The lines of two items do not mix.
   flockfile(to);
 #endif
-  fwrite(s.data, 1, (size_t)s.len, to);
-  fputc('\n', to);
+  bool said = fwrite(s.data, 1, (size_t)s.len, to) == (size_t)s.len && fputc('\n', to) != EOF;
+  if (UNLIKELY(!said) && to == stdout) wave_lose();
 #ifdef WAVE_PAR
   funlockfile(to);
 #endif
@@ -1196,14 +1206,14 @@ static void wave_thread_over(void) {
 static void term_print_line(void) {
 #ifndef WAVE_TESTS
   string_add(&wave_printed, "\n", 1);
-  fwrite(wave_printed.data, 1, (size_t)wave_printed.len, stdout);
+  if (UNLIKELY(fwrite(wave_printed.data, 1, (size_t)wave_printed.len, stdout) < (size_t)wave_printed.len)) wave_lose();
 #endif
   wave_printed.len = 0;
   if (wave_printed.cap > LONG_LINE) wave_line_over();
 }
 static void term_print_error(str s) {
 #ifndef WAVE_TESTS
-  fflush(stdout);
+  wave_flush();
   wave_say(stderr, s);
 #endif
 }
@@ -1212,7 +1222,7 @@ static bool term_write(const uint8_t *data, int64_t len) {
   return (void)data, (void)len, true;
 #else
   // One call of `fwrite` is one step for other threads.
-  fwrite(data, 1, (size_t)len, stdout);
+  if (UNLIKELY(fwrite(data, 1, (size_t)len, stdout) < (size_t)len)) wave_lose();
   return !ferror(stdout);
 #endif
 }
@@ -1220,19 +1230,27 @@ static bool term_read_line(string *out) {
 #ifdef WAVE_TESTS
   return false;
 #else
-  fflush(stdout);
-  char *line = 0;
+  wave_flush();
+  char *part = 0;
   size_t room = 0;
-  ssize_t n = getline(&line, &room, stdin);
-  bool ok = n > 0 && wave_is_utf8((uint8_t *)line, n);
-  while (ok && n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) n--;
-  if (ok) *out = string_copy((str){(uint8_t *)line, n});
-  free(line);
+  string line = string_empty;
+  // A signal may end it in the middle of a line, and that is not the end of the input.
+  for (bool more = true; more;) {
+    ssize_t n = getline(&part, &room, stdin);
+    more = ferror(stdin) && errno == EINTR;
+    if (more) clearerr(stdin);
+    if (n > 0) string_add(&line, part, n);
+  }
+  free(part);
+  bool ok = line.len && wave_is_utf8(line.data, line.len);
+  while (ok && line.len && (line.data[line.len - 1] == '\n' || line.data[line.len - 1] == '\r')) line.len--;
+  if (ok) *out = line;
+  else string_drop(&line);
   return ok;
 #endif
 }
 static void wave_dbg(string shown, wave_at at) {
-  fflush(stdout);
+  wave_flush();
   fprintf(stderr, "%u:%u: %.*s\n", (unsigned)(at >> 32), (unsigned)at, (int)shown.len, (const char *)shown.data);
 }
 
@@ -1441,10 +1459,17 @@ static int file_begin(int fd, int code, wave_source *out) {
   if (code) file_stop(out), string_drop(&out->next);
   return code;
 }
+/// Below the open folder `at`. A signal may end the wait for a pipe's other end, or for a disk far away.
+static int file_at(int at, const uint8_t *name, int flags) {
+  int fd;
+  do fd = openat(at, (const char *)name, flags, 0666);
+  while (fd < 0 && errno == EINTR);
+  return fd;
+}
 static int file_open(str path, wave_source *out) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
-  int fd = open((const char *)name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
+  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
   string_drop(&name);
   return file_begin(fd, code, out);
 }
@@ -1457,11 +1482,11 @@ static int file_open_under(str root, str name, wave_source *out) {
   if (refused) return string_drop(&parts), refused;
   // O_NONBLOCK: a pipe would wait for its writer. It changes nothing for a regular file.
   const int flags = O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
-  int fd = open((const char *)top.data, flags | O_DIRECTORY), code = fd < 0 ? errno : 0;
+  int fd = file_at(AT_FDCWD, top.data, flags | O_DIRECTORY), code = fd < 0 ? errno : 0;
   for (char *part = (char *)parts.data; part && !code;) {
     char *end = strchr(part, '/'), to;
     if (end) *end = 0;
-    int next = openat(fd, part, flags | O_NOFOLLOW | (end ? O_DIRECTORY : 0));
+    int next = file_at(fd, (uint8_t *)part, flags | O_NOFOLLOW | (end ? O_DIRECTORY : 0));
     code = next < 0 ? errno : 0;
     // A link, for which systems have different numbers, and what cannot be opened by name, such as a socket.
     if (code == ELOOP || code == ENXIO || code == EOPNOTSUPP || (code && readlinkat(fd, part, &to, 1) >= 0)) code = EPERM;
@@ -1519,7 +1544,7 @@ static int file_write(str path, str bytes) {
   if (!path_bytes(path, &name)) return NO_CODE;
   string beside = string_copy(str_of(name));
   string_c(&beside, ".wave-tmp");
-  int fd = open((const char *)beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666), code = fd < 0 ? errno : 0;
+  int fd = file_at(AT_FDCWD, beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC), code = fd < 0 ? errno : 0;
   while (!code && bytes.len) {
     ssize_t n = write(fd, bytes.data, (size_t)bytes.len);
     if (n >= 0) bytes.data += n, bytes.len -= n;
@@ -1692,7 +1717,11 @@ static int wave_main(const char *file, int count, char **args, int (*run)(int, c
   if (pthread_create(&thread, &how, wave_thread, 0) || pthread_join(thread, 0)) wave_trap(0, "the program could not start");
 #endif
   wave_forget_files();
-  fflush(stdout);
+  wave_flush();
+  if (wave_lost) {
+    fprintf(stderr, "%s: not all that was printed has arrived: %s\n", wave_file, strerror(wave_lost));
+    if (!wave_start.code) wave_start.code = LOST;
+  }
 #ifdef WAVE_CHECKED
   if (wave_live) return fprintf(stderr, "%s: %lld allocations were never freed\n", wave_file, (long long)wave_live), LEAKED;
 #endif
@@ -1719,7 +1748,7 @@ static int wave_try(const wave_case *cases, int count) {
       _Exit(wave_live ? LEAKED : held ? 0 : 1);
     }
     int status = 0;
-    waitpid(child, &status, 0);
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR);
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
     if (code == (cases[i].traps ? TRAPPED : 0)) continue;
     wrong++;

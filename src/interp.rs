@@ -210,6 +210,8 @@ pub struct Interp<'a> {
     atomics: Vec<Value>,
     /// Whether the program uses tasks or channels. Then it matters when a value ends, and not only that it does.
     shares: bool,
+    /// Why the first of what was printed did not arrive.
+    lost: Option<std::io::Error>,
 }
 
 const MAX_CALLS: usize = 10_000;
@@ -225,7 +227,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
     }
 
     /// Runs `main` and returns the exit code.
@@ -244,6 +246,22 @@ impl<'a> Interp<'a> {
                 Err(t)
             }
             Err(_) => unreachable!("a call ends its own exits"),
+        }
+    }
+
+    /// What `main` gave is the exit code, unless something that was printed got lost and it does not know.
+    pub fn over(&mut self, path: &str, code: u8) -> u8 {
+        self.printed(std::io::Write::flush(&mut std::io::stdout()));
+        let Some(why) = &self.lost else { return code };
+        let why = why.to_string();
+        eprintln!("{path}: not all that was printed has arrived: {}", why.split(" (os error").next().unwrap());
+        if code == 0 { crate::LOST } else { code }
+    }
+
+    /// That nobody reads it any more is not this program's mistake. The library of Rust says nothing if there is no output.
+    fn printed(&mut self, done: std::io::Result<()>) {
+        if self.lost.is_none() {
+            self.lost = done.err().filter(|e| e.kind() != std::io::ErrorKind::BrokenPipe);
         }
     }
 
