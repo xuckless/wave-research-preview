@@ -200,6 +200,9 @@ inductive Step (r : Rules) : St → St → Prop where
   /- Not in the language: a task cancelled before its first step disappears. -/
   | dropped {σ t o e c k} : r.starts = false → σ.task t = some ⟨o, e, .new c, k⟩ → Seen σ.nur o →
       Step r σ { σ with task := upd σ.task t none }
+  /- Not in the language: a cancelled cleanup ends where it is. -/
+  | cut {σ t o e i b h k} : r.shields = false → σ.task t = some ⟨o, e, .out .canc, .cl i b h :: k⟩ →
+      Step r σ (σ.put t ⟨o, e, .out .canc, k⟩)
 
 inductive Steps (r : Rules) : St → St → Prop where
   | refl {σ} : Steps r σ σ
@@ -1487,6 +1490,7 @@ theorem G.step {σ τ : St} {F Z} (g : G σ F Z) (st : Step real σ τ) : ∃ F'
     exact ⟨F, Z, (g.fails h).2.ends ht⟩
   | timer hd => exact ⟨F, Z, (g.fails (g.dl _ hd)).2⟩
   | dropped h => cases h
+  | cut h => cases h
 
 theorem init_one {c} (t T) (ht : (init c).task t = some T) : t = 0 ∧ T = ⟨0, fun _ => (0, false), .run c, []⟩ := by
   have ht : upd (fun _ => none) 0 (some (Task.mk 0 (fun _ => (0, false)) (.run c) [])) t = some T := ht
@@ -1654,6 +1658,7 @@ theorem Uq.step {r σ τ} (u : Uq σ) (st : Step r σ τ) : Uq τ := by
   | done _ _ => exact u.less r0 (rm _)
   | doneE _ => exact u.less r0 (rm _)
   | dropped _ _ _ => exact u.less r0 (rm _)
+  | cut _ ht => exact u.one ht rfl r0 rfl (fun _ h => h)
   | @opens t o e fl dl b k ht =>
     refine u.by r1 fun v V hv => ?_
     rcases upd_cases hv with ⟨rfl, h⟩ | ⟨_, h⟩
@@ -1885,6 +1890,425 @@ theorem can_end {c σ} (ok : Accepted c) (st : Steps real (init c) σ) :
       obtain ⟨υ, s2, e⟩ := ih _ (hw ▸ lt) uq' F' Z' g' rfl
       exact ⟨υ, s1.trans s2, e⟩
     · have := g.lt _ _ h; omega
+
+/-! ## The rules are not empty: programs that run
+
+  `exec` takes one step that it is told, so that a run can be shown by computing it. -/
+
+inductive Act where
+  | go (t : Nat)                           -- task `t` takes its usual step
+  | alt (t : Nat)                          -- or the other one: cancelled, another round, the second branch
+  | time (n : Nat)                         -- the clock of nursery `n`; of 0, a cancel from outside
+
+def over (σ : St) (n : Nat) : Bool :=
+  (List.range σ.next).all fun t => match σ.task t with | some T => T.home != n | none => true
+
+theorem over_ok {σ n} (h : over σ n = true) : σ.over n := by
+  intro t ht T hT e
+  have := List.all_eq_true.1 h t (List.mem_range.2 ht)
+  rw [hT] at this; simp [e] at this
+
+def sees (r : Rules) (nur : Nat → Nur) (home : Nat) (k : List Frame) : Bool :=
+  match upOf r home k with | some u => seen 9 nur u | none => false
+
+theorem sees_ok {r nur home k} (h : sees r nur home k = true) : Sees r nur home k := by
+  simp only [sees] at h; split at h
+  · rename_i u hu; exact ⟨u, hu, 9, h⟩
+  · cases h
+
+def pures (alt : Bool) : Ctl → List Frame → Option (Ctl × List Frame)
+  | .new c, k => some (.run c, k)
+  | .run .skip, k | .run .await, k => some (.out .norm, k)
+  | .run .fail, k => some (.out .err, k)
+  | .run .ret, k => some (.out .ret, k)
+  | .run .brk, k => some (.out .brk, k)
+  | .run (.seq a b), k => some (.run a, .seq b :: k)
+  | .run (.ite a b), k => some (.run (if alt then b else a), k)
+  | .run (.loop b), k => some (if alt then (.run b, .loop b :: k) else (.out .norm, k))
+  | .run (.call c), k => some (.run c, .fn :: k)
+  | .run (.rescue a b), k => some (.run a, .rescue b :: k)
+  | .out h, .seq c :: k => some (if h = .norm then .run c else .out h, k)
+  | .out h, .loop b :: k => some (if h = .norm then .run (.loop b) else if h = .brk then .out .norm else .out h, k)
+  | .out h, .fn :: k => some (if h = .ret then .out .norm else .out h, k)
+  | .out h, .rescue b :: k => some (if h = .err then .run b else .out h, k)
+  | _, _ => none
+
+theorem pures_ok {alt c k q} (h : pures alt c k = some q) : Pure c k q.1 q.2 := by
+  unfold pures at h
+  split at h <;> cases h <;> try constructor
+  · cases alt <;> constructor
+  · cases alt <;> constructor
+  · split
+    · rename_i e; subst e; constructor
+    · rename_i e; exact .seqX e
+  · split
+    · rename_i e; subst e; constructor
+    · split
+      · rename_i e; subst e; constructor
+      · rename_i e1 e2; exact .loopX e1 e2
+  · split
+    · rename_i e; subst e; constructor
+    · rename_i e; exact .fnX e
+  · split
+    · rename_i e; subst e; constructor
+    · rename_i e; exact .catchX e
+
+def heaps (r : Rules) (σ : St) (t o : Nat) (e : Name → Nat × Bool) : Ctl → List Frame → Option St
+  | .run (.acq x), k => some ((σ.new [.acq]).put t ⟨o, upd e x (σ.next, true), .out .norm, k⟩)
+  | .run (.use x), k => some ((σ.log (e x).1 .use).put t ⟨o, e, .out .norm, k⟩)
+  | .run (.con x), k => some ((σ.log (e x).1 .con).put t ⟨o, upd e x ((e x).1, false), .out .norm, k⟩)
+  | .run (.defer b xs c d), k => some ((σ.new [.reg b]).put t ⟨o, e, .run d, .dfr σ.next b xs c :: k⟩)
+  | .run (.shield c), k => some ((σ.new [.beg, .reg false]).put t ⟨o, e, .run c, .cl σ.next false .norm :: k⟩)
+  | .run (.nursery fl dl b), k =>
+      some (St.put { σ with nur := upd σ.nur σ.next ⟨false, fl, dl, upOf r o k⟩, next := σ.next + 1 }
+        t ⟨o, e, .run b, .nurs σ.next fl :: k⟩)
+  | .run (.spawn j mv rf c), k => (nth k j).map fun n =>
+      St.put (St.put { σ with next := σ.next + 1 }
+        t ⟨o, fun x => ((e x).1, (e x).2 && !mv.contains x), .out .norm, k⟩)
+        σ.next ⟨n, fun x => ((e x).1, mv.contains x || rf.contains x), .new c, []⟩
+  | .out h, .dfr i b xs c :: k => some (match runs b h xs (fun x => (e x).2) with
+      | true => (σ.log i .beg).put t ⟨o, e, .run c, .cl i b h :: k⟩
+      | false => (σ.log i .off).put t ⟨o, e, .out h, k⟩)
+  | .out .norm, .cl i _ h :: k => some ((σ.log i .fin).put t ⟨o, e, .out h, k⟩)
+  | .out .canc, .cl _ _ _ :: k => if r.shields = false then some (σ.put t ⟨o, e, .out .canc, k⟩) else none
+  | .out h, .nurs n _ :: k =>
+      if h = .err ∧ (σ.nur n).failed = false then some (σ.fails n)
+      else if r.waits = false ∨ over σ n = true then
+        some (σ.put t ⟨o, e, .out (if (σ.nur n).failed then .err else h), k⟩)
+      else none
+  | .out h, [] => some (if h = .err then { σ.fails o with task := upd σ.task t none }
+      else { σ with task := upd σ.task t none })
+  | _, _ => none
+
+theorem heaps_ok {r σ t o e c k τ} (ht : σ.task t = some ⟨o, e, c, k⟩) (h : heaps r σ t o e c k = some τ) :
+    Step r σ τ := by
+  unfold heaps at h
+  split at h
+  · cases h; exact .acq ht
+  · cases h; exact .use ht
+  · cases h; exact .con ht
+  · cases h; exact .defer ht
+  · cases h; exact .shield ht
+  · cases h; exact .opens ht
+  · simp only [Option.map_eq_some_iff] at h
+    obtain ⟨n, h1, rfl⟩ := h; exact .spawn ht h1
+  · cases h; split
+    · rename_i hr; exact .beg ht hr
+    · rename_i hr; exact .off ht hr
+  · cases h; exact .fin ht
+  · split at h <;> cases h; rename_i c; exact .cut c ht
+  · split at h
+    · rename_i c; cases h; obtain ⟨rfl, _⟩ := c; exact .mark ht
+    · rename_i c; split at h
+      · rename_i w; cases h
+        have hv : r.waits = true → σ.over _ := fun a => w.elim (fun b => by rw [a] at b; cases b) over_ok
+        split
+        · rename_i f; exact .leaveE ht hv f
+        · rename_i f; have f := Bool.eq_false_iff.2 f; exact .leave ht hv (fun x => c ⟨x, f⟩) f
+      · cases h
+  · cases h; split
+    · rename_i c; subst c; exact .doneE ht
+    · rename_i c; exact .done ht c
+  · cases h
+
+/-- The other step, where there is one that only cancelling allows. -/
+def notices (r : Rules) (σ : St) (t o : Nat) (e : Name → Nat × Bool) : Ctl → List Frame → Option St
+  | .run .await, k => if sees r σ.nur o k then some (σ.put t ⟨o, e, .out .canc, k⟩) else none
+  | .new _, _ =>
+      if r.starts = false ∧ seen 9 σ.nur o = true then some { σ with task := upd σ.task t none } else none
+  | .out _, .nurs n _ :: k =>
+      if (r.waits = false ∨ over σ n = true) ∧ sees r σ.nur o k = true then
+        some (σ.put t ⟨o, e, .out .canc, k⟩) else none
+  | _, _ => none
+
+theorem notices_ok {r σ t o e c k τ} (ht : σ.task t = some ⟨o, e, c, k⟩) (h : notices r σ t o e c k = some τ) :
+    Step r σ τ := by
+  unfold notices at h
+  split at h
+  · split at h <;> cases h; rename_i c; exact .cancel ht (sees_ok c)
+  · split at h <;> cases h; rename_i c; exact .dropped c.1 ht ⟨_, c.2⟩
+  · split at h <;> cases h; rename_i c
+    exact .leaveC ht (fun a => c.1.elim (fun b => by rw [a] at b; cases b) over_ok) (sees_ok c.2)
+  · cases h
+
+def turn (r : Rules) (σ : St) (alt : Bool) (t : Nat) : Option St :=
+  match σ.task t with
+  | none => none
+  | some ⟨o, e, c, k⟩ =>
+    match (if alt then notices r σ t o e c k else none) with
+    | some τ => some τ
+    | none => match pures alt c k with
+      | some q => some (σ.put t ⟨o, e, q.1, q.2⟩)
+      | none => heaps r σ t o e c k
+
+theorem turn_ok {r σ alt t τ} (h : turn r σ alt t = some τ) : Step r σ τ := by
+  unfold turn at h
+  split at h
+  · cases h
+  · rename_i o e c k ht
+    split at h
+    · rename_i h1; cases h; cases alt
+      · cases h1
+      · exact notices_ok ht h1
+    · split at h
+      · rename_i q h1; cases h; exact .pure ht (pures_ok h1)
+      · exact heaps_ok ht h
+
+def exec (r : Rules) (σ : St) : Act → Option St
+  | .go t => turn r σ false t
+  | .alt t => turn r σ true t
+  | .time n => if (σ.nur n).dl then some (σ.fails n) else none
+
+def execs (r : Rules) : St → List Act → Option St
+  | σ, [] => some σ
+  | σ, a :: as => (exec r σ a).bind (execs r · as)
+
+theorem execs_ok {r τ} : ∀ {as σ ρ}, Steps r ρ σ → execs r σ as = some τ → Steps r ρ τ := by
+  intro as
+  induction as with
+  | nil => intro σ ρ s h; cases h; exact s
+  | cons a as ih =>
+    intro σ ρ s h
+    simp only [execs, Option.bind_eq_some_iff] at h
+    obtain ⟨υ, h1, h2⟩ := h
+    refine ih (.tail s ?_) h2
+    cases a with
+    | go t => exact turn_ok (by simpa only [exec] using h1)
+    | alt t => exact turn_ok (by simpa only [exec] using h1)
+    | time n =>
+      simp only [exec] at h1; split at h1
+      · rename_i d; cases h1; exact .timer d
+      · cases h1
+
+/-- Every history that is not empty, in the order in which they began. -/
+def St.all (σ : St) : List (List Ev) := ((List.range σ.next).map σ.hp).filter (· ≠ [])
+
+/-- Some run of `c` ends the outermost block and leaves these histories, latest event first. -/
+def Ends (r : Rules) (c : Cmd) (hs : List (List Ev)) : Prop :=
+  ∃ σ, Steps r (init c) σ ∧ σ.task 0 = none ∧ σ.all = hs
+
+theorem ends {r c hs} (as : List Act)
+    (h : (execs r (init c) as).map (fun σ => ((σ.task 0).isNone, σ.all)) = some (true, hs)) : Ends r c hs := by
+  simp only [Option.map_eq_some_iff, Prod.mk.injEq] at h
+  obtain ⟨σ, h1, h2, h3⟩ := h
+  exact ⟨σ, execs_ok .refl h1, Option.isNone_iff_eq_none.1 h2, h3⟩
+
+/-! An accepted program. `server` could be this in Wave:
+
+    let log = try await open()                        // name 0
+    errdefer await close(move log)
+    try await nursery n within ms(500) {
+        let c = …                                     // name 1
+        spawn(n, fn[move c]() {
+            defer {
+                await nursery m within ms(50) { await goodbye(c) } catch e { }
+                close(move c)
+            }
+            await read(c)
+            write(log)
+            if … { fail no }
+        })
+        spawn(n, fn() { await tick(); write(log) })
+        await tick()
+    }
+    close(move log) -/
+
+def goodbye : Cmd := .seq (.rescue (.nursery true true (.seq .await (.use 1))) .skip) (.con 1)
+def session : Cmd := .defer false [1] goodbye (.seq .await (.seq (.use 1) (.seq (.use 0) (.ite .skip .fail))))
+def ticker : Cmd := .seq .await (.use 0)
+def server : Cmd :=
+  .seq (.acq 0) (.defer true [0] (.shield (.seq .await (.con 0)))
+    (.seq (.nursery true true
+      (.seq (.acq 1) (.seq (.spawn 0 [1] [0] session) (.seq (.spawn 0 [] [0] ticker) .await))))
+    (.con 0)))
+
+theorem none_kid {rf} : (kid [] rf).none := by
+  intro x; simp only [kid]; by_cases h : x ∈ rf <;> simp [h]
+
+theorem goodbye_ok {f m} (h : m 1 = .own) : Ok (.cl :: f) ⟨m, []⟩ goodbye (S.set ⟨m, []⟩ 1 .dead) :=
+  .seq (.rescue (t := ⟨m, []⟩)
+      (.nursery (t := ⟨m, []⟩) (s' := ⟨m, []⟩) (fun _ => rfl)
+        (.seq (.await (.nurs (by simp) (fun _ => S.le_refl _) (.rescue (by simp) .cl) (.rescue (by simp) .cl)))
+          (.use (by simp [h])))
+        (S.le_refl _) (.rescue (by simp) .cl) (fun _ => S.le_refl _) (fun _ => .rescue (by simp) .cl)
+        (fun _ => .err (S.le_refl _)))
+      .skip (S.le_refl _) (S.le_refl _))
+    (.con ⟨h, by simp⟩)
+
+theorem session_ends : S.none (S.set (kid [1] [0]) 1 .dead) := by
+  intro x; simp only [S.set, upd, kid]
+  by_cases h : x = 1 <;> by_cases h0 : x = 0 <;> simp [h, h0]
+
+theorem session_ok : Ok [.root true] (kid [1] [0]) session (S.set (kid [1] [0]) 1 .dead) := by
+  have out : ∀ h, h = .canc ∨ h = .err → Out [.dfr false [1] goodbye, .root true] h (kid [1] [0]) := by
+    intro h c
+    refine .run (by rcases c with rfl | rfl <;> simp) (by simp) (goodbye_ok (by simp)) (.root session_ends ?_ ?_ ?_) <;>
+      rcases c with rfl | rfl <;> simp
+  exact .defer (.seq (.await (out _ (.inl rfl))) (.seq (.use (by simp [kid])) (.seq (.use (by simp [kid]))
+    (.ite .skip (.fail (out _ (.inr rfl))) (S.le_refl _) (S.le_refl _))))) (goodbye_ok (by simp))
+
+theorem server_ok : Accepted server := by
+  let s1 := (kid [] []).set 0 .own
+  let s4 := gave (gave (s1.set 1 .own) 0 [1] [0]) 0 [] [0]
+  let t := s4.rel 0
+  have free : t.free 0 := by simp [t, s4, s1, S.free, S.rel, gave, S.set, upd, kid]
+  have none : (t.set 0 .dead).none := by
+    intro x; simp only [t, s4, s1, S.set, S.rel, gave, upd, kid]
+    by_cases h : x = 0 <;> by_cases h1 : x = 1 <;> simp [h, h1]
+  have out : ∀ h, h = .canc ∨ h = .err → Out [.dfr true [0] (.shield (.seq .await (.con 0))), .root true] h t := by
+    intro h c
+    refine .run (by rcases c with rfl | rfl <;> simp) (fun _ => ⟨c.symm, by simp [free.1]⟩)
+      (.shield (.seq (.await .cl) (.con free))) (.root none ?_ ?_ ?_) <;>
+      rcases c with rfl | rfl <;> simp
+  refine ⟨_, .seq (.acq (by simp [kid])) (.errdefer (.seq (.nursery (t := t) (s' := t) (fun _ => rfl)
+    (.seq (.acq (by simp [kid, S.set, upd])) (.seq
+      (.spawn (fl := true) (l := 0) rfl (by simp [S.free, S.set, upd, kid]) (by simp [S.set, upd]) session_ok session_ends)
+      (.seq (.spawn (fl := true) (l := 0) rfl (by simp) (by simp [gave, S.set, upd])
+          (.seq (.await (.root none_kid (by simp) (by simp) (by simp))) (.use (by simp [kid])))
+          none_kid)
+        (.await (.nurs (by simp) (fun _ => S.le_refl _) (out _ (.inl rfl)) (out _ (.inl rfl)))))))
+    (S.le_refl _) (out _ (.inl rfl)) (fun _ => S.le_refl _) (fun _ => out _ (.inl rfl)) (fun _ => out _ (.inr rfl)))
+    (.con free))), none⟩
+
+def gos (t n : Nat) : List Act := List.replicate n (.go t)
+
+/-- All goes well: the ticker runs first, then the session. The `errdefer` of the log is not needed. -/
+example : Ends real server [[.con, .use, .use, .acq], [.off, .reg true], [.con, .use, .use, .acq],
+    [.fin, .beg, .reg false]] :=
+  ends (gos 0 15 ++ gos 6 6 ++ gos 5 27 ++ gos 0 6) rfl
+/-- Cancelled from outside while the session reads and before the ticker has begun. The session still
+    says goodbye, and the ticker still starts. -/
+example : Ends real server [[.con, .use, .acq], [.fin, .beg, .reg true], [.con, .use, .acq],
+    [.fin, .beg, .reg false], [.fin, .beg, .reg false]] :=
+  ends (gos 0 15 ++ gos 5 3 ++ [.time 0, .alt 0, .alt 5] ++ gos 5 15 ++ gos 6 6 ++ gos 0 11) rfl
+/-- The session fails: the ticker and the block are cancelled, and the log is closed. -/
+example : Ends real server [[.con, .use, .acq], [.fin, .beg, .reg true], [.con, .use, .use, .acq],
+    [.fin, .beg, .reg false], [.fin, .beg, .reg false]] :=
+  ends (gos 0 15 ++ gos 5 11 ++ [.alt 5] ++ gos 5 15 ++ gos 6 2 ++ [.alt 6] ++ gos 6 2 ++ [.alt 0] ++ gos 0 11) rfl
+/-- The deadline of the server passes, and then that of the goodbye, which is inside the cleanup. -/
+example : Ends real server [[.con, .acq], [.fin, .beg, .reg true], [.con, .acq],
+    [.fin, .beg, .reg false], [.fin, .beg, .reg false]] :=
+  ends (gos 0 15 ++ gos 5 3 ++ [.time 3] ++ gos 6 2 ++ [.alt 6] ++ gos 6 2 ++ [.alt 5] ++ gos 5 6 ++
+    [.time 8, .alt 5] ++ gos 5 8 ++ gos 0 12) rfl
+
+/-! ## Each rule is needed
+
+  First three rules of how programs run. Each program is accepted, and goes wrong without the rule. -/
+
+/-- "`defer` may await and is shielded." Without that, the value is lost: it has no `con`. -/
+def polite : Cmd := .seq (.acq 0) (.defer false [0] (.seq .await (.con 0)) .await)
+theorem polite_ok : Accepted polite := by
+  have e : (((kid [] []).set 0 .own).set 0 .dead).none := by
+    intro x; simp only [S.set, upd, kid]; by_cases h : x = 0 <;> simp [h]
+  have c : ∀ f, Ok (.cl :: f) ((kid [] []).set 0 .own) (.seq .await (.con 0)) (((kid [] []).set 0 .own).set 0 .dead) :=
+    fun f => .seq (.await .cl) (.con (by simp [S.free, S.set, upd, kid]))
+  exact ⟨_, .seq (.acq (by simp [kid])) (.defer (.await (.run (by simp) (by simp) (c _)
+    (.root e (by simp) (by simp) (by simp)))) (c _)), e⟩
+example : Ends ⟨false, true, true⟩ polite [[.acq], [.beg, .reg false]] :=
+  ends (gos 0 4 ++ [.time 0, .alt 0] ++ gos 0 2 ++ [.alt 0] ++ gos 0 3) rfl
+
+/-- "Every spawned task starts, even under cancellation." Without that, what it took along is lost. -/
+def gives : Cmd := .seq (.acq 0) (.nursery false false (.spawn 0 [0] [] (.con 0)))
+theorem gives_ok : Accepted gives := by
+  have k : (S.set (kid [0] []) 0 .dead).none := by
+    intro x; simp only [S.set, upd, kid]; by_cases h : x = 0 <;> simp [h]
+  have e : S.none (S.rel 0 (gave ((kid [] []).set 0 .own) 0 [0] [])) := by
+    intro x; simp only [S.rel, gave, S.set, upd, kid]; by_cases h : x = 0 <;> simp [h]
+  exact ⟨_, .seq (.acq (by simp [kid])) (.nursery (t := kid [] []) (by simp)
+    (.spawn (fl := false) (l := 0) rfl (by simp [S.free, S.set, upd, kid]) (by simp) (.con (by simp [S.free, kid])) k)
+    (S.le_refl _) (.root e (by simp) (by simp) (by simp)) (by simp) (by simp) (by simp)), e⟩
+example : Ends real gives [[.con, .acq]] := ends (gos 0 5 ++ gos 3 3 ++ gos 0 2) rfl
+example : Ends ⟨true, false, true⟩ gives [[.acq]] := ends (gos 0 5 ++ [.time 0, .alt 3] ++ gos 0 2) rfl
+
+/-- "Leaving the block waits for the tasks." Without that, a task uses what is consumed. -/
+def lends : Cmd :=
+  .seq (.acq 0) (.defer true [0] (.con 0) (.seq (.nursery false false (.spawn 0 [] [0] (.use 0))) (.con 0)))
+theorem lends_ok : Accepted lends := by
+  let t := S.rel 0 (gave ((kid [] []).set 0 .own) 0 [] [0])
+  have fr : t.free 0 := by simp [t, S.free, S.rel, gave, S.set, upd, kid]
+  have e : (t.set 0 .dead).none := by
+    intro x; simp only [t, S.rel, gave, S.set, upd, kid]; by_cases h : x = 0 <;> simp [h]
+  exact ⟨_, .seq (.acq (by simp [kid])) (.errdefer (.seq (.nursery (t := t) (s' := t) (by simp)
+    (.spawn (fl := false) (l := 0) rfl (by simp) (by simp [S.set, upd]) (.use (by simp [kid])) none_kid)
+    (S.le_refl _) (.run (by simp) (fun _ => ⟨.inr rfl, fun x hx => by
+        cases List.mem_singleton.1 hx; exact fun h => by cases fr.1.symm.trans h⟩) (.con fr) (.root e (by simp) (by simp) (by simp)))
+    (by simp) (by simp) (by simp)) (.con fr))), e⟩
+example : Ends ⟨true, true, false⟩ lends [[.use, .con, .acq], [.off, .reg true]] :=
+  ends (gos 0 12 ++ gos 4 3) rfl
+
+/-! Now the rules of the checker. Each program is refused, and really goes wrong. -/
+
+/-- A value held across an `await` with no `defer` or `errdefer` is lost when it is cancelled. -/
+def bare : Cmd := .seq (.acq 0) (.seq .await (.con 0))
+example : ¬ Accepted bare := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a1 with | acq =>
+  cases a with | seq a1 a => cases a1 with | await o =>
+  cases o with | root n => exact n 0 (by simp [S.set, upd])
+example : Ends real bare [[.acq]] := ends (gos 0 4 ++ [.time 0, .alt 0] ++ gos 0 2) rfl
+
+/-- What a task refers to is held until the nursery ends, here against the block. -/
+def early : Cmd := .seq (.acq 0) (.nursery false false (.seq (.spawn 0 [] [0] (.use 0)) (.con 0)))
+example : ¬ Accepted early := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a with | nursery _ b =>
+  cases b with | seq b1 b => cases b1 with | spawn =>
+  cases b with | con f => exact f.2 _ (List.mem_append_left _ (List.mem_singleton.2 rfl))
+example : Ends real early [[.use, .con, .acq]] := ends (gos 0 8 ++ gos 3 3 ++ gos 0 2) rfl
+
+/-- And against its `defer`s, which run before the wait. -/
+def earlyDefer : Cmd :=
+  .seq (.acq 0) (.nursery false false (.defer false [0] (.con 0) (.spawn 0 [] [0] (.use 0))))
+example : ¬ Accepted earlyDefer := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a with | nursery _ b =>
+  cases b with | defer b1 b => cases b1 with | spawn =>
+  cases b with | con f => exact f.2 _ (List.mem_append_left _ (List.mem_singleton.2 rfl))
+example : Ends real earlyDefer [[.use, .con, .acq], [.fin, .beg, .reg false]] :=
+  ends (gos 0 9 ++ gos 4 3 ++ gos 0 2) rfl
+
+/-- Cleanup is shielded only from outside: a nursery in it is cancelled by its own deadline. -/
+def inner : Cmd := .shield (.rescue (.nursery true true (.seq (.acq 0) (.seq .await (.con 0)))) .skip)
+example : ¬ Accepted inner := by
+  rintro ⟨s, a, n⟩
+  cases a with | shield a => cases a with | rescue a a2 _ l2 =>
+  cases a with | nursery _ b _ _ _ _ er =>
+  cases a2
+  cases b with | seq b1 b => cases b1 with | acq =>
+  cases b with | seq b1 b => cases b1 with | await o =>
+  cases o with | nurs _ l _ _ =>
+  cases er rfl with
+  | rescue h => exact h rfl
+  | err l1 => exact n 0 (by rw [← l2.1, ← l1.1, ← (l rfl).1]; simp [S.rel, S.set, upd])
+example : Ends real inner [[.fin, .beg, .reg false], [.acq]] :=
+  ends (gos 0 7 ++ [.time 2, .alt 0] ++ gos 0 6) rfl
+
+/-- A task that fails ends the nursery in failure, and the value that was to be closed after it is lost. -/
+def late : Cmd := .seq (.acq 0) (.seq (.nursery true false (.spawn 0 [] [] .fail)) (.con 0))
+example : ¬ Accepted late := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a1 with | acq =>
+  cases a with | seq a1 a => cases a1 with | nursery _ b _ d =>
+  cases b with | spawn => cases d with | root n => exact n 0 (by simp [S.rel, gave, S.set, upd])
+example : Ends real late [[.acq]] := ends (gos 0 6 ++ gos 3 3 ++ gos 0 3) rfl
+
+/-- "A value named in a `defer` cannot be moved." -/
+def twice : Cmd := .seq (.acq 0) (.defer false [0] (.con 0) (.con 0))
+example : ¬ Accepted twice := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a with | defer b1 b =>
+  cases b1 with | con => cases b with | con f => exact absurd f.1 (by simp [S.set, upd])
+example : Ends real twice [[.con, .con, .acq], [.fin, .beg, .reg false]] := ends (gos 0 9) rfl
+
+/-- "A value's state may not change across a loop iteration." -/
+def again : Cmd := .seq (.acq 0) (.loop (.con 0))
+example : ¬ Accepted again := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a with | loop _ b l =>
+  cases b with | con f =>
+  have := congrFun l.1 0; rw [f.1] at this; simp [S.set, upd] at this
+example : Ends real again [[.con, .con, .acq]] :=
+  ends (gos 0 3 ++ [.alt 0] ++ gos 0 2 ++ [.alt 0] ++ gos 0 4) rfl
 
 #print axioms always
 #print axioms nursery_over
