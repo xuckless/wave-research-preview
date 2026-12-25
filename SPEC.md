@@ -1327,12 +1327,13 @@ What `wave build` makes, against the same algorithm in unchecked C with the same
 
 | Kernel | Wave / C | Alone |
 |---|---|---|
-| Sum of 1M `i64`, as a loop or `sum` | 1.01, 0.99 | 1.00, 0.99 |
+| Sum of 1M `i64`, as a loop or `sum` | 0.97, 1.01 | 0.96, 1.01 |
 | Dot product of 1M `f64`, as a loop | 1.01 | 1.00 |
-| Merge sort of 1M `i64` | 1.02 | 1.01 |
-| Counting 1M words in a map | 0.88 | 0.99 |
-| A calculator: tokens, tree, value | 1.02 | 1.02 |
+| Merge sort of 1M `i64` | 1.01 | 1.01 |
+| Counting 1M words in a map | 0.87 | 0.96 |
+| A calculator: tokens, tree, value | 1.06 | 1.06 |
 
+- **One step of Clang is left out.** Apple's Clang 21 computes wrong numbers when it eliminates constraints, so Wave turns that step off (`tests/run/clang_umin.wave`). It would take the calculator to about 1.02. Clang 22 gives the right numbers for that test.
 - **Short sums cost more.** With the numbers in the first cache, C adds as fast as the chip can and the check has nowhere to hide: 1.06× for 10,000 numbers, 1.2× for 1,000 and 1.5× for 300.
 - **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip. x86-64 is not measured.
 

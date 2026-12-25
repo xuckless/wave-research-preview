@@ -1,9 +1,9 @@
 Wave         C      rounds   Wave ms      C ms  ratio  alone  middle half
-sum          sum      2000     189.6     188.3   1.01   1.00  0.99 to 1.03
-sum_library  sum      2000     185.4     187.3   0.99   0.99  0.96 to 1.01
-dot          dot       500     459.4     454.3   1.01   1.00  0.98 to 1.02
-dot_library  dot       500     108.0     450.0   0.24   0.22  0.22 to 0.23
-sort         sort        5     228.3     224.3   1.02   1.01  1.01 to 1.03
-sort         qsort       5     225.3     411.9   0.55   0.54  0.54 to 0.55
-words        words      10     142.3     161.0   0.88   0.99  0.98 to 1.00
-calc         calc      500     178.0     174.0   1.02   1.02  1.01 to 1.02
+sum          sum      2000     186.7     193.0   0.97   0.96  0.96 to 1.01
+sum_library  sum      2000     196.9     195.1   1.01   1.01  1.00 to 1.01
+dot          dot       500     471.9     468.2   1.01   1.00  1.00 to 1.00
+dot_library  dot       500     114.2     468.0   0.24   0.22  0.22 to 0.23
+sort         sort        5     243.9     241.6   1.01   1.01  1.00 to 1.02
+sort         qsort       5     244.9     435.6   0.56   0.56  0.55 to 0.56
+words        words      10     145.7     168.2   0.87   0.96  0.95 to 0.97
+calc         calc      500     192.0     181.4   1.06   1.06  1.05 to 1.07
