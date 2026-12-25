@@ -3,10 +3,12 @@
   python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled in each of LOWERINGS, and
                                   tests/net/random.wave on the driver of tests/net/driver.c, which answers at random,
                                   and those in IN_MEMORY on simulated time, which `wave run --seed` must match
-  python3 tests/net.py all        the same, compiled under Clang's checks and under the thread sanitizer, and then with
-                                  each of MISTAKES put into a copy of the runtime, which some row has to notice in
-                                  the lowering that ships
+  python3 tests/net.py sanitized  the same, compiled in each of LOWERINGS under each of SANITIZERS
+  python3 tests/net.py mistakes   each of MISTAKES put into a copy of the runtime, which some row has to notice in the
+                                  lowering that ships
 
+One part at a time, since every way of running all rows opens about 340 connections, and after a few thousand quick ones
+macOS takes no new ones for some seconds, whoever asks.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
 import os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
@@ -350,25 +352,39 @@ MISTAKES = [
 ]
 
 
+def as_shipped(folder):
+    yield "wave run", lambda name: [WAVE, "run", program(name)], False
+    for lowering, flags in LOWERINGS.items():
+        own = tempfile.mkdtemp(dir=folder)
+        for name in ["serve", "waits", "ways"]:
+            subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
+        random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY])
+        yield lowering, lambda name: random(name) if name in ("random", *IN_MEMORY) else [os.path.join(own, name)], True
+
+
+def sanitized(folder):
+    for lowering, flags in LOWERINGS.items():
+        for how in SANITIZERS:
+            yield f"{lowering}, {how}", compiled(folder, how, flags), True
+
+
+# What runs every row in one go, and whether MISTAKES follow.
+PARTS = {"shipped": (as_shipped, []), "sanitized": (sanitized, []), "mistakes": (lambda _: [], MISTAKES)}
+
+
 def main():
+    part = sys.argv[1] if sys.argv[1:] else "shipped"
+    if part not in PARTS or sys.argv[2:]:
+        sys.exit(f"usage: net.py [{' | '.join(PARTS)}]")
+    ways, mistakes = PARTS[part]
     folder = tempfile.mkdtemp(prefix="wave_net_", dir=os.environ.get("TMPDIR"))
     failed = 0
     try:
-        thorough = sys.argv[1:] == ["all"]
-        ways = [("wave run", lambda name: [WAVE, "run", program(name)], False)]
-        for lowering, flags in LOWERINGS.items():
-            own = tempfile.mkdtemp(dir=folder)
-            for name in ["serve", "waits", "ways"]:
-                subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
-            random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY])
-            ways.append((lowering, lambda name, own=own, random=random: random(name) if name in ("random", *IN_MEMORY) else [os.path.join(own, name)], True))
-            if thorough:
-                ways += [(f"{lowering}, {how}", compiled(folder, how, flags), True) for how in SANITIZERS]
-        for how, run, built in ways:
+        for how, run, built in ways(folder):
             wrong = rows(run, built)
             failed += len(wrong)
-            print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "")
-        for mistake in MISTAKES if thorough else []:
+            print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "", flush=True)
+        for mistake in mistakes:
             wrong = rows(compiled(folder, mistake[3], [], mistake, {n if n in ("waits", "ways", "random", *IN_MEMORY) else "serve" for n in (n.removesuffix(" in memory") for n in mistake[4])}), True, mistake[4])
             failed += not wrong
             print(f"{mistake[0]}: " + (", ".join(f"{n} ({w.strip().splitlines()[0][:110]})" for n, w in wrong.items()) if wrong else "NOT NOTICED"), flush=True)
