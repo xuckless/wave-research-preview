@@ -1389,6 +1389,20 @@ There is one language, built in order. Every version is the same language with m
 5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
 6. **Syntax may change until the JSON tool is finished.** After that a change must come with a rewrite that `wave fmt` can apply.
 
+### Holes closed since 0.2 was published
+
+Each of these was accepted and is refused now.
+
+| What was accepted | What could happen | Now |
+|---|---|---|
+| `match move r` where `r` is only lent | The compiled program used or freed memory twice | `E0213` |
+| `defer { if b { return 7 } }`, a `return` or `break` nested in a deferred statement | It replaced the function's result | `E0114` |
+| An unhandled failure of a given function in a `defer` | The interpreter stopped with an internal error | `E0122` |
+| A waiting body over an `iter fn` or `access fn` that recurses without `await box` | Frames with no fixed size | `E0703` |
+| An extern whose `requires` names the length of a slice and asks for none, such as `len(p) >= 0` | C read past the slice | `E0802` |
+| A clause that is true for every value of its types | It looked like a promise and was none | `E0601` |
+| `catch e { }` | A failure was lost in silence | `E0115` |
+
 ### What each version holds
 
 | | 0.1 | 0.2 |
