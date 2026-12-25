@@ -38,7 +38,7 @@
 typedef __int128 big;
 typedef unsigned __int128 ubig;
 typedef uint8_t unit;
-/// Line in the upper half, column in the lower.
+/// Where a place stands in the tables that `Emit::close` makes, or 0.
 typedef uint64_t wave_at;
 typedef struct { const uint8_t *data; int64_t len; } str;
 /// Text keeps a zero after its last byte.
@@ -86,10 +86,13 @@ static _Alignas(16) uint8_t wave_nowhere[16];
 /// The files of the program, that of `main` first.
 static const char *const *wave_paths;
 #define wave_file (*wave_paths)
-/// The parts of a place, as `Emit::at` puts them together.
-#define WAVE_PATH(at) (wave_paths[(at) >> 20 & 0xFFFFF])
-#define WAVE_LINE(at) ((unsigned)((at) >> 40))
-#define WAVE_COL(at) ((unsigned)(at) & 0xFFFFF)
+#ifndef WAVE_PLACE
+#define WAVE_PLACE(at) ((at) ? *(const uint64_t *)(at) : 0)
+#endif
+/// The parts of a place, as `Parts::tables` puts them together.
+#define WAVE_PATH(at) (wave_paths[WAVE_PLACE(at) >> 20 & 0xFFFFF])
+#define WAVE_LINE(at) ((unsigned)(WAVE_PLACE(at) >> 40))
+#define WAVE_COL(at) ((unsigned)WAVE_PLACE(at) & 0xFFFFF)
 
 // ---- traps
 
@@ -97,9 +100,9 @@ enum { TRAPPED = 101, LEAKED = 99, LOST = 1, MAX_CALLS = 10000 };
 
 #ifdef WAVE_THREADS
 /// Two threads may stop the program at the same time. Only the first gets to say why.
+static atomic_flag wave_said = ATOMIC_FLAG_INIT;
 static void wave_last_words(void) {
-  static atomic_flag said = ATOMIC_FLAG_INIT;
-  if (atomic_flag_test_and_set(&said)) while (true) pause();
+  if (atomic_flag_test_and_set(&wave_said)) while (true) pause();
 }
 #else
 #define wave_last_words() ((void)0)

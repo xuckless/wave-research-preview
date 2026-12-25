@@ -120,8 +120,8 @@ impl<'a> Emit<'a> {
             ExKind::Str(s) if want.is("str") => format!("TEXT({})", quoted(s)),
             ExKind::Str(s) if want.is("string") && matches!(how, How::Lend(_)) => {
                 // Lives on after the function, which may hand it back.
-                let name = self.name("text");
-                self.data.push_str(&format!("static string {name} = {{{}}};\n", text(s)));
+                let name = known("text", s);
+                self.data(&name, format!("static string {name} = {{{}}};\n", text(s)));
                 format!("(&{name})")
             }
             ExKind::Closure { captures, params, body, .. } => self.closure(captures, params, body, want),
@@ -354,7 +354,7 @@ impl<'a> Emit<'a> {
         if let Some(name) = self.instances.get(&key) {
             return name.clone();
         }
-        let name = self.name("bridge");
+        let name = known("bridge", &key);
         let value = if s.waits { format!("&code${name}") } else { name.clone() };
         self.instances.insert(key, value.clone());
         let types: Vec<String> = s.params.clone().iter().flat_map(|(mode, ty)| self.param_types(*mode, ty)).collect();
@@ -380,7 +380,7 @@ impl<'a> Emit<'a> {
             }
             cx.state = before;
         });
-        self.function(&format!("static {wanted} {name}(void *env, {}{list})", self.context()), &format!("(void)env;\n{first}{code}"));
+        self.function(&name, &format!("static {wanted} {name}(void *env, {}{list})", self.context()), &format!("(void)env;\n{first}{code}"));
         value
     }
 
@@ -1070,7 +1070,7 @@ impl<'a> Emit<'a> {
         if self.state.dead {
             return "0".into();
         }
-        let (name, sig) = (self.name("closure"), Signature::of_type(f));
+        let (name, sig) = (self.part_name("closure"), Signature::of_type(f));
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let (list, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, false, |_| {});
@@ -1078,7 +1078,7 @@ impl<'a> Emit<'a> {
             return self.waiting_closure(&name, &sig, &ret, code, used, frame, want);
         }
         let (first, env) = self.surroundings(&name, used);
-        self.function(&format!("static {ret} {name}(void *env_, {}{list})", self.context()), &format!("{first}{ret} ret;\n{code}return ret;\n"));
+        self.function(&name, &format!("static {ret} {name}(void *env_, {}{list})", self.context()), &format!("{first}{ret} ret;\n{code}return ret;\n"));
         format!("(({}){{{name}, {env}}})", self.c(want))
     }
 
@@ -1165,7 +1165,7 @@ impl<'a> Emit<'a> {
         let c = format!("struct {name}_env");
         let (defined, value) = Self::kept(&c, captures);
         // It may lie in the frame of whoever makes the closure.
-        if self.machine { self.frames.push((c.clone(), vec![], defined)) } else { self.functions.push_str(&defined) }
+        self.items.push(Item { part: Part::Frames, name: c.clone(), text: defined, after: Some(vec![]) });
         let first = format!("{c} *env = env_;\n");
         Some((c, first, value?))
     }
@@ -1210,8 +1210,8 @@ impl<'a> Emit<'a> {
             return nothing(self);
         }
         let result = self.result(&ty, how);
-        self.count += 1;
-        let (id, at, before) = (self.count, self.at(e.at), self.state.clone());
+        self.writer.count += 1;
+        let (id, at, before) = (self.writer.count, self.at(e.at), self.state.clone());
         let ways = Ways { left: format!("left${id}"), exits: vec![] };
         let gate = Gate { name: *name, id, owner: self.bodies.len() - 1, err: err.clone(), rooms: vec![], ways, failed: None };
         self.scopes.push(Scope { kind: Kind::Nursery(gate), slots: vec![], defers: vec![], ahead: String::new() });
@@ -1305,7 +1305,7 @@ impl<'a> Emit<'a> {
         }
         let known = |s: &Scope| if let Kind::Nursery(g) = &s.kind && g.name == nursery { Some((g.id, g.owner, g.err.clone())) } else { None };
         let (id, owner, err) = self.scopes.iter().rev().find_map(known).expect("the nursery is open");
-        let (name, at) = (self.name("task"), self.at(task.at));
+        let (name, at) = (self.part_name("task"), self.at(task.at));
         let sig = Signature { waits: self.machine, ..Signature::of_type(&f) };
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
@@ -1364,7 +1364,7 @@ impl<'a> Emit<'a> {
                     Some((c, first, value)) => (first, format!("*{name}_here = {value};"), c),
                     None => ("(void)env_;\n".into(), String::new(), "char".into()),
                 };
-                self.function(&format!("static step {name}(task *t, void *env_)"), &format!("{first}int64_t depth = WAVE_ON_THIS(1); (void)depth;\n{ret} ret;\n{code}return {ENDS};\n"));
+                self.function(&name, &format!("static step {name}(task *t, void *env_)"), &format!("{first}int64_t depth = WAVE_ON_THIS(1); (void)depth;\n{ret} ret;\n{code}return {ENDS};\n"));
                 (c, begun, "")
             }
         };
@@ -1389,7 +1389,7 @@ impl<'a> Emit<'a> {
             let lent = self.c(&lent);
             let key = format!("block {lent}");
             if !self.instances.contains_key(&key) {
-                let name = self.name("lends");
+                let name = known("lends", &key);
                 self.define_frame(&name, vec![], "", &Self::block_head(&lent));
                 self.instances.insert(key.clone(), format!("{name}_frame *"));
             }
@@ -1443,7 +1443,7 @@ impl<'a> Emit<'a> {
                 return Given::Plain(String::new());
             }
             let y = sig.yields.as_ref().expect("only these are opened");
-            let name = cx.name("block");
+            let name = cx.part_name("block");
             let outer = cx.bodies.last().unwrap().sig.clone();
             let around = Some(Around { left: left.clone(), exits: vec![] });
             cx.bodies.push(Body { around, ..Body::new(Signature { waits: sig.waits || block, ..outer }, "depth", cx.scopes.len()) });
@@ -1482,7 +1482,7 @@ impl<'a> Emit<'a> {
                 return Given::Block { name, env };
             }
             let (first, env) = cx.surroundings(&name, captures);
-            cx.function(&format!("INLINE static bool {name}(void *env_, {}, {lent} lent)", cx.context()), &format!("{first}(void)depth;\nbool stop = false;\n{code}leave: ;\nreturn stop;\n"));
+            cx.function(&name, &format!("INLINE static bool {name}(void *env_, {}, {lent} lent)", cx.context()), &format!("{first}(void)depth;\nbool stop = false;\n{code}leave: ;\nreturn stop;\n"));
             met = Some((before, end, around.unwrap().exits));
             Given::Plain(format!("({}){{{name}, {env}}}", cx.block_type(y, false)))
         }).failed;
@@ -1752,15 +1752,15 @@ impl<'a> Emit<'a> {
             args.push(arg);
         }
         let given = if let Ty::Named(n, of) = &sig.ret && n == "option" { &of[0] } else { &sig.ret };
-        let (name, c) = (self.name(&f.name), if given.is("unit") { "void".into() } else { self.c(given) });
+        let (name, c) = (self.part_name(&f.name), if given.is("unit") { "void".into() } else { self.c(given) });
         let list = if types.is_empty() { "void".into() } else { types.join(", ") };
         self.calls_c = true;
         // `facts` measures a function without asking any header.
         let symbol = self.p.symbols.get(&f.name).cloned().unwrap_or_else(|| format!("C_NAME({})", quoted(&f.name)));
-        self.heads.push_str(&format!("extern {c} {name}({list}) {};\n", symbol));
+        self.item(Part::Names, &name, format!("extern {c} {name}({list}) {symbol};\n"));
         let marks = self.sites.remove(wrapper).map(|row| {
-            let site = self.name("site");
-            self.heads.push_str(&format!("static WAVE_SITES wave_site {site} = {{{row}, (const void *){name}}};\n"));
+            let site = self.part_name("site");
+            self.item(Part::Data, &site, format!("static WAVE_SITES wave_site {site} = {{{row}, (const void *){name}}};\n"));
             let called = crate::headers::in_c(&f.name);
             let known = [Some(called), called.strip_suffix('f')].iter().flatten().any(|n| KNOWN.contains(n));
             if known && types.iter().any(|c| c.ends_with('*')) {
@@ -1791,15 +1791,15 @@ impl<'a> Emit<'a> {
 
     /// Lets a helper thread call the C function `name`, while the task waits.
     fn on_helper(&mut self, f: &Func, ret: &Ty, name: &str, types: &[String], args: &[String], [before, after]: &[String; 2]) -> String {
-        let (call, unit) = (self.name("call"), ret.is("unit"));
+        let (call, unit) = (self.part_name("call"), ret.is("unit"));
         let mut fields: String = types.iter().enumerate().map(|(i, c)| format!(" {c} a{i};")).collect();
         if !unit {
             fields.push_str(&format!(" {} out;", self.c(ret)));
         }
         let given: Vec<String> = (0..args.len()).map(|i| format!("c->a{i}")).collect();
         let result = if unit { "" } else { "c->out = " };
-        self.frames.push((call.clone(), vec![], format!("typedef struct {{ wave_call call;{fields} }} {call};\n")));
-        self.heads.push_str(&format!("static void run_{call}(void *p) {{ {call} *c = p; {before} {result}{name}({}); {after} }}\n", given.join(", ")));
+        self.items.push(Item { part: Part::Frames, name: call.clone(), text: format!("typedef struct {{ wave_call call;{fields} }} {call};\n"), after: Some(vec![]) });
+        self.function(&call, &format!("static void run_{call}(void *p)"), &format!("{call} *c = p; {before} {result}{name}({}); {after}\n", given.join(", ")));
         let (w, at) = (self.waiter(&call, &call, &[&call]), self.at(f.at));
         let set: String = args.iter().enumerate().map(|(i, a)| format!(", .a{i} = {a}")).collect();
         let wait = self.pause(&call, &w, &format!("({w} = ({call}){{.call = {{0}}{set}}}, wave_on_helper(t, &{w}.call, IN_C, run_{call}, &{w}, {at}))"));
@@ -1814,15 +1814,15 @@ impl<'a> Emit<'a> {
     fn constant(&mut self, name: &str, span: Span) -> Got {
         if !self.consts.contains_key(name) {
             let ty = self.plain(&self.w.consts[name]);
-            let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name).ok().expect("a constant that was computed before");
+            let value = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name).ok().expect("a constant that was computed before");
             // Whoever uses it first, a function in it keeps its contracts.
             let (clause, bare) = (std::mem::take(&mut self.clause), std::mem::take(&mut self.bare));
-            let data = self.data_of(&known, &ty);
+            let data = self.data_of(&value, &ty);
             (self.clause, self.bare) = (clause, bare);
             let known = match data {
                 Some(data) if self.by_pointer(&ty, false) => {
-                    let (var, c) = (self.name(&hint(name)), self.c(&ty));
-                    self.data.push_str(&format!("static {c} {var} = {data};\n"));
+                    let (var, c) = (known(&hint(name), &format!("constant {name}")), self.c(&ty));
+                    self.item(Part::Data, &var, format!("static {c} {var} = {data};\n"));
                     Ok((var, ty))
                 }
                 Some(data) if self.is_scalar(&ty) => Ok((data, ty)),
@@ -1845,8 +1845,9 @@ impl<'a> Emit<'a> {
                 Value::List(vs) if n == "vec" => (vs.iter().map(|v| self.data_of(v, &args[0])).collect::<Option<Vec<_>>>()?, &args[0]),
                 _ => (vec![self.data_of(v, &args[0])?], &args[0]),
             };
-            let (name, c) = (self.name("data"), self.c(inner));
-            self.data.push_str(&format!("static {c} {name}[] = {{{}}};\n", if parts.is_empty() { "0".into() } else { parts.join(", ") }));
+            let (all, c) = (parts.join(", "), self.c(inner));
+            let name = known("data", &format!("{c} {all}"));
+            self.data(&name, format!("static {c} {name}[] = {{{}}};\n", if parts.is_empty() { "0" } else { &all }));
             return Some(if n == "box" { name } else { format!("{{{name}, {}, 0}}", parts.len()) });
         }
         match v {

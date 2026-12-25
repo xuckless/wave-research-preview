@@ -1,6 +1,6 @@
 //! The tree the parser builds. It covers the whole grammar, including what 0.2 refuses later.
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     pub line: u32,
     pub col: u32,

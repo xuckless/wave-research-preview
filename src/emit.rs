@@ -10,11 +10,13 @@ use crate::interp::{Files, Interp, Value};
 use crate::size::Sizes;
 use crate::source::apart;
 use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 pub use library::traps as library_traps;
 pub use types::{named, quoted};
 use frames::*;
+use pieces::{Item, Made, Part};
 use types::*;
 
 mod callback;
@@ -23,6 +25,7 @@ mod expr;
 mod frames;
 mod library;
 mod par;
+mod pieces;
 mod quick;
 mod text;
 mod types;
@@ -237,6 +240,24 @@ impl Body {
     }
 }
 
+/// Whose code is being written. All names in it are made from its own, so that no change elsewhere changes them.
+#[derive(Default)]
+struct Writer {
+    /// The end of its name, by which it is known.
+    tag: String,
+    at: Option<Span>,
+    /// How many names it has made.
+    count: usize,
+    /// Each place that it asked for, and its number.
+    places: RefCell<HashMap<Span, usize>>,
+}
+
+impl Writer {
+    fn of(name: &str, at: Option<Span>) -> Writer {
+        Writer { tag: pieces::tag(name).into(), at, ..Writer::default() }
+    }
+}
+
 /// A C function still to be written.
 enum Job<'a> {
     /// `bare` leaves the contracts out, for a call from inside one.
@@ -273,20 +294,19 @@ pub struct Emit<'a> {
     types: HashMap<String, String>,
     defined: HashSet<String>,
     undefined: Vec<Ty>,
+    /// What was written once and is not written again.
     glued: HashSet<String>,
     instances: HashMap<String, String>,
     consts: HashMap<String, Result<(String, Ty), String>>,
     jobs: VecDeque<Job<'a>>,
-    // Sections of the C file, in order.
-    forward: String,
-    definitions: String,
-    entries: String,
-    /// Each with its name and those that are part of it.
-    frames: Vec<(String, Vec<String>, String)>,
-    heads: String,
-    methods: String,
-    data: String,
-    functions: String,
+    /// Every declaration, and every function, in the order they were asked for.
+    items: Vec<Item>,
+    made: Vec<Made>,
+    /// The types whose definitions came first for the one being written.
+    whole: Vec<String>,
+    writer: Writer,
+    /// For each function the places that its traps name.
+    places: Vec<(String, Vec<Span>)>,
     /// Which function has which C name, for a fault to find.
     names: String,
     // The function being written.
@@ -313,7 +333,6 @@ pub struct Emit<'a> {
     bare: bool,
     /// Whether the function being written can be cut off.
     cuts: bool,
-    count: usize,
     refused: Vec<(Span, String)>,
 }
 
@@ -348,6 +367,15 @@ pub enum Lowering {
     Threads,
 }
 
+/// Into how much C at a time a program is cut.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cut {
+    /// Pieces that Clang compiles in the least time.
+    Usual,
+    /// Each function by itself, which only shows that it makes no difference where the cuts are.
+    Each,
+}
+
 /// What a build is made for, and so where it starts.
 #[derive(Clone, Copy)]
 pub enum Root<'a> {
@@ -362,6 +390,8 @@ pub enum Root<'a> {
 
 pub struct Emitted {
     pub c: String,
+    /// The same program as several files that are compiled apart, or none where that has no use.
+    pub pieces: Vec<String>,
     /// The C names of the function that is measured.
     pub copies: Vec<String>,
     /// Whether it is to be linked with the driver.
@@ -390,8 +420,13 @@ fn rest(over: Span) -> String {
 /// How the name of what is measured of a frame ends.
 pub const MEASURE: &str = "$frame";
 
-/// The program as one C file, or what cannot be compiled yet.
-pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering) -> Result<Emitted, Vec<(Span, String)>> {
+/// A name for what `key` says, which is the same in every program.
+fn known(hint: &str, key: &str) -> String {
+    format!("{hint}${}", pieces::short(key))
+}
+
+/// The program as one C file, and in pieces, or what cannot be compiled yet.
+pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, cut: Cut) -> Result<Emitted, Vec<(Span, String)>> {
     let mut cx = Emit {
         w,
         p,
@@ -415,14 +450,11 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         instances: HashMap::new(),
         consts: HashMap::new(),
         jobs: VecDeque::new(),
-        forward: String::new(),
-        definitions: String::new(),
-        entries: String::new(),
-        frames: vec![],
-        heads: String::new(),
-        methods: String::new(),
-        data: String::new(),
-        functions: String::new(),
+        items: vec![],
+        made: vec![],
+        whole: vec![],
+        writer: Writer::of("main", None),
+        places: vec![],
         names: String::new(),
         within: "",
         map: HashMap::new(),
@@ -439,7 +471,6 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         lends: false,
         bare: false,
         cuts: false,
-        count: 0,
         refused: vec![],
     };
     let start = match root {
@@ -455,6 +486,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         }
     }
     cx.define_all();
+    let last = std::mem::take(&mut cx.writer);
+    cx.close(last);
     if !cx.refused.is_empty() {
         return Err(cx.refused);
     }
@@ -490,11 +523,13 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
     let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
-    let crash = fitted(CRASH, &parts(&[]));
     let calls_c = [(cx.calls_c, "#define WAVE_CALLS_C\n"), (walks, "#define WAVE_WALKS\n")].iter().filter(|d| d.0).map(|d| d.1).collect::<String>();
-    let marks = if walks { MARKS } else { "" };
-    let sections = [defines.as_str(), &calls_c, &runtime, &hooks, marks, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &crash, &main];
-    Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io, called_back: p.called_back })
+    let runtime = [defines.as_str(), &calls_c, &runtime, &hooks, if walks { MARKS } else { "" }, &sizes()].join("\n");
+    // Only the first piece tells of a crash. All of them have marks.
+    let main = fitted(CRASH, &parts(&[])) + "\n" + &main;
+    let all = pieces::Parts::new(&cx.items, &cx.made, &cx.places);
+    let pieces = if matches!(root, Root::Main | Root::Tests) { all.pieces(w, cut, &runtime, &start, &main) } else { vec![] };
+    Ok(Emitted { c: all.whole(w, &runtime, &main), pieces, copies: cx.copies, driver: cx.io, called_back: p.called_back })
 }
 
 /// The functions of C that Clang turns into instructions, or moves and drops because they do nothing but compute, copy or
@@ -628,11 +663,11 @@ impl<'a> Emit<'a> {
         let mut rows = String::new();
         let p = self.p;
         for f in &p.fns {
-            for e in &f.examples {
+            for (i, e) in f.examples.iter().enumerate() {
                 if !self.has_c([&e.value]) {
                     continue;
                 }
-                let name = self.case(&f.locals, false, |cx| {
+                let name = self.case(&format!("{}.{} {i}", f.module, f.name), e.at, &f.locals, false, |cx| {
                     let want = if e.traps { cx.real(&e.value.ty) } else { Ty::named("bool") };
                     let v = cx.value(&e.value, &want, How::Lend(false));
                     if !e.traps {
@@ -648,7 +683,7 @@ impl<'a> Emit<'a> {
             if !self.has_c(parts) {
                 continue;
             }
-            let name = self.case(locals, body.waits(), |cx| {
+            let name = self.case(&format!("{} {test}", self.w.source.path(*span)), *span, locals, body.waits(), |cx| {
                 cx.block(body, &unit(), How::Own);
                 // Leaving early is not passing.
                 cx.line("held = true;".into());
@@ -659,9 +694,17 @@ impl<'a> Emit<'a> {
         format!("static const wave_case cases[] = {{\n{rows}  {{0}}\n}};\nstatic int start(int count, char **args) {{ (void)count, (void)args; return wave_try(cases, {count}) ? 1 : 0; }}\n")
     }
 
-    fn case(&mut self, locals: &'a [Local], waits: bool, run: impl FnOnce(&mut Self)) -> String {
+    fn case(&mut self, key: &str, at: Span, locals: &'a [Local], waits: bool, run: impl FnOnce(&mut Self)) -> String {
+        let mut name = known("case", key);
+        // Two tests may be called the same.
+        while !self.glued.insert(name.clone()) {
+            name = known("case", &name);
+        }
+        self.writing(&name.clone(), Some(at), |cx| cx.write_case(name, locals, waits, run))
+    }
+
+    fn write_case(&mut self, name: String, locals: &'a [Local], waits: bool, run: impl FnOnce(&mut Self)) -> String {
         self.within = "";
-        let name = self.name("case");
         self.enter(HashMap::new(), locals, vec![]);
         let waits = self.machine && waits;
         let mut code = self.body(Signature { waits, ..Signature::plain(unit()) }, "depth", |cx| run(cx));
@@ -674,56 +717,98 @@ impl<'a> Emit<'a> {
             self.step(Step { name: &step, inline: "", before: String::new(), head, fixed: &["held"], top: "int64_t depth = frame->depth;\n".into(), code, ends: ENDS }, frame);
             code = format!("{}held = frame.held;\n", Self::driven(&step, "depth", &[]).replacen("frame.at = 0;", "frame.at = 0; frame.held = false;", 1));
         }
-        self.function(&format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{open}{code}{close}return held;\n"));
+        self.function(&name, &format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{open}{code}{close}return held;\n"));
         name
     }
 
-    fn function(&mut self, head: &str, body: &str) {
-        self.heads.push_str(&format!("{head};\n"));
-        self.functions.push_str(&format!("{head} {{\n{body}}}\n"));
+    fn function(&mut self, name: &str, head: &str, body: &str) {
+        self.made.push(Made { name: name.into(), head: head.into(), body: body.into(), at: self.writer.at });
+    }
+
+    fn item(&mut self, part: Part, name: &str, text: String) {
+        self.items.push(Item { part, name: name.into(), text, after: None });
+    }
+
+    /// Data that is the same wherever its name is made.
+    fn data(&mut self, name: &str, text: String) {
+        if self.glued.insert(name.into()) {
+            self.item(Part::Data, name, text);
+        }
     }
 
     fn job(&mut self, job: Job<'a>) {
         match job {
             Job::Function { name, f, map, sig, bare } => {
                 self.bare = bare;
-                self.write(&name, f, map, sig);
+                self.writing(&name, Some(f.at), |cx| cx.write(&name, f, map, sig));
                 self.bare = false;
             }
-            Job::Invariant { name, which, ty } => {
-                let (_, locals, clause) = &self.p.invariants[which];
-                if !self.has_c([clause]) {
-                    return;
-                }
-                let c = self.c(&ty);
-                let map = match (&ty, self.w.types.get(number(&ty))) {
-                    (Ty::Named(_, args), Some(info)) => crate::types::bind_args(&info.generics, args),
-                    _ => HashMap::new(),
-                };
-                self.within = "";
-                self.enter(map, locals, vec![]);
-                let fields = self.w.fields(&ty).unwrap();
-                let code = self.body(Signature::plain(unit()), "depth", |cx| {
-                    for (i, (field, fty)) in fields.iter().enumerate() {
-                        let fty = cx.real(fty);
-                        let place = format!("self->f_{field}");
-                        let var = if cx.by_pointer(&fty, false) { format!("(&{place})") } else { place };
-                        cx.bodies[0].vars.insert(i + 1, var);
-                    }
-                    cx.clause = true;
-                    let v = cx.value(clause, &Ty::named("bool"), How::Lend(false));
-                    cx.clause = false;
-                    cx.line(format!("held = {v};"));
-                });
-                self.bodies.pop();
-                self.function(&format!("static bool {name}(const {c} *self, {})", self.context()), &format!("bool held = false; (void)depth;\n{code}return held;\n"));
-            }
+            Job::Invariant { name, which, ty } => self.writing(&name, Some(self.p.invariants[which].2.at), |cx| cx.invariant(&name, which, &ty)),
         }
     }
 
-    /// A place as C is given it.
+    fn invariant(&mut self, name: &str, which: usize, ty: &Ty) {
+        let (_, locals, clause) = &self.p.invariants[which];
+        if !self.has_c([clause]) {
+            return;
+        }
+        let c = self.c(ty);
+        let map = match (ty, self.w.types.get(number(ty))) {
+            (Ty::Named(_, args), Some(info)) => crate::types::bind_args(&info.generics, args),
+            _ => HashMap::new(),
+        };
+        self.within = "";
+        self.enter(map, locals, vec![]);
+        let fields = self.w.fields(ty).unwrap();
+        let code = self.body(Signature::plain(unit()), "depth", |cx| {
+            for (i, (field, fty)) in fields.iter().enumerate() {
+                let fty = cx.real(fty);
+                let place = format!("self->f_{field}");
+                let var = if cx.by_pointer(&fty, false) { format!("(&{place})") } else { place };
+                cx.bodies[0].vars.insert(i + 1, var);
+            }
+            cx.clause = true;
+            let v = cx.value(clause, &Ty::named("bool"), How::Lend(false));
+            cx.clause = false;
+            cx.line(format!("held = {v};"));
+        });
+        self.bodies.pop();
+        self.function(name, &format!("static bool {name}(const {c} *self, {})", self.context()), &format!("bool held = false; (void)depth;\n{code}return held;\n"));
+    }
+
+    /// A place as C is given it: where the runtime finds it. So a function whose places move, since a line above it is new,
+    /// is still the same C.
     fn at(&self, s: Span) -> String {
-        format!("{:#x}", if matches!(self.root, Root::Measured(_)) { place(s) } else { (s.line as u64) << 40 | (self.w.source.number(s) as u64) << 20 | u64::from(s.col.min(0xF_FFFF)) })
+        if matches!(self.root, Root::Measured(_)) {
+            return format!("{:#x}", place(s));
+        }
+        let mut places = self.writer.places.borrow_mut();
+        let all = places.len();
+        format!("(wave_at)&at$${}[{}]", self.writer.tag, places.entry(s).or_insert(all))
+    }
+
+    /// Lets `run` write what is called `name`, and then goes on with what was being written.
+    fn writing<R>(&mut self, name: &str, at: Option<Span>, run: impl FnOnce(&mut Self) -> R) -> R {
+        let around = std::mem::replace(&mut self.writer, Writer::of(name, at));
+        let out = run(self);
+        let done = std::mem::replace(&mut self.writer, around);
+        self.close(done);
+        out
+    }
+
+    fn close(&mut self, done: Writer) {
+        let mut places: Vec<_> = done.places.into_inner().into_iter().collect();
+        if !places.is_empty() {
+            places.sort_by_key(|p| p.1);
+            let name = format!("at$${}", done.tag);
+            self.item(Part::Places, &name, format!("extern const uint64_t {name}[];\n"));
+            self.places.push((name, places.into_iter().map(|p| p.0).collect()));
+        }
+    }
+
+    /// The mark of a loop for `wave facts`, which nobody else looks for.
+    fn marked(&self, mark: String) -> String {
+        if matches!(self.root, Root::Measured(_)) { mark } else { String::new() }
     }
 
     // ---- types where the walk stands
@@ -799,10 +884,16 @@ impl<'a> Emit<'a> {
 
     // ---- functions
 
-    /// A C name that no program can contain.
+    /// A C name that no program can contain, for something inside the function being written.
     fn name(&mut self, hint: &str) -> String {
-        self.count += 1;
-        format!("{hint}${}", self.count)
+        self.writer.count += 1;
+        format!("{hint}${}", self.writer.count)
+    }
+
+    /// The same for a function that belongs to the one being written, or a type of its own, which all of the C can see.
+    fn part_name(&mut self, hint: &str) -> String {
+        self.writer.count += 1;
+        format!("{hint}${}{}{}", self.writer.tag, pieces::PART, self.writer.count)
     }
 
     fn refuse(&mut self, at: Span, what: String) -> String {
@@ -915,7 +1006,8 @@ impl<'a> Emit<'a> {
         if let Some(name) = self.instances.get(&key) {
             return (name.clone(), sig);
         }
-        let name = self.name(&f.name);
+        // What goes around a call of C belongs to whoever calls it, and so to their piece.
+        let name = if site.is_some() { self.part_name(&f.name) } else { known(&f.name, &key) };
         self.instances.insert(key, name.clone());
         if let Some(row) = site {
             self.sites.insert(name.clone(), row);
@@ -1055,10 +1147,11 @@ impl<'a> Emit<'a> {
                 inline = "__attribute__((used)) ";
             }
         }
-        self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name)));
+        let row = format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name));
+        self.names.push_str(&row);
         let head = format!("{inline}static {ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(WAVE_FULL(depth))) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
-        let Some(frame) = body.frame else { return self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
+        let Some(frame) = body.frame else { return self.function(name, &head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
         let head = self.call_head(&sig.params, &ret, false) + &block.map_or(String::new(), |(_, c)| format!(" {c} block;"));
         self.step(Step { name, inline, before: String::new(), head, fixed: &["ret", "block"], top: "int64_t depth = frame->depth;\n".into(), code: format!("{deep}{before}{code}"), ends: ENDS }, frame);
     }
@@ -1112,8 +1205,11 @@ impl<'a> Emit<'a> {
         let returned = (result, peel_maybe(&sig.ret).unwrap_or(&sig.ret).clone(), f.sig.ret.to_string(), if fails { "!ret.failed" } else { "true" });
         for (place, ty, written, when) in changed.chain([returned]).collect::<Vec<_>>() {
             for (which, (of, _, clause)) in self.p.invariants.iter().enumerate().filter(|(_, i)| ty.is(&i.0) && f.guards(self.w, &i.0)) {
-                let name = self.name(&hint(&format!("invariant_{of}")));
-                self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
+                let key = format!("invariant {which} {ty:?}");
+                let name = known(&hint(&format!("invariant_{of}")), &key);
+                if self.instances.insert(key, name.clone()).is_none() {
+                    self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
+                }
                 let message = format!("`{}` left a `{written}` that breaks this invariant", f.name);
                 self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, {}))) wave_trap({}, \"%s\", {});", self.passed("depth + 1"), self.at(clause.at), quoted(&message)));
             }
@@ -1609,7 +1705,7 @@ impl<'a> Emit<'a> {
                     cx.line("if (!go) break;".into());
                     cx.round(body, LOOP);
                 });
-                self.looped(mark(cond.at), "for (bool go;;) ", code);
+                self.looped(self.marked(mark(cond.at)), "for (bool go;;) ", code);
                 // Every way out of `while true` is a jump or a `break`, and flow.rs found where nothing follows.
                 self.state.dead |= matches!(cond.kind, ExKind::Bool(true)) && !leaves(body);
             }
@@ -1655,13 +1751,13 @@ impl<'a> Emit<'a> {
             }));
             if let Some((quick, head)) = quick {
                 self.line(quick);
-                return self.looped(rest(seq.at), &head, code);
+                return self.looped(self.marked(rest(seq.at)), &head, code);
             }
             // Loops share the name `end`, unless it may have to go into a frame.
             let end = if self.machine { self.name("end") } else { "end".into() };
             self.declare(&c, &end);
             let declared = self.declare(&c, &i);
-            return self.looped(mark(seq.at), &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
+            return self.looped(self.marked(mark(seq.at)), &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
         }
         let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
         let ty = peel(&self.real(&seq.ty)).clone();
@@ -1690,7 +1786,7 @@ impl<'a> Emit<'a> {
                 self.line(format!("{declared} = {v};"));
                 if let Some((total, at)) = self.adds_up(binds[0], body) {
                     let total = self.local(total);
-                    return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", mark(seq.at)));
+                    return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", self.marked(mark(seq.at))));
                 }
                 quick = self.quick(binds[0], seq, Some(&format!("{over}.data")), body, (&i, "0", &format!("{over}.len")));
                 (format!("for ({} = 0; {i} < {over}.len; {i}++) ", self.declare("int64_t", &i)), vec![format!("{over}.data[{i}]")])
@@ -1708,9 +1804,9 @@ impl<'a> Emit<'a> {
         match quick {
             Some((quick, head)) => {
                 self.line(quick);
-                self.looped(rest(seq.at), &head, code);
+                self.looped(self.marked(rest(seq.at)), &head, code);
             }
-            None => self.looped(mark(seq.at), &head, code),
+            None => self.looped(self.marked(mark(seq.at)), &head, code),
         }
     }
 }

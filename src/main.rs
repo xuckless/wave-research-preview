@@ -1,4 +1,5 @@
 mod ast;
+mod cache;
 mod callback;
 mod ceiling;
 mod check;
@@ -78,6 +79,7 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
        wave edit FILE
        wave context FILE DEF [--budget TOKENS]
        wave facts FILE DEF
+       wave cache [clean]
 
 Without FILE it is the package around this folder: `check` looks at all of its files and at `examples/`, `run` and `build`
 start in `main.wave`, `build --lib` takes the file with the package's name, and what is built goes to `out/`.
@@ -98,7 +100,8 @@ checks what others would get, says which version it has to be at least, and make
 program, which takes the best that the processor under it can run. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.
 `build --lib` makes a static and a shared library of every `pub extern fn`, and a C header: libNAME.a and NAME.h, where NAME
-is that of the file unless `-o` gives another, with a folder in front if it is not to be this one.";
+is that of the file unless `-o` gives another, with a folder in front if it is not to be this one.
+`cache` shows where packages and object files are kept that need not be fetched or made again, and `cache clean` empties it.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
 /// Clang 21 from Apple computes wrong numbers when it eliminates constraints (`tests/run/clang_umin.wave`); Clang 22 does not.
 /// Without that step no kernel in experiments/backend takes over 3% longer.
@@ -128,6 +131,11 @@ fn command() -> ExitCode {
     }
     if let Some(done) = depends(&words) {
         return told(done);
+    }
+    match words[..] {
+        ["cache"] => return told(cache::shown().map_err(deps::Not::Said)),
+        ["cache", "clean"] => return told(cache::clean().map_err(deps::Not::Said)),
+        _ => {}
     }
     let Some((todo, path)) = Todo::read(&words) else {
         eprintln!("{USAGE}");
@@ -552,8 +560,9 @@ struct Build {
     cpu: Option<String>,
     sanitize: bool,
     kind: Made,
-    /// `--threads` is not in the usage: it is there for the tools that compare the two lowerings.
+    /// `--threads` and `--pieces` are not in the usage: they are there for the tools that compare what has to be the same.
     lowering: emit::Lowering,
+    cut: emit::Cut,
 }
 
 /// How a build ended.
@@ -571,7 +580,7 @@ impl Build {
     /// What to make, and the path of the program. Options may stand in any order, and on both sides of it.
     fn read<'a>(mut words: &[&'a str]) -> Option<(Build, Option<&'a str>)> {
         let mut file = None;
-        let mut build = Build { out: String::new(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines };
+        let mut build = Build { out: String::new(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines, cut: emit::Cut::Usual };
         while let [word, rest @ ..] = words {
             words = rest;
             match (*word, rest) {
@@ -581,6 +590,7 @@ impl Build {
                 ("--tests", _) if build.kind == Made::Program => build.kind = Made::Tests,
                 ("--lib", _) if build.kind == Made::Program => build.kind = Made::Library,
                 ("--threads", _) => build.lowering = emit::Lowering::Threads,
+                ("--pieces", _) => build.cut = emit::Cut::Each,
                 (path, _) if !path.starts_with('-') && file.is_none() => file = Some(path),
                 _ => return None,
             }
@@ -623,7 +633,7 @@ impl Build {
         if let Some(d) = clashes.first() {
             return Err(at(d.at, format!("{} {}", d.code, d.message)));
         }
-        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering).map_err(|refused| {
+        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering, self.cut).map_err(|refused| {
             refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));
             ExitCode::FAILURE
         })?;
@@ -651,11 +661,8 @@ impl Build {
                     return Ok(Err(at(*place, format!("E0805 the library would show `{called}`, and its own C has something of that name; `-o` gives the library another"))));
                 }
             }
-            let own = format!("{dir}/own.o");
-            if !self.start(&c.c, &[&base[..], &["-c", "-o", &own]].concat())?.wait()?.success() {
-                return Ok(Ok(Built::No));
-            }
-            objects.push(own);
+            let Some(own) = cache::objects(dir, &[self.unit("own".into(), &c.c, &base)])? else { return Ok(Ok(Built::No)) };
+            objects.extend(own);
             let linked: Vec<&str> = system.iter().map(String::as_str).collect();
             let names: Vec<String> = seen.iter().map(|s| s.0.clone()).collect();
             let parts = library::Parts { objects: &objects, seen: &names, system: &linked };
@@ -689,7 +696,7 @@ impl Build {
                 return ExitCode::from(2);
             }
         };
-        let done = match emit::emit(world, program, if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering) {
+        let done = match emit::emit(world, program, if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering, self.cut) {
             Ok(done) => done,
             Err(refused) => {
                 refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));
@@ -711,20 +718,40 @@ impl Build {
         let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
         // The most that Apple's linker gives the first thread.
         let stack: &[&str] = if cfg!(target_os = "macos") && emitted.called_back { &["-Wl,-stack_size,0x20000000"] } else { &[] };
-        let link = [&base, &["-o", &self.out][..], stack].concat();
-        // It stands behind all that uses it, for linkers that read once from left to right.
         let library = linked(c);
-        if !emitted.driver && c.iter().all(|c| c.sources.is_empty()) {
-            return Ok(self.linked(&emitted.c, &link, library, cpus, path)?.map_or(Built::Yes, |said| unlinked(&said, program, c, "")));
-        }
-        with_folder(&self.out, |dir| match self.parts(emitted, dir, &base, c)? {
-            Ok(objects) => {
-                let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
-                let failed = self.linked(&emitted.c, &[&link, &["-x", "none"][..], &objects].concat(), library, cpus, path)?;
-                Ok(failed.map_or(Built::Yes, |said| unlinked(&said, program, c, dir)))
-            }
-            Err(not) => Ok(not),
+        with_folder(&self.out, |dir| {
+            let given = match self.parts(emitted, dir, &base, c)? {
+                Ok(given) => given,
+                Err(not) => return Ok(not),
+            };
+            let Some(own) = cache::objects(dir, &self.units(emitted, cpus))? else { return Ok(Built::No) };
+            // A library stands behind all that uses it, for linkers that read once from left to right.
+            let objects: Vec<&str> = own.iter().chain(&given).chain(&library).map(String::as_str).collect();
+            let link = [&base, &["-o", &self.out][..], stack, &["-x", "none"], &objects].concat();
+            let mut clang = Command::new("clang");
+            clang.args(self.checks()).stderr(Stdio::piped());
+            let linker = if cpus.is_empty() { clang.args(link).args(["-lm", "-w"]).spawn()? } else { fed(clang.args(CLANG).args(link), &cpu::chooser(path, cpus))? };
+            Ok(driver::failed(linker)?.map_or(Built::Yes, |said| unlinked(&said, program, c, dir)))
         })
+    }
+
+    /// The program's own C, in pieces or once for each processor.
+    fn units(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu]) -> Vec<cache::Unit> {
+        // Pieces call each other by names that the code for another processor has too.
+        let texts = if cpus.len() > 1 || program.pieces.is_empty() { std::slice::from_ref(&program.c) } else { &program.pieces };
+        if cpus.is_empty() {
+            return texts.iter().enumerate().map(|(i, text)| self.unit(format!("piece{i}"), text, &[])).collect();
+        }
+        let of = |cpu: &&cpu::Cpu| {
+            let entry = format!("-Dmain={}", cpu::entry(cpu));
+            texts.iter().enumerate().map(|(i, text)| self.unit(format!("{}.{i}", cpu.name), text, &[cpu::ARCH, cpu.flags, &[&entry]].concat())).collect::<Vec<_>>()
+        };
+        cpus.iter().flat_map(of).collect()
+    }
+
+    /// C that `wave` wrote, to be compiled with `more`.
+    fn unit(&self, name: String, text: &str, more: &[&str]) -> cache::Unit {
+        cache::Unit { name, text: text.into(), beside: String::new(), flags: [CLANG, self.checks(), more].concat().iter().map(|f| f.to_string()).collect() }
     }
 
     /// The objects that the program is linked with, made in the empty folder `dir`.
@@ -745,36 +772,6 @@ impl Build {
 
     fn checks(&self) -> &'static [&'static str] {
         if self.sanitize { SANITIZE } else { &[] }
-    }
-
-    fn start(&self, c: &str, args: &[&str]) -> std::io::Result<Child> {
-        fed(Command::new("clang").args(CLANG).args(self.checks()).args(args), c)
-    }
-
-    /// The step that links. Gives what it said if it failed.
-    fn last(&self, c: &str, args: &[&str]) -> std::io::Result<Option<String>> {
-        driver::failed(fed(Command::new("clang").args(CLANG).args(self.checks()).args(args).stderr(Stdio::piped()), c)?)
-    }
-
-    /// `link` says how the last step goes. Gives what Clang said if it failed.
-    fn linked(&self, c: &str, link: &[&str], library: Vec<String>, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<Option<String>> {
-        let library: Vec<&str> = library.iter().map(String::as_str).collect();
-        if cpus.is_empty() {
-            return self.last(c, &[link, &library].concat());
-        }
-        let objects: Vec<String> = cpus.iter().map(|cpu| format!("{}.{}.o", self.out, cpu.name)).collect();
-        let one = |(cpu, object): (&&cpu::Cpu, &String)| self.start(c, &[cpu::ARCH, cpu.flags, &["-c", &format!("-Dmain={}", cpu::entry(cpu)), "-o", object]].concat());
-        let compiling: Vec<_> = cpus.iter().zip(&objects).map(one).collect();
-        let compiled: std::io::Result<Vec<_>> = compiling.into_iter().map(|child| child?.wait()).collect();
-        let linked = compiled.and_then(|all| {
-            let parts: Vec<&str> = objects.iter().map(String::as_str).collect();
-            let args = [link, &["-x", "none"], &parts, &library].concat();
-            if all.iter().all(|done| done.success()) { self.last(&cpu::chooser(path, cpus), &args) } else { Ok(Some(String::new())) }
-        });
-        for object in objects {
-            let _ = std::fs::remove_file(object);
-        }
-        linked
     }
 }
 

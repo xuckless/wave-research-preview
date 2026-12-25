@@ -191,7 +191,7 @@ impl<'a> Emit<'a> {
             Shape::Box(inner) => Some(self.c(&inner)),
             _ => None,
         };
-        let name = format!("t{}${}", self.types.len(), hint(&ty.to_string()));
+        let name = known(&hint(&ty.to_string()), &key);
         self.types.insert(key, name.clone());
         let line = match (pointed, ty) {
             (Some(inner), _) => format!("typedef {inner} *{name};\n"),
@@ -205,7 +205,7 @@ impl<'a> Emit<'a> {
             }
             _ => format!("typedef struct {name} {name};\n"),
         };
-        self.forward.push_str(&line);
+        self.item(Part::Types, &name, line);
         self.undefined.push(ty.clone());
         name
     }
@@ -237,16 +237,27 @@ impl<'a> Emit<'a> {
 
     fn define(&mut self, ty: &Ty) {
         let name = self.c(ty);
-        if !self.defined.insert(format!("{ty:?}")) {
-            return;
+        self.whole.push(name.clone());
+        if self.defined.insert(format!("{ty:?}")) {
+            // What is held by value has to be complete first.
+            let around = std::mem::take(&mut self.whole);
+            let mut text = self.definition(ty, &name);
+            // What is second-class is in nothing else.
+            if let Some(text) = &mut text && matches!(ty, Ty::Named(n, _) if !n.starts_with('$')) && !self.is_view(ty) {
+                text.push_str(&format!("WAVE_SIZED({name}, {});\n", Sizes::new(self.w).layout(ty).0));
+            }
+            let after = Some(std::mem::replace(&mut self.whole, around));
+            self.items.extend(text.map(|text| Item { part: Part::Definitions, name, text, after }));
         }
-        // What is held by value has to be complete first.
-        let text = match self.shape(ty) {
-            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::Box(_) | Shape::Ref(_) | Shape::End(_) => return,
+    }
+
+    fn definition(&mut self, ty: &Ty, name: &str) -> Option<String> {
+        Some(match self.shape(ty) {
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::Box(_) | Shape::Ref(_) | Shape::End(_) => return None,
             Shape::List(elem, kept) => {
                 let c = self.c(&elem);
                 if kept == Kept::Grows {
-                    self.methods.push_str(&format!("WAVE_VEC({name}, {c})\n"));
+                    self.item(Part::Methods, name, format!("WAVE_VEC({name}, {c})\n"));
                 }
                 let more = match kept {
                     Kept::Lent => "",
@@ -291,26 +302,26 @@ impl<'a> Emit<'a> {
             Shape::Map(k, v) => {
                 let (kc, vc) = (self.c(&k), self.c(&v));
                 let (hash, eq) = (self.glue(Glue::Hash, &k), self.glue(Glue::Eq, &k));
-                self.entries.push_str(&format!("WAVE_MAP_ENTRY({name}, {kc}, {vc})\n"));
-                self.methods.push_str(&format!("WAVE_MAP({name}, {kc}, {vc}, {hash}, {eq})\n"));
+                self.item(Part::Entries, name, format!("WAVE_MAP_ENTRY({name}, {kc}, {vc})\n"));
+                self.item(Part::Methods, name, format!("WAVE_MAP({name}, {kc}, {vc}, {hash}, {eq})\n"));
                 format!("WAVE_MAP_TYPE({name})\n")
             }
             Shape::Pool(elem) => {
                 let c = self.c(&elem);
-                self.entries.push_str(&format!("WAVE_POOL_SLOT({name}, {c})\n"));
-                self.methods.push_str(&format!("WAVE_POOL({name}, {c})\n"));
+                self.item(Part::Entries, name, format!("WAVE_POOL_SLOT({name}, {c})\n"));
+                self.item(Part::Methods, name, format!("WAVE_POOL({name}, {c})\n"));
                 format!("WAVE_POOL_TYPE({name})\n")
             }
             Shape::Fn(f) if f.needs.is_some() => {
                 if f.pointer {
-                    return;
+                    return None;
                 }
                 format!("struct {name} {{ const wave_code *code; void *env; wave_box *room; }};\n")
             }
             Shape::Fn(f) => {
                 let (ret, params) = self.fn_parts(&f);
                 if f.pointer {
-                    return;
+                    return None;
                 }
                 format!("struct {name} {{ {ret} (*call)({params}); void *env; }};\n")
             }
@@ -326,12 +337,7 @@ impl<'a> Emit<'a> {
                 }
                 format!("struct {name}_table {{ size_t size; void (*drop)(void *); void *(*copy)(const void *);{rows} }};\nstruct {name} {{ void *self; const struct {name}_table *of; }};\n")
             }
-        };
-        self.definitions.push_str(&text);
-        // What is second-class is in nothing else.
-        if matches!(ty, Ty::Named(n, _) if !n.starts_with('$')) && !self.is_view(ty) {
-            self.definitions.push_str(&format!("WAVE_SIZED({name}, {});\n", Sizes::new(self.w).layout(ty).0));
-        }
+        })
     }
 
     fn part(&mut self, ty: &Ty, name: &str) -> String {
@@ -393,31 +399,35 @@ impl<'a> Emit<'a> {
     /// The name of the function that does `what` for `ty`, written on first use.
     pub fn glue(&mut self, what: Glue, ty: &Ty) -> String {
         let c = self.c(ty);
-        let name = format!("{}${}", format!("{what:?}").to_lowercase(), if self.is_id(ty) { "id" } else { &c });
+        let word = format!("{what:?}").to_lowercase();
+        let name = if self.is_id(ty) { format!("{word}$id") } else if c.contains('$') { known(&format!("{word}_{}", hint(&ty.to_string())), &format!("{word} {ty:?}")) } else { format!("{word}${c}") };
         if self.glued.insert(name.clone()) {
-            let head = match what {
-                Glue::Drop => format!("static void {name}(void *at)"),
-                Glue::Hold => format!("static void {name}(void *at, uint64_t who)"),
-                Glue::Copy => format!("static {c} {name}(const {c} *x)"),
-                Glue::Eq => format!("static bool {name}(const {c} *x, const {c} *y)"),
-                Glue::Order => format!("static int {name}(const {c} *x, const {c} *y)"),
-                Glue::Show => format!("static void {name}(string *out, const {c} *x)"),
-                Glue::Hash => format!("static uint64_t {name}(uint64_t h, const {c} *x)"),
-            };
-            let body = match what {
-                Glue::Drop => format!("{c} *x = at; {}", self.drop_body(ty)),
-                Glue::Hold => format!("{c} *x = at; {}", self.hold_body(ty)),
-                Glue::Copy => self.copy_body(ty, &c),
-                Glue::Eq => self.eq_body(ty),
-                Glue::Order => self.order_body(ty),
-                Glue::Show => self.show_body(ty, Shown::Parts),
-                Glue::Hash => self.hash_body(ty),
-            };
-            let down = self.goes_down(ty);
-            self.heads.push_str(&format!("{head};\n"));
-            self.functions.push_str(&format!("{head} {{ {down}{body} }}\n"));
+            self.writing(&name, None, |cx| cx.write_glue(what, ty, &c, &name));
         }
         name
+    }
+
+    fn write_glue(&mut self, what: Glue, ty: &Ty, c: &str, name: &str) {
+        let head = match what {
+            Glue::Drop => format!("static void {name}(void *at)"),
+            Glue::Hold => format!("static void {name}(void *at, uint64_t who)"),
+            Glue::Copy => format!("static {c} {name}(const {c} *x)"),
+            Glue::Eq => format!("static bool {name}(const {c} *x, const {c} *y)"),
+            Glue::Order => format!("static int {name}(const {c} *x, const {c} *y)"),
+            Glue::Show => format!("static void {name}(string *out, const {c} *x)"),
+            Glue::Hash => format!("static uint64_t {name}(uint64_t h, const {c} *x)"),
+        };
+        let body = match what {
+            Glue::Drop => format!("{c} *x = at; {}", self.drop_body(ty)),
+            Glue::Hold => format!("{c} *x = at; {}", self.hold_body(ty)),
+            Glue::Copy => self.copy_body(ty, c),
+            Glue::Eq => self.eq_body(ty),
+            Glue::Order => self.order_body(ty),
+            Glue::Show => self.show_body(ty, Shown::Parts),
+            Glue::Hash => self.hash_body(ty),
+        };
+        let down = self.goes_down(ty);
+        self.function(name, &head, &format!("{down}{body}\n"));
     }
 
     /// A statement that drops what `place` holds, or nothing.
@@ -642,13 +652,12 @@ impl<'a> Emit<'a> {
         if let Some(name) = self.instances.get(&key) {
             return (name.clone(), passed);
         }
-        let name = self.name("text");
+        let name = known("text", &key);
         self.instances.insert(key, name.clone());
         let head = format!("static void {name}(string *out, const {} *x, {})", self.c(ty), self.context());
-        let body = if self.w.shows_itself(ty) { self.own_show(ty, rests) } else { self.show_body(ty, shown) };
+        let body = self.writing(&name, None, |cx| if cx.w.shows_itself(ty) { cx.own_show(ty, rests) } else { cx.show_body(ty, shown) });
         let down = self.goes_down(ty);
-        self.heads.push_str(&format!("{head};\n"));
-        self.functions.push_str(&format!("{head} {{ {down}{body} }}\n"));
+        self.function(&name, &head, &format!("{down}{body}\n"));
         (name, passed)
     }
 
@@ -776,12 +785,12 @@ impl<'a> Emit<'a> {
         if let Some(name) = self.instances.get(&key) {
             return name.clone();
         }
-        let name = self.name("table");
+        let name = known("table", &key);
         self.instances.insert(key, name.clone());
         let Shape::Dyn(interface) = self.shape(dynamic) else { unreachable!("only a `dyn` has a table") };
-        let (d, c, copy) = (self.c(dynamic), self.c(ty), self.name("copy"));
+        let (d, c, copy) = (self.c(dynamic), self.c(ty), known("copy", &format!("copy {ty:?}")));
         let one = self.copy_of(ty, &format!("(const {c} *)x"));
-        self.function(&format!("static void *{copy}(const void *x)"), &format!("{c} *y = wave_alloc(1, sizeof *y);\n*y = {one};\nreturn y;\n"));
+        self.function(&copy, &format!("static void *{copy}(const void *x)"), &format!("{c} *y = wave_alloc(1, sizeof *y);\n*y = {one};\nreturn y;\n"));
         let drop = if self.needs_drop(ty) { self.glue(Glue::Drop, ty) } else { "wave_nothing".into() };
         let mut row = format!("sizeof({c}), {drop}, {copy}");
         // The function that first needs the table may be one where contracts rest.
@@ -792,7 +801,7 @@ impl<'a> Emit<'a> {
             row.push_str(&format!(", {{{}}}", both.join(", ")));
         }
         self.bare = rests;
-        self.data.push_str(&format!("static const struct {d}_table {name} = {{{row}}};\n"));
+        self.item(Part::Data, &name, format!("static const struct {d}_table {name} = {{{row}}};\n"));
         name
     }
 
