@@ -527,7 +527,7 @@ impl<'a> Emit<'a> {
             ExKind::Bad => unreachable!("only checked programs are compiled"),
             ExKind::Spawn { nursery, task, times, .. } => {
                 let ((), code) = self.nested(|cx| cx.spawn(*nursery, task));
-                if *times == 1 { self.line(code) } else { self.braces(&format!("for (int times = 0; times < {times}; times++) "), code) }
+                if *times == 1 || self.across { self.line(code) } else { self.braces(&format!("for (int times = 0; times < {times}; times++) "), code) }
                 small("0".into(), ty)
             }
             ExKind::Unit => small("0".into(), ty),
@@ -1172,7 +1172,7 @@ impl<'a> Emit<'a> {
 
     /// A new variable for what a function value points to. It may outlive the block and the statement that make it, so
     /// this lasts as long as the whole function.
-    fn room(&mut self, hint: &str, c: &str) -> String {
+    pub(super) fn room(&mut self, hint: &str, c: &str) -> String {
         let (home, name) = (self.home(), self.name(hint));
         let declared = self.declare(c, &name);
         self.bodies[home].ahead.push_str(&format!("{declared};\n"));
@@ -1180,7 +1180,7 @@ impl<'a> Emit<'a> {
     }
 
     /// A room of the function being written holds the frame or the captures of `name`.
-    fn part_of_home(&mut self, name: &str) {
+    pub(super) fn part_of_home(&mut self, name: &str) {
         let home = self.home();
         if let Some(frame) = &mut self.bodies[home].frame {
             frame.hold(name);
@@ -1300,6 +1300,19 @@ impl<'a> Emit<'a> {
         let sig = Signature { waits: self.machine, ..Signature::of_type(&f) };
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
+        // The loop around this task is not that of a task which it starts.
+        let (mut outer, home) = (self.shared.take(), self.home());
+        let across = outer.as_mut().filter(|s| s.loop_of.is_none()).map(|s| {
+            let of = (format!("across${id}"), home);
+            s.loop_of = Some(of.clone());
+            of
+        });
+        if let Some((l, _)) = &across {
+            // It lasts until the nursery is over, and so longer than its block.
+            let declared = self.declare("wave_across", l);
+            self.bodies[home].ahead.push_str(&format!("{declared};\n"));
+            self.shared = outer.take();
+        }
         let (_, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, false, |cx| {
             if sig.err == Ty::Never {
                 return;
@@ -1308,10 +1321,17 @@ impl<'a> Emit<'a> {
                 let c = cx.c(&err);
                 let error = cx.reach(cx.bodies.len() - 1, owner, &format!("error${id}"), &c);
                 let (v, drop) = (cx.widened("ret.err", &sig.err, &err), cx.drop_of(&sig.err, "ret.err"));
-                cx.line(format!("if (wave_fail(t->in)) {error} = {v}; else {{ {drop} }}"));
+                let first = match &across {
+                    Some((l, owner)) => format!("wave_item_failed(t, &{})", cx.reach(cx.bodies.len() - 1, *owner, l, "wave_across")),
+                    None => "wave_fail(t->in)".into(),
+                };
+                cx.line(format!("if ({first}) {error} = {v}; else {{ {drop} }}"));
             });
             cx.line(format!("if (ret.failed) {{\n{told}}}"));
         });
+        if across.is_none() {
+            self.shared = outer;
+        }
         // What it takes along comes first in its frame, or is all there is to it.
         let env = format!("struct {name}_env");
         let (c, begun, place) = match frame {
@@ -1321,6 +1341,13 @@ impl<'a> Emit<'a> {
                 let top = format!("int64_t depth = 1;\n{}", if before.is_empty() { String::new() } else { format!("{env} *env = &frame->env;\n") });
                 let code = format!("{};\n{code}", self.declare(&ret, "ret"));
                 self.step(Step { name: &name, inline: "", before, head: format!("{own}int at;"), fixed: &[], top, code, ends: ENDS }, frame);
+                if let Some((l, _)) = &across {
+                    let n = self.reach(self.bodies.len() - 1, owner, &format!("nursery${id}"), "nursery");
+                    let l = self.reach(self.bodies.len() - 1, home, l, "wave_across");
+                    self.share_out(&name, &l, &n, &value.expect("it takes the counter along"), &at);
+                    let gate = self.scopes.iter_mut().rev().find_map(|s| if let Kind::Nursery(g) = &mut s.kind && g.id == id { Some(g) } else { None });
+                    return gate.expect("found above").rooms.extend([format!("{name}_frame"), "wave_waiter".into()]);
+                }
                 (format!("{name}_frame"), format!("{}{name}_here->at = 0;", value.map_or(String::new(), |v| format!("{name}_here->env = {v}; "))), "env.")
             }
             None => {

@@ -974,7 +974,7 @@ impl<'a> Walk<'a> {
                 let (seq, waits, fails, first, params, body) = match &s.kind {
                     StKind::Par { seq, item: Ex { ty: Ty::Fn(f), kind: ExKind::Closure { params, locals: (first, _), body, .. }, .. } } => (seq, false, !f.fails.is_empty(), *first, &params[..], body),
                     StKind::AwaitPar { seq, run, .. } => {
-                        let (first, params, body) = St::shared(run);
+                        let (first, params, _, body) = St::shared(run);
                         (seq, true, matches!(run.kind, ExKind::Try(_)), first, params, body)
                     }
                     _ => unreachable!("the checker made a closure"),

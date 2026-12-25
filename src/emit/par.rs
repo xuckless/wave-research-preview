@@ -17,7 +17,31 @@ struct Over {
     places: Vec<String>,
 }
 
+/// The `await par for` whose tasks are being written, when several threads do its items.
+pub(super) struct Shared {
+    /// The variables that hold how many items there are, and the number of the next one.
+    count: String,
+    next: String,
+    /// The `wave_across`, and the body that it is in. Set once its tasks are.
+    pub(super) loop_of: Option<(String, usize)>,
+}
+
 impl<'a> Emit<'a> {
+    /// The tasks of an `await par for`: a function that starts some of them, on this thread or another. The frame of each
+    /// begins with a copy of what `value` holds.
+    pub(super) fn share_out(&mut self, name: &str, across: &str, nursery: &str, value: &str, at: &str) {
+        let env = format!("struct {name}_env");
+        let frame = format!("{name}_frame");
+        let body = format!("while (hands--) {{\n{frame} *{name}_here = wave_spawn(t, n, {name}, {at});\n{name}_here->at = 0; {name}_here->env = *(const {env} *)env;\n}}\n");
+        self.function(&format!("static void {name}_hire(task *t, nursery *n, const void *env, int hands)"), &body);
+        let here = self.room("shared", &env);
+        // It is defined with the frame of the task.
+        self.part_of_home(name);
+        self.line(format!("{here} = {value};"));
+        let Shared { count, next, .. } = self.shared.as_ref().expect("its loop is being written");
+        self.line(format!("wave_share_out(t, &{across}, &{nursery}, {name}_hire, &{here}, sizeof({frame}), &{next}.f_value, {count}, {at});"));
+    }
+
     pub(super) fn par(&mut self, seq: &'a Ex, item: &'a Ex) {
         let ExKind::Closure { captures, params, body, .. } = &item.kind else { unreachable!("the checker made one") };
         let Ty::Fn(f) = self.real(&item.ty) else { unreachable!("a closure is a function") };
@@ -113,7 +137,20 @@ impl<'a> Emit<'a> {
         over.iter().zip(values).for_each(|(i, v)| self.bind(*i, &v, scope));
         let c = self.c(&self.local_type(next));
         self.bind(next, &format!("({c}){{0}}"), scope);
+        let outer = self.shared.take();
+        if self.across {
+            // How many items there are decides how many threads and tasks take part.
+            let (_, binds, seq, _) = St::shared(run);
+            let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
+            let (name, count) = (self.name("over"), self.name("count"));
+            let Some(over) = self.over(seq, mutable, [&name, "", ""]) else { return };
+            let declared = self.declare("int64_t", &count);
+            self.line(format!("{declared};"));
+            self.braces("", format!("{} {name} = {}; (void){name};\n{count} = {};\n", over.c, over.value, over.count));
+            self.shared = Some(Shared { count, next: self.local(next), loop_of: None });
+        }
         self.value(run, &unit(), How::Own);
+        self.shared = outer;
     }
 
     /// A loop over the items whose numbers it draws from the counter `next`. None begins once the loop is cancelled.
@@ -142,6 +179,10 @@ impl<'a> Emit<'a> {
         let gap = over.gap.map_or(String::new(), |g| format!("if ({g}) continue;\n"));
         let draw = format!("if (t->scope->cancelled || ({i} = __atomic_fetch_add(&{next}.f_value, 1, __ATOMIC_SEQ_CST)) >= {count}) break;\n");
         self.looped(mark(seq.at), "for (;;) ", format!("{draw}{gap}{code}"));
+        if let Some((name, owner)) = self.shared.as_ref().and_then(|s| s.loop_of.clone()) {
+            let l = self.reach(self.bodies.len() - 1, owner, &name, "wave_across");
+            self.line(format!("wave_none_left(t, &{l});"));
+        }
     }
 
     /// `o`, `i` and `piece` are the names of what it goes over, of the number and of the item.

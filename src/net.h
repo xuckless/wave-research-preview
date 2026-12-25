@@ -191,6 +191,9 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
 #ifdef WAVE_IO
     case IN_C: case IN_FILE:
 #endif
+#ifdef WAVE_ACROSS
+    case IN_PARTS:
+#endif
       break;
   }
   __builtin_unreachable();

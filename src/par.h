@@ -154,6 +154,10 @@ static bool wave_failed_first(wave_items *l, int64_t i) {
 }
 static void wave_failed_done(void) { pthread_mutex_unlock(&wave_hands.lock); }
 
+#ifdef WAVE_ACROSS
+// What tasks share has locks of its own there, see tasks.h.
+#define WAVE_SHARED ((void)0)
+#else
 /// What tasks share is used by one item at a time. Dropping an item of a channel may lead back here.
 static pthread_mutex_t wave_shared = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local int wave_shared_deep;
@@ -167,3 +171,4 @@ static void wave_unshare(int *unused) {
 }
 /// At the start of a function, up to its end.
 #define WAVE_SHARED __attribute__((cleanup(wave_unshare), unused)) int shared = wave_share()
+#endif

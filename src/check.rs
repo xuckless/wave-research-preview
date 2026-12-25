@@ -449,7 +449,10 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     p.tasks = has_tasks(w, &p);
     let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })));
     p.par = par;
-    p.io = p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
+    let across = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::AwaitPar { .. })));
+    p.across = across;
+    // The threads of such a loop wake each other through their drivers.
+    p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     (p, cx.diags)
 }
 

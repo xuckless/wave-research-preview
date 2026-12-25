@@ -1,0 +1,140 @@
+// What items of `await par for` on several threads do to each other. What each case prints does not depend on the threads.
+import channel
+import clock
+import fs
+import net
+import term
+
+// A cancel comes while others are being woken. What went into the channel is taken once.
+fn wakes(rounds: i64) needs { par, suspend, alloc, io.clock, io.term } {
+    let given = atomic.new(0)
+    let taken = atomic.new(0)
+    for r in 0..rounds {
+        let channel(tx, rx) = channel.new[i64](2)
+        await nursery n within ms(1 + r % 3) {
+            await par for i in 0..32 { await one_end(i % 2 == 0, tx, rx, given, taken) }
+        } catch _ { }
+        eat(move tx)
+        await rest(rx, taken)
+    }
+    term.print("wakes {load(given) == load(taken)} {load(given) > 0}")
+}
+fn one_end(gives: bool, tx: sender[i64], rx: receiver[i64], given: atomic[i64], taken: atomic[i64]) needs { par, suspend } {
+    while true {
+        if gives {
+            await give(tx, 1) catch _ { return }
+            _ = add(given, 1)
+        } else {
+            match await recv(rx) {
+                some(x) => { _ = add(taken, x) },
+                none => { return },
+            }
+        }
+    }
+}
+fn give(tx: sender[i64], x: i64) fails closed needs { suspend } {
+    with slot = try await reserve(tx) { put(move slot, x) }
+}
+fn rest(rx: receiver[i64], sum: atomic[i64]) needs { par, suspend } {
+    while true {
+        match await recv(rx) {
+            some(x) => { _ = add(sum, x) },
+            none => { return },
+        }
+    }
+}
+fn eat(_tx: move sender[i64]) needs {} { }
+
+type ends = struct { tx: sender[i64], rx: receiver[string] }
+
+// The last holder of a channel is on another thread than the one that made it, and whoever waits at the other end hears.
+fn leaves(n: i64) needs { par, suspend, alloc, io.term } {
+    let sum = atomic.new(0)
+    let shut = atomic.new(0)
+    let channel(give_away, taken) = channel.new[ends](3)
+    await par for i in 0..2 * n {
+        if i % 2 == 0 {
+            let channel(tx, rx) = channel.new[i64](4)
+            let channel(texts, far) = channel.new[string](1)
+            _ = offer(tx, 100)
+            _ = offer(texts, "nobody reads this {i}")
+            with slot = await reserve(give_away) catch _ { continue } { put(move slot, ends(tx: move tx, rx: move far)) }
+            await rest(rx, sum)
+            with slot = await reserve(texts) catch _ {
+                _ = add(shut, 1)
+                continue
+            } { put(move slot, "too late") }
+        } else {
+            match await recv(taken) {
+                some(e) => { _ = offer(e.tx, 1) },
+                none => { },
+            }
+        }
+    }
+    term.print("leaves {load(sum)} {load(shut)}")
+}
+
+// One item fails while others wait for a connection, a timer and files. All of them clean up.
+fn fails_alone(n: i64) needs { par, suspend, alloc, io } {
+    let open = atomic.new(0)
+    var said = ""
+    await some_wait(n, open) catch e { said = "{e}" }
+    term.print("fails {said} {load(open)}")
+}
+fn some_wait(n: i64, open: atomic[i64]) fails string | net_err needs { par, suspend, alloc, io } {
+    await par for i in 0..n {
+        _ = add(open, 1)
+        defer _ = add(open, 0 - 1)
+        if i == 3 {
+            await clock.sleep(ms(20))
+            fail "item {i}"
+        }
+        match i % 3 {
+            0 => {
+                var l = try await net.listen("127.0.0.1:0")
+                defer await net.close(move l)
+                await net.close(try await net.accept(mut l))
+            },
+            1 => { await clock.sleep(sec(1000)) },
+            _ => { while true { _ = await fs.size("/") catch _ { 0 } } },
+        }
+    }
+}
+
+// Nobody is awake but a timer of the caller, and what it does then wakes the items.
+fn waits_for_caller(n: i64, sends: bool) needs { par, suspend, alloc, io.clock, io.term } {
+    let sum = atomic.new(0)
+    let channel(tx, rx) = channel.new[i64](1)
+    await nursery outer {
+        spawn(outer, fn {
+            await clock.sleep(ms(30))
+            if sends { for i in 0..n { await give(tx, i) catch _ { } } }
+        })
+        await par for _i in 0..n { match await recv(rx) {
+            some(x) => { _ = add(sum, x) },
+            none => { },
+        } }
+    }
+    term.print("late {load(sum)}")
+}
+
+fn one_traps(n: i64) needs { par, suspend, alloc, io.clock } {
+    await par for i in 0..n {
+        await clock.sleep(ms(if i == 3 { 20 } else { 1_000_000 }))
+        _ = 7 / (i - 3)
+    }
+}
+
+fn main(args: vec[string]) needs { par, suspend, alloc, io } {
+    let what = if len(args) > 1 { copy args[1] } else { "" }
+    match what {
+        "stuck" => { await waits_for_caller(40, false) },
+        "trap" => { await one_traps(40) },
+        _ => {
+            await wakes(20)
+            await leaves(200)
+            await fails_alone(40)
+            await waits_for_caller(100, true)
+        },
+    }
+}

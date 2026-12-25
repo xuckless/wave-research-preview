@@ -4,11 +4,11 @@ print, and those of ROWS.
   python3 tests/par.py [SEED]     ROWS and a minute of random programs, under each of SANITIZERS
   python3 tests/par.py mistakes   each of MISTAKES put into a copy of the C, which some row has to notice
 
-A thread may stop for a moment before it takes items, and before and after it runs them, or most mistakes would show once in a thousand runs.
+A thread may stop for a moment before it takes items, before and after it runs them, and wherever threads that have tasks meet, or most mistakes would show once in a thousand runs.
 There are eight threads whatever the machine has. JOBS says how many programs are built and run at once, 2 if it does not.
 `cargo build` comes first.
 """
-import os, random, shutil, subprocess, sys, tempfile, time
+import functools, os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import cores
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
+DRIVER = os.path.join(ROOT, "vendor", "libratev")
 JOBS = int(os.environ.get("JOBS", 2))
 SECONDS = 60
 FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CORES=8", "-fno-sanitize-recover=all"]
@@ -31,6 +32,11 @@ FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "
 ROWS = {
     "run/par_for": ([], "0 256000\n10 17\n14984\nodd 201\n", ""),
     "tasks/par": ([], "1124750\n", ""),
+    "tasks/par_await": ([], "8064\n", ""),
+    "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\n", ""),
+    # Which tasks are where depends on the machine, so only the start is compared.
+    "tasks/par_across stuck": (["stuck"], "", "trap: deadlock: no task can go on, and nothing is left that could wake one"),
+    "tasks/par_across trap": (["trap"], "", "trap: 7 / 0 divides by zero\n"),
     "run/par_traps one": (["one"], "begun\n", "trap: 7 / 0 divides by zero\n"),
     "run/par_traps all": (["all"], "begun\n", "trap: 1 / 0 divides by zero\n"),
     "run/par_large_frames": ([], "", FULL),
@@ -38,7 +44,18 @@ ROWS = {
 }
 RUN = "l->run(l, from, l->count - from < run ? l->count : from + run);"
 TAKE = "int64_t from = atomic_fetch_add(&l->next, run);"
+# Where threads that have tasks meet.
+MEET = ["static void wave_take_lock(wave_lock *l) {", "static void wave_let_go(wave_lock *l) {", "  int asleep = atomic_load(&to->asleep);", "  atomic_store(&x->asleep, rests ? RESTS : SLEEPS);", "  int offer = OFFER;"]
 PAUSE = "if ((wave_clock() >> 5) % 16 == 0) usleep(wave_clock() % 200);"
+
+
+@functools.cache
+def driver(folder, how):
+    """The objects of the driver, for programs whose threads wake each other through it."""
+    into = tempfile.mkdtemp(dir=folder)
+    parts = [os.path.join(DRIVER, f"{p}.c") for p in ["common", "socket", "posix", "version", *(["epoll", "uring"] if sys.platform == "linux" else ["kqueue"])]]
+    subprocess.run(["clang", *FLAGS, *CHECKS[how], "-c", *parts], cwd=into, check=True, timeout=300)
+    return [os.path.join(into, f) for f in os.listdir(into)]
 
 
 def built(folder, name, how, mistake=None):
@@ -51,13 +68,17 @@ def built(folder, name, how, mistake=None):
     for what, old, new in [*few, ("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
         assert text.count(old) >= 1, f"{what}: there is no {old}"
         text = text.replace(old, new)
-    clang = subprocess.run(["clang", *FLAGS, *CHECKS[how], "-x", "c", "-", "-lm", "-o", out], input=text, capture_output=True, text=True, timeout=300)
+    if "wave_across" in text:
+        for at in MEET:
+            assert at in text, f"the pauses: there is no {at}"
+            text = text.replace(at, f"{at} {PAUSE}" if at.endswith("{") else f"{PAUSE} {at}")
+    clang = subprocess.run(["clang", *FLAGS, *CHECKS[how], "-x", "c", "-", "-x", "none", *(driver(os.path.dirname(folder), how) if "wave_across" in text else []), "-lm", "-o", out], input=text, capture_output=True, text=True, timeout=300)
     assert clang.returncode == 0, clang.stderr[:2000]
     return out
 
 
 def ran(program, args):
-    p = subprocess.run([program, *args], capture_output=True, text=True, timeout=60, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
+    p = subprocess.run([program, *args], capture_output=True, text=True, timeout=20, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
     return p.returncode, p.stdout, p.stderr
 
 
@@ -72,7 +93,8 @@ def row(folder, name, how, times, mistake=None):
             code, out, err = ran(program, args)
         except subprocess.TimeoutExpired:
             return "it did not end"
-        if (code, out) != (101 if says else 0, prints) or says != (err.partition(".wave:")[2].partition(": ")[2] if says else err):
+        said = err.partition(".wave:")[2].partition(": ")[2] if says else err
+        if (code, out) != (101 if says else 0, prints) or says != (said if says.endswith("\n") else said[:len(says)]):
             return f"{code} {out[:100]!r} {err[:600]}"
 
 
@@ -93,7 +115,8 @@ def at_random(folder, seed, how, times, mistake=None):
 
 
 SHARED = "#define WAVE_SHARED __attribute__((cleanup(wave_unshare), unused)) int shared = wave_share()"
-# What is wrong, what is there, what stands there instead, the checks it is built with and the row that is run.
+# What is wrong, what is there, what stands there instead, the checks it is built with and the row that is run:
+# `random` for random programs, and `waiting` for those of them that have an `await par for`.
 MISTAKES = [
     ("the caller does not wait for the others", "  while (l->inside) pthread_cond_wait(&wave_hands.fewer, &wave_hands.lock);\n", "", "address,undefined", "random"),
     ("the caller leaves when an item has failed", "  while (l->inside) pthread_cond_wait", "  while (l->inside && l->failed == NONE_FAILED) pthread_cond_wait", "address,undefined", "random"),
@@ -120,16 +143,28 @@ MISTAKES = [
     ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
+    ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
+    ("channels have no lock", "  for (int tries = 0; atomic_exchange_explicit(l, 1, memory_order_acquire); tries++) {", "  for (int tries = 0; false; tries++) {", "address,undefined", "tasks/par_across"),
+    ("a thread sleeps without another look at its inbox", "  bool more = atomic_load(&x->inbox);", "  bool more = false;", "address,undefined", "tasks/par_across"),
+    ("nobody rings", "  ratev_driver_notify(to->io.driver);\n}\n/// Does", "}\n/// Does", "address,undefined", "tasks/par_across"),
+    ("who was rung counts as asleep", "atomic_store(&to->asleep, AWAKE), wave_threads.awake++;", "atomic_store(&to->asleep, AWAKE);", "address,undefined", "tasks/par_across"),
+    ("other threads do not hear of a cancel", "if (call && !p->was_called) ", "if (false) ", "address,undefined", "tasks/par_across"),
+    ("a part ends before its cancel is answered", "if (!p->has_ended || p->was_called != p->has_answered) return;", "if (!p->has_ended) return;", "address,undefined", "tasks/par_across"),
+    ("nobody frees an offer that was withdrawn", "ACCEPTED)) return wave_free(p, 1, sizeof *p);", "ACCEPTED)) return;", "address,undefined", "waiting"),
+    ("the caller does not wait for other threads", "if (f->waits || !f->of->parts) return DONE;", "return DONE;", "address,undefined", "tasks/par_across"),
+    ("a channel is freed while it is emptied", " && !c->emptied; }", "; }", "address,undefined", "tasks/par_across"),
+    ("a receiver goes on before its item is there", "wave_item_move(c, w->into, item, w->who->id), wave_serve(&c->receivers, HAPPENED);", "wave_serve(&c->receivers, HAPPENED), usleep(20), wave_item_move(c, w->into, item, w->who->id);", "address,undefined", "tasks/par_across"),
+    ("the failure of an item on another thread is not told", "    wave_send(p->home, &p->failed);\n", "", "address,undefined", "tasks/par_across"),
 ]
 
 
 def everything(folder, first):
-    end, wrong, count = time.time() + SECONDS, [], 0
+    wrong, count = [], 0
     with ThreadPoolExecutor(JOBS) as pool:
         rows = [(name, how) for name in ROWS for how in ONLY.get(name, SANITIZERS)]
         for (name, how), why in zip(rows, pool.map(lambda r: row(folder, *r, 5), rows)):
             wrong += [f"{name}, {how}: {why}"] if why else []
-        seed = first
+        seed, end = first, time.time() + SECONDS
         while time.time() < end and len(wrong) < 5:
             some = [(s, how) for s in range(seed, seed + 2 * JOBS) for how in SANITIZERS]
             wrong += filter(None, pool.map(lambda s: at_random(folder, *s, 3), some))
@@ -144,7 +179,9 @@ def mistakes(folder):
         what, old, _, how, name = mistake
         why = None
         for seed in range(200):
-            if name != "random":
+            if name == "waiting" and "await par for" not in cores.Program(seed).text:
+                continue
+            if name not in ("random", "waiting"):
                 why = row(folder, name, how, 10, mistake)
                 break
             why = at_random(folder, seed, how, 5, mistake)
