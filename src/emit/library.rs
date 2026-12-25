@@ -177,6 +177,9 @@ const ROWS: &[Row] = &[
     ("rand", "secret_range", Any, "$r = (int64_t)((uint64_t)$0 + wave_below(NULL, wave_count_in($0, $1, $at), $at));"),
     ("rand", "secret_bytes", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"there are no %lld bytes\", (long long)$0); \
         $r.data = (void *)wave_nowhere; $r.len = $r.cap = $0; if ($0) wave_secret($r.data = wave_alloc($0, 1), $0, $at);"),
+    ("env", "get", Any, "str $t; if (wave_env($0, &$t)) { if (wave_is_utf8($t.data, $t.len)) $r.ok.tag = 1, $r.ok.as.v1._0 = string_copy($t); \
+        else $r = ($O){.err = {.tag = 0}, .failed = true}; }"),
+    ("env", "pretend", Any, "wave_env_pretend($0, $1, $at)"),
     ("signal", "new", Any, "{0}"),
     ("signal", "notify", Any, "wave_notify($0)"),
     ("signal", "wait", Any, "$wait{wave_wait_for(t, &$w, $0, $at)} (void)$r;"),

@@ -141,13 +141,13 @@ const EFFECTS: &[(&str, Has)] = &[
     ("io.net.listen", Has::Runs),
     ("io.clock", Has::Runs),
     ("io.rand", Has::Runs),
-    ("io.env", Has::Refuses),
+    ("io.env", Has::Runs),
     ("io.term", Has::Runs),
     ("io.proc", Has::Refuses),
     ("ffi", Has::Runs),
 ];
 
-const LATER_MODULES: &[&str] = &["env", "proc", "board", "isolate", "hook"];
+const LATER_MODULES: &[&str] = &["proc", "board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.

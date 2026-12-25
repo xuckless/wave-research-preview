@@ -1078,6 +1078,21 @@ fn a_seed_always_gives_the_same_run() {
     assert!(others.into_inner() > 0, "no seed changes the order");
 }
 
+/// Also bytes that are no text, names that no variable can have, and a name that begins like another.
+#[test]
+fn the_environment_is_read_alike() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = wave("tests/run/environment");
+    let program = build(&path, "environment", &[]).unwrap();
+    let run = ("environment", &["AB", "A", "EMPTY", "RAW", "NONE", "", "A=1", "É"][..], "AB is 2\nA is 1=x\nEMPTY is \nRAW is not_text\nno NONE\nno \nno A=1\nÉ is ü\n", 0);
+    let set = |command: &mut Command| {
+        command.envs([("AB", "2"), ("A", "1=x"), ("EMPTY", ""), ("É", "ü")]).env_remove("NONE").env("RAW", std::ffi::OsStr::from_bytes(b"\xff"));
+        wrong_output(command, &run)
+    };
+    let mut seeded = Command::new(env!("CARGO_BIN_EXE_wave"));
+    report([set(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), set(seeded.args(["run", "--seed", "3"]).arg(&path)), set(&mut Command::new(&program)), set(Command::new(&program).env("WAVE_SEED", "3"))].into_iter().flatten().collect());
+}
+
 /// On simulated time a secret is the seed's, and otherwise nobody's. Why a run stops is the same in every way.
 #[test]
 fn secret_numbers_are_the_seeds_or_nobodys() {

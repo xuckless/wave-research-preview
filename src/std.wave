@@ -10,6 +10,7 @@ type reading = linear struct { }
 type writing = linear struct { }
 type listener = linear struct { }
 type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, io_failed(i64) } derives eq, show
+type env_err = enum { not_text } derives eq, show
 type repeatable = struct { }
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
@@ -203,6 +204,12 @@ interface rand {
     // Nobody can guess these: they come from the system.
     fn secret_range(from: i64, to: i64) -> i64 needs { io.rand }
     fn secret_bytes(n: i64) -> vec[u8] needs { io.rand, alloc }
+}
+interface env {
+    // Nothing when there is no such variable, which is no failure.
+    fn get(name: str) -> option[string] fails env_err needs { io.env, alloc }
+    // Only the block of a `test` calls it. A test begins without any variable.
+    fn pretend(name: str, value: str) needs { io.env, alloc }
 }
 interface net {
     // An address is a host and a port: `example.com:443`, `127.0.0.1:80`, `[::1]:80`. A listener on port 0 gets a free one.

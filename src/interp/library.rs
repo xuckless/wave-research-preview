@@ -43,6 +43,11 @@ pub fn option(v: Option<Value>) -> Value {
     }
 }
 
+/// Whether a variable of the environment can have this name.
+fn could_be_named(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['=', '\0'])
+}
+
 fn text_of(v: &Value) -> &str {
     match v {
         Value::Str(s) => s,
@@ -559,6 +564,26 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let mut line = String::new();
             let read = if matches!(cx.files, Files::Real) { std::io::stdin().read_line(&mut line).unwrap_or(0) } else { 0 };
             option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
+        }
+        ("env", "get") => {
+            let name = cx.text(&args[0]);
+            let found = match &cx.files {
+                _ if !could_be_named(name) => None,
+                Files::Memory(_) => cx.variables.get(name).cloned().map(Ok),
+                Files::Real => std::env::var_os(name).map(std::ffi::OsString::into_string),
+            };
+            match found.transpose() {
+                Ok(value) => option(value.map(Value::Str)),
+                Err(_) => return Ok(Err(Value::Variant("env_err".into(), 0, vec![]))),
+            }
+        }
+        ("env", "pretend") => {
+            let (name, value) = (cx.text(&args[0]).to_string(), cx.text(&args[1]).to_string());
+            if !could_be_named(&name) || value.contains('\0') {
+                return cx.trap(at, "no system has such a variable: its name is not empty and has no `=`, and neither part has a zero byte".into());
+            }
+            cx.variables.insert(name, value);
+            Value::Unit
         }
         ("rand", _) => cx.rand_call(name, &args, at)?,
         ("net", _) => return cx.net_call(name, &args, at),

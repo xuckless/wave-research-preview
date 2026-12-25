@@ -854,6 +854,40 @@ static inline uint64_t wave_count_in(int64_t from, int64_t to, wave_at at) {
   return (uint64_t)to - (uint64_t)from;
 }
 
+// ---- the environment
+
+/// Whether a variable can have this name.
+static bool wave_env_named(str name) { return name.len && !memchr(name.data, '=', (size_t)name.len) && !memchr(name.data, 0, (size_t)name.len); }
+#ifdef WAVE_TESTS
+/// What the test has made up, each as `NAME=value`, and the last one first. Its process ends with it.
+static struct wave_made_up { struct wave_made_up *next; char text[]; } *wave_made_up;
+static void wave_env_pretend(str name, str value, wave_at at) {
+  if (!wave_env_named(name) || memchr(value.data, 0, (size_t)value.len)) wave_trap(at, "no system has such a variable: its name is not empty and has no `=`, and neither part has a zero byte");
+  struct wave_made_up *m = wave_check(malloc(sizeof *m + (size_t)(name.len + value.len) + 2));
+  m->next = wave_made_up;
+  snprintf(m->text, (size_t)(name.len + value.len) + 2, "%.*s=%.*s", (int)name.len, (const char *)name.data, (int)value.len, (const char *)value.data);
+  wave_made_up = m;
+}
+#else
+extern char **environ;
+#endif
+/// The value is lent. Nothing changes the environment while a program runs.
+static bool wave_env(str name, str *value) {
+  if (!wave_env_named(name)) return false;
+#ifdef WAVE_TESTS
+  for (struct wave_made_up *m = wave_made_up; m; m = m->next) {
+    const char *text = m->text;
+#else
+  for (char **e = environ; e && *e; e++) {
+    const char *text = *e;
+#endif
+    if (strncmp(text, (const char *)name.data, (size_t)name.len) || text[name.len] != '=') continue;
+    *value = (str){(const uint8_t *)text + name.len + 1, (int64_t)strlen(text + name.len + 1)};
+    return true;
+  }
+  return false;
+}
+
 // ---- hashing
 
 static uint64_t wave_seed;

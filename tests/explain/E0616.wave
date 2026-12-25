@@ -1,0 +1,9 @@
+import env
+
+fn port() -> string fails env_err needs { io.env, alloc } { unwrap_or(try env.get("PORT"), "8080") }
+
+test "the port comes from the environment" {
+    assert catch port() == ok("8080")
+    env.pretend("PORT", "9000")
+    assert catch port() == ok("9000")
+}

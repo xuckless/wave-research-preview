@@ -1304,6 +1304,7 @@ const usage: str = r##"usage: raw FILE
 | `hook` | `new`, `id`, `state`, `close` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
+| `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
@@ -1313,6 +1314,12 @@ const usage: str = r##"usage: raw FILE
 - In a `test` and under `--seed` secret numbers come from a generator of their own, a `repeatable` with that seed, 0 in a `test` without one. Asking for them does not change whose turn it is.
 
 The numbers of a `repeatable` are fixed. It is xoshiro256** 1.0, whose state is the first four numbers of SplitMix64 from the seed, as [its authors](https://prng.di.unimi.it) advise. `range` multiplies the next number with how many there are to choose from and takes the upper 64 bits of the 128, plus `from`. A number whose lower 64 bits are less than 2^64 modulo that count is thrown away, and the next one is taken ([Lemire, 2019](https://arxiv.org/abs/1805.10941)). `fraction` is the upper 53 bits of the next number, divided by 2^53. `shuffle` goes from the last element to the second, and swaps each with one out of `range(0, i + 1)`, where `i` is its index.
+
+**The environment.** `env.get(name)` gives the value of a variable as an `option[string]`, and needs `io.env`. The arguments of the program come to `main`.
+
+- That there is no such variable is no failure, and gives `none`. So does a name that no variable can have: an empty one, or one with a `=` or a zero byte. A value that is not UTF-8 is `not_text`.
+- Nothing changes the environment of the program itself. C gives no safe way to do that while there are other threads.
+- A `test` begins without any variable, and its block says what there is: `env.pretend("PORT", "9000")`. Only that block can call it (`E0616`), and nothing that it calls. It traps for a variable that no system could have. Under `wave run --seed` the variables are the real ones, as the arguments are.
 
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 

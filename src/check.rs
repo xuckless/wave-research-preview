@@ -45,6 +45,9 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
+/// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
+const IN_TESTS: &[(&str, &str)] = &[("env", "pretend")];
+
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
@@ -2302,6 +2305,10 @@ impl Cx<'_> {
         if let (Some(e), Some(p)) = (first, sig.params.first()) {
             solve(&p.2.with(&fresh), &e.ty, &mut solved);
             done[0] = Some(e);
+        }
+        // Only a function has a head.
+        if self.head.is_some() && matches!(&make, Make::Fn(m) if IN_TESTS.contains(&(m, name))) {
+            self.say("E0616", at, format!("only the block of a `test` can call `{name}`, which makes up what the program finds")).hint("call it in each `test` before what it is for");
         }
         // Literals and closures learn their type from the other arguments, so they wait.
         for waits in [false, true] {

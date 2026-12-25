@@ -198,6 +198,8 @@ pub struct Interp<'a> {
     open: Vec<Open>,
     /// Where secret numbers come from on simulated time. Otherwise the system has them.
     secrets: Option<rand::Numbers>,
+    /// The variables of the environment that a `test` has made up.
+    variables: HashMap<String, String>,
     tasks: Tasks<'a>,
     /// What each `atomic` holds.
     atomics: Vec<Value>,
@@ -218,7 +220,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], secrets: None, tasks: Tasks::default(), atomics: vec![], shares: p.tasks }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), tasks: Tasks::default(), atomics: vec![], shares: p.tasks }
     }
 
     /// Runs `main` and returns the exit code.

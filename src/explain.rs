@@ -170,6 +170,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "What `requires` allows must work. `check` makes up inputs, and shows the smallest one it found that traps or breaks a clause.";
     "E0615", "reject/const_traps", "explain/E0615",
         "Every constant is computed by `check`, whether it is used or not. It has to finish, without a trap or a broken contract.";
+    "E0616", "reject/pretend_outside_test", "explain/E0616",
+        "`pretend` says what a `test` finds outside of the program, such as a variable of the environment. Only the block of a `test` calls it, so no program can fool itself when it runs.";
     "E0701", "reject/await_missing", "explain/E0701",
         "What can pause says so with `await`. That covers file io, a call to a function that was passed in, where `needs` says `await f`, and a nursery, which waits for its tasks when its block ends.";
     "E0702", "reject/await_nothing", "explain/E0702",

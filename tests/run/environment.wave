@@ -1,0 +1,31 @@
+// The variables of the environment. `main` prints those that its arguments name.
+import env
+import term
+
+fn told(name: str) -> string needs { io.env, alloc } {
+    match move catch env.get(name) {
+        ok(some(value)) => "{name} is {value}",
+        ok(none) => "no {name}",
+        err(e) => "{name} is {e}",
+    }
+}
+
+fn main(args: vec[string]) needs { io.term, io.env, alloc } {
+    for name in args[1..len(args)] { term.print(told(name)) }
+}
+
+test "nothing is there at first" {
+    assert told("PATH") == "no PATH"
+}
+
+test "a test says what is there" {
+    env.pretend("A", "1")
+    env.pretend("A", "x=y z")
+    env.pretend("AB", "")
+    assert told("A") == "A is x=y z" and told("AB") == "AB is " and told("ABC") == "no ABC"
+    env.pretend("é", "ü")
+    assert told("é") == "é is ü"
+    // No variable can have such a name.
+    assert told("") == "no " and told("A=x") == "no A=x" and told("A\u{0}") == "no A\u{0}"
+    assert told("a") == "no a"
+}
