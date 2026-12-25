@@ -513,8 +513,17 @@ def build(room, name, runtime=None):
     return out
 
 
+# What random programs hardly ever hit: a slot is held for eight seconds while a task drains its channel. No cancel cuts that
+# short, and it counts as cleanup, so the nursery that ended after one second has it for five more.
+FIXED = [(1, [1, 1, 1], [("Y", 1, -1, 0, [
+    ("P", 2, 0, 1, [("T", 3, 0, False, [("S", 4, 8000, 0, [])])]),
+    ("S", 5, 10, 0, []),
+    ("Y", 6, 1000, 0, [("P", 7, 0, 0, [("F", 8, 0, 0, [("S", 9, 10, 0, [])]), ("W", 10, 0, 0, [])]),
+                       ("P", 11, 0, 0, [("F", 12, 0, 0, [("S", 13, 10, 0, [])]), ("D", 14, 0, 0, [])])])])])]
+
+
 def programs(count, seed):
-    made = [Maker(random.Random(seed * 1000003 + i)).program() for i in range(count)]
+    made = FIXED + [Maker(random.Random(seed * 1000003 + i)).program() for i in range(count - len(FIXED))]
     return made, [Model(p).run() for p in made]
 
 
@@ -533,7 +542,7 @@ def compare(room, program, made, expected, limit=60):
 
 
 # What tasks.c runs besides: its name, what it exits with, and how what it says begins.
-ALONE = [("many", 0, ""), ("threads", 101, "t:21:1: trap: too many tasks wait at once"), ("grows", 0, ""), ("clock", 0, ""), ("late", 0, ""), ("nested", 0, ""),
+ALONE = [("many", 0, ""), ("threads", 101, "t:21:1: trap: too many tasks wait at once"), ("grows", 0, ""), ("clock", 0, ""), ("late", 0, ""), ("overdue", 101, "t:7:1: trap: this nursery was cancelled, and its cleanup took more than five seconds"), ("nested", 0, ""),
          ("room", 101, "t:4:2: trap: a channel has room for at least one item, not for 0"), ("stack", 101, "t: trap: the stack is full")]
 
 

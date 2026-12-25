@@ -465,6 +465,28 @@ static void alone_late(task *t) {
   join(t, &n);
   CHECK(n.end == TIMED_OUT && sum == 0);
 }
+/// The five seconds may run out while nobody cleans up, as when a call into C goes on after the cancel. Nothing here waits
+/// like that, so the timer is taken away by hand, as it is once it has fired. Whoever cleans up after that is late.
+static step cleans_twice(task *t, void *frame) {
+  (void)frame;
+  wave_wait w;
+  wave_signal never = {0};
+  CHECK(wave_await(&w, wave_wait_for(t, &w, &never, 1)) == GONE);
+  scope shield;
+  wave_shield(t, &shield);
+  wave_await(&w, wave_sleep(t, &w, MS(1), 1));
+  wave_timer_unset(t->x, &t->in->timer);
+  wave_await(&w, wave_sleep(t, &w, MS(1), 1));
+  wave_leave(&shield);
+  return DONE;
+}
+static void alone_overdue(task *t) {
+  nursery n;
+  wave_nursery_open(t, &n, 0, (wave_at)7 << 32 | 1);
+  wave_within(&n, MS(1));
+  spawn(t, &n, cleans_twice, 1);
+  join(t, &n);
+}
 /// A task that recurses for ever hits the end of its own stack, and that is a trap too.
 __attribute__((noinline)) static int64_t deep(volatile char *before, int64_t n) {
   volatile char here[4096];
@@ -518,7 +540,7 @@ static void alone_nested(task *t) {
 }
 
 static const struct { const char *name; void (*run)(task *); } ALONE[] = {
-  {"many", alone_many}, {"threads", alone_threads}, {"grows", alone_grows}, {"clock", alone_clock}, {"late", alone_late},
+  {"many", alone_many}, {"threads", alone_threads}, {"grows", alone_grows}, {"clock", alone_clock}, {"late", alone_late}, {"overdue", alone_overdue},
   {"stack", alone_stack}, {"room", alone_room}, {"nested", alone_nested},
 };
 static int run_alone(int count, char **args) {
