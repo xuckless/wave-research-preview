@@ -3,14 +3,18 @@
     python3 experiments/search/compare.py > experiments/search/compare.out       # after `cargo build --release`, about a minute
 
 Every program must print the same lines first, in the same order where it keeps one. Then each figure is the least of
-ROUNDS runs, with the files in the memory of the system already. `search.c` takes the same steps as the Wave program.
+ROUNDS runs, with the files in the memory of the system already. On Linux the tree is searched once more with none of its
+bytes there, while names and folders stay, so TMPDIR has to be on a disk. `search.c` takes the same steps as the Wave program.
 
 What the figures do not say by themselves:
-- The number of cores is that of the threads that search. The Wave program opens and reads files on helper threads, up to
-  64 whatever that number is, so on a tree of small files its first column is no run on one core.
+- The number of cores is that of the threads that search. The Wave program lists folders, and opens and reads files, on
+  helper threads, up to 64 whatever that number is, so on a tree of small files its first column is no run on one core. On
+  Linux it goes to them with a file only if that is not in memory.
+- On Linux a program starts with the peak memory of whoever starts it, so `/usr/bin/time`, which is small, tells that.
 - `rg` looks for a rare byte of the text with vector code made by hand, and counts lines only up to a line that it shows.
   The two others use `memchr`, count every line of a long file, and have no such code. `rg` searches one file on one thread.
 - `rg` alone prints a tree in no order. With `--sort path` it does, on one thread.
+- GNU grep stops at the first line when nobody reads it, so it prints into a pipe.
 - `grep` has one thread, and turns bytes into characters of the language that is set.
 """
 import glob, hashlib, os, platform, subprocess, sys, tempfile, time
@@ -61,16 +65,35 @@ def programs(at):
             "rg": lambda n, what, where: [*RG, "-j", str(n), what, where]}
 
 
-def measured(command, rounds):
+def forget(where):
+    """Leaves nothing of these files in the memory of the system."""
+    os.sync()
+    for folder, _, names in os.walk(where):
+        for name in names:
+            f = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW) if not os.path.islink(os.path.join(folder, name)) else None
+            if f is not None:
+                os.posix_fadvise(f, 0, 0, os.POSIX_FADV_DONTNEED)
+                os.close(f)
+
+
+def measured(command, rounds, cold=None):
     """Seconds, seconds of all cores, and MB."""
     runs = []
     for _ in range(rounds):
+        if cold:
+            forget(cold)
         start = time.perf_counter()
         run = subprocess.Popen(command, stdout=subprocess.DEVNULL)
         _, status, used = os.wait4(run.pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0, command
         runs.append((time.perf_counter() - start, used.ru_utime + used.ru_stime, used.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)))
-    return [min(r) for r in zip(*runs)]
+    seconds, work, memory = [min(r) for r in zip(*runs)]
+    if sys.platform == "linux":
+        if cold:
+            forget(cold)
+        subprocess.run(["/usr/bin/time", "-f", "%M", "-o", "memory", *command], check=True, timeout=120, stdout=subprocess.DEVNULL)
+        memory = int(open("memory").read()) / (1 << 10)
+    return seconds, work, memory
 
 
 with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as at:
@@ -81,7 +104,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as at:
     print("Milliseconds, then (all cores together), then MB at most")
     for where in ["tree", "file"]:
         for name, what in [("rare", RARE), ("frequent", FREQUENT)]:
-            sorted_rg, grep = [*RG, "--sort", "path", what, where], ["/usr/bin/grep", "-rnHIF", what, where]
+            sorted_rg, grep = [*RG, "--sort", "path", what, where], ["sh", "-c", "/usr/bin/grep -rnHIF \"$@\" | cat", "sh", what, where]
             wanted = do(*run["C"](THREADS[-1], what, where))
             for n in THREADS:
                 assert do(*run["Wave"](n, what, where)) == wanted, n
@@ -94,4 +117,9 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as at:
             for name, command, rounds in [("rg --sort path, one thread", sorted_rg, 2), ("grep, one thread", grep, 1)]:
                 t, all, m = measured(command, rounds)
                 print(f"{name:30}{f'{t * 1000:.0f} ({all * 1000:.0f}) {m:.0f}':>22}", flush=True)
+    if sys.platform == "linux":
+        print(f"\ntree, rare, not in memory{'':5}" + "".join(f"{n:>22}" for n in THREADS))
+        for language, command in run.items():
+            row = [measured(command(n, RARE, "tree"), ROUNDS, "tree") for n in THREADS]
+            print(f"{language:30}" + "".join(f"{f'{t * 1000:.0f} ({all * 1000:.0f}) {m:.0f}':>22}" for t, all, m in row), flush=True)
     print("\nload at the end", " ".join(f"{x:.1f}" for x in os.getloadavg()))
