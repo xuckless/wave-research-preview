@@ -68,6 +68,7 @@ pub fn played<T>(w: &World, p: &Program, files: Files, order: Order, run: impl f
             Order::Real => cx.tasks.clock = Clock::Real(Instant::now()),
             Order::Played(seed) => {
                 cx.tasks.seed = (seed > 0).then_some(seed);
+                cx.tasks.items = cx.tasks.seed;
                 // Of its own, so that asking for one does not change whose turn it is.
                 cx.secrets = Some(rand::Numbers::new(seed));
             }
@@ -303,6 +304,10 @@ pub struct Tasks<'a> {
     /// Turns since the timers got a look.
     turns: usize,
     seed: Option<u64>,
+    /// The one for the items of `par for`s. Compiled they run on threads, and change nothing about whose turn it is.
+    items: Option<u64>,
+    /// How many `par for`s are inside each other. While there is one, the two seeds have changed places.
+    within: usize,
     clock: Clock,
     now: i128,
     /// By due time and by age.
@@ -831,6 +836,20 @@ impl<'a> Interp<'a> {
     /// Whether a seed decides who goes on, and there is room for more hands.
     pub(super) fn has_hands(&self) -> bool {
         self.tasks.seed.is_some() && self.tasks.hands.len() < HANDS
+    }
+
+    pub(super) fn begin_items(&mut self) {
+        if self.tasks.within == 0 {
+            std::mem::swap(&mut self.tasks.seed, &mut self.tasks.items);
+        }
+        self.tasks.within += 1;
+    }
+
+    pub(super) fn end_items(&mut self) {
+        self.tasks.within -= 1;
+        if self.tasks.within == 0 {
+            std::mem::swap(&mut self.tasks.seed, &mut self.tasks.items);
+        }
     }
 
     pub(super) fn some_hands(&mut self) -> usize {

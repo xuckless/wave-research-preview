@@ -29,6 +29,7 @@ impl Interp<'_> {
             let all = self.elements(seq)?;
             (all.len() as i128, Rc::new(move |i| all[i as usize].clone()))
         };
+        self.begin_items();
         let l = self.tasks.loops.len();
         let body = Value::Closure(self.base, item, vec![]);
         self.tasks.loops.push(Loop { at: seq.at, next: 0, count, item: given, body, failed: None, hands: 0 });
@@ -42,6 +43,7 @@ impl Interp<'_> {
         while self.tasks.loops[l].hands > 0 {
             self.any_hand()?;
         }
+        self.end_items();
         let done = &mut self.tasks.loops[l];
         done.item = Rc::new(|_| vec![]);
         match done.failed.take() {

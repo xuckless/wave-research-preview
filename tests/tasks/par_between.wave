@@ -1,0 +1,29 @@
+// Whose turn it is among tasks does not hang on the `par for`s in between, not even on those of a task.
+import term
+
+fn both(n: i64) needs { suspend, io.term, alloc } {
+    await nursery w {
+        spawn(w, fn() { term.print("a {n}") })
+        spawn(w, fn() { term.print("b {n}") })
+    }
+}
+
+fn doubled(v: mut vec[i64]) needs { par } {
+    par for mut x in v { x *= 2 }
+    par for i in 0..3 {
+        par for j in 0..2 { _ = i + j }
+    }
+}
+
+fn main() needs { suspend, par, io.term, alloc } {
+    var v = vec.new[i64]()
+    for i in 0..6 {
+        await both(i)
+        await nursery w {
+            spawn(w, fn[mut v]() { doubled(mut v) })
+            spawn(w, fn() { term.print("c {i}") })
+        }
+        push(mut v, i)
+    }
+    term.print("{v}")
+}
