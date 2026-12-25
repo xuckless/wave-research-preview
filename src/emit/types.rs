@@ -54,7 +54,7 @@ enum Shape {
     Chunks(Ty),
     Map(Ty, Ty),
     Pool(Ty),
-    Fn(Rc<FnTy>),
+    Fn(Arc<FnTy>),
     /// A box and what its value can do, for the interface with this name.
     Dyn(String),
     /// An end of a channel or room in it, with what drops it.
@@ -766,7 +766,7 @@ impl<'a> Emit<'a> {
     pub fn slot_type(&mut self, types: &[Ty], method: &str) -> String {
         let Some(Shape::Dyn(interface)) = types.last().map(|t| self.shape(t)) else { unreachable!("a `dyn`") };
         let f = self.slots(&interface).into_iter().find(|s| s.0 == method).unwrap().1;
-        self.c(&Ty::Fn(Rc::new(f)))
+        self.c(&Ty::Fn(Arc::new(f)))
     }
 
     /// The table for values of type `ty` in a `dyn`. Each method is there twice: the second one leaves its contracts out,

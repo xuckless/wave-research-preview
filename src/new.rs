@@ -8,7 +8,7 @@ use crate::source::Source;
 use crate::types::has;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What a new package has, by the path of each file. `NAME` is its name.
 type Files = Vec<(String, String)>;
@@ -107,7 +107,7 @@ fn example_of(name: &str, package: &str, wanted: Option<&str>) -> Result<(Files,
     };
     let text = std::fs::read_to_string(chosen).map_err(|e| format!("{}: {e}", chosen.display()))?;
     let project = Project::around(chosen).map_err(told)?;
-    let source = Source::load(&chosen.display().to_string(), &HashMap::from([(String::new(), text)]), Rc::new(project));
+    let source = Source::load(&chosen.display().to_string(), &HashMap::from([(String::new(), text)]), Arc::new(project));
     if let Some(d) = source.slips.first().or(source.refused.first()) {
         return Err(format!("{}:{}: {}", source.path(d.at), d.at.line, d.message));
     }

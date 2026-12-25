@@ -65,7 +65,7 @@ impl Cx<'_> {
         let mode = |i: &usize| if self.locals[*i].origin == (Origin::Ref { mutable: true }) { Mode::Mut } else { Mode::Read };
         let ty = FnTy { pointer: false, mode: Mode::Read, params: params.iter().map(|i| (mode(i), self.locals[*i].ty.clone())).collect(), ret: unit(), fails, needs: Some(needs) };
         let kind = ExKind::Closure { captures: vec![], params, locals: (first, self.locals.len()), body };
-        StKind::Par { seq, item: Ex { at, ty: Ty::Fn(Rc::new(ty)), kind } }
+        StKind::Par { seq, item: Ex { at, ty: Ty::Fn(Arc::new(ty)), kind } }
     }
 
     fn hidden(&mut self, ty: Ty, origin: Origin, at: Span) -> usize {
@@ -85,7 +85,7 @@ impl Cx<'_> {
         let turns = Some(ex(&Ty::of("atomic", Ty::named("i64")), ExKind::Local(next)));
         let ty = FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: fails.clone(), needs: Some(needs) };
         let looped = block(StKind::For { binds, seq, body, turns });
-        let task = Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::Closure { captures: changes, params: vec![], locals, body: looped } };
+        let task = Ex { at, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: changes, params: vec![], locals, body: looped } };
         let spawn = Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: name, task: Box::new(task), wait: Wait::No, times: hir::HANDS } };
         let certain = fails.is_empty();
         let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, size: None, within: None, body: block(StKind::Do(spawn)), fails } };

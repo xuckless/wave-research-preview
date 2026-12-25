@@ -11,7 +11,7 @@ use crate::source::Source;
 use crate::store::{self, LOCK, Store};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// How far an update goes.
 #[derive(Clone, Copy, PartialEq)]
@@ -122,10 +122,10 @@ pub fn tried(project: &Project) -> Result<Tried, Not> {
         }
         let path_shown = path.display().to_string();
         let text = std::fs::read_to_string(&path).map_err(|e| Not::Said(format!("{path_shown}: {e}")))?;
-        let own = Rc::new(project.clone().of_program(&path));
+        let own = Arc::new(project.clone().of_program(&path));
         // In front of a program outside the package stands one more.
         let later = own.packages.len() - project.packages.len();
-        let source = Rc::new(Source::load(&path_shown, &HashMap::from([(String::new(), text)]), own));
+        let source = Arc::new(Source::load(&path_shown, &HashMap::from([(String::new(), text)]), own));
         seen.extend(source.parts.iter().filter_map(|p| Path::new(&p.path).canonicalize().ok()));
         let (checked, diags) = crate::examined(source.clone(), &crate::Todo::Check(vec![]));
         for d in diags.iter().filter(|d| d.refuses()) {
