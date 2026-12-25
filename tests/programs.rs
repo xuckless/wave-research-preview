@@ -861,7 +861,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {

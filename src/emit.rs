@@ -265,6 +265,8 @@ pub struct Emit<'a> {
     out: String,
     /// Inside a contract clause, where sums have 128 bits.
     clause: bool,
+    /// Whether the function whose name comes next as a value may have the room for its frame here.
+    lends: bool,
     /// Whether the function being written is called from a clause, however far up. Contracts rest in all it calls.
     bare: bool,
     /// Whether the function being written can be cut off.
@@ -382,6 +384,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
         state: State::default(),
         out: String::new(),
         clause: false,
+        lends: false,
         bare: false,
         cuts: false,
         count: 0,

@@ -1,0 +1,36 @@
+// Functions that wait, given to others: by name, as closures, with fewer errors than are asked for, and back to themselves.
+import clock
+import term
+
+type bad = enum { bad } derives eq, show
+type worse = enum { worse } derives eq, show
+fn twice(n: i64, f: fn(i64) fails bad | worse) fails bad | worse needs { await f, f } { for i in 0..2 { try await f(n - 1 - i) } }
+fn say(n: i64) fails bad needs { suspend, io.clock, io.term, alloc } {
+    await clock.sleep(ms(1))
+    if n == 5 { fail bad }
+    term.print("{n}")
+}
+fn loud(n: i64) fails worse needs { suspend, io.clock, io.term, alloc } {
+    await clock.sleep(ms(1))
+    term.print("<{n}>")
+    if n == 2 { fail worse }
+}
+fn passed(k: i64, f: fn(i64) fails bad) fails bad | worse needs { await f, f } { try await twice(k, f) }
+
+fn walk(n: i64) fails bad | worse needs { suspend, io.clock, io.term, alloc } {
+    if n <= 0 { return }
+    await clock.sleep(ms(1))
+    term.print("at {n}")
+    try await box twice(n, walk)
+    try await twice(n - 1, fn(k: i64) { try await box walk(k) })
+}
+
+fn main() needs { suspend, io, alloc } {
+    for k in [3, 6] {
+        term.print("{catch await twice(k, say)}")
+        term.print("{catch await twice(k, loud)}")
+        term.print("{catch await passed(k, say)}")
+        term.print("{catch await twice(k, fn(n: i64) { try await say(n + 1) })}")
+    }
+    await walk(4) catch _ { }
+}

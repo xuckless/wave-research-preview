@@ -109,10 +109,10 @@ impl<'a> Emit<'a> {
             ExKind::Closure { captures, params, body, .. } => self.closure(captures, params, body, want),
             ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
                 (Some(f), Ty::Fn(to)) => {
+                    let lends = std::mem::take(&mut self.lends);
                     let (name, from) = self.instance(f, &[], &[], self.clause, false);
                     let thunk = self.bridge(&from, "", Bridged::Name(name, None), to);
-                    let c = self.c(want);
-                    if to.pointer { thunk } else { format!("(({c}){{{thunk}, 0}})") }
+                    self.function_value(want, &thunk, "0", lends)
                 }
                 _ => self.refuse(e.at, format!("the C function `{name}` as a value")),
             },
@@ -264,7 +264,7 @@ impl<'a> Emit<'a> {
                 let thunk = self.bridge(&Signature::of_type(&from), &format!("{c} f = *({c} *)env; "), Bridged::Value(got.ty.clone()), to);
                 let (env, star) = (self.room("bridged", &c), if let Form::Pointer = got.form { "*" } else { "" });
                 self.line(format!("{env} = {star}{};", got.c));
-                format!("(({}){{{thunk}, &{env}}})", self.c(want))
+                self.function_value(want, &thunk, &format!("&{env}"), true)
             }
             (Ty::Named(n, inner), _) if n == "box" => {
                 let inner = inner[0].clone();
@@ -1053,17 +1053,33 @@ impl<'a> Emit<'a> {
         format!("(({}){{{name}, {env}}})", self.c(want))
     }
 
-    /// The same for one that waits. Whoever makes it lends the room for its frame, since nobody else knows how large that is.
+    /// The same for one that waits.
     #[allow(clippy::too_many_arguments)]
     fn waiting_closure(&mut self, name: &str, sig: &Signature, ret: &str, code: String, used: Vec<(String, String)>, frame: Frame, want: &Ty) -> String {
         let (first, env) = self.surroundings(name, used);
         let head = self.call_head(&sig.params, ret, true);
         let top = format!("int64_t depth = frame->depth;\nvoid *env_ = frame->env;\n{first}");
         self.step(Step { name, inline: "", before: String::new(), head, fixed: &["ret"], top, code, ends: ENDS }, frame);
-        let room = self.room("lent", &format!("struct {{ wave_box box; {name}_frame frame; }}"));
-        self.part_of_home(name);
-        self.line(format!("{room}.box.place = FREE;"));
-        format!("(({}){{&code${name}, {env}, &{room}.box}})", self.c(want))
+        self.function_value(want, &format!("&code${name}"), &env, true)
+    }
+
+    /// A value of the function type `want`. For one that waits, whoever makes it lends the room for the frame of one call.
+    fn function_value(&mut self, want: &Ty, code: &str, env: &str, lends: bool) -> String {
+        let c = self.c(want);
+        if matches!(want, Ty::Fn(f) if f.pointer) {
+            return code.into();
+        }
+        let room = match code.strip_prefix("&code$") {
+            None => String::new(),
+            Some(_) if !lends => ", 0".into(),
+            Some(name) => {
+                let room = self.room("lent", &format!("struct {{ wave_box box; {name}_frame frame; }}"));
+                self.part_of_home(name);
+                self.line(format!("{room}.box.place = FREE;"));
+                format!(", &{room}.box")
+            }
+        };
+        format!("(({c}){{{code}, {env}{room}}})")
     }
 
     /// Writes the body of a closure: its parameters, its code with what `last` adds after its end, and what it uses.
@@ -1509,6 +1525,8 @@ impl<'a> Emit<'a> {
         // Value operands first, then places: the same order the checker assumes.
         let mut early: Vec<Result<String, Vec<Key>>> = vec![];
         for ((mode, a), (_, ty)) in args.iter().zip(&sig.params) {
+            // The checker lets nothing lead back to here by its name, unless the call is written `await box`.
+            self.lends = *wait != Wait::Boxed && matches!(a.kind, ExKind::FnName(_));
             let simple = self.w.class(&a.ty) == Class::Copy && !self.w.holds_array(&a.ty);
             early.push(if *mode != Mode::Move && Interp::is_place(a) && (*mode == Mode::Mut || !simple) {
                 let mut keys = vec![];
