@@ -5,7 +5,7 @@
 //! new task runs on the thread of one that ended, if there is one, so only tasks that wait take up threads.
 
 use super::loopback::Ports;
-use super::net::Asked;
+use super::net::{Asked, Doing};
 use super::par::Loop;
 use super::*;
 use std::cell::{Cell, RefCell};
@@ -106,6 +106,8 @@ pub(super) enum Wait {
     Tasks(usize),
     /// A function of `net`.
     Net(&'static str),
+    /// One of `proc`, with its module.
+    Proc(&'static str),
 }
 
 impl Wait {
@@ -118,6 +120,7 @@ impl Wait {
             Wait::Drain(_) => "`drain`".into(),
             Wait::Tasks(_) => "a nursery for its tasks".into(),
             Wait::Net(name) => format!("`net.{name}`"),
+            Wait::Proc(name) => format!("`{name}`"),
         }
     }
 }
@@ -360,6 +363,11 @@ impl Tasks<'_> {
         self.timers.insert((due, self.set), timer);
     }
 
+    /// Ends the wait that begins now at that time.
+    pub(super) fn wake_at(&mut self, due: i128) {
+        self.set_timer(due, Timer::Wake(self.me));
+    }
+
     pub(super) fn wake(&mut self, task: usize, given: Given) {
         self.all[task].state = State::Ready(given);
         self.ready.push_back(task);
@@ -452,6 +460,14 @@ impl Tasks<'_> {
                 // Its tasks are called back themselves, and it still needs them to end.
                 Wait::Tasks(_) => continue,
                 Wait::Net(_) => self.asked.retain(|a| a.task != task),
+                Wait::Proc(_) => {
+                    // On simulated time there is only a timer.
+                    if self.asked.iter_mut().any(|a| if let Doing::Raising(r) = &mut a.doing { a.task == task && r.leaves() } else { false }) {
+                        continue;
+                    }
+                    self.asked.retain(|a| a.task != task);
+                    self.timers.retain(|_, t| !matches!(t, Timer::Wake(i) if *i == task));
+                }
             }
             self.wake(task, Given::Cancelled);
         }
@@ -883,7 +899,7 @@ impl<'a> Interp<'a> {
             return self.turn();
         }
         let due = self.tasks.time() + d;
-        self.tasks.set_timer(due, Timer::Wake(self.tasks.me));
+        self.tasks.wake_at(due);
         self.wait(Wait::Sleep, at).map(drop)
     }
 

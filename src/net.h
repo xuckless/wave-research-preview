@@ -20,6 +20,9 @@ typedef struct wave_net {
   struct ratev_op op;       // what the driver is told, or has. It has it as long as `user` is set
   struct wave_lookup *lookup;
 #endif
+#ifdef WAVE_PROC
+  struct wave_child *child; // an operation of `proc`: src/proc.h does all but talk to the driver
+#endif
   int on;                   // the socket that it uses
   int32_t *half;            // of a `write` or `finish`: the half that it uses
   int fd;                   // the one that it gives, or -1
@@ -194,6 +197,9 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
 #ifdef WAVE_ACROSS
     case IN_PARTS:
 #endif
+#ifdef WAVE_PROC
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+#endif
       break;
   }
   __builtin_unreachable();
@@ -257,8 +263,15 @@ static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, in
   if (wave_on_loop(t->x)) wave_enqueue(&t->x->loop.asked, &n->w); else wave_net_begin(n);
   return PAUSED;
 }
+#ifdef WAVE_PROC
+static void wave_child_call_back(wave_net *n);
+static void wave_child_next(wave_net *n, int result);
+#endif
 /// The task was cancelled.
 static void wave_net_call_back(wave_wait *w) {
+#ifdef WAVE_PROC
+  if (((wave_net *)w)->child) return wave_child_call_back((wave_net *)w);
+#endif
   if (!wave_on_loop(w->who->x)) return wave_net_leave(w);
   wave_dequeue(w);
   string_drop(&((wave_net *)w)->read);

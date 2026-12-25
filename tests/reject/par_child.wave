@@ -1,0 +1,5 @@
+// E0712 a child stays with the thread that waits for it, and an item is on any
+import proc
+fn run(c: mut proc.child, tries: i64) needs { par, suspend, alloc } {
+    par for _ in 0..tries { _ = await proc.read(mut c) }
+}

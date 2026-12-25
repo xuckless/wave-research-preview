@@ -38,6 +38,8 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("writing", &["net"]),
     ("listener", &["net"]),
     ("rand.repeatable", &["rand"]),
+    ("proc.command", &["proc"]),
+    ("proc.child", &["proc"]),
 ];
 /// These hold types and need no import.
 const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic"];
@@ -46,7 +48,7 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
 /// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
-const IN_TESTS: &[(&str, &str)] = &[("env", "pretend")];
+const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
@@ -57,7 +59,7 @@ const GROWS: &[(&str, &str)] = &[
     ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
-    ("rand", "shuffle"), ("rand", "secret_bytes"),
+    ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"),
     ("string", "append"), ("string", "from_bytes"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
@@ -451,6 +453,8 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     p.par = par;
     let across = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::AwaitPar { .. })));
     p.across = across;
+    let proc = bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == "proc")));
+    p.proc = proc;
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     (p, cx.diags)
@@ -462,7 +466,7 @@ fn body_name(p: &Program, i: usize) -> String {
 }
 
 /// The modules whose functions stand on the runtime of tasks.
-const ON_TASKS: &[&str] = &["clock", "signal", "channel", "net"];
+const ON_TASKS: &[&str] = &["clock", "signal", "channel", "net", "proc"];
 
 fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
     p.fns.iter().map(|f| &f.body).chain(p.tests.iter().map(|t| &t.3))
@@ -471,7 +475,7 @@ fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
 /// Whether `e` calls what blocks a thread, so that another one or the driver does it.
 fn goes_out(e: &Ex) -> bool {
     match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend"),
+        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend"),
         _ => false,
     }
 }
@@ -1310,11 +1314,11 @@ impl Cx<'_> {
             }
             ExprKind::Name(n) => self.name(n, want, at),
             ExprKind::Field(base, name) => {
-                if let ExprKind::Name(of) = &base.kind {
-                    match self.enum_named(of, &name.text, at, false) {
+                if let Some(of) = self.type_named(base) {
+                    match self.enum_named(&of, &name.text, at, false) {
                         Err(bad) => return bad,
                         Ok(false) => {}
-                        Ok(true) => return self.plain_variant(Some(of), &name.text, want, at).expect("the enum has it"),
+                        Ok(true) => return self.plain_variant(Some(&of), &name.text, want, at).expect("the enum has it"),
                     }
                 }
                 let base = self.expr(base, None);
@@ -1503,6 +1507,18 @@ impl Cx<'_> {
         }
     }
 
+    /// The name of a type that `e` may be, which for one of the library can have a module in front.
+    fn type_named(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Name(n) => Some(n.clone()),
+            ExprKind::Field(module, own) => match &module.kind {
+                ExprKind::Name(m) if self.find(m).is_none() => Some(format!("{m}.{}", own.text)).filter(|n| self.w.types.contains_key(n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether `of.n` is the variant `n` of the enum `of`. Only a type can stand in front of it in a pattern.
     fn enum_named(&mut self, of: &str, n: &str, at: Span, pattern: bool) -> Result<bool, Ex> {
         let Some(ShapeTy::Enum(vs)) = self.w.types.get(of).map(|t| &t.shape) else { return Ok(false) };
@@ -1535,7 +1551,12 @@ impl Cx<'_> {
 
     fn unknown(&mut self, n: &str, at: Span) -> Ex {
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
-        self.diags.last_mut().unwrap().habit(n);
+        let owner = self.w.one_of_a_module(|module, _, t| self.imports.iter().any(|i| i == module) && matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == n)));
+        let d = self.diags.last_mut().unwrap();
+        d.habit(n);
+        if let Some(of) = owner {
+            d.put(at, &format!("{of}."), format!("the library has a variant of that name: `{of}.{n}`"));
+        }
         bad
     }
 
@@ -1590,7 +1611,8 @@ impl Cx<'_> {
         }
         let mut owners: Vec<_> = self.w.types.iter().filter_map(|(name, info)| {
             let ShapeTy::Enum(vs) = &info.shape else { return None };
-            of.is_none_or(|of| name == of).then_some(())?;
+            // Where nothing asks for one of the library's own, it takes no short name from the program.
+            of.map_or(!name.contains('.'), |of| name == of).then_some(())?;
             let i = vs.iter().position(|v| v.0 == n)?;
             Some((name, info, i, vs[i].1.clone()))
         }).collect();
@@ -2029,12 +2051,14 @@ impl Cx<'_> {
             _ => (callee, vec![]),
         };
         if let ExprKind::Field(module, name) = &head.kind {
-            if let ExprKind::Name(m) = &module.kind {
-                match self.enum_named(m, &name.text, head.at, false).and_then(|is| if is { self.constructor(Some(m), &name.text, want, at) } else { Ok(None) }) {
+            if let Some(of) = self.type_named(module) {
+                match self.enum_named(&of, &name.text, head.at, false).and_then(|is| if is { self.constructor(Some(&of), &name.text, want, at) } else { Ok(None) }) {
                     Err(bad) => return bad,
                     Ok(None) => {}
                     Ok(Some((sig, make))) => return self.through(&sig, make, types, args, None, want, at, marks),
                 }
+            }
+            if let ExprKind::Name(m) = &module.kind {
                 if self.find(m).is_none() && self.w.modules.contains(m) {
                     if !ALWAYS.contains(&m.as_str()) && !self.imports.contains(m) {
                         self.say("E0101", module.at, format!("`{m}` is not imported")).fix(Fixer::Mechanical, format!("add `import {m}`"), vec![Edit::AddImport(m.clone())]);
@@ -2844,7 +2868,7 @@ impl Cx<'_> {
                     }
                     return Pat::Variant(owner, i, tys.iter().map(|_| Pat::Any).collect());
                 }
-                let owner = self.w.types.iter().find(|(_, t)| matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n))).map(|(name, _)| name.clone());
+                let owner = self.w.types.iter().find(|(name, t)| !name.contains('.') && matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n))).map(|(name, _)| name.clone());
                 let general = ["some", "none", "ok", "err"].contains(&n.as_str());
                 let what = match &owner {
                     _ if self.w.consts.contains_key(n) => Some("a constant".to_string()),
@@ -2864,7 +2888,10 @@ impl Cx<'_> {
             PatternKind::Variant(path, parts) => {
                 let hit = match path.parts.as_slice() {
                     [n] => self.variant_of(ty, None, n, p.at),
-                    [of, n] if *ty != Ty::Never => self.enum_named(of, n, p.at, true).and_then(|_| self.variant_of(ty, Some(of), n, p.at)),
+                    [of @ .., n] if *ty != Ty::Never => {
+                        let of = of.join(".");
+                        self.enum_named(&of, n, p.at, true).and_then(|_| self.variant_of(ty, Some(&of), n, p.at))
+                    }
                     _ => Ok(None),
                 };
                 let Ok(Some((owner, i, n, tys))) = hit else {

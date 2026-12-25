@@ -1,0 +1,104 @@
+// 200 programs, each started, read and waited for by an item that may be on any thread. No more than 24 run at once. Then 60
+// that one task starts and reads once, and items on any thread end.
+// Where the system has files for a few of them only, an item hears `exhausted`, waits, and tries again. Each program leaves a
+// dot, so one that was started and then given up would show.
+import channel
+import clock
+import proc
+import term
+
+fn sh(script: str) -> proc.command needs { alloc } { proc.command("sh", ["-c", "{script}"]) }
+
+fn once(i: i64) -> bool fails proc_err needs { suspend, io.proc, alloc } {
+    var c = sh("printf .; read x; echo $x {i} >&2; exit {i % 100}")
+    c.stdout = inherit
+    append(mut c.stdin, bytes("item\n"))
+    var said: vec[u8] = vec.new()
+    var how = proc.ending.exited(-1)
+    if i % 2 == 0 {
+        let f = try await proc.run(c)
+        append(mut said, f.error)
+        how = f.ending
+    } else {
+        var child = try await proc.start(c)
+        errdefer await proc.stop(move child)
+        while true {
+            match move await proc.read(mut child) {
+                some(error(b)) => { append(mut said, b) },
+                some(out(_)) => { },
+                none => { break },
+            }
+        }
+        how = await proc.wait(move child)
+    }
+    how == exited(i % 100) and unwrap_or(string.from_bytes(said), "") == "item {i}\n"
+}
+
+fn starts(to: move sender[proc.child]) fails proc_err | closed needs { suspend, io.proc, alloc } {
+    for _ in 0..60 {
+        with slot = try await reserve(to) {
+            var c = try await proc.start(sh("echo soon; sleep 0.05; echo later; exit 7"))
+            errdefer await proc.stop(move c)
+            _ = await proc.read(mut c)
+            put(move slot, move c)
+        }
+    }
+}
+
+// Whether the rest of it and its end reach a thread that did not start it.
+fn ends(c: move proc.child) -> bool needs { suspend, alloc } {
+    var child = move c
+    defer await proc.stop(move child)
+    match move await proc.read(mut child) {
+        some(out(b)) => unwrap_or(string.from_bytes(b), "") == "later\n" and not is_some(await proc.read(mut child)),
+        some(error(_)) => false,
+        none => false,
+    }
+}
+
+fn handed_over(right: atomic[i64]) fails proc_err | closed needs { suspend, io.proc, par, alloc } {
+    let channel(to, from) = channel.new[proc.child](1)
+    defer await drain(move from, fn(c: move proc.child) { await proc.stop(move c) })
+    try await nursery n {
+        spawn(n, fn[move to] { try await starts(move to) })
+        await par for _ in 0..6 {
+            while true {
+                match move await recv(from) {
+                    some(c) => { if await ends(move c) { _ = add(right, 1) } },
+                    none => { break },
+                }
+            }
+        }
+    }
+}
+
+fn main() needs { suspend, par, io, alloc } {
+    let right = atomic.new(0)
+    let again = atomic.new(0)
+    let channel(free, places) = channel.new[bool](24)
+    for _ in 0..24 { _ = offer(free, true) }
+    await par for i in 0..200 {
+        _ = await recv(places)
+        while true {
+            let done = await once(i) catch e {
+                if e != exhausted {
+                    term.print("{e}")
+                    break
+                }
+                _ = add(again, 1)
+                await clock.sleep(ms(5))
+                continue
+            }
+            if done { _ = add(right, 1) }
+            break
+        }
+        _ = offer(free, true)
+    }
+    term.print("\n{load(right)} right")
+    if load(again) > 0 { term.print("files ran out") }
+    let ended = atomic.new(0)
+    await handed_over(ended) catch e { term.print("{e}") }
+    term.print("{load(ended)} ended elsewhere")
+    term.print("over")
+    _ = term.read_line()
+}

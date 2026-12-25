@@ -432,6 +432,11 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("rand_range", &[("length", "rand.range(mut r, 0, to)")]),
     ("rand_secret_range", &[("length", "rand.secret_range(0, to)")]),
     ("rand_secret_bytes", &[("length", "rand.secret_bytes(n)")]),
+    ("proc_run", &[("length", "proc.run(c)"), ("cleanup", "proc.run(c)")]),
+    ("proc_start", &[("length", "proc.start(c)"), ("cleanup", "proc.start(c)")]),
+    ("proc_read", &[("cleanup", "proc.read(mut c)")]),
+    ("proc_wait", &[("cleanup", "proc.wait(move c)")]),
+    ("proc_stop", &[("cleanup", "proc.stop(move c)")]),
     ("fractions", &[("length", "dot(a, b)")]),
     ("own", &[("assertion", "assert a != 3"), ("shift", "a << by"), ("conversion", "i32(a)"), ("overflow", "a / by + n"), ("division", "a / by"), ("index", "v[a]"), ("stale", "p[h]")]),
 ];
@@ -1011,13 +1016,16 @@ const NET_STOPS: &[(&str, &str, Option<&str>, &str)] = &[
     ("nobody", "limit", Some("0"), "35:39: trap: the limit of `net.read_all` is -1 bytes\n"),
     ("nobody", "limit", None, "35:39: trap: the limit of `net.read_all` is -1 bytes\n"),
     ("stuck", "", Some("1"), "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
+    ("raise", "most", None, "21:25: trap: `most` of a command is -1 bytes\n"),
+    ("raise", "most", Some("0"), "21:25: trap: `most` of a command is -1 bytes\n"),
+    ("raise", "trap", Some("0"), "21:25: trap: a run with a seed starts no programs, as nothing could make them do the same again\n"),
     // This takes the five seconds.
     ("stuck", "", None, "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
 ];
 
 #[test]
 fn what_stops_a_program_with_sockets_is_told() {
-    let built = ["nobody", "stuck"].map(|name| (name, LOWERINGS.map(|(way, how)| build(&wave(&format!("tests/net/{name}")), &format!("stops-{way}"), how).unwrap())));
+    let built = ["nobody", "stuck", "raise"].map(|name| (name, LOWERINGS.map(|(way, how)| build(&wave(&format!("tests/net/{name}")), &format!("stops-{way}"), how).unwrap())));
     let runs: Vec<_> = NET_STOPS.iter().flat_map(|stop| {
         let [machines, threads] = &built.iter().find(|b| b.0 == stop.0).unwrap().1;
         [(stop, None), (stop, Some(machines)), (stop, Some(threads))]

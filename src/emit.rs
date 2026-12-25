@@ -35,6 +35,7 @@ const NET: &str = include_str!("net.h");
 const IO: &str = include_str!("io.h");
 /// The threads of an `await par for`.
 const ACROSS: &str = include_str!("across.h");
+const PROC: &str = include_str!("proc.h");
 /// A type argument made of more types than this comes from a function that calls itself with ever larger ones. All are
 /// counted, not how deep they nest, since two inside each other double at every step.
 pub const MAX_TYPES: usize = 64;
@@ -442,12 +443,13 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
     let base = [RUNTIME, if p.par { PAR } else { "" }].concat();
+    let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
     let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
-        (true, false) if p.io => fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET"])),
+        (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
         (true, false) => fitted(&[&base, TASKS].concat(), &parts(&[])),
-        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET", "WAVE_IO"])), &fitted(IO, &parts(&[])), if cx.across { ACROSS } else { "" }].concat(),
+        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
     let runtime = runtime.replacen("#include \"alloc.h\"\n", ALLOC, 1);
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
@@ -456,9 +458,9 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
 }
 
 /// The parts of the runtime that `#ifdef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
-/// program. WAVE_NET: they do, or are tested as if they did. WAVE_PAR: items of a `par for` run on several threads.
-/// WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PAR", "WAVE_ACROSS"];
+/// program. WAVE_NET: they do, or are tested as if they did. WAVE_PROC: it calls `proc`. WAVE_PAR: items of a `par for` run
+/// on several threads. WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {

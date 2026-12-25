@@ -143,11 +143,11 @@ const EFFECTS: &[(&str, Has)] = &[
     ("io.rand", Has::Runs),
     ("io.env", Has::Runs),
     ("io.term", Has::Runs),
-    ("io.proc", Has::Refuses),
+    ("io.proc", Has::Runs),
     ("ffi", Has::Runs),
 ];
 
-const LATER_MODULES: &[&str] = &["proc", "board", "isolate", "hook"];
+const LATER_MODULES: &[&str] = &["board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
@@ -159,7 +159,7 @@ const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.writes", &["conn", "writing"], "only a `conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net"), ("rand.repeatable", "rand")];
+const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net"), ("rand.repeatable", "rand"), ("proc.command", "proc"), ("proc.child", "proc")];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -404,6 +404,13 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
 }
 
 impl World {
+    /// The one type with a module in front that `fits`, by its module, its own name and what it is. Where two do, nobody can
+    /// say which is meant.
+    pub fn one_of_a_module(&self, fits: impl Fn(&str, &str, &TypeInfo) -> bool) -> Option<&String> {
+        let mut all = self.types.iter().filter(|(name, t)| name.split_once('.').is_some_and(|(module, own)| fits(module, own, t))).map(|(name, _)| name);
+        all.next().filter(|_| all.next().is_none())
+    }
+
     fn interface(&mut self, name: &Name, heads: &[Head], diags: &mut Vec<Diag>) {
         // `self` is the implementing type, so it acts as one more type parameter.
         let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
@@ -761,9 +768,9 @@ impl World {
                     let word = Span { end: t.at.start + name.len(), ..t.at };
                     let mut d = Diag::new("E0101", word, format!("there is no type `{name}`"));
                     d.habit(&name);
-                    // One of the library is written with its module.
-                    if let Some(whole) = self.types.keys().find(|t| t.split_once('.').is_some_and(|(_, own)| own == name)) {
-                        d.fix(Fixer::Mechanical, format!("write `{whole}`"), vec![Edit::before(t.at, whole.strip_suffix(name.as_str()).unwrap())]);
+                    // It may also be one of the program that was forgotten, so this is no mechanical fix.
+                    if let Some(whole) = self.one_of_a_module(|_, own, _| own == name) {
+                        d.put(t.at, whole.strip_suffix(name.as_str()).unwrap(), format!("the library has `{whole}`"));
                     }
                     diags.push(d);
                     return Ty::Never;

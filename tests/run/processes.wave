@@ -1,0 +1,167 @@
+// What a `test` makes up for `proc`. No program starts here, and time passes only while everybody waits.
+import clock
+import proc
+
+fn data(s: str) -> vec[u8] needs { alloc } {
+    var out: vec[u8] = vec.new()
+    append(mut out, bytes(s))
+    out
+}
+
+fn gives(how: proc.ending, out: str, error: str) -> proc.finished needs { alloc } { proc.finished(ending: how, out: data(out), error: data(error)) }
+
+fn build() -> proc.command needs { alloc } { proc.command("make", ["-j", "4"]) }
+
+// What each output says in all, and how it ends.
+fn listened(c: proc.command) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    var child = try await proc.start(c)
+    errdefer await proc.stop(move child)
+    var all_out = data("")
+    var all_error = data("")
+    while true {
+        match move await proc.read(mut child) {
+            some(out(b)) => { append(mut all_out, b) },
+            some(proc.piece.error(b)) => { append(mut all_error, b) },
+            none => { break },
+        }
+    }
+    let how = await proc.wait(move child)
+    "{unwrap_or(string.from_bytes(all_out), "")}|{unwrap_or(string.from_bytes(all_error), "")}|{how}"
+}
+
+fn heard(c: proc.command) -> string needs { suspend, io.proc, alloc } { await listened(c) catch e { "{e}" } }
+
+// The pieces that `read` gives, together again.
+fn joined(pieces: vec[proc.piece]) -> string needs { alloc } {
+    var said: vec[u8] = vec.new()
+    for one in pieces {
+        match one {
+            out(b) => { append(mut said, b) },
+            proc.piece.error(_) => { },
+        }
+    }
+    unwrap_or(string.from_bytes(said), "")
+}
+
+fn kept(c: proc.command) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    var child = try await proc.start(c)
+    errdefer await proc.stop(move child)
+    var pieces = vec.new[proc.piece]()
+    while true {
+        match move await proc.read(mut child) {
+            some(p) => { push(mut pieces, move p) },
+            none => { break },
+        }
+    }
+    _ = await proc.wait(move child)
+    joined(pieces)
+}
+
+// The same by `run`.
+fn went(c: proc.command) -> string needs { suspend, io.proc, alloc } {
+    match move catch await proc.run(c) {
+        ok(f) => "{unwrap_or(string.from_bytes(copy f.out), "")}|{unwrap_or(string.from_bytes(copy f.error), "")}|{f.ending}",
+        err(e) => "{e}",
+    }
+}
+
+test "a command that is made up" {
+    proc.pretend(build(), sec(5), gives(exited(2), "all of it", "and more"))
+    let start = clock.now()
+    assert await went(build()) == "all of it|and more|exited(2)"
+    assert clock.now() - start == 5_000_000_000
+    assert await heard(build()) == "all of it|and more|exited(2)"
+    assert clock.now() - start == 10_000_000_000
+}
+
+test "pieces that are kept" {
+    proc.pretend(build(), ms(1), gives(exited(0), "all of it", "and more"))
+    let said = await kept(build()) catch _ { "" }
+    assert said == "all of it"
+}
+
+test "only an equal command is that one" {
+    proc.pretend(build(), ms(1), gives(killed_by(9), "", ""))
+    var c = build()
+    assert await went(c) == "||killed_by(9)"
+    push(mut c.args, "all")
+    assert await went(c) == "not_found"
+    c = build()
+    c.dir = some("/")
+    assert await went(c) == "not_found"
+    c = build()
+    c.clean = true
+    assert await went(c) == "not_found"
+    c = build()
+    push(mut c.stdin, 0)
+    assert await went(c) == "not_found"
+    c = build()
+    c.stderr = nothing
+    assert await went(c) == "not_found"
+    c = build()
+    c.most -= 1
+    assert await went(c) == "not_found"
+    c = build()
+    insert(mut c.env, "A", "1")
+    insert(mut c.env, "B", "2")
+    assert await went(c) == "not_found"
+    var same = build()
+    insert(mut same.env, "B", "2")
+    insert(mut same.env, "A", "1")
+    proc.pretend(same, ms(1), gives(exited(1), "", ""))
+    assert await went(c) == "||exited(1)"
+}
+
+test "the last one counts" {
+    proc.pretend(build(), ms(1), gives(exited(1), "", ""))
+    proc.pretend(build(), ms(1), gives(exited(2), "", ""))
+    assert await went(build()) == "||exited(2)"
+}
+
+test "what does not go through a pipe is not seen, and no more than `most`" {
+    var c = build()
+    c.stdout = inherit
+    proc.pretend(c, sec(1), gives(exited(0), "out", "error"))
+    assert await went(c) == "|error|exited(0)"
+    c.most = 5
+    proc.pretend(c, sec(1), gives(exited(0), "out", "error"))
+    assert await went(c) == "|error|exited(0)"
+    c.most = 4
+    proc.pretend(c, sec(1), gives(exited(0), "out", "error"))
+    let start = clock.now()
+    assert await went(c) == "too_much"
+    assert clock.now() == start
+    assert await heard(c) == "|error|exited(0)"
+}
+
+test "what no system can be told" {
+    var c = proc.command("a\u{0}", [])
+    proc.pretend(c, ms(1), gives(exited(0), "", ""))
+    assert await went(c) == "bad_text"
+    c = build()
+    insert(mut c.env, "", "x")
+    assert await went(c) == "bad_text"
+}
+
+// How long it takes until each is called back, in all.
+fn called_back() -> i64 fails proc_err needs { suspend, io.proc, io.clock, alloc } {
+    let start = clock.now()
+    await nursery n within sec(1) { _ = try await proc.run(build()) } catch _ { }
+    let other = try await proc.start(build())
+    await nursery n within sec(1) { _ = await proc.wait(move other) } catch _ { }
+    var child = try await proc.start(build())
+    errdefer await proc.stop(move child)
+    await nursery n within sec(1) {
+        while is_some(await proc.read(mut child)) { }
+    } catch _ { }
+    // What was read before is gone, and the child goes on.
+    let more = is_some(await proc.read(mut child))
+    _ = await proc.wait(move child)
+    if more { 0 } else { clock.now() - start }
+}
+
+test "called back in time" {
+    proc.pretend(build(), sec(60), gives(exited(0), "early", ""))
+    let time = await called_back() catch _ { 0 }
+    assert time == 62_000_000_000
+}

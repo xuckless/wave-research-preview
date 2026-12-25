@@ -1,9 +1,29 @@
 // What the library calls `a.b` takes no name `b` from a program.
+import proc
 import rand
 
 type repeatable = struct { times: i64 } derives eq, show
+type command = struct { child: child, out: i64 } derives eq, show
+type child = enum { exited(i64), pipe, unborn } derives eq, show
+// A variable that has fields, one of which is called as the type of a module is.
+type parts = struct { ending: child } derives eq, show
 
 fn again(r: repeatable) -> repeatable needs {} { repeatable(times: r.times + 1) }
+
+fn age(c: child) -> i64 needs {} {
+    match c {
+        exited(n) => n,
+        child.pipe => -1,
+        unborn => 0,
+    }
+}
+
+fn code(e: proc.ending) -> i64 needs {} {
+    match e {
+        proc.ending.exited(n) => n,
+        killed_by(n) => 100 + n,
+    }
+}
 
 test "both are there" {
     var r: rand.repeatable = rand.repeatable(7)
@@ -18,4 +38,24 @@ test "a type of a module between brackets" {
     var dice = vec.new[option[rand.repeatable]]()
     push(mut dice, some(rand.repeatable(1)))
     assert len(naps) + len(dice) == 2
+}
+
+test "a command, a child and an exited of one's own" {
+    let c = command(child: exited(3), out: 1)
+    assert age(c.child) + age(child.pipe) == 2
+    let e = exited(4)
+    assert age(e) == 4
+    assert "{c}" == "command(child: exited(3), out: 1)"
+    var real = proc.command("true", [])
+    real.stdout = inherit
+    real.stderr = pipe
+    assert real.stdout == proc.stream.inherit and real.stderr == proc.stream.pipe
+    assert code(exited(5)) == 5 and code(proc.ending.killed_by(9)) == 109
+    let whole = proc.ending.exited(6)
+    assert code(whole) == 6
+}
+
+test "a variable hides the module" {
+    let proc = parts(ending: exited(1))
+    assert proc.ending == exited(1)
 }

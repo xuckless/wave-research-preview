@@ -1,2 +1,2 @@
-// E0001 nothing in 0.2 starts another program
-fn f() needs { io.proc } { }
+// E0001 nothing in 0.2 holds a lock
+fn f() needs { lock } { }

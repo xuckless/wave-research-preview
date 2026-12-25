@@ -1,0 +1,46 @@
+both outputs and a code: exited(3), out 3, error 5: out|error
+arguments are no shell's: exited(0), out 11, error 0: a b,$HOME;*|
+killed: killed_by(9), out 0, error 0: |
+nobody: not_found
+nobody at a path: not_found
+no name: not_found
+nobody but in this folder: not_found
+named with its folder: exited(0), out 5, error 0: here|
+a folder: denied
+no program: denied
+a zero byte: bad_text
+input: exited(0), out 5, error 0: given|
+much input: exited(0), out 9, error 0: 1000000|
+input that nobody wants: exited(4), out 0, error 0: |
+both ways at once: true and 300000
+a folder and variables: exited(0), out 6, error 0: /
+1 2|
+nothing but those: exited(0), out 4, error 0: 1 2|
+no folder: no_directory
+a file as a folder: no_directory
+no such variable: bad_text
+one output less: exited(0), out 0, error 6: |error
+said before
+out
+ours: exited(0), out 0, error 0: |
+nothing else is open: exited(0), out 0, error 0: |
+nothing is ignored: killed_by(13), out 0, error 0: |
+at most 9: too_much
+at most 10: exited(0), out 5, error 5: 12345|67890
+at most 11: exited(0), out 5, error 5: 12345|67890
+at most 0: too_much
+without end: too_much
+soon: true
+a grandchild has the pipe: exited(6), out 5, error 0: done|
+without waiting: true
+pieces: [a]<b>[c] exited(2)
+closed, and lives on: exited(6)
+nobody reads: exited(7)
+start: not_found
+stopped soon: true
+run: timed_out
+wait: timed_out
+read: timed_out
+then late
+and exited(0), in time: true
+12 at once

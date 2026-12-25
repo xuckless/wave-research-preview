@@ -199,6 +199,8 @@ pub struct Program {
     pub across: bool,
     /// Whether its tasks may wait for what is outside of it: a socket, a file, or C that waits.
     pub io: bool,
+    /// Whether it calls anything of `proc`.
+    pub proc: bool,
 }
 
 impl Pat {

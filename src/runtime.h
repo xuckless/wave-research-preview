@@ -87,6 +87,11 @@ static void wave_last_words(void) {
 #define COUNT_DOWN(n) (--*(n))
 #endif
 
+#ifdef WAVE_PROC
+/// A trap leaves no child behind. See proc.h.
+static void wave_children_end(void);
+
+#endif
 COLD static void wave_trap(wave_at at, const char *message, ...) {
   wave_last_words();
   fflush(stdout);
@@ -97,6 +102,9 @@ COLD static void wave_trap(wave_at at, const char *message, ...) {
   vfprintf(stderr, message, parts);
   va_end(parts);
   fputc('\n', stderr);
+#ifdef WAVE_PROC
+  wave_children_end();
+#endif
   _Exit(TRAPPED);
 }
 
@@ -1621,11 +1629,17 @@ static void wave_fault(int which, siginfo_t *info, void *context) {
     int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", wave_file, (unsigned)(f->at >> 32), (unsigned)f->at, f->name)
               : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
     (void)!write(2, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
+#ifdef WAVE_PROC
+    wave_children_end();
+#endif
     _Exit(TRAPPED);
   }
   signal(which, SIG_DFL);
 }
 
+#ifdef WAVE_PROC
+static void wave_forget_roles(void);
+#endif
 static struct { int count; char **args; int (*run)(int, char **); int code; } wave_start;
 
 static void *wave_thread(void *unused) {
@@ -1696,6 +1710,9 @@ static int wave_try(const wave_case *cases, int count) {
     if (!child) {
       bool held = cases[i].run(1);
       wave_forget_files();
+#ifdef WAVE_PROC
+      wave_forget_roles();
+#endif
       wave_thread_over();
       if (wave_live) fprintf(stderr, "%lld allocations were never freed\n", (long long)wave_live);
       _Exit(wave_live ? LEAKED : held ? 0 : 1);

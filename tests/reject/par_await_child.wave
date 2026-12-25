@@ -1,0 +1,5 @@
+// E0710 several items would read one child at the same time, on several threads
+import proc
+fn run(c: mut proc.child, pieces: atomic[i64]) needs { par, suspend, alloc } {
+    await par for _ in 0..3 { if is_some(await proc.read(mut c)) { _ = add(pieces, 1) } }
+}

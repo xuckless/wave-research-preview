@@ -1,0 +1,37 @@
+// Children that say nothing for a second, each in another state. `tests/net.py` sees that waiting for them costs no time of
+// the processor.
+import proc
+import term
+
+fn sh(script: str) -> proc.command needs { alloc } { proc.command("sh", ["-c", "{script}"]) }
+
+fn listened(c: proc.command) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    var child = try await proc.start(c)
+    errdefer await proc.stop(move child)
+    var count = 0
+    while true {
+        match move await proc.read(mut child) {
+            some(out(b)) => { count += len(b) },
+            some(error(b)) => { count += len(b) },
+            none => { break },
+        }
+    }
+    let how = await proc.wait(move child)
+    "{count}, {how}"
+}
+
+fn main() needs { suspend, io, alloc } {
+    let written = await listened(sh("echo once; sleep 1; exit 5")) catch e { "{e}" }
+    term.print("has written: {written}")
+    let closed = await listened(sh("exec >&-; sleep 1; exit 6")) catch e { "{e}" }
+    term.print("has closed an output: {closed}")
+    var early = sh("exec <&-; sleep 1; exit 7")
+    let much = repeat("0123456789", 100_000)
+    append(mut early.stdin, bytes(much))
+    let deaf = await listened(early) catch e { "{e}" }
+    term.print("wants no input: {deaf}")
+    let whole = await proc.run(sh("echo once; exec >&- 2>&-; sleep 1; exit 8")) catch e { return term.print("{e}") }
+    term.print("by `run`: {len(whole.out)}, {whole.ending}")
+    term.print("over")
+    _ = term.read_line()
+}

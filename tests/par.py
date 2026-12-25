@@ -38,6 +38,8 @@ ROWS = {
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
     "tasks/par_files": ([], "7 of 7 have one\n", ""),
     "tasks/cut_reads": ([], "12 cut, 0 late, some read whole: true\n", ""),
+    "net/crowd": ([], "." * 200 + "\n200 right\n60 ended elsewhere\nover\n", ""),
+    "net/crowd few": ([], "." * 200 + "\n200 right\nfiles ran out\n60 ended elsewhere\nover\n", ""),
     # Which tasks are where depends on the machine, so only the start is compared.
     "tasks/par_across stuck": (["stuck"], "", "trap: deadlock: no task can go on, and nothing is left that could wake one"),
     "tasks/par_across trap": (["trap"], "", "trap: 7 / 0 divides by zero\n"),
@@ -47,7 +49,7 @@ ROWS = {
     "run/par_traps deep": (["deep"], "begun\n", "trap: the stack is full: 10000 calls deep, in `deeper`\n"),
 }
 # How many files a program may have open.
-FILES = {"tasks/par_files": 16}
+FILES = {"tasks/par_files": 16, "net/crowd few": 64}
 RUN = "l->run(l, from, l->count - from < run ? l->count : from + run);"
 TAKE = "int64_t from = atomic_fetch_add(&l->next, run);"
 # Where threads that have tasks meet.
@@ -85,7 +87,7 @@ def built(folder, name, how, mistake=None):
 
 
 def ran(program, args, files=None):
-    p = subprocess.run([*(["sh", "-c", f'ulimit -n {files} && exec "$0" "$@"'] if files else []), program, *args], capture_output=True, text=True, timeout=20, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
+    p = subprocess.run([*(["sh", "-c", f'ulimit -n {files} && exec "$0" "$@"'] if files else []), program, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
     return p.returncode, p.stdout, p.stderr
 
 
@@ -166,6 +168,8 @@ MISTAKES = [
     ("the caller does not wait for other threads", "if (f->waits || !f->of->parts) return DONE;", "return DONE;", "address,undefined", "tasks/par_across"),
     ("a channel is freed while it is emptied", " && !c->emptied; }", "; }", "address,undefined", "tasks/par_across"),
     ("a receiver goes on before its item is there", "wave_item_move(c, w->into, item, w->who->id), wave_serve(&c->receivers, HAPPENED);", "wave_serve(&c->receivers, HAPPENED), usleep(20), wave_item_move(c, w->into, item, w->who->id);", "address,undefined", "tasks/par_across"),
+    ("what children say is read into one place", "static WAVE_OWN uint8_t piece[READS];", "static uint8_t piece[READS];", "thread", "net/crowd"),
+    ("the list of all children has no lock", "  int status = 0;\n  pthread_mutex_lock(&wave_children.lock);\n", "  int status = 0;\n", "thread", "net/crowd"),
     ("the failure of an item on another thread is not told", "    wave_send(p->home, &p->failed);\n", "", "address,undefined", "tasks/par_across"),
 ]
 

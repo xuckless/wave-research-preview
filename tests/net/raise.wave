@@ -1,0 +1,33 @@
+// What stops a program that starts others, by its argument, and leaves none of them.
+import proc
+import term
+
+fn sleeper() -> proc.command needs { alloc } { proc.command("sh", ["-c", "echo $$; exec sleep 30"]) }
+
+// Says the number of a child, which goes on.
+fn known(c: mut proc.child) needs { suspend, io.term, alloc } {
+    match move await proc.read(mut c) {
+        some(out(b)) => { term.print(trim(unwrap_or(string.from_bytes(b), "?"))) },
+        some(error(_)) => { },
+        none => { },
+    }
+}
+
+fn deeper(n: i64) -> i64 needs {} { if n < 0 { 0 } else { 1 + deeper(n + 1) } }
+
+fn raise(how: str) fails proc_err needs { suspend, io.proc, io.term, alloc } {
+    var c = sleeper()
+    if how == "most" { c.most = -1 }
+    var one = try await proc.start(c)
+    defer await proc.stop(move one)
+    var two = try await proc.start(sleeper())
+    defer await proc.stop(move two)
+    await known(mut one)
+    await known(mut two)
+    if how == "trap" { term.print("{1 / (len(how) - 4)}") }
+    if how == "calls" { term.print("{deeper(0)}") }
+}
+
+fn main(args: vec[string]) needs { suspend, io, alloc } {
+    await raise(args[1]) catch e { term.print("{e}") }
+}

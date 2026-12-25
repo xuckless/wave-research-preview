@@ -12,6 +12,15 @@ type listener = linear struct { }
 type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, too_much, io_failed(i64) } derives eq, show
 type env_err = enum { not_text } derives eq, show
 type rand.repeatable = struct { }
+// `env` is added to our own variables, or to none if `clean`. `most` is how many bytes of both
+// outputs together `run` takes.
+type proc.command = struct { pub program: string, pub args: vec[string], pub dir: option[string], pub clean: bool, pub env: map[string, string], pub stdin: vec[u8], pub stdout: proc.stream, pub stderr: proc.stream, pub most: i64 }
+type proc.stream = copy enum { nothing, inherit, pipe } derives eq, show
+type proc.ending = copy enum { exited(i64), killed_by(i64) } derives eq, show
+type proc.piece = enum { out(vec[u8]), error(vec[u8]) } derives eq, show
+type proc.finished = struct { pub ending: proc.ending, pub out: vec[u8], pub error: vec[u8] } derives eq, show
+type proc_err = enum { not_found, denied, no_directory, bad_text, exhausted, too_much, io_failed(i64) } derives eq, show
+type proc.child = linear struct { }
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
 type channel[t: any] = struct { pub tx: sender[t], pub rx: receiver[t] }
@@ -214,6 +223,22 @@ interface env {
     fn get(name: str) -> option[string] fails env_err needs { io.env, alloc }
     // Only the block of a `test` calls it. A test begins without any variable.
     fn pretend(name: str, value: str) needs { io.env, alloc }
+}
+interface proc {
+    // No shell reads the arguments. Both outputs are a `pipe`, `most` is 64 MiB, and all else is empty.
+    fn command(program: str, args: slice[string]) -> proc.command needs { alloc }
+    // Gives it its `stdin`, and takes both outputs until it has ended. One byte more than `most` ends it: `too_much`.
+    fn run(c: proc.command) -> proc.finished fails proc_err needs { suspend, io.proc, alloc }
+    fn start(c: proc.command) -> proc.child fails proc_err needs { suspend, io.proc, alloc }
+    // Waits for the next that it says. Nothing once it has ended and all was read.
+    fn read(c: mut proc.child) -> option[proc.piece] needs { suspend, alloc }
+    // What nobody has read is lost.
+    fn wait(c: move proc.child) -> proc.ending needs { suspend }
+    // Kills it, and waits until it is gone.
+    fn stop(c: move proc.child) needs { suspend }
+    // Only the block of a `test` calls it. An equal command then says `gives.out` and `gives.error` at once, and ends after
+    // `takes`. In a test there is no other program.
+    fn pretend(c: proc.command, takes: clock.duration, gives: proc.finished) needs { io.proc, alloc }
 }
 interface net {
     // An address is a host and a port: `example.com:443`, `127.0.0.1:80`, `[::1]:80`. A listener on port 0 gets a free one.

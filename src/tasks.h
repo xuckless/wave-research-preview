@@ -88,13 +88,19 @@ typedef struct wave_channel wave_channel;
 /// What a task can wait for, and how a cancelled one gets out of it. A nursery's tasks must end first.
 #ifdef WAVE_NET
 /// LEAVES_LINE: only a call that no helper thread has begun yet. ASKS: the driver is asked, and its answer is waited for.
+typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH,
+#ifdef WAVE_ACROSS
+  IN_PARTS,
+#endif
+#ifdef WAVE_PROC
+  IN_START, IN_PIECE, IN_END, IN_STOP, IN_RUN,
+#endif
+} wave_wait_kind;
 #ifdef WAVE_ACROSS
 /// TELLS: the other threads of a loop are told, and it waits until they have ended.
-typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_PARTS, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS, TELLS } cancel; } wave_waits[] = {
   [IN_PARTS] = {"an `await par for` for its items on other threads", TELLS},
 #else
-typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS } cancel; } wave_waits[] = {
 #endif
   [IN_C] = {"a call into C", LEAVES_LINE},
@@ -106,6 +112,13 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS,
   [IN_READ_ALL] = {"`net.read_all`", ASKS},
   [IN_WRITE] = {"`net.write`", ASKS},
   [IN_FINISH] = {"`net.finish`", ASKS},
+#ifdef WAVE_PROC
+  [IN_START] = {"`proc.start`", ASKS},
+  [IN_PIECE] = {"`proc.read`", ASKS},
+  [IN_END] = {"`proc.wait`", ASKS},
+  [IN_STOP] = {"`proc.stop`", ASKS},
+  [IN_RUN] = {"`proc.run`", ASKS},
+#endif
 #else
 typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS } cancel; } wave_waits[] = {
