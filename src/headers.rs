@@ -98,8 +98,8 @@ fn in_c(name: &str) -> &str {
     name.strip_suffix('_').filter(|n| KEYWORDS.contains(n) || crate::types::is_builtin(n)).unwrap_or(name)
 }
 
-/// Compares every extern, every extern struct and every constant with a number of C. Gives what the linker
-/// calls each function.
+/// Compares every extern, every extern struct and every constant with a number of C. Gives what the linker calls each
+/// function.
 pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
     let items = || w.source.parts.iter().flat_map(|p| &p.file.items);
     let externs: Vec<(&Sig, &FnDef)> = items().filter_map(|i| if let ItemKind::ExternC(_, f) = &i.kind { Some((&*w.fns[&w.function_key(&f.head.name)], f)) } else { None }).collect();
@@ -190,6 +190,9 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
     }
     // There is no code as long as anything is wrong.
     let (mut symbols, written) = (HashMap::new(), if diags.is_empty() && differ.is_empty() { &*externs } else { &[] });
+    if let Some((line, why)) = differ.iter().next().filter(|_| diags.is_empty()) {
+        return Err(std::io::Error::other(format!("a question about the headers was refused, which is a mistake in `wave`: {line}: {why}")));
+    }
     for (i, (_, f)) in written.iter().enumerate() {
         match symbol(&code, i) {
             Some(name) => drop(symbols.insert(f.head.name.text.clone(), name)),
@@ -232,6 +235,9 @@ fn clang(text: &str, how: &[&str], c: Option<&C>) -> std::io::Result<(String, Re
         } else if let (Some((_, note)), Some(line)) = (of(": note: "), last) {
             refused.get_mut(&line).unwrap().push_str(&format!("\n{note}"));
         }
+    }
+    if !out.status.success() && refused.is_empty() {
+        return Err(std::io::Error::other(format!("it could not read the headers of C: {}", String::from_utf8_lossy(&out.stderr))));
     }
     Ok((String::from_utf8_lossy(&out.stdout).into_owned(), refused))
 }
