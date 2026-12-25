@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Times each kernel by the processor time of a whole process: Wave through `wave build`, and C with the same Clang flags.
 Nine runs of each in turn, median. `alone` leaves out what the same program takes for no rounds, which is to make the
-numbers or the text, and stands with the middle half of its nine ratios.
+numbers or the text, and stands with the middle half of its nine ratios. `scalar` is the same for C without vector code, so a row in which it is large
+compares vectors with vectors.
 
     cargo build && python3 experiments/backend/run.py [KERNEL...]
 """
@@ -19,9 +20,10 @@ ROWS = [("sum", "sum", 2000), ("sum_library", "sum", 2000), ("add", "add", 40000
         ("text_pieces", "text", 50), ("calc", "calc", 500)]
 
 with tempfile.TemporaryDirectory() as folder:
-    wave, c = f"{folder}/wave", f"{folder}/c"
+    wave, c, scalar = f"{folder}/wave", f"{folder}/c", f"{folder}/scalar"
     subprocess.run([HERE.parent.parent / "target/debug/wave", "build", HERE / "kernels.wave", "-o", wave], check=True)
-    subprocess.run(["clang", *FLAGS, HERE / "kernels.c", "-o", c], check=True)
+    for out, more in ((c, []), (scalar, ["-fno-vectorize", "-fno-slp-vectorize"])):
+        subprocess.run(["clang", *FLAGS, *more, HERE / "kernels.c", "-o", out], check=True)
 
     def once(*command):
         # `ulimit` stops a run that hangs, and the shell gives way to the program.
@@ -34,14 +36,14 @@ with tempfile.TemporaryDirectory() as folder:
         return (used.ru_utime + used.ru_stime) * 1000, [float(n) for n in out.split()]
 
     print(f"load {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores")
-    print(f"{'Wave':13} {'C':6} {'rounds':>7} {'Wave ms':>9} {'C ms':>9} {'ratio':>6} {'alone':>6}  middle half")
+    print(f"{'Wave':13} {'C':6} {'rounds':>7} {'Wave ms':>9} {'C ms':>9} {'ratio':>6} {'alone':>6}  {'middle half':12}  {'scalar':>6}")
     for ours, theirs, rounds in ROWS:
         if sys.argv[1:] and ours not in sys.argv[1:]:
             continue
-        runs = [[once(program, kernel, str(n)) for program, kernel in ((wave, ours), (c, theirs)) for n in (rounds, 0)] for _ in range(9)]
-        x, x0, y, y0 = (statistics.median(run[i][0] for run in runs) for i in range(4))
-        low, _, high = statistics.quantiles(((a[0] - x0) / (b[0] - y0) for a, _, b, _ in runs), n=4)
+        runs = [[once(program, kernel, str(n)) for program, kernel in ((wave, ours), (c, theirs), (scalar, theirs)) for n in (rounds, 0)] for _ in range(9)]
+        x, x0, y, y0, z, z0 = (statistics.median(run[i][0] for run in runs) for i in range(6))
+        low, _, high = statistics.quantiles(((a[0] - x0) / (b[0] - y0) for a, _, b, *_ in runs), n=4)
         (whole, part), (c_whole, c_part) = runs[0][0][1], runs[0][2][1]
         same = whole == c_whole and abs(part - c_part) <= 1e-9 * abs(c_part)
-        print(f"{ours:13} {theirs:6} {rounds:7} {x:9.1f} {y:9.1f} {x / y:6.2f} {(x - x0) / (y - y0):6.2f}  {low:.2f} to {high:.2f}{'' if same else f'  results differ: {whole} {part} and {c_whole} {c_part}'}", flush=True)
+        print(f"{ours:13} {theirs:6} {rounds:7} {x:9.1f} {y:9.1f} {x / y:6.2f} {(x - x0) / (y - y0):6.2f}  {low:.2f} to {high:.2f}  {(z - z0) / (y - y0):6.2f}{'' if same else f'  results differ: {whole} {part} and {c_whole} {c_part}'}", flush=True)
     print(f"load {os.getloadavg()[0]:.1f}")
