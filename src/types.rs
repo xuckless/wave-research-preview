@@ -882,7 +882,9 @@ impl World {
                 },
             },
             interface => {
-                let built = name == "dyn" && args[0].is(interface);
+                // A call through a table takes its frame from the heap.
+                let boxes = |s: &Rc<Sig>| ["suspend", "alloc"].map(|e| s.needs.iter().any(|n| n == e)) == [true, false];
+                let built = name == "dyn" && args[0].is(interface) && !self.interfaces[interface].iter().any(boxes);
                 built || self.impls.iter().zip(&self.targets).any(|(i, (of, target))| i.0 == interface && i.1 == name && self.is_a(ty, target, of, generics))
             }
         }

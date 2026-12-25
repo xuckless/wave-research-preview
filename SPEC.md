@@ -483,12 +483,35 @@ fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
 
 ### Tasks and frames
 
-- A callee's frame is embedded in its caller's, so `await` allocates nothing. A recursive one, or one through `fnptr` or `dyn`, has no fixed size and is written `await box f()`. A chain of those has the same limit on its depth as other recursion.
+- A callee's frame is embedded in its caller's, so `await f()` of a named function never takes it from the heap. A recursive one, or one through `fnptr` or `dyn`, has no fixed size and is written `await box f()`, which needs `alloc`. A chain of those has the same limit on its depth as other recursion.
 - The body of a `for` over an `iter fn`, or of a `with` on an `access fn`, may not wait if that function recurses without `await box`, because the frames under the body have no fixed size. This is `E0703`.
-- Several tasks may run one closure at once, each in a frame of its own.
+- Several tasks may run one closure at once, each in a frame of its own. "Frames of given functions" says where those lie.
 - A frame is its own live locals plus the largest callee frame, not the sum: callees that never overlap share space.
 - Frames never move. A heap nursery grows by adding segments, and uses the memory of finished tasks again.
 - `facts` lists each function's states and frame size, and warns above 4 KB.
+
+### Frames of given functions
+
+Whoever makes a function value, by writing a closure or by naming a function right in a call, lends it room for the frame of one call. Handing it down and calling it any number of times, one after the other, never touches the heap. A frame comes from the heap when there is no such room, or while it is in use, and a signature then says `alloc`.
+
+- **No room.** An `fnptr` in a variable, or a name that is not itself the argument, such as `if b { f } else { g }`, has no room. Neither has one in a call with `box`. To pass it on as a `fn` that may pause, the type it goes to says `alloc`. Where that type leaves its effects open, whoever passes it needs `alloc`.
+- **In use by a task.** A call that needs `alloc` for itself may start tasks. So a `fn` that may pause says `alloc` in its type if a closure takes it along into such a call or into a `spawn`, or if it goes into one such call twice.
+- **In use further out.** `f(g)` needs `alloc` where both may pause and `g` may lead back to `f`: when `g` is itself a parameter or takes along a function that may pause. A function that `g` takes along says `alloc` in its type.
+- A `fn` with an open type does what its caller lets it do, so `needs { await f }` covers its frame. A `mut fn` or `move fn` runs once at a time, so only the first of these rules concerns it.
+- A `dyn[shape]` stands for a type parameter bound by `shape` only if every method there with `suspend` also says `alloc`.
+
+```lang
+fn each(n: i64, f: fn(i64)) needs { await f } { for i in 0..n { await f(i) } }
+
+fn at_once(f: fn(i64) needs { suspend, alloc }) needs { suspend, alloc } {
+    await nursery n {
+        spawn(n, fn() { await each(3, f) })
+        await f(9)
+    }
+}
+```
+
+This is about frames. The runtime keeps its timers, and the operations of the system that are under way, in lists of its own that may grow without an `alloc` in any signature.
 
 ### Nurseries
 
@@ -1430,6 +1453,7 @@ Each of these was accepted and is refused now.
 | An extern whose `requires` names the length of a slice and asks for none, such as `len(p) >= 0` | C read past the slice | `E0802` |
 | A clause that is true for every value of its types | It looked like a promise and was none | `E0601` |
 | `catch e { }` | A failure was lost in silence | `E0115` |
+| A function value that waits, called by several tasks at once, called again by what it is given, kept in a variable, or a method of a `dyn` behind a type parameter | A frame came from the heap and no signature said `alloc` | `E0502`, `E0503`, `E0113` |
 | A given function `f` handed on to a parameter whose type says less than `needs { f }` or `fails f`, such as `fn(i64) needs {}` | A function with `needs {}` did io, a pause stood where none was allowed, and a failure stopped the interpreter | `E0503`, `E0122` |
 | A variable that holds a function, lent as `mut` to a parameter whose type allows more | The callee put a function there that does more than the variable's type says | `E0110` |
 | A function that does more than its type says, given back by `return`, chosen by `if` or `match`, or named by a `let` with a type | The same | `E0503`, `E0122` |

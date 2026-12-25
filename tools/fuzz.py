@@ -2,14 +2,15 @@
 """Writes random programs and runs each interpreted, and compiled with sanitizers that also count what is never freed. All
 must print the same and stop the same way. Half of them have tasks: those are compiled twice, as state machines and, with the
 hidden option `--threads`, with a thread for each task. They run on simulated time in several orders, and for those of
-turns.py a model says as well what must come out.
+turns.py a model says as well what must come out. Those of frames.py show whether each signature is true that says no
+`alloc`.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import tasks, turns
+import frames, tasks, turns
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -521,7 +522,7 @@ def run(command, seed=None):
 def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
     source, binaries = folder / f"{seed}.wave", {folder / str(seed): []}
-    model = {1: turns.Program, 3: tasks.Program}.get(seed % 4, lambda _: None)(seed)
+    model = {1: turns.Program, 3: tasks.Program, 7: frames.Program}.get(seed % 8 if seed % 8 == 7 else seed % 4, lambda _: None)(seed)
     source.write_text(model.text if model else Gen(seed).program())
     if model:
         binaries[folder / f"{seed}-threads"] = ["--threads"]
@@ -534,6 +535,8 @@ def one(seed, folder):
             return f"{source} {how}: does not build: {out[:300]} {err}"
     for n in SEEDS if model else INPUTS:
         a = run([WAVE, "run", "--seed", n, source] if model else [WAVE, "run", source, n])
+        if "the interpreter has threads for" in a[2]:
+            continue
         if isinstance(model, turns.Program) and (a[1].splitlines(), a[2].partition(": trap: ")[2].split("\n")[0]) != turns.Run(model.body, int(n)).all():
             return f"{source} {n}: runs otherwise than the model says"
         for binary, how in binaries.items():

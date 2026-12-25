@@ -254,8 +254,8 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                     s.uses.push((name.clone(), None));
                     s.unknown.push(format!("`{name}`"));
                 }
-                ExKind::Call { callee, types, wait, .. } => {
-                    if *wait == Wait::Boxed {
+                ExKind::Call { callee, types, wait, heap, .. } => {
+                    if *wait == Wait::Boxed || *heap {
                         alloc();
                     }
                     let types: Vec<Ty> = types.iter().map(|t| t.with(&s.types)).collect();

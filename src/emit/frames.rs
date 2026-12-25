@@ -46,8 +46,9 @@ pub(super) enum Reached {
     Here(String),
     /// By its name, with a frame of its own.
     Boxed(String),
-    /// Through a value of this C type: its code, what it captured, and room that was lent for its frame.
-    Value { c: String, code: String, env: String, room: String },
+    /// Through a value of this C type: its code, what it captured, and room that was lent for its frame. `told` says in C
+    /// whether a signature allows for a frame from the heap.
+    Value { c: String, code: String, env: String, room: String, told: String },
 }
 
 /// What a `yield` leads to, or what a library function gives its elements to.
@@ -56,8 +57,8 @@ pub(super) enum Given {
     Plain(String),
     /// A block that waits: its name, and what it refers to.
     Block { name: String, env: Option<String> },
-    /// A function value that waits, as an argument.
-    Value(String, Ty),
+    /// A function value that waits, as an argument, and `told` as in `Reached::Value`.
+    Value(String, Ty, String),
 }
 
 /// What a function value is made from: a function, with a first argument of its own, or a value of another type in `f`.
@@ -137,13 +138,13 @@ impl<'a> Emit<'a> {
             Reached::Here(_) if block.is_some() => (format!("{room}.call."), None),
             Reached::Here(_) => (format!("{room}."), None),
             Reached::Boxed(_) | Reached::Value { .. } => {
-                let (c, code, lent) = match &to {
-                    Reached::Value { c, code, room, .. } => (c.clone(), code.clone(), room.clone()),
-                    Reached::Boxed(name) | Reached::Here(name) => (name.clone(), format!("&code${name}"), "0".into()),
+                let (c, code, lent, told) = match &to {
+                    Reached::Value { c, code, room, told, .. } => (c.clone(), code.clone(), room.clone(), told.clone()),
+                    Reached::Boxed(name) | Reached::Here(name) => (name.clone(), format!("&code${name}"), "0".into(), "true".into()),
                 };
                 let name = self.name("called");
                 let declared = self.declare(&format!("{c}_frame *"), &name);
-                self.line(format!("{declared} = wave_box_open(t, {code}, {lent});"));
+                self.line(format!("{declared} = wave_box_open(t, {code}, {lent}, {told});"));
                 (format!("{name}->"), Some(name))
             }
         };
@@ -210,9 +211,9 @@ impl<'a> Emit<'a> {
                 first = Self::block_start(&place, name, env.clone());
                 cx.lend_to(&format!("(&{place})"), element);
             }
-            Given::Value(f, ty) => {
+            Given::Value(f, ty, told) => {
                 let Ty::Fn(of) = ty else { unreachable!("a function") };
-                let to = cx.through(f, ty);
+                let to = cx.through(f, ty, told.clone());
                 cx.awaited(to, &Signature::of_type(of), &[element.to_string()], Given::Plain(String::new()));
             }
             Given::Plain(_) => unreachable!("done above"),
@@ -221,12 +222,25 @@ impl<'a> Emit<'a> {
     }
 
     /// The function behind a value of type `ty`.
-    pub(super) fn through(&mut self, value: &str, ty: &Ty) -> Reached {
+    pub(super) fn through(&mut self, value: &str, ty: &Ty, told: String) -> Reached {
         let c = self.c(ty);
         match ty {
-            Ty::Fn(f) if f.pointer => Reached::Value { c, code: value.into(), env: "0".into(), room: "0".into() },
-            _ => Reached::Value { c, code: format!("{value}.code"), env: format!("{value}.env"), room: format!("{value}.room") },
+            Ty::Fn(f) if f.pointer => Reached::Value { c, code: value.into(), env: "0".into(), room: "0".into(), told },
+            _ => Reached::Value { c, code: format!("{value}.code"), env: format!("{value}.env"), room: format!("{value}.room"), told },
         }
+    }
+
+    /// Whether what the checker knows of the function `e` says that its frame may come from the heap. What an open type
+    /// stands for is the caller's to say, so there it is enough that anything in the program does.
+    pub(super) fn told(&self, e: &Ex) -> String {
+        let alloc = |needs: &[String]| needs.iter().any(|n| n == "alloc");
+        e.origins().iter().any(|o| match (&o.ty, &o.kind) {
+            (_, ExKind::Closure { .. }) => false,
+            // Only one that is named right in the call has room.
+            (_, ExKind::FnName(_)) => !matches!(e.kind, ExKind::FnName(_)),
+            (Ty::Fn(f), _) => f.needs.as_ref().map_or_else(|| !self.p.tests.is_empty() || self.p.fns.iter().any(|f| alloc(&f.sig.needs)), |n| f.pointer || alloc(n)),
+            _ => false,
+        }).to_string()
     }
 
     /// The first fields of a frame that is started like any function: parameters by their number, and the result.

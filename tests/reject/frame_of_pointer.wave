@@ -1,0 +1,8 @@
+// E0503 only a function that is named in the call has room for its frame
+import clock
+fn nap(x: i64) needs { suspend, io.clock } { await clock.sleep(ms(x)) }
+fn hit(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock } { await f(1) }
+fn go() needs { suspend, io.clock } {
+    let f = nap
+    await hit(f)
+}

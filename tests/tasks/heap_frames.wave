@@ -1,0 +1,39 @@
+// Every way in which a function that is given takes its frame from the heap, with the `alloc` that tells of it.
+import clock
+import term
+
+fn nap(x: i64) needs { suspend, io, alloc } {
+    await clock.sleep(ms(x))
+    term.print("nap {x}")
+}
+fn hit(f: fn(i64) needs { suspend, io, alloc }, x: i64) needs { suspend, io, alloc } { await f(x) }
+fn open(f: fn(i64), x: i64) needs { await f } { await f(x) }
+fn tasks(f: fn(i64), g: fn(i64)) needs { suspend, alloc, await f, await g } {
+    await nursery n {
+        spawn(n, fn() { await open(f, 1) })
+        spawn(n, fn() { await open(g, 2) })
+        await f(3)
+    }
+}
+fn again(f: fn(fn(i64) needs { suspend, io, alloc }) needs { suspend, io, alloc }) needs { suspend, io, alloc } {
+    await f(fn(x: i64) { await f(fn(y: i64) { await nap(x + y) }) })
+}
+interface part { fn go(p: self, x: i64) needs { suspend, io, alloc } }
+impl part for i64 { fn go(p: i64, x: i64) needs { suspend, io, alloc } { await nap(p + x) } }
+fn any_part[p: part](x: p) needs { await p.go } { await go(x, 1) }
+
+fn main() needs { suspend, io, alloc } {
+    let p = nap
+    await hit(p, 1)
+    await open(p, 2)
+    await open(if true { p } else { nap }, 3)
+    await box open(nap, 4)
+    let q: fn(i64) needs { suspend, io, alloc } = nap
+    await tasks(q, q)
+    await tasks(nap, fn(x: i64) { await hit(q, x) })
+    await again(fn(k: fn(i64) needs { suspend, io, alloc }) { await k(1) })
+    let d = dyn[part](5)
+    await any_part(d)
+    await box go(d, 2)
+    await drain([1, 2], fn(x: move i64) { await q(x) })
+}

@@ -1,0 +1,12 @@
+// E0503 both may run what it is given in two tasks, and f goes along
+fn hit(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock } { await f(1) }
+fn both(g: fn()) needs { suspend, alloc, await g } {
+    await nursery n {
+        spawn(n, fn() { await g() })
+        await g()
+    }
+}
+fn go(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock, alloc } {
+    let g: fn() needs { suspend, io.clock } = fn() { await hit(f) }
+    await both(g)
+}

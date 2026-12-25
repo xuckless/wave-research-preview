@@ -1,0 +1,5 @@
+// E0502 hit does not know that a call of f needs the heap, so it is said here
+import clock
+fn nap(x: i64) needs { suspend, io.clock } { await clock.sleep(ms(x)) }
+fn hit(f: fn(i64)) needs { await f } { await f(1) }
+fn go(b: bool) needs { suspend, io.clock } { await hit(if b { nap } else { nap }) }

@@ -1,0 +1,6 @@
+// E0113 what is in a dyn is not known, so neither is the size of a frame, and rest does not say alloc
+import clock
+interface nap { fn rest(n: self) needs { suspend, io.clock } }
+impl nap for i64 { fn rest(n: i64) needs { suspend, io.clock } { await clock.sleep(ms(n)) } }
+fn go[n: nap](x: n) needs { suspend, io.clock } { await rest(x) }
+fn both(d: dyn[nap]) needs { suspend, io.clock, alloc } { await go(d) }

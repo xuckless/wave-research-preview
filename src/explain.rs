@@ -141,7 +141,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0502", "reject/effect_undeclared", "explain/E0502",
         "A function declares every effect of its body in `needs`. Adding one to a public function is for the owner of the program to decide.";
     "E0503", "reject/effect_not_allowed", "explain/E0503",
-        "A function passed as an argument may do what the parameter's type allows, and may pause only where `needs` says `await f`. An `impl` may do less than its interface says, and never more.";
+        "A function passed as an argument may do what the parameter's type allows, and may pause only where `needs` says `await f`. A call that pauses takes its frame from the heap when tasks may call the function at the same time, or when it comes as a `fnptr` from a variable; its type then says `alloc`. An `impl` may do less than its interface says, and never more.";
     "E0601", "reject/clause_empty", "explain/E0601",
         "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing, and neither does a part that is true for every value of its types, such as `len(x) >= 0`.";
     "E0602", "reject/clause_loops", "explain/E0602",

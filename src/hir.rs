@@ -107,8 +107,9 @@ pub enum ExKind {
     Field(Box<Ex>, usize),
     Index(Box<Ex>, Box<Ex>),
     Range(Box<Ex>, Box<Ex>),
-    /// `types` stand for the type parameters of the callee, in order.
-    Call { callee: Callee, types: Vec<Ty>, args: Vec<(Mode, Ex)>, fails: Vec<Ty>, wait: Wait },
+    /// `types` stand for the type parameters of the callee, in order. `heap` says that a function which is called or given
+    /// here may take its frame from the heap, though there is no `box`.
+    Call { callee: Callee, types: Vec<Ty>, args: Vec<(Mode, Ex)>, fails: Vec<Ty>, wait: Wait, heap: bool },
     Struct(Vec<Ex>),
     Variant(usize, Vec<Ex>),
     /// `some(place)` where a reference that may be absent is returned.

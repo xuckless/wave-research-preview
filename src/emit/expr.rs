@@ -379,7 +379,7 @@ impl<'a> Emit<'a> {
                 let args: Vec<String> = own.into_iter().chain(places).collect();
                 let to = match call {
                     Bridged::Name(name, _) => Reached::Here(name),
-                    Bridged::Value(ty) => cx.through("f", &ty),
+                    Bridged::Value(ty) => cx.through("f", &ty, "t->box->told".into()),
                 };
                 cx.awaited(to, from, &args, Given::Plain(String::new()))
             } else {
@@ -1564,7 +1564,7 @@ impl<'a> Emit<'a> {
             Target::Library(row, declared, turns) => {
                 let block = more(self, &sig);
                 let to = match (block, sig.params.get(1)) {
-                    (_, Some((_, ty @ Ty::Fn(f)))) if f.needs.is_some() => Given::Value(values[1].clone(), ty.clone()),
+                    (_, Some((_, ty @ Ty::Fn(f)))) if f.needs.is_some() => Given::Value(values[1].clone(), ty.clone(), self.told(&args[1].1)),
                     (Given::Plain(block), _) if block.is_empty() => Given::Plain(values.get(1).cloned().unwrap_or_default()),
                     (block, _) => block,
                 };
@@ -1585,10 +1585,10 @@ impl<'a> Emit<'a> {
                         Target::Name(name) if *wait == Wait::Boxed => Reached::Boxed(name),
                         Target::Name(name) => Reached::Here(name),
                         Target::Value(f, ty) => {
-                            let f = self.value(f, &ty, How::Lend(false));
-                            self.through(&f, &ty)
+                            let (told, f) = (self.told(f), self.value(f, &ty, How::Lend(false)));
+                            self.through(&f, &ty, told)
                         }
-                        Target::Slot(name) => Reached::Value { c: self.slot_type(&types, name), code: format!("{it}.of->m_{name}[{bare}]"), env: format!("{it}.self"), room: "0".into() },
+                        Target::Slot(name) => Reached::Value { c: self.slot_type(&types, name), code: format!("{it}.of->m_{name}[{bare}]"), env: format!("{it}.self"), room: "0".into(), told: "true".into() },
                         Target::Library(..) => unreachable!("done above"),
                     };
                     self.awaited(to, &sig, &values[hidden..], block)

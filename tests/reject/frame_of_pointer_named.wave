@@ -1,0 +1,7 @@
+// E0503 the type of f says that it needs no heap
+import clock
+fn nap(x: i64) needs { suspend, io.clock } { await clock.sleep(ms(x)) }
+fn go() needs { suspend, io.clock } {
+    let f: fn(i64) needs { suspend, io.clock } = nap
+    await f(1)
+}

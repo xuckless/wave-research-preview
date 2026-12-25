@@ -351,6 +351,8 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // A method that is known where it is called, and a function that waits for its tasks.
     ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
     ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}]"#, r#""task": {"bytes": "#, r#""states": "#]),
+    // The frame of a function that is given from a variable comes from the heap.
+    ("bells", &["facts", "bells.kept"], &[r#"{"effect": "alloc", "path": ["bells.kept"]}"#, r#"{"trap": "memory", "path": ["bells.kept"]}"#]),
     ("shop", &["facts", "shop.half"], &[r#""task": null"#]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
@@ -878,7 +880,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("loopback", 20), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("heap_frames", 10), ("no_heap", 10), ("loopback", 20), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {

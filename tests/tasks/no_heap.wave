@@ -1,0 +1,58 @@
+// Functions that wait are given to others, and nothing here says `alloc`: no call may take its frame from the heap.
+import clock
+import term
+
+fn nap(x: i64) needs { suspend, io } {
+    await clock.sleep(ms(x))
+    term.print("nap")
+}
+fn each(n: i64, f: fn(i64)) needs { await f } { for i in 0..n { await f(i) } }
+fn passed_on(n: i64, f: fn(i64)) needs { await f } { await each(n, fn(i: i64) { await f(i) }) }
+fn told(f: fn(i64) needs { suspend, io }) needs { suspend, io } {
+    await f(1)
+    await each(2, f)
+    await passed_on(1, fn(i: i64) { await f(i) })
+    let g = f
+    await g(1)
+}
+fn both(f: fn(i64), g: fn(i64)) needs { await f, await g } {
+    await f(1)
+    await g(2)
+}
+iter fn some_of(f: fn(i64)) -> i64 needs { await f } {
+    for i in 0..2 {
+        await f(i)
+        yield i
+    }
+}
+access fn opened(x: mut i64, f: fn(i64)) -> mut i64 from x needs { await f } {
+    await f(1)
+    yield mut x
+}
+interface part { fn go(p: self, f: fn(i64) needs { suspend, io }) needs { suspend, io } }
+impl part for i64 { fn go(p: i64, f: fn(i64) needs { suspend, io }) needs { suspend, io } { await f(p) } }
+fn any_part[p: part](x: p, f: fn(i64) needs { suspend, io }) needs { suspend, io } { await go(x, f) }
+
+fn main() needs { suspend, io } {
+    await each(2, nap)
+    await passed_on(2, nap)
+    await told(nap)
+    await told(fn(x: i64) {
+        await clock.sleep(ms(x))
+        term.print("closure")
+    })
+    let f: fn(i64) needs { suspend, io } = fn(x: i64) { await each(x, nap) }
+    // One after the other is no call at the same time.
+    await both(f, f)
+    await both(if true { f } else { fn(x: i64) { await nap(x) } }, nap)
+    for x in await some_of(f) { await both(f, fn(y: i64) { await nap(x + y) }) }
+    var n = 1
+    with mut x = await opened(mut n, f) {
+        await f(1)
+        x += 1
+    }
+    await any_part(n, nap)
+    await any_part(n, f)
+    await drain([1, 2], fn(x: move i64) { await nap(x) })
+    if n == 2 { term.print("end") }
+}

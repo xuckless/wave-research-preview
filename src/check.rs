@@ -185,6 +185,18 @@ struct Cx<'a> {
     params: usize,
     /// Where the file defines each of its types.
     types: HashMap<String, Span>,
+    /// What a call of a function under this name may call, for each that a `let` made and that waits.
+    held: HashMap<usize, Held>,
+}
+
+/// Locals of the function being checked that hold functions that wait. Whoever makes such a function lends it room for the
+/// frame of one call, so a second call at the same time takes its frame from the heap.
+#[derive(Clone, Default)]
+struct Held {
+    /// The value goes by these names.
+    names: Vec<usize>,
+    /// It took these along, or they were taken along by what it took.
+    inside: Vec<usize>,
 }
 
 /// What is written in front of a call.
@@ -289,7 +301,7 @@ enum Make {
 }
 
 pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
-    let mut cx = Cx {
+    let mut cx = Cx { held: HashMap::new(),
         w,
         diags: Vec::new(),
         nurseries: Vec::new(),
@@ -452,6 +464,7 @@ impl Cx<'_> {
         self.fails_like = Vec::new();
         self.generics = generics.to_vec();
         self.locals = Vec::new();
+        self.held = HashMap::new();
         self.params = 0;
         self.scopes = vec![Vec::new()];
         self.frames = vec![Frame { ret, lends, fails, needs, gathers: Gathers::Nothing, loops: Vec::new(), yields: None }];
@@ -786,7 +799,11 @@ impl Cx<'_> {
                     None if view || inside => Origin::Ref { mutable: false },
                     None => Origin::Owned { mutable: *mutable },
                 };
-                StKind::Let(self.declare(name, ty, origin), value)
+                let i = self.declare(name, ty, origin);
+                let mut held = self.held(&value);
+                held.names.push(i);
+                self.held.insert(i, held);
+                StKind::Let(i, value)
             }
             StmtKind::Destructure { mutable, path, names, value } => {
                 let mut value = self.expr(value, None);
@@ -1805,6 +1822,7 @@ impl Cx<'_> {
         // Its own `fails` and `needs` are taken over below.
         let ty = Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: vec![], needs: None }));
         let task = self.expr(task, Some(&ty));
+        self.room_for_each([&task]);
         if let Ty::Fn(f) = &task.ty {
             for n in f.needs.iter().flatten() {
                 self.need(n, at, "this task");
@@ -2053,6 +2071,15 @@ impl Cx<'_> {
                 self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
             }
         }
+        // What it is given may lead back to it.
+        if let ExKind::Call { callee: Callee::Value(f), args, heap, .. } = &mut call.kind && self.waits(i) && matches!(&ty, Ty::Fn(f) if f.mode == Mode::Read) {
+            let back = args.iter().map(|a| self.held(&a.1)).any(|h| !h.names.is_empty() || !h.inside.is_empty());
+            if back {
+                *heap = true;
+                self.need("alloc", at, &format!("`{name}` may be called again by what it is given, and the frame of that call"));
+                self.room_for_each([&**f].into_iter().chain(args.iter().map(|a| &a.1)));
+            }
+        }
         call
     }
 
@@ -2129,7 +2156,11 @@ impl Cx<'_> {
             };
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {
-                let hint = if b == "net.socket" { "only what `net` opened has it".into() } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
+                let hint = if b == "net.socket" {
+                    "only what `net` opened has it".into()
+                } else if matches!(&ty, Ty::Named(d, of) if d == "dyn" && of[0].is(&b)) {
+                    format!("a call through a `dyn` takes its frame from the heap, so each method of `{b}` that may pause has to say `alloc`")
+                } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
                 self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(hint);
             }
             let class = self.w.class_in(&ty, &self.generics);
@@ -2139,11 +2170,14 @@ impl Cx<'_> {
         }
         let mut fails: Vec<Ty> = sig.fails.iter().map(|f| f.with(&fresh).with(&solved)).collect();
         let mut needs = Vec::new();
+        // A function that needs no `alloc` starts no task, nor does anything it calls.
+        let mut shares = sig.needs.iter().any(|n| n == "alloc");
         for n in &sig.needs {
             let like = passed(n);
             if sig.params.iter().any(|p| p.0 == like.split('.').next().unwrap()) || like.split_once('.').is_some_and(|(g, _)| sig.generics.iter().any(|x| x.name.text == g)) {
                 // One that may not pause here is reported where it is passed.
                 let does = self.borrowed(sig, like, &done, &solved).1;
+                shares |= like.contains('.') && does.iter().any(|x| x == "alloc" || passed(x).ends_with(&like[like.find('.').unwrap()..]));
                 needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || !pauses(x)));
             } else {
                 needs.push(n.clone());
@@ -2182,7 +2216,7 @@ impl Cx<'_> {
         for n in &needs {
             self.need(n, at, &if n == name { format!("calling `{name}`") } else { format!("`{name}`") });
         }
-        let mut out = Vec::new();
+        let (mut out, mut heap) = (Vec::new(), false);
         for ((mut e, a), (pname, mode, ty)) in done.into_iter().flatten().zip(args).zip(&sig.params) {
             self.present(&e);
             let ty = ty.with(&fresh).with(&solved);
@@ -2193,7 +2227,13 @@ impl Cx<'_> {
             match (&e.ty, &ty) {
                 // The callee may put another function there, so what it may do has to be the same on both sides.
                 (Ty::Fn(_), Ty::Fn(f)) if *mode == Mode::Mut && f.pointer && e.ty != ty => self.fit_exact(&e, &ty),
-                (Ty::Fn(_), Ty::Fn(declared)) => self.closure_allowed(sig, pname, &e, declared),
+                (Ty::Fn(_), Ty::Fn(declared)) => {
+                    self.closure_allowed(sig, pname, &e, declared);
+                    // The emitter lends room for the frame of a function that is named in a call whose own frame lies here.
+                    if !(marks.wait == Wait::Inside && matches!(e.kind, ExKind::FnName(_))) {
+                        heap |= self.no_room(&e, &ty, sig.needs.iter().any(|n| passed(n) == pname).then_some(name));
+                    }
+                }
                 _ => {}
             }
             match (mode, a.mutable) {
@@ -2219,6 +2259,9 @@ impl Cx<'_> {
         if !marks.handled && !fails.is_empty() {
             self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
+        if shares {
+            self.room_for_each(out.iter().map(|a| &a.1));
+        }
         let ty = ret.with(&solved);
         // A clause that is checked or left out must not make a difference. The library's `len` and the like only look.
         let changes = match &make {
@@ -2239,8 +2282,8 @@ impl Cx<'_> {
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
-            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait },
-            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait },
+            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
+            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
         };
         let call = Ex { at, ty, kind };
         if matches!(solved.get("$self"), Some(t) if t.is("dyn")) {
@@ -2321,15 +2364,80 @@ impl Cx<'_> {
         e
     }
 
+    /// Reports a `fnptr` that waits and goes on as an `fn`. Nobody lends it room, so its frame comes from the heap. With
+    /// `open` that is the business of whoever calls the function of this name, and else of the type `to`. The answer is
+    /// whether it was the caller's.
+    fn no_room(&mut self, e: &Ex, to: &Ty, open: Option<&str>) -> bool {
+        let Ty::Fn(to) = to else { return false };
+        let bare = e.origins().into_iter().any(|o| matches!(&o.ty, Ty::Fn(f) if f.pointer && f.needs.iter().flatten().any(|n| pauses(n))));
+        if to.pointer || !bare {
+            return false;
+        }
+        if let Some(name) = open {
+            self.need("alloc", e.at, &format!("the frame of this function, for which `{name}` has no room,"));
+        } else if !to.needs.iter().flatten().any(|n| n == "alloc") {
+            self.say("E0503", e.at, "the frame of this function comes from the heap, and the type it is given as does not allow `alloc`".into())
+                .hint("write the name of a function right in the call, or let the type say `alloc`");
+        }
+        open.is_some()
+    }
+
     /// Checks that the function that `e` gives does no more than the type under which it goes on says.
     fn only(&mut self, e: &Ex, ty: &Ty) {
         let (Ty::Fn(f), (fails, needs)) = (ty, self.does(e)) else { return };
+        self.no_room(e, ty, None);
         let Some(allowed) = &f.needs else { return };
         for f in fails.iter().filter(|x| !f.fails.contains(x)) {
             self.say("E0122", e.at, format!("this function can fail with `{f}`, which the type `{ty}` does not allow"));
         }
         for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
             self.say("E0503", e.at, format!("this function needs `{n}`, which the type `{ty}` does not allow"));
+        }
+    }
+
+    /// Whether the local `i` is a function that may pause when it is called.
+    fn waits(&self, i: usize) -> bool {
+        matches!(&self.locals[i].ty, Ty::Fn(f) if !f.pointer && f.needs.as_ref().map_or_else(|| pauses(&self.as_allowed(&self.locals[i].name)), |n| n.iter().any(|n| pauses(n))))
+    }
+
+    fn held(&self, e: &Ex) -> Held {
+        let known = |i: usize| self.held.get(&i).cloned().unwrap_or(Held { names: vec![i], inside: vec![] });
+        let mut out = Held::default();
+        for from in e.origins() {
+            if let ExKind::Local(i) = from.kind && self.waits(i) {
+                let of = known(i);
+                out.names.extend(of.names);
+                out.inside.extend(of.inside);
+            }
+            out.inside.extend(from.outside().into_iter().filter(|i| self.waits(*i)).map(known).flat_map(|h| [h.names, h.inside].concat()));
+        }
+        out
+    }
+
+    /// Checks functions that go to where tasks may call them at the same time, or that may lead back to each other. Whoever
+    /// calls one of these by its name must know that its frame may come from the heap.
+    fn room_for_each<'e>(&mut self, given: impl IntoIterator<Item = &'e Ex>) {
+        let mut seen: Vec<usize> = vec![];
+        for e in given {
+            let Held { names, inside } = self.held(e);
+            let mut twice: Vec<usize> = names.iter().filter(|i| seen.contains(i)).copied().chain(inside).collect();
+            seen.extend(names);
+            twice.sort();
+            twice.dedup();
+            for i in twice {
+                // One that changes something is called once at a time. One with an open type does what this function's
+                // caller lets it, and this function has `alloc`.
+                let Local { name, ty: Ty::Fn(f), .. } = self.locals[i].clone() else { unreachable!("it waits") };
+                if f.mode != Mode::Read || f.needs.iter().all(|n| n.iter().any(|n| n == "alloc")) {
+                    continue;
+                }
+                let written = self.head.as_ref().filter(|_| i < self.params).and_then(|(_, h)| match &h.params[i].ty.kind {
+                    TypeKind::Fn(t) => t.needs.as_ref()?.last().map(|n| Edit::after(n.path.at, ", alloc")),
+                    TypeKind::Path(..) | TypeKind::Int(_) => None,
+                });
+                self.say("E0503", e.at, format!("`{name}` may be called here while another call of it waits. The frame of the second one comes from the heap, and the type of `{name}` does not allow `alloc`"))
+                    .fix(Fixer::Semantic, format!("add `alloc` to the `needs` in the type of `{name}`"), written.into_iter().collect());
+            }
         }
     }
 

@@ -1,0 +1,4 @@
+// E0502 f may call k, which may call f
+fn go(f: fn(fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock }, k: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock } {
+    await f(k)
+}

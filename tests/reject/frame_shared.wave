@@ -1,0 +1,8 @@
+// E0503 the second task has no room for a frame of f, and nothing here says that one comes from the heap
+fn hit(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock } { await f(1) }
+fn twice(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock, alloc } {
+    await nursery n {
+        spawn(n, fn() { await hit(f) })
+        await hit(f)
+    }
+}

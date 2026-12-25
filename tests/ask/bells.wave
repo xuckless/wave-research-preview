@@ -12,3 +12,11 @@ fn ring(b: bell) needs { suspend, alloc } {
         if seen(b) { signal.notify(b.s) }
     }
 }
+
+fn heard(x: i64) needs { suspend } { await nursery n { _ = x } }
+fn each(f: fn(i64)) needs { await f } { await f(1) }
+// A frame from the heap, though no `box` says so.
+fn kept() needs { suspend, alloc } {
+    let f = heard
+    await each(f)
+}

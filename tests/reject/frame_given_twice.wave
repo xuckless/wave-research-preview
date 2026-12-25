@@ -1,0 +1,9 @@
+// E0503 mixed may run a in a task and b at the same time, and both are f
+fn hit(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock } { await f(1) }
+fn mixed(a: fn(i64) needs { suspend, io.clock, alloc }, b: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock, alloc } {
+    await nursery n {
+        spawn(n, fn() { await a(1) })
+        await hit(b)
+    }
+}
+fn go(f: fn(i64) needs { suspend, io.clock }) needs { suspend, io.clock, alloc } { await mixed(f, f) }

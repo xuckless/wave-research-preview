@@ -872,13 +872,18 @@ struct wave_box {
   wave_box *up;
   /// Whoever makes a closure lends room for one call of it. HEAP: that one was taken.
   enum { HEAP, FREE, TAKEN } place;
+  /// Whether a signature told whoever made this call that its frame may come from the heap.
+  bool told;
 } __attribute__((aligned(16)));
 
 /// A frame for `code`, which goes on as soon as the caller has filled it in and answered CALLS.
-static void *wave_box_open(task *t, const wave_code *code, wave_box *lent) {
+static void *wave_box_open(task *t, const wave_code *code, wave_box *lent, bool told) {
   bool here = lent && lent->place == FREE;
+#ifdef WAVE_CHECKED
+  if (!here && !told) wave_trap(0, "a mistake in `wave`: this call waits in a frame from the heap, and no signature says `alloc`");
+#endif
   wave_box *b = here ? lent : wave_alloc(1, sizeof *b + code->size);
-  *b = (wave_box){.code = code, .up = t->box, .place = here ? TAKEN : HEAP};
+  *b = (wave_box){.code = code, .up = t->box, .place = here ? TAKEN : HEAP, .told = told};
   return (t->box = b) + 1;
 }
 /// The call has ended, and the caller has its result.
