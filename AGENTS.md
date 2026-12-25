@@ -22,6 +22,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/loops.py` | Loops over numbers for `fuzz.py`, which go wrong about where a block of `src/emit/quick.rs` ends |
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
+| `tools/signs.py` | Programs for `holes.py` that hand functions on in many ways, and some try to hide an effect, a failure or a pause. What each run does is compared with the signatures |
 | `proofs/` | Lean proofs of the core rules |
 | `experiments/`, `EVIDENCE.md` | Measurements behind the design |
 

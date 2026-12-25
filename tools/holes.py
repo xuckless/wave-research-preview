@@ -9,12 +9,15 @@ is counted in and out, and so is each `access fn` that was opened. A false asser
 
 Every fourth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
 does one more in four, whose tasks say what they do: `turns.py` knows what each seed must print.
+
+The last one in four hands functions on in every way there is and says whenever something is done. `signs.py` compares that
+with the signatures. Such a program that lies nowhere must also be accepted.
 """
 import os, random, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import tasks, turns
+import signs, tasks, turns
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
@@ -505,13 +508,16 @@ def broken(model, path):
         said, trap = ran.stdout.splitlines(), ran.stderr.partition(": trap: ")[2].split("\n")[0]
         if ran.returncode not in (0, 101) or "internal error" in ran.stderr or "panicked" in ran.stderr:
             return f"seed {seed}: {ran.stderr}"
+        if isinstance(model, signs.Program):
+            # It has one task at a time, so another seed would show nothing new.
+            return f"it traps: {trap}" if trap else model.broken(ran.stderr)
         if isinstance(model, turns.Program) and (said, trap) != (must := turns.Run(model.body, seed).all()):
             at = next((i for i, (a, b) in enumerate(zip(said, must[0])) if a != b), min(len(said), len(must[0])))
             return f"seed {seed}: line {at + 1} is {said[at:at + 1]} and must be {must[0][at:at + 1]}, and it ends with {trap!r} and must with {must[1]!r}"
 
 
 def attempt(seed, folder):
-    model = {3: tasks.Program, 1: turns.Program}.get(seed % 4, lambda _: None)(seed)
+    model = {1: turns.Program, 2: signs.Program, 3: tasks.Program}.get(seed % 4, lambda _: None)(seed)
     source = model.text if model else Writer(seed).program()
     path = Path(folder) / f"{seed}.wave"
     path.write_text(source)
@@ -522,6 +528,8 @@ def attempt(seed, folder):
     passed = bool(model) and out.returncode == 0
     if passed and (wrong := broken(model, path)):
         hole, text = True, wrong
+    if errors and isinstance(model, signs.Program) and model.honest():
+        hole = True
     if not hole:
         path.unlink()
     return seed, hole, out.returncode == 0, passed, errors, text
@@ -546,7 +554,7 @@ def main():
                 if hole:
                     holes.append((s, text))
             seed += 200
-    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks accepted and played through with {len(SEEDS)} seeds; {len(holes)} holes")
+    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks or signatures accepted and played through; {len(holes)} holes")
     print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
     for s, text in holes[:5]:
         print(f"--- {folder}/{s}.wave\n{text.strip()[:800]}")
