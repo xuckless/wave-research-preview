@@ -954,7 +954,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
 | `option[cptr[db]]` | A pointer that may be null |
 
-- **Headers are checked.** The emitted C includes the real header and compares every declaration and struct layout with it. A wrong type or layout is a compile error. A wrong length is not, because C headers do not state lengths.
+- **Headers are checked.** A build compares every declaration and struct layout with the real header. A wrong type or layout is an error. A wrong length is not, because C headers do not state lengths. **This comes with 0.4.** Until then nothing compares them: an `extern` with a wrong type is accepted, and what the call does is undefined.
 - **Lengths must be stated.** An extern that takes a slice needs a `requires` that asks for length, such as `len(fds) >= 2` for `pipe`. Without one it is an error. Naming the length is not enough:
   - `len(p)` stands alone on the side of `>=`, `>` or `==` that must be larger, or in a conversion such as `c_ulong(len(p))`.
   - On the other side stands a constant above zero, or something that grows with what C is given: a whole-number parameter, such a field of a struct, or the length of another slice that is itself measured. `+` and `*`, division by a constant, taking away a constant, `min`, `max` and `abs` keep that. Nothing else does, and no parameter is taken away: `n - m` asks for nothing when `n <= m`.
@@ -1926,6 +1926,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Can work move to a core that has nothing to do? | Yes, as long as it has not begun: a job in a queue, or a new connection. A library can do that with a queue for each worker. A task that has begun stays on its thread, since it may share data with its neighbours without a lock |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
 | Which effect does using an open file or socket need? | Only `suspend`, since the parameter shows it. In `examples/echo.wave` this leaves `io.net.listen` on the two functions that do listen |
+| How much of a real C header can `wave bind` handle? | Of 1,618 functions in zlib, SQLite and SDL, 42% need nothing by hand, 39% a decision, mostly about who owns a pointer and how long a buffer is, and 18% cannot be said. Callbacks, and a place where C puts a pointer, open about half of the last group (`experiments/bind`) |
 | How are packages versioned? | Content hashes and minimum versions, with no solver. A registry waits for a second package author |
 
 ### Open
@@ -1939,7 +1940,6 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
 | Are portable vector types needed, such as four `i64` side by side? | Only if real programs have loops that `facts` shows cannot vectorise |
 | Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
-| How much of a real C header can `wave bind` handle? | Prototype it on zlib, SQLite and SDL, and count the declarations that need work by hand |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
 | Do packages work as designed? Nothing of it is built or tried: the front, the upgrade report, the version that `wave publish` works out | Split the JSON tool into a package and a program that uses it, make ten changes to the package, and count how many of those that break the program the report names |
