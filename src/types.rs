@@ -1028,6 +1028,11 @@ pub fn passed(effect: &str) -> &str {
     effect.strip_prefix(WAITS).unwrap_or(effect)
 }
 
+/// Whether a call that needs this may pause.
+pub fn pauses(need: &str) -> bool {
+    need == "suspend" || need.starts_with(WAITS)
+}
+
 /// `io.fs` covers `io.fs.read`.
 pub fn covers(have: &str, need: &str) -> bool {
     // `await f` allows all that `f` does.

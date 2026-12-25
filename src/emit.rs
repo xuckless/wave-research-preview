@@ -7,14 +7,16 @@ use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
-use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, World, impl_module, int_range, is_float, unit, varies, width};
+use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 pub use library::traps as library_traps;
 pub use types::quoted;
+use frames::*;
 use types::*;
 
 mod expr;
+mod frames;
 mod library;
 mod types;
 
@@ -103,15 +105,17 @@ struct Signature {
     err: Ty,
     /// What an `access fn` or `iter fn` yields.
     yields: Option<Lent>,
+    /// Whether it is a state machine.
+    waits: bool,
 }
 
 impl Signature {
     fn of_type(f: &FnTy) -> Signature {
-        Signature { params: f.params.clone(), err: union(f.fails.clone()), ..Signature::plain(f.ret.clone()) }
+        Signature { params: f.params.clone(), err: union(f.fails.clone()), waits: f.needs.is_some(), ..Signature::plain(f.ret.clone()) }
     }
 
     fn plain(ret: Ty) -> Signature {
-        Signature { params: vec![], ret, how: How::Own, err: Ty::Never, yields: None }
+        Signature { params: vec![], ret, how: How::Own, err: Ty::Never, yields: None, waits: false }
     }
 }
 
@@ -195,6 +199,15 @@ struct Body {
     ahead: String,
     /// Set for a block, which can leave the function around it.
     around: Option<Around>,
+    /// Set for a function that waits.
+    frame: Option<Frame>,
+}
+
+impl Body {
+    fn new(sig: Signature, depth: &'static str, base: usize) -> Body {
+        let frame = sig.waits.then(Frame::default);
+        Body { sig, depth, base, loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around: None, frame }
+    }
 }
 
 /// A C function still to be written.
@@ -211,6 +224,8 @@ pub struct Emit<'a> {
     root: Root<'a>,
     /// Whether tasks wait for what is outside of the program. In tests files are in memory, and there is no network.
     io: bool,
+    /// Whether the functions that wait are state machines.
+    machine: bool,
     copies: Vec<String>,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
     // Names given out so far, by what they stand for.
@@ -225,6 +240,8 @@ pub struct Emit<'a> {
     forward: String,
     definitions: String,
     entries: String,
+    /// Each with its name and those that are part of it.
+    frames: Vec<(String, Vec<String>, String)>,
     heads: String,
     methods: String,
     data: String,
@@ -240,6 +257,8 @@ pub struct Emit<'a> {
     param_types: Vec<Ty>,
     /// The copy that each `old` of a clause names, its type and its C type.
     olds: HashMap<*const Ex, (String, Ty, String)>,
+    /// The C type of every variable that may be needed after a pause.
+    declared: HashMap<String, String>,
     bodies: Vec<Body>,
     scopes: Vec<Scope<'a>>,
     state: State,
@@ -284,6 +303,15 @@ pub fn nesting(ty: &Ty) -> usize {
     }
 }
 
+/// How tasks are compiled. Both do the same, and differ only in how a pause is written.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lowering {
+    /// A function that waits is a state machine, and one thread runs them all.
+    Machines,
+    /// Every task has a thread, and one of them runs at a time. This one is simpler, so the other is compared with it.
+    Threads,
+}
+
 /// What a build is made for, and so where it starts.
 #[derive(Clone, Copy)]
 pub enum Root<'a> {
@@ -315,12 +343,13 @@ pub fn mark(over: Span) -> String {
 }
 
 /// The program as one C file, or what cannot be compiled yet.
-pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Result<Emitted, Vec<(Span, String)>> {
+pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, lowering: Lowering) -> Result<Emitted, Vec<(Span, String)>> {
     let mut cx = Emit {
         w,
         p,
         root,
         io: p.io && !matches!(root, Root::Tests),
+        machine: p.tasks && lowering == Lowering::Machines,
         copies: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
         types: HashMap::new(),
@@ -333,6 +362,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
         forward: String::new(),
         definitions: String::new(),
         entries: String::new(),
+        frames: vec![],
         heads: String::new(),
         methods: String::new(),
         data: String::new(),
@@ -343,6 +373,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
         naturals: HashSet::new(),
         param_types: vec![],
         olds: HashMap::new(),
+        declared: HashMap::new(),
         bodies: vec![],
         scopes: vec![],
         state: State::default(),
@@ -380,7 +411,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
         (true, false) => fitted(&[RUNTIME, TASKS].concat(), false),
         (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS].concat(), true), IO].concat(),
     };
-    let sections = [defines, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
+    let sections = [defines, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
 }
 
@@ -421,7 +452,7 @@ impl<'a> Emit<'a> {
     /// Calls `main`.
     fn start(&mut self) -> String {
         let f = self.fns[&("", "main")];
-        let (name, sig) = self.instance(f, &[], &[], false);
+        let (name, sig) = self.instance(f, &[], &[], false, false);
         let (mut before, mut args, mut after) = (String::new(), String::new(), "");
         if let Some((_, ty)) = sig.params.first() {
             let c = self.c(ty);
@@ -436,7 +467,15 @@ impl<'a> Emit<'a> {
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);
         let (open, close) = self.playing();
-        format!("static int start(int count, char **args) {{ (void)count, (void)args; {open}{before}{ret} code = {name}({}{args}); (void)code; {after}{close}return {code}; }}\n", self.passed("0"))
+        let run = if sig.waits { Self::driven(&name, "0", &args) } else { format!("{ret} code = {name}({}{args}); ", self.passed("0")) };
+        let result = if sig.waits { format!("{ret} code = frame.ret; ") } else { String::new() };
+        format!("static int start(int count, char **args) {{ (void)count, (void)args; {open}{before}{run}{result}(void)code; {after}{close}return {code}; }}\n")
+    }
+
+    /// Runs `name` as the main task, and all others, until it has ended.
+    fn driven(name: &str, depth: &str, args: &str) -> String {
+        let args = args.strip_prefix(", ").map_or(String::new(), |a| format!("frame.p0 = {a}; "));
+        format!("{name}_frame frame; frame.at = 0; frame.depth = {depth}; {args}t->run = {name}; t->frame = &frame; wave_drive(t); ")
     }
 
     /// What begins and ends the thread on which all tasks take turns. Its first task is the one that runs.
@@ -464,7 +503,7 @@ impl<'a> Emit<'a> {
         let p = self.p;
         let whole = |f: &&Func| f.sig.generics.is_empty() && !f.sig.kind.opens();
         for f in if whole(&f) { vec![f] } else { p.fns.iter().filter(whole).collect() } {
-            self.instance(f, &[], &[], false);
+            self.instance(f, &[], &[], false, false);
         }
         "static int start(int count, char **args) { (void)count, (void)args; return 0; }\n".into()
     }
@@ -478,7 +517,7 @@ impl<'a> Emit<'a> {
                 if !self.has_c([&e.value]) {
                     continue;
                 }
-                let name = self.case(&f.locals, |cx| {
+                let name = self.case(&f.locals, false, |cx| {
                     let want = if e.traps { cx.real(&e.value.ty) } else { Ty::named("bool") };
                     let v = cx.value(&e.value, &want, How::Lend(false));
                     if !e.traps {
@@ -494,7 +533,7 @@ impl<'a> Emit<'a> {
             if !self.has_c(parts) {
                 continue;
             }
-            let name = self.case(locals, |cx| {
+            let name = self.case(locals, body.waits(), |cx| {
                 cx.block(body, &unit(), How::Own);
                 // Leaving early is not passing.
                 cx.line("held = true;".into());
@@ -505,12 +544,20 @@ impl<'a> Emit<'a> {
         format!("static const wave_case cases[] = {{\n{rows}  {{0}}\n}};\nstatic int start(int count, char **args) {{ (void)count, (void)args; return wave_try(cases, {count}) ? 1 : 0; }}\n")
     }
 
-    fn case(&mut self, locals: &'a [Local], run: impl FnOnce(&mut Self)) -> String {
+    fn case(&mut self, locals: &'a [Local], waits: bool, run: impl FnOnce(&mut Self)) -> String {
         let name = self.name("case");
         self.enter(HashMap::new(), locals, vec![]);
-        let code = self.body(Signature::plain(unit()), "depth", |cx| run(cx));
-        self.bodies.pop();
+        let waits = self.machine && waits;
+        let mut code = self.body(Signature { waits, ..Signature::plain(unit()) }, "depth", |cx| run(cx));
+        let frame = self.bodies.pop().unwrap().frame;
         let (open, close) = self.playing();
+        if let Some(frame) = frame {
+            let step = format!("{name}_test");
+            code.insert_str(0, &format!("{};\n", self.declare("unit", "ret")));
+            let head = "int at, depth; bool held;".into();
+            self.step(Step { name: &step, inline: "", before: String::new(), head, fixed: &["held"], top: "int64_t depth = frame->depth;\n".into(), code, ends: ENDS }, frame);
+            code = format!("{}held = frame.held;\n", Self::driven(&step, "depth", "").replacen("frame.at = 0;", "frame.at = 0; frame.held = false;", 1));
+        }
         self.function(&format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{open}{code}{close}return held;\n"));
         name
     }
@@ -583,7 +630,9 @@ impl<'a> Emit<'a> {
                     one => vec![one],
                 };
                 let params = f.params.iter().map(|(m, t)| (*m, self.plain(t))).collect();
-                Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: Mode::Read, params, ret: self.plain(&f.ret), fails, needs: None }))
+                // Only whether it may pause counts, and `await f` says that it does where `f` does.
+                let waits = self.machine && f.needs.iter().flatten().any(|n| pauses(n) && (n == "suspend" || self.map.contains_key(n)));
+                Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: Mode::Read, params, ret: self.plain(&f.ret), fails, needs: waits.then(|| vec!["suspend".into()]) }))
             }
             Ty::Param(_) | Ty::Int(_) | Ty::Never => ty.clone(),
         }
@@ -689,6 +738,18 @@ impl<'a> Emit<'a> {
             };
             map.insert(like.clone(), fails);
         }
+        for need in sig.needs.iter().filter(|n| self.machine && n.starts_with(WAITS)) {
+            let waits = match passed(need).split_once('.') {
+                Some((of, method)) => self.method_waits(&map[of], method),
+                None => {
+                    let i = sig.params.iter().position(|p| p.0 == passed(need)).unwrap();
+                    !matches!(args.get(i), Some(Ty::Fn(f)) if f.needs.is_none())
+                }
+            };
+            if waits {
+                map.insert(need.clone(), unit());
+            }
+        }
         let outer = std::mem::replace(&mut self.map, map);
         let params = sig.params.iter().map(|(name, mode, ty)| {
             let ty = match self.real(ty) {
@@ -698,8 +759,13 @@ impl<'a> Emit<'a> {
                 }
                 ty => ty,
             };
+            let ty = match ty {
+                Ty::Fn(t) if self.map.contains_key(&format!("{WAITS}{name}")) => Ty::Fn(Rc::new(FnTy { needs: Some(vec!["suspend".into()]), ..(*t).clone() })),
+                ty => ty,
+            };
             (*mode, ty)
         }).collect();
+        let waits = self.machine && sig.needs.iter().any(|n| n == "suspend" || self.map.contains_key(n) && n.starts_with(WAITS));
         let ret = self.real(&sig.ret);
         let how = match sig.lends {
             Some((mutable, _)) => How::Lend(mutable),
@@ -712,12 +778,15 @@ impl<'a> Emit<'a> {
         let ret = if yields.is_none() && matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ret) } else { ret };
         let err = union(sig.fails.iter().map(|t| self.real(t)).chain(sig.fails_like.iter().map(|l| self.map[l].clone())).collect());
         let map = std::mem::replace(&mut self.map, outer);
-        (map, Signature { params, ret, how, err, yields })
+        (map, Signature { params, ret, how, err, yields, waits })
     }
 
-    /// The copy of `f` for these types.
-    fn instance(&mut self, f: &'a Func, types: &[Ty], args: &[Ty], bare: bool) -> (String, Signature) {
-        let (map, sig) = self.signature(&f.sig, types, args);
+    /// The copy of `f` for these types. `block` says whether the block that it lends to waits.
+    fn instance(&mut self, f: &'a Func, types: &[Ty], args: &[Ty], bare: bool, block: bool) -> (String, Signature) {
+        let (map, mut sig) = self.signature(&f.sig, types, args);
+        // C that waits does so on a helper thread, or blocks this one where there are none.
+        sig.waits &= if f.sig.kind == FnKind::C { self.io } else { f.body.waits() };
+        sig.waits |= block;
         if types.iter().any(|t| nesting(t) > MAX_NESTING) {
             self.refuse(f.at, format!("type arguments of `{}` that nest more than {MAX_NESTING} deep", f.name));
             return (f.name.clone(), sig);
@@ -725,7 +794,7 @@ impl<'a> Emit<'a> {
         let bare = bare || self.bare;
         let mut sorted: Vec<_> = map.iter().collect();
         sorted.sort_by_key(|m| m.0);
-        let key = format!("{} {} {sorted:?} {bare}", f.module, f.name);
+        let key = format!("{} {} {sorted:?} {bare} {}", f.module, f.name, sig.waits);
         if let Some(name) = self.instances.get(&key) {
             return (name.clone(), sig);
         }
@@ -742,7 +811,7 @@ impl<'a> Emit<'a> {
             return None;
         };
         let bound: Vec<Ty> = bound.iter().map(|t| self.plain(t)).collect();
-        Some(self.instance(f, &bound, args, bare))
+        Some(self.instance(f, &bound, args, bare, false))
     }
 
     /// What the function that implements `method` for `ty` fails with, by any interface that has it. What is inside a
@@ -756,18 +825,28 @@ impl<'a> Emit<'a> {
         hit.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()))
     }
 
+    /// Whether the function that implements `method` for `ty` may pause.
+    fn method_waits(&self, ty: &Ty, method: &str) -> bool {
+        let found = match ty {
+            Ty::Named(n, of) if n == "dyn" => self.w.interfaces[&of[0].to_string()].iter().find(|s| s.name == method),
+            _ => self.w.impls.iter().filter(|i| ty.is(&i.1)).find_map(|(i, t)| self.w.fns.get(&(impl_module(i, t), method.to_string()))),
+        };
+        found.is_some_and(|s| s.needs.iter().any(|n| pauses(n)))
+    }
+
     fn enter(&mut self, map: HashMap<String, Ty>, locals: &'a [Local], param_types: Vec<Ty>) {
         self.map = map;
         self.locals = locals;
         self.naturals.clear();
         self.param_types = param_types;
         self.olds.clear();
+        self.declared.clear();
         self.state = State { dead: false, live: vec![false; locals.len()] };
     }
 
     /// Writes the code of one C function with `run`. What leaves early jumps to its end. The caller pops the `Body`.
     fn body(&mut self, sig: Signature, depth: &'static str, run: impl FnOnce(&mut Self)) -> String {
-        self.bodies.push(Body { sig, depth, base: self.scopes.len(), loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around: None });
+        self.bodies.push(Body::new(sig, depth, self.scopes.len()));
         let ((), code) = self.nested(|cx| cx.scoped(Kind::Statement, run));
         let ahead = std::mem::take(&mut self.bodies.last_mut().unwrap().ahead);
         format!("{ahead}{code}leave: ;\n")
@@ -776,14 +855,18 @@ impl<'a> Emit<'a> {
     /// The first lines of a function: a variable for each parameter.
     fn receive(&mut self, params: &[(Mode, Ty)], locals: &[usize]) -> String {
         let (mut list, mut first) = (String::new(), String::new());
-        for ((mode, ty), i) in params.iter().zip(locals) {
-            let var = format!("{}_{i}", self.locals[*i].name);
-            let types = self.param_types(*mode, ty);
-            if let [data, len] = &types[..] {
-                list.push_str(&format!(", {data} {var}_data, {len} {var}_len"));
-                first.push_str(&format!("{} {var} = {{{var}_data, {var}_len}};\n", self.c(ty)));
-            } else {
-                list.push_str(&format!(", {} {var}", types[0]));
+        let waits = self.bodies.last().unwrap().frame.is_some();
+        for (n, ((mode, ty), i)) in params.iter().zip(locals).enumerate() {
+            // Whoever starts a function that waits puts them into its frame.
+            let var = if waits { format!("frame->p{n}") } else { format!("{}_{i}", self.locals[*i].name) };
+            if !waits {
+                let types = self.param_types(*mode, ty);
+                if let [data, len] = &types[..] {
+                    list.push_str(&format!(", {data} {var}_data, {len} {var}_len"));
+                    first.push_str(&format!("{} {var} = {{{var}_data, {var}_len}};\n", self.c(ty)));
+                } else {
+                    list.push_str(&format!(", {} {var}", types[0]));
+                }
             }
             self.bodies.last_mut().unwrap().vars.insert(*i, var.clone());
             self.state.live[*i] = true;
@@ -809,7 +892,7 @@ impl<'a> Emit<'a> {
         let ret = self.c(&ret);
         let mut list = String::new();
         let mut before = String::new();
-        let block = sig.yields.as_ref().map(|y| (y.kind, self.block_type(y)));
+        let block = sig.yields.as_ref().map(|y| (y.kind, self.block_type(y, sig.waits)));
         let mut code = self.body(sig.clone(), "depth + 1", |cx| {
             let all: Vec<usize> = (0..sig.params.len()).collect();
             list = cx.receive(&sig.params, &all);
@@ -839,11 +922,11 @@ impl<'a> Emit<'a> {
         // A call of C has to cost what it costs in C.
         let foreign = f.sig.kind == FnKind::C;
         let mut inline = if foreign { "INLINE " } else { "" };
-        if let Some((kind, c)) = block {
+        if let Some((kind, c)) = &block {
             list.push_str(&format!(", {c} block"));
             inline = "INLINE ";
-            if kind == FnKind::Iter {
-                before.push_str("bool stopped = false;\n");
+            if *kind == FnKind::Iter {
+                before.push_str(&format!("{} = false;\n", self.declare("bool", "stopped")));
             }
         }
         debug_assert!(self.bodies.is_empty() && self.scopes.is_empty() && body.captures.is_empty());
@@ -859,10 +942,12 @@ impl<'a> Emit<'a> {
                 inline = "__attribute__((used)) ";
             }
         }
-        let head = format!("{inline}static {ret} {name}({}{list})", self.context());
         self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name)));
+        let head = format!("{inline}static {ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
-        self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n"));
+        let Some(frame) = body.frame else { return self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
+        let head = self.call_head(&sig.params, &ret, false) + &block.map_or(String::new(), |(_, c)| format!(" {c} block;"));
+        self.step(Step { name, inline, before: String::new(), head, fixed: &["ret", "block"], top: "int64_t depth = frame->depth;\n".into(), code: format!("{deep}{before}{code}"), ends: ENDS }, frame);
     }
 
     /// Copies every `old` of the clauses on entry, and returns the declarations of the copies.
@@ -877,7 +962,7 @@ impl<'a> Emit<'a> {
             let got = self.copied(&v, &ty);
             self.take(&got.c);
             let (name, c) = (self.name("old"), self.variable_type(&got.ty, How::Own));
-            ahead.push_str(&format!("{c} {name};\n"));
+            ahead.push_str(&format!("{};\n", self.declare(&c, &name)));
             self.line(format!("{name} = {};", got.c));
             self.olds.insert(e, (name, got.ty, c));
         }
@@ -1009,7 +1094,8 @@ impl<'a> Emit<'a> {
     /// Opens a scope that nothing outside cancels, and returns its name.
     fn shield(&mut self) -> String {
         let shield = self.name("shield");
-        self.line(format!("scope {shield}; wave_shield(t, &{shield});"));
+        let declared = self.declare("scope", &shield);
+        self.line(format!("{declared}; wave_shield(t, &{shield});"));
         shield
     }
 
@@ -1126,6 +1212,12 @@ impl<'a> Emit<'a> {
         (self.reach(self.bodies.len() - 1, self.home(), "ret", &c), c)
     }
 
+    /// What declares the variable `name` of type `c`. Every variable that may be needed after a pause is declared by this.
+    fn declare(&mut self, c: &str, name: &str) -> String {
+        self.declared.insert(name.into(), c.into());
+        format!("{c} {name}")
+    }
+
     /// The place a local stands for.
     fn local(&mut self, i: usize) -> String {
         let var = self.var(self.bodies.len() - 1, i);
@@ -1143,7 +1235,8 @@ impl<'a> Emit<'a> {
             How::Own if self.clause && int_range(&ty).is_some() => (self.c(&ty), format!("fit_{}({value}, {})", number(&ty), self.at(self.locals[i].at))),
             How::Own | How::Lend(_) => (self.variable_type(&ty, how), value.to_string()),
         };
-        self.line(format!("{c} {var} = {value};"));
+        let declared = self.declare(&c, &var);
+        self.line(format!("{declared} = {value};"));
         self.born(i, var, scope);
     }
 
@@ -1205,7 +1298,8 @@ impl<'a> Emit<'a> {
         }
         let name = self.name("r");
         let c = self.variable_type(want, how);
-        self.line(format!("{c} {name};"));
+        let declared = self.declare(&c, &name);
+        self.line(format!("{declared};"));
         name
     }
 
@@ -1420,8 +1514,12 @@ impl<'a> Emit<'a> {
                 cx.bind(binds[0], &i, cx.scopes.len() - 1);
                 cx.round(body, LOOP);
             }));
+            // Loops share the name `end`, unless it may have to go into a frame.
+            let end = if self.machine { self.name("end") } else { "end".into() };
             let c = self.c(&ty);
-            return self.looped(seq.at, &format!("for ({c} {i} = {a}, end = {b}; {i} < end; {i}++) "), code);
+            self.declare(&c, &end);
+            let declared = self.declare(&c, &i);
+            return self.looped(seq.at, &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
         }
         let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
         let ty = peel(&self.real(&seq.ty)).clone();
@@ -1437,19 +1535,22 @@ impl<'a> Emit<'a> {
         let (head, places) = match kind.as_str() {
             "items" => {
                 let (c, piece) = (self.c(&ty), self.c(&args[0]));
-                self.line(format!("{c} {over} = {v};"));
+                let declared = self.declare(&c, &over);
+                self.line(format!("{declared} = {v};"));
+                self.declare(&piece, &i);
                 let next = if args[0].is("str") { format!("next_piece(&{over}, &{i})") } else { format!("WAVE_NEXT_CHUNK({over}, {i})") };
                 (format!("for ({piece} {i}; {next};) "), vec![i.clone()])
             }
-            "map" => (format!("for (int64_t {i} = 0; {i} < {v}->len; {i}++) if ({v}->data[{i}].live) "), vec![format!("{v}->data[{i}].key"), format!("{v}->data[{i}].value")]),
+            "map" => (format!("for ({} = 0; {i} < {v}->len; {i}++) if ({v}->data[{i}].live) ", self.declare("int64_t", &i)), vec![format!("{v}->data[{i}].key"), format!("{v}->data[{i}].value")]),
             _ => {
                 let c = self.c(&list);
-                self.line(format!("{c} {over} = {v};"));
+                let declared = self.declare(&c, &over);
+                self.line(format!("{declared} = {v};"));
                 if let Some((total, at)) = self.adds_up(binds[0], body) {
                     let total = self.local(total);
                     return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", mark(seq.at)));
                 }
-                (format!("for (int64_t {i} = 0; {i} < {over}.len; {i}++) "), vec![format!("{over}.data[{i}]")])
+                (format!("for ({} = 0; {i} < {over}.len; {i}++) ", self.declare("int64_t", &i)), vec![format!("{over}.data[{i}]")])
             }
         };
         let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {

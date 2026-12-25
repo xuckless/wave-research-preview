@@ -110,11 +110,6 @@ fn of_text(ty: &Ty) -> bool {
     *peel(ty) == Ty::of("items", Ty::named("str"))
 }
 
-/// Whether a call that needs this may pause.
-fn pauses(need: &str) -> bool {
-    need == "suspend" || need.starts_with(WAITS)
-}
-
 /// What a body does and nobody declares: that is gathered and not checked.
 #[derive(Clone, Copy, PartialEq)]
 enum Gathers {
@@ -274,17 +269,6 @@ fn openings<'a>(p: &Program, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir:
     loops.chain(withs).filter_map(opened).collect()
 }
 
-/// Whether the code waits here, outside its closures.
-fn waits(e: &Ex) -> bool {
-    let mut parts = Vec::new();
-    match &e.kind {
-        ExKind::Closure { .. } => return false,
-        ExKind::Nursery { .. } | ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. } | ExKind::Spawn { wait: Wait::Inside, .. } => return true,
-        _ => e.parts(&mut parts),
-    }
-    parts.into_iter().any(waits)
-}
-
 /// Blocks that wait on top of a chain of open functions that has no end.
 fn endless_openings(p: &Program) -> Vec<(usize, Span)> {
     let all: Vec<_> = p.fns.iter().map(|f| openings(p, &f.body)).chain(p.tests.iter().map(|t| openings(p, &t.3))).collect();
@@ -293,12 +277,7 @@ fn endless_openings(p: &Program) -> Vec<(usize, Span)> {
         let seen = reached(&calls, from);
         (0..calls.len()).any(|i| seen[i] && calls[i].iter().any(|c| reached(&calls, c.0)[i]))
     };
-    let waiting = |b: &hir::Block| {
-        let mut parts = Vec::new();
-        b.parts(&mut parts);
-        parts.into_iter().any(waits)
-    };
-    all.iter().enumerate().flat_map(|(i, o)| o.iter().filter(|o| endless(o.0) && waiting(o.2)).map(move |o| (i, o.1))).collect()
+    all.iter().enumerate().flat_map(|(i, o)| o.iter().filter(|o| endless(o.0) && o.2.waits()).map(move |o| (i, o.1))).collect()
 }
 
 /// What a call through a signature builds.

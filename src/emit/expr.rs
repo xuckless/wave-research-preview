@@ -109,8 +109,8 @@ impl<'a> Emit<'a> {
             ExKind::Closure { captures, params, body, .. } => self.closure(captures, params, body, want),
             ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
                 (Some(f), Ty::Fn(to)) => {
-                    let (name, from) = self.instance(f, &[], &[], self.clause);
-                    let thunk = self.bridge(&from, "", &format!("{name}({}", self.passed("depth")), to);
+                    let (name, from) = self.instance(f, &[], &[], self.clause, false);
+                    let thunk = self.bridge(&from, "", Bridged::Name(name, None), to);
                     let c = self.c(want);
                     if to.pointer { thunk } else { format!("(({c}){{{thunk}, 0}})") }
                 }
@@ -141,7 +141,8 @@ impl<'a> Emit<'a> {
             return v;
         }
         let (name, c) = (self.name("n"), self.c(ty));
-        self.line(format!("{c} {name} = fit_{}({v}, {});", number(ty), self.at(span)));
+        let declared = self.declare(&c, &name);
+        self.line(format!("{declared} = fit_{}({v}, {});", number(ty), self.at(span)));
         name
     }
 
@@ -158,7 +159,8 @@ impl<'a> Emit<'a> {
     /// A new variable that holds `v`.
     fn temp(&mut self, ty: &Ty, how: How, v: &str) -> String {
         let (name, c) = (self.name("v"), self.variable_type(ty, how));
-        self.line(format!("{c} {name} = {v};"));
+        let declared = self.declare(&c, &name);
+        self.line(format!("{declared} = {v};"));
         name
     }
 
@@ -190,8 +192,9 @@ impl<'a> Emit<'a> {
         let owner = self.bodies.iter().rposition(|b| b.base <= i).unwrap();
         let seen = self.reach(self.bodies.len() - 1, owner, &name, &c);
         self.line(format!("{seen} = {v};"));
+        let declared = self.declare(&c, &name);
         let scope = &mut self.scopes[i];
-        scope.ahead.push_str(&format!("{c} {name} = {{0}};\n"));
+        scope.ahead.push_str(&format!("{declared} = {{0}};\n"));
         if drops {
             scope.slots.push(Slot { c: name.clone(), ty: ty.clone(), live: None });
         }
@@ -258,8 +261,7 @@ impl<'a> Emit<'a> {
         match (&got.ty, want) {
             (Ty::Fn(from), Ty::Fn(to)) => {
                 let (from, c) = (from.clone(), self.c(&got.ty));
-                let call = format!("{}, {}", if from.pointer { "f(0" } else { "f.call(f.env" }, self.passed("depth"));
-                let thunk = self.bridge(&Signature::of_type(&from), &format!("{c} f = *({c} *)env; "), &call, to);
+                let thunk = self.bridge(&Signature::of_type(&from), &format!("{c} f = *({c} *)env; "), Bridged::Value(got.ty.clone()), to);
                 let (env, star) = (self.room("bridged", &c), if let Form::Pointer = got.form { "*" } else { "" });
                 self.line(format!("{env} = {star}{};", got.c));
                 format!("(({}){{{thunk}, &{env}}})", self.c(want))
@@ -322,23 +324,33 @@ impl<'a> Emit<'a> {
         }
     }
 
-    /// A function of type `to` that passes its arguments on to `call`.
-    pub(super) fn bridge(&mut self, from: &Signature, first: &str, call: &str, to: &FnTy) -> String {
+    /// A function of type `to` that passes its arguments on to `call`, as such a value starts.
+    pub(super) fn bridge(&mut self, from: &Signature, first: &str, call: Bridged, to: &FnTy) -> String {
         let s = Signature::of_type(to);
-        let key = format!("bridge {first}{call} {to:?}");
+        let of = match &call {
+            Bridged::Name(name, own) => format!("{name}({}{}", self.passed("depth"), own.as_ref().map_or(String::new(), |v| format!(", {v}"))),
+            Bridged::Value(Ty::Fn(f)) if f.pointer => format!("f(0, {}", self.passed("depth")),
+            Bridged::Value(_) => format!("f.call(f.env, {}", self.passed("depth")),
+        };
+        let key = format!("bridge {first}{of} {to:?}");
         if let Some(name) = self.instances.get(&key) {
             return name.clone();
         }
         let name = self.name("bridge");
-        self.instances.insert(key, name.clone());
+        let value = if s.waits { format!("&code${name}") } else { name.clone() };
+        self.instances.insert(key, value.clone());
         let types: Vec<String> = s.params.clone().iter().flat_map(|(mode, ty)| self.param_types(*mode, ty)).collect();
         let list: String = types.iter().enumerate().map(|(i, t)| format!(", {t} p{i}")).collect();
         let args: String = (0..types.len()).map(|i| format!(", p{i}")).collect();
         let (given, wanted) = (self.out_type(from), self.out_type(&s));
         let (given, wanted) = (self.c(&given), self.c(&wanted));
+        if s.waits {
+            self.waiting_bridge(&name, from, first, call, &of, &s, &wanted);
+            return value;
+        }
         let ((), code) = self.nested(|cx| {
             let before = std::mem::take(&mut cx.state);
-            cx.line(format!("{given} r = {call}{args});"));
+            cx.line(format!("{given} r = {of}{args});"));
             if given == wanted {
                 cx.line("return r;".into());
             } else if from.err == Ty::Never {
@@ -351,7 +363,45 @@ impl<'a> Emit<'a> {
             cx.state = before;
         });
         self.function(&format!("static {wanted} {name}(void *env, {}{list})", self.context()), &format!("(void)env;\n{first}{code}"));
-        name
+        value
+    }
+
+    /// The same as a state machine, whether or not what it calls is one.
+    #[allow(clippy::too_many_arguments)]
+    fn waiting_bridge(&mut self, name: &str, from: &Signature, first: &str, call: Bridged, of: &str, s: &Signature, wanted: &str) {
+        self.bodies.push(Body::new(s.clone(), "depth", self.scopes.len()));
+        let before = std::mem::take(&mut self.state);
+        let ((), code) = self.nested(|cx| {
+            cx.line(first.into());
+            let own = if let Bridged::Name(_, own) = &call { own.clone() } else { None };
+            let places = (0..s.params.len()).map(|i| format!("frame->p{i}"));
+            let r = if from.waits {
+                let args: Vec<String> = own.into_iter().chain(places).collect();
+                let to = match call {
+                    Bridged::Name(name, _) => Reached::Here(name),
+                    Bridged::Value(ty) => cx.through("f", &ty),
+                };
+                cx.awaited(to, from, &args, Given::Plain(String::new()))
+            } else {
+                let args: String = places.zip(&s.params).map(|(p, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {p}.data, {p}.len") } else { format!(", {p}") }).collect();
+                cx.outcome(from, &format!("{of}{args})"))
+            };
+            // Cut off, it has no result.
+            let ((), result) = cx.nested(|cx| {
+                if from.err != Ty::Never {
+                    let error = cx.widened(&format!("{r}.err"), &from.err, &s.err);
+                    cx.line(format!("if ({r}.failed) frame->ret = ({wanted}){{.err = {error}, .failed = true}};\nelse frame->ret = ({wanted}){{.ok = {r}.ok}};"));
+                } else {
+                    cx.line(if s.err == Ty::Never { format!("frame->ret = {r};") } else { format!("frame->ret = ({wanted}){{.ok = {r}}};") });
+                }
+            });
+            cx.line(format!("if (!t->gone) {{\n{result}}}"));
+        });
+        self.state = before;
+        let frame = self.bodies.pop().unwrap().frame.unwrap();
+        let head = self.call_head(&s.params, wanted, true);
+        let top = "int64_t depth = frame->depth;\nvoid *env = frame->env;\n(void)env;\n".into();
+        self.step(Step { name, inline: "", before: String::new(), head, fixed: &[], top, code, ends: ENDS }, frame);
     }
 
     // ---- places
@@ -582,7 +632,8 @@ impl<'a> Emit<'a> {
             ExKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
                 let a = self.condition(a);
                 let result = self.name("b");
-                self.line(format!("bool {result} = {a};"));
+                let declared = self.declare("bool", &result);
+                self.line(format!("{declared} = {a};"));
                 let cond = if *op == BinOp::And { result.clone() } else { format!("!{result}") };
                 self.either(&cond, |cx| cx.arm(b, &ty, How::Own, &result), |_| {});
                 small(result, ty)
@@ -631,7 +682,8 @@ impl<'a> Emit<'a> {
                 let v = self.stored(a, &inner[0], How::Own);
                 let (b, c) = (self.name("box"), self.c(&ty));
                 self.take(&v);
-                self.line(format!("{c} {b} = wave_alloc(1, sizeof *{b});\n*{b} = {v};"));
+                let declared = self.declare(&c, &b);
+                self.line(format!("{declared} = wave_alloc(1, sizeof *{b});\n*{b} = {v};"));
                 self.own(&b, &ty);
                 Got { c: b, ty, form: Form::Owned }
             }
@@ -992,14 +1044,30 @@ impl<'a> Emit<'a> {
         let (name, sig) = (self.name("closure"), Signature::of_type(f));
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
-        let (list, code, used) = self.within(&sig, captures, params, body, |_| {});
+        let (list, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, |_| {});
+        if let Some(frame) = frame {
+            return self.waiting_closure(&name, &sig, &ret, code, used, frame, want);
+        }
         let (first, env) = self.surroundings(&name, used);
         self.function(&format!("static {ret} {name}(void *env_, {}{list})", self.context()), &format!("{first}{ret} ret;\n{code}return ret;\n"));
         format!("(({}){{{name}, {env}}})", self.c(want))
     }
 
+    /// The same for one that waits. Whoever makes it lends the room for its frame, since nobody else knows how large that is.
+    #[allow(clippy::too_many_arguments)]
+    fn waiting_closure(&mut self, name: &str, sig: &Signature, ret: &str, code: String, used: Vec<(String, String)>, frame: Frame, want: &Ty) -> String {
+        let (first, env) = self.surroundings(name, used);
+        let head = self.call_head(&sig.params, ret, true);
+        let top = format!("int64_t depth = frame->depth;\nvoid *env_ = frame->env;\n{first}");
+        self.step(Step { name, inline: "", before: String::new(), head, fixed: &["ret"], top, code, ends: ENDS }, frame);
+        let room = self.room("lent", &format!("struct {{ wave_box box; {name}_frame frame; }}"));
+        self.part_of_home(name);
+        self.line(format!("{room}.box.place = FREE;"));
+        format!("(({}){{&code${name}, {env}, &{room}.box}})", self.c(want))
+    }
+
     /// Writes the body of a closure: its parameters, its code with what `last` adds after its end, and what it uses.
-    fn within(&mut self, sig: &Signature, captures: &'a [(Mode, usize)], params: &'a [usize], body: &'a Block, last: impl FnOnce(&mut Self)) -> (String, String, Vec<(String, String)>) {
+    fn within(&mut self, sig: &Signature, captures: &'a [(Mode, usize)], params: &'a [usize], body: &'a Block, last: impl FnOnce(&mut Self)) -> (String, String, Body) {
         // It runs later, in its own time: outside any clause, though contracts rest in it, and leaving what is known here.
         let (before, clause, bare) = (self.state.clone(), std::mem::take(&mut self.clause), self.bare);
         self.bare |= clause;
@@ -1019,16 +1087,17 @@ impl<'a> Emit<'a> {
         });
         self.state.dead = false;
         code.push_str(&self.nested(last).1);
-        let used = self.bodies.pop().unwrap().captures;
+        let done = self.bodies.pop().unwrap();
         (self.state, self.clause, self.bare) = (before, clause, bare);
         moved.iter().for_each(|m| self.state.live[m.0] = false);
-        (list, code, used)
+        (list, code, done)
     }
 
     /// Fills in the `env` of the function `name`. Returns the first line of that function, and a pointer to the `env`.
     fn surroundings(&mut self, name: &str, captures: Vec<(String, String)>) -> (String, String) {
         let Some((c, first, value)) = self.env(name, captures) else { return ("(void)env_;\n".into(), "0".into()) };
         let here = self.room("here", &c);
+        self.part_of_home(&c);
         self.line(format!("{here} = {value};"));
         (first, format!("&{here}"))
     }
@@ -1039,18 +1108,37 @@ impl<'a> Emit<'a> {
             return None;
         }
         let c = format!("struct {name}_env");
+        let (defined, value) = Self::kept(&c, captures);
+        // It may lie in the frame of whoever makes the closure.
+        if self.machine { self.frames.push((c.clone(), vec![], defined)) } else { self.functions.push_str(&defined) }
+        let first = format!("{c} *env = env_;\n");
+        Some((c, first, value?))
+    }
+
+    /// The definition of the struct `c` that holds the captures, and its value. Both are nothing without any.
+    pub(super) fn kept(c: &str, captures: Vec<(String, String)>) -> (String, Option<String>) {
+        if captures.is_empty() {
+            return (String::new(), None);
+        }
         let (fields, values): (Vec<String>, Vec<String>) = captures.into_iter().unzip();
-        self.functions.push_str(&format!("{c} {{ {} }};\n", fields.join(" ")));
-        let (first, value) = (format!("{c} *env = env_;\n"), format!("({c}){{{}}}", values.join(", ")));
-        Some((c, first, value))
+        (format!("{c} {{ {} }};\n", fields.join(" ")), Some(format!("({c}){{{}}}", values.join(", "))))
     }
 
     /// A new variable for what a function value points to. It may outlive the block and the statement that make it, so
     /// this lasts as long as the whole function.
     fn room(&mut self, hint: &str, c: &str) -> String {
         let (home, name) = (self.home(), self.name(hint));
-        self.bodies[home].ahead.push_str(&format!("{c} {name};\n"));
+        let declared = self.declare(c, &name);
+        self.bodies[home].ahead.push_str(&format!("{declared};\n"));
         self.reach(self.bodies.len() - 1, home, &name, c)
+    }
+
+    /// A room of the function being written holds the frame or the captures of `name`.
+    fn part_of_home(&mut self, name: &str) {
+        let home = self.home();
+        if let Some(frame) = &mut self.bodies[home].frame {
+            frame.hold(name);
+        }
     }
 
     // ---- nurseries
@@ -1077,14 +1165,16 @@ impl<'a> Emit<'a> {
         let mut end = std::mem::replace(&mut self.state, before);
         end.live.truncate(self.state.live.len());
         let room = if rooms.is_empty() { "0".into() } else { format!("sizeof(union {{ {} }})", rooms.iter().enumerate().map(|(i, c)| format!("{c} v{i};")).collect::<String>()) };
-        self.line(format!("nursery nursery${id}; wave_nursery_open(t, &nursery${id}, {room}, {at}); int left${id} = 0;"));
+        let (declared, left) = (self.declare("nursery", &format!("nursery${id}")), self.declare("int", &format!("left${id}")));
+        self.line(format!("{declared}; wave_nursery_open(t, &nursery${id}, {room}, {at}); {left} = 0;"));
         if let Some(d) = limit {
             self.line(format!("wave_within(&nursery${id}, {d});"));
         }
         let can_fail = err != Ty::Never;
         if can_fail {
             let c = self.c(&err);
-            self.line(format!("{c} mine${id}, error${id};"));
+            let (mine, error) = (self.declare(&c, &format!("mine${id}")), self.declare(&c, &format!("error${id}")));
+            self.line(format!("{mine}; {error};"));
         }
         self.braces("", code);
         self.line(format!("joined${id}: ;"));
@@ -1097,7 +1187,9 @@ impl<'a> Emit<'a> {
             let drop = self.drop_of(&err, &format!("mine${id}"));
             self.line(format!("if (left${id} == {FAILED}) {{ if (wave_fail(&nursery${id})) error${id} = mine${id}; else {{ {drop} }} }}"));
         }
-        self.line(format!("wave_wait wait${id}; PAUSE(&wait${id}, wave_join(t, &wait${id}, &nursery${id}, {at}));"));
+        let wait = self.waiter("wave_wait", "wait", &[]);
+        let join = self.pause("wave_wait", &wait, &format!("wave_join(t, &{wait}, &nursery${id}, {at})"));
+        self.line(join);
         if within.is_some() {
             let late = Ty::named("timed_out");
             let v = format!("(({}){{0}})", self.c(&late));
@@ -1158,10 +1250,11 @@ impl<'a> Emit<'a> {
         }
         let known = |s: &Scope| if let Kind::Nursery(g) = &s.kind && g.name == nursery { Some((g.id, g.owner, g.err.clone())) } else { None };
         let (id, owner, err) = self.scopes.iter().rev().find_map(known).expect("the nursery is open");
-        let (name, sig, at) = (self.name("task"), Signature::of_type(&f), self.at(task.at));
+        let (name, at) = (self.name("task"), self.at(task.at));
+        let sig = Signature { waits: self.machine, ..Signature::of_type(&f) };
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
-        let (_, code, used) = self.within(&sig, captures, params, body, |cx| {
+        let (_, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, |cx| {
             if sig.err == Ty::Never {
                 return;
             }
@@ -1173,16 +1266,31 @@ impl<'a> Emit<'a> {
             });
             cx.line(format!("if (ret.failed) {{\n{told}}}"));
         });
+        // What it takes along comes first in its frame, or is all there is to it.
+        let env = format!("struct {name}_env");
+        let (c, begun, place) = match frame {
+            Some(frame) => {
+                let (before, value) = Self::kept(&env, used);
+                let own = if before.is_empty() { String::new() } else { format!("{env} env; ") };
+                let top = format!("int64_t depth = 1;\n{}", if before.is_empty() { String::new() } else { format!("{env} *env = &frame->env;\n") });
+                let code = format!("{};\n{code}", self.declare(&ret, "ret"));
+                self.step(Step { name: &name, inline: "", before, head: format!("{own}int at;"), fixed: &[], top, code, ends: ENDS }, frame);
+                (format!("{name}_frame"), format!("{}{name}_here->at = 0;", value.map_or(String::new(), |v| format!("{name}_here->env = {v}; "))), "env.")
+            }
+            None => {
+                let (first, begun, c) = match self.env(&name, used) {
+                    Some((c, first, value)) => (first, format!("*{name}_here = {value};"), c),
+                    None => ("(void)env_;\n".into(), String::new(), "char".into()),
+                };
+                self.function(&format!("static step {name}(task *t, void *env_)"), &format!("{first}int64_t depth = 1; (void)depth;\n{ret} ret;\n{code}return {ENDS};\n"));
+                (c, begun, "")
+            }
+        };
         let n = self.reach(self.bodies.len() - 1, owner, &format!("nursery${id}"), "nursery");
-        let env = self.env(&name, used);
-        let (first, kept) = env.as_ref().map_or(("(void)env_;\n", String::new()), |(c, first, _)| (first, format!("{c} *{name}_here = ")));
-        let head = format!("static step {name}(task *t, void *env_)");
-        self.function(&head, &format!("{first}int64_t depth = 1; (void)depth;\n{ret} ret;\n{code}return t->gone ? GONE : DONE;\n"));
-        self.line(format!("{kept}wave_spawn(t, &{n}, {name}, {at});"));
-        let Some((c, _, value)) = env else { return };
-        self.line(format!("*{name}_here = {value};"));
+        self.line(format!("{c} *{name}_here = wave_spawn(t, &{n}, {name}, {at});"));
+        self.line(begun);
         for i in params {
-            let place = format!("{name}_here->{}_{i}", self.locals[*i].name);
+            let place = format!("{name}_here->{place}{}_{i}", self.locals[*i].name);
             let hold = self.hold_of(&self.local_type(*i), &place, &format!("wave_task_of({name}_here)"));
             self.line(hold);
         }
@@ -1193,8 +1301,18 @@ impl<'a> Emit<'a> {
     // ---- `access fn` and `iter fn`
 
     /// The C type of the block that such a function calls.
-    pub(super) fn block_type(&mut self, y: &Lent) -> String {
+    pub(super) fn block_type(&mut self, y: &Lent, waits: bool) -> String {
         let lent = self.carried(&y.ty, How::Lend(y.mutable));
+        if waits {
+            let lent = self.c(&lent);
+            let key = format!("block {lent}");
+            if !self.instances.contains_key(&key) {
+                let name = self.name("lends");
+                self.define_frame(&name, vec![], "", &Self::block_head(&lent));
+                self.instances.insert(key.clone(), format!("{name}_frame *"));
+            }
+            return self.instances[&key].clone();
+        }
         self.c(&Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Read, params: vec![(Mode::Move, lent)], ret: Ty::named("bool"), fails: vec![], needs: None })))
     }
 
@@ -1203,11 +1321,15 @@ impl<'a> Emit<'a> {
         let y = self.bodies.last().unwrap().sig.yields.clone().expect("the checker keeps `yield` in these");
         let place = if let ExKind::SomeRef(place) = &e.kind { place } else { e };
         let v = self.value(place, &y.ty, How::Lend(y.mutable));
-        let c = self.block_type(&y);
+        let waits = self.bodies[self.home()].frame.is_some();
+        let c = self.block_type(&y, waits);
         let block = self.reach(self.bodies.len() - 1, self.home(), "block", &c);
-        let call = format!("{block}.call({block}.env, {}, {v})", self.deeper());
+        if waits {
+            self.lend_to(&block, &v);
+        }
+        let call = if waits { format!("{block}->stop") } else { format!("{block}.call({block}.env, {}, {v})", self.deeper()) };
         if y.kind == FnKind::Access {
-            return self.line(format!("{call};"));
+            return self.line(if waits { String::new() } else { format!("{call};") });
         }
         let before = self.state.clone();
         let ((), code) = self.nested(|cx| {
@@ -1227,18 +1349,22 @@ impl<'a> Emit<'a> {
             _ => (value, None),
         };
         let (result, left) = (self.result(want, how), self.name("left"));
-        self.line(format!("int {left} = 0;"));
+        let declared = self.declare("int", &left);
+        self.line(format!("{declared} = 0;"));
         let mut met = None;
-        let failed = self.call_with(call, |cx, sig| {
+        // To lend something on is to wait for whoever gets it.
+        let lends = self.bodies[self.home()].frame.is_some() && body.statements().iter().any(|s| matches!(s.kind, StKind::Yield(_)));
+        let block = self.machine && (body.waits() || lends);
+        let failed = self.call_with(call, block, |cx, sig| {
             let before = cx.state.clone();
             if before.dead {
-                return String::new();
+                return Given::Plain(String::new());
             }
             let y = sig.yields.as_ref().expect("only these are opened");
             let name = cx.name("block");
             let outer = cx.bodies.last().unwrap().sig.clone();
             let around = Some(Around { left: left.clone(), exits: vec![] });
-            cx.bodies.push(Body { sig: outer, depth: "depth", base: cx.scopes.len(), loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around });
+            cx.bodies.push(Body { around, ..Body::new(Signature { waits: sig.waits || block, ..outer }, "depth", cx.scopes.len()) });
             let ((), code) = cx.nested(|cx| {
                 cx.scoped(Kind::Block, |cx| {
                     let (ty, bound) = (cx.local_type(bind), cx.bound(bind));
@@ -1259,14 +1385,24 @@ impl<'a> Emit<'a> {
                     cx.line(format!("{left} = 1;"));
                 }
             });
-            let Body { captures, around, .. } = cx.bodies.pop().unwrap();
+            let Body { captures, around, frame, .. } = cx.bodies.pop().unwrap();
             let end = std::mem::replace(&mut cx.state, before.clone());
-            let (first, env) = cx.surroundings(&name, captures);
             let lent = cx.carried(&y.ty, How::Lend(y.mutable));
             let lent = cx.c(&lent);
+            if let Some(frame) = frame {
+                met = Some((before, end, around.unwrap().exits));
+                let c = format!("struct {name}_env");
+                let (defined, env) = Self::kept(&c, captures);
+                let (field, first) = if env.is_some() { (format!(" {c} env;"), format!("{c} *env = &frame->env;\n")) } else { (String::new(), String::new()) };
+                let top = format!("int64_t depth = frame->depth;\n{lent} lent = frame->lent;\n{first}");
+                // However it is left, that is for the function around it to say.
+                cx.step(Step { name: &name, inline: "", before: defined, head: Self::block_head(&lent) + &field, fixed: &["stop"], top, code: format!("{code}leave: ;\n"), ends: "DONE" }, frame);
+                return Given::Block { name, env };
+            }
+            let (first, env) = cx.surroundings(&name, captures);
             cx.function(&format!("INLINE static bool {name}(void *env_, {}, {lent} lent)", cx.context()), &format!("{first}(void)depth;\nbool stop = false;\n{code}leave: ;\nreturn stop;\n"));
             met = Some((before, end, around.unwrap().exits));
-            format!(", ({}){{{name}, {env}}}", cx.block_type(y))
+            Given::Plain(format!("({}){{{name}, {env}}}", cx.block_type(y, false)))
         }).failed;
         let Some((before, end, exits)) = met else { return "0".into() };
         // Each way out starts from what was known where it began.
@@ -1307,14 +1443,23 @@ impl<'a> Emit<'a> {
         if let ExKind::Nursery { .. } = e.kind {
             return self.nursery(e);
         }
-        self.call_with(e, |_, _| String::new())
+        self.call_with(e, false, |_, _| Given::Plain(String::new()))
     }
 
-    /// Calls a function, with the arguments that `more` adds once the others are there.
-    fn call_with(&mut self, e: &'a Ex, more: impl FnOnce(&mut Self, &Signature) -> String) -> Done {
+    /// The type of an argument, as far as it is known here. Whether a parameter that is a function may pause is not in it.
+    fn given(&self, e: &Ex) -> Ty {
+        let named = if let ExKind::Move(e) | ExKind::MutRef(e) = &e.kind { e } else { e };
+        match named.kind {
+            ExKind::Local(i) if self.machine && matches!(named.ty, Ty::Fn(_)) => self.local_type(i),
+            _ => self.real(&e.ty),
+        }
+    }
+
+    /// Calls a function, with the block that `more` adds once the arguments are there. `block` says whether that waits.
+    fn call_with(&mut self, e: &'a Ex, block: bool, more: impl FnOnce(&mut Self, &Signature) -> Given) -> Done {
         let ExKind::Call { callee, types, args, wait, .. } = &e.kind else { unreachable!("only a call is marked") };
         let types: Vec<Ty> = types.iter().map(|t| self.real(t)).collect();
-        let given: Vec<Ty> = args.iter().map(|a| self.real(&a.1.ty)).collect();
+        let given: Vec<Ty> = args.iter().map(|a| self.given(&a.1)).collect();
         enum Target<'t> {
             Name(String),
             Value(&'t Ex, Ty),
@@ -1334,7 +1479,7 @@ impl<'a> Emit<'a> {
             }
             Callee::Fn(module, name, sig) => match self.fns.get(&(module.as_str(), name.as_str())) {
                 Some(f) => {
-                    let (name, sig) = self.instance(f, &types, &given, self.clause);
+                    let (name, sig) = self.instance(f, &types, &given, self.clause, block);
                     (Target::Name(name), sig)
                 }
                 None => {
@@ -1346,6 +1491,9 @@ impl<'a> Emit<'a> {
                 let (sig, all) = (self.signature(sig, &types, &given).1, self.signature(sig, &types, &[]).1);
                 if sig.err != all.err {
                     self.refuse(e.at, format!("a call of `{name}` in a `dyn` that fails as its argument does"));
+                }
+                if sig.waits != all.waits {
+                    self.refuse(e.at, format!("a call of `{name}` in a `dyn` that waits as its argument does"));
                 }
                 (Target::Slot(name), sig)
             }
@@ -1397,31 +1545,52 @@ impl<'a> Emit<'a> {
         let (out, form) = match target {
             Target::Library(row, declared, turns) => {
                 let block = more(self, &sig);
-                values.extend(block.strip_prefix(", ").map(String::from));
+                let to = match (block, sig.params.get(1)) {
+                    (_, Some((_, ty @ Ty::Fn(f)))) if f.needs.is_some() => Given::Value(values[1].clone(), ty.clone()),
+                    (Given::Plain(block), _) if block.is_empty() => Given::Plain(values.get(1).cloned().unwrap_or_default()),
+                    (block, _) => block,
+                };
                 let clause = self.clause;
                 self.clause = clause && wide;
-                let out = self.in_turn(if waits { turns } else { library::Turns::None }, e.at, |cx| cx.library(row, declared, &types, &sig, &values, e.at));
+                let out = self.in_turn(if waits { turns } else { library::Turns::None }, e.at, |cx| cx.library(row, declared, &types, &sig, &values, &to, e.at));
                 self.clause = clause;
                 out
             }
             Target::Name(_) | Target::Value(..) | Target::Slot(_) => {
                 let hidden = usize::from(matches!(target, Target::Slot(_)));
-                let mut list: String = values.iter().zip(&sig.params).skip(hidden).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
-                list.push_str(&more(self, &sig));
-                let depth = self.deeper();
-                let call = match target {
-                    Target::Value(f, ty) => {
-                        let f = self.value(f, &ty, How::Lend(false));
-                        if matches!(&ty, Ty::Fn(t) if t.pointer) { format!("{f}(0, {depth}{list})") } else { format!("{f}.call({f}.env, {depth}{list})") }
+                let block = more(self, &sig);
+                // The `dyn` that a method comes from, and which of its two copies is meant.
+                let it = values.first().map_or(String::new(), |v| format!("({}{v})", if sig.params[0].0 == Mode::Move { "" } else { "*" }));
+                let bare = usize::from(self.clause || self.bare);
+                let out = if sig.waits {
+                    let to = match target {
+                        Target::Name(name) if *wait == Wait::Boxed => Reached::Boxed(name),
+                        Target::Name(name) => Reached::Here(name),
+                        Target::Value(f, ty) => {
+                            let f = self.value(f, &ty, How::Lend(false));
+                            self.through(&f, &ty)
+                        }
+                        Target::Slot(name) => Reached::Value { c: self.slot_type(&types, name), code: format!("{it}.of->m_{name}[{bare}]"), env: format!("{it}.self"), room: "0".into() },
+                        Target::Library(..) => unreachable!("done above"),
+                    };
+                    self.awaited(to, &sig, &values[hidden..], block)
+                } else {
+                    let mut list: String = values.iter().zip(&sig.params).skip(hidden).map(|(v, (mode, ty))| if *mode == Mode::Mut && ty.is("slice") { format!(", {v}.data, {v}.len") } else { format!(", {v}") }).collect();
+                    if let Given::Plain(block) = block && !block.is_empty() {
+                        list.push_str(&format!(", {block}"));
                     }
-                    Target::Name(name) => format!("{name}({depth}{list})"),
-                    Target::Slot(name) => {
-                        let it = format!("({}{})", if sig.params[0].0 == Mode::Move { "" } else { "*" }, values[0]);
-                        format!("{it}.of->m_{name}[{}]({it}.self, {depth}{list})", usize::from(self.clause || self.bare))
-                    }
-                    Target::Library(..) => unreachable!("done above"),
+                    let depth = self.deeper();
+                    let call = match target {
+                        Target::Value(f, ty) => {
+                            let f = self.value(f, &ty, How::Lend(false));
+                            if matches!(&ty, Ty::Fn(t) if t.pointer) { format!("{f}(0, {depth}{list})") } else { format!("{f}.call({f}.env, {depth}{list})") }
+                        }
+                        Target::Name(name) => format!("{name}({depth}{list})"),
+                        Target::Slot(name) => format!("{it}.of->m_{name}[{bare}]({it}.self, {depth}{list})"),
+                        Target::Library(..) => unreachable!("done above"),
+                    };
+                    self.outcome(&sig, &call)
                 };
-                let out = self.outcome(&sig, &call);
                 if waits {
                     self.cut("t->gone");
                 }
@@ -1437,13 +1606,14 @@ impl<'a> Emit<'a> {
 
     /// Runs a call for its effect, and keeps what it gives.
     fn outcome(&mut self, sig: &Signature, call: &str) -> String {
-        if sig.err == Ty::Never && (sig.ret.is("unit") || sig.ret == Ty::Never) {
+        if gives_nothing(sig) {
             self.line(format!("{call};"));
             return "0".into();
         }
         let out = self.out_type(sig);
         let (name, c) = (self.name("out"), self.c(&out));
-        self.line(format!("{c} {name} = {call};"));
+        let declared = self.declare(&c, &name);
+        self.line(format!("{declared} = {call};"));
         name
     }
 
@@ -1490,10 +1660,12 @@ impl<'a> Emit<'a> {
         }
         let given: Vec<String> = (0..args.len()).map(|i| format!("c->a{i}")).collect();
         let result = if unit { "" } else { "c->out = " };
-        self.heads.push_str(&format!("typedef struct {{ wave_call call;{fields} }} {call};\nstatic void run_{call}(void *p) {{ {call} *c = p; {result}{name}({}); }}\n", given.join(", ")));
-        let (w, at) = (self.name("w"), self.at(f.at));
+        self.frames.push((call.clone(), vec![], format!("typedef struct {{ wave_call call;{fields} }} {call};\n")));
+        self.heads.push_str(&format!("static void run_{call}(void *p) {{ {call} *c = p; {result}{name}({}); }}\n", given.join(", ")));
+        let (w, at) = (self.waiter(&call, &call, &[&call]), self.at(f.at));
         let set: String = args.iter().enumerate().map(|(i, a)| format!(", .a{i} = {a}")).collect();
-        self.line(format!("{call} {w} = {{.call = {{0}}{set}}};\nPAUSE(&{w}.call.w, wave_on_helper(t, &{w}.call, IN_C, run_{call}, &{w}, {at}));"));
+        let wait = self.pause(&call, &w, &format!("({w} = ({call}){{.call = {{0}}{set}}}, wave_on_helper(t, &{w}.call, IN_C, run_{call}, &{w}, {at}))"));
+        self.line(wait);
         self.cut("t->gone");
         if unit { "0".into() } else { format!("{w}.out") }
     }

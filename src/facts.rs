@@ -432,7 +432,7 @@ struct Measured {
 
 fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
     let refused = |r: Vec<(Span, String)>| format!("not yet in the C backend: {}", r.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(", "));
-    let Emitted { c, copies, .. } = emit::emit(w, p, "", Root::Measured(f)).map_err(refused)?;
+    let Emitted { c, copies, .. } = emit::emit(w, p, "", Root::Measured(f), emit::Lowering::Machines).map_err(refused)?;
     if copies.is_empty() {
         return Err("no function here uses it with types that are known, so it is not compiled".into());
     }

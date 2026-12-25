@@ -255,6 +255,17 @@ impl Ex {
         parts.into_iter().for_each(|p| p.walk(f));
     }
 
+    /// Whether the code waits here, outside its closures.
+    fn waits(&self) -> bool {
+        let mut parts = Vec::new();
+        match &self.kind {
+            ExKind::Closure { .. } => return false,
+            ExKind::Nursery { .. } | ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. } | ExKind::Spawn { wait: Wait::Inside, .. } => return true,
+            _ => self.parts(&mut parts),
+        }
+        parts.into_iter().any(Ex::waits)
+    }
+
     /// The expressions directly inside this one, and in the body of a closure.
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
@@ -367,6 +378,13 @@ impl Block {
         self.statements().iter().any(|s| matches!(s.kind, StKind::For { .. } | StKind::While(..)))
     }
 
+    /// Whether anything in it may pause, outside its closures.
+    pub fn waits(&self) -> bool {
+        let mut parts = Vec::new();
+        self.parts(&mut parts);
+        parts.into_iter().any(Ex::waits)
+    }
+
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         self.stmts.iter().for_each(|s| s.parts(out));
         out.extend(self.value.as_deref());
@@ -390,12 +408,9 @@ impl St {
 
     /// Whether anything in it may pause.
     pub fn waits(&self) -> bool {
-        let (mut waits, mut parts) = (false, Vec::new());
+        let mut parts = Vec::new();
         self.parts(&mut parts);
-        for p in parts {
-            p.walk(&mut |x| waits |= matches!(x.kind, ExKind::Nursery { .. } | ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }));
-        }
-        waits
+        parts.into_iter().any(Ex::waits)
     }
 
     fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {

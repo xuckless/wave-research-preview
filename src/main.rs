@@ -295,12 +295,14 @@ struct Build {
     cpu: Option<String>,
     sanitize: bool,
     tests: bool,
+    /// `--threads` is not in the usage: it is there for the tools that compare the two lowerings.
+    lowering: emit::Lowering,
 }
 
 impl Build {
     fn read(path: &str, mut words: &[&str]) -> Option<Build> {
         let stem = std::path::Path::new(path).file_stem()?.to_str()?;
-        let mut build = Build { out: stem.into(), cpu: None, sanitize: false, tests: false };
+        let mut build = Build { out: stem.into(), cpu: None, sanitize: false, tests: false, lowering: emit::Lowering::Machines };
         while let [word, rest @ ..] = words {
             words = rest;
             match (*word, rest) {
@@ -308,6 +310,7 @@ impl Build {
                 ("--cpu", [list, rest @ ..]) => (build.cpu, words) = (Some(list.to_string()), rest),
                 ("--sanitize", _) => build.sanitize = true,
                 ("--tests", _) => build.tests = true,
+                ("--threads", _) => build.lowering = emit::Lowering::Threads,
                 _ => return None,
             }
         }
@@ -328,7 +331,7 @@ impl Build {
                 return ExitCode::from(2);
             }
         };
-        let c = match emit::emit(world, program, path, if self.tests { emit::Root::Tests } else { emit::Root::Main }) {
+        let c = match emit::emit(world, program, path, if self.tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering) {
             Ok(done) => done,
             Err(refused) => {
                 refused.iter().for_each(|(at, what)| eprintln!("{path}:{}:{}: not yet in the C backend: {what}", at.line, at.col));

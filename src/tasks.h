@@ -17,12 +17,14 @@
 #define WAVE_REVEAL(p, n) ((void)0)
 #endif
 
-/// GONE: the task was cancelled. The caller runs its `defer`s and hands GONE on.
-typedef enum { PAUSED, DONE, GONE } step;
+/// CALLS: another frame of the same task goes on first. GONE: the task was cancelled. The caller runs its `defer`s and
+/// hands GONE on.
+typedef enum { PAUSED, CALLS, DONE, GONE } step;
 typedef struct task task;
 typedef struct wave_tasks wave_tasks;
 typedef struct wave_wait wave_wait;
 typedef struct wave_baton wave_baton;
+typedef struct wave_box wave_box;
 
 /// After so many turns the runtime looks at timers and io.
 enum { TURNS = 64 };
@@ -50,7 +52,10 @@ struct task {
   task *prev, *next;      // in its nursery, in the order of their spawn, or among free slots
   task *after;            // in the queue
   wave_wait *wait;        // while it waits
-  wave_baton *baton;      // when tasks are threads
+  union {
+    wave_baton *baton;    // when tasks are threads
+    wave_box *box;        // when they are state machines: the innermost frame that lies by itself
+  };
   uint64_t id;
   wave_at at;
   bool gone;              // what was just called was cut off, so there is no result, and the caller ends too
@@ -351,6 +356,11 @@ static step wave_at_once(wave_wait *w, int state) {
   return PAUSED;
 }
 
+/// The turn of an operation that was done at once and cannot be called back any more, such as one on a file.
+static step wave_turn(task *t, wave_wait *w, wave_at at) {
+  *w = (wave_wait){.who = t, .at = at};
+  return wave_at_once(w, HAPPENED);
+}
 static step wave_sleep(task *t, wave_wait *w, int64_t time, wave_at at) {
   if (!wave_begins(t, w, IN_SLEEP, at)) return GONE;
   if (time <= 0) return wave_at_once(w, HAPPENED);
@@ -480,15 +490,13 @@ __attribute__((noinline)) static void wave_more_slots(nursery *n) {
     WAVE_HIDE(t + 1, n->room);
   }
 }
-/// Starts a task at the end of the queue, also in a nursery that is cancelled. The caller fills in what it takes along,
-/// which begins as zero.
+/// Starts a task at the end of the queue, also in a nursery that is cancelled. The caller fills in what it takes along.
 static void *wave_spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) {
   if (!n->free) wave_more_slots(n);
   task *c = n->free;
   n->free = c->next;
   WAVE_REVEAL(c + 1, n->room);
   *c = (task){.x = t->x, .run = run, .frame = c + 1, .scope = &n->s, .in = n, .prev = n->s.last, .id = ++t->x->spawned, .at = at};
-  memset(c->frame, 0, n->room);
   if (c->prev) c->prev->next = c; else n->s.first = c;
   n->s.last = c;
   wave_ready(c);
@@ -808,10 +816,48 @@ static step wave_await(wave_wait *w, step s) {
 /// Runs one operation, and answers whether it was cut off.
 #define PAUSE(W, OPERATION) (t->gone = wave_await(W, OPERATION) == GONE)
 
-/// The turn of an operation that was done at once and cannot be called back any more, such as one on a file.
-static void wave_turn(task *t, wave_at at) {
-  wave_wait w = {.who = t, .at = at};
-  wave_await(&w, wave_at_once(&w, HAPPENED));
+// ---- state machines
+
+/// A function that waits: how it goes on, and what it needs for that. A value that is such a function points to this.
+typedef struct { step (*run)(task *, void *); size_t size; } wave_code;
+/// In front of a frame that does not lie in its caller's: that of a call with `box`, or through a value. Such a frame goes
+/// on without those below it, so a long chain takes no stack and no time to come back to.
+struct wave_box {
+  const wave_code *code;
+  wave_box *up;
+  /// Whoever makes a closure lends room for one call of it. HEAP: that one was taken.
+  enum { HEAP, FREE, TAKEN } place;
+} __attribute__((aligned(16)));
+
+/// A frame for `code`, which goes on as soon as the caller has filled it in and answered CALLS.
+static void *wave_box_open(task *t, const wave_code *code, wave_box *lent) {
+  bool here = lent && lent->place == FREE;
+  wave_box *b = here ? lent : wave_alloc(1, sizeof *b + code->size);
+  *b = (wave_box){.code = code, .up = t->box, .place = here ? TAKEN : HEAP};
+  return (t->box = b) + 1;
+}
+/// The call has ended, and the caller has its result.
+static void wave_box_close(void *frame) {
+  wave_box *b = (wave_box *)frame - 1;
+  if (b->place == HEAP) wave_free(b); else b->place = FREE;
+}
+
+/// Runs all tasks until the main one, which has not begun yet, has ended.
+static void wave_drive(task *main) {
+  wave_tasks *x = main->x;
+  main->box = 0;
+  for (task *t = main;;) {
+    wave_box *b = t->box;
+    switch (b ? b->code->run(t, b + 1) : t->run(t, t->frame)) {
+      case PAUSED: t = wave_next(x); break;
+      case CALLS: break;
+      case DONE: case GONE:
+        if (b) { t->box = b->up; break; }
+        if (t == main) return;
+        wave_ended(t);
+        t = wave_next(x);
+    }
+  }
 }
 
 // ---- the program

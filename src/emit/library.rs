@@ -37,6 +37,8 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 
 /// Module, name, which numbers it is for, and the C. A row that mentions `$r` fills it in, starting from zeros; any other
 /// is an expression. In a row:
+/// `$wait{…}` runs an operation that may pause, `$w` is what it waits with, and `t->gone` says whether it was cut off
+/// `$each{…|…}` gives an element to the function or block `$1`, in the loop that is in front
 /// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`
 /// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$O` with a failure, `$E` the failure
 /// `$N` the name of a number type, `$n` an array's length
@@ -49,7 +51,7 @@ type Row = (&'static str, &'static str, On, &'static str);
 const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
 
 /// The elements go one by one, and then the room they were in.
-const DRAIN: &str = "for (int64_t $t = 0; $t < $0.len; $t++) $1.call($1.env, $depth, $0.data[$t]); if ($0.cap) wave_free($0.data);";
+const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data);";
 
 /// What a `test` finds. `src/io.h` says it for a run on simulated time.
 const NO_NET: &str = "wave_trap($at, \"there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\"); (void)$r;";
@@ -100,9 +102,9 @@ const ROWS: &[Row] = &[
     ("vec", "drain", Any, DRAIN),
     ("buf", "drain", Any, DRAIN),
     ("store", "drain", Any, DRAIN),
-    ("pool", "drain", Any, "for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) $1.call($1.env, $depth, $0.data[$t].value); \
+    ("pool", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) |$0.data[$t].value} \
         if ($0.cap) wave_free($0.data); if ($0.free.cap) wave_free($0.free.data);"),
-    ("array", "drain", Any, "for (int64_t $t = 0; $t < $n; $t++) $1.call($1.env, $depth, $0.at[$t]);"),
+    ("array", "drain", Any, "$each{for (int64_t $t = 0; $t < $n; $t++) |$0.at[$t]}"),
     ("map", "new", Any, "$R_new()"),
     ("map", "len", Any, "$0->live"),
     ("map", "insert", Any, "$find if ($t_i < 0) $V_append($0, $1, $2, $t_h); \
@@ -155,20 +157,20 @@ const ROWS: &[Row] = &[
     ("term", "print", Any, "term_print($0)"),
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
-    ("clock", "sleep", Any, "wave_wait $t; PAUSE(&$t, wave_sleep(t, &$t, $0, $at)); (void)$r;"),
+    ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t->x)"),
     ("signal", "new", Any, "{0}"),
     ("signal", "notify", Any, "wave_notify($0)"),
-    ("signal", "wait", Any, "wave_wait $t; PAUSE(&$t, wave_wait_for(t, &$t, $0, $at)); (void)$r;"),
+    ("signal", "wait", Any, "$wait{wave_wait_for(t, &$w, $0, $at)} (void)$r;"),
     ("channel", "new", Any, "$r.f_rx = wave_channel_new(t, $0, sizeof($T), $dropper, $holder, &$r.f_tx, $at);"),
     // `$1` is the block, as for an `access fn`.
-    ("channel", "reserve", Any, "wave_wait $t; if (!PAUSE(&$t, wave_reserve(t, &$t, *$0, $at))) { \
-        if ($t.state == REFUSED) $r.failed = true; else $1.call($1.env, $depth, (wave_slot){(*$0)->to}); }"),
+    ("channel", "reserve", Any, "$wait{wave_reserve(t, &$w, *$0, $at)} if (!t->gone) { \
+        if ($w.state == REFUSED) $r.failed = true; else $each{|(wave_slot){(*$0)->to}} }"),
     ("channel", "put", Any, "wave_slot $t = $0; wave_put(&$t, $p1);"),
     ("channel", "offer", Any, "wave_offer(*$0, $p1)"),
-    ("channel", "recv", Any, "wave_wait $t; if (!PAUSE(&$t, wave_recv(t, &$t, *$0, &$r.as.v1._0, $at))) $r.tag = $t.state == HAPPENED;"),
-    ("channel", "drain", Any, "wave_wait $t; PAUSE(&$t, wave_drain(t, &$t, $0, $at)); \
-        for ($T $t_x; wave_channel_take($0, &$t_x);) $1.call($1.env, $depth, $t_x); wave_receiver_drop($0);"),
+    ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $r.tag = $w.state == HAPPENED;"),
+    ("channel", "drain", Any, "$wait{wave_drain(t, &$w, $0, $at)} \
+        $each{for ($T $t_x; wave_channel_take($0, &$t_x);) |$t_x} wave_receiver_drop($0);"),
     ("net", "listen", Any, NO_NET),
     ("net", "connect", Any, NO_NET),
     ("net", "accept", Any, NO_NET),
@@ -192,31 +194,35 @@ const ROWS: &[Row] = &[
         if ($t.cap) wave_free($t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
 ];
 
+/// The steps of a row that wait: how one begins, the C type that `$w` has in it, and which room for callees it takes in a
+/// frame. A `wave_wait` comes first in each, and whoever ends the wait finds it by a pointer.
+const WAITS: &[(&str, &str, &str)] = &[("$wait{", "wave_wait", "wait"), ("$net{", "wave_net", "net"), ("$file{", "wave_file_call", "file")];
+
 /// These go before the others where tasks wait for what is outside of the program.
 const IO_ROWS: &[Row] = &[
-    ("fs", "open", Any, "wave_file_call $t = {.path = $0}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_open, &$t, $at))) { \
-        if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; else $r.ok = $t.text; }"),
-    ("fs", "open_under", Any, "wave_file_call $t = {.path = $0, .more = $1}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_open_under, &$t, $at))) { \
-        if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; else $r.ok = $t.text; }"),
-    ("fs", "persist", Any, "wave_file_call $t = {.path = $1, .more = str_of($0)}; PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_persist, &$t, $at)); \
-        string_drop($p0); if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true};"),
-    ("fs", "size", Any, "wave_file_call $t = {.path = $0}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_size, &$t, $at))) { \
-        if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; else $r.ok = $t.size; }"),
-    ("fs", "list", Any, "wave_file_call $t = {.path = $0}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_list, &$t, $at))) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
-        for (int64_t $t_i = 0; $t_i < $t.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.names.data[$t_i].name, {$t.names.data[$t_i].kind}}); \
-        if ($t.names.cap) wave_free($t.names.data); if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; }"),
-    ("net", "listen", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_open(t, &$t, IN_LISTEN, $0, $at))) { \
-        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.fd; }"),
-    ("net", "connect", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_open(t, &$t, IN_CONNECT, $0, $at))) { \
-        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.fd; }"),
-    ("net", "accept", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_accept(t, &$t, *$0, $at))) { \
-        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.fd; }"),
-    ("net", "read", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_read(t, &$t, IN_READ, *$0, $1, $at))) { \
-        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = ($R){$t.read.data, $t.read.len, $t.read.cap}; }"),
-    ("net", "read_all", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_read(t, &$t, IN_READ_ALL, *$0, READS, $at))) { \
-        if (!$t.error && !wave_is_utf8($t.read.data, $t.read.len)) string_drop(&$t.read), $t.error = NO_TEXT; \
-        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.read; }"),
-    ("net", "write", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_write(t, &$t, *$0, (str){$1.data, $1.len}, $at)) && $t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true};"),
+    ("fs", "open", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_open, &$w, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
+    ("fs", "open_under", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_open_under, &$w, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
+    ("fs", "persist", Any, "$file{($w = (wave_file_call){.path = $1, .more = str_of($0)}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_persist, &$w, $at))} \
+        string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "size", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_size, &$w, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.size; }"),
+    ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_list, &$w, $at))} if (!t->gone) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
+        for (int64_t $t_i = 0; $t_i < $w.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$w.names.data[$t_i].name, {$w.names.data[$t_i].kind}}); \
+        if ($w.names.cap) wave_free($w.names.data); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
+    ("net", "listen", Any, "$net{wave_net_open(t, &$w, IN_LISTEN, $0, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
+    ("net", "connect", Any, "$net{wave_net_open(t, &$w, IN_CONNECT, $0, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
+    ("net", "accept", Any, "$net{wave_net_accept(t, &$w, *$0, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
+    ("net", "read", Any, "$net{wave_net_read(t, &$w, IN_READ, *$0, $1, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.read.data, $w.read.len, $w.read.cap}; }"),
+    ("net", "read_all", Any, "$net{wave_net_read(t, &$w, IN_READ_ALL, *$0, READS, $at)} if (!t->gone) { \
+        if (!$w.error && !wave_is_utf8($w.read.data, $w.read.len)) string_drop(&$w.read), $w.error = NO_TEXT; \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.read; }"),
+    ("net", "write", Any, "$net{wave_net_write(t, &$w, *$0, (str){$1.data, $1.len}, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
     ("net", "port", Any, "ratev_local_port(*$p0)"),
     ("net", "close", Any, "ratev_close($0)"),
 ];
@@ -235,10 +241,26 @@ pub fn traps(module: &str, name: &str, on: Option<&Ty>) -> bool {
     name != "dbg" && row(module, name, on, false).is_some_and(|r| r.contains("$at"))
 }
 
+/// What the words of a row stand for in one call.
+struct Filling<'f> {
+    types: &'f [Ty],
+    sig: &'f Signature,
+    args: &'f [String],
+    to: &'f Given,
+    fresh: &'f str,
+    result: &'f str,
+    wait: &'f str,
+    span: Span,
+}
+
 impl Emit<'_> {
     /// Runs an operation of the library in the way that `turns` says.
     pub(super) fn in_turn<T>(&mut self, turns: Turns, span: Span, run: impl FnOnce(&mut Self) -> T) -> T {
-        let turn = format!("wave_turn(t, {});", self.at(span));
+        let turn = |cx: &mut Self| {
+            let wait = cx.waiter("wave_wait", "wait", &[]);
+            let turn = cx.pause("wave_wait", &wait, &format!("wave_turn(t, &{wait}, {})", cx.at(span)));
+            cx.line(turn);
+        };
         match turns {
             Turns::None => run(self),
             Turns::Pauses => {
@@ -249,12 +271,12 @@ impl Emit<'_> {
             Turns::AtOnce => {
                 self.cut("t->scope->cancelled");
                 let out = run(self);
-                self.line(turn);
+                turn(self);
                 out
             }
             Turns::Finishes => {
                 let out = run(self);
-                self.line(turn);
+                turn(self);
                 out
             }
             Turns::Shielded => {
@@ -267,7 +289,8 @@ impl Emit<'_> {
     }
 
     /// Fills in a row and runs it. A row that lends an element gives a pointer to it, also to a number.
-    pub(super) fn library(&mut self, row: &str, declared: &Sig, types: &[Ty], sig: &Signature, args: &[String], span: Span) -> (String, Form) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn library(&mut self, row: &str, declared: &Sig, types: &[Ty], sig: &Signature, args: &[String], to: &Given, span: Span) -> (String, Form) {
         if self.state.dead {
             return ("0".into(), Form::Value);
         }
@@ -279,23 +302,50 @@ impl Emit<'_> {
         };
         let unit = kind.is("unit");
         let (fresh, result) = (self.name("t"), if row.contains("$r") && !unit { self.name("r") } else { "0".into() });
-        let text = self.filled(&row.replace("$find", FIND), types, sig, args, &fresh, &result, span);
+        let wait = WAITS.iter().find(|w| row.contains(w.0)).map_or(String::new(), |(_, c, name)| self.waiter(c, name, &[]));
+        let text = self.expanded(&row.replace("$find", FIND), &Filling { types, sig, args, to, fresh: &fresh, result: &result, wait: &wait, span });
         if unit {
             self.line(format!("{text}{}", if text.ends_with([';', '}']) { "" } else { ";" }));
             return ("0".into(), form);
         }
         let c = if self.clause && int_range(&kind).is_some() { "big".into() } else { self.c(&kind) };
         if result != "0" {
-            self.line(format!("{c} {result} = {{0}};\n{text}"));
+            let declared = self.declare(&c, &result);
+            self.line(format!("{declared} = {{0}};\n{text}"));
             return (result, form);
         }
         let name = self.name("v");
-        self.line(format!("{c} {name} = {text};"));
+        let declared = self.declare(&c, &name);
+        self.line(format!("{declared} = {text};"));
         (name, form)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn filled(&mut self, row: &str, types: &[Ty], sig: &Signature, args: &[String], fresh: &str, result: &str, span: Span) -> String {
+    /// Fills in a row together with the steps in it that are written differently for each way to pause.
+    fn expanded(&mut self, row: &str, with: &Filling) -> String {
+        let words = WAITS.iter().map(|w| (w.0, w.1)).chain([("$each{", "")]);
+        let Some((at, word, c)) = words.filter_map(|(word, c)| Some((row.find(word)?, word, c))).min() else { return self.filled(row, with) };
+        let inside = &row[at + word.len()..];
+        let mut deep = 1;
+        let close = inside.find(|c| {
+            deep += match c { '{' => 1, '}' => -1, _ => 0 };
+            deep == 0
+        }).expect("a step ends with a brace");
+        let before = self.filled(&row[..at], with);
+        let step = match inside[..close].split_once('|') {
+            Some((head, element)) => {
+                let (head, element) = (self.filled(head, with), self.filled(element, with));
+                self.each_given(with.to, &head, &element)
+            }
+            None => {
+                let operation = self.filled(&inside[..close], with);
+                self.pause(c, with.wait, &operation)
+            }
+        };
+        before + &step + &self.expanded(&inside[close + 1..], with)
+    }
+
+    fn filled(&mut self, row: &str, with: &Filling) -> String {
+        let Filling { types, sig, args, fresh, result, wait, span, .. } = *with;
         let mut out = String::new();
         let mut parts = row.split('$');
         out.push_str(parts.next().unwrap());
@@ -319,6 +369,7 @@ impl Emit<'_> {
                 }
                 "r" => result.into(),
                 "t" => fresh.into(),
+                "w" => wait.into(),
                 "at" => self.at(span),
                 "depth" => self.deeper(),
                 "T" => self.c(&types[0]),

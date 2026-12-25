@@ -169,6 +169,10 @@ impl<'a> Emit<'a> {
         self.types.insert(key, name.clone());
         let line = match (pointed, ty) {
             (Some(inner), _) => format!("typedef {inner} *{name};\n"),
+            (None, Ty::Fn(f)) if f.needs.is_some() => {
+                self.waiting_type(&name, f);
+                if f.pointer { format!("typedef const wave_code *{name};\n") } else { format!("typedef struct {name} {name};\n") }
+            }
             (None, Ty::Fn(f)) if f.pointer => {
                 let (ret, params) = self.fn_parts(f);
                 format!("typedef {ret} (*{name})({params});\n")
@@ -178,6 +182,15 @@ impl<'a> Emit<'a> {
         self.forward.push_str(&line);
         self.undefined.push(ty.clone());
         name
+    }
+
+    /// Defines how the frame of any function of this type begins, for those who call it through a value.
+    fn waiting_type(&mut self, name: &str, f: &FnTy) {
+        let s = Signature::of_type(f);
+        let ret = self.out_type(&s);
+        let ret = self.c(&ret);
+        let head = self.call_head(&s.params, &ret, true);
+        self.define_frame(name, vec![], "", &head);
     }
 
     /// The C result and parameter list of a function type.
@@ -260,6 +273,12 @@ impl<'a> Emit<'a> {
                 self.methods.push_str(&format!("WAVE_POOL({name}, {c})\n"));
                 format!("WAVE_POOL_TYPE({name})\n")
             }
+            Shape::Fn(f) if f.needs.is_some() => {
+                if f.pointer {
+                    return;
+                }
+                format!("struct {name} {{ const wave_code *code; void *env; wave_box *room; }};\n")
+            }
             Shape::Fn(f) => {
                 let (ret, params) = self.fn_parts(&f);
                 if f.pointer {
@@ -270,6 +289,10 @@ impl<'a> Emit<'a> {
             Shape::Dyn(interface) => {
                 let mut rows = String::new();
                 for (method, f) in self.slots(&interface) {
+                    if f.needs.is_some() {
+                        rows.push_str(&format!(" const wave_code *m_{method}[2];"));
+                        continue;
+                    }
                     let (ret, params) = self.fn_parts(&f);
                     rows.push_str(&format!(" {ret} (*m_{method}[2])({params});"));
                 }
@@ -637,8 +660,15 @@ impl<'a> Emit<'a> {
             // `self` is mentioned as the first parameter only, so what it stands for does not show.
             let s = self.signature(sig, &[Ty::Never], &[]).1;
             let fails = if s.err == Ty::Never { vec![] } else { vec![s.err] };
-            (sig.name.clone(), FnTy { pointer: false, mode: Mode::Read, params: s.params[1..].to_vec(), ret: self.carried(&s.ret, s.how), fails, needs: None })
+            (sig.name.clone(), FnTy { pointer: false, mode: Mode::Read, params: s.params[1..].to_vec(), ret: self.carried(&s.ret, s.how), fails, needs: s.waits.then(|| vec!["suspend".into()]) })
         }).collect()
+    }
+
+    /// The type of a method in the `dyn` that is the last of `types`, as a function value.
+    pub fn slot_type(&mut self, types: &[Ty], method: &str) -> String {
+        let Some(Shape::Dyn(interface)) = types.last().map(|t| self.shape(t)) else { unreachable!("a `dyn`") };
+        let f = self.slots(&interface).into_iter().find(|s| s.0 == method).unwrap().1;
+        self.c(&Ty::Fn(Rc::new(f)))
     }
 
     /// The table for values of type `ty` in a `dyn`. Each method is there twice: the second one leaves its contracts out,
@@ -660,7 +690,7 @@ impl<'a> Emit<'a> {
         let rests = std::mem::take(&mut self.bare);
         for (sig, (method, to)) in self.w.interfaces[&interface].clone().iter().zip(self.slots(&interface)) {
             let f = self.fns[&(impl_module(&interface, number(ty)).as_str(), method.as_str())];
-            let both: Vec<String> = [false, true].map(|bare| self.method(sig, f, ty, bare, span).map(|(first, call, from)| self.bridge(&from, &first, &call, &to)).unwrap_or_default()).into();
+            let both: Vec<String> = [false, true].map(|bare| self.method(sig, f, ty, bare, span).map(|(first, call, from)| self.bridge(&from, &first, call, &to)).unwrap_or_default()).into();
             row.push_str(&format!(", {{{}}}", both.join(", ")));
         }
         self.bare = rests;
@@ -669,7 +699,7 @@ impl<'a> Emit<'a> {
     }
 
     /// The start of a call of `f` on the value in a box: what comes before, and the call with its first argument.
-    fn method(&mut self, declared: &Sig, f: &'a Func, ty: &Ty, bare: bool, span: Span) -> Option<(String, String, Signature)> {
+    fn method(&mut self, declared: &Sig, f: &'a Func, ty: &Ty, bare: bool, span: Span) -> Option<(String, Bridged, Signature)> {
         let (name, sig) = self.implementation(declared, f, std::slice::from_ref(ty), &[], bare, span)?;
         let (c, mode) = (self.c(ty), sig.params[0].0);
         let (first, value) = match mode {
@@ -677,6 +707,6 @@ impl<'a> Emit<'a> {
             Mode::Read | Mode::Mut if self.by_pointer(ty, mode == Mode::Mut) => (String::new(), format!("({c} *)env")),
             Mode::Read | Mode::Mut => (String::new(), format!("*({c} *)env")),
         };
-        Some((first, format!("{name}({}, {value}", self.passed("depth")), sig))
+        Some((first, Bridged::Name(name, Some(value)), sig))
     }
 }
