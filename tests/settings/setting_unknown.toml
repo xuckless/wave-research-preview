@@ -1,0 +1,6 @@
+# E0810 there are no options for Clang
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/one.c"]
+flags = ["-lfoo"]

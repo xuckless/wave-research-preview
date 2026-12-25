@@ -1,0 +1,4 @@
+# E0810 without headers nothing says what the library has
+[c]
+library = "one"
+sources = ["lib/one.c"]

@@ -1,0 +1,4 @@
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/on*.c"]

@@ -1,0 +1,5 @@
+# nothing here is a file, so the system has it
+[c]
+library = "m"
+headers = ["math.h"]
+system = true

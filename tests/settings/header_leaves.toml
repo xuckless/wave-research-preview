@@ -1,0 +1,5 @@
+# E0810 no path leaves the folder
+[c]
+library = "one"
+headers = ["../outside.h"]
+sources = ["lib/one.c"]

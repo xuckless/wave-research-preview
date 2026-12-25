@@ -28,22 +28,34 @@ pub fn text() -> String {
 /// What this system needs of it. They do not fit into one file of C: two of them use the same names on Linux.
 const PARTS: &[&str] = if cfg!(target_os = "linux") { &["common", "socket", "posix", "version", "epoll", "uring"] } else { &["common", "socket", "posix", "version", "kqueue"] };
 
-/// Compiles it in the empty folder `dir`, and gives the objects, or nothing if Clang refused it. As many files as there are
-/// cores are compiled at the same time. The first one in the list that Clang refuses is told, whichever ended first.
+/// Compiles it in the empty folder `dir`, and gives the objects, or nothing if Clang refused it.
 pub fn compile(dir: &str, flags: &[&str]) -> std::io::Result<Option<Vec<String>>> {
     FILES.iter().try_for_each(|(name, text)| std::fs::write(format!("{dir}/{name}"), text))?;
-    let start = |part: &&str| Command::new("clang").current_dir(dir).args(["-std=gnu11", "-O3", "-w", "-c"]).args(flags).arg(format!("{part}.c")).stderr(Stdio::piped()).spawn();
-    for some in PARTS.chunks(std::thread::available_parallelism().map_or(1, usize::from)) {
-        let started: Vec<_> = some.iter().map(start).collect();
+    let one = |part: &&str| {
+        let mut clang = Command::new("clang");
+        clang.current_dir(dir).args(["-std=gnu11", "-O3", "-w", "-c"]).args(flags).arg(format!("{part}.c"));
+        clang
+    };
+    let refused = refused(PARTS.iter().map(one).collect())?;
+    Ok(refused.is_none().then(|| PARTS.iter().map(|p| format!("{dir}/{p}.o")).collect()))
+}
+
+/// Runs each `clang`, as many at the same time as there are cores. Gives the first in the list that ends badly, whichever
+/// ended first, and what it said is told.
+pub fn refused(mut clangs: Vec<Command>) -> std::io::Result<Option<usize>> {
+    let (mut before, cores) = (0, std::thread::available_parallelism().map_or(1, usize::from));
+    for some in clangs.chunks_mut(cores) {
+        let started: Vec<_> = some.iter_mut().map(|clang| clang.stderr(Stdio::piped()).spawn()).collect();
         // Every one is waited for, so that none still writes when the folder is removed.
         let ended: Vec<std::io::Result<Output>> = started.into_iter().map(|clang| clang?.wait_with_output()).collect();
-        for clang in ended {
+        for (i, clang) in ended.into_iter().enumerate() {
             let clang = clang?;
             std::io::stderr().write_all(&clang.stderr)?;
             if !clang.status.success() {
-                return Ok(None);
+                return Ok(Some(before + i));
             }
         }
+        before += cores;
     }
-    Ok(Some(PARTS.iter().map(|p| format!("{dir}/{p}.o")).collect()))
+    Ok(None)
 }

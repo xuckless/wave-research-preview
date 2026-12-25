@@ -1168,7 +1168,7 @@ bytes = { git = "https://example.com/bytes", version = "1.4", needs = ["alloc"] 
 
 [c]
 library = "z"
-headers = ["zlib.h"]
+headers = ["zlib/zlib.h"]
 sources = ["zlib/*.c"]
 
 [target.linux-x64]
@@ -1275,10 +1275,14 @@ A package brings in a C library in one of three ways:
 | Way | Settings | Use when |
 |---|---|---|
 | Source, the default | `sources` | The C code can be included. The same Clang builds it, so calls can be inlined and other platforms work |
-| Prebuilt | One file and content hash per target | Only a binary is available |
+| Prebuilt, not built yet | One file and content hash per target | Only a binary is available |
 | System | `system = true` | The operating system must supply it. The build then depends on that machine, and reports say so |
 
-- A `[c]` section needs `ffi` in the package's ceiling. C files that would run code before `main` are refused.
+- **What `[c]` says.** `library` and `headers` have to be there, and either `sources` or `system = true`. With both, the files are linked with a library of the system, which is how a small C file stands between a program and SQLite. The file of settings is that in the folder of the program. Nothing in it is passed over: what `wave` does not know is `E0810`.
+- **Paths** start at the folder of `wave.toml` and stay below it, links included, and so does what a C file includes. One `*` may stand in the name of a file in `sources`. A header is looked for in the folder. If it is not there and `system = true`, it is the system's.
+- **No options for Clang.** A library that wants a `-D` gets a small C file or header that defines it. `system = true` finds only what Clang finds by itself: no `pkg-config` is asked, and no framework of macOS can be named yet.
+- A `[c]` section needs `ffi` in the package's ceiling.
+- **C files that would run code before `main`** are refused. `wave build` looks for that in the objects that Clang made of them, so it does not matter how the C asks for it. A library of the system is not looked at.
 - `library` names the C library. Two packages in one program may not supply the same one, because C has a single space of names.
 - Wave packages are always built from source and linked into one file.
 - A module may have one file per platform, such as `clock.linux` and `clock.macos`. All must have the same signatures, and `check` reads all of them on any machine. Their public functions must need some effect other than `alloc`, because an effect-free function has to give the same answer everywhere.

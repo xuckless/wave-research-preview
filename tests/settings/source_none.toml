@@ -1,0 +1,5 @@
+# E0810 a star that finds nothing
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/two*.c"]

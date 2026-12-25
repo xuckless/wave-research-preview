@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Switches off each place that reports an error, one at a time, and lists those no program in tests/reject or tests/remark would miss.
+Those that only `wave build` reports are looked for with the files of tests/settings.
 
 One build serves every mutant: a copy of the checker under target/ takes the place to silence from an environment variable.
 """
@@ -9,9 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs"]
+FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs"]
+# What is wrong here shows with one of these, and with nothing else.
+BUILT = {"settings.rs": "settings", "native.rs": "settings"}
 REPORTERS = "say|bad|leak|outlives"
-# export.rs, source.rs and types.rs have no `say`: they name the code where they make the diagnostic.
+# Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
@@ -61,31 +64,47 @@ def roots(folder):
     return sorted(p for p in found if p.suffix == ".wave")
 
 
+def beside(toml):
+    """A folder with this `wave.toml`, the C files that it may name and a program, as in tests/c/mod.rs."""
+    folder = COPY / "settings" / toml.stem / "folder"
+    shutil.rmtree(folder.parent, ignore_errors=True)
+    shutil.copytree(ROOT / "tests" / "settings" / "lib", folder / "lib")
+    (folder.parent / "outside.h").write_text("int outside(void);\n")
+    (folder.parent / "outside.c").write_text("int outside(void) { return 1; }\n")
+    (folder / "lib" / "linked.c").symlink_to("../../outside.c")
+    shutil.copy(toml, folder / "wave.toml")
+    (folder / "main.wave").write_text("fn main() needs {} { }\n")
+    return folder / "main.wave"
+
+
 def main():
     wave = build()
-    programs = [(p, p.read_text().split()[1]) for d in ("reject", "remark") for p in roots(ROOT / "tests" / d) if p.stem not in SKIP]
-    programs = [(p, code) for p, code in programs if code not in SKIP_CODES]
+    programs = [(p, p.read_text(errors="replace").split()[1]) for d in ("reject", "remark") for p in roots(ROOT / "tests" / d) if p.stem not in SKIP]
+    checked = [(["check", p], code) for p, code in programs if code not in SKIP_CODES]
+    tomls = [(p, p.read_text(errors="replace").split()[1]) for p in sorted((ROOT / "tests" / "settings").glob("*.toml"))]
+    settings = [(["build", beside(p), "-o", COPY / "settings" / p.stem / "main"], code) for p, code in tomls if code not in SKIP_CODES]
+    programs = {"checked": checked, "settings": settings}
 
-    def noticed(site):
-        for p, code in programs:
+    def noticed(site, of):
+        for words, code in programs[of]:
             try:
-                r = subprocess.run([wave, "check", p], capture_output=True, text=True, env={**os.environ, "MUTE": site}, timeout=10)
+                r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, timeout=60 if of != "checked" else 10)
             except subprocess.TimeoutExpired:
                 return True
             if f": {code} " not in r.stdout:
                 return True
         return False
 
-    assert not noticed("nothing"), "the copy must behave like the checker"
+    assert not any(noticed("nothing", of) for of in programs), "the copy must behave like the checker"
     # The added lines shift the copy: a place is silenced by its line there, and shown by its line here.
     report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let place")
     sites = []
     for f in FILES:
         here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
         # A helper that passes its caller's line on is not a place of its own.
-        sites += [(f"{f}:{i}", f"{Path(f).name}:{j}", l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
+        sites += [(f"{f}:{i}", (f"{Path(f).name}:{j}", BUILT.get(f, "checked")), l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
-        results = list(pool.map(noticed, (there for _, there, _ in sites)))
+        results = list(pool.map(lambda s: noticed(*s[1]), sites))
     missed = [(here, line) for (here, _, line), ok in zip(sites, results) if not ok]
     print(f"{len(sites)} places report an error; {len(missed)} can be switched off unnoticed")
     for site, line in missed:

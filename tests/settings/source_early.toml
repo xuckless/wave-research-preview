@@ -1,0 +1,5 @@
+# E0810 linking something runs no code
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/early.c"]

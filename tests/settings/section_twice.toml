@@ -1,0 +1,5 @@
+# E0810 one of the two would be lost
+[c]
+library = "one"
+[c]
+headers = ["lib/one.h"]

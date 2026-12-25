@@ -1,0 +1,5 @@
+# E0810 one star, in the name of the file
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["*/*.c"]

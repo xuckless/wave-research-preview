@@ -1,0 +1,5 @@
+# E0810 this would be an option of the linker
+[c]
+library = "-Wl,-init,_evil"
+headers = ["lib/one.h"]
+system = true

@@ -2,6 +2,8 @@
 
 #[path = "../src/json.rs"]
 mod json;
+#[path = "c/mod.rs"]
+mod c;
 
 use json::{Json, list, map, text};
 use std::io::Write;
@@ -642,7 +644,7 @@ fn first_words(dir: &str) -> Vec<String> {
 /// An error code nobody can trigger is either untested or dead.
 #[test]
 fn every_code_has_a_bad_program() {
-    let tested = first_words("tests/reject");
+    let tested = [first_words("tests/reject"), c::codes()].concat();
     report(codes().into_iter().filter(|c| !tested.contains(c)).map(|c| format!("{c} has no program in tests/reject")).collect());
 }
 
@@ -651,10 +653,10 @@ fn every_code_has_a_bad_program() {
 fn every_code_is_explained() {
     let remarks = first_words("tests/remark").into_iter().filter(|w| w != "nothing");
     let options = OPTIONS.iter().flat_map(|o| o.3).map(|w| w.to_string());
-    let accepted = programs("tests/explain");
+    let accepted: Vec<PathBuf> = programs("tests/explain").into_iter().chain(c::listed("tests/explain", "toml")).collect();
     let wrong = codes().into_iter().chain(remarks).chain(options).filter_map(|c| {
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", &c]));
-        let shown = !c.starts_with('E') || text.contains(&format!("\n// {c} ")) && accepted.iter().find(|p| p.file_stem().unwrap() == &*c).is_some_and(|p| files(p).iter().all(|f| text.contains(&std::fs::read_to_string(f).unwrap())));
+        let shown = !c.starts_with('E') || ["//", "#"].iter().any(|mark| text.contains(&format!("\n{mark} {c} "))) && accepted.iter().find(|p| p.file_stem().unwrap() == &*c).is_some_and(|p| files(p).iter().all(|f| text.contains(&std::fs::read_to_string(f).unwrap())));
         (!ok || !shown).then(|| format!("{c}: {text}"))
     });
     report(wrong.collect());
@@ -1174,20 +1176,6 @@ fn a_step_over_the_edge_stops_a_block() {
 fn only_compiled_programs_call_c() {
     let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave("tests/run/calls_c")));
     assert!(!ok && text.contains("`memset` is a C function, and only compiled programs can call C"), "{text}");
-}
-
-/// `tests/c/layout.c` is compiled as C is, and compares each field with what the program passed.
-#[test]
-fn real_c_finds_what_it_expects() {
-    for name in ["layout", "stack"] {
-        let (path, out) = (wave(&format!("tests/c/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
-        let c = out.with_extension("c");
-        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
-        assert!(ok, "{text}");
-        let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-O2", "-w"]).args([&c, &path.with_extension("c")]).arg("-lm").arg("-o").arg(&out));
-        assert!(ok, "{text}");
-        assert_eq!(Command::new(&out).status().unwrap().code(), Some(0), "{name}");
-    }
 }
 
 /// What a mistake in `src/runtime.h` would look like.

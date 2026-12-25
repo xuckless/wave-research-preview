@@ -1,0 +1,5 @@
+# E0810 no path leaves the folder
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["/tmp/one.c"]

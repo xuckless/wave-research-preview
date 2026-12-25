@@ -1,8 +1,8 @@
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <setjmp.h>
-#include <stdbool.h>
 #include <stddef.h>
+#include "stack.h"
 
 /// Whoever looks for pointers on the stack asks where it begins and ends.
 bool knows_its_stack(void) {

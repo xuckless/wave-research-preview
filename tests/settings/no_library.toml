@@ -1,0 +1,4 @@
+# E0810 a program has each library once, so it has a name
+[c]
+headers = ["lib/one.h"]
+sources = ["lib/one.c"]

@@ -20,20 +20,23 @@ macro_rules! files {
     ($only:literal) => {
         &[($only, include_str!(concat!("../tests/", $only, ".wave")))]
     };
+    ($only:literal toml) => {
+        &[($only, include_str!(concat!("../tests/", $only, ".toml")))]
+    };
     ($folder:literal $($file:literal)+) => {
         &[$(($file, include_str!(concat!("../tests/", $folder, "/", $file, ".wave")))),+]
     };
 }
 
-/// Code, a program under `tests/` that shows it, one that is fine, and the rule. One of several files is its folder and
-/// their names.
+/// Code, a file under `tests/` that shows it, one that is fine, and the rule. Most show a program; one of several files is
+/// its folder and their names.
 macro_rules! entries {
-    ($($code:literal, $($refused:literal)+, $($accepted:literal)+, $rule:literal;)*) => {
+    ($($code:literal, $($refused:literal)+ $($what:ident)?, $($accepted:literal)+ $($other:ident)?, $rule:literal;)*) => {
         &[$(Entry {
             code: $code,
             rule: $rule,
-            refused: files!($($refused)+),
-            accepted: files!($($accepted)+),
+            refused: files!($($refused)+ $($what)?),
+            accepted: files!($($accepted)+ $($other)?),
         }),*]
     };
 }
@@ -233,6 +236,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "A `pub extern fn` says only what C can say: numbers, a `slice` of them, an `extern struct`, one `copy enum` to fail with whose variants hold nothing, and a `box` of a type of the program. A struct of another file has only `pub` fields, since C sets them all. What C got in a `box` it lends as `t` or `mut t`, and gives back as `move box[t]`.";
     "E0805", "reject/export_name_free", "explain/E0805",
         "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `ok` and a `_free` for each type that C gets in a `box`.";
+    "E0810", "settings/source_leaves" toml, "explain/E0810" toml,
+        "In `wave.toml` stands `[c]` with the C library that a program calls: its `library`, its `headers`, and either its `sources` or `system = true`. Every path stays below the folder of the file. A word that has no meaning there is an error, and so is C that would run before `main`.";
     "E0901", "reject/module_circle" "module_circle" "land" "geo/units", "explain/E0901" "E0901" "land" "units",
         "Files do not import each other in a circle. What both need goes into a third.";
     "E0902", "reject/module_same_last_part" "module_same_last_part" "geo/units" "sea/units", "explain/E0902" "E0902" "geo/land" "geo/sea",

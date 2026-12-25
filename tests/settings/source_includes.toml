@@ -1,0 +1,5 @@
+# E0810 what a file includes does not leave the folder either
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/reaches_out.c"]

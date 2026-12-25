@@ -1,0 +1,4 @@
+# E0810 the C has to come from somewhere
+[c]
+library = "one"
+headers = ["lib/one.h"]

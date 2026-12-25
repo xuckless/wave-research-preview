@@ -20,9 +20,11 @@ mod json;
 mod lex;
 mod library;
 mod mutants;
+mod native;
 mod parse;
 mod report;
 mod scope;
+mod settings;
 mod source;
 mod trial;
 mod types;
@@ -114,6 +116,10 @@ fn command() -> ExitCode {
         return answered(def, context(source, def, *budget));
     }
     let options = if let Todo::Check(options) = &todo { options.as_slice() } else { &[] };
+    let c = match settings::beside(path) {
+        Ok(c) => c,
+        Err(refused) => return unsettled(refused, options.contains(&Extra::Json)),
+    };
     if options.contains(&Extra::Fix) {
         let fixed = fixed(source.clone());
         if let Err((path, e)) = replaced(&source, &fixed.texts()) {
@@ -139,7 +145,7 @@ fn command() -> ExitCode {
         return ExitCode::from(2);
     }
     if let Todo::Build(build) = todo {
-        return build.compile(&world, &program, path);
+        return build.compile(&world, &program, path, c.as_ref());
     }
     // The program's own name comes first, as everywhere.
     let (order, from) = if let Todo::Run(Some(seed)) = todo { (Order::Played(seed), 3) } else { (Order::Real, 1) };
@@ -151,6 +157,19 @@ fn command() -> ExitCode {
             ExitCode::from(TRAPPED)
         }
     }
+}
+
+/// Tells what is wrong in a `wave.toml`. A record for agents names a file only beside the root's, so its message says it.
+fn unsettled(wrong: settings::Refused, json: bool) -> ExitCode {
+    let file = Source::alone(&wrong.path, wrong.text);
+    for d in &wrong.diags {
+        if json {
+            println!("{}", report::json(&file, &[], &Diag { message: format!("{}: {}", settings::FILE, d.message), ..d.clone() }));
+        } else {
+            report::people(&file, d);
+        }
+    }
+    ExitCode::FAILURE
 }
 
 /// Makes the changes that standard input asks for, or none of them.
@@ -340,6 +359,15 @@ struct Build {
     lowering: emit::Lowering,
 }
 
+/// How a build ended.
+enum Built {
+    Yes,
+    /// Clang said why.
+    No,
+    /// By what `wave.toml` asks for.
+    Refused(settings::Refused),
+}
+
 impl Build {
     fn read(path: &str, mut words: &[&str]) -> Option<Build> {
         let stem = std::path::Path::new(path).file_stem()?.to_str()?;
@@ -401,7 +429,7 @@ impl Build {
         if library::build(&c, out, name, &flags, own).map_err(failed)? { Ok(()) } else { Err(said("Clang refused the library".into())) }
     }
 
-    fn compile(&self, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
+    fn compile(&self, world: &types::World, program: &hir::Program, path: &str, c: Option<&settings::C>) -> ExitCode {
         if self.kind == Made::Library {
             return self.library(world, program, path).err().unwrap_or(ExitCode::SUCCESS);
         }
@@ -418,7 +446,7 @@ impl Build {
                 return ExitCode::from(2);
             }
         };
-        let c = match emit::emit(world, program, if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering) {
+        let done = match emit::emit(world, program, if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering) {
             Ok(done) => done,
             Err(refused) => {
                 refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));
@@ -426,33 +454,62 @@ impl Build {
             }
         };
         if to_c {
-            return written(std::fs::write(&self.out, c.c), &self.out);
+            return written(std::fs::write(&self.out, done.c), &self.out);
         }
-        match self.clang(&c, &cpus, path) {
-            Ok(false) => {
+        match self.clang(&done, &cpus, path, c) {
+            Ok(Built::Yes) => ExitCode::SUCCESS,
+            Ok(Built::No) if program.fns.iter().any(|f| f.sig.kind == ast::FnKind::C) => {
+                eprintln!("{path} was not built. Where Clang names a C function above that it did not find, neither the C library nor `{}` has it", settings::FILE);
+                ExitCode::FAILURE
+            }
+            Ok(Built::No) => {
                 eprintln!("clang refused the C for {path}, which is a mistake in `wave`");
                 ExitCode::from(2)
             }
-            done => written(done.map(drop), "clang"),
+            Ok(Built::Refused(why)) => unsettled(why, false),
+            Err(e) => written(Err(e), "clang"),
         }
     }
 
-    /// Compiles and links, and says whether Clang took it. Code for several processors is compiled at the same time.
-    fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<bool> {
+    /// Compiles and links. Code for several processors is compiled at the same time.
+    fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str, c: Option<&settings::C>) -> std::io::Result<Built> {
         // Every processor can run the last row of a list, and with it the driver and what stands before the choice.
         let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
-        if !program.driver {
-            return self.linked(&program.c, &[&base, &["-o", &self.out][..]].concat(), cpus, path);
+        let link = [&base, &["-o", &self.out][..]].concat();
+        // It stands behind all that uses it, for linkers that read once from left to right.
+        let library = c.filter(|c| c.system).map(|c| format!("-l{}", c.library));
+        if !program.driver && c.is_none_or(|c| c.sources.is_empty()) {
+            return self.linked(&program.c, &link, library, cpus, path);
         }
-        let dir = format!("{}.{}.ratev", self.out, std::process::id());
+        let dir = format!("{}.{}.parts", self.out, std::process::id());
         std::fs::create_dir(&dir)?;
-        let done = driver::compile(&dir, &[&base, self.checks()].concat()).and_then(|objects| {
-            let Some(objects) = objects else { return Ok(false) };
-            let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
-            self.linked(&program.c, &[&base, &["-o", &self.out, "-x", "none"][..], &objects].concat(), cpus, path)
+        let done = self.parts(program, &dir, &base, c).and_then(|parts| match parts {
+            Ok(objects) => {
+                let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+                self.linked(&program.c, &[&link, &["-x", "none"][..], &objects].concat(), library, cpus, path)
+            }
+            Err(not) => Ok(not),
         });
         std::fs::remove_dir_all(&dir)?;
         done
+    }
+
+    /// The objects that the program is linked with, made in the empty folder `dir`.
+    fn parts(&self, program: &emit::Emitted, dir: &str, base: &[&str], c: Option<&settings::C>) -> std::io::Result<Result<Vec<String>, Built>> {
+        let mut objects = Vec::new();
+        if let Some(c) = c {
+            match native::compile(c, dir, base, self.checks())? {
+                Ok(all) => objects.extend(all),
+                Err(refused) => return Ok(Err(Built::Refused(refused))),
+            }
+        }
+        if program.driver {
+            match driver::compile(dir, &[base, self.checks()].concat())? {
+                Some(all) => objects.extend(all),
+                None => return Ok(Err(Built::No)),
+            }
+        }
+        Ok(Ok(objects))
     }
 
     fn checks(&self) -> &'static [&'static str] {
@@ -464,9 +521,10 @@ impl Build {
     }
 
     /// `link` says how the last step goes.
-    fn linked(&self, c: &str, link: &[&str], cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<bool> {
+    fn linked(&self, c: &str, link: &[&str], library: Option<String>, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<Built> {
+        let library: Vec<&str> = library.iter().map(String::as_str).collect();
         if cpus.is_empty() {
-            return Ok(self.start(c, link)?.wait()?.success());
+            return Ok(if self.start(c, &[link, &library].concat())?.wait()?.success() { Built::Yes } else { Built::No });
         }
         let objects: Vec<String> = cpus.iter().map(|cpu| format!("{}.{}.o", self.out, cpu.name)).collect();
         let one = |(cpu, object): (&&cpu::Cpu, &String)| self.start(c, &[cpu::ARCH, cpu.flags, &["-c", &format!("-Dmain={}", cpu::entry(cpu)), "-o", object]].concat());
@@ -474,8 +532,9 @@ impl Build {
         let compiled: std::io::Result<Vec<_>> = compiling.into_iter().map(|child| child?.wait()).collect();
         let linked = compiled.and_then(|all| {
             let parts: Vec<&str> = objects.iter().map(String::as_str).collect();
-            let args = [link, &["-x", "none"], &parts].concat();
-            Ok(all.iter().all(|done| done.success()) && self.start(&cpu::chooser(path, cpus), &args)?.wait()?.success())
+            let args = [link, &["-x", "none"], &parts, &library].concat();
+            let done = all.iter().all(|done| done.success()) && self.start(&cpu::chooser(path, cpus), &args)?.wait()?.success();
+            Ok(if done { Built::Yes } else { Built::No })
         });
         for object in objects {
             let _ = std::fs::remove_file(object);

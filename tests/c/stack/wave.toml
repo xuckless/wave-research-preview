@@ -1,0 +1,4 @@
+[c]
+library = "stack"
+headers = ["stack.h"]
+sources = ["stack.c"]

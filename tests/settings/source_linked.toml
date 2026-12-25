@@ -1,0 +1,5 @@
+# E0810 a link does not lead out of the folder either
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/linked.c"]

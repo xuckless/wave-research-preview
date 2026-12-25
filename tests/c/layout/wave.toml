@@ -1,0 +1,4 @@
+[c]
+library = "layout"
+headers = ["layout.h"]
+sources = ["layout.c"]

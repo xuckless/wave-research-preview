@@ -1,0 +1,80 @@
+//! What `wave build` does with C that is not ours: `wave.toml`, headers and libraries.
+
+use super::*;
+
+/// The files of `dir` with that ending.
+pub fn listed(dir: &str, end: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == end)).collect();
+    found.sort();
+    found
+}
+
+/// The second word of a file, which need not be a text.
+fn code(path: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap()).split_whitespace().nth(1).unwrap().to_string()
+}
+
+/// The codes that a program shows only when it is built, from the first lines of what is under `tests/settings`.
+pub fn codes() -> Vec<String> {
+    listed("tests/settings", "toml").iter().map(|p| code(p)).collect()
+}
+
+/// Builds a program that does nothing beside `toml`, and beside `lib` with C files that are fine and others that are not.
+fn beside(toml: &Path) -> (bool, String) {
+    let around = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings").join(toml.file_stem().unwrap());
+    let _ = std::fs::remove_dir_all(&around);
+    let folder = around.join("folder");
+    std::fs::create_dir_all(folder.join("lib")).unwrap();
+    for file in listed("tests/settings/lib", "c").into_iter().chain(listed("tests/settings/lib", "h")) {
+        std::fs::copy(&file, folder.join("lib").join(file.file_name().unwrap())).unwrap();
+    }
+    std::fs::write(around.join("outside.h"), "int outside(void);\n").unwrap();
+    std::fs::write(around.join("outside.c"), "int outside(void) { return 1; }\n").unwrap();
+    std::os::unix::fs::symlink("../../outside.c", folder.join("lib/linked.c")).unwrap();
+    std::fs::copy(toml, folder.join("wave.toml")).unwrap();
+    std::fs::write(folder.join("main.wave"), "fn main() needs {} { }\n").unwrap();
+    let done = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(folder.join("main.wave")).arg("-o").arg(folder.join("main")));
+    let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f.contains(".parts")).collect();
+    assert!(left.is_empty(), "{left:?} stayed behind");
+    done
+}
+
+#[test]
+fn wrong_settings_are_refused_with_their_code() {
+    all_of(&listed("tests/settings", "toml"), |p| {
+        let want = code(p);
+        let (ok, text) = beside(p);
+        let right = if want == "nothing" { ok && text.is_empty() } else { !ok && text.lines().next().is_some_and(|l| l.contains("wave.toml:") && l.contains(&format!(": {want} "))) };
+        (!right).then(|| format!("{}: wanted {want}, got: {text}", p.display()))
+    });
+    let (ok, text) = beside(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/explain/E0810.toml"));
+    assert!(ok, "{text}");
+}
+
+/// `check` and `run` read it too, and a record for agents says which file is meant.
+#[test]
+fn settings_are_read_by_every_command() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings-read");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("main.wave"), "fn main() needs {} { }\n").unwrap();
+    std::fs::write(folder.join("wave.toml"), "[deps]\n").unwrap();
+    for words in [&["check"][..], &["check", "--json"], &["run"]] {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(words).arg(folder.join("main.wave")));
+        assert!(!ok && text.contains("E0001") && text.contains("wave.toml") && text.contains("not in 0.3: `[deps]`"), "{words:?}: {text}");
+    }
+}
+
+/// Each has C of its own beside it, which `wave.toml` lists. That of `layout` compares each field with what the program
+/// passed.
+#[test]
+fn real_c_finds_what_it_expects() {
+    all_of(&["layout", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", how.len()));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("tests/c/{name}/{name}"))).arg("-o").arg(&out).args(*how));
+        if !ok {
+            return Some(text);
+        }
+        let done = Command::new(&out).output().unwrap();
+        (done.status.code() != Some(0)).then(|| format!("{name} {how:?}: {done:?}"))
+    });
+}

@@ -1,10 +1,4 @@
-#include <stdbool.h>
-#include <stdint.h>
-
-struct inner { uint8_t a; int16_t b; };
-struct mixed {
-    int8_t a; double b; uint16_t c; long d; bool e; float f; uint8_t g[3]; struct inner h; struct inner i[2]; char j; unsigned k; uint64_t l;
-};
+#include "layout.h"
 
 bool reads(const struct mixed *m) {
     return m->a == -1 && m->b == 2.5 && m->c == 3 && m->d == -4 && m->e && m->f == 0.5f && m->g[0] == 7 && m->g[2] == 9 && m->h.a == 10 && m->h.b == -11

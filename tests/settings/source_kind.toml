@@ -1,0 +1,5 @@
+# E0810 only C is compiled
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/one.h"]

@@ -1,0 +1,5 @@
+# E0810 Clang has the last word
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/broken.c"]

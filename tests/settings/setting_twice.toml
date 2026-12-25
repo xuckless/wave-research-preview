@@ -1,0 +1,4 @@
+# E0810 one of the two would be lost
+[c]
+library = "one"
+library = "one"

@@ -1,0 +1,5 @@
+# E0810 a header that is not there
+[c]
+library = "one"
+headers = ["lib/two.h"]
+sources = ["lib/one.c"]

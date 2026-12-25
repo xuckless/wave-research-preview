@@ -1,0 +1,8 @@
+# nothing that is wrong: comments, a list over several lines, a star
+[c] # the library
+library = "one"
+headers = [
+  "lib/one.h", # its only one
+]
+sources = ["lib/on*.c", "lib/one.c"]
+system = false
