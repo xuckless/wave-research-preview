@@ -104,7 +104,7 @@ class Program:
         makes = [f"        var {x} = {MAKES[kind]}" for x, kind, _ in self.params]
         args = ", ".join([f"{mode}{x}" for x, _, mode in self.params] + ["i == 0"])
         ends = [f"        end(move {x})" for x, kind, mode in self.params if kind == "tok" and mode == "mut "]
-        return "\n".join(["\nfn main() needs { suspend, io, alloc } {", "    for i in 0..2 {", *makes, f"        await go({args}) catch e {{ }}", *ends, "    }", "}\n"])
+        return "\n".join(["\nfn main() needs { suspend, io, alloc } {", "    for i in 0..2 {", *makes, f"        await go({args}) catch _ {{ }}", *ends, "    }", "}\n"])
 
     def name(self, stem):
         self.count += 1

@@ -700,12 +700,13 @@ def main():
     folder = tempfile.mkdtemp(prefix="wave-holes-")
     end = time.time() + seconds
     tried = accepted = ran = played = 0
-    codes, holes = {}, []
+    codes, holes, kinds = {}, [], [0] * 4
     with ThreadPoolExecutor(JOBS) as pool:
         while time.time() < end:
             for s, hole, ok, passed, errors, text in pool.map(lambda s: attempt(s, folder), range(seed, seed + 200)):
                 tried += 1
                 accepted += ok
+                kinds[s % 4] += ok
                 played += passed
                 # A trap that the program earned, such as an index past the end, comes after the checks.
                 ran += ok or errors == ["E0613"]
@@ -716,6 +717,10 @@ def main():
             seed += 200
     print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks or signatures accepted and played through; {len(holes)} holes")
     print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
+    if not all(kinds):
+        # A kind that the checker always refuses tests nothing.
+        print("accepted of each kind:", kinds)
+        return True
     for s, text in holes[:5]:
         print(f"--- {folder}/{s}.wave\n{text.strip()[:800]}")
     if not holes:
