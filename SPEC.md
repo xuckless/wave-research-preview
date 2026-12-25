@@ -1503,6 +1503,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does development need a backend of its own, beside C? | Time an unoptimised rebuild of the compiler in 0.9. If it takes over a second with the work split across cores and only the changed parts compiled, prototype one for ARM64 |
 | How large do task frames get? | Bounded by the overlay rule and reported per function. On one Mac, a task that waits once takes 224 bytes, 112 of them the task itself. A consumer with a loop and a `defer` that waits takes 256, and its caller's frame comes on top. What a real server needs is not known yet |
 | Do the tasks of a nursery run on several cores? | No. Only `par for` does, and `await par for` when its body waits |
+| Can work move to a core that has nothing to do? | Yes, as long as it has not begun: a job in a queue, or a new connection. A library can do that with a queue for each worker. A task that has begun stays on its thread, since it may share data with its neighbours without a lock |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
 | Which effect does using an open file or socket need? | Only `suspend`, since the parameter shows it. In `examples/echo.wave` this leaves `io.net.listen` on the two functions that do listen |
 | How are packages versioned? | Content hashes and minimum versions, with no solver. A registry waits for a second package author |
