@@ -1,0 +1,2 @@
+// E0201 a slice refers to numbers that something else has to keep
+const few: slice[i64] = [1, 2]

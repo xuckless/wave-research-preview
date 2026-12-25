@@ -1,0 +1,3 @@
+// E0203 it could be used up twice, or never
+type ticket = linear struct { n: i64 }
+const only: ticket = ticket(n: 1)

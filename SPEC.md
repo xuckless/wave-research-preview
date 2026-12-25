@@ -1086,7 +1086,7 @@ const crc_table: array[u32, 256] = make_crc_table()
 
 - The interpreter runs the call during `check`, with limits on steps, stack and result size. The value is stored in the program, so nothing runs before `main`.
 - A trap, a broken contract, an unhandled failure or a reached limit is a compile error at the constant, whether or not anything uses it.
-- The result may hold no heap memory, reference, `fn`, linear value or shared type. A `fnptr` may be in it, since it holds nothing but which function it is, so a table of commands or routes can be a constant.
+- The result may hold no heap memory, reference, `fn`, linear value or shared type. A constant may be a `str`, since its text lies in the program. A `fnptr` may be in it, since it holds nothing but which function it is, so a table of commands or routes can be a constant.
 - A constant may use other constants, but not in a cycle.
 - The code cannot ask which target it is built for, so a constant has the same value everywhere. It also cannot read a file.
 
@@ -1492,6 +1492,7 @@ Each of these was accepted and is refused now.
 | A function in a `box`, handed on to a parameter whose type says less | The same | `E0503`, `E0122` |
 | A function given to a method of a type parameter, `draw(x, f)`, in a function that says `needs { s.draw }` or `fails s.draw` | The name of the method hid what `f` does | `E0502`, `E0122` |
 | A parameter called like an effect, such as `fn f(io: i64) needs { io.term }` or `fn f(io: fn(i64)) needs { io }` | The effect counted as what the parameter does, so callers of `f` did not see it | `E0502`, `E0118` |
+| A constant that is linear, a slice or a `fn` | A linear value was used up twice, and Clang refused the C for the others | `E0203`, `E0201` |
 | A constant that cannot be computed, such as `const a: i64 = 1 / 0` | The program trapped where it used the constant, or nobody ever heard of it | `E0615` |
 | `needs { s }`, where `s` is a type parameter and no method is named | It allowed every method of `s`, and callers did not see them | `E0501` |
 | A `return` in a closure given to `fn() -> t`, with another type than the final value | A value of one type was used as another, and a function hid what it does | `E0110`, `E0503`, `E0122` |

@@ -345,8 +345,15 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             }
             ItemKind::Const(name, _, value) => {
                 cx.open(&name.text, &[], Returns::Clause, None, vec![], vec![]);
-                let value = cx.owned_as(value, &w.consts[&name.text]);
-                if w.holds_shared(&w.consts[&name.text]) {
+                let ty = &w.consts[&name.text];
+                let value = cx.owned_as(value, ty);
+                match w.class(ty) {
+                    Class::Linear => drop(cx.say("E0203", name.at, format!("everyone can use `{}`, so nothing makes sure that it is used up once", name.text)).hint("make it where it is needed")),
+                    // Text lies in the program itself.
+                    Class::View if !ty.is("str") => drop(cx.say("E0201", name.at, format!("`{ty}` is a reference, and a constant keeps what it is made of")).hint("use an `array` for a list, and an `fnptr` for a function")),
+                    Class::Copy | Class::Owned | Class::View => {}
+                }
+                if w.holds_shared(ty) {
                     cx.say("E0707", name.at, format!("`{}` could change while everyone can see it, and there are no global variables", name.text)).hint("make it in `main`, and pass it on");
                 }
                 p.consts.push((name.text.clone(), cx.close(), value));
