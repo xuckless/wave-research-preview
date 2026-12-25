@@ -653,19 +653,34 @@ static bool string_from_code(uint32_t c, string *out) {
 // ---- show
 
 static void show_big(string *out, big n) { string_c(out, DECIMAL(n)); }
-/// The numbers below 100 with two digits each, since a division takes longer than all else here.
-static const char wave_pairs[] =
-  "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
-  "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
-static void show_int(string *out, int64_t n) {
-  char text[20]; // the 19 digits and the sign
-  int i = sizeof text;
-  uint64_t left = n < 0 ? -(uint64_t)n : (uint64_t)n;
-  for (; left >= 100; left /= 100) memcpy(text + (i -= 2), &wave_pairs[2 * (left % 100)], 2);
-  if (left >= 10) memcpy(text + (i -= 2), &wave_pairs[2 * left], 2);
-  else text[--i] = (char)('0' + left);
-  if (n < 0) text[--i] = '-';
-  string_add(out, text + i, (int64_t)sizeof text - i);
+/// The eight digits of a number below 10^8, the first of them in the lowest byte: halves, then pairs, then single ones,
+/// all at once.
+static inline uint64_t wave_eight_digits(uint64_t n) {
+  uint64_t halves = n / 10000 | n % 10000 << 32;
+  uint64_t hundreds = halves * 10486 >> 20 & 0x7f0000007f, pairs = hundreds | (halves - 100 * hundreds) << 16;
+  uint64_t tens = pairs * 103 >> 10 & 0x000f000f000f000f;
+  return tens | (pairs - 10 * tens) << 8;
+}
+/// Adds the digits of a number below 10^8, all eight of them or without the zeros in front. They are written by one store: an
+/// x86-64 processor waits when it reads at once what several stores wrote, and a text is often copied as soon as it is made.
+static inline void show_eight(string *out, uint64_t n, bool all) {
+  uint64_t digits = wave_eight_digits(n);
+  int zeros = all ? 0 : digits ? __builtin_ctzll(digits) / 8 : 7;
+  digits = (digits | 0x3030303030303030) >> 8 * zeros;
+  if (UNLIKELY(out->len + 8 >= out->cap)) string_grow(out, 8);
+  memcpy(out->data + out->len, &digits, 8);
+  out->data[out->len += 8 - zeros] = 0;
+}
+__attribute__((noinline)) static void show_long(string *out, int64_t n) {
+  enum { EIGHT = 100000000 };
+  uint64_t left = n < 0 ? -(uint64_t)n : (uint64_t)n, high = left / EIGHT;
+  if (n < 0) string_add(out, "-", 1);
+  if (high >= EIGHT) show_eight(out, high / EIGHT, false);
+  if (high) show_eight(out, high % EIGHT, high >= EIGHT);
+  show_eight(out, left % EIGHT, high);
+}
+static inline void show_int(string *out, int64_t n) {
+  if ((uint64_t)n < 100000000) show_eight(out, (uint64_t)n, false); else show_long(out, n);
 }
 static void show_bool(string *out, bool b) { string_c(out, b ? "true" : "false"); }
 
