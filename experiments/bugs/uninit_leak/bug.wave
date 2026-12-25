@@ -1,0 +1,8 @@
+// The reply is built with one field forgotten.
+import term
+
+type reply = struct { status: string, note: string }
+
+fn answer() -> reply needs {} { reply(status: "ok") }
+
+fn main() needs { io.term } { term.print(answer().status) }

@@ -1,0 +1,12 @@
+// C returns null, and the binding said its result is never null.
+import term
+
+type text = extern struct {}
+
+extern "c" fn getenv(name: cstr) -> cptr[text] needs { ffi }
+extern "c" fn atol(s: cptr[text]) -> c_long needs { ffi }
+
+fn main() needs { ffi, alloc, io.term } {
+    let n = atol(getenv("WAVE_BUGS_NOT_SET"))
+    term.print("{i64(n)}")
+}

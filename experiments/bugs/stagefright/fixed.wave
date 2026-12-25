@@ -1,0 +1,8 @@
+// A count from outside is bad input, not a bug: check it with `checked_mul`, and refuse what does not fit.
+import term
+
+fn table_bytes(count: u32) -> option[u32] needs {} { checked_mul(count, 12) }
+
+fn main() needs { alloc, io.term } {
+    term.print("{table_bytes(0x15555556)} and {table_bytes(10)}")
+}

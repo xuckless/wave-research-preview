@@ -1,0 +1,9 @@
+// Stagefright, CVE-2015-1538, in Wave: the size of the table is computed from the count in the file, in 32 bits.
+import term
+
+fn table_bytes(count: u32) -> u32 needs {} { count * 12 }
+
+fn main() needs { alloc, io.term } {
+    let count: u32 = 0x15555556
+    term.print("{table_bytes(count)} bytes")
+}

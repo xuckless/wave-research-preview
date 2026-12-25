@@ -1,0 +1,14 @@
+// Frames live in a pool, and two code paths release the same frame.
+import term
+
+type frame = struct { raster: vec[u8] }
+
+fn release(frames: mut pool[frame], h: handle[frame]) needs {} { _ = remove(mut frames, h) }
+
+fn main() needs { alloc, io.term } {
+    var frames = pool.new[frame]()
+    let h = add(mut frames, frame(raster: vec.new[u8]()))
+    release(mut frames, h)
+    release(mut frames, h)
+    term.print("released")
+}

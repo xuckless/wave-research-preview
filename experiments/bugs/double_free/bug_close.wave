@@ -1,0 +1,15 @@
+// A file, which is linear, is closed by a `defer`, and closed again on an early path.
+import fs
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let text = try await fs.read_all(mut f)
+    if len(text) == 0 {
+        await fs.close(move f)
+        return "empty"
+    }
+    text
+}
+
+fn main() needs { alloc } { }

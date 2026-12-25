@@ -1,0 +1,17 @@
+// What is possible: a reply kept between requests, and a field set on one path only. The bytes are not uninitialised,
+// they are the last user's, and the effect on the wire is the same.
+import term
+
+type reply = struct { status: string, note: string }
+
+fn answer(r: mut reply, user: str) needs { alloc } {
+    r.status = "ok"
+    if user == "admin" { r.note = "pw=hunter2" }
+}
+
+fn main() needs { alloc, io.term } {
+    var r = reply(status: "", note: "")
+    answer(mut r, "admin")
+    answer(mut r, "guest")
+    term.print("to guest: {r.status} {r.note}")
+}

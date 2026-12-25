@@ -1,0 +1,11 @@
+// The same with two id types: refused.
+type node_id = id
+type edge_id = id
+type node = struct { name: string }
+
+fn main() needs { alloc } {
+    var nodes = store.new[node_id, node]()
+    var edges = store.new[edge_id, node]()
+    let a = add(mut nodes, node(name: "a"))
+    _ = len(edges[a].name)
+}

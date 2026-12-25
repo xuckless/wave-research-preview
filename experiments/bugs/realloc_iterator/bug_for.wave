@@ -1,0 +1,6 @@
+// Appending to a vector while walking it, the classic iterator invalidation.
+fn doubled(v: mut vec[i64]) needs { alloc } {
+    for x in v { push(mut v, x * 2) }
+}
+
+fn main() needs { alloc } { }

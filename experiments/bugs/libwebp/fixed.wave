@@ -1,0 +1,33 @@
+// Fixed as libwebp did: lengths that do not form a complete code are refused before the table is filled.
+import term
+
+fn complete(lengths: slice[i64]) -> bool needs {}
+    example complete([1, 1]) == true
+    example complete([1, 1, 1]) == false
+{
+    var used = 0
+    for l in lengths {
+        if l < 1 or l > 8 { return false }
+        used += 1 << (8 - l)
+    }
+    used == 256
+}
+
+fn build(table: mut array[u16, 256], lengths: slice[i64]) -> option[i64] needs {} {
+    if not complete(lengths) { return none }
+    var at = 0
+    for symbol in 0..len(lengths) {
+        for k in 0..1 << (8 - lengths[symbol]) {
+            table[at] = u16(symbol)
+            at += 1
+        }
+    }
+    some(at)
+}
+
+fn main() needs { io.term, alloc } {
+    var table = array.filled[u16, 256](0)
+    let bad: array[i64, 3] = [1, 1, 1]
+    let good: array[i64, 3] = [1, 2, 2]
+    term.print("bad: {build(mut table, bad)}, good: {build(mut table, good)}")
+}

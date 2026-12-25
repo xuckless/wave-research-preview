@@ -1,0 +1,17 @@
+// The same decoder with a table that grows. Nothing is written out of bounds and nothing traps, but the lengths are
+// still not checked: the table is wrong, and symbols 0 and 1 share half of it. A decoder built on it gives wrong output.
+import term
+
+fn build(lengths: slice[i64]) -> vec[u16] needs { alloc } {
+    var table = vec.new[u16]()
+    for symbol in 0..len(lengths) {
+        for k in 0..1 << (8 - lengths[symbol]) { push(mut table, u16(symbol)) }
+    }
+    table
+}
+
+fn main() needs { alloc, io.term } {
+    let lengths: array[i64, 3] = [1, 1, 1]
+    let table = build(lengths)
+    term.print("table of {len(table)} entries; the code 1xxxxxxx decodes as {table[128]}, not as 2")
+}

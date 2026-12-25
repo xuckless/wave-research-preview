@@ -1,0 +1,13 @@
+// A handle into one pool is used with another pool of the same type. The SPEC says this is not detected: it reads the
+// element of the other pool that has the same slot and generation. Nothing unsafe happens, and the wrong user is read.
+import term
+
+type user = struct { name: string, admin: bool }
+
+fn main() needs { alloc, io.term } {
+    var guests = pool.new[user]()
+    var staff = pool.new[user]()
+    let g = add(mut guests, user(name: "guest", admin: false))
+    _ = add(mut staff, user(name: "root", admin: true))
+    term.print("{guests[g].name} is admin: {staff[g].admin}")
+}

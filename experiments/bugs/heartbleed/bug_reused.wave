@@ -1,0 +1,28 @@
+// The same mistake past the bounds check: one reply buffer is kept and reused, as OpenSSL kept freed buffers on a list.
+// The copy stays inside the buffer, so nothing traps, and the bytes of the last reply go out again.
+import term
+
+type server = struct { scratch: array[u8, 64] }
+
+fn answer(s: mut server, record: slice[u8]) -> vec[u8] needs { alloc } {
+    let claimed = i64(record[1]) * 256 + i64(record[2])
+    let given = len(record) - 3
+    for i in 0..given { s.scratch[i] = record[3 + i] }
+    var reply = vec.new[u8]()
+    // Checked against the buffer, not against what the record really holds.
+    if claimed > len(s.scratch) { return reply }
+    for b in s.scratch[0..claimed] { push(mut reply, b) }
+    reply
+}
+
+fn main() needs { alloc, io.term } {
+    var s = server(scratch: array.filled[u8, 64](0))
+    // A login goes through the same buffer first.
+    let login: array[u8, 15] = [1, 0, 12, 112, 119, 61, 104, 117, 110, 116, 101, 114, 50, 33, 33]
+    _ = answer(mut s, login)
+    // Then a heartbeat with 2 bytes that claims 14.
+    let beat: array[u8, 5] = [1, 0, 14, 104, 105]
+    let reply = answer(mut s, beat)
+    let shown = unwrap_or(string.from_bytes(reply), "?")
+    term.print("reply: {shown}")
+}

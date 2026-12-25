@@ -1,0 +1,12 @@
+// The raster has two owners: the decoder keeps it, and the frame takes it too.
+type frame = struct { raster: vec[u8] }
+
+fn decode(width: i64) -> frame needs { alloc } {
+    var raster = vec.new[u8]()
+    for i in 0..width { push(mut raster, 0) }
+    let first = frame(raster: move raster)
+    let second = frame(raster: move raster)
+    second
+}
+
+fn main() needs { alloc } { _ = decode(4) }

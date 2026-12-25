@@ -1,0 +1,9 @@
+// The position of ':' is used without asking whether there is one.
+import term
+
+fn name_of(header: str) -> str from header needs {} {
+    let colon = find(header, ":")
+    header[0..colon]
+}
+
+fn main() needs { io.term } { term.print(name_of("no colon here")) }

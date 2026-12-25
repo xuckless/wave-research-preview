@@ -1,0 +1,11 @@
+// A buffer with room for 16 bytes, of which 2 are written, and all 16 are read.
+import term
+
+fn main() needs { alloc, io.term } {
+    var wire = buf.new[u8](16)
+    push(mut wire, 'o')
+    push(mut wire, 'k')
+    var sent = 0
+    for i in 0..cap(wire) { sent += i64(wire[i]) }
+    term.print("{sent}")
+}

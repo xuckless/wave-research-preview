@@ -1,0 +1,22 @@
+// Past E0802 of bug_ffi.wave: the clause names `from`, and says nothing about it. The checker accepts it, and the
+// compiled program reads past the record, which AddressSanitizer reports. Linked C, and what a binding claims, are
+// trusted; the SPEC says a wrong length is not detected.
+import term
+
+type text = extern struct {}
+
+extern "c" fn memcpy(to: mut slice[u8], from: slice[u8], n: c_ulong) -> cptr[text] needs { ffi }
+    requires i64(n) <= len(to) and len(from) >= 0
+
+fn heartbeat(record: slice[u8]) -> vec[u8] needs { alloc, ffi } {
+    let claimed = i64(record[1]) * 256 + i64(record[2])
+    var reply = vec.new[u8]()
+    for i in 0..claimed { push(mut reply, 0) }
+    _ = memcpy(mut reply, record[3..len(record)], c_ulong(claimed))
+    reply
+}
+
+fn main() needs { alloc, ffi, io.term } {
+    let record: array[u8, 7] = [1, 3, 232, 104, 105, 33, 33]
+    term.print("sent back {len(heartbeat(record))} bytes")
+}

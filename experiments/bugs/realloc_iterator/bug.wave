@@ -1,0 +1,11 @@
+// A name for the first element is kept while the vector grows. (With `i64` elements `let` would take a copy, and there
+// would be no mistake at all.)
+import term
+
+fn main() needs { alloc, io.term } {
+    var v = vec.new[string]()
+    push(mut v, "one")
+    let first = v[0]
+    for i in 0..8 { push(mut v, "{i}") }
+    term.print(first)
+}

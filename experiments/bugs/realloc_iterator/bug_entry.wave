@@ -1,0 +1,9 @@
+// A reference into a map's value is held while the map is changed, which may rehash it.
+fn count(m: mut map[string, i64], a: str, b: str) needs { alloc } {
+    with mut n = entry(mut m, a, 0) {
+        insert(mut m, copy b, 0)
+        n += 1
+    }
+}
+
+fn main() needs { alloc } { }

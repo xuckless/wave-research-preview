@@ -1,0 +1,24 @@
+// Fixed as protobuf did: a depth limit, and input beyond it is refused as bad input.
+import term
+
+fn depth_of(s: slice[u8], at: mut i64, limit: i64) -> option[i64] needs {} {
+    if limit == 0 { return none }
+    var deepest = 0
+    while at < len(s) and s[at] == '[' {
+        at += 1
+        match depth_of(s, mut at, limit - 1) {
+            some(d) => { deepest = max(deepest, 1 + d) },
+            none => { return none },
+        }
+        if at < len(s) and s[at] == ']' { at += 1 }
+    }
+    some(deepest)
+}
+
+fn main() needs { alloc, io.term } {
+    var deep = repeat("[", 100000)
+    append(mut deep, repeat("]", 100000))
+    var a = 0
+    var b = 0
+    term.print("deep: {depth_of(bytes(deep), mut a, 100)}, shallow: {depth_of(bytes("[[]]"), mut b, 100)}")
+}

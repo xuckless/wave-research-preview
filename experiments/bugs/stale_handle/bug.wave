@@ -1,0 +1,15 @@
+// A pool of objects of two kinds. A text is removed, its slot is reused for a number, and the text's handle is kept.
+import term
+
+type object = enum { text(string), number(i64) }
+
+fn main() needs { alloc, io.term } {
+    var objects = pool.new[object]()
+    let t = add(mut objects, text("hello"))
+    _ = remove(mut objects, t)
+    let n = add(mut objects, number(2147483647))
+    match objects[t] {
+        text(s) => term.print("length of the text: {len(s)}"),
+        number(x) => term.print("not a text"),
+    }
+}

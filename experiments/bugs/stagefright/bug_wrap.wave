@@ -1,0 +1,16 @@
+// The programmer wraps on purpose, to "match the C code", and sizes a fixed buffer with the result.
+import term
+
+type entry = struct { first: u32, count: u32, id: u32 }
+
+fn read_table(count: u32) -> buf[entry] needs { alloc } {
+    let room = count *% 3
+    var table = buf.new[entry](i64(room) / 3)
+    for i in 0..i64(count) { push(mut table, entry(first: u32(i), count: 1, id: 1)) }
+    table
+}
+
+fn main() needs { alloc, io.term } {
+    let t = read_table(0x55555556)
+    term.print("{len(t)} entries")
+}

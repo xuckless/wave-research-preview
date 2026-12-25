@@ -1,0 +1,7 @@
+// A variable declared now and filled later, as in C.
+fn answer() -> i64 needs {} {
+    var note: i64
+    note
+}
+
+fn main() needs {} { }

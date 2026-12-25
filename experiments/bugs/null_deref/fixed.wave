@@ -1,0 +1,11 @@
+// Absence is an `option`, and it is handled.
+import term
+
+fn name_of(header: str) -> option[string] needs { alloc } {
+    match find(header, ":") {
+        some(colon) => some(copy header[0..colon]),
+        none => none,
+    }
+}
+
+fn main() needs { alloc, io.term } { term.print("{name_of("no colon here")} {name_of("host: a")}") }

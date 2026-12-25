@@ -1,0 +1,16 @@
+// The way Wave lets one keep a place: an index. It survives a removal and then names another element. Nothing is
+// read out of bounds and nothing traps: the wrong account is charged.
+import term
+
+type account = struct { name: string, balance: i64 }
+
+fn main() needs { alloc, io.term } {
+    var accounts = vec.new[account]()
+    push(mut accounts, account(name: "ann", balance: 10))
+    push(mut accounts, account(name: "bob", balance: 10))
+    push(mut accounts, account(name: "cat", balance: 10))
+    let bob = 1
+    _ = remove_at(mut accounts, 0)
+    accounts[bob].balance -= 5
+    term.print("charged {accounts[bob].name}")
+}

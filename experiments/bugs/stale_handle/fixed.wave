@@ -1,0 +1,12 @@
+// Ask the pool before use, and handle the absent case.
+import term
+
+type object = enum { text(string), number(i64) }
+
+fn main() needs { alloc, io.term } {
+    var objects = pool.new[object]()
+    let t = add(mut objects, text("hello"))
+    _ = remove(mut objects, t)
+    _ = add(mut objects, number(2147483647))
+    if is_live(objects, t) { term.print("still there") } else { term.print("the text is gone") }
+}

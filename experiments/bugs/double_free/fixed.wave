@@ -1,0 +1,17 @@
+// One owner. The old raster is replaced, and dropped once, by `replace`.
+import term
+
+type frame = struct { raster: vec[u8] }
+
+fn resize(f: mut frame, width: i64) needs { alloc } {
+    var next = vec.new[u8]()
+    for i in 0..width { push(mut next, 0) }
+    _ = replace(mut f.raster, move next)
+}
+
+fn main() needs { alloc, io.term } {
+    var f = frame(raster: vec.new[u8]())
+    resize(mut f, 0)
+    resize(mut f, 4)
+    term.print("raster of {len(f.raster)}")
+}

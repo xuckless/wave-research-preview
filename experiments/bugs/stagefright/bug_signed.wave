@@ -1,0 +1,14 @@
+// Signedness: a length byte read as `i8` is negative, and is used as a size.
+import term
+
+fn payload(record: slice[u8]) -> buf[u8] needs { alloc } {
+    let n = i64(trunc[i8](record[0]))
+    var out = buf.new[u8](n)
+    for i in 0..n { push(mut out, record[1 + i]) }
+    out
+}
+
+fn main() needs { alloc, io.term } {
+    let record: array[u8, 3] = [200, 1, 2]
+    term.print("{len(payload(record))} bytes")
+}

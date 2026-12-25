@@ -1,0 +1,12 @@
+// Remember the index, not a reference, and read the element again after the vector has grown. Or keep elements that
+// come and go in a pool, whose handles trap when stale instead of naming another element.
+import term
+
+fn main() needs { alloc, io.term } {
+    var v = vec.new[i64]()
+    push(mut v, 1)
+    let first = 0
+    for i in 0..8 { push(mut v, i) }
+    v[first] = 42
+    term.print("{v[first]}")
+}

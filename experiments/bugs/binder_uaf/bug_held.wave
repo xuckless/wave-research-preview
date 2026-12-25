@@ -1,0 +1,13 @@
+// The thread is looked at through a reference while it is removed under it.
+import term
+
+type thread = struct { looper: i64, waiting: bool }
+
+fn main() needs { alloc, io.term } {
+    var threads = pool.new[thread]()
+    let h = add(mut threads, thread(looper: 1, waiting: true))
+    with t = threads[h] {
+        _ = remove(mut threads, h)
+        term.print("{t.looper}")
+    }
+}

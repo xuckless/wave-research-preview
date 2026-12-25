@@ -1,0 +1,14 @@
+// As bug.wave, but another thread is created before the cleanup and takes the freed slot. In C the old pointer would
+// now point into the new thread. The handle's generation no longer matches, so the old handle still traps.
+import term
+
+type thread = struct { looper: i64, waiting: bool }
+
+fn main() needs { alloc, io.term } {
+    var threads = pool.new[thread]()
+    let old = add(mut threads, thread(looper: 1, waiting: true))
+    _ = remove(mut threads, old)
+    let other = add(mut threads, thread(looper: 2, waiting: true))
+    threads[old].waiting = false
+    term.print("{threads[other].waiting}")
+}

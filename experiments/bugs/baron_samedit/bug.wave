@@ -1,0 +1,16 @@
+// Baron Samedit, CVE-2021-3156, as one would write it in Wave: a backslash takes the next byte as it is.
+import term
+
+fn unescape(arg: str) -> string needs { alloc } {
+    let s = bytes(arg)
+    var out = vec.new[u8]()
+    var i = 0
+    while i < len(s) {
+        if s[i] == '\\' { i += 1 }
+        push(mut out, s[i])
+        i += 1
+    }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+fn main() needs { alloc, io.term } { term.print(unescape("ab\\")) }

@@ -1,0 +1,19 @@
+// Fixed as sudo did: a backslash at the end of the text stays a backslash.
+import term
+
+fn unescape(arg: str) -> string needs { alloc }
+    example unescape("a\\b") == "ab"
+    example unescape("ab\\") == "ab\\"
+{
+    let s = bytes(arg)
+    var out = vec.new[u8]()
+    var i = 0
+    while i < len(s) {
+        if s[i] == '\\' and i + 1 < len(s) { i += 1 }
+        push(mut out, s[i])
+        i += 1
+    }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+fn main() needs { alloc, io.term } { term.print(unescape("ab\\")) }

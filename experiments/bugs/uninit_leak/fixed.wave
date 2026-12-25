@@ -1,0 +1,14 @@
+// Build a new reply for every request, with every field named.
+import term
+
+type reply = struct { status: string, note: string }
+
+fn answer(user: str) -> reply needs {} {
+    if user == "admin" { reply(status: "ok", note: "pw=hunter2") } else { reply(status: "ok", note: "") }
+}
+
+fn main() needs { alloc, io.term } {
+    _ = answer("admin")
+    let r = answer("guest")
+    term.print("to guest: {r.status} {r.note}")
+}

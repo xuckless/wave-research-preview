@@ -1,0 +1,20 @@
+// The same parser in Wave: one call per level, no limit.
+import term
+
+fn depth_of(s: slice[u8], at: mut i64) -> i64 needs {} {
+    var deepest = 0
+    while at < len(s) and s[at] == '[' {
+        at += 1
+        deepest = max(deepest, 1 + depth_of(s, mut at))
+        if at < len(s) and s[at] == ']' { at += 1 }
+    }
+    deepest
+}
+
+fn main() needs { alloc, io.term } {
+    let n = 100000
+    var text = repeat("[", n)
+    append(mut text, repeat("]", n))
+    var at = 0
+    term.print("depth {depth_of(bytes(text), mut at)}")
+}

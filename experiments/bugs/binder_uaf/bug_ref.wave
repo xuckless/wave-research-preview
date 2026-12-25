@@ -1,0 +1,7 @@
+// The C design taken literally: the epoll entry keeps a reference into the thread.
+type thread = struct { looper: i64, waiting: vec[i64] }
+type entry = struct { queue: slice[i64] }
+
+fn watch(t: thread) -> entry needs {} { entry(queue: t.waiting) }
+
+fn main() needs { alloc } { }

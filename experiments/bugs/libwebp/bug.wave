@@ -1,0 +1,20 @@
+// libwebp, CVE-2023-4863: the table has room for every valid code, and the lengths from the file are not checked.
+import term
+
+fn build(table: mut array[u16, 256], lengths: slice[i64]) -> i64 needs {} {
+    var at = 0
+    for symbol in 0..len(lengths) {
+        let span = 1 << (8 - lengths[symbol])
+        for k in 0..span {
+            table[at] = u16(symbol)
+            at += 1
+        }
+    }
+    at
+}
+
+fn main() needs { io.term, alloc } {
+    var table = array.filled[u16, 256](0)
+    let lengths: array[i64, 3] = [1, 1, 1]
+    term.print("filled {build(mut table, lengths)} entries")
+}

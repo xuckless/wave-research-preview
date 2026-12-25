@@ -1,0 +1,14 @@
+// OpenSSH, CVE-2002-0639, by truncation: the number of responses is cut to 16 bits for the allocation, and the loop
+// takes all of them.
+import term
+
+fn responses(nresp: u32) -> buf[string] needs { alloc } {
+    var out = buf.new[string](i64(trunc[u16](nresp)))
+    for i in 0..i64(nresp) { push(mut out, "") }
+    out
+}
+
+fn main() needs { alloc, io.term } {
+    let r = responses(65537)
+    term.print("{len(r)} responses")
+}

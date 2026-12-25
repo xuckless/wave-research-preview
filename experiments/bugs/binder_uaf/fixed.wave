@@ -1,0 +1,28 @@
+// Fixed as Android did: a thread that exits is first taken off every epoll list that watches it.
+import term
+
+type thread = struct { looper: i64, waiting: bool }
+type epoll = struct { watched: vec[handle[thread]] }
+
+fn thread_exit(threads: mut pool[thread], e: mut epoll, t: handle[thread]) needs {} {
+    var i = 0
+    while i < len(e.watched) {
+        if e.watched[i] == t { _ = remove_at(mut e.watched, i) } else { i += 1 }
+    }
+    _ = remove(mut threads, t)
+}
+
+fn epoll_cleanup(e: mut epoll, threads: mut pool[thread]) needs {} {
+    for h in e.watched { threads[h].waiting = false }
+    clear(mut e.watched)
+}
+
+fn main() needs { alloc, io.term } {
+    var threads = pool.new[thread]()
+    var e = epoll(watched: vec.new[handle[thread]]())
+    let t = add(mut threads, thread(looper: 1, waiting: true))
+    push(mut e.watched, t)
+    thread_exit(mut threads, mut e, t)
+    epoll_cleanup(mut e, mut threads)
+    term.print("cleaned up, {len(threads)} threads left")
+}

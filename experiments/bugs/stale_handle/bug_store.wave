@@ -1,0 +1,13 @@
+// Ids of one id type, used with the wrong store. Different id types would be refused; the same type is not.
+import term
+
+type node_id = id
+type node = struct { name: string }
+
+fn main() needs { alloc, io.term } {
+    var old_tree = store.new[node_id, node]()
+    var new_tree = store.new[node_id, node]()
+    let a = add(mut old_tree, node(name: "a"))
+    _ = add(mut new_tree, node(name: "z"))
+    term.print("{new_tree[a].name}")
+}
