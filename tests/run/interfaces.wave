@@ -49,3 +49,10 @@ test "a type has an interface by an impl, and one of the library by derives" {
     assert paired(name(text: "ab"), name(text: "cd"))
     assert not paired(name(text: "ab"), name(text: "abc"))
 }
+
+// The order of definitions says nothing: here the `impl` and a function with a bound stand above the interface.
+impl below for name { fn length(x: name) -> i64 needs {} { len(x.text) } }
+fn length_of[t: below](x: t) -> i64 needs { t.length } { length(x) }
+interface below { fn length(x: self) -> i64 needs {} }
+
+test "an interface may be declared below its use" { assert length_of(name(text: "abc")) == 3 }

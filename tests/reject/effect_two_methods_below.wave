@@ -1,0 +1,10 @@
+// E0118 the interfaces stand below, and `draw` still has two meanings
+import term
+fn main() needs {} { both(a(n: 1)) }
+fn both[s: quiet + loud](x: s) needs { s.draw } { one(x) }
+fn one[s: loud](x: s) needs { s.draw } { draw(x) }
+type a = struct { n: i64 }
+interface quiet { fn draw(x: self) needs {} }
+interface loud { fn draw(x: self) needs { io.term } }
+impl quiet for a { fn draw(_x: a) needs {} { } }
+impl loud for a { fn draw(_x: a) needs { io.term } { term.print("loud") } }

@@ -1,0 +1,6 @@
+// E0108 the interface stands below, and asks for `draw` all the same
+type a = struct { n: i64 }
+impl loud for a { }
+interface loud { fn draw(x: self) needs { } }
+fn go[s: loud](x: s) needs { s.draw } { draw(x) }
+fn main() needs {} { go(a(n: 1)) }

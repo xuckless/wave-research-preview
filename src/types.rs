@@ -255,6 +255,8 @@ pub struct World {
     pub fns: HashMap<(String, String), Rc<Sig>>,
     pub consts: HashMap<String, Ty>,
     pub interfaces: HashMap<String, Vec<Rc<Sig>>>,
+    /// What the methods of each interface of the file are called, known before any signature is read.
+    methods: HashMap<String, Vec<String>>,
     pub modules: Vec<String>,
     /// Interface and type name of every `impl`.
     pub impls: Vec<(String, String)>,
@@ -324,11 +326,11 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
     }
     diags.retain(Diag::refuses);
     assert!(diags.is_empty(), "std.wave: {diags:?}");
-    // A type or a bound may name an interface declared further down.
-    for item in &file.items {
-        if let ItemKind::Interface(name, _) = &item.kind {
-            w.interfaces.insert(name.text.clone(), Vec::new());
-        }
+    // A type, a bound or a clause may name an interface declared further down, and a method of it.
+    let interfaces = || file.items.iter().filter_map(|i| if let ItemKind::Interface(name, heads) = &i.kind { Some((name, heads)) } else { None });
+    for (name, heads) in interfaces() {
+        w.interfaces.insert(name.text.clone(), Vec::new());
+        w.methods.insert(name.text.clone(), heads.iter().map(|h| h.name.text.clone()).collect());
     }
     w.declare(file, &mut diags);
     for path in &file.imports {
@@ -338,6 +340,13 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
         } else if !w.modules.contains(&name) {
             diags.push(Diag::new("E0101", path.at, format!("there is no module `{name}`")));
         }
+    }
+    for (name, heads) in interfaces() {
+        // `self` is the implementing type, so it acts as one more type parameter.
+        let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
+        let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
+        let sigs = heads.iter().map(|h| Rc::new(w.sig(FnKind::Plain, &with_self(h), &mut diags))).collect();
+        w.interfaces.insert(name.text.clone(), sigs);
     }
     let mut seen: HashMap<String, Span> = HashMap::new();
     let mut define = |name: &Name, diags: &mut Vec<Diag>| {
@@ -355,17 +364,12 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
                 let ty = w.ty(ty, &[], &mut diags);
                 w.consts.insert(name.text.clone(), ty);
             }
-            ItemKind::Interface(name, heads) => {
+            ItemKind::Interface(name, _) => {
                 define(name, &mut diags);
                 // Whether a type meets one of these is asked of the type itself, and never of an `impl`.
                 if DERIVES.iter().chain(BOUNDS).any(|b| *b == name.text) {
                     diags.push(Diag::new("E0102", name.at, format!("`{}` is an interface of the library", name.text)));
                 }
-                // `self` is the implementing type, so it acts as one more type parameter.
-                let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
-                let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
-                let sigs = heads.iter().map(|h| Rc::new(w.sig(FnKind::Plain, &with_self(h), &mut diags))).collect();
-                w.interfaces.insert(name.text.clone(), sigs);
             }
             ItemKind::ExternC(language, f) => {
                 define(&f.head.name, &mut diags);
@@ -753,7 +757,7 @@ impl World {
             let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e.0))];
             let methods = p.parts.get(1).map_or(0, |m| {
                 let bounds = h.generics.iter().filter(|g| g.name.text == n).flat_map(|g| &g.bounds).map(Path::text);
-                bounds.filter(|b| self.interfaces.get(b).is_some_and(|sigs| sigs.iter().any(|s| s.name == *m))).count()
+                bounds.filter(|b| self.methods.get(b).is_some_and(|all| all.contains(m))).count()
             });
             if methods > 1 {
                 diags.push(Diag::new("E0118", p.at, format!("`{}` has two meanings here, because two interfaces of `{n}` have it", p.text())));
