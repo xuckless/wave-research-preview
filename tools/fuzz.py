@@ -19,6 +19,7 @@ WAVE = ROOT / "target/debug/wave"
 JOBS = int(os.environ.get("JOBS", 3))
 INPUTS = ["0", "1", "2", "3", "7"]
 SEEDS = ["0", "1", "2", "3", "7"]
+DRAWS = 20
 
 HEAD = """import term
 type rec = struct { name: string, n: i64, tags: vec[string] } derives eq, order, show, hash
@@ -116,7 +117,7 @@ SHOWN = [t for t in COPY + OWNED if not t.startswith(("map", "dyn", "buf"))]
 
 
 # Where a name is only lent.
-LENT = ["match some({kind}) {{ some({x}) => {apart}, none => {{}} }}", "with {x} = {kind} {{ {apart} }}", "for {x} in [{kind}] {{ {apart} }}",
+LENT = ["let {x}o = some({kind})\nmatch {x}o {{ some({x}) => {apart}, none => {{}} }}", "with {x} = {kind} {{ {apart} }}", "for {x} in [{kind}] {{ {apart} }}",
         "each([{kind}], fn[mut log]({x}: kind) {{ {apart} }})"]
 
 
@@ -559,6 +560,11 @@ def one(seed, folder):
     source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize"]}
     model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 6: texts.Program, 7: frames.Program, 8: cores.Program}.get(seed % 9, lambda _: None)(seed)
     source.write_text(model.text if model else loops.Program(seed).text if seed % 9 == 2 else Gen(seed).program())
+    # Most of these are there to be refused, for holes.py, so it takes a few to get one that runs.
+    for draw in range(1, DRAWS if isinstance(model, tasks.Program) else 0):
+        if ": E" not in run([WAVE, "check", source])[1]:
+            break
+        source.write_text(tasks.Program(seed + draw * 10**9).text)
     if model:
         binaries[folder / f"{seed}-threads"] = ["--sanitize", "--threads"]
     else:

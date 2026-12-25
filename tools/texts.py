@@ -28,6 +28,7 @@ fn eaten(s: move string) -> i64 needs {} { len(s) }
 fn drop_all(v: mut vec[string]) -> i64 needs {} { let n = len(v)
     clear(mut v)
     n }
+fn hand(s: str, f: mut fn(str)) needs { f } { f(s) }
 fn front(s: str) -> str from s needs {} { s[0..min(len(s), 2)] }
 fn twice(s: str) -> string needs { alloc } { "{s}{s}" }
 fn first(v: mut vec[string]) -> mut string? from v needs {} { if len(v) == 0 { none } else { some(mut v[0]) } }
@@ -88,8 +89,8 @@ class Program:
                 text = "".join(piece() for _ in range(r.randrange(1, 4)))
                 return f'append(mut out, "{text}")'
             return r.choice([
-                'out = "{out}{len(out)}"', 'out = ""', 'if len(out) > 9 { out = "{len(out)}" }', 'append(mut out, "{len(out)}")', "clear(mut out)",
-                'if out == "" { append(mut out, "none") }', f'{{ let add = fn[mut out](s: str) {{ append(mut out, s) }}\n    add("{piece()}") }}'])
+                'out = "{out}{len(out)}"', 'out = ""', 'if len(out) > 9 { out = "{len(out)}" }', 'append(mut out, "{len(out)}")', 
+                'if out == "" { append(mut out, "none") }', f'hand("{piece()}", fn[mut out](s: str) {{ append(mut out, s) }})'])
         steps = [step() for _ in range(r.randrange(1, 4))]
         if r.random() < .3:
             steps.insert(r.randrange(len(steps) + 1), "if x.n % 3 == 1 { return }")
