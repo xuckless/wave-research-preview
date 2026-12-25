@@ -180,6 +180,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             option(cx.binary(op, &own(cx, 0), &own(cx, 1), at).ok())
         }
         ("core", "dbg") => {
+            cx.turn.iter().for_each(Turn::comes);
             eprintln!("{}: {}", cx.w.source.place(at), cx.show(&args[0]));
             Value::Unit
         }

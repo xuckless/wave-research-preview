@@ -5,7 +5,7 @@ use crate::source::apart;
 use crate::table::Table;
 use crate::types::{Sig, Ty, World};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -31,7 +31,7 @@ pub struct Func {
     pub module: String,
     pub name: String,
     pub at: Span,
-    pub sig: Rc<Sig>,
+    pub sig: Arc<Sig>,
     /// Parameters come first.
     pub locals: Vec<Local>,
     /// The plain clauses, which every build checks.
@@ -176,9 +176,9 @@ pub enum ExKind {
 
 #[derive(Debug, Clone)]
 pub enum Callee {
-    Fn(String, String, Rc<Sig>),
+    Fn(String, String, Arc<Sig>),
     /// An interface method on a type parameter; the first argument decides.
-    Method(String, String, Rc<Sig>),
+    Method(String, String, Arc<Sig>),
     Value(Box<Ex>),
 }
 

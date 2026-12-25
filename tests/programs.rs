@@ -713,6 +713,7 @@ const OPTIONS: &[(&[&str], &str, bool, &[&str])] = &[
     (&["--seed", "3"], "lost", false, &["E0613"]),
     (&["--mutate"], "unreached", true, &["untested", "untested"]),
     (&["--fuzz"], "unreached", true, &["untested", "untested"]),
+    (&[], "said", true, &["60000", "3", "50000", "1"]),
 ];
 
 #[test]
