@@ -1,0 +1,3 @@
+// E0208 the condition is asked again, and x is gone by then
+fn used(x: move string) -> bool needs {} { len(x) > 0 }
+fn f(x: move string) needs {} { while used(move x) { } }

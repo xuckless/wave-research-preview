@@ -1,0 +1,6 @@
+// E0121 it could mean either loop
+type bad = enum { bad }
+fn more(n: i64) -> bool fails bad needs {} { if n > 3 { fail bad.bad } else { true } }
+fn f() needs {} {
+    for i in 0..9 { while more(i) catch _ { break } { } }
+}

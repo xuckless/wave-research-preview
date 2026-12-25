@@ -1035,7 +1035,13 @@ impl Cx<'_> {
                 StKind::For { binds, seq, body, turns: None }
             }
             StmtKind::While(cond, body) => {
+                let loops = std::mem::take(&mut self.frame().loops);
+                let before = self.diags.len();
                 let cond = self.expr_as(cond, &Ty::named("bool"));
+                self.frame().loops = loops;
+                if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0121") {
+                    d.hint("a condition is no part of its loop, nor of the one around it: write `while true { … }`, and leave from inside");
+                }
                 StKind::While(cond, self.loop_body(body))
             }
             StmtKind::MutRef(_) => StKind::Do(self.bad("E0114", s.at, "`mut` lends a place only as the final value of a function".into())),

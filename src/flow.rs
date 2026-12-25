@@ -1016,8 +1016,15 @@ impl<'a> Walk<'a> {
                 self.holds.truncate(mark);
             }
             StKind::While(cond, body) => {
-                self.spawned_in(body.exprs());
+                let mut all = body.exprs();
+                cond.walk(&mut |e| all.push(e));
+                self.spawned_in(all);
+                // Every round asks again, so the condition must leave things as it found them too.
+                let (entry, depth) = (self.state.clone(), self.scopes.len());
+                self.bodies.last_mut().unwrap().loops.push(Loop { depth, entry: entry.clone(), left: false });
                 self.value(cond, false);
+                self.bodies.last_mut().unwrap().loops.pop();
+                self.same_as_entry(&entry, depth, cond.at);
                 let left = self.repeat(self.holds.len(), &[], &[], body);
                 if matches!(cond.kind, ExKind::Bool(true)) && !left {
                     self.state = None;
