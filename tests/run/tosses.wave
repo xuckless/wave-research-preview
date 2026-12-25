@@ -1,0 +1,55 @@
+// Choices between two elements, for which the compiled program does not jump. What they choose, and where they stop, stays.
+
+fn sift[t: number](v: mut slice[t], start: i64, end: i64) needs {} {
+    var at = start
+    while true {
+        var kid = 2 * at + 1
+        if kid >= end { break }
+        if kid + 1 < end and v[kid] < v[kid + 1] { kid += 1 }
+        if v[at] >= v[kid] { break }
+        swap(mut v, at, kid)
+        at = kid
+    }
+}
+
+fn heapsort[t: number](v: mut slice[t]) needs {} {
+    let n = len(v)
+    for i in 0..n / 2 { sift(mut v, n / 2 - 1 - i, n) }
+    for i in 0..n {
+        let end = n - 1 - i
+        swap(mut v, 0, end)
+        sift(mut v, 0, end)
+    }
+}
+
+test "a heap gives its elements in order" {
+    for n in 0..70 {
+        var v = vec.new[i64]()
+        var bytes = vec.new[u8]()
+        for i in 0..n {
+            push(mut v, i * 7919 % 31 - 15)
+            push(mut bytes, trunc[u8](i * 7919 % 31))
+        }
+        var sorted = copy v
+        sort(mut sorted)
+        var sorted_bytes = copy bytes
+        sort(mut sorted_bytes)
+        heapsort(mut v)
+        heapsort(mut bytes)
+        assert v == sorted and bytes == sorted_bytes
+    }
+}
+
+// A step that would leave the type is no step when the choice falls the other way.
+fn stepped(v: slice[i64], from: i64) -> i64 needs {} {
+    var n = from
+    if v[0] < v[1] { n += 1 }
+    if v[0] > v[1] { n -= 1 }
+    n
+}
+
+test "a step that is not taken cannot trap" {
+    assert stepped([2, 1], 9223372036854775807) == 9223372036854775806
+    assert stepped([1, 1], 9223372036854775807) == 9223372036854775807
+    assert stepped([1, 2], -9223372036854775808) == -9223372036854775807
+}

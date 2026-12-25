@@ -48,6 +48,21 @@ fn text(s: &str) -> String {
     format!("(uint8_t *){}, {}, 0", quoted(s), s.len())
 }
 
+/// Whether `c` ends in the question which of two elements is greater, and `then` only steps a number on by it, as in a
+/// heap. The answer is mostly a coin toss, so a jump would be guessed wrong half the time. A search for the greatest element
+/// is none: there `then` sets the place of the best one, which is seldom.
+fn is_toss(c: &Ex, then: &Block, other: bool) -> bool {
+    let last = match &c.kind {
+        ExKind::Binary(BinOp::And, _, b) => b,
+        _ => c,
+    };
+    let ExKind::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) = &last.kind else { return false };
+    let is_element = |e: &Ex| matches!(e.kind, ExKind::Index(..)) && int_range(&e.ty).is_some();
+    let [only] = &then.stmts[..] else { return false };
+    let StKind::Assign(Some(BinOp::Add | BinOp::Sub), to, by) = &only.kind else { return false };
+    !other && then.value.is_none() && is_element(a) && is_element(b) && matches!((&to.kind, &by.kind), (ExKind::Local(_), ExKind::Int(_)))
+}
+
 impl<'a> Emit<'a> {
     // ---- what comes back
 
@@ -56,7 +71,9 @@ impl<'a> Emit<'a> {
         match &e.kind {
             ExKind::Block(b) => self.block(b, want, how),
             ExKind::If(c, then, other) => {
+                let toss = is_toss(c, then, other.is_some());
                 let c = self.condition(c);
+                let c = if toss { format!("__builtin_unpredictable({c})") } else { c };
                 let result = self.result(want, how);
                 let (yes, no) = (result.clone(), result.clone());
                 self.either(&c, |cx| cx.inside(then, want, how, &yes), |cx| if let Some(o) = other { cx.arm(o, want, how, &no) });
