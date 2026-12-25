@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 pub mod inputs;
 mod library;
+mod loopback;
 mod net;
 mod stack;
 pub mod tasks;
@@ -137,6 +138,10 @@ enum Open {
     Writing(Vec<u8>),
     Listener(std::net::TcpListener),
     Conn(std::net::TcpStream),
+    /// A listener on simulated time: its port, and the connections that nobody accepted yet.
+    Port(u16, std::collections::VecDeque<usize>),
+    /// A connection on simulated time.
+    End(loopback::End),
     Closed,
 }
 

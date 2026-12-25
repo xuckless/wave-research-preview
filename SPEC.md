@@ -523,7 +523,7 @@ The tasks of a thread share one queue, and each runs until it must wait or ends.
 - Cleanup that takes exactly five seconds is in time.
 - When a task traps, no `defer` of any task runs.
 - In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
-- Outside a test the system decides which io ends first. An operation of `net`, and in a compiled program also one of `fs` that takes a path and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
+- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
 
 ### Data parallelism
 
@@ -1215,7 +1215,25 @@ const usage: str = r##"usage: raw FILE
 - `write` ends when the system has taken all of it, which does not say that it arrived. Small messages are not held back to be sent together.
 - One task at a time uses a `conn`, since each operation asks for it with `mut`. So nobody closes one, or a listener, while another task waits on it.
 - Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. After a cancelled `write` a part may have been sent, and what a cancelled `read_all` had read is gone.
-- In a `test`, and under `wave run --seed`, `net` traps until the loopback network is there.
+
+**The network of a test.** In a `test`, and under `wave run --seed`, `net` opens no socket. Each test has a network of its own in memory: one computer that has only itself to talk to. A program sees there what it sees on a real one, by these rules.
+
+- The computer is called `localhost`, `127.0.0.1`, `0.0.0.0`, `::1` and `::`, and has one set of ports for all of these. Any other host is `unknown_host`. A port at which nobody listens is `refused`, and one that is taken is `in_use`. Port 0 gives 49152 first and then the next one each time.
+- One direction of a connection has room for 65,536 bytes that were not read. A `write` puts in what fits and waits for room for the rest. 128 connections wait at a listener, and the next `connect` waits before it is made.
+- Operations are tried whenever the runtime looks at io and timers, and whenever no task is ready, in the order in which they began. That takes no time, so time moves only when none of them can go on. If then nothing is left to wait for, it is a deadlock, which names each operation.
+- With a seed other than 0, each step of a `read`, `read_all` or `write` moves some of the bytes that it could, at least one. So a program that takes one `read` for one message fails under some seed. Without a seed all of them move.
+- After the other end was closed, one still reads what it had sent, and then nothing. A `write` is `disconnected` at once.
+- Whoever closes before reading everything cuts the connection: what it had sent is lost, and all that the other end does is `disconnected`. The same goes for a connection that waits at a listener when that is closed.
+
+| It is stricter than a real one, or tells less | On a real one |
+|---|---|
+| A cut always loses what was on its way | It may still arrive |
+| A `write` to an end that was closed fails | The first one may still succeed |
+| Bytes arrive in no time, and nothing gets lost | Every operation can end in `unreachable` or `disconnected`, at any moment |
+| No operation is ever `exhausted`, `denied` or `unreachable` | They happen, and a program that handles them has to be tried by hand |
+| `::1` and `127.0.0.1` reach the same listener | A listener has one of them |
+
+No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 

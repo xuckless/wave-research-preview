@@ -11,7 +11,8 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/` | The checker and interpreter, in Rust, no dependencies |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
 | `src/tasks.h` | What compiled tasks stand on: turns, nurseries, channels, how a task pauses. Only programs with tasks hold it. `tests/c/tasks.py` tests it alone |
-| `src/io.h`, `src/driver.rs` | Sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
+| `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |
+| `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
 | `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |

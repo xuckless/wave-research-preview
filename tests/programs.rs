@@ -757,20 +757,30 @@ fn sockets_end_in_every_way() {
     assert!(ok, "{text}");
 }
 
-/// What `tests/net/PROGRAM.wave` says when it stops, with a seed or on the real clock. Interpreted and compiled it is the same.
-const NET_STOPS: &[(&str, Option<&str>, &str)] = &[
-    ("serve", Some("1"), "42:23: trap: there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\n"),
+/// What `tests/net/PROGRAM.wave` says when it stops, by its argument, with a seed or on the real clock. Interpreted and
+/// compiled it is the same.
+const NET_STOPS: &[(&str, &str, Option<&str>, &str)] = &[
+    ("nobody", "connect", Some("0"), "21:23: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.connect` at 21:23\n"),
+    ("nobody", "read", Some("0"), "32:38: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read` at 32:38\n"),
+    ("nobody", "read_all", Some("0"), "33:42: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read_all` at 33:42\n"),
+    ("nobody", "write", Some("0"), "34:35: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.write` at 34:35\n"),
+    ("nobody", "accept", Some("0"), "42:19: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `net.read` at 42:19\n  task 1, spawned at 36:18, waits in `net.accept` at 37:36\n"),
+    ("stuck", "", Some("1"), "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
     // This takes the five seconds.
-    ("stuck", None, "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
+    ("stuck", "", None, "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
 ];
 
 #[test]
 fn what_stops_a_program_with_sockets_is_told() {
-    let runs: Vec<_> = NET_STOPS.iter().flat_map(|stop| [(stop, None), (stop, Some(LOWERINGS[0])), (stop, Some(LOWERINGS[1]))]).collect();
-    all_of(&runs, |((name, seed, wanted), compiled)| {
+    let built = ["nobody", "stuck"].map(|name| (name, LOWERINGS.map(|(way, how)| build(&wave(&format!("tests/net/{name}")), &format!("stops-{way}"), how).unwrap())));
+    let runs: Vec<_> = NET_STOPS.iter().flat_map(|stop| {
+        let [machines, threads] = &built.iter().find(|b| b.0 == stop.0).unwrap().1;
+        [(stop, None), (stop, Some(machines)), (stop, Some(threads))]
+    }).collect();
+    all_of(&runs, |((name, arg, seed, wanted), compiled)| {
         let program = wave(&format!("tests/net/{name}"));
         let mut command = match compiled {
-            Some((way, how)) => Command::new(build(&program, &format!("stops-{way}"), how).unwrap()),
+            Some(built) => Command::new(built),
             None => Command::new(env!("CARGO_BIN_EXE_wave")),
         };
         match (compiled, seed) {
@@ -779,8 +789,8 @@ fn what_stops_a_program_with_sockets_is_told() {
             (None, Some(seed)) => command.args(["run", "--seed", seed]).arg(&program),
             (None, None) => command.arg("run").arg(&program),
         };
-        let out = command.args(["1", "1"]).output().unwrap();
-        (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name}, compiled {compiled:?}: {}", why(&out)))
+        let out = command.arg(arg).output().unwrap();
+        (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name} {arg}, compiled {compiled:?}: {}", why(&out)))
     });
 }
 
@@ -868,7 +878,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("loopback", 20), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {

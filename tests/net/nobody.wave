@@ -1,0 +1,48 @@
+// On simulated time nobody else can wake what waits for a socket. The argument says in which way it waits.
+import net
+
+type pair = linear struct { near: conn, far: conn }
+
+fn joined(l: mut listener) -> pair fails net_err needs { suspend, io.net, alloc } {
+    let near = try await net.connect("localhost:{net.port(l)}")
+    errdefer await net.close(move near)
+    let far = try await net.accept(mut l)
+    pair(near: move near, far: move far)
+}
+
+fn parted(p: move pair) needs { suspend } {
+    let pair(near, far) = move p
+    defer await net.close(move near)
+    await net.close(move far)
+}
+
+// Opens more and more connections.
+fn crowd(port: i64) fails net_err needs { suspend, io.net.connect, alloc } {
+    let c = try await net.connect("localhost:{port}")
+    defer await net.close(move c)
+    try await box crowd(port)
+}
+
+fn waits(how: str) fails net_err needs { suspend, io, alloc } {
+    var l = try await net.listen("localhost:0")
+    defer await net.close(move l)
+    if how == "connect" { try await crowd(net.port(l)) }
+    var p = try await joined(mut l)
+    defer await parted(move p)
+    if how == "read" { _ = try await net.read(mut p.near, 1) }
+    if how == "read_all" { _ = try await net.read_all(mut p.near) }
+    if how == "write" { try await net.write(mut p.near, bytes(repeat("x", 65537))) }
+    await nursery n {
+        spawn(n, fn[mut l] {
+            match move catch await net.accept(mut l) {
+                ok(c) => { await net.close(move c) },
+                err(_) => { },
+            }
+        })
+        _ = await net.read(mut p.far, 1) catch _ { vec.new() }
+    }
+}
+
+fn main(args: vec[string]) needs { suspend, io, alloc } {
+    await waits(args[1]) catch _ { }
+}

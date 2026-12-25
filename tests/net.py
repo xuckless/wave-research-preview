@@ -1,7 +1,8 @@
 """Programs that use `net`, interpreted and compiled, against peers written here with plain sockets.
 
   python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled in each of LOWERINGS, and
-                                  tests/net/random.wave on the driver of tests/net/driver.c, which answers at random
+                                  tests/net/random.wave on the driver of tests/net/driver.c, which answers at random,
+                                  and tests/tasks/loopback.wave on simulated time, which `wave run --seed` must match
   python3 tests/net.py all        the same, compiled under Clang's checks and under the thread sanitizer, and then with
                                   each of MISTAKES put into a copy of the runtime, which some row has to notice in
                                   the lowering that ships
@@ -253,11 +254,17 @@ def at_random(command):
         assert (out.returncode, out.stdout, out.stderr) == (0, "over\n", ""), f"seed {seed}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
 
 
+def in_memory(command):
+    for seed in map(str, range(2 * SEEDS)):
+        wanted, got = (subprocess.run(c, env={**os.environ, "WAVE_SEED": seed}, capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "run", "--seed", seed, program("loopback")], command))
+        assert (got.returncode, got.stdout, got.stderr) == (0, wanted.stdout, ""), f"seed {seed}: code {got.returncode}, " + next((f"{b!r}, not {a!r}" for a, b in zip([*wanted.stdout.splitlines(), None], [*got.stdout.splitlines(), None]) if a != b), "") + got.stderr[:1500]
+
+
 def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random")))] if built else [])]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), ("loopback", lambda: in_memory(run("loopback")))] if built else [])]:
         if not only or name in only:
             try:
                 one()
@@ -270,7 +277,7 @@ def rows(run, built, only=None):
 
 
 def program(name):
-    return os.path.join(ROOT, "tests", "net", name + ".wave")
+    return os.path.join(ROOT, "tests", "tasks" if name == "loopback" else "net", name + ".wave")
 
 
 def clang(args, text=None, cwd=None):
@@ -278,7 +285,7 @@ def clang(args, text=None, cwd=None):
     assert out.returncode == 0, out.stderr[:2000]
 
 
-def compiled(folder, how, lowering, mistake=None, names=("serve", *ALONE, "random")):
+def compiled(folder, how, lowering, mistake=None, names=("serve", *ALONE, "random", "loopback")):
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
@@ -316,6 +323,18 @@ MISTAKES = [
     ("a socket in flight is no reason to wait", "if (!x->timers.len && !x->io.out) wave_deadlock(x);", "if (!x->timers.len) wave_deadlock(x);", "address,undefined", ["ways"]),
     ("whether a call has begun is read without the lock", "static bool wave_call_end(wave_call *c) {\n  pthread_mutex_lock(&wave_helpers.lock);\n  bool begun = c->begun;", "static bool wave_call_end(wave_call *c) {\n  bool begun = c->begun;\n  pthread_mutex_lock(&wave_helpers.lock);", "thread", ["random"]),
     ("helper threads count memory without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", ["waits"]),
+    ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback"]),
+    ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback"]),
+    ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback"]),
+    ("in memory: a seed does not cut up what is read", "int64_t count = wave_some_of(x, s->len < n->most ? s->len : n->most)", "int64_t count = (s->len < n->most ? s->len : n->most)", "address,undefined", ["loopback"]),
+    ("in memory: whoever closes early is not noticed", "  } else if (s->len) wave_cut(&all[s->other]);", "  }", "address,undefined", ["loopback"]),
+    ("in memory: a closed listener forgets who waits", "wave_cut(&all[all[c].other]), ", "", "address,undefined", ["loopback"]),
+    ("in memory: a closed port stays taken", "    *at = s->next;\n", "", "address,undefined", ["loopback"]),
+    ("in memory: any number waits at a listener", "if (l->sockets.data[at].waiting == PENDING) return WAITS_ON;", "", "address,undefined", ["loopback"]),
+    ("in memory: a cancelled operation is still tried", "  wave_dequeue(w);\n  string_drop(&((wave_net *)w)->read);", "  string_drop(&((wave_net *)w)->read);", "address,undefined", ["loopback"]),
+    ("in memory: what a cancelled read_all had is not freed", "  string_drop(&((wave_net *)w)->read);\n", "", "address,undefined", ["loopback"]),
+    ("in memory: the network waits for the clock", "  if (wave_on_loop(x) && wave_try_all(x)) return wave_fire_due(x);\n", "", "address,undefined", ["loopback"]),
+    ("in memory: an end is told before the rest is read", "  if (!s->len) return all[s->other].state == CLOSED ? ENDED : WAITS_ON;", "  if (all[s->other].state == CLOSED) return ENDED;\n  if (!s->len) return WAITS_ON;", "address,undefined", ["loopback"]),
 ]
 
 
@@ -329,8 +348,8 @@ def main():
             own = tempfile.mkdtemp(dir=folder)
             for name in ["serve", *ALONE]:
                 subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
-            random = compiled(folder, "address,undefined", flags, names=["random"])
-            ways.append((lowering, lambda name, own=own, random=random: random(name) if name == "random" else [os.path.join(own, name)], True))
+            random = compiled(folder, "address,undefined", flags, names=["random", "loopback"])
+            ways.append((lowering, lambda name, own=own, random=random: random(name) if name in ("random", "loopback") else [os.path.join(own, name)], True))
             if thorough:
                 ways += [(f"{lowering}, {how}", compiled(folder, how, flags), True) for how in SANITIZERS]
         for how, run, built in ways:
@@ -338,7 +357,7 @@ def main():
             failed += len(wrong)
             print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "")
         for mistake in MISTAKES if thorough else []:
-            wrong = rows(compiled(folder, mistake[3], [], mistake, ["serve" if n not in ALONE and n != "random" else n for n in mistake[4]]), True, mistake[4])
+            wrong = rows(compiled(folder, mistake[3], [], mistake, ["serve" if n not in (*ALONE, "random", "loopback") else n for n in mistake[4]]), True, mistake[4])
             failed += not wrong
             print(f"{mistake[0]}: " + (", ".join(f"{n} ({w.strip().splitlines()[0][:110]})" for n, w in wrong.items()) if wrong else "NOT NOTICED"), flush=True)
     finally:

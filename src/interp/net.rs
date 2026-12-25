@@ -40,7 +40,7 @@ const FULL_PROCESS: i32 = 24;
 const NO_ROOM: i32 = if cfg!(target_os = "macos") { 55 } else { 105 };
 
 /// Why an operation failed.
-enum Why {
+pub enum Why {
     System(Error),
     BadAddress,
     UnknownHost,
@@ -53,7 +53,7 @@ impl From<Error> for Why {
 }
 
 /// The variants of `net_err` in `std.wave`, in order.
-fn net_error(why: Why) -> Value {
+pub(super) fn net_error(why: Why) -> Value {
     use ErrorKind as K;
     let (i, parts) = match &why {
         Why::BadAddress => (0, vec![]),
@@ -74,7 +74,9 @@ fn net_error(why: Why) -> Value {
 }
 
 /// What a task waits for. A socket is named by its place among what is open.
-enum Doing {
+pub enum Doing {
+    /// To `listen` at this address, or else to `connect`. On simulated time that takes no thread.
+    Calling(String, bool),
     /// A thread does it, and ends the other end of the first when it has sent the result.
     Opening(UnixStream, Receiver<Result<Open, Why>>),
     Accepting(usize),
@@ -86,11 +88,11 @@ enum Doing {
 
 pub struct Asked {
     pub task: usize,
-    doing: Doing,
+    pub doing: Doing,
 }
 
 /// Splits `host:port`. An address that has colons itself stands in brackets.
-fn host_and_port(s: &str) -> Option<(&str, u16)> {
+pub(super) fn host_and_port(s: &str) -> Option<(&str, u16)> {
     let (host, port) = s.rsplit_once(':')?;
     let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
     let digits = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
@@ -125,12 +127,15 @@ impl Interp<'_> {
         };
         let doing = match name {
             "port" => {
-                let Open::Listener(l) = &self.open[number(self)] else { unreachable!("an open listener") };
-                return Ok(Ok(Value::Int(l.local_addr().map_or(0, |a| a.port()).into(), int_kind("i64"))));
+                let port = match &self.open[number(self)] {
+                    Open::Listener(l) => l.local_addr().map_or(0, |a| a.port()),
+                    Open::Port(port, _) => *port,
+                    Open::Conn(_) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Closed => unreachable!("an open listener"),
+                };
+                return Ok(Ok(Value::Int(port.into(), int_kind("i64"))));
             }
             "close" => {
-                let i = number(self);
-                self.open[i] = Open::Closed;
+                self.hang_up(number(self));
                 self.turn()?;
                 return Ok(Ok(Value::Unit));
             }
@@ -142,9 +147,9 @@ impl Interp<'_> {
             "accept" => Doing::Accepting(number(self)),
             "read_all" => Doing::ReadingAll(number(self), vec![]),
             "write" => Doing::Writing(number(self), self.bytes(&args[1]), 0),
+            "listen" | "connect" if !self.tasks.is_real() => Doing::Calling(self.text(&args[0]).to_string(), name == "listen"),
             "listen" | "connect" => {
                 self.start()?;
-                self.on_real_time(at)?;
                 let (address, listens) = (self.text(&args[0]).to_string(), name == "listen");
                 if host_and_port(&address).is_none_or(|a| !listens && a.1 == 0) {
                     self.turn()?;
@@ -165,8 +170,7 @@ impl Interp<'_> {
             _ => unreachable!("net.{name} is declared in std.wave but not written here"),
         };
         self.start()?;
-        self.on_real_time(at)?;
-        if matches!(&doing, Doing::Writing(_, bytes, _) if bytes.is_empty()) {
+        if self.tasks.is_real() && matches!(&doing, Doing::Writing(_, bytes, _) if bytes.is_empty()) {
             self.turn()?;
             return Ok(Ok(Value::Unit));
         }
@@ -177,13 +181,6 @@ impl Interp<'_> {
             Given::Failed(e) => Err(e),
             Given::Closed | Given::Cancelled => unreachable!("only a channel closes, and `pass` ends a cancelled task"),
         })
-    }
-
-    fn on_real_time(&self, at: Span) -> Run<()> {
-        if self.tasks.is_real() {
-            return Ok(());
-        }
-        self.trap(at, "there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`".into())
     }
 
     /// Lets every operation end that can. Waits for the first as long as `patience` says, or for as long as it takes.
@@ -207,6 +204,7 @@ impl Interp<'_> {
 
     fn awaited(&self, doing: &Doing) -> (RawFd, c_short) {
         match doing {
+            Doing::Calling(..) => unreachable!("only on simulated time"),
             Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
             Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
             Doing::Reading(i, _) | Doing::ReadingAll(i, _) => (self.conn(*i).as_raw_fd(), POLLIN),
@@ -218,6 +216,7 @@ impl Interp<'_> {
     fn go_on_with(&mut self, doing: Doing) -> Result<Result<Value, Why>, Doing> {
         let later = |e: &Error| [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind());
         match doing {
+            Doing::Calling(..) => unreachable!("only on simulated time"),
             Doing::Opening(_, result) => Ok(result.recv().expect("it sends before it ends").map(|o| self.socket(o))),
             Doing::Accepting(i) => match self.listener(i).accept() {
                 // Whoever wanted to connect has left again. That is no failure of the listener.
@@ -252,7 +251,7 @@ impl Interp<'_> {
         }
     }
 
-    fn socket(&mut self, what: Open) -> Value {
+    pub(super) fn socket(&mut self, what: Open) -> Value {
         self.open.push(what);
         Value::File(self.open.len() - 1)
     }

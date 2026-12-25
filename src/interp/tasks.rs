@@ -4,6 +4,7 @@
 //! Only one of them runs at a time: the interpreter itself is the baton, and is moved to the thread whose turn it is. A
 //! new task runs on the thread of one that ended, if there is one, so only tasks that wait take up threads.
 
+use super::loopback::Ports;
 use super::net::Asked;
 use super::*;
 use std::cell::{Cell, RefCell};
@@ -299,6 +300,8 @@ pub struct Tasks<'a> {
     signals: Vec<Signal>,
     /// What tasks wait for in `net`.
     pub(super) asked: Vec<Asked>,
+    /// Who listens on simulated time.
+    pub(super) ports: Ports,
     crew: Option<&'a dyn Crew<'a>>,
     threads: usize,
     /// Threads whose task is over.
@@ -326,6 +329,16 @@ impl Tasks<'_> {
 
     pub(super) fn is_real(&self) -> bool {
         matches!(self.clock, Clock::Real(_))
+    }
+
+    /// Which of `count` things is taken: the first, unless a seed says otherwise.
+    fn draw(&mut self, count: usize) -> usize {
+        self.seed.as_mut().filter(|_| count > 1).map_or(0, |seed| draw(seed, count))
+    }
+
+    /// How many of `count` bytes go at once: all, unless a seed says otherwise.
+    pub(super) fn some_of(&mut self, count: usize) -> usize {
+        count - self.draw(count)
     }
 
     fn set_timer(&mut self, due: i128, timer: Timer) {
@@ -590,12 +603,17 @@ impl<'a> Interp<'a> {
             self.check_timers()?;
         }
         while self.tasks.ready.is_empty() {
+            // What the network of a test can do takes no time.
+            if !self.tasks.is_real() && self.try_all() {
+                self.fire()?;
+                continue;
+            }
             let due = self.tasks.timers.first_key_value().map(|t| t.0.0);
-            if due.is_none() && self.tasks.asked.is_empty() {
+            if due.is_none() && (self.tasks.asked.is_empty() || !self.tasks.is_real()) {
                 return Err(self.deadlock());
             }
             match self.tasks.clock {
-                Clock::Virtual => self.tasks.now = self.tasks.now.max(due.expect("nobody waits for a socket on simulated time")),
+                Clock::Virtual => self.tasks.now = self.tasks.now.max(due.expect("it is stuck otherwise")),
                 Clock::Real(_) => {
                     let left = due.map(|due| Duration::from_nanos((due - self.tasks.time()).clamp(0, u64::MAX.into()) as u64));
                     self.poll(left);
@@ -604,17 +622,23 @@ impl<'a> Interp<'a> {
             self.check_timers()?;
         }
         self.tasks.turns += 1;
-        let ready = self.tasks.ready.len();
-        let at = self.tasks.seed.as_mut().filter(|_| ready > 1).map_or(0, |seed| draw(seed, ready));
+        let at = self.tasks.draw(self.tasks.ready.len());
         Ok(self.tasks.ready.remove(at).unwrap())
     }
 
-    /// Lets every timer go off whose time has come.
+    /// The look at sockets and timers that everyone gets now and then.
     fn check_timers(&mut self) -> Result<(), Box<Trap>> {
-        self.tasks.turns = 0;
-        if !self.tasks.asked.is_empty() {
-            self.poll(Some(Duration::ZERO));
+        match self.tasks.clock {
+            Clock::Virtual => _ = self.try_all(),
+            Clock::Real(_) if self.tasks.asked.is_empty() => {}
+            Clock::Real(_) => self.poll(Some(Duration::ZERO)),
         }
+        self.fire()
+    }
+
+    /// Lets every timer go off whose time has come.
+    fn fire(&mut self) -> Result<(), Box<Trap>> {
+        self.tasks.turns = 0;
         self.tasks.now = self.tasks.time();
         while let Some(first) = self.tasks.timers.first_entry().filter(|t| t.key().0 <= self.tasks.now) {
             match first.remove() {
@@ -933,10 +957,10 @@ fn work(baton: Baton) {
     }
 }
 
-/// Which of the tasks that are ready goes on. The runtime of compiled programs counts in the same way.
-fn draw(seed: &mut u64, ready: usize) -> usize {
+/// The next number of a seed, below `count`. The runtime of compiled programs counts in the same way.
+fn draw(seed: &mut u64, count: usize) -> usize {
     *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-    ((*seed >> 33) % ready as u64) as usize
+    ((*seed >> 33) % count as u64) as usize
 }
 
 fn nanoseconds(d: &Value) -> i128 {

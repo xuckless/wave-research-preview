@@ -1,4 +1,4 @@
-// What the tasks of a program wait for outside of it, copied below tasks.h into programs that have any of it: calls that
+// What the tasks of a program wait for outside of it, copied below net.h into programs that have any of it: calls that
 // block, on helper threads, and sockets, through the driver, which is libratev. Both end a wait with `wave_over`.
 //
 // An operation here is one wait for its task, however many the driver needs for it: what comes next is asked for as soon as
@@ -138,17 +138,6 @@ static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_na
 struct wave_asked { struct wave_net *of; uint32_t age, next; };
 
 struct wave_lookup;
-/// One operation of `net`.
-typedef struct wave_net {
-  wave_wait w;              // comes first
-  struct ratev_op op;       // what the driver is told, or has. It has it as long as `user` is set
-  struct wave_lookup *lookup;
-  int fd;                   // what it gives, or -1
-  int error;                // RATEV_E… or NO_HOST, or 0
-  str left;                 // what is still to be written
-  string read;
-} wave_net;
-
 /// The addresses that a name has. A helper thread finds them, unless the name is an address.
 typedef struct wave_lookup {
   wave_call call;           // comes first, and its wait is nobody's
@@ -161,26 +150,21 @@ typedef struct wave_lookup {
   char host[];
 } wave_lookup;
 
-/// The variants of `net_err` in `std.wave`, in order.
-enum { NET_BAD_ADDRESS, NET_UNKNOWN_HOST, NET_REFUSED, NET_UNREACHABLE, NET_DISCONNECTED, NET_IN_USE, NET_DENIED, NET_EXHAUSTED, NET_NOT_TEXT, NET_IO_FAILED };
-/// Beside the numbers of the driver: a name that has no address, and bytes that are no text.
-enum { NO_HOST = 1 << 16, NO_TEXT };
 static const struct { int code; uint8_t tag; } wave_net_errors[] = {
-  {RATEV_EINVAL, NET_BAD_ADDRESS}, {NO_HOST, NET_UNKNOWN_HOST}, {NO_TEXT, NET_NOT_TEXT}, {RATEV_ECONNREFUSED, NET_REFUSED},
+  {RATEV_EINVAL, NET_BAD_ADDRESS}, {RATEV_ECONNREFUSED, NET_REFUSED},
   {RATEV_EHOSTUNREACH, NET_UNREACHABLE}, {RATEV_ENETUNREACH, NET_UNREACHABLE}, {RATEV_ENETDOWN, NET_UNREACHABLE}, {RATEV_ETIMEDOUT, NET_UNREACHABLE},
   {RATEV_ECONNRESET, NET_DISCONNECTED}, {RATEV_EPIPE, NET_DISCONNECTED}, {RATEV_ENOTCONN, NET_DISCONNECTED}, {RATEV_ECONNABORTED, NET_DISCONNECTED},
   {RATEV_EADDRINUSE, NET_IN_USE}, {RATEV_EACCES, NET_DENIED}, {RATEV_EPERM, NET_DENIED},
   // The last is for a connection that finds no free port.
   {RATEV_EMFILE, NET_EXHAUSTED}, {RATEV_ENFILE, NET_EXHAUSTED}, {RATEV_ENOBUFS, NET_EXHAUSTED}, {RATEV_ENOMEM, NET_EXHAUSTED}, {RATEV_EADDRNOTAVAIL, NET_EXHAUSTED},
 };
-static uint8_t wave_net_tag(int code) {
+static uint8_t wave_system_tag(int code) {
   for (size_t i = 0; i < sizeof wave_net_errors / sizeof *wave_net_errors; i++) if (wave_net_errors[i].code == code) return wave_net_errors[i].tag;
   return NET_IO_FAILED;
 }
-#define NET_ERR(E, code) ((E){.tag = wave_net_tag(code), .as.v9._0 = (code)})
 
 /// The driver copies what it sends, so a long text goes to it in parts.
-enum { SENDS = 128 << 10, READS = 64 << 10, BACKLOG = 1024 };
+enum { SENDS = 128 << 10, BACKLOG = 1024 };
 
 static void wave_lookup_drop(wave_lookup *l) {
   if (!l) return;
@@ -299,16 +283,6 @@ static void wave_net_tell(wave_tasks *x, wave_net *n) {
   wave_net_next(n, code);
 }
 
-/// Room for `more` bytes behind those that are there.
-static uint8_t *wave_string_room(string *s, int64_t more) {
-  int64_t cap = s->len + more + 1;
-  if (cap > s->cap) {
-    if (cap < 2 * s->cap) cap = 2 * s->cap;
-    s->data = s->cap ? wave_check(realloc(s->data, (size_t)cap)) : wave_alloc(cap, 1);
-    s->cap = cap;
-  }
-  return s->data + s->len;
-}
 /// The driver is done with something, and what it kept for that is free again.
 static void wave_net_land(wave_tasks *x, const struct ratev_done *d) {
   // What the driver says to a CANCEL is of no use: the operation has an answer of its own.
@@ -326,7 +300,7 @@ static void wave_net_land(wave_tasks *x, const struct ratev_done *d) {
   wave_net_next(n, d->result);
 }
 
-static void wave_net_call_back(wave_wait *w) {
+static void wave_net_leave(wave_wait *w) {
   wave_net *n = (wave_net *)w;
   if (w->state == CALLED_BACK) return;
   w->state = CALLED_BACK;
@@ -355,7 +329,7 @@ static void wave_lookup_run(void *p) {
     l->count++;
   }
   if (all) freeaddrinfo(all);
-  if (!l->count) l->error = NO_HOST;
+  if (!l->count) l->error = WAVE_NET(NET_UNKNOWN_HOST);
 }
 static void wave_lookup_over(wave_tasks *x, wave_call *c) {
   (void)x;
@@ -363,37 +337,12 @@ static void wave_lookup_over(wave_tasks *x, wave_call *c) {
   l->runs = false;
   if (l->of) wave_net_found(l->of); else wave_lookup_drop(l);
 }
-/// Splits `host:port`. An address that has colons itself stands in brackets.
-static bool wave_host_port(str s, str *host, uint16_t *port) {
-  int64_t colon = s.len - 1, number = 0;
-  while (colon >= 0 && s.data[colon] != ':') colon--;
-  if (colon < 1 || s.len - colon < 2 || s.len - colon > 6) return false;
-  for (int64_t i = colon + 1; i < s.len; i++) {
-    if (s.data[i] < '0' || s.data[i] > '9') return false;
-    number = number * 10 + s.data[i] - '0';
-  }
-  bool brackets = s.data[0] == '[' && s.data[colon - 1] == ']';
-  *host = brackets ? (str){s.data + 1, colon - 2} : (str){s.data, colon};
-  *port = (uint16_t)number;
-  return number <= UINT16_MAX && host->len > 0 && host->len < NI_MAXHOST && !memchr(host->data, 0, (size_t)host->len) && (brackets || !memchr(host->data, ':', (size_t)host->len));
-}
-
 // ---- how an operation begins
 
-/// Whether it does. From then on it ends by `wave_net_over`, also if there is nothing to wait for.
-static bool wave_net_begins(task *t, wave_net *n, wave_wait_kind kind, wave_at at) {
-  *n = (wave_net){.fd = -1, .read = string_empty};
-  if (!wave_begins(t, &n->w, kind, at)) return false;
-  if (t->x->clock == VIRTUAL) wave_trap(at, "there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`");
-  t->x->io.out++;
-  wave_pause(&n->w);
-  return true;
-}
-static step wave_net_open(task *t, wave_net *n, wave_wait_kind kind, str address, wave_at at) {
-  if (!wave_net_begins(t, n, kind, at)) return GONE;
+static void wave_net_look_up(wave_net *n) {
   str host;
   uint16_t port;
-  if (!wave_host_port(address, &host, &port) || (kind == IN_CONNECT && !port)) return wave_net_over(n, -RATEV_EINVAL), PAUSED;
+  if (!wave_host_port(n->left, &host, &port) || (n->w.kind == IN_CONNECT && !port)) return wave_net_over(n, -RATEV_EINVAL);
   // Not counted with what the program allocates: a helper thread may still have it when that ends.
   wave_lookup *l = n->lookup = wave_check(calloc(1, sizeof *l + (size_t)host.len + 1));
   memcpy(l->host, host.data, (size_t)host.len);
@@ -402,33 +351,25 @@ static step wave_net_open(task *t, wave_net *n, wave_wait_kind kind, str address
   own.family = inet_pton(AF_INET, l->host, own.bytes) == 1 ? RATEV_AF_INET : inet_pton(AF_INET6, l->host, own.bytes) == 1 ? RATEV_AF_INET6 : RATEV_AF_NONE;
   if (own.family == RATEV_AF_NONE) {
     l->runs = true;
-    wave_call_begin(&l->call, wave_lookup_run, l, wave_lookup_over, at);
-    return PAUSED;
+    return wave_call_begin(&l->call, wave_lookup_run, l, wave_lookup_over, n->w.at);
   }
   l->found = wave_check(malloc(sizeof own));
   *l->found = own, l->count = 1;
   wave_net_found(n);
-  return PAUSED;
 }
-static step wave_net_accept(task *t, wave_net *n, int listener, wave_at at) {
-  if (!wave_net_begins(t, n, IN_ACCEPT, at)) return GONE;
-  n->op.fd = listener;
-  wave_net_ask(n, RATEV_READABLE);
-  return PAUSED;
-}
-static step wave_net_read(task *t, wave_net *n, wave_wait_kind kind, int fd, int64_t most, wave_at at) {
-  if (UNLIKELY(most < 1)) wave_trap(at, "`net.read` asks for at least one byte, not for %lld", (long long)most);
-  if (!wave_net_begins(t, n, kind, at)) return GONE;
-  n->op.fd = fd, n->op.len = most < RATEV_MAX_DATA ? (uint64_t)most : RATEV_MAX_DATA;
-  wave_net_ask(n, RATEV_RECV);
-  return PAUSED;
-}
-/// `data` is lent until the operation ends.
-static step wave_net_write(task *t, wave_net *n, int fd, str data, wave_at at) {
-  if (!wave_net_begins(t, n, IN_WRITE, at)) return GONE;
-  n->op.fd = fd, n->left = data;
-  if (data.len) wave_net_ask(n, RATEV_SEND); else wave_net_over(n, 0);
-  return PAUSED;
+/// From here on it ends by `wave_net_over`, also if there is nothing to wait for.
+static void wave_net_begin(wave_net *n) {
+  n->w.who->x->io.out++;
+  n->op.fd = n->on;
+  switch (n->w.kind) {
+    case IN_LISTEN: case IN_CONNECT: return wave_net_look_up(n);
+    case IN_ACCEPT: return wave_net_ask(n, RATEV_READABLE);
+    case IN_READ: case IN_READ_ALL:
+      n->op.len = n->most < RATEV_MAX_DATA ? (uint64_t)n->most : RATEV_MAX_DATA;
+      return wave_net_ask(n, RATEV_RECV);
+    case IN_WRITE: return n->left.len ? wave_net_ask(n, RATEV_SEND) : wave_net_over(n, 0);
+    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: __builtin_unreachable();
+  }
 }
 
 // ---- how the scheduler asks
@@ -456,7 +397,7 @@ static void wave_io_for_another(wave_tasks *x) {
 /// Where each task has a thread, another than the driver's may be the one that finds nothing to do. The main task then waits
 /// for its turn, and its thread looks meanwhile.
 static void wave_io_look(wave_tasks *x, int64_t patience) {
-  if (x->clock == VIRTUAL || (!patience && !x->io.out)) return;
+  if (!patience && !x->io.out) return;
   x->io.patience = patience;
   if (pthread_equal(pthread_self(), x->io.thread)) return wave_io_work(x);
   x->io.looked = false;

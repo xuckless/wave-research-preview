@@ -53,9 +53,6 @@ const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $k
 /// The elements go one by one, and then the room they were in.
 const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data);";
 
-/// What a `test` finds. `src/io.h` says it for a run on simulated time.
-const NO_NET: &str = "wave_trap($at, \"there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\"); (void)$r;";
-
 const ROWS: &[Row] = &[
     ("core", "min", Any, "min_$N($0, $1)"),
     ("core", "max", Any, "max_$N($0, $1)"),
@@ -171,15 +168,20 @@ const ROWS: &[Row] = &[
     ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $r.tag = $w.state == HAPPENED;"),
     ("channel", "drain", Any, "$wait{wave_drain(t, &$w, $0, $at)} \
         $each{for ($T $t_x; wave_channel_take($0, &$t_x);) |$t_x} wave_receiver_drop($0);"),
-    ("net", "listen", Any, NO_NET),
-    ("net", "connect", Any, NO_NET),
-    ("net", "accept", Any, NO_NET),
-    ("net", "read", Any, NO_NET),
-    ("net", "read_all", Any, NO_NET),
-    ("net", "write", Any, NO_NET),
-    // Where nothing opens a socket, nobody has one.
-    ("net", "port", Any, "0 * *$p0"),
-    ("net", "close", Any, "(void)$0"),
+    ("net", "listen", Any, "$net{wave_net_start(t, &$w, IN_LISTEN, 0, $0, 1, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
+    ("net", "connect", Any, "$net{wave_net_start(t, &$w, IN_CONNECT, 0, $0, 1, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
+    ("net", "accept", Any, "$net{wave_net_start(t, &$w, IN_ACCEPT, *$0, (str){0}, 1, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
+    ("net", "read", Any, "$net{wave_net_start(t, &$w, IN_READ, *$0, (str){0}, $1, $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.read.data, $w.read.len, $w.read.cap}; }"),
+    ("net", "read_all", Any, "$net{wave_net_start(t, &$w, IN_READ_ALL, *$0, (str){0}, READS, $at)} if (!t->gone) { \
+        if (!$w.error && !wave_is_utf8($w.read.data, $w.read.len)) string_drop(&$w.read), $w.error = WAVE_NET(NET_NOT_TEXT); \
+        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.read; }"),
+    ("net", "write", Any, "$net{wave_net_start(t, &$w, IN_WRITE, *$0, (str){$1.data, $1.len}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
+    ("net", "port", Any, "wave_net_port(t, *$p0)"),
+    ("net", "close", Any, "wave_net_close(t, $0)"),
     ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "open_under", Any, "int $t = file_read_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),
@@ -211,20 +213,6 @@ const IO_ROWS: &[Row] = &[
     ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_list, &$w, $at))} if (!t->gone) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $w.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$w.names.data[$t_i].name, {$w.names.data[$t_i].kind}}); \
         if ($w.names.cap) wave_free($w.names.data); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
-    ("net", "listen", Any, "$net{wave_net_open(t, &$w, IN_LISTEN, $0, $at)} if (!t->gone) { \
-        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
-    ("net", "connect", Any, "$net{wave_net_open(t, &$w, IN_CONNECT, $0, $at)} if (!t->gone) { \
-        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
-    ("net", "accept", Any, "$net{wave_net_accept(t, &$w, *$0, $at)} if (!t->gone) { \
-        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
-    ("net", "read", Any, "$net{wave_net_read(t, &$w, IN_READ, *$0, $1, $at)} if (!t->gone) { \
-        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.read.data, $w.read.len, $w.read.cap}; }"),
-    ("net", "read_all", Any, "$net{wave_net_read(t, &$w, IN_READ_ALL, *$0, READS, $at)} if (!t->gone) { \
-        if (!$w.error && !wave_is_utf8($w.read.data, $w.read.len)) string_drop(&$w.read), $w.error = NO_TEXT; \
-        if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.read; }"),
-    ("net", "write", Any, "$net{wave_net_write(t, &$w, *$0, (str){$1.data, $1.len}, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
-    ("net", "port", Any, "ratev_local_port(*$p0)"),
-    ("net", "close", Any, "ratev_close($0)"),
 ];
 
 pub(super) fn row(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Option<&'static str> {

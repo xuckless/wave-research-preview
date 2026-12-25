@@ -23,7 +23,9 @@ mod types;
 const RUNTIME: &str = include_str!("runtime.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
-/// Only one whose tasks wait for what is outside of it has this, and is linked with the driver.
+/// Only one whose tasks wait for what is outside of it has these. A `test` never does, so it has the first alone, and no
+/// driver to be linked with.
+const NET: &str = include_str!("net.h");
 const IO: &str = include_str!("io.h");
 /// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
 pub const MAX_NESTING: usize = 64;
@@ -413,31 +415,42 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
     let runtime = match (p.tasks, cx.io) {
-        (false, _) => fitted(RUNTIME, false),
-        (true, false) => fitted(&[RUNTIME, TASKS].concat(), false),
-        (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS].concat(), true), IO].concat(),
+        (false, _) => fitted(RUNTIME, &[]),
+        (true, false) if p.io => fitted(&[RUNTIME, TASKS, NET].concat(), &["WAVE_NET"]),
+        (true, false) => fitted(&[RUNTIME, TASKS].concat(), &[]),
+        (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS, NET].concat(), &["WAVE_NET", "WAVE_IO"]), IO].concat(),
     };
     let sections = [defines, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
 }
 
-/// The runtime with or without what `#ifdef WAVE_IO` surrounds, so that a program that has no use for it does not show it.
-fn fitted(text: &str, io: bool) -> String {
+/// The parts of the runtime that `#ifdef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
+/// program. WAVE_NET: they do, or are tested as if they did.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET"];
+
+/// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
+fn fitted(text: &str, parts: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
-    // Inside such a part: whether this half is kept, and how many other conditions are open in it.
-    let mut inside: Option<(bool, usize)> = None;
+    // The conditions around a line: whether it is kept, or nothing where C decides that itself.
+    let mut around: Vec<Option<bool>> = vec![];
     for l in text.split_inclusive('\n') {
-        match (l.trim_end(), &mut inside) {
-            ("#ifdef WAVE_IO", None) => inside = Some((io, 0)),
-            ("#else", Some((kept, 0))) => *kept = !*kept,
-            ("#endif", Some((_, 0))) => inside = None,
-            (line, Some((kept, open))) => {
-                *open = *open + usize::from(line.starts_with("#if")) - usize::from(line == "#endif");
-                if *kept {
+        let line = l.trim_end();
+        let part = line.strip_prefix("#ifdef ").and_then(|name| PARTS.iter().find(|p| **p == name));
+        match (line, around.last_mut()) {
+            _ if part.is_some() => around.push(part.map(|p| parts.contains(p))),
+            ("#else", Some(Some(kept))) => *kept = !*kept,
+            ("#endif", Some(Some(_))) => _ = around.pop(),
+            _ => {
+                if line.starts_with("#if") {
+                    around.push(None);
+                }
+                if around.iter().flatten().all(|kept| *kept) {
                     out.push_str(l);
                 }
+                if line == "#endif" {
+                    around.pop();
+                }
             }
-            (_, None) => out.push_str(l),
         }
     }
     out
