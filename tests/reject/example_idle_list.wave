@@ -1,0 +1,9 @@
+// E0611 each element of a list takes a step, whatever is done with it
+fn f(n: i64) -> i64 needs { alloc }
+    example f(9_000_000_000_000) == 1
+{
+    var v = vec.new[i64]()
+    for i in 0..100_000 { push(mut v, i) }
+    for _ in 0..n { for _ in v { } }
+    1
+}

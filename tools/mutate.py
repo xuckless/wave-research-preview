@@ -18,7 +18,7 @@ FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rsplit(\'/\').next().unwrap(), place.1))')
 # The endless ones would only cost time.
 SKIP_CODES = {"nothing"}
-SKIP = {"example_endless", "example_idle", "par_idle", "await_par_idle"}
+SKIP = {"example_endless", "example_idle", "example_idle_list", "par_idle", "await_par_idle"}
 
 
 def instrument(text):

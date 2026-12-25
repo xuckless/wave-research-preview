@@ -1345,6 +1345,7 @@ impl<'a> Interp<'a> {
 
     fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
         let rounds = self.elements(seq)?;
+        self.spend(rounds.len(), seq.at)?;
         let mark = self.slots.len();
         for round in rounds {
             for (b, v) in binds.iter().zip(round) {
