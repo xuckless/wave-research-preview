@@ -1495,7 +1495,7 @@ There is one language, built in order. Every version is the same language with m
 
 ### Holes closed since 0.2 was published
 
-Each of these was accepted and is refused now.
+Each of these was accepted. Those with an error code are refused now; the other is right, and works.
 
 | What was accepted | What could happen | Now |
 |---|---|---|
@@ -1518,6 +1518,7 @@ Each of these was accepted and is refused now.
 | `needs { s }`, where `s` is a type parameter and no method is named | It allowed every method of `s`, and callers did not see them | `E0501` |
 | A `return` in a closure given to `fn() -> t`, with another type than the final value | A value of one type was used as another, and a function hid what it does | `E0110`, `E0503`, `E0122` |
 | A nursery whose tasks fail with `bad[i64]` and with `bad[string]` | A `match` on the failure took a value of one type for the other | `E0107` |
+| `string.from_bytes` of no bytes, given to C as a `cstr` | C was given a null pointer, and the program crashed | The empty text has a place |
 
 ### What each version holds
 
