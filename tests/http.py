@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Attacks examples/http.wave over real sockets on 127.0.0.1, interpreted and compiled in both ways with the sanitizers.
+"""Attacks examples/http.wave over real sockets on 127.0.0.1, compiled with the sanitizers or interpreted.
 What it has to answer comes from `answers` below, which reads requests in a way of its own.
 
-    python3 tests/http.py [SEED]    about a minute and a half, after `cargo build`
+    python3 tests/http.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads or run
+
+One way at a time, since each opens about 1,300 connections, and after a few thousand quick ones macOS takes no new ones
+for some seconds, whoever asks.
 """
 import os, random, re, resource, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -293,37 +296,37 @@ def many(server, rng, pool):
     return []
 
 
+# How the server is built, or nothing when it is interpreted.
+WAYS = {"machines": ["--sanitize"], "threads": ["--sanitize", "--threads"], "run": None}
 ATTACKS = [known, split, randomly, resets, slow, many, known]
 
 
 def main():
-    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    way, seed = (sys.argv[1:] + ["machines", "0"][len(sys.argv) - 1:])[:2]
     os.nice(10)
-    folder, failed = tempfile.mkdtemp(prefix="wave_http_", dir=os.environ.get("TMPDIR")), 0
+    folder, wrong = tempfile.mkdtemp(prefix="wave_http_", dir=os.environ.get("TMPDIR")), []
     try:
-        ways = {"wave run": [WAVE, "run", PROGRAM]}
-        for name, flags in {"state machines, address,undefined": [], "a thread for each task, address,undefined": ["--threads"]}.items():
-            ways[name] = [os.path.join(folder, f"server{len(ways)}")]
-            subprocess.run([WAVE, "build", PROGRAM, "--sanitize", *flags, "-o", ways[name][0]], check=True, timeout=120)
-        for name, command in ways.items():
-            server, wrong = Server(command, folder), []
-            server.interpreted = name == "wave run"
-            try:
-                for attack in ATTACKS:
-                    with ThreadPoolExecutor(AT_ONCE) as pool:
-                        for done in list(attack(server, random.Random(seed), pool)):
-                            if why := done.exception():
-                                wrong.append(f"{attack.__name__}: {type(why).__name__} {why}")
-                if server.process.poll() is not None or server.said():
-                    wrong.append(f"the server ended or complained: {server.process.poll()} {server.said()[:1500]}")
-                size = subprocess.run(["ps", "-o", "rss=", "-p", str(server.process.pid)], capture_output=True, text=True).stdout.strip()
-                print(f"{name}: {server.opened} connections, {len(wrong)} wrong, {int(size or 0) // 1024} MiB at the end", *wrong[:5], sep="\n  ", flush=True)
-            finally:
-                server.stop()
-            failed += len(wrong)
+        command = [WAVE, "run", PROGRAM]
+        if WAYS[way] is not None:
+            command = [os.path.join(folder, "server")]
+            subprocess.run([WAVE, "build", PROGRAM, *WAYS[way], "-o", *command], check=True, timeout=120)
+        server = Server(command, folder)
+        server.interpreted = way == "run"
+        try:
+            for attack in ATTACKS:
+                with ThreadPoolExecutor(AT_ONCE) as pool:
+                    for done in list(attack(server, random.Random(int(seed)), pool)):
+                        if why := done.exception():
+                            wrong.append(f"{attack.__name__}: {type(why).__name__} {why}")
+            if server.process.poll() is not None or server.said():
+                wrong.append(f"the server ended or complained: {server.process.poll()} {server.said()[:1500]}")
+            size = subprocess.run(["ps", "-o", "rss=", "-p", str(server.process.pid)], capture_output=True, text=True).stdout.strip()
+            print(f"{way}: {server.opened} connections, {len(wrong)} wrong, {int(size or 0) // 1024} MiB at the end", *wrong[:5], sep="\n  ")
+        finally:
+            server.stop()
     finally:
         shutil.rmtree(folder)
-    sys.exit(failed > 0)
+    sys.exit(len(wrong) > 0)
 
 
 if __name__ == "__main__":
