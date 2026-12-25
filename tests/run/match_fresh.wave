@@ -1,0 +1,108 @@
+// A `match` on a fresh value consumes it: its names own their parts, and what no name takes is dropped.
+import term
+
+type shape = enum { round(string), pair(string, string), many(vec[string]), empty }
+type bad = enum { missing(string) } derives eq, show
+type token = linear struct { n: i64 }
+type kept = linear enum { held(token), let_go(i64) }
+
+fn shape_of(n: i64) -> shape needs { alloc } {
+    match n {
+        0 => round("round {n}"),
+        1 => pair("left {n}", "right {n}"),
+        2 => {
+            var list: vec[string] = vec.new()
+            for i in 0..3 { push(mut list, "item {i}") }
+            many(move list)
+        },
+        _ => empty,
+    }
+}
+
+fn find(n: i64) -> string fails bad needs { alloc } { if n > 0 { "found {n}" } else { fail missing("no {n}") } }
+
+fn end(t: move token) -> i64 needs {} {
+    let token(n) = move t
+    n
+}
+
+fn issue(n: i64) -> kept needs {} { if n > 0 { held(token(n: n)) } else { let_go(n) } }
+
+fn named(n: i64) -> string needs { alloc } {
+    match shape_of(n) {
+        round(x) | pair(_, x) => x,
+        many(xs) => join(xs, "+"),
+        empty => "none",
+    }
+}
+
+fn first_of(n: i64) -> string needs { alloc } {
+    var out: vec[string] = vec.new()
+    match shape_of(n) {
+        many(xs) => { for x in xs { push(mut out, copy x) } },
+        round(x) => push(mut out, move x),
+        pair(a, _) => push(mut out, move a),
+        empty => { },
+    }
+    join(out, ",")
+}
+
+fn told(n: i64) -> string needs { alloc } {
+    match catch find(n) {
+        ok(text) => text,
+        err(missing(why)) => why,
+    }
+}
+
+fn used_up(n: i64) -> i64 needs {} {
+    match issue(n) {
+        held(t) => end(move t),
+        let_go(m) => m,
+    }
+}
+
+/// The value may come from several arms, a block or a `catch`, as long as each makes it.
+fn chosen(n: i64) -> string needs { alloc } {
+    match if n > 5 { some("big") } else { with half = n / 2 { some("half {half}") } } {
+        some(x) => x,
+        none => "",
+    }
+}
+
+/// What a variable holds is only looked at, also where another arm makes a value.
+fn looked_at(n: i64, kept: option[string]) -> i64 needs { alloc } {
+    match if n > 0 { kept } else { some("made") } {
+        some(x) => len(x),
+        none => 0,
+    }
+}
+
+fn lent(kept: vec[option[string]], i: i64) -> option[string] from kept needs {} { kept[i] }
+
+fn copied(kept: vec[option[string]]) -> string needs { alloc } {
+    match lent(kept, 0) {
+        some(x) => copy x,
+        none => "",
+    }
+}
+
+fn main() needs { io.term, alloc } {
+    for n in 0..4 { term.print("{named(n)} / {first_of(n)} / {told(n)} / {used_up(n)}") }
+    term.print("{chosen(3)} {chosen(9)}")
+    let kept: option[string] = some("kept")
+    term.print("{looked_at(1, kept)} {looked_at(0, kept)}")
+    var two_of: vec[option[string]] = vec.new()
+    push(mut two_of, some("a"))
+    push(mut two_of, none)
+    term.print("{copied(two_of)} {len(two_of)}")
+}
+
+test "each arm owns what it names" {
+    assert named(0) == "round 0" and named(1) == "right 1" and named(2) == "item 0+item 1+item 2" and named(3) == "none"
+    assert first_of(1) == "left 1" and first_of(2) == "item 0,item 1,item 2"
+    assert told(4) == "found 4" and told(0) == "no 0"
+    assert used_up(4) == 4 and used_up(0) == 0
+    assert chosen(3) == "half 1" and chosen(9) == "big"
+    let kept: option[string] = some("kept")
+    assert looked_at(1, kept) == 4 and looked_at(0, kept) == 4
+}

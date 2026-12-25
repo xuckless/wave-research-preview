@@ -23,7 +23,7 @@ fn once(i: i64) -> bool fails proc_err needs { suspend, io.proc, alloc } {
         var child = try await proc.start(c)
         errdefer await proc.stop(move child)
         while true {
-            match move await proc.read(mut child) {
+            match await proc.read(mut child) {
                 some(error(b)) => { append(mut said, b) },
                 some(out(_)) => { },
                 none => { break },
@@ -49,7 +49,7 @@ fn starts(to: move sender[proc.child]) fails proc_err | closed needs { suspend, 
 fn ends(c: move proc.child) -> bool needs { suspend, alloc } {
     var child = move c
     defer await proc.stop(move child)
-    match move await proc.read(mut child) {
+    match await proc.read(mut child) {
         some(out(b)) => unwrap_or(string.from_bytes(b), "") == "later\n" and not is_some(await proc.read(mut child)),
         some(error(_)) => false,
         none => false,
@@ -63,7 +63,7 @@ fn handed_over(right: atomic[i64]) fails proc_err | closed needs { suspend, io.p
         spawn(n, fn[move to] { try await starts(move to) })
         await par for _ in 0..6 {
             while true {
-                match move await recv(from) {
+                match await recv(from) {
                     some(c) => { if await ends(move c) { _ = add(right, 1) } },
                     none => { break },
                 }

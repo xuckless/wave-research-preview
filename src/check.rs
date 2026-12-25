@@ -1738,7 +1738,10 @@ impl Cx<'_> {
                     ExKind::Local(i) => self.moved(i, e, at),
                     ExKind::Bad => e,
                     ExKind::Field(..) | ExKind::Index(..) => self.bad("E0213", at, "part of a value cannot be moved out; take it apart with `let t(a, b) = move x`, or swap it with `replace`".into()),
-                    _ => self.bad("E0213", at, "`move` names a variable; this value is already free to take".into()),
+                    _ => {
+                        self.free_to_take(at, "", &e);
+                        ex(Ty::Never, ExKind::Bad)
+                    }
                 }
             }
             UnOp::Await => {
@@ -2755,6 +2758,12 @@ impl Cx<'_> {
         bad
     }
 
+    /// Nobody has `e`, and `front`, which starts at `at`, is followed by a `move`.
+    fn free_to_take(&mut self, at: Span, front: &str, e: &Ex) {
+        let d = self.say("E0213", at, "`move` names a variable; this value is already free to take".into());
+        d.fix(Fixer::Mechanical, "leave the `move` out", vec![Edit::up_to(at, e.at, front)]);
+    }
+
     /// A reference that may be absent has one way in: `with`, which says what happens without it.
     fn present(&mut self, e: &Ex) {
         if e.ty.is("maybe") {
@@ -2765,6 +2774,12 @@ impl Cx<'_> {
     fn matching(&mut self, mode: Mode, value: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
         let mut value = self.expr(value, None);
         self.present(&value);
+        let fresh = value.fresh(self.w);
+        if fresh && mode == Mode::Move {
+            self.free_to_take(at, "match ", &value);
+        }
+        // Whoever only looks at a copy sees the same.
+        let mode = if fresh && mode == Mode::Read && self.w.class(&value.ty) != Class::Copy { Mode::Move } else { mode };
         match mode {
             Mode::Read => {}
             Mode::Mut => self.writable(&value),
@@ -2783,11 +2798,7 @@ impl Cx<'_> {
             Mode::Move => Origin::Owned { mutable: false },
         };
         let ty = peel(&value.ty).clone();
-        let free = mode == Mode::Read && match &value.kind {
-            ExKind::Local(i) => matches!(self.locals[*i].origin, Origin::Owned { .. }),
-            ExKind::Field(..) | ExKind::Index(..) => false,
-            _ => value.lends(self.w).is_none(),
-        };
+        let free = mode == Mode::Read && matches!(value.kind, ExKind::Local(i) if matches!(self.locals[i].origin, Origin::Owned { .. }));
         let mut hint = want.cloned();
         let mut out: Vec<hir::Arm> = Vec::new();
         // What a refused pattern was meant to cover is not known.

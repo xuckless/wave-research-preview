@@ -1,0 +1,4 @@
+// E0213 nobody else has what a call makes, so it is given away without `move`
+fn make() -> string needs { alloc } { copy "a" }
+fn eat(s: move string) needs {} { }
+fn f() needs { alloc } { eat(move make()) }

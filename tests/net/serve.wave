@@ -26,7 +26,7 @@ fn session(c: move conn, time: i64) needs { suspend, io.clock, io.term, alloc } 
 fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock, io.term } {
     var told = false
     while true {
-        match move catch await net.accept(mut l) {
+        match catch await net.accept(mut l) {
             ok(c) => { return move c },
             err(exhausted) => {
                 if not told { term.print("exhausted") }

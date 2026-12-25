@@ -692,7 +692,7 @@ fn read_query(r: mut reader, least: i64) -> query fails syntax_err needs { alloc
     var left = try read_term(mut r)
     var most = 9
     while true {
-        let next = match move read_infix(mut r) {
+        let next = match read_infix(mut r) {
             some(i) => i,
             none => break,
         }

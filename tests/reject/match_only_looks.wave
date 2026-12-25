@@ -1,0 +1,7 @@
+// E0212 a match only looks at a variable, and an arm gives a part of it away
+fn first(v: move option[string]) -> string needs { alloc } {
+    match v {
+        some(x) => x,
+        none => "",
+    }
+}

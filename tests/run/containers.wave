@@ -70,7 +70,7 @@ test "a buf is as long as it was made" {
 
 // A table with holes.
 fn put(t: mut buf[option[file]], i: i64, f: move file) needs { suspend } {
-    match move replace(mut t[i], some(move f)) {
+    match replace(mut t[i], some(move f)) {
         some(old) => await fs.close(move old),
         none => { },
     }

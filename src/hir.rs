@@ -239,6 +239,15 @@ impl Ex {
         }
     }
 
+    /// Whether nobody else has this value: no variable or constant holds it, and it refers to nothing.
+    pub fn fresh(&self, w: &crate::types::World) -> bool {
+        self.tails().iter().all(|e| match &e.kind {
+            ExKind::Bad | ExKind::Local(_) | ExKind::Const(_) | ExKind::Field(..) | ExKind::Index(..) => false,
+            ExKind::CatchBlock(call, _, body) => call.fresh(w) && body.value.iter().all(|v| v.fresh(w)),
+            _ => e.lends(w).is_none(),
+        })
+    }
+
     /// The signature of the `access fn` or `iter fn` that this calls.
     pub fn opens(&self) -> Option<&Sig> {
         match &self.kind {

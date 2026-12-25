@@ -10,7 +10,7 @@ fn listened(c: proc.command) -> string fails proc_err needs { suspend, io.proc, 
     errdefer await proc.stop(move child)
     var count = 0
     while true {
-        match move await proc.read(mut child) {
+        match await proc.read(mut child) {
             some(out(b)) => { count += len(b) },
             some(error(b)) => { count += len(b) },
             none => { break },

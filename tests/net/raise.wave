@@ -6,7 +6,7 @@ fn sleeper() -> proc.command needs { alloc } { proc.command("sh", ["-c", "echo $
 
 // Says the number of a child, which goes on.
 fn known(c: mut proc.child) needs { suspend, io.term, alloc } {
-    match move await proc.read(mut c) {
+    match await proc.read(mut c) {
         some(out(b)) => { term.print(trim(unwrap_or(string.from_bytes(b), "?"))) },
         some(error(_)) => { },
         none => { },

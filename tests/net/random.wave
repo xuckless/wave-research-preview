@@ -91,7 +91,7 @@ fn afterwards(w: mut writing, sent: mut i64, seen: mut told) needs { suspend, al
 
 fn accepted(l: mut listener, time: i64, seen: mut told) needs { suspend, io, alloc } {
     await nursery n within ms(time % 3 * 9) {
-        match move catch await net.accept(mut l) {
+        match catch await net.accept(mut l) {
             ok(new) => {
                 var c = move new
                 defer await net.close(move c)

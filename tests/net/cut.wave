@@ -6,7 +6,7 @@ fn pieces(c: proc.command) -> string fails proc_err needs { suspend, io.proc, al
     errdefer await proc.stop(move child)
     var said = ""
     while true {
-        match move await proc.read(mut child) {
+        match await proc.read(mut child) {
             some(out(b)) => { said = "{said}{unwrap_or(string.from_bytes(b), "?")}," },
             some(error(b)) => { said = "{said}{unwrap_or(string.from_bytes(b), "?")};" },
             none => { break },

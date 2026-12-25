@@ -107,7 +107,7 @@ test "the last sender" {
                     say(log, "late ")
                 },
                 _ => {
-                    match move some(move tx) {
+                    match some(move tx) {
                         some(t) => { say(log, "{offer(t, 4)} ") },
                         none => { },
                     }

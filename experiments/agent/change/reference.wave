@@ -552,10 +552,6 @@ fn names_of(members: map[string, json]) -> vec[string] needs { alloc }
     out
 }
 
-
-
-
-
 fn child(v: json, key: json) -> json? from v fails query_err needs { alloc } {
     match v {
         null => match key {
@@ -718,7 +714,7 @@ fn read_query(r: mut reader, least: i64) -> query fails syntax_err needs { alloc
     var left = try read_term(mut r)
     var most = 9
     while true {
-        let next = match move read_infix(mut r) {
+        let next = match read_infix(mut r) {
             some(i) => i,
             none => break,
         }
@@ -1017,13 +1013,15 @@ fn answer_join(o: op, a: query, b: query, v: json, known: slice[bound], out: mut
         op_set | op_set_add | op_set_sub | op_set_mul | op_set_div => try answer(b, v, known, fn[mut out](y: json) {
             var changed = copy v
             for p in try places_of(a, v, known) {
-                try change_place(mut changed, p, fn(old: json) { match o {
-                    op_set_add => try combine(op_add, old, y),
-                    op_set_sub => try combine(op_sub, old, y),
-                    op_set_mul => try combine(op_mul, old, y),
-                    op_set_div => try combine(op_div, old, y),
-                    _ => copy y,
-                } })
+                try change_place(mut changed, p, fn(old: json) {
+                    match o {
+                        op_set_add => try combine(op_add, old, y),
+                        op_set_sub => try combine(op_sub, old, y),
+                        op_set_mul => try combine(op_mul, old, y),
+                        op_set_div => try combine(op_div, old, y),
+                        _ => copy y,
+                    }
+                })
             }
             try out(changed)
         }),
@@ -1204,11 +1202,13 @@ fn combine(o: op, a: json, b: json) -> json fails query_err needs { alloc } {
             },
             _ => { },
         },
-        object(x) => match b { object(y) => if o == op_add {
-            var both = copy x
-            for name, value in y { insert(mut both, copy name, copy value) }
-            return object(move both)
-        }, _ => { } },
+        object(x) => match b {
+            object(y) => if o == op_add {
+                var both = copy x
+                for name, value in y { insert(mut both, copy name, copy value) }
+                return object(move both)
+            }, _ => { },
+        },
         truth(_) => { },
     }
     if o == op_add and rank(b) == 0 { return copy a }

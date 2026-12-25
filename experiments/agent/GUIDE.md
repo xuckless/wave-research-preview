@@ -166,9 +166,9 @@ test "modes" {
   store it or change it, take a copy: `var s = copy args[1]`.
 - A value that nothing uses is an error. Drop it with `_ = pop(mut v)`.
 - Something moved cannot be used again. `copy x` makes a second one.
-- `match x` only looks, so its names are lent and given away as `copy name`. `match move x` takes `x` apart, and its names own their parts:
-  `match move f(a) { some(x) => x, none => "" }`.
-- What is moved on one way through an `if` or a `match` is moved on every way. `_ = move x` lets go of it on the others.
+- `match x` only looks, so its names are lent and given away as `copy name`. `match move x` takes `x` apart, and its names own their parts.
+  What a call has just made is taken apart without a `move`: `match f(a) { some(x) => x, none => "" }`.
+- What is moved on one way through an `if` or a `match` is moved on every way, unless its value is what the function gives back. `_ = move x` lets go of it on the others.
 - Nothing is copied silently, except numbers, `bool` and types declared `copy`.
 
 A function may give back a view into a parameter. It then says from which one:
@@ -229,7 +229,7 @@ fn joined_twice(s: str) -> option[string] needs { alloc } {
 test "lent and given" {
     let w = ["a", "bcd"]
     with best = longest(w) { assert best == "bcd" } else { assert false }
-    let twice = match move joined_twice("ab") {
+    let twice = match joined_twice("ab") {
         some(t) => t,
         none => "",
     }

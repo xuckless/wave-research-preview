@@ -3,7 +3,7 @@ import env
 import term
 
 fn told(name: str) -> string needs { io.env, alloc } {
-    match move catch env.get(name) {
+    match catch env.get(name) {
         ok(some(value)) => "{name} is {value}",
         ok(none) => "no {name}",
         err(e) => "{name} is {e}",

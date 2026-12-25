@@ -1,0 +1,4 @@
+// E0213 the same where the value stands in parentheses
+fn make() -> string needs { alloc } { copy "a" }
+fn eat(s: move string) needs {} { }
+fn f() needs { alloc } { eat(move (make())) }

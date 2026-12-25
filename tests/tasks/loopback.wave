@@ -19,7 +19,7 @@ fn parted(p: move pair) needs { suspend } {
 }
 
 fn listens(addr: str) needs { suspend, io, alloc } {
-    match move catch await net.listen(addr) {
+    match catch await net.listen(addr) {
         ok(l) => {
             term.print("{addr}: port {net.port(l)}")
             await net.close(move l)
@@ -29,7 +29,7 @@ fn listens(addr: str) needs { suspend, io, alloc } {
 }
 
 fn connects(addr: str) needs { suspend, io, alloc } {
-    match move catch await net.connect(addr) {
+    match catch await net.connect(addr) {
         ok(c) => {
             term.print("{addr}: connected")
             await net.close(move c)
@@ -117,7 +117,7 @@ fn full(near: mut conn, far: mut conn) fails net_err needs { suspend, io, alloc 
 }
 
 fn told(c: mut conn, name: str) needs { suspend, io.term, alloc } {
-    match move catch await net.read(mut c, 100) {
+    match catch await net.read(mut c, 100) {
         ok(data) => { term.print("{name} reads {len(data)}") },
         err(e) => { term.print("{name} reads: {e}") },
     }
@@ -221,7 +221,7 @@ fn no_text(near: move conn, far: mut conn) needs { suspend, io, alloc } {
     let bad: array[u8, 2] = [104, 255]
     await net.write(mut c, bad) catch e { term.print("{e}") }
     await net.close(move c)
-    match move catch await net.read_all(mut far, 100) {
+    match catch await net.read_all(mut far, 100) {
         ok(text) => { term.print("{text}") },
         err(e) => { term.print("{e}") },
     }

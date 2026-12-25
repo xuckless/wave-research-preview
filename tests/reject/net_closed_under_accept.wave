@@ -4,7 +4,7 @@ fn f(l: move listener) needs { suspend, io.net.listen, alloc } {
     var here = move l
     await nursery n {
         spawn(n, fn[mut here] {
-            match move catch await net.accept(mut here) {
+            match catch await net.accept(mut here) {
                 ok(c) => { await net.close(move c) },
                 err(_) => { },
             }

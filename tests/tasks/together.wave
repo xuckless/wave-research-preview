@@ -102,7 +102,7 @@ test "answers" {
     await nursery n {
         spawn(n, fn() {
             while true {
-                match move await recv(asked) {
+                match await recv(asked) {
                     some(p) => { assert offer(p.answer, p.n * 2) },
                     none => { return },
                 }

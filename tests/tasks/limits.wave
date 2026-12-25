@@ -32,7 +32,7 @@ fn taken(l: mut listener, size: i64, limit: i64) fails net_err needs { suspend, 
         })
         var c = try await net.accept(mut l)
         defer await net.close(move c)
-        match move catch await net.read_all(mut c, limit) {
+        match catch await net.read_all(mut c, limit) {
             ok(text) => { term.print("{size} of {limit}: all {len(text)}") },
             err(e) => { term.print("{size} of {limit}: {e}, then {try await rest(mut c)}") },
         }

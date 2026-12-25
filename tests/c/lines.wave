@@ -11,7 +11,7 @@ extern "c" fn free(p: cptr[text]) needs { ffi }
 fn main() needs { ffi, alloc, io.term } {
     var lines = vec.new[string]()
     while true {
-        match move term.read_line() {
+        match term.read_line() {
             some(line) => push(mut lines, move line),
             none => { break },
         }
