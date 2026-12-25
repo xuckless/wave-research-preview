@@ -5,7 +5,7 @@ orders, and for those of turns.py a model says as well what must come out.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
-import os, random, subprocess, sys, tempfile, time
+import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tasks, turns
@@ -552,6 +552,8 @@ def main():
             seed += 4 * JOBS
     print(f"from seed {first}: {seen[0]} programs ran on {len(INPUTS)} inputs, {seen[1]} were refused by the checker, {len(wrong)} differed")
     print("\n".join(wrong))
+    if not wrong:
+        shutil.rmtree(folder)
     sys.exit(bool(wrong))
 
 
