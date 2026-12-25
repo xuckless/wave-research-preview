@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes random programs and runs each interpreted, and compiled with sanitizers that also count what is never freed. All
-must print the same and stop the same way. Five in eight have tasks: those are compiled twice, as state machines and, with the
+must print the same and stop the same way. Those without tasks are compiled as people get them too, since then the runtime
+allocates for itself (src/alloc.h) and Clang has a freer hand. Five in eight have tasks: those are compiled twice, as state machines and, with the
 hidden option `--threads`, with a thread for each task. They run on simulated time in several orders, and for those of
 turns.py a model says as well what must come out. Those of frames.py show whether each signature is true that says no
 `alloc`, those of texts.py how texts are built. An eighth is loops over numbers, of loops.py.
@@ -21,6 +22,7 @@ SEEDS = ["0", "1", "2", "3", "7"]
 HEAD = """import term
 type rec = struct { name: string, n: i64, tags: vec[string] } derives eq, order, show, hash
 type kind = enum { empty, word(string), count(i64, u8), both(rec, option[string]), deep(box[kind]) } derives eq, order, show, hash
+type chain = enum { link(rec, box[chain]), end } derives eq, order, show, hash
 type dot = copy struct { x: i64, at: array[i64, 3] } derives eq, order, show, hash
 type e1 = enum { bad(string), odd(i64) } derives eq, show
 type e2 = enum { worse } derives eq, show
@@ -102,12 +104,12 @@ fn nested(x: move dyn[thing], y: move dyn[thing], n: i64) -> dyn[thing] needs { 
 fn once(f: move fn(i64) -> string, n: i64) -> string needs { alloc, f } { if n % 2 == 0 { f(n) } else { once(move f, n - 1) } }
 """
 # What to write when an expression has grown long enough.
-LEAF = {"i64": "n", "u8": "9", "bool": "true", "dot": "dot(x: n, at: [1, 2, 3])", "option[i64]": "some(n)", "string": '"s"', "kind": "empty",
+LEAF = {"i64": "n", "u8": "9", "bool": "true", "dot": "dot(x: n, at: [1, 2, 3])", "option[i64]": "some(n)", "string": '"s"', "kind": "empty", "chain": "end",
         "rec": 'rec(name: "r", n: n, tags: vec.new[string]())', "vec[string]": 'many("m", n)', "vec[i64]": "vec.new[i64]()", "option[string]": "none",
         "map[string, rec]": "map.new[string, rec]()", "array[string, 2]": '["x", "y"]', "result[rec, string]": 'err("no")',
         "buf[string]": 'stocked("b", n)', "blob": 'blob.new(bytes("b"))', "dyn[thing]": "dyn[thing](n)"}
 COPY = ["i64", "u8", "bool", "dot", "option[i64]"]
-OWNED = ["string", "rec", "kind", "vec[string]", "vec[i64]", "option[string]", "map[string, rec]", "array[string, 2]", "result[rec, string]", "buf[string]", "blob",
+OWNED = ["string", "rec", "kind", "chain", "vec[string]", "vec[i64]", "option[string]", "map[string, rec]", "array[string, 2]", "result[rec, string]", "buf[string]", "blob",
          "dyn[thing]"]
 SHOWN = [t for t in COPY + OWNED if not t.startswith(("map", "dyn", "buf"))]
 
@@ -229,6 +231,8 @@ class Gen:
             k = r.randrange(5 if d else 3)
             return ["empty", f"word({self.own('string', 1)})", f"count({self.num(1)}, 3)", f"both({self.own('rec', 1)}, {self.own('option[string]', 1)})",
                     f"deep(box {self.own('kind', d - 1)})"][k]
+        if ty == "chain":
+            return f"link({self.own('rec', 1)}, box {self.own('chain', d - 1)})" if d and r.randrange(4) else "end"
         if ty == "vec[string]":
             return r.choice([f"many({self.look('string', 1)}, {self.num(0)})", "vec.new[string]()"])
         if ty == "vec[i64]":
@@ -521,13 +525,15 @@ def run(command, seed=None):
 
 def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
-    source, binaries = folder / f"{seed}.wave", {folder / str(seed): []}
+    source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize"]}
     model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 6: texts.Program, 7: frames.Program}.get(seed % 8, lambda _: None)(seed)
     source.write_text(model.text if model else loops.Program(seed).text if seed % 8 == 2 else Gen(seed).program())
     if model:
-        binaries[folder / f"{seed}-threads"] = ["--threads"]
+        binaries[folder / f"{seed}-threads"] = ["--sanitize", "--threads"]
+    else:
+        binaries[folder / f"{seed}-shipped"] = []
     for binary, how in binaries.items():
-        code, out, err = run([WAVE, "build", source, "--sanitize", "-o", binary, *how])
+        code, out, err = run([WAVE, "build", source, "-o", binary, *how])
         if code == 1 and ": E" in out:
             source.unlink()
             return None if "E0002" not in out else f"{seed}: does not parse: {out[:200]}"
