@@ -2435,18 +2435,8 @@ impl Cx<'_> {
         if let Some((g, method)) = like.split_once('.') {
             return match solved.get(&format!("${g}")) {
                 Some(Ty::Param(p)) => (vec![Ty::Param(format!("{p}.{method}"))], vec![self.as_declared(p, method)]),
-                // What is inside is not known, so it counts as doing all that the interface allows.
-                Some(Ty::Named(t, of)) if t == "dyn" => {
-                    let hit = self.w.interfaces.get(&of[0].to_string()).and_then(|sigs| sigs.iter().find(|s| s.name == method));
-                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.own_needs().cloned().collect()))
-                }
-                Some(Ty::Named(t, _)) => {
-                    // Another interface of the same type may have a method of this name too.
-                    let asked = |i: &str| sig.generics.iter().filter(|x| x.name.text == g).flat_map(|x| &x.bounds).any(|b| b.text() == i);
-                    let hit = self.w.impls.iter().filter(|i| i.1 == *t && asked(&i.0)).find_map(|(i, _)| self.w.fns.get(&(impl_module(i, t), method.to_string())));
-                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.own_needs().cloned().collect()))
-                }
-                _ => (vec![], vec![]),
+                Some(ty) => self.w.behind(sig, ty, g, method).map_or((vec![], vec![]), |s| (s.fails.clone(), s.own_needs().cloned().collect())),
+                None => (vec![], vec![]),
             };
         }
         let i = sig.params.iter().position(|p| p.0 == like).unwrap();

@@ -1,0 +1,20 @@
+// `await s.get` waits as the method of the bound does, whatever another interface calls by that name.
+interface quick { fn get(x: self) -> i64 needs {} }
+interface slow { fn get(x: self) -> i64 needs { suspend } }
+type number = struct { n: i64 }
+impl quick for number { fn get(x: number) -> i64 needs {} { x.n } }
+impl slow for number {
+    fn get(x: number) -> i64 needs { suspend } {
+        let s = signal.new()
+        notify(s)
+        await wait(s)
+        x.n + 1
+    }
+}
+fn got[s: slow](x: s) -> i64 needs { await s.get } { await get(x) }
+fn got_now[s: quick](x: s) -> i64 needs { s.get } { get(x) }
+
+test "each finds its own" {
+    assert await got(number(n: 1)) == 2
+    assert got_now(number(n: 1)) == 1
+}

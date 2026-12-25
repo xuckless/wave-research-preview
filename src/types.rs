@@ -741,6 +741,13 @@ impl World {
         for (p, effect) in h.needs.iter().map(|e| (&e.path, true)).chain(h.fails.iter().map(|p| (p, false))) {
             let n = p.parts[0].as_str();
             let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e.0))];
+            let methods = p.parts.get(1).map_or(0, |m| {
+                let bounds = h.generics.iter().filter(|g| g.name.text == n).flat_map(|g| &g.bounds).map(Path::text);
+                bounds.filter(|b| self.interfaces.get(b).is_some_and(|sigs| sigs.iter().any(|s| s.name == *m))).count()
+            });
+            if methods > 1 {
+                diags.push(Diag::new("E0118", p.at, format!("`{}` has two meanings here, because two interfaces of `{n}` have it", p.text())));
+            }
             if meanings.iter().filter(|m| **m).count() > 1 {
                 let mut d = Diag::new("E0118", p.at, format!("`{n}` has two meanings here"));
                 d.hint("give the parameter another name");
@@ -862,6 +869,19 @@ impl World {
         for f in fns.iter().filter(|f| !wanted.iter().any(|w| w.name == f.head.name.text)) {
             diags.push(Diag::new("E0108", f.head.name.at, format!("`{name}` has no `fn {}`", f.head.name.text)));
         }
+    }
+
+    /// The function that `s.get` in the clauses of `sig` means, where `ty` stands for `s`. What is inside a `dyn` is not
+    /// known, so that does all that its interface allows.
+    pub fn behind(&self, sig: &Sig, ty: &Ty, of: &str, method: &str) -> Option<&Rc<Sig>> {
+        let Ty::Named(name, args) = ty else { return None };
+        if name == "dyn" {
+            return self.interfaces.get(&args[0].to_string())?.iter().find(|s| s.name == method);
+        }
+        // Another interface of the same type may have a method of this name too.
+        let asked = |i: &str| sig.generics.iter().filter(|g| g.name.text == of).flat_map(|g| &g.bounds).any(|b| b.text() == i);
+        let mut found = self.impls.iter().filter(|(i, t)| t == name && asked(i));
+        found.find_map(|(i, t)| self.fns.get(&(impl_module(i, t), method.to_string())))
     }
 
     /// The variants of an enum, an option, a result or a union of errors, with their owner.

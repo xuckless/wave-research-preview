@@ -1,0 +1,10 @@
+// E0118 `s.draw` would be the method of `quiet` and also that of `loud`, and `main` would see only the first
+import term
+interface quiet { fn draw(x: self) needs {} }
+interface loud { fn draw(x: self) needs { io.term } }
+type a = struct { n: i64 }
+impl quiet for a { fn draw(_x: a) needs {} { } }
+impl loud for a { fn draw(_x: a) needs { io.term } { term.print("loud") } }
+fn one[s: loud](x: s) needs { s.draw } { draw(x) }
+fn both[s: quiet + loud](x: s) needs { s.draw } { one(x) }
+fn main() needs {} { both(a(n: 1)) }

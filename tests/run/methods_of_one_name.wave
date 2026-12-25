@@ -1,0 +1,27 @@
+// Two interfaces of one type may have a method of the same name. `s.get` is the one of the bound that `s` has.
+type low = enum { too_low }
+type high = enum { much_higher, too_high }
+type number = struct { n: i64 }
+interface above { fn get(x: self) -> i64 fails low needs {} }
+interface below { fn get(x: self) -> i64 fails high needs {} }
+impl above for number {
+    fn get(x: number) -> i64 fails low needs {} {
+        if x.n < 1 { fail too_low }
+        x.n
+    }
+}
+impl below for number {
+    fn get(x: number) -> i64 fails high needs {} {
+        if x.n > 9 { fail too_high }
+        x.n + 100
+    }
+}
+fn from_above[s: above](x: s) -> i64 fails s.get needs { s.get } { try get(x) }
+fn from_below[s: below](x: s) -> i64 fails s.get needs { s.get } { try get(x) }
+
+test "each function calls the method of its own bound" {
+    assert (from_above(number(n: 0)) catch e { match e { too_low => 1 } }) == 1
+    assert (from_below(number(n: 0)) catch e { match e { too_high => 2, much_higher => 3 } }) == 100
+    assert (from_below(number(n: 10)) catch e { match e { too_high => 2, much_higher => 3 } }) == 2
+    assert (from_above(number(n: 10)) catch e { match e { too_low => 1 } }) == 10
+}

@@ -759,7 +759,10 @@ impl<'a> Emit<'a> {
         let mut map: HashMap<String, Ty> = sig.generics.iter().map(|g| g.name.text.clone()).zip(types.iter().cloned()).collect();
         for like in &sig.fails_like {
             let fails = match like.split_once('.') {
-                Some((of, method)) => self.method_fails(&map[of], method),
+                Some((of, method)) => {
+                    let found = self.w.behind(sig, &map[of], of, method);
+                    found.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()))
+                }
                 None => {
                     let i = sig.params.iter().position(|p| p.0 == *like).unwrap();
                     if let Some(Ty::Fn(f)) = args.get(i) { union(f.fails.clone()) } else { Ty::Never }
@@ -769,7 +772,7 @@ impl<'a> Emit<'a> {
         }
         for need in sig.needs.iter().filter(|n| self.machine && n.starts_with(WAITS)) {
             let waits = match passed(need).split_once('.') {
-                Some((of, method)) => self.method_waits(&map[of], method),
+                Some((of, method)) => self.w.behind(sig, &map[of], of, method).is_some_and(|s| s.own_needs().any(|n| pauses(n))),
                 None => {
                     let i = sig.params.iter().position(|p| p.0 == passed(need)).unwrap();
                     !matches!(args.get(i), Some(Ty::Fn(f)) if f.needs.is_none())
@@ -841,26 +844,6 @@ impl<'a> Emit<'a> {
         };
         let bound: Vec<Ty> = bound.iter().map(|t| self.plain(t)).collect();
         Some(self.instance(f, &bound, args, bare, false))
-    }
-
-    /// What the function that implements `method` for `ty` fails with, by any interface that has it. What is inside a
-    /// `dyn` is not known, so that may fail as the interface allows.
-    fn method_fails(&self, ty: &Ty, method: &str) -> Ty {
-        if let Ty::Named(n, of) = ty && n == "dyn" {
-            let hit = self.w.interfaces[&of[0].to_string()].iter().find(|s| s.name == method);
-            return hit.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()));
-        }
-        let hit = self.w.impls.iter().filter(|i| ty.is(&i.1)).find_map(|(i, t)| self.w.fns.get(&(impl_module(i, t), method.to_string())));
-        hit.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()))
-    }
-
-    /// Whether the function that implements `method` for `ty` may pause.
-    fn method_waits(&self, ty: &Ty, method: &str) -> bool {
-        let found = match ty {
-            Ty::Named(n, of) if n == "dyn" => self.w.interfaces[&of[0].to_string()].iter().find(|s| s.name == method),
-            _ => self.w.impls.iter().filter(|i| ty.is(&i.1)).find_map(|(i, t)| self.w.fns.get(&(impl_module(i, t), method.to_string()))),
-        };
-        found.is_some_and(|s| s.own_needs().any(|n| pauses(n)))
     }
 
     fn enter(&mut self, map: HashMap<String, Ty>, locals: &'a [Local], param_types: Vec<Ty>) {
