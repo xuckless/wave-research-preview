@@ -1,0 +1,19 @@
+// The sender is moved to the worker, so when the worker ends the channel ends, and the loop with it.
+import channel
+
+fn main() -> i64 needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[i64](4)
+    var sum = 0
+    await nursery n {
+        spawn(n, fn[move tx]() {
+            for i in 0..3 { with slot = await reserve(tx) catch e { return } { put(move slot, i) } }
+        })
+        while true {
+            match await recv(rx) {
+                some(x) => { sum += x },
+                none => { break },
+            }
+        }
+    }
+    sum
+}

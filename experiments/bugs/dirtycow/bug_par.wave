@@ -1,0 +1,9 @@
+// With real threads: `par for` over pieces, one of which also writes outside its own piece.
+fn main() needs { par, alloc } {
+    var page = array.filled[u8, 64](0)
+    var mapped = 0
+    par for mut part in chunks(mut page, 16) {
+        part[0] = 'R'
+        mapped = 1
+    }
+}

@@ -1,0 +1,17 @@
+// Two tasks talk over two channels, and each waits for the other to speak first.
+import channel
+
+fn main() needs { suspend, alloc } {
+    let channel(ping_tx, ping_rx) = channel.new[i64](1)
+    let channel(pong_tx, pong_rx) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move ping_tx]() {
+            let got = await recv(pong_rx)
+            with slot = await reserve(ping_tx) catch e { return } { put(move slot, 1) }
+        })
+        spawn(n, fn[move pong_tx]() {
+            let got = await recv(ping_rx)
+            with slot = await reserve(pong_tx) catch e { return } { put(move slot, 1) }
+        })
+    }
+}

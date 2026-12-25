@@ -1,0 +1,10 @@
+// The parent checks, and a task acts later.
+
+fn main() -> i64 needs { suspend, alloc } {
+    var balance = 100
+    await nursery n {
+        if balance >= 80 { spawn(n, fn[mut balance]() { balance -= 80 }) }
+        if balance >= 80 { balance -= 80 }
+    }
+    balance
+}

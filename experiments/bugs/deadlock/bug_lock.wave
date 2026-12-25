@@ -1,0 +1,8 @@
+// Two mutexes in opposite orders. Mutexes come in 0.5; the SPEC forbids nesting `lock` and takes several in one order.
+fn transfer(accounts: mutex[i64], journal: mutex[i64]) needs { lock } {
+    with mut a = lock(accounts) {
+        with mut j = lock(journal) { j += a }
+    }
+}
+
+fn main() needs { } { }

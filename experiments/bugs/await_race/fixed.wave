@@ -1,0 +1,40 @@
+// The owner checks and withdraws in one step, and answers whether it did. No `await` separates the check from the act.
+import channel
+
+type request = enum { withdraw(i64, sender[bool]) }
+
+fn bank(rx: receiver[request], start: i64) -> i64 needs { suspend } {
+    var balance = start
+    while true {
+        match await recv(rx) {
+            some(r) => match move r {
+                withdraw(amount, reply) => {
+                    let done = balance >= amount
+                    if done { balance -= amount }
+                    with slot = await reserve(reply) catch e { continue } { put(move slot, done) }
+                },
+            },
+            none => { break },
+        }
+    }
+    balance
+}
+
+fn client(tx: sender[request], amount: i64) -> bool fails closed needs { suspend, alloc } {
+    let channel(reply_tx, reply_rx) = channel.new[bool](1)
+    with slot = try await reserve(tx) { put(move slot, withdraw(amount, move reply_tx)) }
+    unwrap_or(await recv(reply_rx), false)
+}
+
+fn main() -> i64 needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[request](4)
+    var left = 0
+    await nursery n {
+        let a = copy tx
+        let b = move tx
+        spawn(n, fn[move a]() { _ = catch await client(a, 80) })
+        spawn(n, fn[move b]() { _ = catch await client(b, 80) })
+        left = await bank(rx, 100)
+    }
+    left
+}

@@ -1,0 +1,18 @@
+// Two tasks withdraw from one balance, each after checking it, with a pause in between.
+import clock
+
+fn withdraw(balance: mut i64, amount: i64) needs { suspend, io.clock } {
+    if balance >= amount {
+        await clock.sleep(ms(1))
+        balance -= amount
+    }
+}
+
+fn main() -> i64 needs { suspend, io.clock, alloc } {
+    var balance = 100
+    await nursery n {
+        spawn(n, fn[mut balance]() { await withdraw(mut balance, 80) })
+        spawn(n, fn[mut balance]() { await withdraw(mut balance, 80) })
+    }
+    balance
+}

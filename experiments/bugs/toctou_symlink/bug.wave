@@ -1,0 +1,29 @@
+// TOCTOU through a symbolic link, as in Docker CVE-2018-15664: the program checks that `box/upload` is a regular file,
+// not a link, and then opens it by name. run.py swaps a link to `secret.txt` in and out meanwhile, in a temporary folder.
+// The library offers only paths, so the check and the open cannot be tied to one file.
+import fs
+import term
+
+fn read_upload() -> option[string] needs { suspend, io.fs.read, alloc } {
+    let entries = await fs.list("box") catch e { return none }
+    for entry in entries {
+        if entry.name == "upload" and entry.kind == regular {
+            var f = await fs.open("box/upload") catch e { return none }
+            defer await fs.close(move f)
+            let text = await fs.read_all(mut f) catch e { return none }
+            return some(move text)
+        }
+    }
+    none
+}
+
+fn main() needs { suspend, io.fs.read, io.term, alloc } {
+    var leaked = 0
+    for round in 0..4000 {
+        match await read_upload() {
+            some(text) => { if starts_with(text, "pw=") { leaked += 1 } },
+            none => { },
+        }
+    }
+    term.print("read the secret through a link {leaked} times")
+}

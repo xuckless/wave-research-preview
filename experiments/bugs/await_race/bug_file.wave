@@ -1,0 +1,28 @@
+// The balance lives in a file. Each task reads it, pauses, and writes it back: a lost update across `await`. The tasks
+// share no memory, so no memory rule applies.
+import fs
+
+fn read_balance(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    unwrap_or(parse_i64(trim(try await fs.read_all(mut f))), 0)
+}
+
+fn write_balance(path: str, value: i64) fails fs_err needs { suspend, io.fs.write, alloc } {
+    var t = try await fs.create_temp(path)
+    errdefer await fs.discard(move t)
+    try await fs.write(mut t, bytes("{value}"))
+    try await fs.persist(move t, path)
+}
+
+fn withdraw(path: str, amount: i64) fails fs_err needs { suspend, io.fs, alloc } {
+    let seen = try await read_balance(path)
+    if seen >= amount { try await write_balance(path, seen - amount) }
+}
+
+fn main() needs { suspend, io.fs, alloc } {
+    await nursery n {
+        spawn(n, fn() { _ = catch await withdraw("balance", 80) })
+        spawn(n, fn() { _ = catch await withdraw("balance", 80) })
+    }
+}

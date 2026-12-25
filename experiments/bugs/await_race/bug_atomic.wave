@@ -1,0 +1,12 @@
+// With an atomic: load, pause, store. Atomics are a 0.3 feature, so this is refused before anything else is checked.
+import clock
+
+fn withdraw(balance: atomic[i64], amount: i64) needs { suspend, par, io.clock } {
+    let seen = load(balance)
+    if seen >= amount {
+        await clock.sleep(ms(1))
+        store(balance, seen - amount)
+    }
+}
+
+fn main() needs { alloc } { }

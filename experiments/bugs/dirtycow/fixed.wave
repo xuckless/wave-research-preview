@@ -1,0 +1,21 @@
+// One task owns the mapping and does both, so the check and the write cannot be split. In the kernel the fix made the
+// write path check again that the page it found is really the private copy.
+import term
+
+type mapping = struct { original: array[u8, 16], own: array[u8, 16], private: bool }
+
+fn write_private(m: mut mapping) needs {} {
+    if not m.private {
+        m.own = m.original
+        m.private = true
+    }
+    m.own[0] = 'R'
+}
+
+fn main() needs { alloc, io.term } {
+    var m = mapping(original: array.filled[u8, 16](0), own: array.filled[u8, 16](0), private: false)
+    write_private(mut m)
+    m.private = false
+    write_private(mut m)
+    term.print("original {m.original[0]}, own {m.own[0]}")
+}

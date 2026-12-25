@@ -1,0 +1,9 @@
+// The nearest Wave has: an `interrupt fn`, the only code that runs asynchronously. The SPEC lets it need only `par`
+// and `ffi`, so logging from it would be refused; interrupts are a 0.5 feature, so 0.2 refuses the whole construct.
+import term
+
+interrupt fn grace_alarm(fired: atomic[u32]) needs { par, alloc, io.term } {
+    term.print("Timeout before authentication")
+}
+
+fn main() needs { } { }

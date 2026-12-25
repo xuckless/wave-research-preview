@@ -1,0 +1,48 @@
+// Check, then act, across an `await`. The balance has one owner task, as the rules require, and clients talk to it over
+// a channel. Each client asks for the balance, and withdraws if it is enough. Between the answer and the withdrawal the
+// other client takes its turn, so both withdraw 80 from 100. Every memory rule holds; the logic is still a race.
+import channel
+
+type request = enum { ask(sender[i64]), withdraw(i64) }
+type bank_err = enum { overdrawn } derives eq, show
+
+fn bank(rx: receiver[request], start: i64) -> i64 fails bank_err needs { suspend } {
+    var balance = start
+    while true {
+        match await recv(rx) {
+            some(r) => match move r {
+                ask(reply) => {
+                    with slot = await reserve(reply) catch e { continue } { put(move slot, balance) }
+                },
+                withdraw(amount) => {
+                    balance -= amount
+                    if balance < 0 { fail overdrawn }
+                },
+            },
+            none => { break },
+        }
+    }
+    balance
+}
+
+fn client(tx: sender[request], amount: i64) fails closed needs { suspend, alloc } {
+    let channel(reply_tx, reply_rx) = channel.new[i64](1)
+    with slot = try await reserve(tx) { put(move slot, ask(move reply_tx)) }
+    let seen = unwrap_or(await recv(reply_rx), 0)
+    if seen >= amount {
+        with slot = try await reserve(tx) { put(move slot, withdraw(amount)) }
+    }
+}
+
+fn main() -> i64 needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[request](4)
+    var left = 0
+    await nursery n {
+        let a = copy tx
+        let b = move tx
+        spawn(n, fn[move a]() { _ = catch await client(a, 80) })
+        spawn(n, fn[move b]() { _ = catch await client(b, 80) })
+        left = await bank(rx, 100) catch e { -1 }
+    }
+    left
+}

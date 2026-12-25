@@ -1,0 +1,20 @@
+// The parent keeps a sender it never uses, so the receiving loop never sees the channel end.
+import channel
+
+fn main() -> i64 needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[i64](4)
+    var sum = 0
+    await nursery n {
+        let worker = copy tx
+        spawn(n, fn[move worker]() {
+            for i in 0..3 { with slot = await reserve(worker) catch e { return } { put(move slot, i) } }
+        })
+        while true {
+            match await recv(rx) {
+                some(x) => { sum += x },
+                none => { break },
+            }
+        }
+    }
+    sum
+}

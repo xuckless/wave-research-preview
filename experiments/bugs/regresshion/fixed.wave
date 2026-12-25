@@ -1,0 +1,12 @@
+// The design Wave has instead of a handler that does work: the timeout is a `within` on a nursery, and what happens
+// after it runs as ordinary code in the task that waited. Nurseries do not run before 0.3.
+import clock
+import term
+
+fn authenticate() needs { suspend, io.clock } { await clock.sleep(ms(5)) }
+
+fn main() needs { suspend, io.clock, io.term, alloc } {
+    await nursery n within ms(120000) { await authenticate() } catch e {
+        term.print("Timeout before authentication")
+    }
+}

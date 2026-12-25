@@ -1,0 +1,15 @@
+// There is no real fix with the 0.2 library: it can open only by path, follows links when it opens, and cannot ask an
+// open file what it is. The fix in C opens with O_NOFOLLOW, or under a folder handle, and checks the open file with
+// fstat. The nearest here is not to read from a folder that someone else can write, and to say so in the type: a
+// function given an open `file` reads that file and nothing else.
+import fs
+import term
+
+fn read_open(f: mut file) -> string fails fs_err needs { suspend, alloc } { try await fs.read_all(mut f) }
+
+fn main() needs { suspend, io.fs.read, io.term, alloc } {
+    var f = await fs.open("secret.txt") catch e { return }
+    defer await fs.close(move f)
+    let text = await read_open(mut f) catch e { return }
+    term.print("read {len(text)} bytes from our own file")
+}
