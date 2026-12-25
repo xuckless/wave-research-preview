@@ -29,6 +29,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
         ("fs", "persist") if io => Turns::Shielded,
         ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
+        ("fs", "name_bytes") => Turns::None,
         ("fs", _) => Turns::AtOnce,
         (_, "drain") => Turns::Shielded,
         _ => Turns::Pauses,
@@ -214,13 +215,14 @@ const ROWS: &[Row] = &[
     ("fs", "read", Any, "if (UNLIKELY($1 < 1)) wave_trap($at, \"`fs.read` asks for at least one byte, not for %lld\", (long long)$1); \
         string $t; int $t_code = file_next($0, $1, &$t); \
         if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $r.ok = ($R){$t.data, $t.len, $t.cap};"),
-    ("fs", "read_all", Any, "int $t = file_next($0, INT64_MAX, &$r.ok); if (!$t && !wave_is_utf8($r.ok.data, $r.ok.len)) string_drop(&$r.ok), $t = BAD_NAME; \
+    ("fs", "read_all", Any, "int $t = file_next($0, INT64_MAX, &$r.ok); if (!$t && !wave_is_utf8($r.ok.data, $r.ok.len)) string_drop(&$r.ok), $t = NO_TEXT; \
         if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "close", Any, "file_close($p0)"),
     ("fs", "create_temp", Any, "(void)$0; $r.ok = string_empty;"),
     ("fs", "write", Any, "string_add($0, $1.data, $1.len); (void)$r;"),
     ("fs", "persist", Any, "int $t = file_write($1, str_of($0)); string_drop($p0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "discard", Any, "string_drop($p0)"),
+    ("fs", "name_bytes", Any, "string $t; $r.tag = path_bytes($0, &$t); if ($r.tag) $r.as.v1._0 = (__typeof__($r.as.v1._0)){$t.data, $t.len, $t.cap};"),
     ("fs", "size", Any, "int $t = file_size($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; int $t_code = dir_read($0, &$t); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $t.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.data[$t_i].name, {$t.data[$t_i].kind}}); \
@@ -241,7 +243,7 @@ const IO_ROWS: &[Row] = &[
         $file{($w = (wave_file_call){.from = $0, .size = $1}, wave_file_read(t, &$w, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){$w.text.data, $w.text.len, $w.text.cap}; }"),
     ("fs", "read_all", Any, "$file{($w = (wave_file_call){.from = $0, .size = INT64_MAX}, wave_file_read(t, &$w, $at))} if (!t->gone) { \
-        if (!$w.code && !wave_is_utf8($w.text.data, $w.text.len)) string_drop(&$w.text), $w.code = BAD_NAME; \
+        if (!$w.code && !wave_is_utf8($w.text.data, $w.text.len)) string_drop(&$w.text), $w.code = NO_TEXT; \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
     ("fs", "persist", Any, "$file{($w = (wave_file_call){.path = $1, .more = str_of($0)}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_persist, &$w, $at))} \
         string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),

@@ -1,0 +1,75 @@
+// A name in the system is bytes, and in a program it is text. A byte that is no text is written as a zero byte and two digits.
+import fs
+import term
+
+fn written(path: str) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes("kept"))
+    try await fs.persist(move tmp, path)
+}
+
+fn save(path: str) -> bool needs { suspend, io.fs.write } {
+    await written(path) catch e { return false }
+    true
+}
+
+fn read(path: str) -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open(path) catch e { return "{e}" }
+    defer await fs.close(move f)
+    await fs.read_all(mut f) catch e { "{e}" }
+}
+
+fn read_under(root: str, name: str) -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open_under(root, name) catch e { return "{e}" }
+    defer await fs.close(move f)
+    await fs.read_all(mut f) catch e { "{e}" }
+}
+
+fn is_name(path: str, wanted: slice[u8]) -> bool needs { alloc } {
+    match fs.name_bytes(path) { some(got) => got[0..len(got)] == wanted, none => false }
+}
+
+// No other spelling of a name is one, so none hides what a check on the text looks for.
+const refused: array[string, 16] = [
+    "\u{0}", "a\u{0}", "a\u{0}f", "a\u{0}zz", "a\u{0}fg", "a\u{0}+f", "\u{0}é",
+    // What is text is written as it is: `/`, `.`, a zero byte, `A` and `é`.
+    "a\u{0}2fb", "\u{0}2e\u{0}2e/a", "a\u{0}00", "\u{0}41", "\u{0}7f", "\u{0}c3\u{0}a9",
+    "\u{0}FF", "\u{0}Ff", "\u{0}\u{0}ff",
+]
+
+test "to and fro" {
+    assert is_name("", []) and is_name("a/é", [0x61, 0x2f, 0xc3, 0xa9])
+    assert is_name("a\u{0}ff", [0x61, 0xff]) and is_name("\u{0}80\u{0}80b/\u{0}e9", [0x80, 0x80, 0x62, 0x2f, 0xe9])
+    // Half of a character, half of a pair, and one that is written too long.
+    assert is_name("\u{0}c3", [0xc3]) and is_name("\u{0}ed\u{0}a0\u{0}80", [0xed, 0xa0, 0x80]) and is_name("\u{0}c0\u{0}af", [0xc0, 0xaf])
+    for path in refused { assert not is_some(fs.name_bytes(path)) }
+}
+
+test "files have such names" {
+    assert await save("d/\u{0}ff") and await read("d/\u{0}ff") == "kept" and await read_under("d", "\u{0}ff") == "kept"
+    let found = await fs.list("d") catch e { vec.new[dir_entry]() }
+    assert len(found) == 1 and found[0].name == "\u{0}ff"
+}
+
+test "and no other" {
+    assert await save("d/b") and await save("A")
+    for path in refused {
+        assert not await save(path) and await read(path) != "kept"
+        assert await read_under("d", path) == "denied" and await read_under(path, "b") != "kept"
+        let size = await fs.size(path) catch e { -1 }
+        assert size == -1
+    }
+}
+
+// Each file in a folder is read by its name in both ways, and written again beside it.
+pub fn main(args: vec[string]) needs { suspend, io, alloc } {
+    let root = copy args[1]
+    let found = await fs.list(root) catch e { return }
+    for entry in found {
+        let path = "{root}/{entry.name}"
+        let size = await fs.size(path) catch e { -1 }
+        match fs.name_bytes(entry.name) { some(name) => { _ = term.write(name) }, none => { } }
+        term.print(" {size} {await read(path)} {await read_under(root, entry.name)} {await save("{path}.new")}")
+    }
+}

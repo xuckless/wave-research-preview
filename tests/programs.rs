@@ -808,6 +808,41 @@ fn a_search_leaves_nothing_out_silently() {
     report(wrong);
 }
 
+/// On Linux alone: the file systems of macOS refuse a name that is no UTF-8, so there no such file can be made.
+#[cfg(target_os = "linux")]
+#[test]
+fn files_are_found_whose_names_are_no_text() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = std::env::temp_dir().join(format!("wave-names-{}", std::process::id()));
+    let raw = |name: &[u8]| root.join(std::ffi::OsStr::from_bytes(name));
+    std::fs::create_dir_all(raw(b"caf\xe9")).unwrap();
+    for name in [&b"caf\xe9/\xff"[..], b"\xc3", "é".as_bytes()] {
+        std::fs::write(raw(name), "needle").unwrap();
+    }
+    let here = root.as_os_str().as_bytes();
+    // In the order of the names as a program sees them, where a byte that is no text begins with a zero byte.
+    let found = [&b"\xc3"[..], b"caf\xe9/\xff", "é".as_bytes()].map(|name| [here, b"/", name, b":1:needle\n"].concat()).concat();
+    let listed = b"\xc3 6 needle needle true\ncaf\xe9 -1 is_a_directory denied true\n\xc3\xa9 6 needle needle true\n".to_vec();
+    let mut wrong = vec![];
+    for (name, args, wanted) in [("examples/search", vec!["needle"], found), ("tests/run/names", vec![], listed)] {
+        let built = build(&wave(name), "raw-names", &[]).unwrap();
+        let mut run = Command::new(env!("CARGO_BIN_EXE_wave"));
+        run.arg("run").arg(wave(name));
+        for command in [&mut run, &mut Command::new(built)] {
+            let out = command.args(&args).arg(&root).output().unwrap();
+            if out.stdout != wanted {
+                wrong.push(format!("{command:?}: {:?} {:?}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+            }
+            // What `names` writes, so that the next way finds the same.
+            for new in [&b"caf\xe9.new"[..], b"\xc3.new", b"\xc3\xa9.new"] {
+                let _ = std::fs::remove_file(raw(new));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    report(wrong);
+}
+
 /// `check` has run them already, so a failure here is the compiler's.
 #[test]
 fn examples_and_tests_hold_when_compiled() {

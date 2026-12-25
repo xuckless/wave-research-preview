@@ -51,6 +51,14 @@ fn lower(data: slice[u8]) -> vec[u8] needs { alloc } {
     out
 }
 
+// The path as the system has it, since other programs are to understand it, and what comes after it.
+fn named(path: str, after: str) -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    match fs.name_bytes(path) { some(name) => append(mut out, name), none => append(mut out, bytes(path)) }
+    append(mut out, bytes(after))
+    out
+}
+
 // Adds what is to be seen of `data` to `out`, and gives how many of its lines have what is looked for. `first` is the
 // number of its first line. Where only names are shown, one hit is enough.
 fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> i64 needs { alloc } {
@@ -67,8 +75,7 @@ fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> 
         let end = line_end(data, hit)
         if w.shown == lines {
             let start = line_start(data, at, hit)
-            append(mut out, bytes(path))
-            append(mut out, bytes(":"))
+            append(mut out, named(path, ":"))
             if w.numbered {
                 line += count(data[counted..start], newline)
                 counted = start
@@ -200,8 +207,8 @@ fn show_file(w: wish, r: report, sum: mut outcome, say: mut fn(slice[u8]) -> boo
     }
     match w.shown {
         lines => len(r.out) == 0 or say(r.out),
-        names => r.hits == 0 or say(bytes("{r.path}\n")),
-        counts => r.hits == 0 or say(bytes("{r.path}:{r.hits}\n")),
+        names => r.hits == 0 or say(named(r.path, "\n")),
+        counts => r.hits == 0 or say(named(r.path, ":{r.hits}\n")),
     }
 }
 
@@ -382,6 +389,9 @@ test "names and counts" {
 test "bytes that are no text" {
     await save("raw", [0xff, 'a', 0xc3, '\n', 'a'])
     assert await asked("a raw") == "no text\n0" and await asked("-c a raw") == "raw:2\n0"
+    // The name is printed as the system has it, which is no text either.
+    await save("names/\u{0}ff", bytes("a"))
+    assert await asked("a names") == "no text\n0" and await asked("gone names") == "1"
 }
 
 test "what cannot be read is told, and the rest is searched" {

@@ -528,16 +528,19 @@ static string string_copy(str s) {
 static inline void string_drop(string *s) { if (s->cap) wave_free(s->data, s->cap, 1); }
 static void string_c(string *s, const char *text) { string_add(s, text, (int64_t)strlen(text)); }
 
+/// How many bytes the character has that begins here, or 0 where none does.
+static inline int wave_character(const uint8_t *s, int64_t n) {
+  uint8_t c = s[0];
+  int more = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : -1;
+  if (more < 0 || more >= n) return 0;
+  for (int k = 1; k <= more; k++) if ((s[k] & 0xc0) != 0x80) return 0;
+  // Too long a form, half of a pair, or past the last character.
+  if ((c == 0xe0 && s[1] < 0xa0) || (c == 0xed && s[1] >= 0xa0) || (c == 0xf0 && s[1] < 0x90) || (c == 0xf4 && s[1] >= 0x90)) return 0;
+  return more + 1;
+}
 static bool wave_is_utf8(const uint8_t *s, int64_t n) {
-  for (int64_t i = 0; i < n;) {
-    uint8_t c = s[i];
-    int more = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : -1;
-    if (more < 0 || i + more >= n) return false;
-    for (int k = 1; k <= more; k++) if ((s[i + k] & 0xc0) != 0x80) return false;
-    // Too long a form, half of a pair, or past the last character.
-    if ((c == 0xe0 && s[i + 1] < 0xa0) || (c == 0xed && s[i + 1] >= 0xa0) || (c == 0xf0 && s[i + 1] < 0x90) || (c == 0xf4 && s[i + 1] >= 0x90)) return false;
-    i += more + 1;
-  }
+  int size;
+  for (int64_t i = 0; i < n; i += size) if (!(size = wave_character(s + i, n - i))) return false;
   return true;
 }
 static inline bool wave_space(uint8_t c) { return c == ' ' || (c >= '\t' && c <= '\r' && c != '\v'); }
@@ -1227,12 +1230,12 @@ static void wave_dbg(string shown, wave_at at) {
 // ---- files
 
 // `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
-// `persist` writes. These answer with an errno, with NO_CODE for a path that no system call was made for, or with BAD_NAME
-// for a directory that holds a name which is no text.
-enum { NO_CODE = -1, BAD_NAME = -2 };
+// `persist` writes. These answer with an errno, with NO_CODE for a path that no system call was made for, or with NO_TEXT
+// for a file that is none.
+enum { NO_CODE = -1, NO_TEXT = -2 };
 /// The variants of `fs_err` in `std.wave`, in order.
 enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_TEXT, IO_FAILED };
-static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
+static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == NO_TEXT ? NOT_TEXT : IO_FAILED; }
 #define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v6._0 = (code) == NO_CODE ? 0 : (code)})
 
 /// A file that is read. `next` was read ahead, and `at` bytes of it were given out. `fd` is open as long as there may be `more`.
@@ -1259,9 +1262,47 @@ static void names_settle(wave_names *names) {
   names->len = kept;
 }
 
+/// The name that a program sees: each byte that is part of no character is written as a zero byte and two digits.
+static string name_shown(str bytes) {
+  string out = string_empty;
+  while (bytes.len) {
+    int size = wave_character(bytes.data, bytes.len);
+    if (size) string_push(&out, str_take(&bytes, size, 0));
+    else string_add(&out, (char[]){0, "0123456789abcdef"[*bytes.data >> 4], "0123456789abcdef"[*bytes.data & 15]}, 3), str_take(&bytes, 1, 0);
+  }
+  return out;
+}
+static int name_digit(uint8_t c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
+/// The bytes of a path that a program gives. False if `name_shown` would not write them in the same way, so that nothing has
+/// two spellings and no spelling hides a `/`, a `.` or a zero.
+static bool path_bytes(str path, string *out) {
+  if (!memchr(path.data, 0, (size_t)path.len)) return *out = string_copy(path), true;
+  *out = string_empty;
+  for (int64_t i = 0; i < path.len; i++) {
+    uint8_t c = path.data[i];
+    if (!c) {
+      if (i + 2 >= path.len) return string_drop(out), false;
+      c = (uint8_t)(name_digit(path.data[i + 1]) * 16 | name_digit(path.data[i + 2])), i += 2;
+    }
+    string_add(out, &c, 1);
+  }
+  string shown = name_shown(str_of(*out));
+  bool same = str_eq(str_of(shown), path);
+  string_drop(&shown);
+  if (!same) string_drop(out);
+  return same;
+}
+#ifdef WAVE_TESTS
+static bool path_is_one(str path) {
+  string bytes;
+  bool is = path_bytes(path, &bytes);
+  if (is) string_drop(&bytes);
+  return is;
+}
+#endif
+
 /// Whether each part of `name` names something directly inside the folder it is looked up in.
 static bool goes_down(str name) {
-  if (memchr(name.data, 0, (size_t)name.len)) return false;
   for (int64_t at = 0; at <= name.len;) {
     const uint8_t *part = name.data + at, *end = memchr(part, '/', (size_t)(name.len - at));
     int64_t n = end ? end - part : name.len - at;
@@ -1278,6 +1319,7 @@ static wave_kept *wave_files;
 static bool is_under(str path, str dir) { return path.len > dir.len && path.data[dir.len] == '/' && str_starts_with(path, dir); }
 /// The file at `path`, or why there is none. A directory is there once something was written into it.
 static int kept_at(str path, wave_kept **out) {
+  if (!path_is_one(path)) return NO_CODE;
   bool as_directory = path.len && path.data[path.len - 1] == '/';
   if (as_directory) path.len--;
   int code = ENOENT;
@@ -1299,7 +1341,7 @@ static int file_open(str path, wave_source *out) {
 static int file_more(wave_source *f, string *out, int64_t most) { return (void)f, (void)out, (void)most, 0; }
 static void file_stop(wave_source *f) { (void)f; }
 static int file_open_under(str root, str name, wave_source *out) {
-  if (!goes_down(name)) return EPERM;
+  if (!path_is_one(name) || !goes_down(name)) return EPERM;
   wave_kept *f;
   int code = kept_at(root, &f);
   if (code != EISDIR) return code ? code : ENOTDIR;
@@ -1318,6 +1360,7 @@ static int file_size(str path, int64_t *out) {
   return code;
 }
 static int file_write(str path, str bytes) {
+  if (!path_is_one(path)) return NO_CODE;
   wave_kept *f = wave_alloc(1, sizeof *f);
   *f = (wave_kept){string_copy(path), string_copy(bytes), wave_files};
   wave_files = f;
@@ -1390,8 +1433,8 @@ static int file_begin(int fd, int code, wave_source *out) {
   return code;
 }
 static int file_open(str path, wave_source *out) {
-  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
-  string name = string_copy(path);
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
   int fd = open((const char *)name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
   string_drop(&name);
   return file_begin(fd, code, out);
@@ -1399,9 +1442,10 @@ static int file_open(str path, wave_source *out) {
 /// Each part is opened inside the folder that is open already, and no link is followed, so whoever renames or replaces
 /// something meanwhile changes what is found below `root` and never leads out of it. `src/interp/under.rs` does the same.
 static int file_open_under(str root, str name, wave_source *out) {
-  if (!goes_down(name)) return EPERM;
-  if (memchr(root.data, 0, (size_t)root.len)) return NO_CODE;
-  string top = string_copy(root), parts = string_copy(name);
+  string top, parts;
+  if (!path_bytes(name, &parts)) return EPERM;
+  int refused = !goes_down(str_of(parts)) ? EPERM : !path_bytes(root, &top) ? NO_CODE : 0;
+  if (refused) return string_drop(&parts), refused;
   // O_NONBLOCK: a pipe would wait for its writer. It changes nothing for a regular file.
   const int flags = O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
   int fd = open((const char *)top.data, flags | O_DIRECTORY), code = fd < 0 ? errno : 0;
@@ -1424,8 +1468,8 @@ static int file_open_under(str root, str name, wave_source *out) {
   return file_begin(fd, code, out);
 }
 static int file_size(str path, int64_t *out) {
-  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
-  string name = string_copy(path);
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
   struct stat own;
   int code = stat((const char *)name.data, &own) ? errno : S_ISDIR(own.st_mode) ? EISDIR : S_ISREG(own.st_mode) ? 0 : EINVAL;
   string_drop(&name);
@@ -1433,8 +1477,8 @@ static int file_size(str path, int64_t *out) {
   return code;
 }
 static int dir_read(str path, wave_names *out) {
-  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
-  string name = string_copy(path);
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
   DIR *dir = opendir((const char *)name.data);
   int code = dir ? 0 : errno;
   string_drop(&name);
@@ -1452,8 +1496,7 @@ static int dir_read(str path, wave_names *out) {
       else { code = errno; break; }
     }
     str text = {(const uint8_t *)e->d_name, (int64_t)strlen(e->d_name)};
-    if (!wave_is_utf8(text.data, text.len)) code = BAD_NAME;
-    else wave_names_push(out, (wave_name){string_copy(text), kind == DT_REG ? REGULAR : kind == DT_DIR ? DIRECTORY : kind == DT_LNK ? SYMLINK : SPECIAL});
+    wave_names_push(out, (wave_name){name_shown(text), kind == DT_REG ? REGULAR : kind == DT_DIR ? DIRECTORY : kind == DT_LNK ? SYMLINK : SPECIAL});
   }
   if (dir) closedir(dir);
   if (!code) return names_settle(out), 0;
@@ -1463,8 +1506,9 @@ static int dir_read(str path, wave_names *out) {
 }
 /// Written beside the target and renamed, so nobody ever sees half a file.
 static int file_write(str path, str bytes) {
-  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
-  string name = string_copy(path), beside = string_copy(path);
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  string beside = string_copy(str_of(name));
   string_c(&beside, ".wave-tmp");
   int fd = open((const char *)beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666), code = fd < 0 ? errno : 0;
   while (!code && bytes.len) {

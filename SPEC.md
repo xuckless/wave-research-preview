@@ -1355,11 +1355,17 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 
-- A `name` that is empty or absolute, or that has an empty part, a `.`, a `..` or a zero byte, is `denied` before anything is looked at. So `a//b` and `a/` are.
+- A `name` that is empty or absolute, or that has an empty part, a `.` or a `..`, or that is no name at all, see below, is `denied` before anything is looked at. So `a//b` and `a/` are.
 - Each part is opened inside the folder that is open already, and no link in `name` is followed: a link is `denied`. A folder that is swapped for a link during the walk gains nothing. Links in `root` itself are followed, since the caller chose it.
 - Only a regular file is opened. A folder, a pipe, a socket and a device are `denied`, and opening one never waits.
 - Every folder on the way must be readable, not only searchable.
 - A file outside that has a second name below `root`, by a hard link or a mount, cannot be told from any other.
+
+**Names that are not text.** To the system a name is bytes, and to a program it is a `str`. `list` writes a byte that belongs to no UTF-8 character as a zero byte and two digits from `0` to `9` and `a` to `f`, such as `"caf\u{0}e9"`. Every function of `fs` that takes a path understands that.
+
+- A name has one spelling. A path with any other zero byte, or with one that hides what is text, is refused: `open_under` says `denied` and the others fail. So a check that looks for a `/` or a `..` in a path misses none.
+- `fs.name_bytes(path)` gives the bytes themselves, or `none` for a path that is refused. That is what another program understands.
+- This is for `fs` alone. An argument of the program that is no UTF-8 ends it before `main` begins.
 
 **Connections.** What `net` opens is used and closed as a file is.
 
