@@ -180,14 +180,17 @@ def timed(cwd, file):
     b = run([str(WAVE), "build", file, "-o", "prog"], cwd, 120)
     if b[0] != 0:
         return None
-    # The time the program itself computes, since waiting for a core and starting up would hide the leak. Turn about, so
-    # that other work on the computer slows both alike.
+    # The time the program itself takes, since waiting for a core would hide the leak. Turn about, so that other work on
+    # the computer slows both alike. Linux only guesses how a short time divides between the program and the system.
+    def used():
+        r = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return r.ru_utime + r.ru_stime
     best = {}
     for _ in range(9):
         for name, guess in (("early", "x" + "s" * 3999), ("late", "s" * 3999 + "x")):
-            before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+            before = used()
             subprocess.run(["./prog", guess], cwd=cwd, timeout=60)
-            best[name] = min(best.get(name, 60), resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
+            best[name] = min(best.get(name, 60), used() - before)
     return best["late"] / best["early"]
 
 
