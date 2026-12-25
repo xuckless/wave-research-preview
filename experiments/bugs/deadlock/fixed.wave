@@ -1,7 +1,8 @@
 // The sender is moved to the worker, so when the worker ends the channel ends, and the loop with it.
 import channel
+import term
 
-fn main() -> i64 needs { suspend, alloc } {
+fn main() needs { suspend, alloc, io.term } {
     let channel(tx, rx) = channel.new[i64](4)
     var sum = 0
     await nursery n {
@@ -15,5 +16,5 @@ fn main() -> i64 needs { suspend, alloc } {
             }
         }
     }
-    sum
+    term.print("sum {sum}")
 }

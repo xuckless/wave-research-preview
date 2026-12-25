@@ -1,6 +1,8 @@
 // The balance lives in a file. Each task reads it, pauses, and writes it back: a lost update across `await`. The tasks
 // share no memory, so no memory rule applies.
+import clock
 import fs
+import term
 
 fn read_balance(path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
     var f = try await fs.open(path)
@@ -15,14 +17,21 @@ fn write_balance(path: str, value: i64) fails fs_err needs { suspend, io.fs.writ
     try await fs.persist(move t, path)
 }
 
-fn withdraw(path: str, amount: i64) fails fs_err needs { suspend, io.fs, alloc } {
+fn withdraw(path: str, amount: i64) fails fs_err needs { suspend, io.fs, io.clock, alloc } {
     let seen = try await read_balance(path)
+    // Stands for any slow step in between, such as asking another service.
+    await clock.sleep(ms(1))
     if seen >= amount { try await write_balance(path, seen - amount) }
 }
 
-fn main() needs { suspend, io.fs, alloc } {
+fn both() fails fs_err needs { suspend, io.fs, io.clock, io.term, alloc } {
+    try await write_balance("balance", 200)
     await nursery n {
-        spawn(n, fn() { _ = catch await withdraw("balance", 80) })
-        spawn(n, fn() { _ = catch await withdraw("balance", 80) })
+        for _ in 0..2 { spawn(n, fn() { _ = catch await withdraw("balance", 80) }) }
     }
+    term.print("took 160 of 200, balance {try await read_balance("balance")}")
+}
+
+fn main() needs { suspend, io.fs, io.clock, io.term, alloc } {
+    await both() catch e { term.print("{e}") }
 }

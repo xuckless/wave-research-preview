@@ -18,11 +18,12 @@ TRAPPED = 101
 
 # What a row expects, by its first word:
 #   refused CODE      `check` refuses it, and CODE is the first error
-#   unbuilt           every check passes, then E0001: nurseries, channels and signals do not run in 0.2
 #   later             E0001 for a feature of a later version, before the rest is checked
 #   checks            accepted; not run
 #   runs TEXT         exit 0 and TEXT in the output, interpreted and compiled, with the same output
 #   trap TEXT         a trap whose message holds TEXT, interpreted and compiled
+#   played ROW        a `runs` or `trap` row for a program with tasks: interpreted only, since `build` does not take it
+#                     yet, with the order of its tasks fixed and time simulated
 #   compiled TEXT     only compiled (it calls C): TEXT in what it prints, whatever the exit
 #   timed leaks|flat  compiled, and timed with a guess wrong at the first and at the last byte
 #   c SAN TEXT        C compiled with Clang and SAN (address, thread, none); TEXT in what it prints
@@ -90,22 +91,22 @@ ROWS = [
     ("await_race", "bug.c", "c thread balance -60", "evidence"),
     ("await_race", "bug.wave", "refused E0312", "refused"),
     ("await_race", "bug_spawn_check.wave", "refused E0312", "refused"),
-    ("await_race", "bug_owner.wave", "unbuilt", "survives"),
-    ("await_race", "bug_file.wave", "unbuilt", "survives"),
+    ("await_race", "bug_owner.wave", "played runs balance -60", "survives"),
+    ("await_race", "bug_file.wave", "played runs took 160 of 200, balance 120", "survives"),
     ("await_race", "bug_atomic.wave", "later", "later"),
-    ("await_race", "fixed.wave", "unbuilt", "fixed"),
+    ("await_race", "fixed.wave", "played runs balance 20", "fixed"),
     ("toctou_symlink", "bug.c", "c none read the secret through a link [1-9]", "evidence"),
     ("toctou_symlink", "bug.wave", "runs read the secret through a link [1-9]", "survives"),
     ("toctou_symlink", "bug_folder.wave", "runs read the secret through a link [1-9]", "survives"),
     ("toctou_symlink", "fixed.wave", "runs read the secret through a link 0 times, and the files", "fixed"),
     ("deadlock", "bug.c", "c none deadlocked: still waiting after 2 s", "evidence"),
-    ("deadlock", "bug.wave", "unbuilt", "later"),
-    ("deadlock", "bug_kept_sender.wave", "unbuilt", "later"),
+    ("deadlock", "bug.wave", "played trap `recv` at 9:29; senders are held by task 2", "trap"),
+    ("deadlock", "bug_kept_sender.wave", "played trap senders are held by the main task", "trap"),
     ("deadlock", "bug_lock.wave", "later", "later"),
-    ("deadlock", "fixed.wave", "unbuilt", "fixed"),
+    ("deadlock", "fixed.wave", "played runs sum 3", "fixed"),
     ("regresshion", "bug.c", "c none heap corrupted after", "evidence"),
     ("regresshion", "bug.wave", "later", "later"),
-    ("regresshion", "fixed.wave", "unbuilt", "fixed"),
+    ("regresshion", "fixed.wave", "played runs Timeout before authentication", "fixed"),
     ("log4shell", "bug.wave", "refused E0502", "refused"),
     ("log4shell", "bug_declared.wave", "runs [info] // The logger declares", "signature"),
     ("log4shell", "bug_net.wave", "later", "later"),
@@ -210,16 +211,19 @@ def judge(row, cwd):
     code, out, err = run([str(WAVE), "check", file], cwd)
     said = out + err
     first = re.search(r": (E\d{4}) ", said)
-    if kind in ("refused", "unbuilt", "later", "checks"):
+    if kind in ("refused", "later", "checks"):
         got = first.group(1) if first else ("accepted" if code == 0 else f"exit {code}")
         if kind == "refused":
             return got, code != 0 and got == rest
         if kind == "checks":
             return got, code == 0
-        unbuilt = "every other check passed" in said
-        return f"{got}{' after every other check' if unbuilt else ''}", got == "E0001" and unbuilt == (kind == "unbuilt")
+        return got, got == "E0001"
     if code != 0:
         return f"refused {first.group(1) if first else code}", False
+    if kind == "played":
+        kind, _, rest = rest.partition(" ")
+        code, out, err = run([str(WAVE), "run", "--seed", "0", file], cwd)
+        return f"interpreted exit {code}", code == (0 if kind == "runs" else TRAPPED) and found(rest, out if kind == "runs" else err)
     if kind == "timed":
         ratio = timed(cwd, file)
         if ratio is None:

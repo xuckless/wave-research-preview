@@ -1,5 +1,6 @@
 // The owner checks and withdraws in one step, and answers whether it did. No `await` separates the check from the act.
 import channel
+import term
 
 type request = enum { withdraw(i64, sender[bool]) }
 
@@ -26,7 +27,7 @@ fn client(tx: sender[request], amount: i64) -> bool fails closed needs { suspend
     unwrap_or(await recv(reply_rx), false)
 }
 
-fn main() -> i64 needs { suspend, alloc } {
+fn main() needs { suspend, alloc, io.term } {
     let channel(tx, rx) = channel.new[request](4)
     var left = 0
     await nursery n {
@@ -36,5 +37,5 @@ fn main() -> i64 needs { suspend, alloc } {
         spawn(n, fn[move b]() { _ = catch await client(b, 80) })
         left = await bank(rx, 100)
     }
-    left
+    term.print("balance {left}")
 }
