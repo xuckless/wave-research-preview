@@ -555,9 +555,13 @@ def run(command, seed=None):
     return p.returncode, p.stdout, "out of memory" if said.endswith(": trap: out of memory\n") else said
 
 
+# Cuts the C between any two functions. It must make no difference.
+PIECES = ["--pieces"]
+
+
 def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
-    source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize"]}
+    source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize", *(PIECES if seed // 9 % 2 else [])]}
     model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 6: texts.Program, 7: frames.Program, 8: cores.Program}.get(seed % 9, lambda _: None)(seed)
     source.write_text(model.text if model else loops.Program(seed).text if seed % 9 == 2 else Gen(seed).program())
     # Most of these are there to be refused, for holes.py, so it takes a few to get one that runs.
@@ -568,7 +572,7 @@ def one(seed, folder):
     if model:
         binaries[folder / f"{seed}-threads"] = ["--sanitize", "--threads"]
     else:
-        binaries[folder / f"{seed}-shipped"] = []
+        binaries[folder / f"{seed}-shipped"] = PIECES if seed % 2 else []
     for binary, how in binaries.items():
         code, out, err = run([WAVE, "build", source, "-o", binary, *how])
         if code == 1 and ": E" in out:
@@ -599,6 +603,7 @@ def main():
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 60
     first = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(10**9)
     folder, end, seen, wrong = Path(tempfile.mkdtemp(prefix="wave-fuzz-")), time.time() + seconds, [0, 0], []
+    os.environ["WAVE_CACHE"] = str(folder / "cache")
     with ThreadPoolExecutor(JOBS) as pool:
         seed = first
         while time.time() < end and len(wrong) < 5:

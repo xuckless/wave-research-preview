@@ -13,8 +13,9 @@ impl<'a> Emit<'a> {
         let f = self.fns[&apart(name)];
         let key = format!("called back {name} {context}");
         if !self.instances.contains_key(&key) {
-            let thunk = self.thunk(f, context);
-            self.instances.insert(key.clone(), thunk);
+            let thunk = known("called_back", &key);
+            self.instances.insert(key.clone(), thunk.clone());
+            self.writing(&thunk, Some(f.at), |cx| cx.thunk(&thunk, f, context));
         }
         let c = self.c(want);
         format!("(({c}){})", self.instances[&key])
@@ -29,7 +30,7 @@ impl<'a> Emit<'a> {
         })
     }
 
-    fn thunk(&mut self, f: &'a Func, context: bool) -> String {
+    fn thunk(&mut self, thunk: &str, f: &'a Func, context: bool) {
         let (clause, bare) = (std::mem::take(&mut self.clause), std::mem::take(&mut self.bare));
         let (name, sig) = self.instance(f, &[], &[], false, false);
         (self.clause, self.bare) = (clause, bare);
@@ -60,11 +61,9 @@ impl<'a> Emit<'a> {
         let tested = if matches!(self.root, Root::Tests) { format!("wave_called_in_test({});\n", self.at(f.at)) } else { String::new() };
         // Without anything to drop and any need it leaves nothing behind on a thread of C.
         let over = if behind == 0 && f.sig.needs.is_empty() { "" } else { "wave_thread_over();\n" };
-        let thunk = self.name("called_back");
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
         // C may have other names for the types, by which a sanitizer in it would tell this function from the one it expects.
-        self.function(&format!("__attribute__((no_sanitize(\"function\"))) static {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
-        thunk
+        self.function(thunk, &format!("static __attribute__((no_sanitize(\"function\"))) {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
     }
 
     /// What C gets without the handler, which is known now.

@@ -1322,7 +1322,7 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 
 - **No copies per project.** Ten projects with the same version of a package have it once. The path has the hash in it and not the name, so two versions never mix.
 - **Dependencies are read-only.** To change one, fetch its source yourself and set its `path`. A fetched package is unpacked under another name and moved into place when its hash is right, so a broken download or two builds at once leave nothing half done.
-- **The key of a result is everything it depends on:** the input, the settings, the target and the versions of `wave` and Clang. So a result is never out of date, only unused. Going back to an earlier branch finds the earlier results.
+- **The key of a result is everything it depends on:** the input, the settings, the target, the versions of `wave` and Clang, and the system's headers. So a result is never out of date, only unused. Going back to an earlier branch finds the earlier results.
 - **The folder can be deleted at any time.** A build then takes longer, and gives the same bytes. Each entry has a checksum. One that does not fit is thrown away and made again.
 - **It stays small by itself.** Results that nobody used for 30 days go, and the oldest go first above 5 GB. Both numbers are first guesses. `wave cache` shows what is there, and `wave cache clean` empties it.
 - **`wave vendor`** copies the dependencies into `vendor/` in the project, for a build that must work when their servers are gone. If the folder is there, it is used for all of them, and its hashes must fit `wave.lock`.
@@ -1798,7 +1798,7 @@ Each function body is an independent unit of work.
 3. **Check** each body alone and in parallel: types, modes and holds, initialisation, linear exits at every `try`, `await` and `yield`, effects, contract cost and vacuity. The result is a typed tree with every name resolved.
 4. **Interpret** examples and tests on that tree, several at the same time. Each has files, tasks and time of its own, and what `dbg` prints comes in their order.
 5. **Find what is alive** across each pause, from 0.3 on. State machines keep it in their frames. The other lowering, one thread per task passing a baton, does not need this step.
-6. **Emit** C11 in units of about 250 functions, straight from the tree. Drops, defers, checks and pauses are written out in that walk, and there is no other IR. Clang compiles them, with `-O0` for development and `-O3` for release.
+6. **Emit** C11, straight from the tree. Drops, defers, checks and pauses are written out in that walk, and there is no other IR. A long program is cut into pieces, which Clang compiles at the same time with `-O3`, see [Caching](#caching).
 
 ### Abstractions without cost
 
@@ -1848,8 +1848,20 @@ Some code does not vectorise: pointer and id chasing, hash probes, sorting with 
 - A test result is keyed by the hashes of every body it ran.
 - Constant calls are evaluated during `check` with a step limit, under their own key. A contract violation there is a compile error.
 - Early cutoff: if a changed function keeps its signature, no caller is rechecked.
-- The C of a program is split, and each piece is keyed by its text and Clang's options. A change to one body then compiles one piece. How large a piece should be is open, since functions in different pieces are inlined only at link time, which costs what the cache saves.
-- Results live in one folder per user, see "Where things live". Nothing is cached yet.
+- **The C of a program is cut into pieces, and their object files are kept.** The key of one is its text, Clang's options, and the versions of `wave` and Clang; the headers of the system that it was made with are written down beside it and must still be the same. A program with less than 80 KB of functions is one file. A longer one has pieces of 40 KB or more, and about 64 of them at most.
+- **A short function is in every piece that calls it.** Clang can then build it in as if there were one file, and a change to it compiles all of these pieces. The others see each other's names and nothing else. The variables of the runtime are in the first piece alone, with the tables that say where each trap is, so a new line above a function changes only that piece.
+- **A piece does not depend on what is around it.** Names come from what they stand for and not from a count, and each piece declares only what it uses. Where one ends is told by the names of the functions, so a new function moves no other end.
+- Results live in one folder per user, see "Where things live". Object files of programs are kept there; checked bodies, test results and the C of a library are not yet.
+
+| JSON tool: C into a program (Apple M2 Pro, a busy computer) | All of it, s | After a change of one body, s | Processor time of four queries |
+|---|---|---|---|
+| One file | 0.78 | 0.86 | 1 |
+| 4 pieces, as they are now | 0.44 | 0.29 | 0.98 to 1.00 |
+| 8 pieces, the same way | 0.57 | 0.23 | 0.98 to 1.00 |
+| 4 pieces without copies of short functions | 0.46 | 0.29 | 1.11 to 1.14 |
+| 4 pieces, put together by ThinLTO | 0.47 | 0.41 | 0.99 to 1.03 |
+
+With copies up to 500 bytes instead of 1,000 the queries take 7% longer, and with 3,000 no less. A program of 20,000 lines takes 12.7 s as one file and 0.4 to 1.1 s after a change.
 
 ### Error codes
 
@@ -2151,7 +2163,6 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Do agents write this better than Rust or Go? | The evaluation below |
 | Does the upgrade report help with packages by other people? It named what is wrong for six of ten chosen changes, see Upgrading, and for four only where to look | Two versions each of ten real packages, once there are any: count the changes that broke a user, those it named, and the lines that nobody needed |
 | How does a grant become more than a step in the command line? `--accept` can be typed by an agent as well | Decide with the key of The spec lock: who holds it, and what a build server compares with |
-| How large are the pieces of C that are compiled and cached apart? | Measure a change of one body in the JSON tool: one piece, one for each module, and many, with and without inlining at link time, and the speed of the program each time |
 | Can a package ship a rewrite, so that `check --fix` carries its users over a renamed function? | One of the ten changes under Upgrading was a new name, and `E0101` points at each place that has the old one. Only if real updates have many such. It must be data, never code |
 | How does a user hear of a hole whose author is gone, and who may withdraw a version then? | Before 1.0. A public list, such as OSV, is a candidate |
 | Do hooks cover a real user interface framework? | One window, its painting and its clicks took 71 lines of C, `examples/window`, of which none is about hooks: they send messages to Objective-C. An audio stream is still to be tried |

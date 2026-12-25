@@ -14,6 +14,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
+| `src/emit/pieces.rs`, `src/cache.rs` | Cuts the C of a long program into pieces, and keeps their object files |
 | `src/crew.rs` | Examples, tests and made-up inputs on several cores, with everything they say in order |
 | `src/export.rs`, `src/emit/export.rs`, `src/library.h`, `src/library.rs` | `pub extern fn` and `build --lib`: which signatures C can call, and the header; the functions that C sees; what a library's runtime has in the place of a start; and how both libraries are linked. `tests/lib.py` tests it |
 | `src/callback.rs`, `src/emit/callback.rs`, `src/hook.h` | `extern fn` without `pub`, and `hook`: what C may give and take, the functions that C sees, and the slots with their numbers, by the steps of `proofs/Hook.lean`. `tests/c/hooks.py` tests it. `src/stack.h` finds the end of a stack that C chose |
@@ -59,6 +60,7 @@ cargo run -- context FILE DEF       # what to know before changing DEF, such as 
 cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops, and through whom it uses each effect
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 cargo run -- build --lib FILE [-o NAME] # libNAME.a, the shared library and NAME.h, from every `pub extern fn`
+cargo run -- cache [clean]           # what is kept of earlier builds, or away with it
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
 python3 tests/net.py sanitized       # sockets, files and C that waits, under the sanitizers; `mistakes` plants errors

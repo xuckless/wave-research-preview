@@ -13,6 +13,8 @@ enum { MOST_THREADS = 500 };
 static int threads_left = MOST_THREADS;
 static int create_some(pthread_t *t, const pthread_attr_t *how, void *(*run)(void *), void *arg) { return threads_left-- > 0 ? pthread_create(t, how, run, arg) : 35; }
 #define pthread_create create_some
+/// A place is its number here.
+#define WAVE_PLACE(at) (at)
 #include "runtime.h"
 #include "tasks.h"
 

@@ -1,6 +1,7 @@
 //! The driver under sockets: libratev, which `vendor/libratev/ORIGIN` describes. Only a program that waits for something
 //! outside of it has the driver. It stays apart from the program's own C, since both use short names.
 
+use crate::cache::{self, Unit};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -31,13 +32,13 @@ const PARTS: &[&str] = if cfg!(target_os = "linux") { &["common", "socket", "pos
 /// Compiles it in the empty folder `dir`, and gives the objects, or nothing if Clang refused it.
 pub fn compile(dir: &str, flags: &[&str]) -> std::io::Result<Option<Vec<String>>> {
     FILES.iter().try_for_each(|(name, text)| std::fs::write(format!("{dir}/{name}"), text))?;
-    let one = |part: &&str| {
-        let mut clang = Command::new("clang");
-        clang.current_dir(dir).args(["-std=gnu11", "-O3", "-w", "-c"]).args(flags).arg(format!("{part}.c"));
-        clang
+    let flags = [&["-x", "c", "-", "-std=gnu11", "-O3", "-w"], flags].concat();
+    let beside: String = FILES.iter().filter(|f| f.0.ends_with(".h")).map(|f| f.1).collect();
+    let unit = |part: &&str| {
+        let (_, text) = FILES.iter().find(|f| f.0.strip_suffix(".c") == Some(part)).expect("a part has a file");
+        Unit { name: part.to_string(), text: text.to_string(), beside: beside.clone(), flags: flags.iter().map(|f| f.to_string()).collect() }
     };
-    let refused = refused(PARTS.iter().map(one).collect())?;
-    Ok(refused.is_none().then(|| PARTS.iter().map(|p| format!("{dir}/{p}.o")).collect()))
+    cache::objects(dir, &PARTS.iter().map(unit).collect::<Vec<_>>())
 }
 
 /// Runs each `clang`, as many at the same time as there are cores. Gives the first in the list that ends badly, whichever

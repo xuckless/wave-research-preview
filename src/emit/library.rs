@@ -474,7 +474,7 @@ impl Emit<'_> {
         if let Some(name) = self.instances.get(&key) {
             return name.clone();
         }
-        let (name, c) = (self.name("sort"), self.c(ty));
+        let (name, c) = (known("sort", &key), self.c(ty));
         // The runtime passes on one thing, so where there are tasks the one that runs goes with the function.
         let tasks = self.p.tasks;
         let (f, less) = match by {
@@ -486,22 +486,22 @@ impl Emit<'_> {
             }
         };
         let (inner, given) = if tasks { (format!("in_{name}"), format!("by_{name}")) } else { (name.clone(), f.clone()) };
+        let mut methods = if tasks { format!("typedef struct {{ {f} by; task *t; }} {given};\n") } else { String::new() };
+        methods.push_str(&format!("static inline bool less_{name}({given} f, int64_t depth, const {c} *a, const {c} *b) {{ return {less}; }}\nWAVE_SORT({inner}, {c}, {given}, less_{name})\n"));
         if tasks {
-            self.methods.push_str(&format!("typedef struct {{ {f} by; task *t; }} {given};\n"));
+            methods.push_str(&format!("static void {name}({c} *v, int64_t n, {f} f, task *t, int64_t depth) {{ {inner}(v, n, ({given}){{f, t}}, depth); }}\n"));
         }
-        self.methods.push_str(&format!("static inline bool less_{name}({given} f, int64_t depth, const {c} *a, const {c} *b) {{ return {less}; }}\nWAVE_SORT({inner}, {c}, {given}, less_{name})\n"));
-        if tasks {
-            self.methods.push_str(&format!("static void {name}({c} *v, int64_t n, {f} f, task *t, int64_t depth) {{ {inner}(v, n, ({given}){{f, t}}, depth); }}\n"));
-        }
-        self.instances.insert(key, name.clone());
+        self.item(Part::Methods, &name, methods);
+        self.instances.insert(key.clone(), name.clone());
         let Some((unsigned, flip)) = by.is_none().then(|| whole_number(ty)).flatten() else { return name };
-        let numbers = self.name("sort");
+        let numbers = known("numbers", &format!("numbers {key}"));
         let (takes, gives) = if tasks { ("task *t, ", "t, ") } else { ("", "") };
-        self.methods.push_str(&format!(
+        let methods = format!(
             "WAVE_SORT_NUMBERS(long_{numbers}, {c}, {unsigned}, {flip})\n\
              static void {numbers}({c} *v, int64_t n, char f, {takes}int64_t depth) {{ if (!long_{numbers}(v, n)) {name}(v, n, f, {gives}depth); }}\n"
-        ));
-        self.instances.insert(format!("sort {ty:?} {by:?}"), numbers.clone());
+        );
+        self.item(Part::Methods, &numbers, methods);
+        self.instances.insert(key, numbers.clone());
         numbers
     }
 }
