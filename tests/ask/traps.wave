@@ -55,7 +55,7 @@ fn pool_pair(p: mut pool[row], h: handle[row], g: handle[row]) needs {} {
     with mut a, mut b = pair(mut p, h, g) { a.n = b.n } else { return }
 }
 
-fn rand_range(r: mut repeatable, to: i64) -> i64 needs {} { rand.range(mut r, 0, to) }
+fn rand_range(r: mut rand.repeatable, to: i64) -> i64 needs {} { rand.range(mut r, 0, to) }
 
 fn rand_secret_range(to: i64) -> i64 needs { io.rand } { rand.secret_range(0, to) }
 

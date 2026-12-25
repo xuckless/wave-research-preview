@@ -1306,14 +1306,16 @@ const usage: str = r##"usage: raw FILE
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 
+**Types of a module.** A type of the library is written with its module, such as `clock.duration` or `rand.repeatable`, so a program may have a type `repeatable` of its own. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. The types of `fs`, `net`, `channel`, `signal` and `atomic`, and what is called `…_err`, have no module in front.
+
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
-- `rand.repeatable(seed)` gives a generator, a plain value of the type `repeatable`. It needs no effect, and the same seed gives the same numbers on every system and in every version. Whoever sees a few of them can work out all others. It is not copied without a `copy`, since the copy gives the same numbers again.
+- `rand.repeatable(seed)` gives a generator, a plain value of the type `rand.repeatable`. It needs no effect, and the same seed gives the same numbers on every system and in every version. Whoever sees a few of them can work out all others. It is not copied without a `copy`, since the copy gives the same numbers again.
 - `range(mut r, from, to)` gives an `i64` that is at least `from` and less than `to`, each as likely as the others. It traps when there is none. `fraction(mut r)` gives an `f64` that is at least 0 and less than 1. `shuffle(mut r, mut v)` puts a list in any order, each as likely as the generator can make it.
 - `rand.secret_range(from, to)` and `rand.secret_bytes(n)` come from the system's own generator and need `io.rand`. They trap if it has none. A seed that nobody chose is `rand.repeatable(rand.secret_range(0, 1 << 62))`.
-- In a `test` and under `--seed` secret numbers come from a generator of their own, a `repeatable` with that seed, 0 in a `test` without one. Asking for them does not change whose turn it is.
+- In a `test` and under `--seed` secret numbers come from a generator of their own, a `rand.repeatable` with that seed, 0 in a `test` without one. Asking for them does not change whose turn it is.
 
-The numbers of a `repeatable` are fixed. It is xoshiro256** 1.0, whose state is the first four numbers of SplitMix64 from the seed, as [its authors](https://prng.di.unimi.it) advise. `range` multiplies the next number with how many there are to choose from and takes the upper 64 bits of the 128, plus `from`. A number whose lower 64 bits are less than 2^64 modulo that count is thrown away, and the next one is taken ([Lemire, 2019](https://arxiv.org/abs/1805.10941)). `fraction` is the upper 53 bits of the next number, divided by 2^53. `shuffle` goes from the last element to the second, and swaps each with one out of `range(0, i + 1)`, where `i` is its index.
+The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose state is the first four numbers of SplitMix64 from the seed, as [its authors](https://prng.di.unimi.it) advise. `range` multiplies the next number with how many there are to choose from and takes the upper 64 bits of the 128, plus `from`. A number whose lower 64 bits are less than 2^64 modulo that count is thrown away, and the next one is taken ([Lemire, 2019](https://arxiv.org/abs/1805.10941)). `fraction` is the upper 53 bits of the next number, divided by 2^53. `shuffle` goes from the last element to the second, and swaps each with one out of `range(0, i + 1)`, where `i` is its index.
 
 **The environment.** `env.get(name)` gives the value of a variable as an `option[string]`, and needs `io.env`. The arguments of the program come to `main`.
 

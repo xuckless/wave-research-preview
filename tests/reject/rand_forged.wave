@@ -1,3 +1,3 @@
-// E0117 only rand makes a generator, so its state is never one that gives nothing but zeros
+// E0105 only `rand` makes a generator, so its state is never one that gives nothing but zeros
 import rand
-fn f() -> repeatable needs {} { repeatable() }
+fn f() -> rand.repeatable needs {} { rand.repeatable() }

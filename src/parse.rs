@@ -250,8 +250,9 @@ impl Parser<'_> {
         Ok(out)
     }
 
+    /// The module in front of a name is for the library alone, and `collect` refuses it elsewhere.
     fn type_def(&mut self) -> Res<TypeDef> {
-        let name = self.name()?;
+        let name = self.path().map(|p| Name { at: p.at, text: p.text() })?;
         let generics = self.generics()?;
         self.eat("=")?;
         let kind = self.pick(&[("copy", Kind::Copy), ("linear", Kind::Linear), ("extern", Kind::Extern)]).unwrap_or(Kind::Plain);

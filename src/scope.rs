@@ -30,8 +30,8 @@ pub fn later(toks: &[Token]) -> Vec<Diag> {
     LATER.iter().filter_map(hit).collect()
 }
 
-/// Library types that need no import to be named, and so do not show that theirs is used.
-const TYPES_OF: &[(&str, &[&str])] = &[("fs", &["file", "temp_file", "fs_err", "entry_kind", "dir_entry"]), ("net", &["conn", "reading", "writing", "listener", "net_err"]), ("rand", &["repeatable"]), ("env", &["env_err"])];
+/// Library types that are named without their module, and so do not show that its import is used.
+const TYPES_OF: &[(&str, &[&str])] = &[("fs", &["file", "temp_file", "fs_err", "entry_kind", "dir_entry"]), ("net", &["conn", "reading", "writing", "listener", "net_err"]), ("env", &["env_err"])];
 
 /// Imports that nothing in the file needs.
 pub fn unused(file: &File, toks: &[Token]) -> Vec<Diag> {

@@ -58,7 +58,7 @@ impl Interp<'_> {
             "bool" => Some(Value::Bool(rng.below(2) == 1)),
             "f32" | "f64" => Some(float(FRACTIONS[rng.below(FRACTIONS.len())], name == "f32")),
             "string" | "str" => Some(Value::Str((0..rng.below(LONGEST + 2)).map(|_| LETTERS[rng.below(LETTERS.len())]).collect())),
-            "repeatable" => Some(Value::Numbers(super::rand::Numbers::new(rng.next()))),
+            "rand.repeatable" => Some(Value::Numbers(super::rand::Numbers::new(rng.next()))),
             "box" => self.input(&args[0], rng, depth + 1),
             "vec" | "slice" => {
                 let n = rng.below(LONGEST + 1);

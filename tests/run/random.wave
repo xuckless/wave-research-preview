@@ -3,13 +3,13 @@ import rand
 import term
 
 const STEPS: f64 = 9007199254740992.0
-const FIXED: repeatable = rand.repeatable(7)
+const FIXED: rand.repeatable = rand.repeatable(7)
 
-type player = struct { luck: repeatable, points: i64 }
+type player = struct { luck: rand.repeatable, points: i64 }
 
 fn roll(p: mut player) needs {} { p.points += rand.range(mut p.luck, 1, 7) }
 
-fn shown(r: mut repeatable, from: i64, to: i64) needs { io.term, alloc } {
+fn shown(r: mut rand.repeatable, from: i64, to: i64) needs { io.term, alloc } {
     var line = "{from} {to}:"
     for _i in 0..40 { append(mut line, " {rand.range(mut r, from, to)}") }
     term.print(line)

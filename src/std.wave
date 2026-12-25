@@ -11,7 +11,7 @@ type writing = linear struct { }
 type listener = linear struct { }
 type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, too_much, io_failed(i64) } derives eq, show
 type env_err = enum { not_text } derives eq, show
-type repeatable = struct { }
+type rand.repeatable = struct { }
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
 type channel[t: any] = struct { pub tx: sender[t], pub rx: receiver[t] }
@@ -195,12 +195,12 @@ interface clock {
 }
 interface rand {
     // The same numbers for the same seed, on every system and in every version. Whoever sees a few of them can work out the rest.
-    fn repeatable(seed: i64) -> repeatable needs {}
+    fn repeatable(seed: i64) -> rand.repeatable needs {}
     // At least `from` and less than `to`, each as likely as the others.
-    fn range(r: mut repeatable, from: i64, to: i64) -> i64 needs {}
+    fn range(r: mut rand.repeatable, from: i64, to: i64) -> i64 needs {}
     // At least 0 and less than 1.
-    fn fraction(r: mut repeatable) -> f64 needs {}
-    fn shuffle[t: any](r: mut repeatable, v: mut slice[t]) needs {}
+    fn fraction(r: mut rand.repeatable) -> f64 needs {}
+    fn shuffle[t: any](r: mut rand.repeatable, v: mut slice[t]) needs {}
     // Nobody can guess these: they come from the system.
     fn secret_range(from: i64, to: i64) -> i64 needs { io.rand }
     fn secret_bytes(n: i64) -> vec[u8] needs { io.rand, alloc }

@@ -1,0 +1,13 @@
+// What the library calls `a.b` takes no name `b` from a program.
+import rand
+
+type repeatable = struct { times: i64 } derives eq, show
+
+fn again(r: repeatable) -> repeatable needs {} { repeatable(times: r.times + 1) }
+
+test "both are there" {
+    var r: rand.repeatable = rand.repeatable(7)
+    let mine = again(repeatable(times: rand.range(mut r, 3, 4)))
+    assert mine == repeatable(times: 4)
+    assert "{mine}" == "repeatable(times: 4)"
+}

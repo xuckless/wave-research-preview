@@ -7,7 +7,7 @@ const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
     ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("file", "string"), ("temp_file", "string"), ("reading", "int32_t"), ("writing", "int32_t"), ("listener", "int32_t"),
-    ("cstr", "str"), ("signal", "wave_signal"), ("repeatable", "wave_repeatable"), ("sender", "wave_tx"), ("receiver", "wave_rx"), ("channel.slot", "wave_slot"),
+    ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("sender", "wave_tx"), ("receiver", "wave_rx"), ("channel.slot", "wave_slot"),
     ("clock.duration", "int64_t"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"),
@@ -121,7 +121,7 @@ impl<'a> Emit<'a> {
         }
         match name {
             "string" | "str" => Shape::Text,
-            "file" | "temp_file" | "reading" | "writing" | "listener" | "cstr" | "signal" | "repeatable" => Shape::Opaque,
+            "file" | "temp_file" | "reading" | "writing" | "listener" | "cstr" | "signal" | "rand.repeatable" => Shape::Opaque,
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),

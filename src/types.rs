@@ -159,7 +159,7 @@ const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.writes", &["conn", "writing"], "only a `conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net"), ("repeatable", "rand")];
+const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net"), ("rand.repeatable", "rand")];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -337,6 +337,11 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
     for (name, heads) in interfaces() {
         w.interfaces.insert(name.text.clone(), Vec::new());
         w.methods.insert(name.text.clone(), heads.iter().map(|h| h.name.text.clone()).collect());
+    }
+    for name in file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(&t.name) } else { None }) {
+        if let Some((_, own)) = name.text.rsplit_once('.') {
+            diags.push(Diag::new("E0002", name.at, format!("only a type of the library has its module in front; call it `{own}`")));
+        }
     }
     w.declare(file, &mut diags);
     for path in &file.imports {
@@ -756,6 +761,10 @@ impl World {
                     let word = Span { end: t.at.start + name.len(), ..t.at };
                     let mut d = Diag::new("E0101", word, format!("there is no type `{name}`"));
                     d.habit(&name);
+                    // One of the library is written with its module.
+                    if let Some(whole) = self.types.keys().find(|t| t.split_once('.').is_some_and(|(_, own)| own == name)) {
+                        d.fix(Fixer::Mechanical, format!("write `{whole}`"), vec![Edit::before(t.at, whole.strip_suffix(name.as_str()).unwrap())]);
+                    }
                     diags.push(d);
                     return Ty::Never;
                 };

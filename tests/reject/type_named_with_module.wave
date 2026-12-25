@@ -1,0 +1,2 @@
+// E0002 only the library has types with a module in front
+type dice.pair = struct { a: i64, b: i64 }

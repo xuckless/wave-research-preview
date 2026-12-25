@@ -37,7 +37,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("reading", &["net"]),
     ("writing", &["net"]),
     ("listener", &["net"]),
-    ("repeatable", &["rand"]),
+    ("rand.repeatable", &["rand"]),
 ];
 /// These hold types and need no import.
 const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic"];
@@ -2037,6 +2037,16 @@ impl Cx<'_> {
                     }
                     return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
                         Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
+                        // Where the library has a function and a type of one name, the function is what makes one.
+                        None if matches!(self.w.types.get(&format!("{m}.{}", name.text)), Some(TypeInfo { shape: ShapeTy::Struct(_), .. })) => {
+                            match self.constructor(None, &format!("{m}.{}", name.text), want, at) {
+                                Err(bad) => bad,
+                                Ok(made) => {
+                                    let (sig, make) = made.expect("the type is there");
+                                    self.through(&sig, make, types, args, None, want, at, marks)
+                                }
+                            }
+                        }
                         None => {
                             let e = self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text));
                             let d = self.diags.last_mut().unwrap();

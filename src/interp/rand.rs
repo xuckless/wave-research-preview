@@ -94,7 +94,7 @@ impl Interp<'_> {
             };
             return given.map_or_else(|| self.trap(at, "the system has no random numbers".into()), Ok);
         }
-        let Value::Numbers(mut numbers) = self.own(args[0].clone()) else { unreachable!("a `repeatable`") };
+        let Value::Numbers(mut numbers) = self.own(args[0].clone()) else { unreachable!("a `rand.repeatable`") };
         let mut pick = |count| below(count, || Some(numbers.next())).expect("they never end");
         let out = match name {
             "range" => {

@@ -38,7 +38,7 @@ pub enum Value {
     Signal(usize),
     /// A place in `Interp::atomics`.
     Atomic(usize),
-    /// A `repeatable`.
+    /// A `rand.repeatable`.
     Numbers(rand::Numbers),
     End(End),
     /// Also arrays, stores and blobs. A box is not seen here at all.
@@ -1473,7 +1473,7 @@ impl<'a> Interp<'a> {
             Value::File(_) => ["file", "temp_file", "reading", "writing", "listener"].contains(&name),
             Value::Signal(_) => name == "signal",
             Value::Atomic(_) => name == "atomic",
-            Value::Numbers(_) => name == "repeatable",
+            Value::Numbers(_) => name == "rand.repeatable",
             Value::End(end) => end.name() == name,
             Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),
             Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,
