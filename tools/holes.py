@@ -6,13 +6,19 @@ Usage: holes.py [SECONDS] [SEED]
 The interpreter stops with "internal error" when it meets a reference that the checker should have refused. Every
 program also watches itself: what is lent to be read is compared with a copy taken when it was bound, each linear value
 is counted in and out, and so is each `access fn` that was opened. A false assertion is therefore a hole in the checker.
+
+Every fourth program has nurseries. Nothing runs those yet, so `tasks.py` plays through the ones that pass every check.
 """
 import os, random, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import tasks
+
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = 4
+# How often a program with tasks is played through.
+RUNS = 200
 
 LIBRARY = """
 type tok = linear struct { n: i64 }
@@ -488,29 +494,34 @@ STATEMENTS = {
 
 
 def attempt(seed, folder):
-    source = Writer(seed).program()
+    model = tasks.Program(seed) if seed % 4 == 3 else None
+    source = model.text if model else Writer(seed).program()
     path = Path(folder) / f"{seed}.wave"
     path.write_text(source)
     out = subprocess.run([WAVE, "check", path], capture_output=True, text=True, timeout=60)
     text = out.stdout + out.stderr
     hole = "internal error" in text or "panicked" in text or "assertion is false" in text
+    errors = [l.split(": ", 1)[1].split()[0] for l in text.split("\n") if ": E" in l]
+    passed = bool(model) and errors == ["E0001"]
+    if passed and (wrong := model.broken(RUNS)):
+        hole, text = True, wrong
     if not hole:
         path.unlink()
-    errors = [l.split(": ", 1)[1].split()[0] for l in text.split("\n") if ": E" in l]
-    return seed, hole, out.returncode == 0, errors, text
+    return seed, hole, out.returncode == 0, passed, errors, text
 
 
 def main():
     seconds, seed = (int(a) for a in (sys.argv[1:] + ["50", "0"][len(sys.argv) - 1:]))
     folder = tempfile.mkdtemp(prefix="wave-holes-")
     end = time.time() + seconds
-    tried = accepted = ran = 0
+    tried = accepted = ran = played = 0
     codes, holes = {}, []
     with ThreadPoolExecutor(JOBS) as pool:
         while time.time() < end:
-            for s, hole, ok, errors, text in pool.map(lambda s: attempt(s, folder), range(seed, seed + 200)):
+            for s, hole, ok, passed, errors, text in pool.map(lambda s: attempt(s, folder), range(seed, seed + 200)):
                 tried += 1
                 accepted += ok
+                played += passed
                 # A trap that the program earned, such as an index past the end, comes after the checks.
                 ran += ok or errors == ["E0613"]
                 for code in set(errors):
@@ -518,7 +529,7 @@ def main():
                 if hole:
                     holes.append((s, text))
             seed += 200
-    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap; {len(holes)} holes")
+    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks accepted and played through; {len(holes)} holes")
     print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
     for s, text in holes[:5]:
         print(f"--- {folder}/{s}.wave\n{text.strip()[:800]}")

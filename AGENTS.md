@@ -13,7 +13,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
-| `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker |
+| `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `proofs/` | Lean proofs of the core rules |
