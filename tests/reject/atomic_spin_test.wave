@@ -1,0 +1,5 @@
+// E0709 a test may hang as well
+test "swap" {
+    let taken = atomic.new(false)
+    while swap(taken, true) { _ = min(1, 2) }
+}

@@ -9,6 +9,8 @@ use crate::types::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod atomics;
+
 /// Where `f(x)` is looked up, by the type of `x`. The file's own functions and `core` come on top.
 const NAMESPACES: &[(&str, &[&str])] = &[
     ("string", &["string", "str"]),
@@ -27,6 +29,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("receiver", &["channel"]),
     ("channel.slot", &["channel"]),
     ("signal", &["signal"]),
+    ("atomic", &["atomic"]),
     ("file", &["fs"]),
     ("temp_file", &["fs"]),
     ("conn", &["net"]),
@@ -35,7 +38,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("listener", &["net"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic"];
 
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
@@ -416,13 +419,17 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         cx.say("E0703", at, "this can lead back to the function it is in, so the size of its frame is not known".into()).put(at, "box ", "write `await box`");
     }
     for (i, at) in endless_openings(&p) {
-        cx.def = p.fns.get(i).map_or_else(|| format!("test \"{}\"", p.tests[i - p.fns.len()].0), |f| f.name.clone());
+        cx.def = body_name(&p, i);
         cx.say("E0703", at, "the block waits while this is open, and this opens itself again, so the size of its frame is not known".into()).hint("collect what it gives in a `vec` first and wait after that, or let it need `suspend` and open itself with `await box`");
     }
     let types = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((t.name.text.clone(), t.name.at)) } else { None });
     for step in growth::endless(w, &p, types) {
         cx.def = step.owner().into();
         cx.say("E0126", step.at, step.why()).hint("each of them would need code of its own, without end; go round with types that stay the same");
+    }
+    for (i, at) in atomics::spins(&p) {
+        cx.def = body_name(&p, i);
+        cx.say("E0709", at, "this loop only looks at an atomic again and again, and may keep its thread for ever".into()).hint("let whoever changes it `notify` a `signal` or send through a channel, and `await` that");
     }
     for d in cx.diags.iter_mut().filter(|d| ["E0602", "E0607"].contains(&d.code)) {
         let note = "mark the clause `audit`: then it runs in `check` and tests only";
@@ -434,6 +441,11 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     p.tasks = has_tasks(w, &p);
     p.io = p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     (p, cx.diags)
+}
+
+/// The definition that `bodies` gives in this place.
+fn body_name(p: &Program, i: usize) -> String {
+    p.fns.get(i).map_or_else(|| format!("test \"{}\"", p.tests[i - p.fns.len()].0), |f| f.name.clone())
 }
 
 /// The modules whose functions stand on the runtime of tasks.
@@ -458,7 +470,7 @@ fn has_tasks(w: &World, p: &Program) -> bool {
         ExKind::Call { callee: Callee::Fn(module, ..), .. } => ON_TASKS.contains(&module.as_str()),
         _ => false,
     };
-    locals.any(|l| w.holds_shared(&l.ty)) || bodies(p).any(|b| b.exprs().into_iter().any(starts))
+    locals.any(|l| w.on_tasks(&l.ty)) || bodies(p).any(|b| b.exprs().into_iter().any(starts))
 }
 
 /// The start of the plain `requires` or `ensures` around `at`.
@@ -2106,6 +2118,10 @@ impl Cx<'_> {
             Some(Ty::Named(t, _)) => {
                 let spaces = NAMESPACES.iter().find(|s| s.0 == t).map_or(&[][..], |s| s.1);
                 let hit = spaces.iter().find_map(|m| Some((self.w.fns.get(&(m.to_string(), n.clone()))?.clone(), Make::Fn(m.to_string()))));
+                // `max` of an `atomic` is another one than that of two numbers, which takes no `atomic`.
+                if hit.is_some() {
+                    found.retain(|f| !matches!(&f.1, Make::Fn(m) if m == "core"));
+                }
                 found.extend(hit);
                 // The text it is given has to be empty, so only `"{x}"` calls a `show`.
                 for (i, _) in self.w.impls.iter().filter(|i| i.1 == *t && i.0 != "show") {

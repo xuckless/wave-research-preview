@@ -183,9 +183,11 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0706", "reject/nursery_gives_linear", "explain/E0706",
         "A nursery may still fail after its block has its value, and that value is dropped then. So what must be used up stays inside, or in a variable from outside.";
     "E0707", "reject/signal_const", "explain/E0707",
-        "A `sender`, a `receiver` and a `signal` change while they are only lent. So none is in a constant, where everyone would share it, and no clause hands one to a function, since a clause may be left out.";
+        "A `sender`, a `receiver`, a `signal` and an `atomic` change while they are only lent. So none is in a constant, where everyone would share it, and no clause hands one to a function, since a clause may be left out.";
     "E0708", "reject/task_changes_in_loop", "explain/E0708",
         "The tasks of all rounds run at the same time, so none of them may change a variable from outside the loop. They send what they find through a channel, or one task does the whole loop.";
+    "E0709", "reject/atomic_spin", "explain/E0709",
+        "A `while` that only looks at an atomic until somebody changes it keeps its thread, and may hang for ever. So does one that tries the same `cas` or `swap` again and again. Wait with a `signal` or a channel.";
     "E0801", "reject/c_struct", "explain/E0801",
         "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option[cptr[db]]`.";
     "E0802", "reject/c_no_length", "explain/E0802",

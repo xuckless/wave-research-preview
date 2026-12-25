@@ -1,0 +1,4 @@
+// E0709 whoever sets it may never run, and this keeps the thread
+fn wait_for(ready: atomic[bool]) needs { par } {
+    while not load(ready) { }
+}

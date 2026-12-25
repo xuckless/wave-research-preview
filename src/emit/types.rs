@@ -133,6 +133,7 @@ impl<'a> Emit<'a> {
             "$ref" | "cptr" => Shape::Ref(args[0].clone()),
             "$out" => Shape::Out(args[0].clone(), args[1].clone()),
             "two" => Shape::Two(args[0].clone()),
+            "atomic" => Shape::Struct(vec![("value".into(), args[0].clone())]),
             "map" => Shape::Map(args[0].clone(), args[1].clone()),
             "pool" => Shape::Pool(args[0].clone()),
             "one_of" => Shape::OneOf(args.clone()),
@@ -271,7 +272,9 @@ impl<'a> Emit<'a> {
             }
             Shape::Struct(fields) => {
                 let fields: String = fields.iter().map(|(n, t)| self.part(t, &format!("f_{n}"))).collect();
-                format!("struct {name} {{ {} }};\n", if fields.is_empty() { "char none;" } else { &fields })
+                let more = if ty.is("padded") { " char room[PADDED - 1];" } else { "" };
+                let locks = if ty.is("atomic") { format!("NO_LOCK({name})\n") } else { String::new() };
+                format!("struct {name} {{ {}{more} }};\n{locks}", if fields.is_empty() { "char none;" } else { &fields })
             }
             Shape::Enum(variants) => {
                 let mut parts = String::new();

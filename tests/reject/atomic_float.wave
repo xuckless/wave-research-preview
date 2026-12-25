@@ -1,0 +1,2 @@
+// E0113 no chip adds fractions in one step
+fn f(a: atomic[f64]) -> f64 needs { par } { load(a) }

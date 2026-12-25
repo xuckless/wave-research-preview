@@ -1,0 +1,2 @@
+// E0707 there are no global variables, and this would be one
+const hits: atomic[i64] = atomic.new(0)

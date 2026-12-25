@@ -34,6 +34,8 @@ pub enum Value {
     Handle(usize, u32),
     File(usize),
     Signal(usize),
+    /// A place in `Interp::atomics`.
+    Atomic(usize),
     End(End),
     /// Also arrays, stores and blobs. A box is not seen here at all.
     List(Vec<Value>),
@@ -191,6 +193,8 @@ pub struct Interp<'a> {
     files: Files,
     open: Vec<Open>,
     tasks: Tasks<'a>,
+    /// What each `atomic` holds.
+    atomics: Vec<Value>,
     /// Whether the program uses tasks or channels. Then it matters when a value ends, and not only that it does.
     shares: bool,
 }
@@ -208,7 +212,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], tasks: Tasks::default(), shares: p.tasks }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks }
     }
 
     /// Runs `main` and returns the exit code.
@@ -1130,7 +1134,7 @@ impl<'a> Interp<'a> {
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
                 Value::OneOf(_, v) => self.show(v),
-                Value::File(_) | Value::Signal(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+                Value::File(_) | Value::Signal(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
@@ -1454,6 +1458,7 @@ impl<'a> Interp<'a> {
             Value::Handle(..) => name == "handle",
             Value::File(_) => ["file", "temp_file", "reading", "writing", "listener"].contains(&name),
             Value::Signal(_) => name == "signal",
+            Value::Atomic(_) => name == "atomic",
             Value::End(end) => end.name() == name,
             Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),
             Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,

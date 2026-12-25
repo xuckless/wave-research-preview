@@ -663,12 +663,12 @@ Only these can change through a read reference.
 
 ### Atomics
 
-`atomic[t]` holds a `bool`, an integer or an id. It offers `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and` and `cas(a, expected, new)`, which returns the value it found.
+`atomic[t]` holds a `bool`, an integer or an id. It offers `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and` and `cas(a, expected, new)`, which returns the value it found. The others that change it return what was there before, except `store`. `add` and `max` are for numbers, and `bit_or` and `bit_and` for numbers and `bool`. `add` traps when the sum does not fit, as `+` does; another thread may see the wrapped number in the moment before the program stops.
 
 - **One memory order.** Every atomic operation is sequentially consistent. There is no `relaxed` or `acquire` to choose. Ordinary data cannot race, so every real run matches some interleaving of whole steps, and the simulated runtime can switch between the items of a `par for` at each atomic to search for bad ones. Weaker orders would break that, so only the runtime uses them. The price is an uncontended add at 3.8 ns where a relaxed one takes 2.0 ns; loads and stores measured the same.
 - **Only what the chip can do.** An atomic the target cannot perform without a hidden lock is a compile error. Small microcontrollers have no `cas`.
-- **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. `facts` warns about an array of unpadded atomics used from `par`.
-- **No spinning.** Wait with a `signal` or a channel. A loop that only re-reads an atomic is an error, since it can hang its thread.
+- **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. It is a struct with one field: `padded(value: atomic.new(0))`, and `add(hits.value, 1)`. `facts` warns about an array of unpadded atomics used from `par`.
+- **No spinning.** Wait with a `signal` or a channel. A `while` that only re-reads an atomic is an error, since it can hang its thread. So is one that repeats a `store`, `swap`, `max`, `bit_or`, `bit_and` or `cas` with the same values, which is a lock made by hand. A `cas` that tries again with what it has just read is fine, and so is a loop that counts its rounds.
 
 | Apple M2 Pro | Cost of one add |
 |---|---|
@@ -1285,7 +1285,8 @@ const usage: str = r##"usage: raw FILE
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
-| `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
+| `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
+| `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |

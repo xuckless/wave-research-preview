@@ -1,0 +1,22 @@
+// Waits for a signal, and looks at the atomic each time it is woken. A `cas` that failed tries again with what it found.
+import signal
+
+fn wait_for(ready: atomic[bool], changed: signal) needs { par, suspend } {
+    while not load(ready) { await wait(changed) }
+}
+
+fn double(n: atomic[i64]) needs { par } {
+    while true {
+        let seen = load(n)
+        if cas(n, seen, seen * 2) == seen { break }
+    }
+}
+
+test "both" {
+    let ready = atomic.new(true)
+    let changed = signal.new()
+    await wait_for(ready, changed)
+    let n = atomic.new(21)
+    double(n)
+    assert load(n) == 42
+}

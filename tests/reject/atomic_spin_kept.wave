@@ -1,0 +1,6 @@
+// E0709 what it found is only looked at again
+fn wait_for(state: atomic[i64]) -> i64 needs { par } {
+    var seen = load(state)
+    while seen == 0 { seen = load(state) }
+    seen
+}

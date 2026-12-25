@@ -91,7 +91,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("items", 1, Builtin::Is(Class::View)),
     ("two", 1, Builtin::Is(Class::View)),
     ("view", 1, Builtin::Is(Class::View)),
-    ("atomic", 1, Builtin::Later),
+    ("atomic", 1, Builtin::Is(Class::Owned)),
     ("signal", 0, Builtin::Is(Class::Owned)),
     // The library's `channel` holds one of each. What is still in a channel belongs to its receiver.
     ("sender", 1, Builtin::Is(Class::Owned)),
@@ -116,8 +116,9 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("cstr", 0, Builtin::Is(Class::View)),
 ];
 
-/// What can change through a read reference, and whether `copy` makes another one of it.
-const SHARED: &[(&str, bool)] = &[("sender", true), ("receiver", false), ("signal", false)];
+/// What can change through a read reference, whether `copy` makes another one of it, and whether it needs the runtime of
+/// tasks.
+const SHARED: &[(&str, bool, bool)] = &[("sender", true, true), ("receiver", false, true), ("signal", false, true), ("atomic", false, false)];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
 const OPENED: &[(&str, &str)] = &[("channel", "reserve")];
@@ -149,7 +150,8 @@ const EFFECTS: &[(&str, Has)] = &[
 const LATER_MODULES: &[&str] = &["rand", "env", "proc", "board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
-const BOUNDS: &[&str] = &["any", "int", "number"];
+/// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
+const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
 const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.socket", &["conn", "listener"], "only a whole `conn` or a `listener` has it"),
@@ -550,8 +552,8 @@ impl World {
         self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("file"))).collect()))
     }
 
-    /// What in `ty` can change through a read reference, and whether `copy` makes another one of it.
-    fn shared(&self, ty: &Ty) -> Vec<&'static (&'static str, bool)> {
+    /// The rows of `SHARED` for what is in `ty`.
+    fn shared(&self, ty: &Ty) -> Vec<&'static (&'static str, bool, bool)> {
         let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
         while let Some(ty) = todo.pop() {
             let Ty::Named(name, args) = ty else { continue };
@@ -566,6 +568,11 @@ impl World {
 
     pub fn holds_shared(&self, ty: &Ty) -> bool {
         !self.shared(ty).is_empty()
+    }
+
+    /// Whether it holds what the runtime of tasks looks after.
+    pub fn on_tasks(&self, ty: &Ty) -> bool {
+        self.shared(ty).iter().any(|s| s.2)
     }
 
     /// Whether there may be a second one. A type parameter without `any` stands only for such types.
@@ -758,6 +765,13 @@ impl World {
                 }
                 for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "two", "view"].contains(&name.as_str())) {
                     diags.push(Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument")));
+                }
+                if let Some(a) = args.first().filter(|a| name == "atomic" && !self.meets(a, "atomic.value", generics)) {
+                    let mut d = Diag::new("E0113", t.at, format!("an `atomic` holds a `bool`, a whole number or an id, and not a `{a}`"));
+                    if let Ty::Param(p) = a {
+                        d.hint(format!("write `[{p}: atomic.value]`"));
+                    }
+                    diags.push(d);
                 }
                 Ty::Named(name, args)
             }
@@ -1051,6 +1065,8 @@ impl World {
             "any" => true,
             "number" => is_number(ty),
             "int" => false,
+            "atomic.value" => name == "bool" || int_range(ty).is_some() || matches!(self.types.get(name), Some(TypeInfo { shape: ShapeTy::Id, .. })),
+            "atomic.bits" => name == "bool" || int_range(ty).is_some(),
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",

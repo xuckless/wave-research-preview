@@ -1,0 +1,2 @@
+// E0113 `t` may be anything, also what no atomic can hold
+fn f[t](a: atomic[t]) needs {} { }

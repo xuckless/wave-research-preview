@@ -238,6 +238,29 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("clock", "now") => whole(cx.now()),
+        ("atomic", "new") => {
+            cx.atomics.push(own(cx, 0));
+            Value::Atomic(cx.atomics.len() - 1)
+        }
+        ("atomic", _) => {
+            let Value::Atomic(i) = own(cx, 0) else { unreachable!("an atomic was asked for") };
+            let given: Vec<Value> = (1..args.len()).map(|k| own(cx, k)).collect();
+            let found = cx.atomics[i].clone();
+            let new = match name {
+                "load" => None,
+                "store" | "swap" => Some(given[0].clone()),
+                "add" => Some(cx.binary(BinOp::Add, &found, &given[0], at)?),
+                "bit_or" => Some(cx.binary(BinOp::BitOr, &found, &given[0], at)?),
+                "bit_and" => Some(cx.binary(BinOp::BitAnd, &found, &given[0], at)?),
+                "max" => cx.order(&found, &given[0]).is_lt().then(|| given[0].clone()),
+                "cas" => cx.order(&found, &given[0]).is_eq().then(|| given[1].clone()),
+                _ => unreachable!("`atomic.{name}` is not in std.wave"),
+            };
+            if let Some(new) = new {
+                cx.atomics[i] = new;
+            }
+            if name == "store" { Value::Unit } else { found }
+        }
         ("signal", "new") => cx.signal(),
         ("signal", "notify" | "wait") => {
             let Value::Signal(s) = own(cx, 0) else { unreachable!("a signal was asked for") };

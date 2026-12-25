@@ -13,6 +13,8 @@ type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnec
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
 type channel[t: any] = struct { pub tx: sender[t], pub rx: receiver[t] }
+// Wide enough that no two of them share a line of any cache.
+type padded[t: any] = struct { pub value: t }
 type closed = enum { closed } derives eq, show
 type timed_out = enum { timed_out } derives eq, show
 
@@ -163,6 +165,21 @@ interface channel {
     fn recv[t: any](rx: receiver[t]) -> option[t] needs { suspend }
     // Closes the channel, waits for the room that is still reserved, and hands over what is left.
     fn drain[t: any](c: move receiver[t], f: fn(move t)) needs { suspend, await f }
+}
+// Each is one step that no other thread sees half of, and all threads see all of them in one order.
+interface atomic {
+    fn new[t: atomic.value](x: t) -> atomic[t] needs {}
+    fn load[t: atomic.value](a: atomic[t]) -> t needs { par }
+    fn store[t: atomic.value](a: atomic[t], x: t) needs { par }
+    // These give back what was there before.
+    fn swap[t: atomic.value](a: atomic[t], x: t) -> t needs { par }
+    // Traps when the sum does not fit, as `+` does.
+    fn add[t: atomic.value + number](a: atomic[t], x: t) -> t needs { par }
+    fn max[t: atomic.value + number](a: atomic[t], x: t) -> t needs { par }
+    fn bit_or[t: atomic.value + atomic.bits](a: atomic[t], x: t) -> t needs { par }
+    fn bit_and[t: atomic.value + atomic.bits](a: atomic[t], x: t) -> t needs { par }
+    // Puts `new` there if it finds `expected`.
+    fn cas[t: atomic.value](a: atomic[t], expected: t, new: t) -> t needs { par }
 }
 interface signal {
     fn new() -> signal needs {}

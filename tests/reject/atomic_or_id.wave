@@ -1,0 +1,3 @@
+// E0113 an id has no bits that mean anything
+type job = id
+fn f(a: atomic[job], b: job) needs { par } { _ = bit_or(a, b) }

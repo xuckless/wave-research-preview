@@ -1,0 +1,5 @@
+// E0709 the look is in a function, and so is the loop's only step
+fn is_set(ready: atomic[bool]) -> bool needs { par } { load(ready) }
+fn wait_for(ready: atomic[bool]) needs { par } {
+    while true { if is_set(ready) { break } }
+}

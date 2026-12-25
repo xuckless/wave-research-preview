@@ -1788,7 +1788,7 @@ impl<'a> Emit<'a> {
                 Some(self.variant_of(ty, *i, &parts))
             }
             Value::Fn(name) => self.named(name, ty).filter(|_| matches!(ty, Ty::Fn(f) if f.pointer)),
-            Value::OneOf(..) | Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::End(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+            Value::OneOf(..) | Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::Atomic(_) | Value::End(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
             | Value::Nothing | Value::Closure(..) => None,
         }
     }

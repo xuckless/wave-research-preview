@@ -1,0 +1,2 @@
+// E0204 two copies would count apart
+fn f(a: atomic[i64]) -> atomic[i64] needs {} { copy a }

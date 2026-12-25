@@ -1,0 +1,8 @@
+// E0709 a lock made of a `cas` waits in the same way: what it wants to find is the same each time
+fn take(taken: atomic[bool]) needs { par } {
+    while cas(taken, false, true) { }
+}
+test "one" {
+    let taken = atomic.new(false)
+    take(taken)
+}

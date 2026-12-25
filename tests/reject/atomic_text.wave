@@ -1,0 +1,2 @@
+// E0113 a text is more than one step can change
+type t = struct { a: atomic[string] }

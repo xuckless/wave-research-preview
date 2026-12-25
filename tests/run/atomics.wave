@@ -1,0 +1,87 @@
+// What each operation of an atomic does and gives back. That they are single steps is for `par for` to show.
+type state = struct { ready: atomic[bool], last: atomic[job], hits: padded[atomic[u64]], misses: padded[atomic[u64]] }
+
+type job = id
+
+fn state_new(first: job) -> state needs {} {
+    state(ready: atomic.new(false), last: atomic.new(first), hits: padded(value: atomic.new(0)), misses: padded(value: atomic.new(0)))
+}
+
+fn bump(a: atomic[i64]) -> i64 needs { par } { add(a, 1) }
+
+// For whatever an atomic can hold.
+fn take_over[t: atomic.value](a: atomic[t], x: t) -> t needs { par } {
+    let before = load(a)
+    store(a, x)
+    before
+}
+
+// Doubles in one step, however many try at once.
+fn double(a: atomic[u32]) -> u32 needs { par } {
+    while true {
+        let seen = load(a)
+        if cas(a, seen, seen * 2) == seen { return seen * 2 }
+    }
+}
+
+test "whole numbers" {
+    let a = atomic.new(5)
+    assert load(a) == 5
+    store(a, 7)
+    assert swap(a, 9) == 7
+    assert add(a, -10) == 9
+    assert load(a) == -1
+    assert max(a, 4) == -1
+    assert max(a, 3) == 4
+    assert load(a) == 4
+    assert bump(a) == 4
+    assert cas(a, 4, 100) == 5
+    assert load(a) == 5
+    assert cas(a, 5, 100) == 5
+    assert load(a) == 100
+}
+
+test "small and unsigned ones" {
+    let a = atomic.new[u8](250)
+    assert add(a, 5) == 250
+    assert max(a, 3) == 255
+    assert bit_and(a, 15) == 255
+    assert bit_or(a, 128) == 15
+    assert load(a) == 143
+    let b = atomic.new[i16](-3)
+    assert max(b, -7) == -3
+    assert bit_and(b, 255) == -3
+    assert load(b) == 253
+    let c = atomic.new[u64](18446744073709551615)
+    assert max(c, 1) == 18446744073709551615
+    let d = atomic.new[u32](3)
+    assert double(d) == 6
+}
+
+test "truth values" {
+    let a = atomic.new(false)
+    assert not bit_or(a, false)
+    assert not bit_or(a, true)
+    assert bit_and(a, true)
+    assert bit_and(a, false)
+    assert not swap(a, true)
+    assert cas(a, true, false)
+    assert not load(a)
+}
+
+test "ids, and in a struct" {
+    var jobs = store.new[job, i64]()
+    let first = add(mut jobs, 1)
+    let second = add(mut jobs, 2)
+    let s = state_new(first)
+    assert take_over(s.last, second) == first
+    assert load(s.last) == second
+    store(s.ready, true)
+    _ = add(s.hits.value, 2)
+    _ = add(s.misses.value, 3)
+    assert load(s.ready) and load(s.hits.value) == 2 and load(s.misses.value) == 3
+    // Whoever has it for himself changes it like anything else.
+    var again = move s
+    again.hits = padded(value: atomic.new(8))
+    assert load(again.hits.value) == 8
+}

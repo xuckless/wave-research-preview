@@ -1,0 +1,4 @@
+// E0502 a clause may be left out, so it changes nothing
+fn f(a: atomic[i64]) needs { par }
+    requires add(a, 1) == 0
+{ }

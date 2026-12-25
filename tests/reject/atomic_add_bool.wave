@@ -1,0 +1,5 @@
+// E0113 truth values are not added
+test "add" {
+    let a = atomic.new(false)
+    _ = add(a, true)
+}

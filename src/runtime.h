@@ -187,6 +187,15 @@ __attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(
   wave_drops.depth--;
 }
 
+// ---- atomics
+
+/// Lines of a cache are this wide or half of it. A struct that ends in PADDED - 1 unused bytes shares none with the next.
+enum { PADDED = 128 };
+/// The bits of a truth value, which C has no operation on.
+#define WAVE_BITS(p) _Generic((p), bool *: (uint8_t *)(p), default: (p))
+/// An atomic that this chip only has with a lock inside would hide that lock.
+#define NO_LOCK(A) _Static_assert(__atomic_always_lock_free(sizeof(struct A), 0), "this chip has no such atomic without a lock");
+
 // ---- numbers
 
 #define WAVE_FIT(N, T) \
