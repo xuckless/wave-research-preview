@@ -2,6 +2,8 @@
 name = "wave"
 version = "0.3.0"
 edition = "2024"
+# Those in Rust are callers of a library in Wave, built as `examples/tally.wave` says.
+autoexamples = false
 description = "Checker, interpreter and C backend for the Wave language, version 0.3"
 license = "MIT"
 publish = false

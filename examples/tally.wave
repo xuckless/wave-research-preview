@@ -1,0 +1,70 @@
+// A library for C and for whatever can call C. It counts the words of the texts that it is given, as `tally.c` and
+// `tally.rs` do:
+//
+//   wave build --lib tally.wave
+//   clang tally.c libtally.a -lm -o tally_c
+//   rustc tally.rs -C link-arg=libtally.a -o tally_rs
+
+type tally_err = copy enum { not_text, no_word, no_room } derives eq
+
+type counter = struct { counts: map[string, i64] }
+
+/// How often a word was there, and how many bytes it has.
+type found = extern struct { count: i64, len: i64 }
+
+pub extern fn new() -> box[counter] needs { alloc } { box counter(counts: map.new[string, i64]()) }
+
+/// Counts the words of one more text, and says how many there are in it.
+pub extern fn add(c: mut counter, text: slice[u8]) -> i64 fails tally_err
+    needs { alloc }
+    changes c
+{
+    let whole = match string.from_bytes(text) {
+        some(s) => s,
+        none => fail not_text,
+    }
+    var n = 0
+    for w in words(whole) {
+        with mut count = entry(mut c.counts, w, 0) { count += 1 }
+        n += 1
+    }
+    n
+}
+
+/// Copies the word that was there most often into `to`. Of several it is the one that comes first in the alphabet.
+pub extern fn most(c: counter, to: mut slice[u8], best: mut found) fails tally_err
+    needs { alloc }
+    changes to, best
+{
+    var word = ""
+    var count = 0
+    for w, n in c.counts {
+        if n > count or (n == count and w < word) {
+            word = copy w
+            count = n
+        }
+    }
+    if count == 0 { fail no_word }
+    if len(word) > len(to) { fail no_room }
+    for i in 0..len(word) { to[i] = bytes(word)[i] }
+    best = found(count: count, len: len(word))
+}
+
+test "the first of two that are there as often" {
+    var c = new()
+    assert (catch add(mut c, bytes("b a c b a"))) == ok(5)
+    var best = found(count: 0, len: 0)
+    var word = array.filled[u8, 4](0)
+    most(c, mut word[0..4], mut best) catch _ { }
+    assert best.count == 2 and best.len == 1 and word[0] == 'a'
+}
+
+test "what goes wrong" {
+    var c = new()
+    var best = found(count: 0, len: 0)
+    var word = array.filled[u8, 4](0)
+    assert (catch most(c, mut word[0..4], mut best)) == err(no_word)
+    assert (catch add(mut c, [255])) == err(not_text)
+    assert (catch add(mut c, bytes("longer"))) == ok(1)
+    assert (catch most(c, mut word[0..4], mut best)) == err(no_room)
+}

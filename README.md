@@ -26,8 +26,9 @@ network, no clock.
 
 This is an early experiment, not something to build on. The checker, the interpreter and the C backend cover the language up
 to version 0.3: everything that runs on one thread, tasks that wait for each other, for files, for the network and for other
-programs, and loops that use every core. It is tried on macOS with Apple Silicon and on Linux with x86-64. A program can have
-several files; there are no packages yet. The network has no encryption. The syntax will change.
+programs, and loops that use every core. Of 0.4 it has programs of several files, and libraries that C can call. It is tried
+on macOS with Apple Silicon and on Linux with x86-64. There are no packages yet. The network has no encryption. The syntax will
+change.
 
 The first real program is [`examples/jq.wave`](examples/jq.wave), a JSON query tool in the style of `jq`. On one 40 MB file it
 was faster than `jq` 1.7.1 on all five queries timed, and slower than Node, whose parser is hand-tuned native code, on four of them. It covers a small part of what `jq`
@@ -56,6 +57,19 @@ cargo test
 
 You are welcome to experiment with it, break it and open issues. The most useful report is a program that the checker accepts
 and should not, or refuses and should not.
+
+## Call it from C, Rust or another language
+
+Mark a function with `pub extern fn`, and build the file as a library:
+
+```sh
+cargo run -- build --lib examples/tally.wave -o tally      # libtally.a, a shared library, and tally.h
+clang -I . examples/tally.c libtally.a -lm -o tally_c      # and ./tally_c "a b" "b c"
+rustc examples/tally.rs -C link-arg=libtally.a -o tally_rs
+```
+
+Whatever can call C can call the library. It needs no start, installs no signal handlers, and may be called from any thread.
+[`examples/tally.wave`](examples/tally.wave) shows how a function takes a list, fails, and gives C something to keep.
 
 ## Read more
 
