@@ -29,8 +29,10 @@ STACKS = {"no helper": 1, "two helpers": 3}
 DRIVERS = {"second driver fails": 1, "fourth driver fails": 3}
 # One that sent a note to a thread before it rings, and looks once more whether it has to when the program is ending.
 SLOW = "slow to ring"
-CHECKS = {**SANITIZERS, SLOW: SANITIZERS["address,undefined"], "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+# A thread takes a while until it can be given anything.
+LATE = "slow to start"
+CHECKS = {**SANITIZERS, **dict.fromkeys([SLOW, LATE], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
@@ -77,6 +79,7 @@ def built(folder, name, how, mistake=None):
     text = open(out + ".c").read()
     few = [("the stacks", "  return stack == MAP_FAILED", f"  static int given;\n  return given++ >= {STACKS[how]} || stack == MAP_FAILED")] if how in STACKS else []
     few += [("the drivers", "  x->io.driver = ratev_driver_open(256);", f"  static _Atomic int given;\n  x->io.driver = given++ >= {DRIVERS[how]} ? -EMFILE : ratev_driver_open(256);")] if how in DRIVERS else []
+    few += [("the start", "  task *t = wave_tasks_open(&g->x, REAL, 0);", "  usleep(2000);\n  task *t = wave_tasks_open(&g->x, REAL, 0);")] if how == LATE else []
     if how == SLOW:
         ring = text[text.index(MEET[2]):text.index("}\n/// Does what the notes say")]
         again = f"  if (to->number && wave_here && wave_here->number > to->number) {{\n    for (int k = 0; k < 200 && !ends; k++) usleep(1000);\n    usleep(5000);\n  }}\n{MEET[2]}\n  (void)asleep;\n"
@@ -162,7 +165,7 @@ MISTAKES = [
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
     ("a thread with tasks keeps the room for boxes that wait", "    wave_tasks_close(&g->x);\n  }\n  wave_thread_over();", "    wave_tasks_close(&g->x);\n  }\n  wave_line_over();", "address,undefined", "tasks/par_across"),
     ("a thread without a driver is counted", "    if (!runs || atomic_load(&g->start) == REFUSED_DRIVER) {", "    if (!runs) {", "fourth driver fails", "tasks/par_across"),
-    ("a thread is given work before it is ready", "    while (runs && atomic_load(&g->start) == STARTS) sched_yield();\n", "", "address,undefined", "tasks/par_across"),
+    ("a thread is given work before it is ready", "    while (runs && atomic_load(&g->start) == STARTS) sched_yield();\n", "", LATE, "tasks/par_inner"),
     ("the threads leave no files for the program", "(int)WAVE_LEAST(most, wave_files(FOR_THREADS))", "most", "address,undefined", "tasks/par_files"),
     ("a cancelled read ends before its helper", "  if (!wave_call_end((wave_call *)w)) return;", "  wave_call_end((wave_call *)w);", "address,undefined", "tasks/cut_reads"),
     ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
