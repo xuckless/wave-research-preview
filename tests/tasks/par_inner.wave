@@ -1,0 +1,12 @@
+// Loops within the items of a loop. Each item naps first, so that other threads get some, and serve the loops of others.
+import clock
+import term
+
+fn main() needs { par, suspend, alloc, io } {
+    let sum = atomic.new(0)
+    await par for i in 0..2 {
+        await clock.sleep(ms(1))
+        await par for j in 0..8 { _ = add(sum, i * 8 + j) }
+    }
+    term.print("{load(sum)}")
+}

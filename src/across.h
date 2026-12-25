@@ -234,9 +234,10 @@ static int wave_threads_for(int64_t count, int *all) {
 /// The main task has ended, so every loop is over, and what still lies in an inbox are offers that were withdrawn.
 static void wave_threads_close(void) {
   for (int i = 1; i < wave_threads.count; i++) wave_send(wave_threads.all[i], &((wave_guest *)wave_threads.all[i])->stop);
+  // One that sent a note may still look whether it has to ring, so nothing is freed before all have ended.
+  for (int i = 1; i < wave_threads.count; i++) pthread_join(((wave_guest *)wave_threads.all[i])->thread, NULL);
   for (int i = 1; i < wave_threads.count; i++) {
     wave_guest *g = (wave_guest *)wave_threads.all[i];
-    pthread_join(g->thread, NULL);
     wave_helper_ends[MOST_HELPERS + i - 1] = 0;
     munmap(g->stack, WAVE_STACK);
     wave_free(g, 1, sizeof *g);

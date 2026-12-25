@@ -27,8 +27,10 @@ SANITIZERS = {"address,undefined": ["-fsanitize=address,undefined", "-DWAVE_CHEC
 STACKS = {"no helper": 1, "two helpers": 3}
 # So it does for a driver. The program opens the first one itself.
 DRIVERS = {"second driver fails": 1, "fourth driver fails": 3}
-CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+# One that sent a note to a thread before it rings, and looks once more whether it has to when the program is ending.
+SLOW = "slow to ring"
+CHECKS = {**SANITIZERS, SLOW: SANITIZERS["address,undefined"], "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
@@ -36,6 +38,7 @@ ROWS = {
     "tasks/par": ([], "1124750\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
+    "tasks/par_inner": ([], "120\n", ""),
     "tasks/par_files": ([], "7 of 7 have one\n", ""),
     "tasks/cut_reads": ([], "12 cut, 0 late, some read whole: true\n", ""),
     "net/crowd": ([], "." * 200 + "\n200 right\n60 ended elsewhere\nover\n", ""),
@@ -74,6 +77,11 @@ def built(folder, name, how, mistake=None):
     text = open(out + ".c").read()
     few = [("the stacks", "  return stack == MAP_FAILED", f"  static int given;\n  return given++ >= {STACKS[how]} || stack == MAP_FAILED")] if how in STACKS else []
     few += [("the drivers", "  x->io.driver = ratev_driver_open(256);", f"  static _Atomic int given;\n  x->io.driver = given++ >= {DRIVERS[how]} ? -EMFILE : ratev_driver_open(256);")] if how in DRIVERS else []
+    if how == SLOW:
+        ring = text[text.index(MEET[2]):text.index("}\n/// Does what the notes say")]
+        again = f"  if (to->number && wave_here && wave_here->number > to->number) {{\n    for (int k = 0; k < 200 && !ends; k++) usleep(1000);\n    usleep(5000);\n  }}\n{MEET[2]}\n  (void)asleep;\n"
+        few = [("the ring", ring, "  do {\n" + ring.replace("return;", "break;") + "  } while (0);\n" + again), ("the ring", "static void wave_send(", "static _Atomic bool ends;\nstatic void wave_send("),
+               ("the end", "static void wave_threads_close(void) {\n", "static void wave_threads_close(void) {\n  ends = true;\n")]
     for what, old, new in [*few, ("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
         assert text.count(old) >= 1, f"{what}: there is no {old}"
         text = text.replace(old, new)
@@ -170,6 +178,7 @@ MISTAKES = [
     ("a receiver goes on before its item is there", "wave_item_move(c, w->into, item, w->who->id), wave_serve(&c->receivers, HAPPENED);", "wave_serve(&c->receivers, HAPPENED), usleep(20), wave_item_move(c, w->into, item, w->who->id);", "address,undefined", "tasks/par_across"),
     ("what children say is read into one place", "static WAVE_OWN uint8_t piece[READS];", "static uint8_t piece[READS];", "thread", "net/crowd"),
     ("the list of all children has no lock", "  int status = 0;\n  pthread_mutex_lock(&wave_children.lock);\n", "  int status = 0;\n", "thread", "net/crowd"),
+    ("a thread is freed while another looks whether to ring it", "  for (int i = 1; i < wave_threads.count; i++) pthread_join(((wave_guest *)wave_threads.all[i])->thread, NULL);\n  for (int i = 1; i < wave_threads.count; i++) {\n    wave_guest *g = (wave_guest *)wave_threads.all[i];\n", "  for (int i = 1; i < wave_threads.count; i++) {\n    wave_guest *g = (wave_guest *)wave_threads.all[i];\n    pthread_join(g->thread, NULL);\n", SLOW, "tasks/par_inner"),
     ("the failure of an item on another thread is not told", "    wave_send(p->home, &p->failed);\n", "", "address,undefined", "tasks/par_across"),
 ]
 
