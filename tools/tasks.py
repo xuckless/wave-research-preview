@@ -7,6 +7,7 @@ and cancelled at other places, and stops at the first of these:
 - a variable is used after it was moved or after its block has ended, or its block ends while a task still refers to it
 - it is changed while something else refers to it, or used while something else may change it
 - a value that must be used up is still there when its variable ends
+- an `errdefer` uses up a variable that was moved before it
 """
 import random
 
@@ -61,6 +62,11 @@ def used(block):
             # A task that takes something along leaves nothing here, whatever it does with it.
             note(x, s[2].get(x, "read") if s[0] == "spawn" else how)
     return {x: how for x, how in out.items() if x not in own}
+
+
+def taken(block):
+    """The variables from outside that a block uses up."""
+    return [x for x, how in used(block).items() if how == "move"]
 
 
 def fails(block, name=None):
@@ -309,8 +315,7 @@ class Run:
             left = e
         for on_error, body in reversed(later):
             if on_error:
-                ends = [x for x, how in used(body).items() if how == "move"]
-                if left is None or left.kind not in ("fail", "cancel") or any(env[x][0].state == "moved" for x in ends): continue
+                if left is None or left.kind not in ("fail", "cancel") or any(env[x][0].state == "moved" for x in taken(body)): continue
             # Nothing outside cancels it.
             yield from self.block(body, env, me, [])
         for cell in own:
@@ -344,7 +349,11 @@ class Run:
                 yield from self.block(body, {**env, r: (view, mutable)}, me, scopes, [view])
             finally:
                 cell.held.remove(held)
-        elif kind == "defer": later.append(s[1:])
+        elif kind == "defer":
+            for x in taken(s[2]) if s[1] else ():
+                # Only a move that comes later switches it off.
+                if env[x][0].state != "live": raise Wrong(f"an `errdefer` uses up `{x}`, which was {env[x][0].state} before it")
+            later.append(s[1:])
         elif kind == "spawn": self.spawn(s, env, me)
         elif kind == "nursery": yield from self.nursery(s, env, me, scopes)
 
