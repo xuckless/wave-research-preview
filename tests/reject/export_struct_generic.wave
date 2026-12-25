@@ -1,0 +1,5 @@
+// E0804 a struct with a type parameter has no name in C, even if no field has it
+type sized[t] = extern struct { a: i64 }
+type inner = extern struct { each: array[sized[u8], 2] }
+
+pub extern fn first(p: inner) -> i64 needs {} { p.each[0].a }

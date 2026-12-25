@@ -1062,6 +1062,7 @@ Nothing else may appear in an exported signature: no generics, closures, `str`, 
 - An `extern struct` as a result. The export takes a `mut` one and fills it in.
 - `cstr` and `cptr`, since nothing says how long what they point to lives.
 - A `box` of what needs none: a number, an `extern struct` or an error without data. Nor of a type with type parameters.
+- An `extern struct` with type parameters, or one that holds such a struct.
 - More than one error type, or one whose variants carry data.
 
 In a program of several files the library exports what the root does. A `pub extern fn` of any other file is an ordinary public function, though its signature follows the same rules. The types in an exported signature may come from any file, and have the name of its module in front in C as in Wave: a `box[shapes.square]` of the library `stats` is a `stats_shapes_square *`. A struct from another file, and what is in it, has only `pub` fields, since C sets them all and no invariant could be kept.

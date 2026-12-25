@@ -25,7 +25,9 @@ pub enum Passes {
 /// `objects` is what the exports beside it give in a `box`.
 pub fn passes(w: &World, objects: &[Ty], mode: Mode, ty: &Ty) -> Option<Passes> {
     let Ty::Named(name, args) = ty else { return None };
-    let laid_out = |meets| w.in_c(ty, meets) && !["cstr", "cptr", "option"].contains(&name.as_str());
+    // A name in C cannot say what a type parameter stands for, not even one that no field has.
+    let plain = || w.inside(ty).iter().all(|n| w.types.get(n).is_none_or(|t| t.generics.is_empty()));
+    let laid_out = |meets| w.in_c(ty, meets) && !["cstr", "cptr", "option"].contains(&name.as_str()) && plain();
     match mode {
         Mode::Move => (name == "box" && objects.contains(&args[0])).then_some(Passes::Back),
         Mode::Read | Mode::Mut if objects.contains(ty) => Some(Passes::Object),
