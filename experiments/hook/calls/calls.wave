@@ -1,0 +1,43 @@
+// What it costs that C calls a function of a program: `wave build experiments/hook/calls/calls.wave && ./calls`
+import channel
+import term
+
+type tally = struct { sum: i64 }
+
+extern "c" fn calls_with[s](ask: fnptr(mut s, i64) -> i64, with_: mut s, times: i64) -> f64 needs { ffi }
+extern "c" fn calls_alone(ask: fnptr(i64) -> i64, times: i64) -> f64 needs { ffi }
+extern "c" fn calls_on[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], times: i64, threads: i64) -> f64 needs { ffi }
+
+extern fn alone(n: i64) -> i64 needs {} { n ^ 5 }
+extern fn lent(t: mut tally, n: i64) -> i64 needs {} {
+    t.sum = t.sum ^ n
+    t.sum
+}
+extern fn alters(t: mut tally, n: i64) -> i64 needs {} else -1 {
+    t.sum = t.sum ^ n
+    t.sum
+}
+extern fn reads(t: tally, n: i64) -> i64 needs {} else -1 { t.sum ^ n }
+extern fn offers(out: channel.sender[i64], n: i64) -> i64 needs { par } else -1 { if offer(out, n) { 1 } else { 0 } }
+
+pub fn main() needs { ffi, io.term, alloc, par, suspend } {
+    let times = 100000000
+    for _ in 0..3 {
+        term.print("no context          {calls_alone(alone, times)}")
+        var t = tally(sum: 0)
+        term.print("a lent context      {calls_with(lent, mut t, times)}")
+        let a = hook.new(tally(sum: 0), alters)
+        term.print("a mut handler       {calls_on(alters, hook.id(a), times, 1)}")
+        hook.close(move a)
+        let b = hook.new(tally(sum: 0), reads)
+        term.print("a reading handler   {calls_on(reads, hook.id(b), times, 1)}")
+        term.print("  on 4 threads      {calls_on(reads, hook.id(b), times / 10, 4)}")
+        let id = hook.id(b)
+        hook.close(move b)
+        term.print("a closed hook       {calls_on(reads, id, times, 1)}")
+        let channel(tx, _rx) = channel.new[i64](1)
+        let c = hook.new(move tx, offers)
+        term.print("an offer, when full {calls_on(offers, hook.id(c), times / 10, 1)}")
+        hook.close(move c)
+    }
+}

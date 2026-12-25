@@ -1,0 +1,4 @@
+[c]
+library = "calls"
+headers = ["calls.h"]
+sources = ["calls.c"]
