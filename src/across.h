@@ -12,6 +12,8 @@
 //
 // tests/c/across.py plays these notes through in every order.
 
+#include <sys/resource.h>
+
 typedef struct wave_across wave_across;
 typedef enum { OFFER, ACCEPTED, WITHDRAWN } wave_offered;
 typedef struct wave_part {
@@ -198,6 +200,9 @@ static int wave_threads_for(int64_t count, int *all) {
   if (!most) {
     long cores = wave_cores();
     most = cores < 1 ? 1 : cores > MOST_HELPERS ? MOST_HELPERS + 1 : (int)cores;
+    // Each holds up to two open files, and all of them at most a quarter of what the program may have: it wants some too.
+    struct rlimit files;
+    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur != RLIM_INFINITY && files.rlim_cur / 8 < (rlim_t)most) most = files.rlim_cur < 8 ? 1 : (int)(files.rlim_cur / 8);
     // The first loop begins on the main thread, or in a task of it.
     wave_threads.all[0] = wave_here;
   }

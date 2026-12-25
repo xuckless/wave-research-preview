@@ -674,7 +674,7 @@ fn at_once(urls: slice[string]) needs { suspend, io.net.connect, alloc } {
 - The body may need `suspend` and io besides what that of a plain loop may, but not `ffi`.
 - `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
 - The first failure in time ends the loop, as in a nursery: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. In a plain `par for` nothing is cancelled, so there it is the first in the list. Cancelling the caller of an `await par for` cancels its items in the same way.
-- Tasks never change threads. Each thread that takes part has its own queue, timers and io, for which it holds two open files on Linux and one on macOS until the program ends. Only channels, signals and the end of the loop reach from one to another.
+- Tasks never change threads. Each thread that takes part has its own queue, timers and io, for which it holds two open files on Linux and one on macOS until the program ends. There are never more threads than an eighth of the files that the program may have open, so that most are left for the program. Only channels, signals and the end of the loop reach from one to another.
 - Items leave a channel in the order of their `put`. Takers on several threads may go on in another order than they took in.
 - What was put for a waiting task has arrived, also when the task is cancelled before it goes on. It then drops the item itself, and its next wait sees the cancel.
 - A deadlock is reported when every thread that takes part is idle and no timer, io or call into C is left, and it lists the tasks of all of them. A cleanup of more than five seconds lists those of its own thread.

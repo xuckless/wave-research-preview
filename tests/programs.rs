@@ -544,6 +544,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
+    ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),
     ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", 0),
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
     ("examples/calc", &["2 + 3 * (4 - 1)"], "11\n", 0),
@@ -1172,6 +1173,12 @@ fn a_program_does_with_the_files_it_may_open() {
         let told = String::from_utf8_lossy(&ran.stderr);
         assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), told.as_ref()), (Some(code), prints, says), "{files}");
     }
+    // Seven threads would leave too few for the sockets of the items, which a machine with fewer cores never shows.
+    let (path, out) = (wave("tests/tasks/par_files"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("par_files-few"));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    let ran = output(Command::new("sh").arg("-c").arg("ulimit -n 16 && exec \"$0\"").arg(&out));
+    assert_eq!(ran, (true, "7 of 7 have one\n".into()));
 }
 
 /// Each list of processors, and the widest vectors in its code.
