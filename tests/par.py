@@ -33,7 +33,7 @@ ROWS = {
     "run/par_for": ([], "0 256000\n10 17\n14984\nodd 201\n", ""),
     "tasks/par": ([], "1124750\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
-    "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\n", ""),
+    "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\n", ""),
     # Which tasks are where depends on the machine, so only the start is compared.
     "tasks/par_across stuck": (["stuck"], "", "trap: deadlock: no task can go on, and nothing is left that could wake one"),
     "tasks/par_across trap": (["trap"], "", "trap: 7 / 0 divides by zero\n"),

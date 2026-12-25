@@ -137,6 +137,8 @@ struct wave_wait {
 #ifdef WAVE_ACROSS
   /// Whoever has it changes `state`, `queue` and what `into` leads to, as long as the wait is in a queue. Once it was
   /// served there, the note is on its way to the task, and only its own thread touches the rest.
+  /// A cancel may still follow this then: the task holds its end of the channel, or the signal, at least until it runs
+  /// again, so what the lock lies in cannot be gone.
   wave_lock *lock;
   wave_note note;
 #endif

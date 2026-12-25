@@ -118,6 +118,32 @@ fn waits_for_caller(n: i64, sends: bool) needs { par, suspend, alloc, io.clock, 
     term.print("late {load(sum)}")
 }
 
+// Loops whose callers are items on any thread end while some of their items were offered to threads that are busy.
+fn called_off(rounds: i64) needs { par, suspend, alloc, io.clock, io.term } {
+    let open = atomic.new(0)
+    var ended = 0
+    for r in 0..rounds {
+        await inner_loops(r, open) catch _ { ended += 1 }
+    }
+    term.print("called off {ended} {load(open)}")
+}
+fn inner_loops(r: i64, open: atomic[i64]) fails string needs { par, suspend, alloc, io.clock } {
+    await par for i in 0..16 {
+        await clock.sleep(ms(1))
+        if i % 4 == 1 { busy(1_000_000) }
+        if i == r % 4 { fail "enough" }
+        await par for _j in 0..40 {
+            _ = add(open, 1)
+            defer _ = add(open, 0 - 1)
+            await clock.sleep(sec(1000))
+        }
+    }
+}
+fn busy(time: i64) needs { io.clock } {
+    let start = clock.now()
+    while clock.now() - start < time { }
+}
+
 fn one_traps(n: i64) needs { par, suspend, alloc, io.clock } {
     await par for i in 0..n {
         await clock.sleep(ms(if i == 3 { 20 } else { 1_000_000 }))
@@ -135,6 +161,7 @@ fn main(args: vec[string]) needs { par, suspend, alloc, io } {
             await leaves(200)
             await fails_alone(40)
             await waits_for_caller(100, true)
+            await called_off(40)
         },
     }
 }
