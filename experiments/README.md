@@ -21,6 +21,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
 | `experiments/async/` | Tasks lowered to C by hand: an echo server on libratev, both lowerings compared, what a wait costs, and the plan for 0.3; `run.sh DIR` fetches libratev |
 | `experiments/bugs/` | Twenty-one documented bugs (Heartbleed, Binder, Log4Shell and others) in C and again in Wave: what the compiler refuses, what traps and what survives; `RESULTS.md` |
+| `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 
 ```
 for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
