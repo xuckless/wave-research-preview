@@ -1,0 +1,4 @@
+// E0101 a constant that the imported file does not have
+import units
+
+fn far() -> i64 needs {} { units.miles }
