@@ -340,13 +340,13 @@ class Gen:
 
     def apart(self, kind):
         a, b, c, d = (self.fresh() for _ in range(4))
-        return (f'match move {kind} {{ empty => {{}}, word({a}) => eat(mut log, move {a}), count({b}, _) => note(mut log, "{{{b}}}"), '
+        return (f'match {kind} {{ empty => {{}}, word({a}) => eat(mut log, move {a}), count({b}, _) => note(mut log, "{{{b}}}"), '
                 f'both({c}, _) => eat(mut log, move {c}), deep({d}) => eat(mut log, move {d}) }}')
 
     def steal(self):
         """Takes a value apart that is only lent. The checker refuses that; were it to run, two would free the same."""
         x = self.fresh()
-        self.say(self.r.choice(LENT).format(x=x, kind=self.own("kind"), apart=self.apart(x)))
+        self.say(self.r.choice(LENT).format(x=x, kind=self.own("kind"), apart=self.apart(f"move {x}")))
 
     def attempt(self):
         r, k = self.r, self.r.randrange(37)
@@ -385,10 +385,12 @@ class Gen:
             self.lending(f"for {x} in {v.name} {{", [Var(x, "string", False, self.depth + 1, False)], 2)
             self.loop = m
             return
+        if k == 8 and r.random() < .3:
+            return self.say(self.apart(self.own("kind")))
         if k == 8 and (v := self.pick("kind")):
             if v.depth == self.depth and v.owned and not self.lent and r.random() < .6:
                 v.live = False
-                return self.say(self.apart(v.name))
+                return self.say(self.apart(f"move {v.name}"))
             a, b, c, d = (self.fresh() for _ in range(4))
             return self.say(f'match {v.name} {{ empty => {{}}, word({a}) => note(mut log, {a}), count({b}, _) => note(mut log, "{{{b}}}"), '
                             f'both({c}, _) => note(mut log, {c}.name), deep(word({d})) | word({d}) => note(mut log, {d}), deep(_) => note(mut log, "deep") }}'.replace(f"deep(word({d})) | word({d})", f"deep(word({d}))"))
@@ -413,8 +415,11 @@ class Gen:
                 self.say(f'let {x} = try {name}({self.num(1)}, {arg}, mut log)')
                 self.vars.append(Var(x, ret, False, self.depth))
             elif how == 1:
-                self.say(f'let {x} = catch {name}({self.num(1)}, {arg}, mut log)')
-                self.say(f'match move {x} {{ ok({x}a) => eat(mut log, move {x}a), err({x}b) => note(mut log, "{{{x}b}}") }}')
+                call = f"catch {name}({self.num(1)}, {arg}, mut log)"
+                if r.random() < .5:
+                    self.say(f"let {x} = {call}")
+                    call = f"move {x}"
+                self.say(f'match {call} {{ ok({x}a) => eat(mut log, move {x}a), err({x}b) => note(mut log, "{{{x}b}}") }}')
             else:
                 self.say(f"let {x} = {name}({self.num(1)}, {arg}, mut log) catch {x}e {{")
                 self.block(1)
