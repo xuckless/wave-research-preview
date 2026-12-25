@@ -9,9 +9,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "check/par.rs", "flow.rs", "types.rs"]
+FILES = ["check.rs", "check/par.rs", "flow.rs", "source.rs", "types.rs"]
 REPORTERS = "say|bad|leak|outlives"
-# types.rs has no `say`: it names the code where it makes the diagnostic.
+# source.rs and types.rs have no `say`: they name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
@@ -43,18 +43,27 @@ def build():
     main = (ROOT / "src" / "main.rs").read_text()
     last = "    diags.extend(flow::check(&world, &program));\n"
     assert last in main, "main.rs changed: say where all diagnostics are together"
-    first = "    let (world, diags) = types::collect(&file);\n"
+    first = "    let (world, diags) = types::collect(source.clone());\n"
     assert first in main, "main.rs changed: say where the diagnostics about declarations are together"
     drop = '    diags.retain(|d| d.code != "MUTED");\n'
+    reads = "        if !diags.is_empty() {\n            return Err(refused(stage)(diags));\n"
+    assert reads in main, "main.rs changed: say where the diagnostics about imports are together"
+    main = main.replace(reads, '        let diags: Vec<Diag> = diags.into_iter().filter(|d| d.code != "MUTED").collect();\n' + reads)
     main = main.replace(last, last + drop).replace(first, first.replace("diags", "mut diags") + drop)
     (COPY / "src" / "main.rs").write_text(main)
     subprocess.run(["cargo", "build", "-q"], cwd=COPY, check=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
     return COPY / "target" / "debug" / "wave"
 
 
+def roots(folder):
+    """A program of several files is a folder, and its root has the folder's name."""
+    found = (p / f"{p.name}.wave" if p.is_dir() else p for p in folder.iterdir())
+    return sorted(p for p in found if p.suffix == ".wave")
+
+
 def main():
     wave = build()
-    programs = [(p, p.read_text().split()[1]) for d in ("reject", "remark") for p in sorted((ROOT / "tests" / d).glob("*.wave")) if p.stem not in SKIP]
+    programs = [(p, p.read_text().split()[1]) for d in ("reject", "remark") for p in roots(ROOT / "tests" / d) if p.stem not in SKIP]
     programs = [(p, code) for p, code in programs if code not in SKIP_CODES]
 
     def noticed(site):
