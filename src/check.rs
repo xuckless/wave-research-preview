@@ -94,6 +94,16 @@ fn walks(w: &World, p: &Program, f: &Func, open: &mut Vec<(String, String)>) -> 
     found
 }
 
+/// Values that say whether something went well, and what to do with one. Dropping it may drop a failure, so no edit is
+/// offered: `_ = …` is for the author to write.
+const TELLS: &[(&str, &str)] = &[
+    ("bool", "test it, as in `if … { … }`, or hand it on. Only `_ = …` ignores it, and says so"),
+    ("option", "say with `match` what happens when it is `none`, or hand it on. Only `_ = …` ignores it, and says so"),
+    ("result", "say with `match` what happens when it is an `err`, or hand it on. Only `_ = …` ignores it, and says so"),
+    ("maybe", "open it, and say what happens when it is absent: `with x = … { … } else { … }`"),
+];
+const C_TELLS: &str = "C reports a failure in what it gives back, so look at it. Only `_ = …` ignores it, and says so";
+
 /// What to do with the pieces of a text, other than looping over them.
 const PIECES: &str = "pieces of text can only be looped over; `collect(…)` copies them into a `vec[string]`";
 
@@ -727,7 +737,13 @@ impl Cx<'_> {
     }
 
     fn unused(&mut self, e: &Ex) {
-        self.say("E0115", e.at, format!("nothing uses this `{}`", e.ty)).put(e.at, "_ = ", "discard it with `_ = …`");
+        let from_c = matches!(&e.kind, ExKind::Call { callee: Callee::Fn(_, _, sig), .. } if sig.kind == FnKind::C);
+        let tells = TELLS.iter().find(|t| e.ty.is(t.0)).map(|t| t.1).or(from_c.then_some(C_TELLS));
+        let said = self.say("E0115", e.at, format!("nothing uses this `{}`", e.ty));
+        match tells {
+            Some(how) => said.hint(how),
+            None => said.put(e.at, "_ = ", "discard it with `_ = …`"),
+        };
     }
 
     fn stmt(&mut self, s: &Stmt) -> St {

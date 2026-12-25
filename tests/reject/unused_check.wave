@@ -1,0 +1,11 @@
+// E0115 whether it worked is dropped, and no edit is offered that would drop it for good
+type err = enum { bad }
+fn verify(signature: str) -> bool needs {} { signature == "good" }
+fn number(s: str) -> option[i64] needs {} { parse_i64(s) }
+fn load(s: str) -> result[i64, err] needs {} { if verify(s) { ok(1) } else { err(bad) } }
+fn f(s: str) needs {} {
+    verify(s)
+    number(s)
+    load(s)
+    return
+}

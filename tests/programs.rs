@@ -72,6 +72,7 @@ fn errors_show_the_line_and_its_repair() {
         ("raw_never_closed", &["raw_never_closed.wave:2:29: E0002 this raw text is never closed; it ends at the first `\"##`"]),
         ("raw_never_closed_in_value", &["raw_never_closed_in_value.wave:2:47: E0002 this raw text is never closed; it ends at the first `\"#`"]),
         ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
+        ("unused_result", &["    fix: discard it with `_ = …`", "    >     _ = g()"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
@@ -143,6 +144,22 @@ fn mechanical_fixes_cure_what_they_are_for() {
     });
     report(wrong.collect());
     assert!(cured > 9, "only {cured} programs have a mechanical fix");
+}
+
+/// Where a failure may be dropped, what to do is said and no edit is offered that drops it.
+#[test]
+fn no_edit_drops_a_failure() {
+    const ROWS: &[(&str, &[&str])] = &[
+        ("unused_check", &["test it, as in `if … { … }`, or hand it on. Only `_ = …` ignores it", "what happens when it is `none`", "what happens when it is an `err`"]),
+        ("unused_status", &["C reports a failure in what it gives back"]),
+    ];
+    let wrong = ROWS.iter().filter_map(|(name, notes)| {
+        let (_, records) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(wave(&format!("tests/reject/{name}"))));
+        let fixes = records.lines().filter(|l| l.contains(r#""code": "E0115""#)).flat_map(|l| items(Json::read(l).unwrap().get("fixes")).to_vec()).collect::<Vec<_>>();
+        let said = fixes.len() == notes.len() && fixes.iter().zip(*notes).all(|(f, note)| f.str("note").unwrap().contains(note) && items(f.get("ops")).is_empty());
+        (!said).then(|| format!("{name}: {records}"))
+    });
+    report(wrong.collect());
 }
 
 /// A `requires` of a C function that takes `p` and `q`, where `q` is measured already, and the code that refuses it, if one
