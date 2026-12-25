@@ -1181,14 +1181,15 @@ enum     = "enum" "{" variant { "," variant } "}"
 variant  = name [ "(" type { "," type } ")" ]
 const_def= "const" name ":" type "=" expr
 iface    = "interface" name "{" { head } "}"
-impl     = "impl" [ generics ] path "for" type "{" { fn_def } "}"
+impl     = "impl" [ generics ] path "for" type "{" { method } "}"
 generics = "[" name [ ":" bound ] { "," name [ ":" bound ] } "]"
-bound    = path { "+" path }
+bound    = ( path | "any" ) { "+" ( path | "any" ) }
 extern   = "extern" string head { clause }
 test     = "test" string block
 
 fn_def   = [ "access" | "iter" | "interrupt" | "extern" ] head { clause } [ "else" expr ] block
                                               (* else: only after extern *)
+method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
            [ "fails" fail { "|" fail } ] needs
 param    = name ":" [ "mut" | "move" ] type

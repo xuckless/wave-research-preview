@@ -1,0 +1,2 @@
+// E0002 `any` is a word of its own, and no module
+fn drop_it[t: any.thing](x: move t) needs {} { }

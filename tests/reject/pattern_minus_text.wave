@@ -1,0 +1,2 @@
+// E0002 only a number has a `-` in a pattern
+fn f(s: str) -> i64 needs {} { match s { -r#"a"# => 1, _ => 0 } }

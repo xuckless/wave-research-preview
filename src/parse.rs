@@ -242,6 +242,9 @@ impl Parser<'_> {
         self.newlines();
         while !self.opt("}") {
             out.push(one(self)?);
+            if !self.is("}") && self.toks[self.i].tok != Tok::Newline {
+                return self.fail("the end of the function");
+            }
             self.newlines();
         }
         Ok(out)
@@ -387,16 +390,20 @@ impl Parser<'_> {
         if mode != Mode::Read {
             return self.fail("`fn` after the mode");
         }
-        if let Tok::Int(n) = self.toks[self.i].tok {
-            self.i += 1;
-            return Ok(Type { at, kind: TypeKind::Int(n) });
-        }
         if self.is("(") {
             return Err(self.tuple());
         }
         let path = self.path_or("box")?;
-        let args = if self.opt("[") { self.list("]", |p| p.ty())? } else { Vec::new() };
+        let args = if self.opt("[") { self.list("]", |p| p.type_argument())? } else { Vec::new() };
         Ok(Type { at: self.since(at), kind: TypeKind::Path(path.parts, args) })
+    }
+
+    /// A type, or the number in `array[t, 4]`.
+    fn type_argument(&mut self) -> Res<Type> {
+        let (at, Tok::Int(n)) = (self.at(), &self.toks[self.i].tok) else { return self.ty() };
+        let kind = TypeKind::Int(*n);
+        self.i += 1;
+        Ok(Type { at, kind })
     }
 
     // ---- statements

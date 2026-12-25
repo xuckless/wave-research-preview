@@ -1,0 +1,2 @@
+// E0002 a number stands only between the brackets of a type
+type square = struct { side: 4 }

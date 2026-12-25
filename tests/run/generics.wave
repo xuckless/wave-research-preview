@@ -195,3 +195,11 @@ test "loops and early ends" {
     let b = i > 5 and len("{i}{i}") == 4 or false
     assert b
 }
+
+// The order of bounds says nothing.
+fn kept[t: show + any](x: move t) -> t needs {} { x }
+fn also_kept[t: any + show](x: move t) -> t needs {} { x }
+
+test "bounds in both orders" {
+    assert "{kept(1)} {also_kept(true)}" == "1 true"
+}

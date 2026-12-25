@@ -1,0 +1,2 @@
+// E0002 each function of an interface or `impl` ends its line
+interface area { fn area(s: self) -> f64 needs {} fn title(s: self) -> string needs { alloc } }

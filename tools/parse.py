@@ -134,7 +134,7 @@ class Parser:
             return ("interface", n, hs)
         if self.opt("impl"):
             g = self.generics(); p = self.path(); self.eat("for"); t = self.type(); self.eat("{"); self.nls(); fs = []
-            while not self.opt("}"): fs.append(self.fndef()); self.end()
+            while not self.opt("}"): fs.append(self.fndef() if self.at("fn") else self.err("fn")); self.end()
             return ("impl", g, p, t, fs)
         if self.opt("test"):
             if self.cur[0] not in ("str", "raw"): self.err("a test name")
@@ -161,11 +161,12 @@ class Parser:
         if not self.opt("["): return []
         return self.sep("]", lambda: (self.name(), self.bounds() if self.opt(":") else None))
     def bounds(self):
-        b = [self.path(True)]
-        while self.opt("+"): b.append(self.path())
+        b = [self.bound()]
+        while self.opt("+"): b.append(self.bound())
         return b
-    def path(self, kw=False):
-        p = [self.adv()[1] if kw and self.at("any") else self.name()]
+    def bound(self): return [self.adv()[1]] if self.at("any") else self.path()
+    def path(self):
+        p = [self.name()]
         while self.opt("."): p.append(self.name())
         return p
     def fndef(self):
@@ -210,7 +211,9 @@ class Parser:
             return (k, m, a, r, self.fails(), self.needs() if self.at("needs") else None)
         if m: self.err("fn")
         p = [self.adv()[1]] if self.at("box") else self.path()
-        return ("type", p, self.sep("]", lambda: self.adv()[1] if self.cur[0] == "num" else self.type()) if self.opt("[") else [])
+        return ("type", p, self.sep("]", self.type_arg) if self.opt("[") else [])
+
+    def type_arg(self): return self.type() if self.cur[0] != "num" else self.err("a whole number") if re.fullmatch(r"\d.*[.eE].*", self.cur[1]) else self.adv()[1]
 
     # statements
     def block(self):
@@ -329,7 +332,7 @@ class Parser:
     def pattern(self):
         k, s, _ = self.cur
         if k in ("num", "str", "raw", "chr") or self.at("true", "false"): self.adv(); return ("lit", s)
-        if self.opt("-"): return ("lit", "-" + self.adv()[1])
+        if self.opt("-"): return ("lit", "-" + self.adv()[1]) if self.cur[0] == "num" else self.err("a number")
         p = self.path()
         return ("pat", p, self.sep(")", self.pattern) if self.opt("(") else None)
 
