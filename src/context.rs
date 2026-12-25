@@ -176,7 +176,12 @@ fn once(all: &mut Vec<(String, Span)>, name: String, at: Span) {
 /// The function, method or constant that this expression names.
 fn used(module: &str, x: &Ex) -> Option<String> {
     match &x.kind {
-        ExKind::Call { callee: Callee::Fn(of, name, _), .. } => Some(format!("{}.{name}", if of.is_empty() { module } else { of })),
+        ExKind::Call { callee: Callee::Fn(of, name, _), .. } => Some(match of.as_str() {
+            "" => format!("{module}.{name}"),
+            // The library has no `impl`, so this one is in the file.
+            of if of.contains(" for ") => format!("{module}.{of}.{name}"),
+            of => format!("{of}.{name}"),
+        }),
         ExKind::Call { callee: Callee::Method(interface, name, _), .. } => Some(format!("{module}.{interface}.{name}")),
         ExKind::FnName(name) | ExKind::Const(name) => Some(format!("{module}.{name}")),
         _ => None,

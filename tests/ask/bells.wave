@@ -1,0 +1,14 @@
+import signal
+
+interface part { fn seen(p: self) -> bool needs {} }
+type bell = struct { s: signal }
+impl part for bell {
+    fn seen(p: bell) -> bool needs {} { true }
+}
+
+fn ring(b: bell) needs { suspend, alloc } {
+    await nursery n {
+        spawn(n, fn() { await signal.wait(b.s) })
+        if seen(b) { signal.notify(b.s) }
+    }
+}

@@ -301,6 +301,9 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
     ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { fd: i64 }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
+    // A method that is known where it is called, and a program that is refused only because nothing runs tasks yet.
+    ("bells", &["context", "bells.ring"], &[r#""checked": false"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
+    ("bells", &["facts", "bells.ring"], &["E0001 not in 0.2"]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
     // What there is no room for is named.
