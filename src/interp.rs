@@ -137,7 +137,7 @@ enum Open {
     Reading(Vec<u8>),
     Writing(Vec<u8>),
     Listener(std::net::TcpListener),
-    Conn(std::net::TcpStream),
+    Conn(std::net::TcpStream, net::Sends),
     /// A listener on simulated time: its port, and the connections that nobody accepted yet.
     Port(u16, std::collections::VecDeque<usize>),
     /// A connection on simulated time.

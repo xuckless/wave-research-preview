@@ -103,7 +103,9 @@ fn reads_on(c: mut conn) -> i64 needs { suspend, io, alloc } {
 
 fn full(near: mut conn, far: mut conn) fails net_err needs { suspend, io, alloc } {
     let much = repeat("0123456789abcdefg", 10_000)
-    await never_read(mut near, much)
+    try await net.write(mut near, bytes(much)[0..1 << 16])
+    // Nothing of this goes out, so nothing is lost, and the connection is as good as before.
+    await never_read(mut near, "x")
     term.print("{await reads_on(mut far)} bytes were sent")
     // It goes on whenever there is room again.
     var got = 0

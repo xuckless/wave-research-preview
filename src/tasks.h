@@ -68,7 +68,7 @@ typedef struct wave_channel wave_channel;
 /// What a task can wait for, and how a cancelled one gets out of it. A nursery's tasks must end first.
 #ifdef WAVE_NET
 /// LEAVES_LINE: only a call that no helper thread has begun yet. ASKS: the driver is asked, and its answer is waited for.
-typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE } wave_wait_kind;
+typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS } cancel; } wave_waits[] = {
   [IN_C] = {"a call into C", LEAVES_LINE},
   [IN_FILE] = {"a call of `fs`", LEAVES_LINE},
@@ -78,6 +78,7 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS,
   [IN_READ] = {"`net.read`", ASKS},
   [IN_READ_ALL] = {"`net.read_all`", ASKS},
   [IN_WRITE] = {"`net.write`", ASKS},
+  [IN_FINISH] = {"`net.finish`", ASKS},
 #else
 typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS } cancel; } wave_waits[] = {

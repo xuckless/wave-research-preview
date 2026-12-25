@@ -240,7 +240,11 @@ static void wave_net_next(wave_net *n, int result) {
     case IN_WRITE:
       if (result < 0) break;
       n->left.data += result, n->left.len -= result;
+      *n->half = n->left.len ? CUT_OFF : n->on;
       if (n->left.len) return wave_net_ask(n, RATEV_SEND);
+      break;
+    case IN_FINISH:
+      if (result >= 0) *n->half = FINISHED;
       break;
     case IN_READ: break;
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: case IN_LISTEN: __builtin_unreachable();
@@ -361,6 +365,7 @@ static void wave_net_look_up(wave_net *n) {
 static void wave_net_begin(wave_net *n) {
   n->w.who->x->io.out++;
   n->op.fd = n->on;
+  if (n->on < 0) return wave_net_over(n, -wave_no_more(n));
   switch (n->w.kind) {
     case IN_LISTEN: case IN_CONNECT: return wave_net_look_up(n);
     case IN_ACCEPT: return wave_net_ask(n, RATEV_READABLE);
@@ -368,6 +373,9 @@ static void wave_net_begin(wave_net *n) {
       n->op.len = n->most < RATEV_MAX_DATA ? (uint64_t)n->most : RATEV_MAX_DATA;
       return wave_net_ask(n, RATEV_RECV);
     case IN_WRITE: return n->left.len ? wave_net_ask(n, RATEV_SEND) : wave_net_over(n, 0);
+    case IN_FINISH:
+      n->op.len = RATEV_SHUT_WRITE;
+      return wave_net_ask(n, RATEV_SHUTDOWN);
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: __builtin_unreachable();
   }
 }

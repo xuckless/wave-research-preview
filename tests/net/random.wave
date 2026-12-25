@@ -5,7 +5,7 @@ import term
 
 const period: i64 = 251
 
-type told = struct { opened: i64, reads: i64, writes: i64, failed: i64, late: i64 } derives eq, show
+type told = struct { opened: i64, reads: i64, writes: i64, failed: i64, late: i64, finished: i64, cut: i64 } derives eq, show
 
 fn numbers(from: i64, count: i64) -> vec[u8] needs { alloc } {
     var v: vec[u8] = vec.new()
@@ -13,7 +13,7 @@ fn numbers(from: i64, count: i64) -> vec[u8] needs { alloc } {
     v
 }
 
-fn read_some(c: mut conn, next: mut i64) fails net_err needs { suspend, alloc } {
+fn read_some[r: any + net.reads](c: mut r, next: mut i64) fails net_err needs { suspend, alloc } {
     for _ in 0..4 {
         for b in try await net.read(mut c, 500) {
             assert i64(b) == next % period
@@ -46,14 +46,46 @@ fn talk(c: mut conn, time: i64, seen: mut told) needs { suspend, io.clock, alloc
         }
         sent += 3000 * i
     }
-    // Nobody can say how much of this goes out, so it is the last.
-    await nursery n within ms(time % 2) {
-        try await net.write(mut c, numbers(sent, 9000))
-        let rest = try await net.read_all(mut c)
-        assert len(rest) >= 0
-        seen.writes += 1
+    await nursery n within ms(time % 2 * 9) {
+        try await at_once(mut c.incoming, mut c.outgoing, mut next, mut sent)
+        seen.finished += 1
     } catch _ {
         seen.late += 1
+    }
+    await afterwards(mut c.outgoing, mut sent, mut seen)
+    await nursery n within ms(time % 2) {
+        _ = try await net.read_all(mut c)
+    } catch _ {
+        seen.late += 1
+    }
+}
+
+// One task reads while another writes, on the same connection.
+fn at_once(r: mut reading, w: mut writing, next: mut i64, sent: mut i64) fails net_err needs { suspend, alloc } {
+    try await nursery n {
+        spawn(n, fn[mut r, mut next] { try await read_some(mut r, mut next) })
+        spawn(n, fn[mut w, mut sent] {
+            for _ in 0..3 {
+                try await net.write(mut w, numbers(sent, 900))
+                sent += 900
+            }
+            try await net.finish(mut w)
+        })
+    }
+}
+
+// Whatever became of a write that was called back, the next one says: it goes on where the last whole one ended, or it is
+// `disconnected`, since a part had gone out.
+fn afterwards(w: mut writing, sent: mut i64, seen: mut told) needs { suspend, alloc } {
+    match catch await net.write(mut w, numbers(sent, 50)) {
+        ok(_) => {
+            sent += 50
+            await net.finish(mut w) catch _ { return }
+            assert (catch await net.write(mut w, numbers(sent, 1))) == err(disconnected)
+            await net.finish(mut w) catch _ { assert false }
+        },
+        // Only one that has finished may finish again.
+        err(_) => { await net.finish(mut w) catch _ { seen.cut += 1 } },
     }
 }
 
@@ -93,7 +125,7 @@ fn connected(time: i64, seen: mut told) needs { suspend, io, alloc } {
 }
 
 fn rounds() fails net_err needs { suspend, io, alloc } {
-    var a = told(opened: 0, reads: 0, writes: 0, failed: 0, late: 0)
+    var a = told(opened: 0, reads: 0, writes: 0, failed: 0, late: 0, finished: 0, cut: 0)
     var b = copy a
     for i in 0..60 {
         await nursery n {
@@ -110,6 +142,7 @@ fn rounds() fails net_err needs { suspend, io, alloc } {
     }
     for t in [move a, move b] {
         assert t.opened > 0 and t.reads > 0 and t.writes > 0 and t.failed > 0 and t.late > 0
+        assert t.finished > 0 and t.cut > 0
     }
 }
 

@@ -52,6 +52,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("net", "read", "cleanup"),
     ("net", "read_all", "cleanup"),
     ("net", "write", "cleanup"),
+    ("net", "finish", "cleanup"),
     ("signal", "wait", "deadlock"),
     ("channel", "new", "length"),
     ("channel", "reserve", "deadlock"),

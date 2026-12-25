@@ -1,0 +1,25 @@
+1300000 and 1700000 bytes, right: true
+written after it: err(disconnected)
+written to the half: err(disconnected)
+nothing written after it: err(disconnected)
+finished twice: ok(unit)
+read: the last
+read again: 
+and again: 
+read by who finished: an answer
+read when both have: 
+finished by both, and once more: ok(unit)
+write: timed_out
+written after a part: err(disconnected)
+finished after a part: err(disconnected)
+read: still heard
+read: timed_out
+read: timed_out
+read: timed_out
+written meanwhile, right: true
+read: heard
+both: disconnected
+finished: err(disconnected)
+written: ok(unit)
+finished before: ok(unit)
+read by who finished: disconnected

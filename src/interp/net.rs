@@ -7,7 +7,7 @@ use super::tasks::{Given, Wait};
 use super::*;
 use std::ffi::{c_int, c_short};
 use std::io::{Error, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, channel};
@@ -73,6 +73,16 @@ pub(super) fn net_error(why: Why) -> Value {
     Value::Variant("net_err".into(), i, parts)
 }
 
+/// What the writing half of a connection may still do.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sends {
+    More,
+    /// By `finish`.
+    NoMore,
+    /// A part of a `write` went out and the rest did not. Whatever came next would be read as that rest.
+    CutOff,
+}
+
 /// What a task waits for. A socket is named by its place among what is open.
 pub enum Doing {
     /// To `listen` at this address, or else to `connect`. On simulated time that takes no thread.
@@ -84,6 +94,7 @@ pub enum Doing {
     ReadingAll(usize, Vec<u8>),
     /// The bytes, and how many of them went out.
     Writing(usize, Vec<u8>, usize),
+    Finishing(usize),
 }
 
 pub struct Asked {
@@ -121,7 +132,7 @@ fn connection(at: (&str, u16)) -> Result<Open, Why> {
 fn taken(c: TcpStream) -> std::io::Result<Open> {
     let _ = c.set_nodelay(true);
     c.set_nonblocking(true)?;
-    Ok(Open::Conn(c))
+    Ok(Open::Conn(c, Sends::More))
 }
 
 impl Interp<'_> {
@@ -140,7 +151,7 @@ impl Interp<'_> {
                 let port = match &self.open[number(self)] {
                     Open::Listener(l) => l.local_addr().map_or(0, |a| a.port()),
                     Open::Port(port, _) => *port,
-                    Open::Conn(_) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Closed => unreachable!("an open listener"),
+                    Open::Conn(..) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Closed => unreachable!("an open listener"),
                 };
                 return Ok(Ok(Value::Int(port.into(), int_kind("i64"))));
             }
@@ -157,6 +168,7 @@ impl Interp<'_> {
             "accept" => Doing::Accepting(number(self)),
             "read_all" => Doing::ReadingAll(number(self), vec![]),
             "write" => Doing::Writing(number(self), self.bytes(&args[1]), 0),
+            "finish" => Doing::Finishing(number(self)),
             "listen" | "connect" if !self.tasks.is_real() => Doing::Calling(self.text(&args[0]).to_string(), name == "listen"),
             "listen" | "connect" => {
                 self.start()?;
@@ -180,17 +192,51 @@ impl Interp<'_> {
             _ => unreachable!("net.{name} is declared in std.wave but not written here"),
         };
         self.start()?;
-        if self.tasks.is_real() && matches!(&doing, Doing::Writing(_, bytes, _) if bytes.is_empty()) {
-            self.turn()?;
-            return Ok(Ok(Value::Unit));
-        }
+        // It has not to wait for the system.
+        let doing = match if self.tasks.is_real() { self.at_once(doing) } else { Err(doing) } {
+            Err(doing) => doing,
+            Ok(done) => {
+                self.turn()?;
+                return Ok(done.map(|()| Value::Unit).map_err(net_error));
+            }
+        };
         self.tasks.asked.push(Asked { task: self.tasks.me, doing });
-        let name = ["listen", "connect", "accept", "read", "read_all", "write"].into_iter().find(|n| *n == name).unwrap();
+        let name = ["listen", "connect", "accept", "read", "read_all", "write", "finish"].into_iter().find(|n| *n == name).unwrap();
         Ok(match self.wait(Wait::Net(name), at)? {
             Given::Value(v) => Ok(v),
             Given::Failed(e) => Err(e),
             Given::Closed | Given::Cancelled => unreachable!("only a channel closes, and `pass` ends a cancelled task"),
         })
+    }
+
+    /// What an operation that begins on a half that sends no more gives. To finish twice changes nothing.
+    pub(super) fn no_more(&mut self, doing: &Doing) -> Option<Result<(), Why>> {
+        let (Doing::Writing(i, _, 0) | Doing::Finishing(i)) = doing else { return None };
+        match (*self.sends(*i), doing) {
+            (Sends::More, _) => None,
+            (Sends::NoMore, Doing::Finishing(_)) => Some(Ok(())),
+            (Sends::NoMore | Sends::CutOff, _) => Some(Err(Error::from(ErrorKind::BrokenPipe).into())),
+        }
+    }
+
+    pub(super) fn sends(&mut self, i: usize) -> &mut Sends {
+        match &mut self.open[i] {
+            Open::Conn(_, sends) => sends,
+            Open::End(end) => &mut end.sends,
+            Open::Reading(_) | Open::Writing(_) | Open::Listener(_) | Open::Port(..) | Open::Closed => unreachable!("an open connection"),
+        }
+    }
+
+    /// The result of what the system never waits for, or the operation back.
+    fn at_once(&mut self, doing: Doing) -> Result<Result<(), Why>, Doing> {
+        if let Some(done) = self.no_more(&doing) {
+            return Ok(done);
+        }
+        match doing {
+            Doing::Writing(_, bytes, _) if bytes.is_empty() => Ok(Ok(())),
+            Doing::Finishing(i) => Ok(self.conn(i).shutdown(Shutdown::Write).map(|()| *self.sends(i) = Sends::NoMore).map_err(Why::from)),
+            doing => Err(doing),
+        }
     }
 
     /// Lets every operation end that can. Waits for the first as long as `patience` says, or for as long as it takes.
@@ -214,7 +260,7 @@ impl Interp<'_> {
 
     fn awaited(&self, doing: &Doing) -> (RawFd, c_short) {
         match doing {
-            Doing::Calling(..) => unreachable!("only on simulated time"),
+            Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
             Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
             Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
             Doing::Reading(i, _) | Doing::ReadingAll(i, _) => (self.conn(*i).as_raw_fd(), POLLIN),
@@ -226,7 +272,7 @@ impl Interp<'_> {
     fn go_on_with(&mut self, doing: Doing) -> Result<Result<Value, Why>, Doing> {
         let later = |e: &Error| [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind());
         match doing {
-            Doing::Calling(..) => unreachable!("only on simulated time"),
+            Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
             Doing::Opening(_, result) => Ok(result.recv().expect("it sends before it ends").map(|o| self.socket(o))),
             Doing::Accepting(i) => match self.listener(i).accept() {
                 // Whoever wanted to connect has left again. That is no failure of the listener.
@@ -255,14 +301,20 @@ impl Interp<'_> {
             Doing::Writing(i, bytes, from) => match self.conn(i).write(&bytes[from..]) {
                 Err(e) if later(&e) => Err(Doing::Writing(i, bytes, from)),
                 Err(e) => Ok(Err(e.into())),
-                Ok(n) if from + n < bytes.len() => Err(Doing::Writing(i, bytes, from + n)),
-                Ok(_) => Ok(Ok(Value::Unit)),
+                Ok(n) if from + n < bytes.len() => {
+                    *self.sends(i) = Sends::CutOff;
+                    Err(Doing::Writing(i, bytes, from + n))
+                }
+                Ok(_) => {
+                    *self.sends(i) = Sends::More;
+                    Ok(Ok(Value::Unit))
+                }
             },
         }
     }
 
     pub(super) fn socket(&mut self, what: Open) -> Value {
-        let ends = matches!(what, Open::Conn(_));
+        let ends = matches!(what, Open::Conn(..));
         self.open.push(what);
         let i = self.open.len() - 1;
         if ends { halves(i) } else { Value::File(i) }
@@ -274,7 +326,7 @@ impl Interp<'_> {
     }
 
     fn conn(&self, i: usize) -> &TcpStream {
-        let Open::Conn(c) = &self.open[i] else { unreachable!("an open connection") };
+        let Open::Conn(c, _) = &self.open[i] else { unreachable!("an open connection") };
         c
     }
 }

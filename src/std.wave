@@ -182,6 +182,8 @@ interface net {
     fn read_all[t: any + net.reads](c: mut t) -> string fails net_err needs { suspend, alloc }
     // Waits until the system has taken all of it. When it is called back, a part may have been sent.
     fn write[t: any + net.writes](c: mut t, data: slice[u8]) fails net_err needs { suspend }
+    // Says that nothing more is sent, and reading goes on. The other end reads what is left, and then nothing.
+    fn finish[t: any + net.writes](c: mut t) fails net_err needs { suspend }
     fn close[t: any + net.socket](c: move t) needs { suspend }
 }
 interface fs {

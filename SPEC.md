@@ -436,7 +436,7 @@ There are three ways out of a function besides returning. A failure is expected 
 - Every `await` may end the task. That is part of the meaning of `suspend`, so the signature already says it.
 - It is not a failure and cannot be caught. `defer` and `errdefer` run, and the task ends.
 - It is noticed when an operation of the runtime starts or waits. One operation either happens or is cancelled, never both. If it happened, its result is delivered, and the task ends at its next one. A cancelled read returns only when the kernel has released the buffer.
-- `read_all` and `write` are several operations, so a cancelled one may have done a part. The file or connection is then fit only to be closed or discarded.
+- `read_all` and `write` are several operations, so a cancelled one may have done a part. The file is then fit only to be closed or discarded. A connection says by itself what it is still fit for, see Connections.
 - `defer`, `errdefer` and `drain` may await and are shielded from cancellation. So are `close`, `discard` and `persist`, because they consume a linear value. A nursery inside is shielded too, and can still be cancelled by its own `within` or by a task that fails.
 - A cancelled scope has five seconds for what is shielded, counted from the first moment after the cancel when it waits there. Overrunning them traps.
 
@@ -1217,7 +1217,7 @@ const usage: str = r##"usage: raw FILE
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
-| `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
+| `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
@@ -1237,8 +1237,39 @@ const usage: str = r##"usage: raw FILE
 - An address is a host and a port, such as `example.com:443`, `127.0.0.1:80` or `[::1]:80`. The addresses of a name are tried in turn. A listener on port 0 gets a free port, which `port` tells.
 - `read` waits for the first bytes, and gives what there is, up to the number asked for. Nothing means that the other end sends no more; one can still write then. Asking for less than one byte traps.
 - `write` ends when the system has taken all of it, which does not say that it arrived. Small messages are not held back to be sent together.
-- One task at a time uses a `conn`, since each operation asks for it with `mut`. So nobody closes one, or a listener, while another task waits on it.
-- Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. After a cancelled `write` a part may have been sent, and what a cancelled `read_all` had read is gone.
+- A `conn` has two halves: `c.incoming`, a `reading`, and `c.outgoing`, a `writing`. `read` and `read_all` take the whole or its `incoming`, `write` and `finish` the whole or its `outgoing`, and `close` only the whole.
+- Each operation asks for what it uses with `mut`. So one task at a time uses a half, and two tasks can use the two halves at once, as below. Nobody closes a connection, or a listener, while another task waits on it.
+- A half stays where it is. Only `net` makes a `conn`, and nobody takes one apart, so its halves have one owner and end together.
+- `finish` says that nothing more is sent, and one can still read. The other end reads what is left, and then nothing. A `write` after it is `disconnected`, even one of no bytes. To finish again changes nothing and is no failure. The connection still has to be closed.
+- Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. What a cancelled `read_all` had read is gone.
+- After a cancelled `write` a part may have been sent, and whatever came next would be read as the rest of it. So then each later `write` and `finish` is `disconnected`, while one can still read. If nothing had been sent, the half is as good as before. The next `write` tells which it was. A `write` that failed after a part is no different.
+
+```lang
+fn relay(r: mut reading, w: mut writing, out: receiver[string], into: sender[vec[u8]])
+    fails net_err
+    needs { suspend, par, alloc }
+{
+    try await nursery n {
+        spawn(n, fn[mut r] {
+            while true {
+                let data = try await net.read(mut r, 4096)
+                if len(data) == 0 { return }
+                if not offer(into, move data) { return }
+            }
+        })
+        spawn(n, fn[mut w] {
+            while true {
+                match move await recv(out) {
+                    some(text) => { try await net.write(mut w, bytes(text)) },
+                    none => { return try await net.finish(mut w) },
+                }
+            }
+        })
+    }
+}
+```
+
+It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, which leaves `c` whole to be closed. Without a function of its own, `with mut r = c.incoming { … }` gives a half a name that a task can capture.
 
 **The network of a test.** In a `test`, and under `wave run --seed`, `net` opens no socket. Each test has a network of its own in memory: one computer that has only itself to talk to. A program sees there what it sees on a real one, by these rules.
 
@@ -1246,7 +1277,7 @@ const usage: str = r##"usage: raw FILE
 - One direction of a connection has room for 65,536 bytes that were not read. A `write` puts in what fits and waits for room for the rest. 128 connections wait at a listener, and the next `connect` waits before it is made.
 - Operations are tried whenever the runtime looks at io and timers, and whenever no task is ready, in the order in which they began. That takes no time, so time moves only when none of them can go on. If then nothing is left to wait for, it is a deadlock, which names each operation.
 - With a seed other than 0, each step of a `read`, `read_all` or `write` moves some of the bytes that it could, at least one. So a program that takes one `read` for one message fails under some seed. Without a seed all of them move.
-- After the other end was closed, one still reads what it had sent, and then nothing. A `write` is `disconnected` at once.
+- After the other end was closed, one still reads what it had sent, and then nothing. A `write` is `disconnected` at once. After the other end has finished it is the same, except that a `write` arrives.
 - Whoever closes before reading everything cuts the connection: what it had sent is lost, and all that the other end does is `disconnected`. The same goes for a connection that waits at a listener when that is closed.
 
 | It is stricter than a real one, or tells less | On a real one |

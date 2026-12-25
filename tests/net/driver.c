@@ -11,8 +11,8 @@
 #include <unistd.h>
 
 enum { SOCKETS = 64, OPS = 64, FIRST = 1000, PERIOD = 251 };
-/// By number less FIRST. `next` is the byte that comes, and `wants` the one that is to be sent.
-static struct { enum { FREE, SOCKET, LISTENER, CONN } is; uint64_t next, wants; int64_t left; } sockets[SOCKETS];
+/// By number less FIRST. `next` is the byte that comes, `wants` the one that is to be sent, and `ends` says that none is.
+static struct { enum { FREE, SOCKET, LISTENER, CONN } is; uint64_t next, wants; int64_t left; bool ends; } sockets[SOCKETS];
 /// ENDED: it was handed out, and waits to be taken.
 static struct { enum { NONE, RUNS, ENDED } is; bool called_back; struct ratev_op op; uint64_t due; int result; uint8_t *data; size_t len; } ops[OPS];
 static uint64_t seed;
@@ -78,6 +78,10 @@ int ratev_driver_push(int64_t driver, const struct ratev_op *op, const uint8_t *
   if (!op->user || (uint32_t)op->user >= 1 << 20 || find(op->user) >= 0) wrong("a bad number for an operation");
   if (draw(200) == 0) return -RATEV_ENOBUFS;
   want(op->fd, op->opcode == RATEV_CONNECT ? SOCKET : op->opcode == RATEV_READABLE || op->opcode == RATEV_ACCEPT ? LISTENER : CONN);
+  // One may read while another writes, and no more than that.
+  bool reads = op->opcode == RATEV_RECV;
+  for (int k = 0; k < OPS; k++) if (ops[k].is && ops[k].op.fd == op->fd && (ops[k].op.opcode == RATEV_RECV) == reads) wrong("two operations on one half");
+  if (is(op->fd) == CONN && !reads && sockets[op->fd - FIRST].ends) wrong("used a half that sends no more");
   int i = 0;
   while (ops[i].is) if (++i == OPS) wrong("operations were not taken");
   ops[i].is = RUNS, ops[i].called_back = false, ops[i].op = *op, ops[i].len = len, ops[i].due = ratev_clock_ns() + draw(300000);
@@ -96,10 +100,14 @@ static int result(int i) {
     case RATEV_ACCEPT: return draw(4) == 0 ? -RATEV_EAGAIN : draw(8) == 0 ? -RATEV_ECONNABORTED : draw(20) == 0 ? -RATEV_EMFILE : opened(CONN);
     case RATEV_CONNECT: return draw(6) == 0 ? -RATEV_ECONNREFUSED : (sockets[s].is = CONN, 0);
     case RATEV_SEND: {
+      if (draw(50) == 0) return -RATEV_ECONNRESET;
       size_t n = ops[i].len > 1 && draw(2) ? 1 + draw(ops[i].len) : ops[i].len;
       for (size_t k = 0; k < n; k++) if (ops[i].data[k] != sockets[s].wants++ % PERIOD) wrong("other bytes were sent");
-      return draw(50) == 0 ? -RATEV_ECONNRESET : (int)n;
+      return (int)n;
     }
+    case RATEV_SHUTDOWN:
+      if (op->len != RATEV_SHUT_WRITE) wrong("ended another half");
+      return draw(10) == 0 ? -RATEV_ENOTCONN : (sockets[s].ends = true, 0);
     case RATEV_RECV: {
       int64_t n = 1 + (int64_t)draw(op->len < 700 ? op->len : 700);
       if (n > sockets[s].left) n = sockets[s].left;

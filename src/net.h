@@ -21,6 +21,7 @@ typedef struct wave_net {
   struct wave_lookup *lookup;
 #endif
   int on;                   // the socket that it uses
+  int32_t *half;            // of a `write` or `finish`: the half that it uses
   int fd;                   // the one that it gives, or -1
   int error;                // RATEV_E… or WAVE_NET(…), or 0
   int64_t most;             // what is asked for
@@ -31,6 +32,9 @@ typedef struct wave_net {
 /// The halves of a connection, from a pointer to all of it or to one of them: what is read comes first, what is written last.
 #define WAVE_INCOMING(c) ((int32_t *)(c))
 #define WAVE_OUTGOING(c) ((int32_t *)((c) + 1) - 1)
+/// What stands in the writing half in place of its socket once it sends no more. CUT_OFF: a part of a `write` went out and
+/// the rest did not. Whatever came next would be read as that rest.
+enum { FINISHED = -1, CUT_OFF = -2 };
 
 /// Splits `host:port`. An address that has colons itself stands in brackets.
 static bool wave_host_port(str s, str *host, uint16_t *port) {
@@ -70,8 +74,8 @@ enum { FIRST_PORT = 49152, PORTS = 65536 - FIRST_PORT };
 static const char *const wave_hosts[] = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "::"};
 
 struct wave_socket {
-  /// CUT: a connection whose other end was closed before it had read everything.
-  enum { LISTENS, OPEN_END, CUT, CLOSED } state;
+  /// ENDS: it sends no more. CUT: a connection whose other end was closed before it had read everything.
+  enum { LISTENS, OPEN_END, ENDS, CUT, CLOSED } state;
   int port;                 // of a listener
   int other;                // of a connection: its other end
   int next;                 // among the listeners, or among what waits at one
@@ -123,7 +127,7 @@ static wave_tried wave_try_connect(wave_loop *l, wave_net *n, int port) {
 static wave_tried wave_try_read(wave_tasks *x, wave_net *n) {
   struct wave_socket *all = x->loop.sockets.data, *s = &all[n->on];
   if (s->state == CUT) return n->error = WAVE_NET(NET_DISCONNECTED), ENDED;
-  if (!s->len) return all[s->other].state == CLOSED ? ENDED : WAITS_ON;
+  if (!s->len) return all[s->other].state == CLOSED || all[s->other].state == ENDS ? ENDED : WAITS_ON;
   int64_t count = wave_some_of(x, s->len < n->most ? s->len : n->most), first = count < ROOM - s->start ? count : ROOM - s->start;
   uint8_t *to = wave_string_room(&n->read, count);
   memcpy(to, s->unread + s->start, (size_t)first);
@@ -143,11 +147,22 @@ static wave_tried wave_try_write(wave_tasks *x, wave_net *n) {
   memcpy(to->unread + end, n->left.data, (size_t)first);
   memcpy(to->unread, n->left.data + first, (size_t)(count - first));
   to->len += count, n->left.data += count, n->left.len -= count;
+  *n->half = n->left.len ? CUT_OFF : n->on;
   return n->left.len ? MOVED : ENDED;
 }
+static wave_tried wave_try_finish(wave_tasks *x, wave_net *n) {
+  struct wave_socket *s = &x->loop.sockets.data[n->on];
+  if (s->state == CUT) return n->error = WAVE_NET(NET_DISCONNECTED), ENDED;
+  s->state = ENDS, *n->half = FINISHED;
+  return ENDED;
+}
+
+/// What an operation on a half that sends no more gives. To finish twice changes nothing.
+static int wave_no_more(const wave_net *n) { return n->w.kind == IN_FINISH && n->on == FINISHED ? 0 : WAVE_NET(NET_DISCONNECTED); }
 
 static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
   wave_loop *l = &x->loop;
+  if (n->on < 0) return n->error = wave_no_more(n), ENDED;
   switch (n->w.kind) {
     case IN_LISTEN: case IN_CONNECT: {
       str host;
@@ -165,6 +180,7 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
     }
     case IN_READ: case IN_READ_ALL: return wave_try_read(x, n);
     case IN_WRITE: return wave_try_write(x, n);
+    case IN_FINISH: return wave_try_finish(x, n);
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN:
 #ifdef WAVE_IO
     case IN_C: case IN_FILE:
@@ -190,7 +206,7 @@ static bool wave_try_all(wave_tasks *x) {
 }
 
 /// What was on its way there is lost, as a system may lose it.
-static void wave_cut(struct wave_socket *s) { if (s->state == OPEN_END) s->state = CUT, s->len = 0; }
+static void wave_cut(struct wave_socket *s) { if (s->state == OPEN_END || s->state == ENDS) s->state = CUT, s->len = 0; }
 static void wave_hang_up(wave_loop *l, int i) {
   struct wave_socket *all = l->sockets.data, *s = &all[i];
   if (s->state == LISTENS) {
@@ -221,9 +237,9 @@ static void ratev_close(int socket) { (void)socket; }
 static uint8_t wave_net_tag(int code) { return code < WAVE_NET(0) ? wave_system_tag(code) : (uint8_t)(code - WAVE_NET(0)); }
 
 /// Every operation. `text` is lent until it ends.
-static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, str text, int64_t most, wave_at at) {
+static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, int32_t *half, str text, int64_t most, wave_at at) {
   if (UNLIKELY(most < 1)) wave_trap(at, "`net.read` asks for at least one byte, not for %lld", (long long)most);
-  *n = (wave_net){.on = on, .fd = -1, .most = most, .left = text, .read = string_empty};
+  *n = (wave_net){.on = on, .half = half, .fd = -1, .most = most, .left = text, .read = string_empty};
   if (!wave_begins(t, &n->w, kind, at)) return GONE;
   wave_pause(&n->w);
   if (wave_on_loop(t->x)) wave_enqueue(&t->x->loop.asked, &n->w); else wave_net_begin(n);

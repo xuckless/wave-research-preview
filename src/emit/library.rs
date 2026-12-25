@@ -170,18 +170,19 @@ const ROWS: &[Row] = &[
     ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $r.tag = $w.state == HAPPENED;"),
     ("channel", "drain", Any, "$wait{wave_drain(t, &$w, $0, $at)} \
         $each{for ($T $t_x; wave_channel_take($0, &$t_x);) |$t_x} wave_receiver_drop($0);"),
-    ("net", "listen", Any, "$net{wave_net_start(t, &$w, IN_LISTEN, 0, $0, 1, $at)} if (!t->gone) { \
+    ("net", "listen", Any, "$net{wave_net_start(t, &$w, IN_LISTEN, 0, NULL, $0, 1, $at)} if (!t->gone) { \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.fd; }"),
-    ("net", "connect", Any, "$net{wave_net_start(t, &$w, IN_CONNECT, 0, $0, 1, $at)} if (!t->gone) { \
+    ("net", "connect", Any, "$net{wave_net_start(t, &$w, IN_CONNECT, 0, NULL, $0, 1, $at)} if (!t->gone) { \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.fd, $w.fd}; }"),
-    ("net", "accept", Any, "$net{wave_net_start(t, &$w, IN_ACCEPT, *$0, (str){0}, 1, $at)} if (!t->gone) { \
+    ("net", "accept", Any, "$net{wave_net_start(t, &$w, IN_ACCEPT, *$0, NULL, (str){0}, 1, $at)} if (!t->gone) { \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.fd, $w.fd}; }"),
-    ("net", "read", Any, "$net{wave_net_start(t, &$w, IN_READ, *WAVE_INCOMING($0), (str){0}, $1, $at)} if (!t->gone) { \
+    ("net", "read", Any, "$net{wave_net_start(t, &$w, IN_READ, *WAVE_INCOMING($0), NULL, (str){0}, $1, $at)} if (!t->gone) { \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = ($R){$w.read.data, $w.read.len, $w.read.cap}; }"),
-    ("net", "read_all", Any, "$net{wave_net_start(t, &$w, IN_READ_ALL, *WAVE_INCOMING($0), (str){0}, READS, $at)} if (!t->gone) { \
+    ("net", "read_all", Any, "$net{wave_net_start(t, &$w, IN_READ_ALL, *WAVE_INCOMING($0), NULL, (str){0}, READS, $at)} if (!t->gone) { \
         if (!$w.error && !wave_is_utf8($w.read.data, $w.read.len)) string_drop(&$w.read), $w.error = WAVE_NET(NET_NOT_TEXT); \
         if ($w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true}; else $r.ok = $w.read; }"),
-    ("net", "write", Any, "$net{wave_net_start(t, &$w, IN_WRITE, *WAVE_OUTGOING($0), (str){$1.data, $1.len}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
+    ("net", "write", Any, "$net{wave_net_start(t, &$w, IN_WRITE, *WAVE_OUTGOING($0), WAVE_OUTGOING($0), (str){$1.data, $1.len}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
+    ("net", "finish", Any, "$net{wave_net_start(t, &$w, IN_FINISH, *WAVE_OUTGOING($0), WAVE_OUTGOING($0), (str){0}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
     ("net", "port", Any, "wave_net_port(t, *$p0)"),
     ("net", "close", Any, "wave_net_close(t, *(int32_t *)$p0)"),
     ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),

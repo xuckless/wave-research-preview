@@ -2,7 +2,7 @@
 
   python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled in each of LOWERINGS, and
                                   tests/net/random.wave on the driver of tests/net/driver.c, which answers at random,
-                                  and tests/tasks/loopback.wave on simulated time, which `wave run --seed` must match
+                                  and those in IN_MEMORY on simulated time, which `wave run --seed` must match
   python3 tests/net.py all        the same, compiled under Clang's checks and under the thread sanitizer, and then with
                                   each of MISTAKES put into a copy of the runtime, which some row has to notice in
                                   the lowering that ships
@@ -127,9 +127,11 @@ PEERS = [
     ("too_many", drips, 20_000, 40, 40, 24, "ended"),
 ]
 
-# Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands beside
-# them.
-ALONE = {"ways": False, "waits": True}
+# Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
+# tests/net.
+ALONE = {"ways": False, "waits": True, "halves": False}
+# Programs of tests/tasks that have the network of a test.
+IN_MEMORY = ["loopback", "halves"]
 
 
 class Server:
@@ -254,9 +256,9 @@ def at_random(command):
         assert (out.returncode, out.stdout, out.stderr) == (0, "over\n", ""), f"seed {seed}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
 
 
-def in_memory(command):
+def in_memory(command, name):
     for seed in map(str, range(2 * SEEDS)):
-        wanted, got = (subprocess.run(c, env={**os.environ, "WAVE_SEED": seed}, capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "run", "--seed", seed, program("loopback")], command))
+        wanted, got = (subprocess.run(c, env={**os.environ, "WAVE_SEED": seed}, input="", capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "run", "--seed", seed, program(name)], command))
         assert (got.returncode, got.stdout, got.stderr) == (0, wanted.stdout, ""), f"seed {seed}: code {got.returncode}, " + next((f"{b!r}, not {a!r}" for a, b in zip([*wanted.stdout.splitlines(), None], [*got.stdout.splitlines(), None]) if a != b), "") + got.stderr[:1500]
 
 
@@ -264,7 +266,7 @@ def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), ("loopback", lambda: in_memory(run("loopback")))] if built else [])]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY)] if built else [])]:
         if not only or name in only:
             try:
                 one()
@@ -277,7 +279,7 @@ def rows(run, built, only=None):
 
 
 def program(name):
-    return os.path.join(ROOT, "tests", "tasks" if name == "loopback" else "net", name + ".wave")
+    return os.path.join(ROOT, "tests", "tasks" if name in IN_MEMORY else "net", name + ".wave")
 
 
 def clang(args, text=None, cwd=None):
@@ -285,7 +287,7 @@ def clang(args, text=None, cwd=None):
     assert out.returncode == 0, out.stderr[:2000]
 
 
-def compiled(folder, how, lowering, mistake=None, names=("serve", *ALONE, "random", "loopback")):
+def compiled(folder, how, lowering, mistake=None, names=("serve", "waits", "ways", "random", *IN_MEMORY)):
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
@@ -323,18 +325,28 @@ MISTAKES = [
     ("a socket in flight is no reason to wait", "if (!x->timers.len && !x->io.out) wave_deadlock(x);", "if (!x->timers.len) wave_deadlock(x);", "address,undefined", ["ways"]),
     ("whether a call has begun is read without the lock", "static bool wave_call_end(wave_call *c) {\n  pthread_mutex_lock(&wave_helpers.lock);\n  bool begun = c->begun;", "static bool wave_call_end(wave_call *c) {\n  bool begun = c->begun;\n  pthread_mutex_lock(&wave_helpers.lock);", "thread", ["random"]),
     ("helper threads count memory without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", ["waits"]),
-    ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback"]),
-    ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback"]),
-    ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback"]),
-    ("in memory: a seed does not cut up what is read", "int64_t count = wave_some_of(x, s->len < n->most ? s->len : n->most)", "int64_t count = (s->len < n->most ? s->len : n->most)", "address,undefined", ["loopback"]),
-    ("in memory: whoever closes early is not noticed", "  } else if (s->len) wave_cut(&all[s->other]);", "  }", "address,undefined", ["loopback"]),
-    ("in memory: a closed listener forgets who waits", "wave_cut(&all[all[c].other]), ", "", "address,undefined", ["loopback"]),
-    ("in memory: a closed port stays taken", "    *at = s->next;\n", "", "address,undefined", ["loopback"]),
-    ("in memory: any number waits at a listener", "if (l->sockets.data[at].waiting == PENDING) return WAITS_ON;", "", "address,undefined", ["loopback"]),
-    ("in memory: a cancelled operation is still tried", "  wave_dequeue(w);\n  string_drop(&((wave_net *)w)->read);", "  string_drop(&((wave_net *)w)->read);", "address,undefined", ["loopback"]),
-    ("in memory: what a cancelled read_all had is not freed", "  string_drop(&((wave_net *)w)->read);\n", "", "address,undefined", ["loopback"]),
-    ("in memory: the network waits for the clock", "  if (wave_on_loop(x) && wave_try_all(x)) return wave_fire_due(x);\n", "", "address,undefined", ["loopback"]),
-    ("in memory: an end is told before the rest is read", "  if (!s->len) return all[s->other].state == CLOSED ? ENDED : WAITS_ON;", "  if (all[s->other].state == CLOSED) return ENDED;\n  if (!s->len) return WAITS_ON;", "address,undefined", ["loopback"]),
+    ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
+    ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),
+    ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback in memory"]),
+    ("in memory: a seed does not cut up what is read", "int64_t count = wave_some_of(x, s->len < n->most ? s->len : n->most)", "int64_t count = (s->len < n->most ? s->len : n->most)", "address,undefined", ["loopback in memory"]),
+    ("in memory: whoever closes early is not noticed", "  } else if (s->len) wave_cut(&all[s->other]);", "  }", "address,undefined", ["loopback in memory"]),
+    ("in memory: a closed listener forgets who waits", "wave_cut(&all[all[c].other]), ", "", "address,undefined", ["loopback in memory"]),
+    ("in memory: a closed port stays taken", "    *at = s->next;\n", "", "address,undefined", ["loopback in memory"]),
+    ("in memory: any number waits at a listener", "if (l->sockets.data[at].waiting == PENDING) return WAITS_ON;", "", "address,undefined", ["loopback in memory"]),
+    ("in memory: a cancelled operation is still tried", "  wave_dequeue(w);\n  string_drop(&((wave_net *)w)->read);", "  string_drop(&((wave_net *)w)->read);", "address,undefined", ["loopback in memory"]),
+    ("in memory: what a cancelled read_all had is not freed", "  string_drop(&((wave_net *)w)->read);\n", "", "address,undefined", ["loopback in memory"]),
+    ("in memory: the network waits for the clock", "  if (wave_on_loop(x) && wave_try_all(x)) return wave_fire_due(x);\n", "", "address,undefined", ["loopback in memory"]),
+    ("in memory: an end is told before the rest is read", "  if (!s->len) return all[s->other].state == CLOSED || all[s->other].state == ENDS ? ENDED : WAITS_ON;", "  if (all[s->other].state == CLOSED || all[s->other].state == ENDS) return ENDED;\n  if (!s->len) return WAITS_ON;", "address,undefined", ["loopback in memory"]),
+    ("a cut write leaves its half open", "      *n->half = n->left.len ? CUT_OFF : n->on;\n", "", "address,undefined", ["random", "halves"]),
+    ("a finished half may send again", "if (result >= 0) *n->half = FINISHED;", "", "address,undefined", ["random"]),
+    ("to finish ends the reading half too", "n->op.len = RATEV_SHUT_WRITE;", "n->op.len = RATEV_SHUT_WRITE | RATEV_SHUT_READ;", "address,undefined", ["random", "halves"]),
+    ("to finish tells the system nothing", "      return wave_net_ask(n, RATEV_SHUTDOWN);", "      return *n->half = FINISHED, wave_net_over(n, 0);", "address,undefined", ["halves"]),
+    ("to finish twice is a failure", "return n->w.kind == IN_FINISH && n->on == FINISHED ? 0 : WAVE_NET(NET_DISCONNECTED);", "return WAVE_NET(NET_DISCONNECTED);", "address,undefined", ["random", "halves"]),
+    ("a cut write may be finished", "return n->w.kind == IN_FINISH && n->on == FINISHED ? 0", "return n->w.kind == IN_FINISH ? 0", "address,undefined", ["random", "halves"]),
+    ("in memory: a cut write leaves its half open", "  *n->half = n->left.len ? CUT_OFF : n->on;\n  return", "  return", "address,undefined", ["halves in memory"]),
+    ("in memory: nobody hears that one has finished", "all[s->other].state == CLOSED || all[s->other].state == ENDS", "all[s->other].state == CLOSED", "address,undefined", ["halves in memory"]),
+    ("in memory: one that was cut finishes as if nothing had been", "  if (s->state == CUT) return n->error = WAVE_NET(NET_DISCONNECTED), ENDED;\n  s->state = ENDS", "  s->state = ENDS", "address,undefined", ["halves in memory"]),
+    ("in memory: one that has finished is never cut", "if (s->state == OPEN_END || s->state == ENDS) s->state", "if (s->state == OPEN_END) s->state", "address,undefined", ["halves in memory", "loopback in memory"]),
 ]
 
 
@@ -346,10 +358,10 @@ def main():
         ways = [("wave run", lambda name: [WAVE, "run", program(name)], False)]
         for lowering, flags in LOWERINGS.items():
             own = tempfile.mkdtemp(dir=folder)
-            for name in ["serve", *ALONE]:
+            for name in ["serve", "waits", "ways"]:
                 subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
-            random = compiled(folder, "address,undefined", flags, names=["random", "loopback"])
-            ways.append((lowering, lambda name, own=own, random=random: random(name) if name in ("random", "loopback") else [os.path.join(own, name)], True))
+            random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY])
+            ways.append((lowering, lambda name, own=own, random=random: random(name) if name in ("random", *IN_MEMORY) else [os.path.join(own, name)], True))
             if thorough:
                 ways += [(f"{lowering}, {how}", compiled(folder, how, flags), True) for how in SANITIZERS]
         for how, run, built in ways:
@@ -357,7 +369,7 @@ def main():
             failed += len(wrong)
             print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "")
         for mistake in MISTAKES if thorough else []:
-            wrong = rows(compiled(folder, mistake[3], [], mistake, ["serve" if n not in (*ALONE, "random", "loopback") else n for n in mistake[4]]), True, mistake[4])
+            wrong = rows(compiled(folder, mistake[3], [], mistake, {n if n in ("waits", "ways", "random", *IN_MEMORY) else "serve" for n in (n.removesuffix(" in memory") for n in mistake[4])}), True, mistake[4])
             failed += not wrong
             print(f"{mistake[0]}: " + (", ".join(f"{n} ({w.strip().splitlines()[0][:110]})" for n, w in wrong.items()) if wrong else "NOT NOTICED"), flush=True)
     finally:

@@ -315,10 +315,11 @@ fn send(c: mut conn, data: slice[u8]) fails net_err | timed_out needs { suspend,
     try await nursery n within ms(patience) { try await net.write(mut c, data) }
 }
 
-// Closing a connection with something unread in it can destroy a reply on its way. So one that was refused gets some time
-// to read that, and to leave by itself.
+// Closing a connection with something unread in it can destroy a reply on its way. So one that was refused hears that
+// nothing more comes, and gets some time to read that and to leave by itself.
 fn let_go(c: mut conn) needs { suspend, io.clock, alloc } {
     await nursery n within ms(goodbye) {
+        try await net.finish(mut c)
         while len(try await net.read(mut c, 16384)) > 0 { }
     } catch _ { }
 }
@@ -481,6 +482,32 @@ test "what can be read in two ways is refused, and nothing after it is read" {
     ]
     for b in bad { assert await asked(["{b}{next}"]) == refused_with(bad_request) }
     assert await asked(["{start}Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n{next}"]) == refused_with(not_built)
+}
+
+// Sends what is refused, and gives the reply with the time until its end was heard, though nobody has closed anything yet.
+fn heard(c: mut conn) -> string fails net_err needs { suspend, io.clock, alloc } {
+    let start = clock.now()
+    try await net.write(mut c, bytes("BREW / HTTP/1.1\r\nHost: a\r\n\r\n"))
+    let got = try await net.read_all(mut c)
+    "{clock.now() - start} {got}"
+}
+
+fn refused_at_once() -> string fails net_err needs { suspend, par, io.net, io.clock, alloc } {
+    var l = try await net.listen("127.0.0.1:80")
+    defer await net.close(move l)
+    var got = ""
+    await nursery n within ms(60_000) {
+        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        got = try await heard(mut c)
+    } catch _ { }
+    got
+}
+
+test "whoever is refused hears the end at once" {
+    let got = catch await refused_at_once()
+    assert got == ok("0 {refused_with(not_built)}")
 }
 
 // `s` so many times.

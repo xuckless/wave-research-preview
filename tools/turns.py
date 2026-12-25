@@ -30,21 +30,21 @@ fn told(name: str, data: slice[u8]) needs { io.term, alloc } {
     term.print("{name} {len(data)} {sum}")
 }
 
-fn read(name: str, c: mut conn, most: i64) needs { suspend, io, alloc } {
+fn read[t: any + net.reads](name: str, c: mut t, most: i64) needs { suspend, io, alloc } {
     match move catch await net.read(mut c, most) {
         ok(data) => { told(name, data) },
         err(e) => { term.print("{name} {e}") },
     }
 }
 
-fn read_all(name: str, c: mut conn) needs { suspend, io, alloc } {
+fn read_all[t: any + net.reads](name: str, c: mut t) needs { suspend, io, alloc } {
     match move catch await net.read_all(mut c) {
         ok(text) => { told(name, bytes(text)) },
         err(e) => { term.print("{name} {e}") },
     }
 }
 
-fn write(name: str, c: mut conn, times: i64) needs { suspend, io, alloc } {
+fn write[t: any + net.writes](name: str, c: mut t, times: i64) needs { suspend, io, alloc } {
     await net.write(mut c, bytes(repeat("0123456789abc", times))) catch e {
         term.print("{name} {e}")
         return
@@ -52,9 +52,20 @@ fn write(name: str, c: mut conn, times: i64) needs { suspend, io, alloc } {
     term.print("{name} wrote")
 }
 
+fn finish[t: any + net.writes](name: str, c: mut t) needs { suspend, io, alloc } {
+    await net.finish(mut c) catch e {
+        term.print("{name} {e}")
+        return
+    }
+    term.print("{name} finished")
+}
+
 """
 ERRORS = ["one", "two", "three"]
 TIMES = [-1, 0, 1, 1, 2, 2, 3, 5]
+# What only one task has at a time.
+HALVES = ("reading", "writing")
+LENT = ("conn", "listener", *HALVES)
 LEAVES = ("fail", "return", "break", "continue")
 # How often 13 bytes are sent at once, and how many are asked for. One direction has room for 65,536.
 SENT = [0, 1, 1, 2, 3, 20, 5000, 6000]
@@ -66,7 +77,7 @@ CALLED = [1, 1, 2, 3, 49152, 49152, 49153]
 
 def inside(s):
     """The blocks directly inside a statement."""
-    return {"loop": s[2:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:]}.get(s[0], ())
+    return {"loop": s[2:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:]}.get(s[0], ())
 
 
 def fails(block, name=None):
@@ -139,7 +150,15 @@ class Program:
 
     def talk(self, c, seen, depth):
         """A block in which `c` is a connection. A task inside cannot have it too."""
-        return self.block([*(v for v in seen if v[0] not in ("conn", "listener")), ("conn", c)], 6, [], {"return"}, depth + 1)
+        return self.block([*(v for v in seen if v[0] not in LENT), ("conn", c)], 6, [], {"return"}, depth + 1)
+
+    def halves(self, c, seen, size, depth, deferred):
+        """Two tasks, each with a half of `c`, which nobody else has until both have ended."""
+        n, r, w = self.name("n"), self.name("r"), self.name("w")
+        rest = [v for v in seen if v[0] not in LENT]
+        tasks = [self.spawn(n, [], [], size + 2, depth, [(kind, x)], rest) for kind, x in zip(HALVES, (r, w))]
+        s = ("nursery", n, self.r.choice(TIMES) if self.r.random() < 0.4 else None, self.r.sample(tasks, 2) + self.block(rest, 1, [], (), depth + 2, deferred), None)
+        return ("halves", c, r, w, [(*s[:4], self.block(rest, 1, [], (), depth + 2, deferred)) if can_fail(s) else s])
 
     def block(self, seen, size, open, ways, depth, deferred=False):
         """`seen` is what may be used, by kind, `open` the nurseries, and `ways` those in which it may be left early."""
@@ -148,9 +167,10 @@ class Program:
             found = [v[at] for v in seen if v[0] == kind]
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
-            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "read", "read_all", "write", "listen", "connect", "accept", "serve"],
+            reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve"],
                                   [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
-                                   *([30, 2, 30] if any_of("conn", 1) else [0] * 3), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2)])[0]
+                                   25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2)])[0]
             tx, rx, sig, c, l = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1), any_of("conn", 1), any_of("listener", 1)
             small = (size + 1) // 2
             if kind == "say": out.append(("say", self.name("say ")))
@@ -201,9 +221,11 @@ class Program:
                 gives = [x for x in own if self.r.random() < 0.3]
                 own, seen = [x for x in own if x not in gives], [x for x in seen if x not in gives]
                 out.append(self.spawn(n, [x for x in theirs if x not in gives], seen, small + 1, depth, gives))
-            elif kind == "read": out.append(("read", self.name("read "), c, self.r.choice(ASKED)))
-            elif kind == "read_all": out.append(("read_all", self.name("read_all "), c))
-            elif kind == "write": out.append(("write", self.name("write "), c, self.r.choice(SENT)))
+            elif kind == "read": out.append(("read", self.name("read "), reads, self.r.choice(ASKED)))
+            elif kind == "read_all": out.append(("read_all", self.name("read_all "), reads))
+            elif kind == "write": out.append(("write", self.name("write "), writes, self.r.choice(SENT)))
+            elif kind == "finish": out.append(("finish", self.name("finish "), writes))
+            elif kind == "halves": out.append(self.halves(c, seen, small, depth, deferred))
             elif kind == "listen":
                 l = self.name("l")
                 out.append(("listen", self.name("listen "), l, self.r.choice(PORTS), self.block([*seen, ("listener", l)], small, open, ways, depth + 1, deferred)))
@@ -217,11 +239,11 @@ class Program:
                 return out if not last else out[:-1] + last
         return out + last
 
-    def spawn(self, n, theirs, seen, size, depth, gives=()):
+    def spawn(self, n, theirs, seen, size, depth, gives=(), also=()):
         """A task, which sometimes gets a sender of its own, and all that its parent `gives` away."""
-        theirs, seen = ([v for v in some if v[0] not in ("conn", "listener")] for some in (theirs, seen))
+        theirs, seen = ([v for v in some if v[0] not in LENT] for some in (theirs, seen))
         takes = [(self.name("tx"), v[1]) for v in seen if v[0] == "tx" and self.r.random() < 0.2]
-        return ("spawn", n, takes, self.block([*theirs, *(("tx", x) for x, _ in takes), *gives], size, [], {"fail", "return"}, depth + 2), gives)
+        return ("spawn", n, takes, self.block([*theirs, *(("tx", x) for x, _ in takes), *gives, *also], size, [], {"fail", "return"}, depth + 2), gives)
 
     # ---- writing it down
 
@@ -252,6 +274,8 @@ class Program:
                 put(f'term.print("{s[1]} done")')
             elif kind == "read": put(f'await read("{s[1]}", mut {s[2]}, {s[3]})')
             elif kind == "read_all": put(f'await read_all("{s[1]}", mut {s[2]})')
+            elif kind == "finish": put(f'await finish("{s[1]}", mut {s[2]})')
+            elif kind == "halves": braces(f"with mut {s[2]} = {s[1]}.incoming {{ with mut {s[3]} = {s[1]}.outgoing", s[4], "} }")
             elif kind == "write": put(f'await write("{s[1]}", mut {s[2]}, {s[3]})')
             elif kind in ("listen", "connect", "accept", "serve"):
                 call = f'accept(mut {s[2]})' if kind in ("accept", "serve") else f'{kind}("localhost:{s[3]}")'
@@ -276,7 +300,7 @@ class Program:
             elif kind == "defer": braces("errdefer" if s[1] else "defer", s[2])
             elif kind == "spawn":
                 for x, of in s[2]: put(f"let {x} = copy {of}")
-                takes = ", ".join([f"move {x}" for x, _ in s[2]] + [f"move {x}" for _, x in s[4]])
+                takes = ", ".join([f"move {x}" for x, _ in s[2]] + [f"{'mut' if what in HALVES else 'move'} {x}" for what, x in s[4]])
                 braces(f"spawn({s[1]}, fn{f'[{takes}]' if takes else ''}()", s[3], "})")
             elif kind == "nursery":
                 _, name, within, body, handler = s
@@ -325,7 +349,7 @@ class Channel:
 
 class End:
     """One end of a connection, and what is on its way there."""
-    def __init__(self): self.other, self.unread, self.closed, self.cut = None, b"", False, False
+    def __init__(self): self.other, self.unread, self.closed, self.cut, self.sends = None, b"", False, False, "more"
 
     def close(self):
         self.closed = True
@@ -490,7 +514,7 @@ class Run:
                 n = self.part(min(len(c.unread), most))
                 got, c.unread = c.unread[:n], c.unread[n:]
                 return got,
-            if c.other.closed: return b"",
+            if c.other.closed or c.other.sends == "nothing": return b"",
         return op
 
     def read_all(self, c):
@@ -503,14 +527,26 @@ class Run:
             return "more" if new[0] else (got,)
         return op
 
+    def finish(self, c):
+        def op():
+            if c.sends == "nothing": return "finished",
+            if c.sends == "cut off" or c.cut: return "disconnected",
+            c.sends = "nothing"
+            return "finished",
+        return op
+
     def write(self, c, data):
+        whole = len(data)
         def op():
             nonlocal data
+            if len(data) == whole and c.sends != "more": return "disconnected",
             if data:
                 if c.cut or c.other.closed: return "disconnected",
                 n = self.part(min(len(data), 65536 - len(c.other.unread)))
                 if not n: return None
                 c.other.unread, data = c.other.unread + data[:n], data[n:]
+                # Unless the rest follows, whatever comes next would be read as that.
+                c.sends = "cut off" if data else "more"
             return "more" if data else ("wrote",)
         return op
 
@@ -647,8 +683,11 @@ class Run:
                     if e.kind != "continue": raise
         elif kind == "defer": later.append(s[1:])
         elif kind == "spawn": self.spawn(s, env)
-        elif kind in ("read", "read_all", "write"):
-            got = yield from self.ask(me, {"read": self.read, "read_all": self.read_all, "write": self.write}[kind](env[s[2]], *({"read": s[3:], "write": [b"0123456789abc" * s[3]] if s[3:] else []}.get(kind, []))))
+        elif kind == "halves":
+            env[s[2]] = env[s[3]] = env[s[1]]
+            yield from self.block(s[4], env, me, [])
+        elif kind in ("read", "read_all", "write", "finish"):
+            got = yield from self.ask(me, {"read": self.read, "read_all": self.read_all, "write": self.write, "finish": self.finish}[kind](env[s[2]], *({"read": s[3:], "write": [b"0123456789abc" * s[3]] if s[3:] else []}.get(kind, []))))
             if isinstance(got, bytes):
                 sum = 0
                 for b in got: sum = (sum * 31 + b) % 1_000_003
@@ -684,6 +723,7 @@ class Run:
         _, name, takes, body, gives = s
         n, outside = env[name], env
         task, env = Task(n, n.around + [n]), dict(env)
+        gives = [x for x in gives if x[0] not in HALVES]
         for _, x in gives: outside[x] = None
         for x, of in takes:
             env[x] = env[of]

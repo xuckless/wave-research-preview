@@ -2,7 +2,7 @@
 //! operation is tried whenever the runtime looks, until it has happened. `src/net.h` has the same for compiled programs,
 //! and takes the same numbers from a seed.
 
-use super::net::{Asked, Doing, Why, halves, host_and_port, net_error};
+use super::net::{Asked, Doing, Sends, Why, halves, host_and_port, net_error};
 use super::tasks::Given;
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -30,6 +30,7 @@ pub struct End {
     unread: VecDeque<u8>,
     /// The other end was closed before it had read everything.
     cut: bool,
+    pub(super) sends: Sends,
 }
 
 pub enum Tried {
@@ -61,6 +62,9 @@ impl Interp<'_> {
     }
 
     fn tried(&mut self, doing: Doing) -> Tried {
+        if let Some(done) = self.no_more(&doing) {
+            return Ended(done.map(|()| Value::Unit));
+        }
         match doing {
             Doing::Calling(ref address, listens) => {
                 let Some((host, port)) = host_and_port(address).filter(|a| listens || a.1 != 0) else { return Ended(Err(Why::BadAddress)) };
@@ -85,7 +89,12 @@ impl Interp<'_> {
                     Moved(Doing::ReadingAll(c, all))
                 }
             },
-            Doing::Writing(c, bytes, from) => self.sends(c, bytes, from),
+            Doing::Writing(c, bytes, from) => self.goes_out(c, bytes, from),
+            Doing::Finishing(c) if matches!(self.open[c], Open::End(End { cut: true, .. })) => failed(ErrorKind::ConnectionReset),
+            Doing::Finishing(c) => {
+                *self.sends(c) = Sends::NoMore;
+                Ended(Ok(Value::Unit))
+            }
             Doing::Opening(..) => unreachable!("only on real time"),
         }
     }
@@ -116,7 +125,7 @@ impl Interp<'_> {
         }
         waiting.push_back(near + 1);
         for other in [near + 1, near] {
-            self.open.push(Open::End(End { other, unread: VecDeque::new(), cut: false }));
+            self.open.push(Open::End(End { other, unread: VecDeque::new(), cut: false, sends: Sends::More }));
         }
         Some(Ended(Ok(halves(near))))
     }
@@ -127,7 +136,7 @@ impl Interp<'_> {
         if end.cut {
             return Err(false);
         }
-        if end.unread.is_empty() && matches!(self.open[end.other], Open::End(_)) {
+        if end.unread.is_empty() && matches!(&self.open[end.other], Open::End(End { sends: Sends::More | Sends::CutOff, .. })) {
             return Err(true);
         }
         let count = self.tasks.some_of(end.unread.len().min(most));
@@ -135,7 +144,7 @@ impl Interp<'_> {
         Ok(end.unread.drain(..count).collect())
     }
 
-    fn sends(&mut self, c: usize, bytes: Vec<u8>, from: usize) -> Tried {
+    fn goes_out(&mut self, c: usize, bytes: Vec<u8>, from: usize) -> Tried {
         if from == bytes.len() {
             return Ended(Ok(Value::Unit));
         }
@@ -147,7 +156,9 @@ impl Interp<'_> {
         }
         let to = from + self.tasks.some_of(fits);
         unread.extend(&bytes[from..to]);
-        if to == bytes.len() { Ended(Ok(Value::Unit)) } else { Moved(Doing::Writing(c, bytes, to)) }
+        let ended = to == bytes.len();
+        *self.sends(c) = if ended { Sends::More } else { Sends::CutOff };
+        if ended { Ended(Ok(Value::Unit)) } else { Moved(Doing::Writing(c, bytes, to)) }
     }
 
     /// Closes a socket of either kind.
@@ -161,7 +172,7 @@ impl Interp<'_> {
                 }
             }
             Open::End(end) if !end.unread.is_empty() => self.cut(end.other),
-            Open::End(_) | Open::Listener(_) | Open::Conn(_) => {}
+            Open::End(_) | Open::Listener(_) | Open::Conn(..) => {}
             Open::Reading(_) | Open::Writing(_) | Open::Closed => unreachable!("an open socket"),
         }
     }
