@@ -1187,6 +1187,22 @@ fn a_loop_does_with_the_helpers_it_can_get() {
     }
 }
 
+/// A thread that has tasks holds two open files on Linux and one on macOS. Where there are few, fewer threads do the work, and without any it is told.
+#[test]
+fn a_program_does_with_the_files_it_may_open() {
+    let (path, out) = (wave("tests/tasks/par_await"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("par_await-few"));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    let none = "trap: the system refused what tasks need to wait for files, sockets and other threads: Too many open files. `ulimit -n` says how many this program may have open, and can allow more\n";
+    // Three are open already, and the system opens one more for a moment to load the program. That is all macOS needs.
+    let four = if cfg!(target_os = "macos") { (4, 0, "8064\n", "") } else { (4, 101, "", none) };
+    for (files, code, prints, says) in [four, (8, 0, "8064\n", "")] {
+        let ran = Command::new("sh").arg("-c").arg(format!("ulimit -n {files} && exec \"$0\"")).arg(&out).output().unwrap();
+        let told = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), told.as_ref()), (Some(code), prints, says), "{files}");
+    }
+}
+
 /// Each list of processors, and the widest vectors in its code.
 const CPUS: &[(&str, &str)] = &[("x86-64", "xmm"), ("x86-64-v3", "ymm"), ("x86-64-v4", "zmm"), ("x86-64-v4,x86-64,x86-64-v3", "zmm")];
 

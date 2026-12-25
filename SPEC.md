@@ -652,14 +652,29 @@ fn hits(paths: slice[string], word: str, out: sender[string])
 }
 ```
 
+The first of these has a bounded number of items under way, on every core. The second has all of them at once, on the thread of its caller:
+
+```lang
+fn bounded(urls: slice[string]) needs { suspend, par, io.net.connect, alloc } {
+    await par for url in urls { await fetch(url) }
+}
+
+fn at_once(urls: slice[string]) needs { suspend, io.net.connect, alloc } {
+    await nursery n {
+        for i in 0..len(urls) { spawn(n, fn[move i] { await fetch(urls[i]) }) }
+    }
+}
+```
+
 - Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
 - Items begin in order. At least four of them are under way at once, or all if there are fewer, however few cores there are. How many more depends on the machine, and a program must not count on it: an item that waits for one that has not begun may wait for ever. A test runs four at a time, so it shows a program that counts on more.
+- So the loop bounds how many items wait at once: compiled programs have 16 under way on each thread now. Whoever wants all of them at once, such as a thousand downloads, takes a nursery with a task for each, which waits just as well on one thread.
 - An item that never ends keeps its place. A loop with an item for each connection that serves it for as long as it is open serves only as many as are under way, and the rest get no answer. Let one task accept and give the connections through a channel to one item for each core, which spawns a task for each, as `examples/cores.wave` does.
 - A short loop does not pay. Waking the other threads takes about 25 µs in all on an Apple M2 Pro with 10 cores, and the first such loop of a program 0.4 ms more, in which they start. A loop of one item runs on its caller's thread.
 - The body may need `suspend` and io besides what that of a plain loop may, but not `ffi`.
 - `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
 - The first failure in time ends the loop, as in a nursery: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. In a plain `par for` nothing is cancelled, so there it is the first in the list. Cancelling the caller of an `await par for` cancels its items in the same way.
-- Tasks never change threads. Each thread that takes part has its own queue, timers and io. Only channels, signals and the end of the loop reach from one to another.
+- Tasks never change threads. Each thread that takes part has its own queue, timers and io, for which it holds two open files on Linux and one on macOS until the program ends. Only channels, signals and the end of the loop reach from one to another.
 - Items leave a channel in the order of their `put`. Takers on several threads may go on in another order than they took in.
 - What was put for a waiting task has arrived, also when the task is cancelled before it goes on. It then drops the item itself, and its next wait sees the cancel.
 - A deadlock is reported when every thread that takes part is idle and no timer, io or call into C is left, and it lists the tasks of all of them. A cleanup of more than five seconds lists those of its own thread.
