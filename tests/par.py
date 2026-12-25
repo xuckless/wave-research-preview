@@ -18,10 +18,11 @@ import cores
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 JOBS = int(os.environ.get("JOBS", 2))
 SECONDS = 60
-FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CHECKED", "-DWAVE_CORES=8", "-fno-sanitize-recover=all"]
-SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-fsanitize=thread"}
+FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CORES=8", "-fno-sanitize-recover=all"]
+# What people get allocates for itself, so the threads are watched with that as well.
+SANITIZERS = {"address,undefined": ["-fsanitize=address,undefined", "-DWAVE_CHECKED"], "thread": ["-fsanitize=thread", "-DWAVE_CHECKED"], "as shipped": ["-fsanitize=thread"]}
 # The sanitizers have an answer of their own to a full stack, and need more of it for each call than there is.
-CHECKS = {**SANITIZERS, "none": "-fstack-clash-protection"}
+CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"]}
 ONLY = {"run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
@@ -47,7 +48,7 @@ def built(folder, name, how, mistake=None):
     for what, old, new in [("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
         assert text.count(old) >= 1, f"{what}: there is no {old}"
         text = text.replace(old, new)
-    clang = subprocess.run(["clang", *FLAGS, CHECKS[how], "-x", "c", "-", "-lm", "-o", out], input=text, capture_output=True, text=True, timeout=300)
+    clang = subprocess.run(["clang", *FLAGS, *CHECKS[how], "-x", "c", "-", "-lm", "-o", out], input=text, capture_output=True, text=True, timeout=300)
     assert clang.returncode == 0, clang.stderr[:2000]
     return out
 
@@ -105,6 +106,8 @@ MISTAKES = [
     ("tasks share without a lock", SHARED, "#define WAVE_SHARED ((void)0)", "thread", "tasks/par"),
     ("the copies of a blob are counted without care", "((void)__atomic_fetch_add(n, 1, __ATOMIC_RELAXED))", "((void)++*(n))", "thread", "run/par_for"),
     ("allocations are counted without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", "random"),
+    ("threads take free blocks from one shelf", "static _Thread_local wave_shelves *wave_mine", "static wave_shelves *wave_mine", "as shipped", "run/par_for"),
+    ("a handful of blocks is taken without the lock", "  wave_block *first = NULL, **end = &first;\n  pthread_mutex_lock(&wave_slabs.lock);", "  wave_block *first = NULL, **end = &first;\n  pthread_mutex_unlock(&wave_slabs.lock);", "as shipped", "run/par_for"),
     ("boxes that are dropped share one list", "#define WAVE_OWN _Thread_local", "#define WAVE_OWN", "thread", "run/par_for"),
     ("items put their lines together in one place", "static WAVE_OWN string wave_printed", "static string wave_printed", "thread", "random"),
     ("a helper keeps the room for its lines", "    wave_line_over();\n    pthread_mutex_lock", "    pthread_mutex_lock", "address,undefined", "random"),

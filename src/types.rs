@@ -433,7 +433,7 @@ impl World {
                 diags.push(twice);
             }
             if let Some(part) = self.parts(&t.name.text).iter().find(|p| self.holds_shared(p)) {
-                diags.push(Diag::new("E0707", target.at, format!("`{}` holds a `{part}`, which its `show` could change, and `\"{{x}}\"` changes nothing", t.name.text)));
+                diags.push(Diag::new("E0707", target.at, format!("`{}` holds `{part}`, which its `show` could change, and `\"{{x}}\"` changes nothing", t.name.text)));
             }
         }
     }

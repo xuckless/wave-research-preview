@@ -208,6 +208,17 @@ test "deferred" {
     assert load(left) == 17 + 66
 }
 
+// A type may say itself how it is shown, and does so in an item too.
+type celsius = struct { tenths: i64 }
+impl show for celsius { fn show(x: celsius, out: mut string) needs { alloc } { append(mut out, "{x.tenths / 10}.{x.tenths % 10} C") } }
+
+test "items show values" {
+    var names = vec.new[string]()
+    for i in 0..300 { push(mut names, "{i}") }
+    par for mut n in names { n = "{n}: {celsius(tenths: len(n) * 11)}" }
+    assert names[7] == "7: 1.1 C" and names[42] == "42: 2.2 C" and names[299] == "299: 3.3 C"
+}
+
 fn main() needs { par, alloc, io.term } {
     term.print("{wrong_failures(20)} {dropped(2000)}")
     var v = numbers(8)

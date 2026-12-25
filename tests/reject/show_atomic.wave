@@ -1,0 +1,4 @@
+// E0707 whoever sees an atomic can change it, and showing a value changes nothing
+type counted = struct { name: string, shown: atomic[i64] }
+impl show for counted { fn show(x: counted, out: mut string) needs { alloc } { _ = add(x.shown, 1)
+    append(mut out, x.name) } }

@@ -2,7 +2,8 @@
 //
 // A loop lies on the stack of the thread that runs into it, which is one of its hands. Idle threads join it as more
 // hands. Each hand takes the next items from one counter, so runs of neighbours begin in order. Nobody leaves the loop
-// before every hand has let go of it. experiments/par/ has what other ways to share out the items cost.
+// before every hand has let go of it. Helpers never end, so the free blocks that each keeps (alloc.h) go with the program.
+// experiments/par/ has what other ways to share out the items cost.
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
