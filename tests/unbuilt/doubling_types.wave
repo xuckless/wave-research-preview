@@ -1,0 +1,19 @@
+// type arguments of `run` made of more than 64 types
+// Two of them inside each other double at every step.
+interface step { fn go(s: self, n: i64) -> i64 needs { alloc } }
+type leaf = struct { x: i64 }
+type duo[a, b] = struct { a: option[box[a]], b: option[box[b]] }
+impl step for leaf { fn go(s: leaf, n: i64) -> i64 needs { alloc } { 0 } }
+fn run[s: step](x: s, n: i64) -> i64 needs { alloc } { go(x, n) }
+impl[t: step, u] step for duo[t, u] {
+    fn go(s: duo[t, u], n: i64) -> i64 needs { alloc } {
+        if n == 0 { 1 } else {
+            let next: duo[duo[t, u], duo[t, u]] = duo(a: none, b: none)
+            run(next, n - 1)
+        }
+    }
+}
+fn main() needs { alloc } {
+    let first: duo[leaf, leaf] = duo(a: none, b: none)
+    dbg(run(first, 2))
+}

@@ -1,4 +1,4 @@
-// type arguments of `ask` that nest more than 64 deep
+// type arguments of `ask` made of more than 64 types
 type one[a] = struct { a: a }
 
 interface shape { fn area(x: self, n: i64) -> i64 needs { alloc } }

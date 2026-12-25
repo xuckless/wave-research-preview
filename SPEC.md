@@ -353,7 +353,7 @@ fn depth(t: tree) -> i64 needs {}
 - `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters.
 - An interface is implemented once, in the module of the type or of the interface.
 - A type or function with type parameters does not come back to itself with a type argument that has grown, as `type big[t]` would if it held a `box[big[vec[t]]]`. Each step would need code of its own, for ever larger types without end, so this is refused with `E0126`. It may come back with other type arguments that do not grow.
-- Where a type parameter hides which method is called, the checker does not see such a circle. There `wave build` stops at type arguments that nest more than 64 deep.
+- Where a type parameter hides which method is called, the checker does not see such a circle. There `wave build` stops at a type argument made of more than 64 types.
 - A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
 - `dyn[shape]` is an owned box plus a method table, built with `dyn[shape](x)`, which needs `alloc`. The boxed type may not be linear. A call needs the effects that the interface declares. Such a type implements no other interface.
 

@@ -306,7 +306,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
         for (f, types) in found {
             steps[i].calls.push(f);
             // One that calls itself with ever larger types has no end, and is refused by the backend.
-            let known = steps.iter().any(|s| std::ptr::eq(s.f, f) && s.types == types) || types.values().any(|t| emit::nesting(t) > emit::MAX_NESTING);
+            let known = steps.iter().any(|s| std::ptr::eq(s.f, f) && s.types == types) || types.values().any(|t| emit::count(t) > emit::MAX_TYPES);
             if !known {
                 steps.push(step(f, types, Some(i)));
             }

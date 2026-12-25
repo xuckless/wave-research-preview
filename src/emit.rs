@@ -30,8 +30,9 @@ const TASKS: &str = include_str!("tasks.h");
 /// driver to be linked with.
 const NET: &str = include_str!("net.h");
 const IO: &str = include_str!("io.h");
-/// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
-pub const MAX_NESTING: usize = 64;
+/// A type argument made of more types than this comes from a function that calls itself with ever larger ones. All are
+/// counted, not how deep they nest, since two inside each other double at every step.
+pub const MAX_TYPES: usize = 64;
 
 /// How an expression is wanted.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -304,10 +305,10 @@ fn union(tys: Vec<Ty>) -> Ty {
     }
 }
 
-pub fn nesting(ty: &Ty) -> usize {
+pub fn count(ty: &Ty) -> usize {
     match ty {
-        Ty::Named(_, args) => 1 + args.iter().map(nesting).max().unwrap_or(0),
-        Ty::Fn(f) => 1 + f.params.iter().map(|p| nesting(&p.1)).chain([nesting(&f.ret)]).max().unwrap(),
+        Ty::Named(_, args) => 1 + args.iter().map(count).sum::<usize>(),
+        Ty::Fn(f) => 1 + f.params.iter().map(|p| count(&p.1)).sum::<usize>() + count(&f.ret),
         Ty::Param(_) | Ty::Int(_) | Ty::Never => 1,
     }
 }
@@ -825,8 +826,8 @@ impl<'a> Emit<'a> {
         // C that waits does so on a helper thread, or blocks this one where there are none.
         sig.waits &= if f.sig.kind == FnKind::C { self.io } else { f.body.waits() };
         sig.waits |= block;
-        if types.iter().any(|t| nesting(t) > MAX_NESTING) {
-            self.refuse(f.at, format!("type arguments of `{}` that nest more than {MAX_NESTING} deep", f.name));
+        if types.iter().any(|t| count(t) > MAX_TYPES) {
+            self.refuse(f.at, format!("type arguments of `{}` made of more than {MAX_TYPES} types", f.name));
             return (f.name.clone(), sig);
         }
         let bare = bare || self.bare;
