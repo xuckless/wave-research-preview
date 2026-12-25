@@ -1,0 +1,38 @@
+// Sorts times with the `qsort` of C, which calls the program back to compare two of them, during that one call.
+//     wave build examples/qsort.wave && ./qsort 12.5 3.25 12.05
+// `sort` of the library needs no C.
+import math
+import term
+
+type timespec = extern struct { tv_sec: c_long, tv_nsec: c_long }
+
+extern "c" fn qsort(base: mut slice[timespec], count: c_size, size: c_size, order: fnptr(timespec, timespec) -> c_int) needs { ffi }
+    requires i64(count) <= len(base)
+    // C goes from one to the next by this, so it has to be what a `timespec` takes.
+    requires size == 16
+
+fn of(s: c_long, ns: c_long) -> timespec needs {} { timespec(tv_sec: s, tv_nsec: ns) }
+
+extern fn sooner(a: timespec, b: timespec) -> c_int needs {} {
+    let first = a.tv_sec < b.tv_sec or a.tv_sec == b.tv_sec and a.tv_nsec < b.tv_nsec
+    if first { -1 } else if a.tv_sec == b.tv_sec and a.tv_nsec == b.tv_nsec { 0 } else { 1 }
+}
+
+test "seconds count before their parts" {
+    assert sooner(of(1, 900), of(2, 0)) == -1 and sooner(of(2, 5), of(2, 4)) == 1 and sooner(of(2, 5), of(2, 5)) == 0
+}
+
+pub fn main(args: vec[string]) needs { ffi, io.term, alloc } {
+    var times: vec[timespec] = vec.new()
+    for text in args[1..len(args)] {
+        let s = unwrap_or(parse_f64(text), -1.0)
+        if s >= 0.0 and s < 1.0e9 {
+            push(mut times, of(c_long(i64(math.floor(s))), c_long(i64(math.round((s - math.floor(s)) * 1.0e9)))))
+        } else {
+            term.print("`{text}` is no time")
+        }
+    }
+    let count = c_size(len(times))
+    qsort(mut times, count, 16, sooner)
+    for t in times { term.print("{f64(t.tv_sec) + f64(t.tv_nsec) / 1.0e9}") }
+}

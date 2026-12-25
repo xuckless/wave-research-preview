@@ -1,0 +1,82 @@
+// A window with squares that change their color when they are clicked. macOS asks the program what to paint, and tells it of
+// each click, through a hook. All that is drawn and all that a click does is here; `window.c` only talks to AppKit.
+//     wave build examples/window/window.wave && ./window
+// `./window quiet` shows it for a moment, clicks into it itself, and says what came of that.
+import math
+import term
+
+const SIDE: f64 = 60.0
+const GAP: f64 = 12.0
+const ACROSS: i64 = 6
+const DOWN: i64 = 4
+
+type window = linear extern struct {}
+type canvas = extern struct {}
+type color = extern struct { red: f64, green: f64, blue: f64 }
+
+extern "c" fn window_open[s](title: cstr, width: f64, height: f64, quiet: c_int, draw: fnptr(hook.id[s], cptr[canvas]), press: fnptr(hook.id[s], f64, f64) -> c_int, with_: hook.id[s]) -> cptr[window] needs { ffi }
+extern "c" fn window_wait(w: cptr[window], millis: i64) -> c_int needs { ffi }
+extern "c" fn window_press(w: cptr[window], x: f64, y: f64) needs { ffi }
+extern "c" fn window_close(w: move cptr[window]) needs { ffi }
+extern "c" fn canvas_fill(on: cptr[canvas], x: f64, y: f64, width: f64, height: f64, with_: color) needs { ffi }
+
+type board = struct { lit: vec[bool], painted: atomic[i64] }
+
+fn board_new() -> board needs { alloc, par } {
+    var lit: vec[bool] = vec.new()
+    for _ in 0..ACROSS * DOWN { push(mut lit, false) }
+    board(lit: move lit, painted: atomic.new(0))
+}
+
+fn place(i: i64) -> f64 needs {} { GAP + f64(i) * (SIDE + GAP) }
+
+// Which square is there, or none between two of them.
+fn square_at(x: f64, y: f64) -> option[i64] needs {} {
+    if not (x >= GAP and x < place(ACROSS) and y >= GAP and y < place(DOWN)) { return none }
+    let i = i64(math.floor((x - GAP) / (SIDE + GAP)))
+    let j = i64(math.floor((y - GAP) / (SIDE + GAP)))
+    if x - place(i) > SIDE or y - place(j) > SIDE { none } else { some(j * ACROSS + i) }
+}
+
+// It only reads the squares, so it never finds them in use and leaves a hole.
+extern fn paint(b: board, on: cptr[canvas]) needs { ffi, par } else {} {
+    canvas_fill(on, 0.0, 0.0, place(ACROSS), place(DOWN), color(red: 0.1, green: 0.1, blue: 0.12))
+    for i in 0..len(b.lit) {
+        let c = if b.lit[i] { color(red: 0.98, green: 0.75, blue: 0.2) } else { color(red: 0.25, green: 0.27, blue: 0.32) }
+        canvas_fill(on, place(i % ACROSS), place(i / ACROSS), SIDE, SIDE, c)
+    }
+    _ = add(b.painted, 1)
+}
+
+extern fn press(b: mut board, x: f64, y: f64) -> c_int needs {} else 0 {
+    let i = unwrap_or(square_at(x, y), -1)
+    if i < 0 or i >= len(b.lit) { return 0 }
+    b.lit[i] = not b.lit[i]
+    1
+}
+
+test "a click finds its square" {
+    var b = board_new()
+    assert press(mut b, 100.0, 100.0) == 1 and b.lit[7]
+    assert press(mut b, 5.0, 5.0) == 0 and press(mut b, 9999.0, 0.0) == 0
+}
+
+pub fn main(args: vec[string]) needs { ffi, par, io.term, alloc } {
+    let quiet = len(args) > 1 and args[1] == "quiet"
+    let h = hook.new(board_new(), paint)
+    let w = window_open("Squares", place(ACROSS), place(DOWN), if quiet { 1 } else { 0 }, paint, press, hook.id(h))
+    if quiet {
+        for _ in 0..10 { _ = window_wait(w, 10) }
+        window_press(w, 100.0, 100.0)
+        for _ in 0..10 { _ = window_wait(w, 10) }
+    } else {
+        while window_wait(w, 1000) != 0 { }
+    }
+    window_close(move w)
+    with b = hook.state(h) {
+        var lit = 0
+        for l in b.lit { if l { lit += 1 } }
+        term.print("painted {if load(b.painted) > 1 { "again" } else { "too seldom" }}, and {lit} lit")
+    } else { }
+    hook.close(move h)
+}

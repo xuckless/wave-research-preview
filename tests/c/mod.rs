@@ -131,6 +131,23 @@ fn c_calls_back_as_it_may() {
     });
 }
 
+/// Two timers on threads of C, whose ticks come in any order. The window is only built, since it would come up on the screen.
+#[test]
+fn examples_hear_of_c() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("timers");
+    let made = |name: &str| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("examples/{name}/{name}"))).args(["--sanitize", "-o"]).arg(&out));
+    if cfg!(target_os = "macos") {
+        let (ok, text) = made("window");
+        assert!(ok, "{text}");
+    }
+    let (ok, text) = made("timers");
+    assert!(ok, "{text}");
+    let (ok, text) = output(&mut Command::new(&out));
+    let of = |name: &str| text.lines().filter_map(|l| l.strip_prefix(name)?.strip_prefix(' ')?.parse::<usize>().ok()).collect::<Vec<_>>();
+    let (quick, slow) = (of("quick"), of("slow"));
+    assert!(ok && quick.len() + slow.len() == 10 && [&quick, &slow].iter().all(|all| all.iter().copied().eq(0..all.len())), "{text}");
+}
+
 /// `src/hook.h` alone, with threads that call hooks while others close them, and mistakes that must be noticed.
 #[test]
 fn hooks_are_safe_whatever_c_does() {

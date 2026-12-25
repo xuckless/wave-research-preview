@@ -1,0 +1,47 @@
+// Two timers of a C library call back from threads of their own, and one loop hears of both.
+//     wave build examples/timers/timers.wave && ./timers
+import channel
+import term
+
+type timer = linear extern struct {}
+type tick = struct { name: string, before: i64 }
+type clock_face = struct { name: string, out: channel.sender[tick] }
+
+extern "c" fn timer_start[s](millis: i64, on: fnptr(hook.id[s], i64), with_: hook.id[s]) -> cptr[timer] needs { ffi }
+extern "c" fn timer_stop(t: move cptr[timer]) needs { ffi }
+
+// Reading a state lets everyone in, so no tick is lost as long as there is room.
+extern fn on_tick(face: clock_face, before: i64) needs { alloc, par } else {} {
+    _ = offer(face.out, tick(name: copy face.name, before: before))
+}
+
+type running = linear struct { timer: cptr[timer], calls: hook[clock_face] }
+
+fn start(name: str, millis: i64, out: channel.sender[tick]) -> running needs { ffi, alloc, par } {
+    let h = hook.new(clock_face(name: "{name}", out: copy out), on_tick)
+    let id = hook.id(h)
+    running(timer: timer_start(millis, on_tick, id), calls: move h)
+}
+
+// The library may call once more after this. By then the hook is closed, and nobody hears it.
+fn stop(r: move running) needs { ffi } {
+    let running(timer, calls) = move r
+    timer_stop(move timer)
+    hook.close(move calls)
+}
+
+pub fn main() needs { ffi, suspend, par, io.term, alloc } {
+    let channel(tx, rx) = channel.new[tick](16)
+    let quick = start("quick", 20, tx)
+    defer { stop(move quick) }
+    let slow = start("slow", 50, tx)
+    defer { stop(move slow) }
+    var heard = 0
+    while heard < 10 {
+        match await recv(rx) {
+            some(t) => { term.print("{t.name} {t.before}") },
+            none => { break },
+        }
+        heard += 1
+    }
+}

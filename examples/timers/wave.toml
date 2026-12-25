@@ -1,0 +1,4 @@
+[c]
+library = "timer"
+headers = ["timer.h"]
+sources = ["timer.c"]

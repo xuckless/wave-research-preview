@@ -1,0 +1,4 @@
+[c]
+library = "window"
+headers = ["window.h"]
+sources = ["window.c"]
