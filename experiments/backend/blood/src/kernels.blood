@@ -1,0 +1,497 @@
+/// What `kernels.wave` does, written as the guide of Blood writes such code. `rivals.py` times both.
+namespace kernels
+
+@derive(Copy) enum Op { Add, Sub, Mul, Div }
+@derive(Copy) enum Node { Num(i64), Neg(u32), Bin { op: Op, a: u32, b: u32 } }
+@derive(Copy, Eq) enum Token { Num(i64), Plus, Minus, Star, Slash, Open, Close }
+enum CalcErr { BadChar { at: u64 }, Unexpected { at: u64 }, UnexpectedEnd, DivByZero }
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn symbol(c: u8, at: u64) -> Token fails { CalcErr } {
+    match c {
+        43 => .Plus,
+        45 => .Minus,
+        42 => .Star,
+        47 => .Slash,
+        40 => .Open,
+        41 => .Close,
+        _ => fail .BadChar { at },
+    }
+}
+
+fn tokenize(src: [u8]) -> Vec<Token> fails { CalcErr } {
+    let out = Vec.new<Token>()
+    let i: u64 = 0
+    while i < src.len() {
+        let c = src[i]
+        if c == 32 {
+            i += 1
+        } else if is_digit(c) {
+            let n: i64 = 0
+            while i < src.len() && is_digit(src[i]) {
+                n = n * 10 + (src[i] - 48).to_i64()
+                i += 1
+            }
+            out.push(.Num(n))
+        } else {
+            out.push(symbol(c, i)?)
+            i += 1
+        }
+    }
+    out
+}
+
+fn add_node(mut t: Vec<Node>, n: Node) -> u32 {
+    t.push(n)
+    (t.len() - 1).to_u32()
+}
+
+fn parse_expr(toks: [Token], mut pos: u64, mut t: Vec<Node>) -> u32 fails { CalcErr } {
+    let lhs = parse_term(toks, mut pos, mut t)?
+    while pos < toks.len() {
+        let op: Op = match toks[pos] { .Plus => .Add, .Minus => .Sub, _ => break }
+        pos += 1
+        let rhs = parse_term(toks, mut pos, mut t)?
+        lhs = add_node(mut t, .Bin { op, a: lhs, b: rhs })
+    }
+    lhs
+}
+
+fn parse_term(toks: [Token], mut pos: u64, mut t: Vec<Node>) -> u32 fails { CalcErr } {
+    let lhs = parse_factor(toks, mut pos, mut t)?
+    while pos < toks.len() {
+        let op: Op = match toks[pos] { .Star => .Mul, .Slash => .Div, _ => break }
+        pos += 1
+        let rhs = parse_factor(toks, mut pos, mut t)?
+        lhs = add_node(mut t, .Bin { op, a: lhs, b: rhs })
+    }
+    lhs
+}
+
+fn parse_factor(toks: [Token], mut pos: u64, mut t: Vec<Node>) -> u32 fails { CalcErr } {
+    if pos >= toks.len() { fail .UnexpectedEnd }
+    let at = pos
+    pos += 1
+    match toks[at] {
+        .Num(v) => add_node(mut t, .Num(v)),
+        .Minus => {
+            let inner = parse_factor(toks, mut pos, mut t)?
+            add_node(mut t, .Neg(inner))
+        },
+        .Open => {
+            let inner = parse_expr(toks, mut pos, mut t)?
+            if pos >= toks.len() { fail .UnexpectedEnd }
+            if toks[pos] != Token.Close { fail .Unexpected { at: pos } }
+            pos += 1
+            inner
+        },
+        _ => fail .Unexpected { at },
+    }
+}
+
+fn eval(t: [Node], at: u32) -> i64 fails { CalcErr } {
+    match t[at.to_u64()] {
+        .Num(v) => v,
+        .Neg(a) => -(eval(t, a)?),
+        .Bin { op, a, b } => {
+            let x = eval(t, a)?
+            let y = eval(t, b)?
+            match op {
+                .Add => x + y,
+                .Sub => x - y,
+                .Mul => x * y,
+                .Div => {
+                    if y == 0 { fail .DivByZero }
+                    x / y
+                },
+            }
+        },
+    }
+}
+
+fn calculate(src: [u8]) -> i64 fails { CalcErr } {
+    let toks = tokenize(src)?
+    let t = Vec.new<Node>()
+    let pos: u64 = 0
+    let root = parse_expr(toks, mut pos, mut t)?
+    if pos != toks.len() { fail .Unexpected { at: pos } }
+    eval(t, root)?
+}
+
+fn next(seed: i64) -> i64 { (seed * 1103515245 + 12345) % 2147483648 }
+
+fn numbers(n: u64) -> Vec<i64> {
+    let v = Vec.new<i64>()
+    let seed: i64 = 42
+    for _ in 0..n {
+        seed = next(seed)
+        v.push(seed)
+    }
+    v
+}
+
+fn fractions(n: u64) -> Vec<f64> {
+    let v = Vec.new<f64>()
+    for x in numbers(n) { v.push(x.to_f64() / 1024.0) }
+    v
+}
+
+@inline(never) fn sum_loop(v: [i64]) -> i64 {
+    let total: i64 = 0
+    for x in v { total += x }
+    total
+}
+
+@inline(never) fn dot_loop(a: [f64], b: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..a.len() { total += a[i] * b[i] }
+    total
+}
+
+fn text(n: u64) -> str {
+    let s = ""
+    let seed: i64 = 7
+    for _ in 0..n {
+        seed = next(seed)
+        s.push("w${seed / 65536 % 5000} ")
+    }
+    s
+}
+
+@inline(never) fn tally(src: str) -> Map<str, i64> {
+    let counts = Map.new<str, i64>()
+    for w in std.text.words_views(src) {
+        counts.update_or_insert_str(w, || -> i64 { 1 }, |mut n: i64| -> () { n += 1 })
+    }
+    counts
+}
+
+/// The same with a random seed, which the guide asks for where others choose the keys.
+@inline(never) fn tally_secure(src: str) -> i64 needs { std.sys.Random } fails { std.sys.IoError } {
+    let counts = std.SecureMap.new<str, i64>()?
+    for w in std.text.words_views(src) {
+        let i = counts.ensure_str(w, 0)
+        counts.with_value_mut(i, |mut n: i64| -> () { n += 1 })
+    }
+    counts.values_view()[0] + counts.len().to_i64()
+}
+
+fn formula(n: u64) -> str {
+    let s = "1"
+    for i in 1..n { s.push(" + $i * (7 - ${i % 5}) / 3") }
+    s
+}
+
+fn small(n: u64, seed: i64) -> Vec<i32> {
+    let v = Vec.new<i32>()
+    let x = seed
+    for _ in 0..n {
+        x = next(x)
+        v.push((x % 1000000).to_i32())
+    }
+    v
+}
+
+@inline(never) fn add_arrays(mut c: [i32], a: [i32], b: [i32]) {
+    for i in 0..c.len() { c[i] = a[i] + b[i] }
+}
+
+fn letters(n: u64) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    let x: i64 = 9
+    for _ in 0..n {
+        x = next(x)
+        v.push((x / 65536 % 64).to_u8())
+    }
+    v
+}
+
+@inline(never) fn count_loop(v: [u8], x: u8) -> i64 {
+    let n: i64 = 0
+    for c in v { if c == x { n += 1 } }
+    n
+}
+
+fn squares(n: u64, by: f64) -> Vec<f64> {
+    let v = Vec.new<f64>()
+    let x: i64 = 3
+    for _ in 0..n * n {
+        x = next(x)
+        v.push((x % 100).to_f64() / by)
+    }
+    v
+}
+
+@inline(never) fn multiply(mut c: [f64], a: [f64], b: [f64], n: u64) {
+    for i in 0..n * n { c[i] = 0.0 }
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n { c[i * n + j] += x * b[k * n + j] }
+        }
+    }
+}
+
+@inline(never) fn sieve(mut composite: [bool]) -> i64 {
+    let n = composite.len()
+    for i in 0..n { composite[i] = false }
+    let found: i64 = 0
+    let i: u64 = 2
+    while i < n {
+        if !composite[i] {
+            found += 1
+            let j = i * i
+            while j < n {
+                composite[j] = true
+                j += i
+            }
+        }
+        i += 1
+    }
+    found
+}
+
+fn sift(mut v: [i64], start: u64, end: u64) {
+    let at = start
+    while true {
+        let kid = 2 * at + 1
+        if kid >= end { break }
+        if kid + 1 < end && v[kid] < v[kid + 1] { kid += 1 }
+        if v[at] >= v[kid] { break }
+        std.slice.swap(mut v, at, kid)
+        at = kid
+    }
+}
+
+@inline(never) fn heapsort(mut v: [i64]) {
+    let n = v.len()
+    for i in 0..n / 2 { sift(mut v, n / 2 - 1 - i, n) }
+    for i in 0..n - 1 {
+        let end = n - 1 - i
+        std.slice.swap(mut v, 0, end)
+        sift(mut v, 0, end)
+    }
+}
+
+@derive(Copy) struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64 }
+
+fn planets() -> Vec<Body> {
+    [
+        Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 39.0 },
+        Body { x: 4.8, y: -1.1, z: -0.1, vx: 0.6, vy: 2.8, vz: -0.02, mass: 0.03 },
+        Body { x: 8.3, y: 4.1, z: -0.4, vx: -1.0, vy: 1.8, vz: 0.008, mass: 0.01 },
+        Body { x: 12.0, y: -15.0, z: -0.2, vx: 1.0, vy: 0.8, vz: -0.01, mass: 0.001 },
+        Body { x: 15.0, y: -25.0, z: 0.17, vx: 0.9, vy: 0.5, vz: -0.03, mass: 0.002 },
+    ]
+}
+
+@inline(never) fn advance(mut sky: [Body], steps: u64) {
+    let n = sky.len()
+    for _ in 0..steps {
+        for i in 0..n {
+            for j in i + 1..n {
+                let p = sky[i].clone()
+                let q = sky[j].clone()
+                let dx = p.x - q.x
+                let dy = p.y - q.y
+                let dz = p.z - q.z
+                let d = dx * dx + dy * dy + dz * dz
+                let g = 0.01 / (d * std.f64.sqrt(d))
+                sky[i].vx -= dx * q.mass * g
+                sky[i].vy -= dy * q.mass * g
+                sky[i].vz -= dz * q.mass * g
+                sky[j].vx += dx * p.mass * g
+                sky[j].vy += dy * p.mass * g
+                sky[j].vz += dz * p.mass * g
+            }
+        }
+        for p in mut sky {
+            p.x += 0.01 * p.vx
+            p.y += 0.01 * p.vy
+            p.z += 0.01 * p.vz
+        }
+    }
+}
+
+/// How often each key comes, over four passes.
+@inline(never) fn tally_numbers(keys: [i64]) -> i64 {
+    let counts = Map.new<i64, i64>()
+    let total: i64 = 0
+    for _ in 0..4 {
+        for k in keys {
+            let i = counts.update_or_insert(k, || -> i64 { 1 }, |mut n: i64| -> () { n += 1 })
+            total += counts.values_view()[i]
+        }
+    }
+    total
+}
+
+enum Tree { Leaf, Branch { a: Tree, b: Tree } }
+
+fn grow(depth: u64) -> Tree {
+    if depth == 0 { return .Leaf }
+    .Branch { a: grow(depth - 1), b: grow(depth - 1) }
+}
+
+fn nodes(t: Tree) -> i64 {
+    match t {
+        .Leaf => 1,
+        .Branch { a, b } => 1 + nodes(a) + nodes(b),
+    }
+}
+
+@derive(Copy) enum Twig { Tip, Fork { a: u32, b: u32 } }
+
+fn grow_in(mut s: Vec<Twig>, depth: u64) -> u32 {
+    let twig: Twig = .Tip
+    if depth > 0 {
+        let a = grow_in(mut s, depth - 1)
+        let b = grow_in(mut s, depth - 1)
+        twig = .Fork { a, b }
+    }
+    s.push(twig)
+    (s.len() - 1).to_u32()
+}
+
+fn count_in(s: [Twig], at: u32) -> i64 {
+    match s[at.to_u64()] {
+        .Tip => 1,
+        .Fork { a, b } => 1 + count_in(s, a) + count_in(s, b),
+    }
+}
+
+/// Lines such as a report has.
+@inline(never) fn report(n: i64) -> str {
+    let out = ""
+    for i in 0..n { out.push("row $i: ${i * 7} of $n\r\n") }
+    out
+}
+
+/// The same, a piece at a time, in the buffer that the guide names for output.
+@inline(never) fn report_in_pieces(n: i64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..n {
+        out.push_str("row ")
+        out.push_i64(i)
+        out.push_str(": ")
+        out.push_i64(i * 7)
+        out.push_str(" of ")
+        out.push_i64(n)
+        out.push_str("\r\n")
+    }
+    out
+}
+
+fn measure(kernel: str, rounds: u64) -> (i64, f64) needs { std.sys.Random } fails { std.sys.IoError } {
+    let whole: i64 = 0
+    let part: f64 = 0.0
+    if kernel == "sum" {
+        let v = numbers(1000000)
+        for i in 0..rounds {
+            v[i] = i.to_i64()
+            whole = whole ^ sum_loop(v)
+        }
+    } else if kernel == "dot" {
+        let a = fractions(1000000)
+        let b = fractions(1000000)
+        for i in 0..rounds {
+            a[i] = i.to_f64()
+            part += dot_loop(a, b)
+        }
+    } else if kernel == "sort" || kernel == "sort_unstable" {
+        let v = numbers(1000000)
+        for i in 0..rounds {
+            let w = v.clone()
+            if kernel == "sort" { w.sort() } else { w.sort_unstable() }
+            whole = whole ^ w[i]
+        }
+    } else if kernel == "words" {
+        let s = text(1000000)
+        for i in 0..rounds {
+            let counts = tally(s)
+            whole += counts.lookup("w$i") ?? counts.len().to_i64()
+        }
+    } else if kernel == "words_secure" {
+        let s = text(1000000)
+        for _ in 0..rounds { whole += tally_secure(s)? }
+    } else if kernel == "calc" {
+        let s = std.bytes.of_str(formula(5000))
+        for _ in 0..rounds { whole += try { calculate(s)? } catch { _ => -1 } }
+    } else if kernel == "add" {
+        let a = small(16384, 1)
+        let b = small(16384, 2)
+        let c = small(16384, 3)
+        for i in 0..rounds {
+            a[i % 16384] = (i % 1000).to_i32()
+            add_arrays(mut c, a, b)
+            whole = whole ^ c[i % 16384].to_i64()
+        }
+    } else if kernel == "count" || kernel == "count_library" {
+        let v = letters(1000000)
+        for i in 0..rounds {
+            v[i] = 7
+            whole += if kernel == "count" { count_loop(v, 7) } else { std.bytes.count_byte(v, 7).to_i64() }
+        }
+    } else if kernel == "matrix" {
+        let a = squares(256, 9.0)
+        let b = squares(256, 11.0)
+        let c = squares(256, 1.0)
+        for i in 0..rounds {
+            a[i] = i.to_f64()
+            multiply(mut c, a, b, 256)
+            part += c[i]
+        }
+    } else if kernel == "text" {
+        for i in 0..rounds {
+            let made = report(100000)
+            whole += made.len().to_i64() + made.byte(i).to_i64()
+        }
+    } else if kernel == "text_pieces" {
+        for i in 0..rounds {
+            let made = report_in_pieces(100000)
+            whole += made.len().to_i64() + made.view_of()[i].to_i64()
+        }
+    } else if kernel == "sieve" {
+        let v = Vec.new<bool>()
+        for _ in 0..5000000 { v.push(false) }
+        for _ in 0..rounds { whole += sieve(mut v) }
+    } else if kernel == "heap" {
+        let v = numbers(300000)
+        for i in 0..rounds {
+            let w = v.clone()
+            heapsort(mut w)
+            whole = whole ^ w[i]
+        }
+    } else if kernel == "nbody" {
+        let v = planets()
+        advance(mut v, rounds)
+        part = v[0].x
+    } else if kernel == "map" {
+        let keys = numbers(1000000)
+        for _ in 0..rounds { whole += tally_numbers(keys) }
+    } else if kernel == "tree" {
+        for _ in 0..rounds {
+            let t = grow(16)
+            whole += nodes(t)
+        }
+    } else if kernel == "store" {
+        for _ in 0..rounds {
+            let s = Vec.new<Twig>()
+            let root = grow_in(mut s, 16)
+            whole += count_in(s, root)
+        }
+    }
+    (whole, part)
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let rounds = try { std.num.parse_u64(args[1])? } catch { _ => 1 }
+        try {
+            let (whole, part) = measure(args[0], rounds)?
+            std.sys.Stdio.write_out(std.bytes.of_str("$whole $part\n"))?
+        } catch { _ => std.sys.Stdio.eprintln("failed") }
+    }
+}

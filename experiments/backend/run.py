@@ -6,12 +6,13 @@ compares vectors with vectors. On x86-64 all three are built for one processor: 
 
     cargo build && python3 experiments/backend/run.py [--cpu CPU] [KERNEL...]
 """
-import argparse, os, platform, statistics, subprocess, sys, tempfile
+import argparse, os, platform, statistics, subprocess, tempfile
 from pathlib import Path
+
+from clock import once
 
 HERE = Path(__file__).resolve().parent
 FLAGS = ["-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops"]
-TIMEOUT = 60
 options = argparse.ArgumentParser()
 options.add_argument("--cpu", default="x86-64-v3" if platform.machine() == "x86_64" else None)
 options.add_argument("kernels", nargs="*")
@@ -28,16 +29,6 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run([HERE.parent.parent / "target/debug/wave", "build", HERE / "kernels.wave", "-o", wave, *(["--cpu", options.cpu] if options.cpu else [])], check=True)
     for out, more in ((c, []), (scalar, ["-fno-vectorize", "-fno-slp-vectorize"])):
         subprocess.run(["clang", *FLAGS, *([f"-march={options.cpu}"] if options.cpu else []), *more, HERE / "kernels.c", "-o", out], check=True)
-
-    def once(*command):
-        # `ulimit` stops a run that hangs, and the shell gives way to the program.
-        run = subprocess.Popen(["sh", "-c", f'ulimit -t {TIMEOUT}; exec "$@"', "sh", *command], stdout=subprocess.PIPE, text=True)
-        out = run.stdout.read()
-        _, status, used = os.wait4(run.pid, 0)
-        run.returncode = os.waitstatus_to_exitcode(status)
-        if run.returncode:
-            sys.exit(f"{command} ended with {run.returncode}")
-        return (used.ru_utime + used.ru_stime) * 1000, [float(n) for n in out.split()]
 
     print(f"load {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores" + (f", built for {options.cpu}" if options.cpu else ""))
     print(f"{'Wave':13} {'C':6} {'rounds':>7} {'Wave ms':>9} {'C ms':>9} {'ratio':>6} {'alone':>6}  {'middle half':12}  {'scalar':>6}")
