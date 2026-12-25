@@ -13,8 +13,8 @@ code = runtime[start:runtime.index("\n}\n", last) + 3]
 # What to change, and what to compile with. `-DWAVE_MEASURED` is what `wave facts` looks at: the one for any processor.
 PORTABLE = ["-DWAVE_MEASURED"]
 RIGHT = [("this processor", "", "", []), ("any processor", "", "", PORTABLE)]
-WRONG = [("total within 2^63", "(1ull << 62) < 1ull << 63", "(1ull << 63) < ~0ull", []), ("lowest number", "-(1 << 20)", "-(1 << 21)", PORTABLE),
-         ("highest number", "most < 1 << 20", "most < 1 << 21", PORTABLE)]
+WRONG = [("total within 2^63", "(1ull << 62) < 1ull << 63", "(1ull << 63) < ~0ull", []), ("lowest number", "(1ull << 52)", "(1ull << 53)", PORTABLE),
+         ("highest number", "bits >> 53", "bits >> 54", PORTABLE)]
 if platform.machine() == "arm64":
     WRONG.append(("sizes together", "(1 << 19) - 512", "1 << 20", []))
 C = r"""

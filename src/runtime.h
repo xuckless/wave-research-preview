@@ -366,12 +366,10 @@ static bool wave_adds(const int64_t *v, int64_t n, int64_t *out) {
 #else
 /// Clang turns this into vector code, and `wave facts` asks it how wide.
 static bool wave_adds(const int64_t *v, int64_t n, int64_t *out) {
-  uint64_t sum = 0;
-  int32_t least = 0, most = 0; // of the upper halves, so every number lies in -2^52 .. 2^52
-#define WAVE_UPPER(i) ((int32_t)(v[i] >> 32))
-  /* loop total_i64 */ for (int64_t i = 0; i < n; i++) sum += (uint64_t)v[i], least = WAVE_UPPER(i) < least ? WAVE_UPPER(i) : least, most = WAVE_UPPER(i) > most ? WAVE_UPPER(i) : most;
+  uint64_t sum = 0, bits = 0; // the lowest number becomes 0, and one outside of -2^52 .. 2^52 sets a bit above the 53
+  /* loop total_i64 */ for (int64_t i = 0; i < n; i++) sum += (uint64_t)v[i], bits |= (uint64_t)v[i] + (1ull << 52);
   *out = (int64_t)sum;
-  return least >= -(1 << 20) && most < 1 << 20;
+  return !(bits >> 53);
 }
 #endif
 /// `total_i64`, with one check for each block. When it does not hold, the block runs again one by one, so a trap says the
