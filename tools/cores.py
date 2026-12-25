@@ -95,7 +95,7 @@ class Run:
                 e.at = number
                 raise
             finally:
-                self.sum += sum(self.deferred)
+                self.sum += sum(self.ex(e, names) & 1023 for e, names in self.deferred)
                 self.deferred = kept
                 keep(here)
 
@@ -135,7 +135,7 @@ class Run:
             elif kind == "sum":
                 self.sum += self.ex(s[1], here) & 1023
             elif kind == "defer":
-                self.deferred.append(self.ex(s[1], here) & 1023)
+                self.deferred.append((s[1], here))
             elif kind == "most":
                 self.most = max(self.most, self.ex(s[1], here))
             elif kind == "bits":
@@ -210,6 +210,8 @@ class Program:
         r, model, steps, calls = self.r, Run(), [], []
         k, n, m = r.randrange(-9, 1000), r.choice(SIZES), r.choice(SIZES[:-1])
         w = [wrap(i * 7919) ^ 5 for i in range(r.choice(SIZES))]
+        # A long list in a loop in a loop is millions of items that all wait for the same atomics.
+        self.short = len(w) < 10
         v, c = self.fresh(n, k), self.cells(m, k)
         for at in range(r.randrange(2, 5)):
             self.fails, self.prints = r.random() < .3, r.random() < .3
@@ -277,7 +279,7 @@ class Program:
     def par(self, names, own, depth):
         """A loop in a body that has `own` for itself: nothing, `x`, its part of `v`, or a cell. Only the first reaches all lists."""
         r = self.r
-        kinds = ["range", "range", "list"] + (["chunks", "each"] * 2 if own and own[0] == "v" else []) + (["cells", "cells"] if not depth else [])
+        kinds = ["range", "range"] + (["list"] if self.short or not depth else []) + (["chunks", "each"] * 2 if own and own[0] == "v" else []) + (["cells", "cells"] if not depth else [])
         kind = r.choice(kinds)
         size = r.choice([0, 1, 2, 9, 50, 400] if not depth else [0, 1, 3, 8])
         low = r.randrange(-3, 3)
