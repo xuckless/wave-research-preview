@@ -1,4 +1,19 @@
-// type arguments of `grow` that nest more than 64 deep
-fn grow[t](x: move t, n: i64) -> i64 needs {} { if n == 0 { return 0 }
-    grow(some(move x), n - 1) }
-fn main() needs { } {  _ = grow(1, 3) }
+// type arguments of `ask` that nest more than 64 deep
+type one[a] = struct { a: a }
+
+interface shape { fn area(x: self, n: i64) -> i64 needs { alloc } }
+
+impl shape for i64 {
+    fn area(x: i64, n: i64) -> i64 needs { alloc } { x }
+}
+
+impl[v: shape] shape for one[v] {
+    fn area(x: one[v], n: i64) -> i64 needs { alloc } {
+        if n == 0 { return 7 }
+        ask(one[one[v]](a: one[v](a: copy x.a)), n - 1)
+    }
+}
+
+fn ask[s: shape](x: s, n: i64) -> i64 needs { alloc, s.area } { area(x, n) }
+
+fn main() needs { alloc } { _ = ask(one[i64](a: 1), 3) }

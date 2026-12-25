@@ -1,0 +1,5 @@
+// E0126 a function that leads back to itself with ever larger types
+fn grow[t](x: move t, n: i64) -> i64 needs {} { if n == 0 { return 0 }
+    back(some(move x), n - 1) }
+fn back[u](x: move u, n: i64) -> i64 needs {} { grow(move x, n) }
+fn main() needs { } {  _ = grow(1, 3) }

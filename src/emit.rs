@@ -11,7 +11,7 @@ use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_modul
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 pub use library::traps as library_traps;
-pub use types::quoted;
+pub use types::{named, quoted};
 use frames::*;
 use types::*;
 

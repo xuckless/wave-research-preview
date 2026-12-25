@@ -1,0 +1,32 @@
+// Types and functions that come back to themselves with other type arguments, of which there are only so many.
+import term
+
+type both[a, b] = struct { left: a, right: b } derives show
+type swapped[a, b] = struct { a: a, b: b, next: option[box[swapped[b, a]]] } derives show
+
+// The way back starts again with an `i64`.
+type down[t] = struct { v: t, next: option[box[up[vec[t]]]] } derives show
+type up[t] = struct { v: t, next: option[box[down[i64]]] } derives show
+
+// What a `handle`, a `sender` or an id stands for is elsewhere.
+type mark[t] = copy enum { here }
+type key[t] = id
+type far[t] = struct { v: t, up: option[handle[far[vec[t]]]], say: option[sender[far[vec[t]]]], of: option[key[far[vec[t]]]], m: mark[far[vec[t]]] }
+
+fn turn[a: show, b: show](x: a, y: b, n: i64) -> string needs { alloc } {
+    if n == 0 { return "{x} {y}" }
+    turn(y, x, n - 1)
+}
+
+fn wrap_once[t: show](x: move t, n: i64) -> string needs { alloc } {
+    if n == 0 { return "{x}" }
+    wrap_once[option[i64]](some(n), n - 1)
+}
+
+fn main() needs { io.term, alloc } {
+    term.print("{swapped(a: 1, b: "x", next: some(box(swapped(a: "y", b: 2, next: none))))}")
+    term.print("{down(v: 1, next: some(box(up(v: vec.new[i64](), next: some(box(down(v: 2, next: none)))))))}")
+    let f = far[i64](v: 3, up: none, say: none, of: none, m: here)
+    term.print("{f.v}")
+    term.print("{turn(1, "one", 3)} {wrap_once("x", 2)}")
+}

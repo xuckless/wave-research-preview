@@ -1,0 +1,7 @@
+type tree[t] = struct { v: t, below: vec[tree[t]] }
+
+fn size[t](x: tree[t]) -> i64 needs {} {
+    var n = 1
+    for b in x.below { n += size(b) }
+    n
+}

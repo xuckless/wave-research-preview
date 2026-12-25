@@ -3,6 +3,7 @@
 use crate::ast::{self, *};
 use crate::clause::{self, Shapes};
 use crate::diag::{Class as Fixer, Diag, Edit};
+use crate::growth;
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
 use crate::types::*;
 use std::collections::HashMap;
@@ -417,6 +418,11 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     for (i, at) in endless_openings(&p) {
         cx.def = p.fns.get(i).map_or_else(|| format!("test \"{}\"", p.tests[i - p.fns.len()].0), |f| f.name.clone());
         cx.say("E0703", at, "the block waits while this is open, and this opens itself again, so the size of its frame is not known".into()).hint("collect what it gives in a `vec` first and wait after that, or let it need `suspend` and open itself with `await box`");
+    }
+    let types = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((t.name.text.clone(), t.name.at)) } else { None });
+    for step in growth::endless(w, &p, types) {
+        cx.def = step.owner().into();
+        cx.say("E0126", step.at, step.why()).hint("each of them would need code of its own, without end; go round with types that stay the same");
     }
     for d in cx.diags.iter_mut().filter(|d| ["E0602", "E0607"].contains(&d.code)) {
         let note = "mark the clause `audit`: then it runs in `check` and tests only";

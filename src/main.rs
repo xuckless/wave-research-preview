@@ -12,6 +12,7 @@ mod explain;
 mod facts;
 mod flow;
 mod format;
+mod growth;
 mod hir;
 mod interp;
 mod json;

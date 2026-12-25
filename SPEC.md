@@ -352,7 +352,8 @@ fn depth(t: tree) -> i64 needs {}
 - A parameter may have several bounds, `[k: hash + eq]`, or be a whole number, `[n: int]`, for a type such as `array[t, n]`.
 - `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters.
 - An interface is implemented once, in the module of the type or of the interface.
-- Type arguments may nest at most 64 deep, which stops polymorphic recursion.
+- A type or function with type parameters does not come back to itself with a type argument that has grown, as `type big[t]` would if it held a `box[big[vec[t]]]`. Each step would need code of its own, for ever larger types without end, so this is refused with `E0126`. It may come back with other type arguments that do not grow.
+- Where a type parameter hides which method is called, the checker does not see such a circle. There `wave build` stops at type arguments that nest more than 64 deep.
 - A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
 - `dyn[shape]` is an owned box plus a method table, built with `dyn[shape](x)`, which needs `alloc`. The boxed type may not be linear. A call needs the effects that the interface declares. Such a type implements no other interface.
 
@@ -1603,6 +1604,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `needs { s.draw }` or `fails s.draw`, where no interface of `s` has a `draw` | It counted as nothing, so a clause promised what does not exist | `E0101` |
 | A function type that is kept and does not say what it `needs`, such as a field `run: fnptr(i64)` | Nothing could call it, and the error came only at the call | `E0501` |
 | `type a = struct { w: option[wrap[a]] }`, where a `wrap[t]` holds a `t` | The type has no size, and `wave build` did not end | `E0104` |
+| `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 
 ### What each version holds
 

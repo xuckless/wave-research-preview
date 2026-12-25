@@ -1,0 +1,3 @@
+// E0126 the same through another type, and through what a function takes
+type near[t] = struct { v: t, next: option[box[far[i64, t]]] }
+type far[a, b] = struct { a: a, back: fnptr(near[option[b]]) needs {} }

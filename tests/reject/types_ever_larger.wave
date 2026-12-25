@@ -1,0 +1,2 @@
+// E0126 a type that holds ever larger ones of itself
+type big[t] = struct { v: t, next: option[box[big[vec[t]]]] } derives show

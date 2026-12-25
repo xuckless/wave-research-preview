@@ -1,0 +1,10 @@
+// E0126 a method that calls itself on ever larger types
+type one[a] = struct { a: a }
+interface shape { fn area(x: self, n: i64) -> i64 needs { alloc } }
+impl shape for i64 { fn area(x: i64, n: i64) -> i64 needs { alloc } { x + n } }
+impl[v: shape] shape for one[v] {
+    fn area(x: one[v], n: i64) -> i64 needs { alloc } {
+        if n == 0 { return area(x.a, n) }
+        area(one(a: one(a: copy x.a)), n - 1)
+    }
+}
