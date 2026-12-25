@@ -152,15 +152,15 @@ impl<'a> Emit<'a> {
         matches!(ty, Ty::Named(n, _) if matches!(self.w.types.get(n), Some(t) if matches!(t.shape, ShapeTy::Id)))
     }
 
-    /// An enum of two variants, of which one holds nothing and the other a box, has no tag: the box is null for the first.
-    /// This says which variant has the box, and which of its parts that is.
+    /// An enum of two variants, of which one holds nothing and the other a box or a pointer of C, has no tag: the pointer is
+    /// null for the first. This says which variant has it, and which of its parts that is.
     pub fn null_box(&self, ty: &Ty) -> Option<(usize, usize)> {
         let Shape::Enum(variants) = self.shape(ty) else { return None };
         let full = match &variants[..] {
             [a, b] if a.1.is_empty() != b.1.is_empty() => usize::from(a.1.is_empty()),
             _ => return None,
         };
-        variants[full].1.iter().position(|t| matches!(self.shape(t), Shape::Box(_))).map(|part| (full, part))
+        variants[full].1.iter().position(|t| t.is("cptr") || matches!(self.shape(t), Shape::Box(_))).map(|part| (full, part))
     }
 
     /// The number of the variant that the enum at `place` is.

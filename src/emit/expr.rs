@@ -1710,7 +1710,7 @@ impl<'a> Emit<'a> {
             let (c, arg) = match ty {
                 Ty::Named(n, of) if n == "slice" => (pointer(self.c(&of[0])), format!("{v}.data")),
                 Ty::Named(n, _) if n == "cstr" => (pointer("char".into()), format!("(const char *){v}.data")),
-                Ty::Named(n, of) if n == "option" => (self.c(&of[0]), format!("({v}.tag ? {v}.as.v1._0 : 0)")),
+                Ty::Named(n, of) if n == "option" => (self.c(&of[0]), format!("{v}.as.v1._0")),
                 _ if self.by_pointer(ty, *mode == Mode::Mut) => (pointer(self.c(ty)), v),
                 _ => (self.c(ty), v),
             };
@@ -1728,7 +1728,7 @@ impl<'a> Emit<'a> {
             self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")))
         };
         if *given != sig.ret {
-            return format!("(({}){{.tag = {out} != 0, .as.v1._0 = {out}}})", self.c(&sig.ret));
+            return format!("(({}){{.as.v1._0 = {out}}})", self.c(&sig.ret));
         }
         if given.is("cptr") {
             self.line(format!("if (UNLIKELY(!{out})) wave_trap({}, \"`%s` gave back null, and its result is no `option`\", {});", self.at(f.at), quoted(&f.name)));

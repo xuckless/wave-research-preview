@@ -1,0 +1,4 @@
+// E0801 C may leave null in a field, and a `cptr` is never null
+type db = extern struct {}
+type row = extern struct { of: cptr[db] }
+fn main() needs {} { }

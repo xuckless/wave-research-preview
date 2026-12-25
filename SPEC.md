@@ -955,7 +955,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `slice[t]` of scalars or extern structs | Pointer only, and never null, even when empty. The length is its own argument |
 | `string` as `cstr`, a type that only a parameter of an `extern "c"` has | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
 | `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
-| `option[cptr[db]]` | A pointer that may be null |
+| `option[cptr[db]]`, also as a field of an `extern struct` | A pointer that may be null |
 
 - **Headers are checked.** A build compares every declaration and struct layout with the real header. A wrong type or layout is an error. A wrong length is not, because C headers do not state lengths. **This comes with 0.4.** Until then nothing compares them: an `extern` with a wrong type is accepted, and what the call does is undefined.
 - **Lengths must be stated.** An extern that takes a slice needs a `requires` that asks for length, such as `len(fds) >= 2` for `pipe`. Without one it is an error. Naming the length is not enough:

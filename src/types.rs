@@ -186,7 +186,7 @@ const IN_C: &[(&str, &[Meets])] = &[
     ("array", &[Meets::Field]),
     ("cstr", &[Meets::Read]),
     ("cptr", &[Meets::Read, Meets::Result]),
-    ("option", &[Meets::Read, Meets::Result]),
+    ("option", &[Meets::Read, Meets::Result, Meets::Field]),
     ("unit", &[Meets::Result]),
 ];
 
@@ -690,7 +690,12 @@ impl World {
                 continue;
             };
             for (ty, field) in self.parts(&self.mine(&t.name)).iter().zip(fields).filter(|(ty, _)| !self.in_c(ty, Meets::Field)) {
-                diags.push(Diag::new("E0801", field.ty.at, format!("a `{ty}` in an `extern struct` has no layout in C")));
+                let mut d = Diag::new("E0801", field.ty.at, format!("a `{ty}` in an `extern struct` has no layout in C"));
+                if ty.is("cptr") {
+                    d.message = format!("C may leave null in a field, and a `{ty}` is never null");
+                    d.fix(Fixer::Semantic, "make it an `option`", Edit::around(field.ty.at, "option[", "]"));
+                }
+                diags.push(d);
             }
         }
         // Sizes first: the class of a type that holds itself is never reached.
