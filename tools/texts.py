@@ -1,0 +1,154 @@
+"""Programs that add texts to texts, whose pieces fail, leave, wait, stop, look at the text itself and change each other:
+the compiler writes such a piece straight into its place where nobody can tell (src/emit/text.rs). Everything there is to
+see is printed after each step, and by what runs when a function is left.
+"""
+import random
+
+HEAD = """import term
+import clock
+type rec = struct { name: string, n: i64, tags: vec[string] } derives eq, show
+type spot = copy struct { x: i64, at: array[i64, 2] } derives eq, show
+type wrong = enum { odd(i64) } derives eq, show
+fn risky(n: i64) -> i64 fails wrong needs {} { if n % 3 == 1 { fail odd(n) }
+    n }
+fn later(n: i64) -> i64 fails wrong needs { suspend, io.clock } { await clock.sleep(ms(n % 3))
+    try risky(n) }
+fn word_of(n: i64) -> string needs { suspend, io.clock, alloc } { await clock.sleep(ms(1))
+    "w{n}, long enough for the heap" }
+fn change(s: mut string) -> i64 needs { alloc } { append(mut s, "!")
+    len(s) }
+fn renew(s: mut string) -> i64 needs { alloc } { s = "new{len(s)}"
+    1 }
+fn bump(n: mut i64) -> i64 needs {} { n += 1
+    n }
+fn turn(p: mut spot) -> i64 needs {} { p.at[0] += 1
+    p.at[0] }
+fn eaten(s: move string) -> i64 needs {} { len(s) }
+fn drop_all(v: mut vec[string]) -> i64 needs {} { let n = len(v)
+    clear(mut v)
+    n }
+fn front(s: str) -> str from s needs {} { s[0..min(len(s), 2)] }
+fn twice(s: str) -> string needs { alloc } { "{s}{s}" }
+fn first(v: mut vec[string]) -> mut string? from v needs {} { if len(v) == 0 { none } else { some(mut v[0]) } }
+access fn opened(r: mut rec) -> mut string from r needs { alloc } { yield mut r.name
+    append(mut r.name, "{r.n}{r.tags}") }
+"""
+TEXTS = ["s", "a", "b", "r.name", "v[0]", "v[i]", "r.tags[0]"]
+
+
+class Program:
+    def __init__(self, seed):
+        self.r, self.names = random.Random(seed), 0
+        self.stops, self.waits = self.r.random() < .15, self.r.random() < .7
+        fns = [self.function(k) for k in range(2)]
+        runs = "\n".join(f"""        term.print("{{catch await f{k}(n)}}")
+        for k in 1..5 {{
+            let got = catch await nursery m within ms(k) {{ try await f{k}(n) }}
+            term.print("{{got}}")
+        }}""" for k in range(2))
+        self.text = HEAD + "".join(fns) + f"fn main() needs {{ suspend, io, par, alloc }} {{\n    for n in 0..5 {{\n{runs}\n    }}\n}}\n"
+
+    def text_in(self, changed=False):
+        return self.r.choice([t for t in self.texts if not changed or t != "b"])
+
+    def number(self):
+        r = self.r
+        k = r.randrange(16)
+        if k < 3:
+            return r.choice(["n", "i", "m", "r.n", str(r.randrange(200))])
+        if k == 3:
+            return f"len({self.text_in()})"
+        if k == 4:
+            return "bump(mut m)"
+        if k == 5:
+            return f"{r.choice(['change', 'change', 'renew'])}(mut {self.text_in(True)})"
+        if k == 6:
+            return f"eaten(copy {self.text_in()})"
+        if k == 7:
+            return r.choice(["turn(mut p)", "drop_all(mut r.tags)", "drop_all(mut v)" if self.stops else "len(v)"])
+        if k == 8:
+            return f"try risky({r.choice(['n', 'm', 'i', '3'])})"
+        if k in (9, 10):
+            return f"risky({r.choice(['n', 'm', 'i', '4'])}) catch _ {{ {r.choice(['7', 'return len(s)', *(['break', 'continue'] if self.loop else []), 'fail odd(m)'])} }}"
+        if k == 11 and self.waits:
+            return r.choice(["try await later(n)", "try await later(3)", "await later(m) catch _ { 5 }"])
+        if k == 12 and self.stops:
+            return r.choice(["10 / (n - 3)", "9223372036854775806 + n"])
+        return "m +% 1"
+
+    def piece(self):
+        r, k = self.r, self.r.randrange(20)
+        if k < 5:
+            return "{" + self.text_in() + "}"
+        if k < 7:
+            return "{" + r.choice(["r", "v", "r.tags", "o", "p", "p.at", "p.x", "true", "1.5", "len(v) > 1"]) + "}"
+        if k == 7:
+            return "{front(" + self.text_in() + ")}"
+        if k == 8:
+            return "{twice(" + self.text_in() + ")}"
+        if k == 9:
+            return "{if m % 2 == 0 { " + self.text_in() + " } else { " + self.text_in() + " }}"
+        if k == 10:
+            return "{twice(\"<{" + self.number() + "}{" + self.text_in() + "}>\")}"
+        if k == 11 and self.waits:
+            return "{await word_of(m)}"
+        if k < 14:
+            return r.choice(["", "-", ": ", "a piece of more than sixteen bytes", "é"])
+        return "{" + self.number() + "}"
+
+    def joined(self):
+        return '"' + "".join(self.piece() for _ in range(self.r.randrange(1, 6))) + '"'
+
+    def add(self, place):
+        return f"append(mut {place}, {self.joined()})"
+
+    def step(self, pad, deep=0):
+        r, k = self.r, self.r.randrange(12)
+        show = f'{pad}term.print("  {{s}}|{{a}}|{{r}}|{{v}}|{{p}}|{{m}}")'
+        cut = "\n".join(f'{pad}if len({t}) > 200 {{ {t} = "cut" }}' for t in ("s", "a", "r.name", "v[0]"))
+        if k == 0 and deep < 2:
+            before, self.loop, self.names = self.loop, True, self.names + 1
+            name = f"k{self.names}"
+            inside = self.step(pad + "    ", deep + 1)
+            self.loop = before
+            return f"{pad}for {name} in 0..{r.randrange(1, 4)} {{\n{inside}\n{pad}}}"
+        if k == 1 and deep < 2:
+            return f"{pad}if m % 2 == {r.randrange(2)} {{\n{self.step(pad + '    ', deep + 1)}\n{pad}}}"
+        if k == 2:
+            self.names += 1
+            x, texts = f"x{self.names}", self.texts
+            self.texts = ["s", "a", "b", x, x]
+            line = f"{pad}with mut {x} = {r.choice([f'opened(mut r) {{ {self.add(x)} }}', f'first(mut v) {{ {self.add(x)} }} else {{ }}'])}"
+            self.texts = texts
+            return f"{line}\n{cut}\n{show}"
+        if k == 3 and self.waits:
+            return f"""{pad}try await nursery both {{
+{pad}    spawn(both, fn[mut a]() {{ append(mut a, "{{n}}{{try await later({r.choice(['n', '3'])})}}{{await word_of(n)}}{{len(a)}}{{a}}") }})
+{pad}    for k in 0..2 {{ append(mut s, "{{k}}{{try await later(3)}}{{s}}{{b}}") }}
+{pad}}}\n{cut}\n{show}"""
+        if k == 4:
+            return f"{pad}{r.choice(['s', 'a', 'r.name'])} = {self.joined()}\n{cut}\n{show}"
+        if k == 5:
+            return f"{pad}let y{pad.count(' ')}{r.randrange(10**6)} = {{\n{pad}    let c = \"c{{s}}\"\n{pad}    {self.add('a')}\n{pad}    append(mut s, \"{{c}}{{eaten(move c)}}\")\n{pad}    1\n{pad}}}\n{cut}\n{show}"
+        return f"{pad}{self.add(self.text_in(True) if r.random() < .5 else 's')}\n{cut}\n{show}"
+
+    def function(self, k):
+        self.texts, self.loop = TEXTS, False
+        steps = "\n".join(self.step("    ") for _ in range(self.r.randrange(2, 7)))
+        return f"""fn f{k}(n: i64) -> i64 fails wrong needs {{ suspend, io.clock, io.term, alloc }} {{
+    var s = {self.r.choice(['""', '"s"', '"text {n} that is on the heap"'])}
+    var a = "a{{n}}"
+    let b = "b{{n}}"
+    var r = rec(name: "name", n: n, tags: collect(words("t u")))
+    var v = collect(words("v{{n}} w x y"))
+    var p = spot(x: n, at: [1, 2])
+    let o = if n > 1 {{ some(copy b) }} else {{ none }}
+    var m = n
+    let i = n % 3
+    defer term.print("  d {{s}}|{{a}}|{{r}}|{{v}}|{{m}}")
+    errdefer term.print("  e {{s}}|{{a}}|{{r}}|{{v}}|{{m}}")
+{steps}
+    append(mut s, "{{o}}{{p}}")
+    m +% len(s)
+}}
+"""
