@@ -1,0 +1,8 @@
+examples/cores.wave on an Apple M2 Pro that others used too, so a trial. Best of 3 rounds of two seconds, by cores.py.
+One answer is a hash of about 60 us. With 8 threads the visitors take cores that the server wants.
+
+load 8.9, 10 cores
+1 threads: 15510 answers a second, middle 4124 us, 99th in 100 4314 us
+2 threads: 30532 answers a second, middle 2108 us, 99th in 100 2487 us
+4 threads: 56500 answers a second, middle 1112 us, 99th in 100 1539 us
+8 threads: 85236 answers a second, middle 698 us, 99th in 100 1943 us
