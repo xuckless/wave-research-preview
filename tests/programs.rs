@@ -1117,6 +1117,33 @@ fn secret_numbers_are_the_seeds_or_nobodys() {
     }
 }
 
+/// A shipped program must have no way to make its secrets known before, so `WAVE_SEED` is nothing to it. With the
+/// `#ifdef` taken away the same C must be caught.
+#[test]
+fn a_shipped_program_takes_no_seed_for_its_secrets() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ship = |name: &str| {
+        let out = dir.join(name);
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/options/secrets")).arg("-o").arg(&out));
+        assert!(ok, "{text}");
+        out
+    };
+    let differ = |program: &Path| {
+        let secret = || output(Command::new(program).env("WAVE_SEED", "5").args(["bytes", "16"]));
+        let (a, b) = (secret(), secret());
+        assert!(a.0 && b.0, "{} and {}", a.1, b.1);
+        a.1 != b.1
+    };
+    assert!(differ(&ship("secrets-shipped")), "a shipped program takes its secrets from `WAVE_SEED`");
+    let (c, wrong) = (ship("secrets-open.c"), dir.join("secrets-open"));
+    let (source, guard) = (std::fs::read_to_string(&c).unwrap(), "#ifdef WAVE_CHECKED\n  const char *seed");
+    assert_eq!(source.matches(guard).count(), 1);
+    std::fs::write(&c, source.replace(guard, "#if 1\n  const char *seed")).unwrap();
+    let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-O2", "-w"]).arg(&c).arg("-lm").arg("-o").arg(&wrong));
+    assert!(ok, "{text}");
+    assert!(!differ(&wrong), "nobody noticed that the seed is open to all");
+}
+
 /// Frames so large that the stack ends before the 10,000th call. The sanitizers have an answer of their own to that, so
 /// this one goes without, and only macOS keeps the names that the fault is looked up by.
 #[test]
