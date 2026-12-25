@@ -11,3 +11,11 @@ test "both are there" {
     assert mine == repeatable(times: 4)
     assert "{mine}" == "repeatable(times: 4)"
 }
+
+test "a type of a module between brackets" {
+    var naps = vec.new[clock.duration]()
+    push(mut naps, ms(3))
+    var dice = vec.new[option[rand.repeatable]]()
+    push(mut dice, some(rand.repeatable(1)))
+    assert len(naps) + len(dice) == 2
+}

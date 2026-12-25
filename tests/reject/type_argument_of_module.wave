@@ -1,0 +1,2 @@
+// E0101 a module has no type of that name, also between brackets
+fn f() -> i64 needs { alloc } { len(vec.new[clock.nothing]()) }

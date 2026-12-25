@@ -3049,6 +3049,11 @@ fn expr_type(e: &Expr) -> Option<Type> {
     let kind = match &e.kind {
         ExprKind::Int(n) => TypeKind::Int(*n),
         ExprKind::Name(n) => TypeKind::Path(vec![n.clone()], vec![]),
+        // One of a module, such as `clock.duration`.
+        ExprKind::Field(module, name) if matches!(module.kind, ExprKind::Name(_)) => {
+            let TypeKind::Path(module, _) = expr_type(module)?.kind else { return None };
+            TypeKind::Path([module, vec![name.text.clone()]].concat(), vec![])
+        }
         ExprKind::Index(base, items) => {
             let TypeKind::Path(name, _) = expr_type(base)?.kind else { return None };
             let args: Option<Vec<Type>> = items.iter().map(|b| match b {
