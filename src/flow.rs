@@ -954,7 +954,14 @@ impl<'a> Walk<'a> {
                 }
             }
             StKind::Yield(e) => self.yielded(e, s.at),
-            StKind::Defer { on_error, stmt } => self.scopes.last_mut().unwrap().defers.push((*on_error, (**stmt).clone())),
+            StKind::Defer { on_error, stmt } => {
+                // Only a move that comes later switches it off.
+                if let Some((i, moved)) = self.gone(stmt).filter(|_| *on_error) {
+                    let name = &self.locals[i].name;
+                    self.say("E0214", s.at, format!("this `errdefer` uses up `{name}`, which was moved away before it"), vec![(moved, "it is moved here".into())], Some("write it before the move, which then switches it off"));
+                }
+                self.scopes.last_mut().unwrap().defers.push((*on_error, (**stmt).clone()));
+            }
             StKind::Assert(e) => drop(self.value(e, false)),
             StKind::For { binds, seq, body, .. } => {
                 let mark = self.holds.len();
@@ -1205,7 +1212,7 @@ impl<'a> Walk<'a> {
             self.hold(&leaving, at);
             let defers = std::mem::take(&mut self.scopes[i].defers);
             for (on_error, stmt) in defers.iter().rev() {
-                if *on_error && (how == Exit::Normal || self.disarmed(stmt)) {
+                if *on_error && (how == Exit::Normal || self.gone(stmt).is_some()) {
                     continue;
                 }
                 let outer = (self.ends, self.shield);
@@ -1244,10 +1251,11 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Moving a value that an `errdefer` would use up switches that `errdefer` off.
-    fn disarmed(&self, s: &St) -> bool {
+    /// What this would use up and is moved away already, and where. Moving it switches an `errdefer` off.
+    fn gone(&self, s: &St) -> Option<(usize, Span)> {
+        let now = self.state.as_ref()?;
         let outside = |i: &usize| self.scopes.iter().any(|s| s.locals.contains(i));
-        self.state.as_ref().is_some_and(|now| s.takes().iter().any(|i| outside(i) && now.moved[*i].is_some()))
+        s.takes().into_iter().filter(outside).find_map(|i| Some((i, now.moved[i]?)))
     }
 
     /// Two paths meet. Each variable must be moved on both or on neither, so no hidden flag is needed.

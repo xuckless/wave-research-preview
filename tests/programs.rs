@@ -580,6 +580,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
     ("tests/run/routes", &[], "ok(/all: /all /none)\nerr(refused)\nno route\nok(home)\n", 0),
     ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
+    ("tests/run/errdefer_again", &[], "once 0\n  errdefer: old\n  failed\nonce 1\n  given away: old\n  failed\nonce 2\n  given away: old\n  errdefer: new\n  failed\nonce 3\n  given away: old\n  end: new\n  failed\nonce 4\n  given away: old\n  end: new\nrounds\n  round 0: old\n  round 1: after 0\n  errdefer: after 1\n  failed\ntwo\n  second: old\n  failed\n", 0),
     ("tests/run/blocks", &["0"], "<\n(\ns\n0\n)\n,\n>\nd\n000a\n", 0),
     ("tests/run/blocks", &["1"], "<\n(\ns\n0\n)\n,\n>\nr\n<\n(\ns\n1\n)\n,\n>\nr\nd\n[a, b] 2\n", 0),
     ("tests/run/blocks", &["2"], "<\n(\ns\n0\n)\n(\ns\n0\n)\nk0\n,\n(\ns\n0\n)\n(\ns\n0\n)\nk1\n,\n>\nr\n<\n(\ns\n1\n)\n(\ns\n1\n)\nk0\n,\n(\ns\n1\n)\n(\ns\n1\n)\nk1\n,\n>\nr\nd\n[a, b] 8\n", 0),

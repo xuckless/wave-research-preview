@@ -1,0 +1,47 @@
+// An `errdefer` uses up what its name holds when it runs: nothing after a move, and the new value once it has one.
+import term
+
+type bad = enum { bad }
+
+fn eat(x: move string, by: str) needs { io.term, alloc } { term.print("  {by}: {x}") }
+fn stop(b: bool) fails bad needs {} { if b { fail bad } }
+
+fn once(given: move string, at: i64) fails bad needs { io.term, alloc } {
+    var x = move given
+    errdefer eat(move x, "errdefer")
+    try stop(at == 0)
+    eat(move x, "given away")
+    try stop(at == 1)
+    x = copy "new"
+    try stop(at == 2)
+    eat(move x, "end")
+    try stop(at == 3)
+}
+
+fn rounds(given: move string) fails bad needs { io.term, alloc } {
+    var x = move given
+    for i in 0..3 {
+        errdefer eat(move x, "errdefer")
+        eat(move x, "round {i}")
+        x = "after {i}"
+        try stop(i == 1)
+    }
+    eat(move x, "end")
+}
+
+fn two(x: move string) fails bad needs { io.term, alloc } {
+    errdefer eat(move x, "first")
+    errdefer eat(move x, "second")
+    fail bad
+}
+
+fn main() needs { io.term, alloc } {
+    for at in 0..5 {
+        term.print("once {at}")
+        once(copy "old", at) catch _ { term.print("  failed") }
+    }
+    term.print("rounds")
+    rounds(copy "old") catch _ { term.print("  failed") }
+    term.print("two")
+    two(copy "old") catch _ { term.print("  failed") }
+}

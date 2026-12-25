@@ -508,7 +508,7 @@ There are three ways out of a function besides returning. A failure is expected 
 ### Cleanup
 
 - `defer stmt` runs on every exit from the scope. `errdefer stmt` runs on failure and cancellation.
-- A value named in a `defer` stays usable but cannot be moved. One named in an `errdefer` may be moved, which disarms it, and must be consumed before a normal exit.
+- A value named in a `defer` stays usable but cannot be moved. One named in an `errdefer` may be moved, which disarms it, and must be consumed before a normal exit. What an `errdefer` takes must be there where it is written: a value that was moved before is refused, even if the name gets a new one later.
 - A function that takes a value by `move` consumes it on every path, including failure. After `fs.persist(move tmp, path)` fails, no temporary file is left.
 - A value's state must agree wherever paths join, and may not change across a loop iteration. There are no hidden runtime flags.
 - Where the value of an `if` or a `match` leaves the function, by `return` or as its final value, the arms do not join. Each leaves by itself, as if it had a `return` of its own, and drops what it did not move: `if found { name } else { "none" }` may give away `name`. The same holds for arms inside such an arm, for the blocks of a `with` and of a `catch` that end in such a value, and in a closure.
@@ -1728,6 +1728,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `type a = struct { w: option[wrap[a]] }`, where a `wrap[t]` holds a `t` | The type has no size, and `wave build` did not end | `E0104` |
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
+| An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 
 ### What each version holds
 
