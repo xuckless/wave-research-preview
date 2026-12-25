@@ -1021,7 +1021,8 @@ impl<'a> Emit<'a> {
         for (i, var) in names {
             let (ty, how) = (self.local_type(i), self.bound(i));
             let c = self.variable_type(&ty, how);
-            self.line(format!("{c} {var};"));
+            let declared = self.declare(&c, &var);
+            self.line(format!("{declared};"));
             self.born(i, var, scope);
         }
         self.line(chain);
