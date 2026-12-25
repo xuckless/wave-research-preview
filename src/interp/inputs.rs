@@ -87,7 +87,7 @@ impl Interp<'_> {
                         m.entries.push(Some((k, v)));
                     }
                 }
-                Some(Value::Map(m))
+                Some(Value::Map(Box::new(m)))
             }
             _ => (0..TRIES).find_map(|_| {
                 let v = self.shaped(ty, rng, depth)?;

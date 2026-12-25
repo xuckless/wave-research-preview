@@ -6,6 +6,7 @@ use crate::callback;
 use crate::export;
 use crate::headers;
 use crate::source::{Source, apart, short, whole};
+use crate::table::Table;
 use std::collections::{HashMap, HashSet};
 use std::ffi;
 use std::rc::Rc;
@@ -217,6 +218,9 @@ pub struct TypeInfo {
     pub derives: Vec<String>,
     /// The fields that only its own module may use.
     private: Vec<String>,
+    /// Of a type that is copied, whether an array is in it apart from the type arguments, once every type is known. The
+    /// interpreter asks for each argument that it passes.
+    arrays: Option<bool>,
 }
 
 impl TypeInfo {
@@ -300,26 +304,26 @@ pub enum Meaning {
 
 #[derive(Default)]
 pub struct World {
-    pub types: HashMap<String, TypeInfo>,
+    pub types: Table<String, TypeInfo>,
     /// The enums that have a variant of each name, in the order of their names.
-    variants: HashMap<String, Vec<String>>,
+    variants: Table<String, Vec<String>>,
     pub source: Rc<Source>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
-    pub items: HashMap<String, Known>,
+    pub items: Table<String, Known>,
     /// By module and name. The functions of the first file are in module "".
-    pub fns: HashMap<(String, String), Rc<Sig>>,
-    pub consts: HashMap<String, Ty>,
-    pub interfaces: HashMap<String, Vec<Rc<Sig>>>,
+    pub fns: Table<(String, String), Rc<Sig>>,
+    pub consts: Table<String, Ty>,
+    pub interfaces: Table<String, Vec<Rc<Sig>>>,
     /// What the methods of each interface of the program are called, known before any signature is read.
-    methods: HashMap<String, Vec<String>>,
+    methods: Table<String, Vec<String>>,
     pub modules: Vec<String>,
     /// Interface and type name of every `impl`.
     pub impls: Vec<(String, String)>,
     /// The parameters and the whole type of each of those, in the same order.
     targets: Vec<(Vec<Generic>, Ty)>,
     /// The interfaces that a type's own module implements for it, by the type.
-    given: HashMap<String, Vec<String>>,
+    given: Table<String, Vec<String>>,
     /// What C is given in a `box` by some export of the first file, and lends back.
     pub objects: Vec<Ty>,
 }
@@ -697,7 +701,7 @@ impl World {
             // Whether it is opaque has to be known before any shape is.
             let shape = if matches!(&t.shape, Shape::Struct(fields) if fields.is_empty()) { ShapeTy::Struct(Vec::new()) } else { ShapeTy::Id };
             let private = if let Shape::Struct(fields) = &t.shape { fields.iter().filter(|f| !f.public).map(|f| f.name.text.clone()).collect() } else { Vec::new() };
-            self.types.insert(self.mine(&t.name), TypeInfo { generics: self.bounded(&t.generics), kind: t.kind, shape, derives, private });
+            self.types.insert(self.mine(&t.name), TypeInfo { generics: self.bounded(&t.generics), kind: t.kind, shape, derives, private, arrays: None });
         }
         for t in &defs {
             let generics = self.bounded(&t.generics);
@@ -764,6 +768,13 @@ impl World {
                 let mut d = Diag::new("E0406", t.name.at, format!("`{}` holds a `{part}`, which must be used up, so it must itself be declared `linear`", t.name.text));
                 d.hint(format!("`type {} = linear …`", t.name.text));
                 diags.push(d);
+            }
+        }
+        if endless.is_empty() {
+            let copied = defs.iter().filter(|t| t.kind == Kind::Copy).map(|t| self.mine(&t.name));
+            let arrays: Vec<_> = copied.map(|name| (self.holds_array(&Ty::named(&name)), name)).collect();
+            for (array, name) in arrays {
+                self.types.get_mut(&name).unwrap().arrays = Some(array);
             }
         }
         for t in defs.iter().filter(|t| t.kind == Kind::Copy && endless.is_empty()) {
@@ -901,6 +912,12 @@ impl World {
         let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
         while let Some(ty) = todo.pop() {
             match ty {
+                Ty::Named(n, args) if self.types.get(&n).is_some_and(|t| t.arrays.is_some()) => {
+                    if self.types[&n].arrays == Some(true) {
+                        return true;
+                    }
+                    todo.extend(args);
+                }
                 Ty::Named(n, _) if n == "array" => return true,
                 Ty::Named(n, args) if n != "handle" => {
                     todo.extend(args);
