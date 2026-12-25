@@ -185,3 +185,25 @@ test "a failure leaves a loop and what is open" {
     }
     assert log == 133
 }
+
+test "a task in the memory of one that has ended" {
+    let channel(tx, rx) = channel.new[i64](6)
+    var got = 0
+    await nursery n {
+        for round in 0..3 {
+            for i in 0..2 {
+                let k = round * 10 + i
+                spawn(n, fn[move k]() {
+                    let kept = "{k}"
+                    await clock.sleep(ms(k % 10))
+                    assert offer(tx, k)
+                    await clock.sleep(ms(1))
+                    assert kept == "{k}"
+                })
+            }
+            await clock.sleep(ms(5))
+        }
+        for _ in 0..6 { got = got * 100 + unwrap_or(await recv(rx), 99) }
+    }
+    assert got == 1_10_11_20_21
+}
