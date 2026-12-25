@@ -1,12 +1,22 @@
-// With an atomic: load, pause, store. Atomics are a 0.3 feature, so this is refused before anything else is checked.
+// With an atomic: load, pause, store. Each step is whole, but both tasks load before either stores.
 import clock
+import term
 
-fn withdraw(balance: atomic[i64], amount: i64) needs { suspend, par, io.clock } {
+fn withdraw(balance: atomic[i64], taken: atomic[i64], amount: i64) needs { suspend, par, io.clock } {
     let seen = load(balance)
     if seen >= amount {
         await clock.sleep(ms(1))
         store(balance, seen - amount)
+        _ = add(taken, amount)
     }
 }
 
-fn main() needs { alloc } { }
+fn main() needs { suspend, par, alloc, io.clock, io.term } {
+    let balance = atomic.new(100)
+    let taken = atomic.new(0)
+    await nursery n {
+        spawn(n, fn() { await withdraw(balance, taken, 80) })
+        spawn(n, fn() { await withdraw(balance, taken, 80) })
+    }
+    term.print("took {load(taken)} of 100, balance {load(balance)}")
+}

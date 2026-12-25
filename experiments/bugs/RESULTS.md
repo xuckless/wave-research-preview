@@ -20,9 +20,9 @@ Each bug is counted once, by what happens to its natural Wave version, `bug.wave
 | Survives | 4 | logic race across `await`, symlink TOCTOU, path traversal, timing leak |
 | Cannot be tested yet | 1 | regreSSHion (interrupts 0.5) |
 
-By variant, the 83 Wave programs split into 21 refused, 17 traps, 4 visible in a signature, 15 that survive, 5
+By variant, the 83 Wave programs split into 22 refused, 17 traps, 4 visible in a signature, 16 that survive, 3
 refused only because their feature comes in a later version, and 21 fixed versions that are accepted. At first 80 split
-into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, three that survive were added, and one waited for `net`.
+into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, three that survive were added, one waited for `net`, and two for `par for` and atomics.
 
 A trap is not prevention. It turns a memory-corruption bug into a crash, which is still a denial of service. In 0.2 a
 trap ends the whole process. Isolates, which would limit a trap to one request, come in 0.5.
@@ -64,7 +64,7 @@ doubt.
 | [Stagefright](https://android.googlesource.com/platform/frameworks/av/+/2434839bbd168469f80dd9a22f1328bc81046398), [OpenSSH](https://www.openssh.org/txt/preauth.adv) | CVE-2015-1538, 2015; CVE-2002-0639, 2002; no confirmed exploitation | Count times size wraps, small allocation, full loop (CWE-190) | Trap: overflow; with `*%`, `trunc` or a negative size, `push` on a full `buf` traps | Nothing found | Release build wraps silently (tried); a `Vec` grows, so no memory error (sure) |
 | [Yahoobleed](https://scarybeastsecurity.blogspot.com/2017/05/bleed-continues-18-byte-file-14k-bounty.html) | CVE-2017-9098, 2017, no evidence | Image canvas never initialised, old heap bytes returned (CWE-908) | Refused: E0105 missing field, E0002 `var` without a value; reading past what a `buf` holds traps | A reply kept between requests sends the last user's field | Refused (sure) |
 | [OpenSSL renegotiation](https://openssl-library.org/news/secadv/20210325.txt) | CVE-2021-3449, 2021, no evidence | NULL pointer dereferenced (CWE-476) | Refused: E0110, an `option` is not a number | C returning null where the binding says it cannot: the program stops | `Option`, the same (sure) |
-| [Dirty COW](https://github.com/dirtycow/dirtycow.github.io/wiki/VulnerabilityDetails) | CVE-2016-5195, 2016, exploited (KEV) | Race between the copy-on-write retry and `madvise` (CWE-362) | Refused: E0312, two tasks may not change one value | `par for` is 0.3 | Refused by `Send`/`Sync` (sure) |
+| [Dirty COW](https://github.com/dirtycow/dirtycow.github.io/wiki/VulnerabilityDetails) | CVE-2016-5195, 2016, exploited (KEV) | Race between the copy-on-write retry and `madvise` (CWE-362) | Refused: E0312, two tasks may not change one value | With `par for`: E0710, an item may not change what lies outside | Refused by `Send`/`Sync` (sure) |
 | Logic race across `await` | CWE-367 pattern | Check, pause, act, on state another request changes | Shared memory refused (E0312); through an owner task and a channel, or through a file, accepted | Both survive, shown running: balance -60, and 160 taken from 200 with 120 left | Survives (tried, balance -60) |
 | [Docker cp](https://www.openwall.com/lists/oss-security/2019/05/28/1) | CVE-2018-15664, 2018, no evidence | Path checked, then a symlink swapped in before use (CWE-362) | Survives, shown running: the secret was read through the link | `fs.open` still follows links. `fs.open_under` does not, and is the fix | Not compared |
 | Deadlock | Pattern | Two waits on each other | Trap: both the channel cycle and the kept sender pass every check, and stop with a list of who waits for whom | A deadlock beside a timer or other work that goes on is only seen once that ends. Mutexes are 0.5 | Not compared |
@@ -81,11 +81,12 @@ statement is named on the linked page. "No evidence" means not in the catalog, w
 
 ## Survivors
 
-**Logic races across `await`** (`await_race/bug_owner.wave`, `bug_file.wave`). Tasks of one nursery take turns on one
+**Logic races across `await`** (`await_race/bug_owner.wave`, `bug_file.wave`, `bug_atomic.wave`). Tasks of one nursery take turns on one
 thread, and no two may change one variable, so memory races are refused. A race in the logic is not. In
 `bug_owner.wave` the balance has one owner task, as the rules want, and each client asks for the balance and then
-withdraws in a second message. Both clients see 100 and both take 80. In `bug_file.wave` the balance is in a file. The
-checker passes both. The first ends at -60 in 15 of the 20 orders of tasks tried (`wave run --seed 0` to `19`), and
+withdraws in a second message. Both clients see 100 and both take 80. In `bug_file.wave` the balance is in a file,
+and in `bug_atomic.wave` in an atomic that is loaded before a pause and stored after it. The checker passes all three.
+The first ends at -60 in 15 of the 20 orders of tasks tried (`wave run --seed 0` to `19`), and
 the same seed always gives the same end, so a test can find such a race and play it again. The C and Rust versions, with
 a lock around every access, end at -60, and ThreadSanitizer is silent. The SPEC says this itself ("Race conditions are not
 ruled out").

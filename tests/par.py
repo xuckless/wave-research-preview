@@ -111,7 +111,7 @@ MISTAKES = [
     ("boxes that are dropped share one list", "#define WAVE_OWN _Thread_local", "#define WAVE_OWN", "thread", "run/par_for"),
     ("items put their lines together in one place", "static WAVE_OWN string wave_printed", "static string wave_printed", "thread", "random"),
     ("a helper keeps the room for its lines", "    wave_line_over();\n    pthread_mutex_lock", "    pthread_mutex_lock", "address,undefined", "random"),
-    ("two traps are told", "if (atomic_flag_test_and_set(&said)) while (true) pause();", "", "address,undefined", "run/par_traps all"),
+    ("two traps are told", "if (atomic_flag_test_and_set(&said)) while (true) pause();", "usleep(20000);", "address,undefined", "run/par_traps all"),
     ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack ? stack + GUARD : 0;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
