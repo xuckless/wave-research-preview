@@ -1,0 +1,17 @@
+// Every item holds a socket of its own. The threads that run them leave room for those, however many cores there are.
+import clock
+import net
+import term
+
+fn hold(held: atomic[i64]) fails net_err needs { par, suspend, io.net.listen, io.clock } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    _ = add(held, 1)
+    await clock.sleep(ms(50))
+}
+
+fn main() needs { par, suspend, alloc, io } {
+    let held = atomic.new(0)
+    await par for _i in 0..7 { await hold(held) catch e { term.print("{e}") } }
+    term.print("{load(held)} of 7 have one")
+}

@@ -36,6 +36,7 @@ ROWS = {
     "tasks/par": ([], "1124750\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
+    "tasks/par_files": ([], "7 of 7 have one\n", ""),
     # Which tasks are where depends on the machine, so only the start is compared.
     "tasks/par_across stuck": (["stuck"], "", "trap: deadlock: no task can go on, and nothing is left that could wake one"),
     "tasks/par_across trap": (["trap"], "", "trap: 7 / 0 divides by zero\n"),
@@ -44,6 +45,8 @@ ROWS = {
     "run/par_large_frames": ([], "", FULL),
     "run/par_traps deep": (["deep"], "begun\n", "trap: the stack is full: 10000 calls deep, in `deeper`\n"),
 }
+# How many files a program may have open.
+FILES = {"tasks/par_files": 16}
 RUN = "l->run(l, from, l->count - from < run ? l->count : from + run);"
 TAKE = "int64_t from = atomic_fetch_add(&l->next, run);"
 # Where threads that have tasks meet.
@@ -80,8 +83,8 @@ def built(folder, name, how, mistake=None):
     return out
 
 
-def ran(program, args):
-    p = subprocess.run([program, *args], capture_output=True, text=True, timeout=20, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
+def ran(program, args, files=None):
+    p = subprocess.run([*(["sh", "-c", f'ulimit -n {files} && exec "$0" "$@"'] if files else []), program, *args], capture_output=True, text=True, timeout=20, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
     return p.returncode, p.stdout, p.stderr
 
 
@@ -93,7 +96,7 @@ def row(folder, name, how, times, mistake=None):
     program = built(here, "row", how, mistake)
     for _ in range(times):
         try:
-            code, out, err = ran(program, args)
+            code, out, err = ran(program, args, FILES.get(name))
         except subprocess.TimeoutExpired:
             return "it did not end"
         said = err.partition(".wave:")[2].partition(": ")[2] if says else err
@@ -146,9 +149,10 @@ MISTAKES = [
     ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
-    ("a thread with tasks keeps the room for boxes that wait", "  wave_tasks_close(&g->x);\n  wave_thread_over();", "  wave_tasks_close(&g->x);\n  wave_line_over();", "address,undefined", "tasks/par_across"),
+    ("a thread with tasks keeps the room for boxes that wait", "    wave_tasks_close(&g->x);\n  }\n  wave_thread_over();", "    wave_tasks_close(&g->x);\n  }\n  wave_line_over();", "address,undefined", "tasks/par_across"),
     ("a thread without a driver is counted", "    if (!runs || atomic_load(&g->start) == REFUSED_DRIVER) {", "    if (!runs) {", "fourth driver fails", "tasks/par_across"),
     ("a thread is given work before it is ready", "    while (runs && atomic_load(&g->start) == STARTS) sched_yield();\n", "", "address,undefined", "tasks/par_across"),
+    ("the threads leave no files for the program", "files.rlim_cur != RLIM_INFINITY", "false", "address,undefined", "tasks/par_files"),
     ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
     ("channels have no lock", "  for (int tries = 0; atomic_exchange_explicit(l, 1, memory_order_acquire); tries++) {", "  for (int tries = 0; false; tries++) {", "address,undefined", "tasks/par_across"),
     ("a thread sleeps without another look at its inbox", "  bool more = atomic_load(&x->inbox);", "  bool more = false;", "address,undefined", "tasks/par_across"),
