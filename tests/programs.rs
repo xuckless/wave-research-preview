@@ -368,7 +368,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
     // A method that is known where it is called, and a function that waits for its tasks.
     ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
-    ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}]"#, r#""task": {"bytes": "#, r#""states": "#]),
+    ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}, {"trap": "memory", "path": ["bells.ring"]}]"#, r#""task": {"bytes": "#, r#""states": "#]),
     // The frame of a function that is given from a variable comes from the heap.
     ("bells", &["facts", "bells.kept"], &[r#"{"effect": "alloc", "path": ["bells.kept"]}"#, r#"{"trap": "memory", "path": ["bells.kept"]}"#]),
     ("shop", &["facts", "shop.half"], &[r#""task": null"#]),
