@@ -1,0 +1,22 @@
+import term
+
+// The checker does not see that each condition leaves the function, so what follows is accepted.
+fn listed(v: vec[string]) -> i64 needs { alloc, io.term } {
+    while { return len(v) } { }
+    for s in v { term.print(s) }
+    while len(v) > 0 { term.print("never") }
+    0
+}
+
+fn counted(n: i64) -> i64 needs { par } {
+    while { return n } { }
+    par for i in 0..n { _ = i }
+    for i in 0..n { _ = i }
+    0
+}
+
+fn main() needs { alloc, par, io.term } {
+    var v = vec.new[string]()
+    push(mut v, "one")
+    term.print("{listed(v)} {counted(3)}")
+}

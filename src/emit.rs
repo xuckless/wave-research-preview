@@ -1486,6 +1486,10 @@ impl<'a> Emit<'a> {
     }
 
     fn statement(&mut self, s: &'a St) {
+        // Lines that nothing reaches are left out one by one, and a loop would be written without those before it.
+        if self.state.dead && matches!(s.kind, StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. }) {
+            return;
+        }
         // The block around this statement, where its names live on.
         let around = self.scopes.len() - 2;
         match &s.kind {
