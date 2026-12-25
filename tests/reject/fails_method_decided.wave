@@ -1,0 +1,4 @@
+// E0122 the call decides that `run` fails with `no1`, and `s.run` does not say so
+type e1 = enum { no1 }
+interface runs { fn run[e](x: self, f: fn() fails e) fails e needs { f } }
+fn hidden[s: runs](x: s) fails s.run needs { s.run } { try run[e1, s](x, fn() { fail no1 }) }

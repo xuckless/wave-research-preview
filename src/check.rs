@@ -2290,8 +2290,9 @@ impl Cx<'_> {
         // it does wherever it goes, so that is counted below.
         if let (Make::Method(_), Some(Ty::Param(p))) = (&make, solved.get("$self")) {
             let like = Ty::Param(format!("{p}.{name}"));
-            if !fails.is_empty() && self.fails_like.contains(&like) {
-                fails = vec![like];
+            if sig.own_fails().next().is_some() && self.fails_like.contains(&like) {
+                let decided = sig.fails.iter().filter(|f| !sig.own_fails().any(|o| o == *f));
+                fails = decided.map(|f| f.with(&fresh).with(&solved)).chain([like]).collect();
             }
             if !needs.iter().all(|n| self.frames[0].needs.iter().any(|have| covers(have, n))) {
                 needs = vec![self.as_declared(p, name)];
@@ -2435,7 +2436,7 @@ impl Cx<'_> {
         if let Some((g, method)) = like.split_once('.') {
             return match solved.get(&format!("${g}")) {
                 Some(Ty::Param(p)) => (vec![Ty::Param(format!("{p}.{method}"))], vec![self.as_declared(p, method)]),
-                Some(ty) => self.w.behind(sig, ty, g, method).map_or((vec![], vec![]), |s| (s.fails.clone(), s.own_needs().cloned().collect())),
+                Some(ty) => self.w.behind(sig, ty, g, method).map_or((vec![], vec![]), |s| (s.own_fails().cloned().collect(), s.own_needs().cloned().collect())),
                 None => (vec![], vec![]),
             };
         }

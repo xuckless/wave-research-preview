@@ -761,7 +761,7 @@ impl<'a> Emit<'a> {
             let fails = match like.split_once('.') {
                 Some((of, method)) => {
                     let found = self.w.behind(sig, &map[of], of, method);
-                    found.map_or(Ty::Never, |s| union(s.fails.iter().map(|f| self.real(f)).collect()))
+                    found.map_or(Ty::Never, |s| union(s.own_fails().map(|f| self.real(f)).collect()))
                 }
                 None => {
                     let i = sig.params.iter().position(|p| p.0 == *like).unwrap();

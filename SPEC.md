@@ -399,7 +399,7 @@ What is already open is a permission in itself. Whoever is given a `file`, a `te
 
 - Every named function writes `needs { … }`, public or private, even when empty. A private clause is where a new effect shows up when the public callers already hold it.
 - A body's effects must be a subset of its declaration.
-- A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing. `s.get` stands for what the method does by itself. A function that it is given counts where it is given, whatever `s` is.
+- A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing. `s.get` stands for what the method does by itself. A function that it is given counts where it is given, whatever `s` is, and so does an error of a type that the call decides.
 - A name in `needs` or `fails` has one meaning. A function or type parameter that is called like an effect cannot stand there, and neither can a function and a type parameter of one name. `s.get` means nothing where two interfaces of `s` have a `get`.
 - What is passed in may not pause, unless the function says `needs { await f }`. It then calls `await f(x)`, and its own callers write `await` only when what they pass can pause. `fails f` does the same for failure and `try`.
 - A method is named as its interface declares it: `needs { await s.get }` if `get` may pause, `needs { s.get }` if not.
@@ -1549,6 +1549,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A pattern with a dot and no values, such as `net_err.denied =>` | It was a new name, and matched everything | It matches that variant |
 | `needs { s.draw }` or `fails s.draw`, where two interfaces of `s` have a `draw` | Callers counted what one of them does, and the other one ran | `E0118` |
 | `fails s.draw` or `await s.draw`, for a type with a `draw` from another interface too | The C was that of the other one, and Clang refused it or the compiler stopped | Each is the method of its own interface |
+| `try run[no_file, s](x, f)` in a function that says `fails s.run`, where `run[e]` fails with `e` | A failure left the function under the name of another type, and the interpreter stopped | `E0122` |
 
 ### What each version holds
 

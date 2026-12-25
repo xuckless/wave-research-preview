@@ -240,6 +240,12 @@ impl Sig {
     pub fn own_needs(&self) -> impl Iterator<Item = &String> {
         self.needs.iter().filter(|n| !self.given(n))
     }
+
+    /// What this fails with whatever its type parameters are. Whoever calls it decides the others.
+    pub fn own_fails(&self) -> impl Iterator<Item = &Ty> {
+        let open: HashMap<String, Ty> = self.generics.iter().map(|g| (g.name.text.clone(), Ty::Never)).collect();
+        self.fails.iter().filter(move |f| f.with(&open) == **f)
+    }
 }
 
 #[derive(Default)]

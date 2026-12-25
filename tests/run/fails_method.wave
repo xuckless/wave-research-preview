@@ -1,0 +1,22 @@
+// `s.run` stands for what the method fails with by itself. What the call decides is named beside it.
+type own = enum { much_more, too_much }
+type given = enum { not_now }
+type number = struct { n: i64 }
+interface runs { fn run[e](x: self, _none: option[e], f: fn() fails e) fails e | own needs { f } }
+impl runs for number {
+    fn run[e](x: number, _none: option[e], f: fn() fails e) fails e | own needs { f } {
+        if x.n > 1 { fail too_much }
+        try f()
+    }
+}
+fn through[s: runs](x: s) fails s.run | given needs { s.run } { try run[given, s](x, none, fn() { fail not_now }) }
+
+fn told(n: i64) -> i64 needs {} {
+    through(number(n: n)) catch e { return match e { too_much => 1, much_more => 2, not_now => 3 } }
+    0
+}
+
+test "both failures arrive" {
+    assert told(1) == 3
+    assert told(2) == 1
+}
