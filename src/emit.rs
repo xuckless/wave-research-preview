@@ -1046,7 +1046,7 @@ impl<'a> Emit<'a> {
         let lent = matches!(self.carried(&sig.ret, sig.how), Ty::Named(n, _) if n == "$ref");
         let result = match (lent, peel_maybe(&sig.ret)) {
             (true, _) => format!("({ok})"),
-            (false, Some(_)) => format!("({ok}.tag ? &{ok}.as.v1._0 : 0)"),
+            (false, Some(inner)) => format!("({} ? &{ok}.as.v1._0 : 0)", self.tag(&Ty::of("option", inner.clone()), ok)),
             (false, None) => format!("(&{ok})"),
         };
         let changed = sig.params.iter().enumerate().filter(|(_, p)| p.0 == Mode::Mut).map(|(i, p)| {

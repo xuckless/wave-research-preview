@@ -256,7 +256,9 @@ impl<'a> Emit<'a> {
             return match got.form {
                 Form::Pointer if !self.by_pointer(inner, mutable) => {
                     let name = self.temp(want, how, "{0}");
-                    self.line(format!("if ({}) {name}.tag = 1, {name}.as.v1._0 = *{};", got.c, got.c));
+                    let option = Ty::of("option", inner.clone());
+                    let c = self.c(&option);
+                    self.line(format!("if ({0}) {name} = ({c}){1};", got.c, self.variant_of(&option, 1, &[format!("*{}", got.c)])));
                     name
                 }
                 _ => got.c,
@@ -626,7 +628,10 @@ impl<'a> Emit<'a> {
                 let got = self.seen(v, ty, How::Lend(mutable));
                 match got.form {
                     Form::Pointer => got,
-                    Form::Owned | Form::Value => Got { c: self.temp(&got.ty, how, &format!("{{.tag = 1, .as.v1._0 = {}}}", got.c)), ..got },
+                    Form::Owned | Form::Value => {
+                        let there = self.variant_of(&Ty::of("option", inner), 1, std::slice::from_ref(&got.c));
+                        Got { c: self.temp(&got.ty, how, &there), ..got }
+                    }
                 }
             }
             ExKind::NoRef => {
@@ -887,7 +892,7 @@ impl<'a> Emit<'a> {
                 let inner = args[0].clone();
                 match form {
                     Form::Pointer => (Some(c.clone()), vec![Got { c, ty: inner, form }]),
-                    Form::Owned | Form::Value => (Some(format!("{c}.tag")), vec![Got { c: format!("{c}.as.v1._0"), ty: inner, form: Form::Value }]),
+                    Form::Owned | Form::Value => (Some(self.tag(&Ty::of("option", inner.clone()), &c)), vec![Got { c: format!("{c}.as.v1._0"), ty: inner, form: Form::Value }]),
                 }
             }
             (_, Ty::Named(n, args)) if n == "slice.two" => {
