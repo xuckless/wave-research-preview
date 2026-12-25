@@ -285,18 +285,50 @@ WAVE_C_INT(c_long, long, unsigned long, LONG_MIN)
 WAVE_C_INT(c_ulong, unsigned long, unsigned long, 0)
 WAVE_C_INT(c_longlong, long long, unsigned long long, LLONG_MIN)
 WAVE_C_INT(c_ulonglong, unsigned long long, unsigned long long, 0)
-/// `total_i64`, with one check for each block of 1,024, which Clang turns into vector code. proofs/Blocks.lean shows that no
-/// step can overflow when the check holds. When it does not, the block runs again one by one, so a trap says the same.
-static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
-  enum { BLOCK = 1024 };
-  for (int64_t start = 0; start < n; start += BLOCK) {
-    int64_t end = n - start < BLOCK ? n : start + BLOCK;
-    uint64_t sum = 0;
-    int32_t least = 0, most = 0; // of the upper halves, so every number lies in -2^52 .. 2^52
+/// Adds up `n` numbers, a multiple of 4 and at most 1,024, and says whether they are so small that no step of it can
+/// overflow when it starts within 2^62. proofs/Blocks.lean shows that the limits below are right.
+#if defined(__AARCH64EL__) && defined(__ARM_FEATURE_QRDMX) && !defined(WAVE_MEASURED)
+/// Clang never picks `sqrdmlah`, which adds a size of four numbers in one step: twice the square of each upper half,
+/// without its lower 32 bits. No size is below zero, and a sum of them that is full stays full.
+static bool wave_adds(const int64_t *v, int64_t n, int64_t *out) {
+  typedef uint64_t two __attribute__((vector_size(16)));
+  typedef int32_t four __attribute__((vector_size(16)));
+  two sum[8] = {0};
+  four size[4] = {0};
+  int64_t i = 0;
+#define WAVE_ADD_FOUR(k) do { \
+    two a, b; \
+    memcpy(&a, v + i + 4 * (k), 16), memcpy(&b, v + i + 4 * (k) + 2, 16); \
+    four upper = __builtin_shufflevector((four)a, (four)b, 1, 3, 5, 7); \
+    sum[2 * (k)] += a, sum[2 * (k) + 1] += b; \
+    __asm__("sqrdmlah %0.4s, %1.4s, %1.4s" : "+w"(size[k]) : "w"(upper)); \
+  } while (0)
+  for (; i + 16 <= n; i += 16) for (int k = 0; k < 4; k++) WAVE_ADD_FOUR(k);
+  for (; i < n; i += 4) WAVE_ADD_FOUR(0);
+  for (int k = 1; k < 8; k++) sum[0] += sum[k];
+  for (int k = 1; k < 4; k++) size[0] = __builtin_elementwise_add_sat(size[0], size[k]);
+  *out = (int64_t)(sum[0][0] + sum[0][1]);
+  return (int64_t)size[0][0] + size[0][1] + size[0][2] + size[0][3] < (1 << 19) - 512;
+}
+#else
+/// Clang turns this into vector code, and `wave facts` asks it how wide.
+static bool wave_adds(const int64_t *v, int64_t n, int64_t *out) {
+  uint64_t sum = 0;
+  int32_t least = 0, most = 0; // of the upper halves, so every number lies in -2^52 .. 2^52
 #define WAVE_UPPER(i) ((int32_t)(v[i] >> 32))
-    /* loop total_i64 */ for (int64_t i = start; i < end; i++) sum += (uint64_t)v[i], least = WAVE_UPPER(i) < least ? WAVE_UPPER(i) : least, most = WAVE_UPPER(i) > most ? WAVE_UPPER(i) : most;
-    if (least >= -(1 << 20) && most < 1 << 20 && (uint64_t)t + (1ull << 62) < 1ull << 63) t += (int64_t)sum;
-    else for (int64_t i = start; i < end; i++) t = add_i64(t, v[i], at);
+  /* loop total_i64 */ for (int64_t i = 0; i < n; i++) sum += (uint64_t)v[i], least = WAVE_UPPER(i) < least ? WAVE_UPPER(i) : least, most = WAVE_UPPER(i) > most ? WAVE_UPPER(i) : most;
+  *out = (int64_t)sum;
+  return least >= -(1 << 20) && most < 1 << 20;
+}
+#endif
+/// `total_i64`, with one check for each block. When it does not hold, the block runs again one by one, so a trap says the
+/// same.
+static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
+  while (n > 0) {
+    int64_t len = n < 4 ? n : n < 1024 ? n & ~(int64_t)3 : 1024, sum;
+    if (len >= 4 && wave_adds(v, len, &sum) && (uint64_t)t + (1ull << 62) < 1ull << 63) t += sum;
+    else for (int64_t i = 0; i < len; i++) t = add_i64(t, v[i], at);
+    v += len, n -= len;
   }
   return t;
 }
