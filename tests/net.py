@@ -8,7 +8,8 @@
                                   lowering that ships
 
 One part at a time, since every way of running all rows opens about 340 connections, and after a few thousand quick ones
-macOS takes no new ones for some seconds, whoever asks.
+macOS takes no new ones for some seconds, whoever asks: other copies of this file, or anything else on the computer. So
+whoever connects here asks again when the system has given up.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
 import os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
@@ -28,7 +29,16 @@ SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-f
 
 
 def dial(port):
-    s = socket.create_connection(("127.0.0.1", port), PATIENCE)
+    """Connects, however long macOS takes no connections. It gives up by itself after eight seconds, and the server has
+    not heard of anybody then."""
+    end = time.monotonic() + PATIENCE
+    while True:
+        try:
+            s = socket.create_connection(("127.0.0.1", port), PATIENCE)
+            break
+        except TimeoutError:
+            if time.monotonic() > end:
+                raise
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return s
 
@@ -228,11 +238,12 @@ def meet(command, row):
             # Gently: many at once disturb the network of the whole computer.
             time.sleep(0.002)
         for t in threads:
-            t.join(PATIENCE)
+            t.join(2 * PATIENCE)
+        # First, since a server that nobody reached waits for ever.
+        assert not problems, Counter(problems)
         said = Counter(server.until("over"))
         if files:
             said.pop("exhausted")
-        assert not problems, Counter(problems)
         # Whether one that leaves or resets is seen by a read or by a write is up to the system.
         assert said == Counter({says: count}), dict(said)
         # The listener is closed by now. Whatever else is still open was forgotten.

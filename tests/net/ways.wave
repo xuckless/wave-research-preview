@@ -48,7 +48,7 @@ fn addresses() fails net_err needs { suspend, io.net, io.term, alloc } {
     await wrong_listen("[::1]:0")
     await wrong_listen("localhost:0")
     let addr = try await taken()
-    match move catch await net.connect(addr) {
+    match move catch await reach(addr) {
         ok(c) => {
             await net.close(move c)
             term.print("connected to nobody")
@@ -57,10 +57,21 @@ fn addresses() fails net_err needs { suspend, io.net, io.term, alloc } {
     }
 }
 
+// While macOS takes no connections from anybody, one of this computer is `unreachable`.
+fn reach(addr: str) -> conn fails net_err needs { suspend, io.net, alloc } {
+    while true {
+        match move catch await net.connect(addr) {
+            ok(c) => { return move c },
+            err(unreachable) => { },
+            err(e) => { fail e },
+        }
+    }
+}
+
 type pair = linear struct { near: conn, far: conn }
 
 fn joined(l: mut listener) -> pair fails net_err needs { suspend, io.net, alloc } {
-    let near = try await net.connect("localhost:{net.port(l)}")
+    let near = try await reach("localhost:{net.port(l)}")
     errdefer await net.close(move near)
     let far = try await net.accept(mut l)
     pair(near: move near, far: move far)
@@ -130,7 +141,7 @@ fn whole(l: mut listener) fails net_err needs { suspend, io, alloc } {
     let much = repeat("0123456789abcdef", 300_000)
     try await nursery n {
         spawn(n, fn[port, much] {
-            var c = try await net.connect("127.0.0.1:{port}")
+            var c = try await reach("127.0.0.1:{port}")
             defer await net.close(move c)
             try await net.write(mut c, bytes(""))
             try await net.write(mut c, bytes(much))

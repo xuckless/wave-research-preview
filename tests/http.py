@@ -9,6 +9,7 @@ for some seconds, whoever asks.
 """
 import os, random, re, resource, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
+from net import dial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WAVE = os.path.join(ROOT, "target", "debug", "wave")
@@ -172,9 +173,7 @@ class Server:
         with self.gate:  # a new connection each two milliseconds at most
             time.sleep(0.002)
             self.opened += 1
-        c = socket.create_connection(("127.0.0.1", self.port), timeout=PATIENCE)
-        c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        return c
+        return dial(self.port)
 
     def said(self):
         self.errors.seek(0)
