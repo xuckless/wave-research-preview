@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Runs alloc.c, which tests src/alloc.h on its own: as programs have it, and under the sanitizers. Then it plants mistakes, each
+of which must be noticed: in the allocator, by one of those, and in what frees a block, by a program made to be checked.
+There every size that a block is freed with is wrong once.
+
+    cargo build && python3 tests/c/alloc.py
+"""
+import os, re, shutil, signal, subprocess, sys, tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SOURCE = HERE.parent.parent / "src"
+WAVE = Path(os.environ.get("WAVE") or HERE.parent.parent / "target/debug/wave")
+FLAGS = ["-std=gnu11", "-O2", "-g", "-w", "-fno-strict-aliasing"]
+BUILDS = {"plain": [], "address": ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"], "thread": ["-fsanitize=thread"]}
+CHECKED = [*BUILDS["address"], "-DWAVE_CHECKED"]
+MEMORY = "t: trap: out of memory\n"
+# The rows of alloc.c, what each exits with and what it says.
+ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("returns", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
+
+# What it is, the text of alloc.h, that with the mistake, and the build that notices it.
+IN_THE_ALLOCATOR = [
+    ("a class is one step too small", "return (int)((bytes - 1) >> (top - 2)) + 4 * (top - 5);", "return (int)(bytes >> (top - 2)) + 4 * (top - 5) - 1;", "plain"),
+    ("a block is given out twice", "  mine->free = first->next;\n", "  mine->free = first;\n", "plain"),
+    ("a slab gives its last bytes twice", "got++, s->untouched -= size)", "got++, s->untouched -= size / 2)", "plain"),
+    ("a slab is not on its list again", "    if (wave_slab_full(s, size)) wave_slab_in(&wave_slabs.open[c], s);\n", "", "plain"),
+    ("slabs are shared without the lock", "  pthread_mutex_lock(&wave_slabs.lock);\n  while", "  while", "thread"),
+    ("shelves are shared by all threads", "static _Thread_local wave_shelves *wave_mine", "static wave_shelves *wave_mine", "thread"),
+    ("the shelves of a thread that ends are lost", "for (int c = 0; c < CLASSES; c++) wave_shelf_clear(&((wave_shelves *)all)->of[c], c, true);", "", "plain"),
+    ("a full shelf keeps what it has", "  if (!mine->room) wave_shelf_clear(mine, c, false);\n", "", "plain"),
+    ("empty slabs are never given back", "wave_slabs.spare > SPARE &&", "wave_slabs.spare < SPARE &&", "plain"),
+    ("nobody looks whether the system had memory", "if (got == MAP_FAILED) return false;", "", "plain"),
+    ("a large block comes from a slab when it is freed", "if (UNLIKELY(bytes > SMALL)) return free(p);", "if (UNLIKELY(bytes > SMALL + 8)) return free(p);", "address"),
+]
+# Only macOS takes `wave_mine` from a thread that ends before the shelves.
+if sys.platform == "darwin":
+    IN_THE_ALLOCATOR += [
+        ("a shelf is filled though it is not empty", "  if (mine->free) return wave_shelf_take(mine);\n", "", "plain"),
+        ("shelves are begun twice", "  if (wave_mine) return;\n", "", "plain"),
+    ]
+# The same for the C of tests/c/lines.wave, where C has memory of its own.
+IN_A_PROGRAM = [
+    ("a line that C allocated is kept as a text", "if (ok) *out = string_copy((str){(uint8_t *)line, n});\n  free(line);", "if (ok) *out = (string){(uint8_t *)line, n, n + 1}; else free(line);"),
+    ("a text is given to C to free", "if (s->cap) wave_free(s->data, s->cap, 1);", "if (s->cap) free(s->data);"),
+]
+
+
+def run(command, text=None, limit=120):
+    """Ends whatever it started when that takes too long."""
+    p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0:allocator_may_return_null=1", "ASAN_OPTIONS": "allocator_may_return_null=1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try: out = p.communicate(text and text.encode(), timeout=limit)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out = p.communicate()[0] + b"\ntook too long\n"
+    return p.returncode, out.decode(errors="replace")
+
+
+def changed(text, right, wrong):
+    if right not in text: sys.exit(f"nothing says any more: {right}")
+    return text.replace(right, wrong)
+
+
+def build(room, how, headers=SOURCE):
+    out = room / f"alloc-{how}"
+    code, said = run(["clang", *FLAGS, *BUILDS[how], "-I", headers, HERE / "alloc.c", "-lm", "-o", out])
+    if code: sys.exit(said)
+    return out
+
+
+def wrong(program):
+    """The first row that does not go as it should, or None."""
+    for name, code, says in ROWS:
+        got, said = run([program, name])
+        # The sanitizers add what they think of so large a block.
+        if got != code or not said.endswith(says) or not says and said: return f"{name}: exit {got}, {said[:1500]}"
+
+
+def emitted(room, program):
+    c = room / "program.c"
+    code, said = run([WAVE, "build", program, "-o", c])
+    if code: sys.exit(said)
+    return c.read_text()
+
+
+def checked(room, c):
+    (room / "changed.c").write_text(c)
+    code, said = run(["clang", *FLAGS, *CHECKED, room / "changed.c", "-lm", "-o", room / "changed"])
+    if code: sys.exit(said)
+    return run([room / "changed"], text="one\ntwo, which is longer than the others\nthree\n")
+
+
+def wrong_sizes(c):
+    """The program once for each thing that frees something, which says twice the size there."""
+    seen = set()
+    for call in re.finditer(r"\b(?:wave_free|wave_drop_box)(?=\()", c):
+        at, deep, last = call.end(), 0, 0
+        while True:
+            deep += {"(": 1, ")": -1}.get(c[at], 0)
+            if c[at] == "," and deep == 1: last = at + 1
+            if not deep: break
+            at += 1
+        said = c[call.start():at + 1]
+        # Where it is defined, and what only a `test` has.
+        if said.startswith(("wave_free(void", "wave_drop_box(void", "wave_free(f,")) or said in seen: continue
+        seen.add(said)
+        yield f"twice the size in {said}", c.replace(said, f"{c[call.start():last]} 2 * ({c[last:at]}))")
+
+
+def main():
+    room, notices = Path(tempfile.mkdtemp(prefix="wave-alloc-")), []
+    try:
+        notices += [f"{how}: {what}" for how in BUILDS if (what := wrong(build(room, how)))]
+        headers = room / "src"
+        shutil.copytree(SOURCE, headers, ignore=lambda _, names: [n for n in names if not n.endswith(".h")])
+        right = (SOURCE / "alloc.h").read_text()
+        for what, was, now, how in IN_THE_ALLOCATOR:
+            (headers / "alloc.h").write_text(changed(right, was, now))
+            if not wrong(build(room, how, headers)): notices.append(f"not noticed: {what}")
+        lines, memory = emitted(room, HERE / "lines.wave"), emitted(room, HERE.parent / "run/memory.wave")
+        sizes = list(wrong_sizes(memory))
+        planted = [("", lines), ("", memory), *((what, changed(lines, was, now)) for what, was, now in IN_A_PROGRAM), *sizes]
+        for what, c in planted:
+            code, said = checked(room, c)
+            if not what and code: notices.append(f"nothing was changed: exit {code}, {said[:1500]}")
+            if what and not code: notices.append(f"not noticed: {what}")
+    finally: shutil.rmtree(room)
+    print("\n".join(notices) or f"{len(ROWS)} rows ran as they should in {len(BUILDS)} builds, and {len(IN_THE_ALLOCATOR) + len(IN_A_PROGRAM) + len(sizes)} mistakes were noticed")
+    sys.exit(bool(notices))
+
+
+main()

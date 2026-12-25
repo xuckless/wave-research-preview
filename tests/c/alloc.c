@@ -1,0 +1,213 @@
+// Runs src/alloc.h on its own, as programs have it: `alloc NAME` runs one of the rows at the end. alloc.py starts it, with
+// and without sanitizers, and with mistakes that it must notice.
+#include <pthread.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+/// How often the system still has memory.
+static int regions_left = 1 << 20;
+static void *map_some(void *at, size_t n, int may, int how, int file, off_t from) { return regions_left-- > 0 ? mmap(at, n, may, how, file, from) : MAP_FAILED; }
+#define mmap map_some
+#include "runtime.h"
+
+#define CHECK(c) ((c) ? (void)0 : (printf("%s:%d: %s\n", __FILE__, __LINE__, #c), fflush(stdout), _Exit(3)))
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
+enum { ROUNDS = 1 };
+#else
+enum { ROUNDS = 10 };
+#endif
+
+/// A block, and what every byte of it says.
+typedef struct { uint8_t *p; int64_t bytes; uint8_t mark; } block;
+
+static uint32_t draw(uint32_t *seed) { return *seed = *seed * 1664525 + 1013904223, *seed >> 8; }
+/// Mostly around the edge of a class, and sometimes around SMALL or far beyond.
+static int64_t some_size(uint32_t *seed) {
+  int64_t near = (int64_t)wave_class_size((int)(draw(seed) % CLASSES)) + draw(seed) % 3 - 1;
+  return draw(seed) % 50 ? near : 1 + draw(seed) % 100000;
+}
+static block block_new(uint32_t *seed) {
+  block b = {.bytes = some_size(seed), .mark = (uint8_t)draw(seed)};
+  b.p = wave_alloc(b.bytes, 1);
+  CHECK((uintptr_t)b.p % (b.bytes % 16 ? 8 : 16) == 0);
+  return memset(b.p, b.mark, (size_t)b.bytes), b;
+}
+static void block_look(block b, int64_t bytes) { for (int64_t i = 0; i < bytes; i++) CHECK(b.p[i] == b.mark); }
+static void block_end(block b) {
+  if (!b.p) return;
+  block_look(b, b.bytes);
+  wave_free(b.p, b.bytes, 1);
+}
+static block block_resize(block b, uint32_t *seed) {
+  int64_t bytes = some_size(seed);
+  b.p = wave_resize(b.p, b.bytes, bytes, 1);
+  block_look(b, b.bytes < bytes ? b.bytes : bytes);
+  b.bytes = bytes;
+  return memset(b.p, b.mark, (size_t)bytes), b;
+}
+
+/// Every shelf of this thread is emptied, so what is still out was lost.
+static void nothing_is_out(void) {
+  for (int c = 0; c < CLASSES; c++) wave_shelf_clear(&wave_mine->of[c], c, true);
+  CHECK(wave_slabs.used == 0);
+}
+static pthread_t start(void *(*run)(void *), void *with) {
+  pthread_t t;
+  CHECK(!pthread_create(&t, NULL, run, with));
+  return t;
+}
+
+static void classes(void) {
+  for (size_t n = 1; n <= SMALL; n++) {
+    int c = wave_class(n);
+    CHECK(c >= 0 && c < CLASSES && wave_class_size(c) >= n && (!c || wave_class_size(c - 1) < n));
+    CHECK(n % 16 || wave_class_size(c) % 16 == 0);
+    CHECK(wave_rounded(n) == wave_class_size(c));
+  }
+  CHECK(wave_class_size(CLASSES - 1) == SMALL && wave_rounded(SMALL + 1) == SMALL + 1);
+  // More blocks than a slab holds, of every size: none lies in another one.
+  for (size_t n = 1; n <= SMALL; n += n % 8 == 1 ? 7 : 1) {
+    enum { COUNT = 200 };
+    uint8_t *all[COUNT];
+    for (int i = 0; i < COUNT; i++) memset(all[i] = wave_alloc(1, n), i, n);
+    for (int i = 0; i < COUNT; i++) block_end((block){all[i], (int64_t)n, (uint8_t)i});
+  }
+  nothing_is_out();
+}
+
+/// Where threads leave blocks for each other.
+enum { THREADS = 8, HELD = 500, PLACES = 64 };
+static struct { pthread_mutex_t lock; block at[PLACES]; } left = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static block swapped(block b, uint32_t place) {
+  pthread_mutex_lock(&left.lock);
+  block other = left.at[place];
+  left.at[place] = b;
+  pthread_mutex_unlock(&left.lock);
+  return other;
+}
+static void *busy(void *of) {
+  uint32_t seed = (uint32_t)(uintptr_t)of;
+  block held[HELD] = {{0}};
+  for (int n = 0; n < ROUNDS * 50000; n++) {
+    block *b = &held[draw(&seed) % HELD];
+    switch (draw(&seed) % 4) {
+      case 0: block_end(*b), *b = block_new(&seed); break;
+      case 1: block_end(*b), *b = (block){0}; break;
+      case 2: if (b->p) *b = block_resize(*b, &seed); break;
+      case 3: *b = swapped(*b, draw(&seed) % PLACES); break;
+    }
+  }
+  // Half is left for others to free, after this thread has ended.
+  for (int i = 0; i < HELD; i++) block_end(i % 2 ? held[i] : swapped(held[i], draw(&seed) % PLACES));
+  return NULL;
+}
+/// As a C program does that calls an export from threads of its own.
+static void threads(void) {
+  pthread_t all[THREADS];
+  for (int round = 0; round < 4; round++) {
+    for (int i = 0; i < THREADS; i++) all[i] = start(busy, (void *)(uintptr_t)(round * THREADS + i + 1));
+    for (int i = 0; i < THREADS; i++) pthread_join(all[i], NULL);
+  }
+  for (int i = 0; i < PLACES; i++) block_end(left.at[i]);
+  nothing_is_out();
+}
+
+/// One thread only makes blocks and this one only frees them, with at most QUEUE between them.
+enum { QUEUE = 1000 };
+static struct { pthread_mutex_t lock; pthread_cond_t moved; void *at[QUEUE]; int64_t in, out; } queue = {.lock = PTHREAD_MUTEX_INITIALIZER, .moved = PTHREAD_COND_INITIALIZER};
+static void *makes(void *count) {
+  for (int64_t i = 0; i < (int64_t)(intptr_t)count; i++) {
+    int64_t *p = wave_alloc(1, 100);
+    *p = i;
+    pthread_mutex_lock(&queue.lock);
+    while (queue.in - queue.out == QUEUE) pthread_cond_wait(&queue.moved, &queue.lock);
+    queue.at[queue.in++ % QUEUE] = p;
+    pthread_cond_signal(&queue.moved);
+    pthread_mutex_unlock(&queue.lock);
+  }
+  return NULL;
+}
+static void one_way(void) {
+  const int64_t count = ROUNDS * 100000;
+  pthread_t maker = start(makes, (void *)(intptr_t)count);
+  int64_t most = 0;
+  for (int64_t i = 0; i < count; i++) {
+    pthread_mutex_lock(&queue.lock);
+    while (queue.in == queue.out) pthread_cond_wait(&queue.moved, &queue.lock);
+    int64_t *p = queue.at[queue.out++ % QUEUE];
+    pthread_cond_signal(&queue.moved);
+    pthread_mutex_unlock(&queue.lock);
+    CHECK(*p == i);
+    wave_free(p, 1, 100);
+    pthread_mutex_lock(&wave_slabs.lock);
+    if (wave_slabs.used > most) most = wave_slabs.used;
+    pthread_mutex_unlock(&wave_slabs.lock);
+  }
+  pthread_join(maker, NULL);
+  // 1,000 on their way and two shelves.
+  CHECK(most <= 1 + (QUEUE + 4 * wave_handful(wave_class(100))) / (SLAB / 128));
+  nothing_is_out();
+}
+
+/// Threads come and go. Each leaves one block that outlives it, and shelves with the rest.
+static void *brief(void *into) {
+  void *mine[100];
+  for (int i = 0; i < 100; i++) mine[i] = wave_alloc(1, 48);
+  *(void **)into = mine[0];
+  for (int i = 1; i < 100; i++) wave_free(mine[i], 1, 48);
+  return NULL;
+}
+static void ends(void) {
+  enum { COUNT = 2000 };
+  static void *kept[COUNT];
+  for (int i = 0; i < COUNT; i++) pthread_join(start(brief, &kept[i]), NULL);
+  CHECK(wave_slabs.used <= 1 + (COUNT + 200) / (SLAB / 48 - 2));
+  for (int i = 0; i < COUNT; i++) wave_free(kept[i], 1, 48);
+  nothing_is_out();
+}
+
+/// A library may use an export when its thread ends, after the shelves are gone.
+static pthread_key_t last;
+static void at_the_end(void *n) {
+  wave_free(wave_alloc(1, 32), 1, 32);
+  if ((intptr_t)n > 1) pthread_setspecific(last, (void *)((intptr_t)n - 1));
+}
+static void *with_an_end(void *unused) {
+  wave_free(wave_alloc(1, 32), 1, 32);
+  return pthread_setspecific(last, (void *)3), unused;
+}
+static void late(void) {
+  CHECK(!pthread_key_create(&last, at_the_end));
+  for (int i = 0; i < 100; i++) pthread_join(start(with_an_end, NULL), NULL);
+  wave_free(wave_alloc(1, 32), 1, 32);
+  nothing_is_out();
+}
+
+/// What a program no longer has goes back, but for as much as it has and SPARE.
+static void returns(void) {
+  enum { COUNT = 1000000 };
+  void **all = malloc(COUNT * sizeof *all);
+  for (int i = 0; i < COUNT; i++) all[i] = wave_alloc(1, 64);
+  CHECK(wave_slabs.used > 900);
+  for (int i = COUNT; i-- > COUNT / 10;) wave_free(all[i], 1, 64);
+  CHECK(wave_slabs.used < 100 && wave_slabs.spare <= 100);
+  for (int i = COUNT / 10; i--;) wave_free(all[i], 1, 64);
+  nothing_is_out();
+  CHECK(wave_slabs.spare <= SPARE);
+  free(all);
+}
+
+static void full(void) {
+  regions_left = 3;
+  for (;;) wave_alloc(1, 64);
+}
+static void too_much(void) { wave_alloc(INT64_MAX, 16); }
+static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1)); }
+
+static const struct { const char *name; void (*run)(void); } rows[] = {
+  {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
+};
+int main(int count, char **args) {
+  wave_file = "t";
+  for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) if (count == 2 && !strcmp(args[1], rows[i].name)) return rows[i].run(), 0;
+  return 2;
+}

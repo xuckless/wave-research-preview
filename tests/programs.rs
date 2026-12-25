@@ -560,6 +560,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/sorting", &[], "1 0\n2 1\n3 2\n4 3\n5 4\n6 5\n7 6\n8 7\n9 8\n10 9\n11 10\n12 11\n13 12\n14 13\n15 14\n16 15\n17 16\n18 17\n19 18\n20 19\n21 20\n21 19\n21 20\n22 19\n23 22\n23 19\n20 18\n20 0\n22 18\n20 1\n22 17\n20 2\n22 16\n21 2\n22 15\n21 3\n23 15\n21 4\n23 14\n21 5\n23 13\n21 6\n23 12\n21 7\n19 12\n19 7\n19 8\n19 9\n", 0),
     ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[p, second]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
+    ("tests/run/memory", &[], "8191 8191 99999\n22602 525193 74034 22180\n", 0),
 ];
 
 /// Programs that call C, which only a compiled one can.
@@ -621,6 +622,19 @@ fn compiled_programs_print_the_same() {
     all_of(&runs, |(i, run)| match build(&wave(run.0), &i.to_string(), &[]) {
         Ok(program) => wrong_output(&mut Command::new(program), run),
         Err(text) => Some(text),
+    });
+}
+
+/// The programs that people get have another allocator than those made to be checked, and Clang has a freer hand.
+#[test]
+fn programs_as_shipped_print_the_same() {
+    let runs: Vec<_> = RUNS.iter().chain(BUILT).collect();
+    let names: Vec<&str> = runs.iter().map(|run| run.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    all_of(&names, |name| {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-shipped", name.replace('/', "-")));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(name)).arg("-o").arg(&out));
+        let wrong: Vec<String> = runs.iter().filter(|run| ok && run.0 == *name).filter_map(|run| wrong_output(&mut Command::new(&out), run)).collect();
+        if ok { Some(wrong.join("\n")).filter(|w| !w.is_empty()) } else { Some(text) }
     });
 }
 
@@ -787,6 +801,13 @@ fn real_c_finds_what_it_expects() {
         assert!(ok, "{text}");
         assert_eq!(Command::new(&out).status().unwrap().code(), Some(0), "{name}");
     }
+}
+
+/// The allocator alone, and what frees a block in a program.
+#[test]
+fn memory_is_given_out_once_and_taken_back() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/alloc.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")));
+    assert!(ok, "{text}");
 }
 
 /// The runtime of tasks alone: random programs in both lowerings, against a model in Python.
