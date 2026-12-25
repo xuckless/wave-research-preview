@@ -1,8 +1,8 @@
 [package]
 name = "wave"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-description = "Checker, interpreter and C backend for the Wave language, version 0.2"
+description = "Checker, interpreter and C backend for the Wave language, version 0.3"
 license = "MIT"
 publish = false
 

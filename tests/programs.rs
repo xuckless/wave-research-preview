@@ -1145,7 +1145,7 @@ fn what_is_not_compiled_yet_is_named() {
         if why.starts_with("E0001 ") {
             let (_, text) = check(p);
             let said: Vec<&str> = text.lines().filter(|l| !l.starts_with(' ')).collect();
-            let right = matches!(said[..], [one] if one.contains(": E0001 not in 0.2: ") && one.ends_with(", and every other check passed"));
+            let right = matches!(said[..], [one] if one.contains(": E0001 not in 0.3: ") && one.ends_with(", and every other check passed"));
             return (!right).then(|| format!("{}: {text}", p.display()));
         }
         let got = build(p, "unbuilt", &[]).err().unwrap_or_default();

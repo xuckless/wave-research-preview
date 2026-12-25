@@ -1,2 +1,2 @@
-// E0001 not in 0.2: C calls Wave
+// E0001 not in 0.3: C calls Wave
 extern "c" fn atexit(f: fnptr() needs {}) -> c_int needs { ffi }

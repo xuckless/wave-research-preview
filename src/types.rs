@@ -347,7 +347,7 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
     for path in &file.imports {
         let name = path.text();
         if LATER_MODULES.contains(&name.as_str()) {
-            diags.push(Diag::new("E0001", path.at, format!("not in 0.2: the module `{name}`")));
+            diags.push(Diag::new("E0001", path.at, format!("not in 0.3: the module `{name}`")));
         } else if !w.modules.contains(&name) {
             diags.push(Diag::new("E0101", path.at, format!("there is no module `{name}`")));
         }
@@ -690,7 +690,7 @@ impl World {
                 Mode::Move => None,
             };
             if let Ty::Fn(_) = ty {
-                diags.push(Diag::new("E0001", p.ty.at, "not in 0.2: a function passed to C".into()));
+                diags.push(Diag::new("E0001", p.ty.at, "not in 0.3: a function passed to C".into()));
             } else if !meets.is_some_and(|m| self.in_c(ty, m)) {
                 let word = match mode { Mode::Read => "", Mode::Mut => "mut ", Mode::Move => "move " };
                 let mut d = Diag::new("E0801", p.ty.at, format!("C has no type for a `{word}{ty}` that it is given"));
@@ -769,7 +769,7 @@ impl World {
                 }
                 let arity = if let Some((_, n, b)) = BUILTIN.iter().find(|b| b.0 == name) {
                     match b {
-                        Builtin::Later => diags.push(Diag::new("E0001", t.at, format!("not in 0.2: the type `{name}`"))),
+                        Builtin::Later => diags.push(Diag::new("E0001", t.at, format!("not in 0.3: the type `{name}`"))),
                         Builtin::Is(_) | Builtin::Holds(_) => {}
                     }
                     *n
@@ -836,7 +836,7 @@ impl World {
                 None
             }
             Some(Has::Refuses) => {
-                diags.push(Diag::new("E0001", p.at, format!("not in 0.2: the effect `{name}`")));
+                diags.push(Diag::new("E0001", p.at, format!("not in 0.3: the effect `{name}`")));
                 None
             }
         }

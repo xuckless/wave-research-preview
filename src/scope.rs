@@ -24,7 +24,7 @@ pub fn later(toks: &[Token]) -> Vec<Diag> {
                     Next::Sym(s) => w[1].tok == Tok::Sym(s),
                 }
         })?;
-        Some(Diag::new("E0001", toks[i].at, format!("not in 0.2: {what}")))
+        Some(Diag::new("E0001", toks[i].at, format!("not in 0.3: {what}")))
     };
     LATER.iter().filter_map(hit).collect()
 }

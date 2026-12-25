@@ -57,7 +57,7 @@ python3 tools/fuzz.py 60             # a minute of random programs, after `cargo
 ## Scope
 
 `SPEC.md`, section "Roadmap", decides which version holds a feature. One of a later version is reported as
-`E0001 not in 0.2`, never half-built.
+`E0001 not in 0.3`, never half-built.
 
 ## Code style
 

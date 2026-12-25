@@ -1676,7 +1676,7 @@ There is one language, built in order. Every version is the same language with m
 ### Rules for every version
 
 1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.
-2. **Versions add.** A program that one version accepts means the same in the next. There are two exceptions. A hole in the checker is closed at once and listed. And the library may add a name that the program has: a function with the same first argument, or a type. That is then an error until the program renames its own, and never changes its meaning.
+2. **Versions add.** A program that one version accepts means the same in the next. There are two exceptions. A hole in the checker is closed at once and listed. And the library may add a name that the program has: a function with the same first argument, or a type. That is then an error until the program renames its own, and never changes its meaning. While nobody depends on the language yet, a version may also break programs on purpose, if `check --fix` rewrites them. 0.3 does so twice: a type of the library is written with its module, and `move` is not written in front of a value that nobody has yet.
 3. **One spelling from the start.** Where a later version changes how something runs, its final form is already required. File io is the case that matters: it is written with `await` and needs `suspend` in every version, and before 0.3 it simply never pauses.
 4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release.
 5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
@@ -1692,6 +1692,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `defer { if b { return 7 } }`, a `return` or `break` nested in a deferred statement | It replaced the function's result | `E0114` |
 | An unhandled failure of a given function in a `defer` | The interpreter stopped with an internal error | `E0122` |
 | A waiting body over an `iter fn` or `access fn` that recurses without `await box` | Frames with no fixed size | `E0703` |
+| A closure that waits for the function it is written in, given to a call in a `box` | The same, so Clang refused the C | `E0703` |
 | An extern whose `requires` names the length of a slice and asks for none, such as `len(p) >= 0` | C read past the slice | `E0802` |
 | A clause that is true for every value of its types | It looked like a promise and was none | `E0601` |
 | `catch e { }` | A failure was lost in silence | `E0115` |

@@ -89,7 +89,7 @@ impl Diag {
 
     /// Something that is checked here and that nothing runs yet. It refuses a program that is right in every other way.
     pub fn unbuilt(at: Span, what: &str) -> Diag {
-        Diag::new(UNBUILT, at, format!("not in 0.2: {what}, and every other check passed"))
+        Diag::new(UNBUILT, at, format!("not in 0.3: {what}, and every other check passed"))
     }
 
     pub fn refuses(&self) -> bool {

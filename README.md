@@ -25,8 +25,9 @@ network, no clock.
 ## Where it is
 
 This is an early experiment, not something to build on. The checker, the interpreter and the C backend cover the language up
-to version 0.2, which is everything that runs on one thread, and tasks, which are compiled to state machines and take turns on
-one thread. Programs can open network connections, without encryption, and not yet in a `test`. There are no packages. It has only been tried on an Apple Silicon Mac. The syntax will change.
+to version 0.3: everything that runs on one thread, tasks that wait for each other, for files, for the network and for other
+programs, and loops that use every core. It is tried on macOS with Apple Silicon and on Linux with x86-64. A program is one
+file so far: there are no packages yet. The network has no encryption. The syntax will change.
 
 The first real program is [`examples/jq.wave`](examples/jq.wave), a JSON query tool in the style of `jq`. On one 40 MB file it
 was faster than `jq` 1.7.1 on all five queries timed, and slower than Node, whose parser is hand-tuned native code, on four of them. It covers a small part of what `jq`
@@ -59,7 +60,7 @@ and should not, or refuses and should not.
 ## Read more
 
 - [`SPEC.md`](SPEC.md): the whole language, with the roadmap to 1.0
-- [`examples/`](examples): programs to start from. `blink`, `client` and `echo` need later versions
+- [`examples/`](examples): programs to start from, such as a file search tool and an HTTP server. `blink` needs a later version
 - [`EVIDENCE.md`](EVIDENCE.md), [`proofs/`](proofs) and [`experiments/`](experiments): what is proved, what is measured and what is neither
 - [`TEARDOWN.md`](TEARDOWN.md): what was wrong with the previous design, [`SPEC-v5-original.md`](SPEC-v5-original.md)
 
