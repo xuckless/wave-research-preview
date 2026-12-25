@@ -839,6 +839,10 @@ impl World {
             diags.push(Diag::new("E0101", interface.at, format!("there is no interface `{name}`")));
             return;
         };
+        if type_name == "dyn" {
+            diags.push(Diag::new("E0108", target.at, format!("a `{ty}` has the methods of its interface and no others")));
+            return;
+        }
         let key = (name.clone(), type_name.clone());
         if self.impls.contains(&key) {
             diags.push(Diag::new("E0102", interface.at, format!("`{name}` is already implemented for `{type_name}`")));

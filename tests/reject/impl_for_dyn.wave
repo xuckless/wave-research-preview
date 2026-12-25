@@ -1,0 +1,5 @@
+// E0108 whoever has a `dyn` counts what `shape` allows, and that says nothing of `shout`
+import term
+interface shape { fn draw(x: self) needs {} }
+interface other { fn shout(x: self) needs { io.term } }
+impl other for dyn[shape] { fn shout(_x: dyn[shape]) needs { io.term } { term.print("loud") } }

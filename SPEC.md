@@ -353,7 +353,7 @@ fn depth(t: tree) -> i64 needs {}
 - An interface is implemented once, in the module of the type or of the interface.
 - Type arguments may nest at most 64 deep, which stops polymorphic recursion.
 - A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
-- `dyn[shape]` is an owned box plus a method table, built with `dyn[shape](x)`, which needs `alloc`. The boxed type may not be linear. A call needs the effects that the interface declares.
+- `dyn[shape]` is an owned box plus a method table, built with `dyn[shape](x)`, which needs `alloc`. The boxed type may not be linear. A call needs the effects that the interface declares. Such a type implements no other interface.
 
 ### Functions as values
 
@@ -1550,6 +1550,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `needs { s.draw }` or `fails s.draw`, where two interfaces of `s` have a `draw` | Callers counted what one of them does, and the other one ran | `E0118` |
 | `fails s.draw` or `await s.draw`, for a type with a `draw` from another interface too | The C was that of the other one, and Clang refused it or the compiler stopped | Each is the method of its own interface |
 | `try run[no_file, s](x, f)` in a function that says `fails s.run`, where `run[e]` fails with `e` | A failure left the function under the name of another type, and the interpreter stopped | `E0122` |
+| `impl other for dyn[shape]` | Callers did not see the effects of its methods, and no program with a call of one could run | `E0108` |
 
 ### What each version holds
 
