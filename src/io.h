@@ -172,6 +172,14 @@ static step wave_file_now(task *t, wave_file_call *f, void (*run)(void *), wave_
   if (f->code != WOULD_WAIT) return wave_at_once(&f->call.w, HAPPENED);
   return f->pace = MAY_WAIT, wave_on_helper(t, &f->call, IN_FILE, run, f, at);
 }
+#ifndef WAVE_ACROSS
+static bool wave_is_alone(const task *t) { return (void)t, false; }
+#endif
+/// The system may have the path in memory and the names in it not, so this may take a while.
+static step wave_file_list_near(task *t, wave_file_call *f, void (*run)(void *), wave_at at) {
+  if (wave_is_alone(t)) return wave_file_now(t, f, run, at);
+  return f->pace = MAY_WAIT, wave_on_helper(t, &f->call, IN_FILE, run, f, at);
+}
 static void wave_call_leaves(wave_wait *w) {
   if (!wave_call_end((wave_call *)w)) return;
   if (w->kind == IN_FILE) {
@@ -184,7 +192,7 @@ static void wave_call_leaves(wave_wait *w) {
   wave_over(w, CALLED_OFF);
 }
 static void wave_file_persist(void *p) { wave_file_call *f = p; f->code = file_write(f->path, f->more); }
-static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_names){(void *)wave_nowhere, 0, 0}, f->code = dir_read(f->path, &f->names); }
+static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_names){(void *)wave_nowhere, 0, 0}, f->code = dir_read(f->path, &f->names, f->pace); }
 
 // ---- sockets
 

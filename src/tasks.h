@@ -79,6 +79,7 @@ struct task {
   };
   uint64_t id;
   wave_at at;
+  bool begun;             // it had a turn
   bool gone;              // what was just called was cut off, so there is no result, and the caller ends too
 } __attribute__((aligned(16)));
 
@@ -339,6 +340,7 @@ static uint64_t wave_who(void);
 static void wave_threads_close(void);
 static void wave_parts_cancel(wave_wait *w);
 static void wave_visits_open(wave_tasks *x);
+static bool wave_is_alone(const task *t);
 #endif
 #ifdef WAVE_IO
 static void wave_io_look(wave_tasks *x, int64_t patience);
@@ -458,6 +460,7 @@ static task *wave_next(wave_tasks *x) {
   task *t = *at;
   if (!(*at = t->after)) x->last = before;
   x->ready--;
+  t->begun = true;
   return x->runs = t;
 }
 
@@ -545,6 +548,11 @@ static step wave_at_once(wave_wait *w, int state) {
   w->state = state;
   if (++x->turns < TURNS) return DONE;
   wave_look(x);
+#ifdef WAVE_ACROSS
+  wave_read_notes(x);
+  // A turn is no use to hands that have no item yet.
+  if (wave_is_alone(w->who)) return DONE;
+#endif
   wave_ready(w->who);
   return PAUSED;
 }

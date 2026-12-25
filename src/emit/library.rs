@@ -240,7 +240,7 @@ const ROWS: &[Row] = &[
     ("fs", "discard", Any, "string_drop($p0)"),
     ("fs", "name_bytes", Any, "string $t; $r.tag = path_bytes($0, &$t); if ($r.tag) $r.as.v1._0 = (__typeof__($r.as.v1._0)){$t.data, $t.len, $t.cap};"),
     ("fs", "size", Any, "int $t = file_size($0, &$r.ok, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; int $t_code = dir_read($0, &$t); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
+    ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; int $t_code = dir_read($0, &$t, MAY_WAIT); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $t.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.data[$t_i].name, {$t.data[$t_i].kind}}); \
         if ($t.cap) wave_free($t.data, $t.cap, sizeof *$t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
 ];
@@ -265,7 +265,7 @@ const IO_ROWS: &[Row] = &[
         string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
     ("fs", "size", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_size, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.size; }"),
-    ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_list, &$w, $at))} if (!t->gone) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
+    ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_list_near(t, &$w, wave_file_list, $at))} if (!t->gone) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $w.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$w.names.data[$t_i].name, {$w.names.data[$t_i].kind}}); \
         if ($w.names.cap) wave_free($w.names.data, $w.names.cap, sizeof *$w.names.data); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
 ];

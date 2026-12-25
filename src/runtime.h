@@ -1439,7 +1439,8 @@ static int file_write(str path, str bytes) {
   wave_files = f;
   return 0;
 }
-static int dir_read(str path, wave_names *out) {
+static int dir_read(str path, wave_names *out, wave_pace pace) {
+  (void)pace;
   wave_kept *file;
   int code = kept_at(path, &file);
   if (code != EISDIR) return code ? code : ENOTDIR;
@@ -1593,11 +1594,13 @@ static int file_size(str path, int64_t *out, wave_pace pace) {
   if (!code) *out = own.st_size;
   return code;
 }
-static int dir_read(str path, wave_names *out) {
+static int dir_read(str path, wave_names *out, wave_pace pace) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
-  DIR *dir = opendir((const char *)name.data);
+  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);
+  DIR *dir = fd < 0 ? NULL : fdopendir(fd);
   int code = dir ? 0 : errno;
+  if (!dir && fd >= 0) close(fd);
   string_drop(&name);
   while (!code) {
     errno = 0;

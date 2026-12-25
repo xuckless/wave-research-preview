@@ -283,6 +283,25 @@ static void wave_share_out(task *t, wave_across *l, nursery *n, void (*hire)(tas
   for (wave_part *p = l->parts, *more; p; p = more) more = p->next, wave_send(p->there, &p->offered);
   hire(t, n, env, l->hands);
 }
+/// Whether nobody waits for this thread while `t` keeps it: `t` has an item of a loop that other threads take part in, and
+/// all else here is hands that have none yet, and those who wait for the end of that loop.
+static bool wave_is_alone(const task *t) {
+  const wave_tasks *x = t->x;
+  const nursery *n = t->in;
+  const scope *own = t->scope;
+  // In a `defer` there is no other task.
+  while (own->kind == SHIELD) own = own->up;
+  if (!n || own != &n->s || !n->join) return false;
+  // On another thread that is the task which keeps the hands, and on that of the caller the main task.
+  const task *guest = x->visits.s.first;
+  if (guest ? guest->next || n->s.owner != guest || n->s.up != &x->visits.s : n->s.owner != &x->main || n->s.up != &x->top) return false;
+  bool shared = guest;
+  for (const task *o = n->s.first; o; o = o->next) {
+    if (o->run == wave_wait_for_parts) shared = true;
+    else if (o != t && o->begun) return false;
+  }
+  return shared;
+}
 /// A hand has found no item left, so a thread that has not begun need not.
 static void wave_none_left(task *t, wave_across *l) { if (t->in == l->in) wave_parts_back(l, false); }
 

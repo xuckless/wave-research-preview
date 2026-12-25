@@ -31,8 +31,10 @@ DRIVERS = {"second driver fails": 1, "fourth driver fails": 3}
 SLOW = "slow to ring"
 # A thread takes a while until it can be given anything.
 LATE = "slow to start"
-CHECKS = {**SANITIZERS, **dict.fromkeys([SLOW, LATE], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+# Each folder takes a while to list, and whoever does it stands still.
+FOLDERS = "slow folders"
+CHECKS = {**SANITIZERS, **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
@@ -42,6 +44,7 @@ ROWS = {
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
     "tasks/par_inner": ([], "120\n", ""),
     "tasks/par_files": ([], "7 of 7 have one\n", ""),
+    "tasks/par_folders": ([], "asked: true\n0 late, found some: true\n", ""),
     "tasks/cut_reads": ([], "12 cut, 0 late, some read whole: true\n", ""),
     "net/crowd": ([], "." * 200 + "\n200 right\n60 ended elsewhere\nover\n", ""),
     "net/crowd few": ([], "." * 200 + "\n200 right\nfiles ran out\n60 ended elsewhere\nover\n", ""),
@@ -80,6 +83,7 @@ def built(folder, name, how, mistake=None):
     few = [("the stacks", "  return stack == MAP_FAILED", f"  static int given;\n  return given++ >= {STACKS[how]} || stack == MAP_FAILED")] if how in STACKS else []
     few += [("the drivers", "  x->io.driver = ratev_driver_open(256);", f"  static _Atomic int given;\n  x->io.driver = given++ >= {DRIVERS[how]} ? -EMFILE : ratev_driver_open(256);")] if how in DRIVERS else []
     few += [("the start", "  task *t = wave_tasks_open(&g->x, REAL, 0);", "  usleep(2000);\n  task *t = wave_tasks_open(&g->x, REAL, 0);")] if how == LATE else []
+    few += [("the folders", "  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);", "  usleep(400000);\n  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);")] if how == FOLDERS else []
     if how == SLOW:
         ring = text[text.index(MEET[2]):text.index("}\n/// Does what the notes say")]
         again = f"  if (to->number && wave_here && wave_here->number > to->number) {{\n    for (int k = 0; k < 200 && !ends; k++) usleep(1000);\n    usleep(5000);\n  }}\n{MEET[2]}\n  (void)asleep;\n"
@@ -182,6 +186,10 @@ MISTAKES = [
     ("what children say is read into one place", "static WAVE_OWN uint8_t piece[READS];", "static uint8_t piece[READS];", "thread", "net/crowd"),
     ("the list of all children has no lock", "  int status = 0;\n  pthread_mutex_lock(&wave_children.lock);\n", "  int status = 0;\n", "thread", "net/crowd"),
     ("a thread is freed while another looks whether to ring it", "  for (int i = 1; i < wave_threads.count; i++) pthread_join(((wave_guest *)wave_threads.all[i])->thread, NULL);\n  for (int i = 1; i < wave_threads.count; i++) {\n    wave_guest *g = (wave_guest *)wave_threads.all[i];\n", "  for (int i = 1; i < wave_threads.count; i++) {\n    wave_guest *g = (wave_guest *)wave_threads.all[i];\n    pthread_join(g->thread, NULL);\n", SLOW, "tasks/par_inner"),
+    ("a folder is listed while another item goes on", "    else if (o != t && o->begun) return false;\n", "", FOLDERS, "tasks/par_folders"),
+    ("a folder is listed while a task of the item goes on", "  if (!n || own != &n->s || ", "  if (!n || ", FOLDERS, "tasks/par_folders"),
+    ("a folder is listed while a task beside the loop goes on", " || n->s.up != &x->visits.s : n->s.owner != &x->main || n->s.up != &x->top) return false;", " : n->s.owner != &x->main) return false;", FOLDERS, "tasks/par_folders"),
+    ("who never waits does not hear that it is called off", "  wave_look(x);\n  wave_read_notes(x);\n", "  wave_look(x);\n", "address,undefined", "tasks/par_folders"),
     ("the failure of an item on another thread is not told", "    wave_send(p->home, &p->failed);\n", "", "address,undefined", "tasks/par_across"),
 ]
 

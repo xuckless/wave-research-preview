@@ -1,0 +1,62 @@
+// Who lists a folder may take a while, and no other task of its thread waits for that. tests/par.py makes each listing slow.
+import clock
+import fs
+import term
+
+// How often a nap took far longer than it should, because its thread was busy.
+fn nap(late: atomic[i64]) needs { par, suspend, io.clock } {
+    let before = clock.now()
+    await clock.sleep(ms(5))
+    if clock.now() - before > 200_000_000 { _ = add(late, 1) }
+}
+
+fn look(found: atomic[i64]) needs { par, suspend, alloc, io.fs.read } {
+    let names = await fs.list(".") catch _ { return }
+    _ = add(found, len(names))
+}
+
+// Naps and folders in turn, so that most threads have both.
+fn mixed(late: atomic[i64], found: atomic[i64]) needs { par, suspend, alloc, io.clock, io.fs.read } {
+    await par for i in 0..48 { if i % 3 == 0 { await look(found) } else { await nap(late) } }
+}
+
+// An item with tasks of its own.
+fn inside(late: atomic[i64], found: atomic[i64]) needs { par, suspend, alloc, io.clock, io.fs.read } {
+    await par for _i in 0..8 {
+        await nursery n {
+            spawn(n, fn { await nap(late) })
+            // So that the nap has begun.
+            await clock.sleep(ms(1))
+            await look(found)
+        }
+    }
+}
+
+// Tasks beside the loop.
+fn beside(late: atomic[i64], found: atomic[i64]) needs { par, suspend, alloc, io.clock, io.fs.read } {
+    await nursery n {
+        spawn(n, fn { for _i in 0..20 { await nap(late) } })
+        await par for _i in 0..32 { await look(found) }
+    }
+}
+
+// Items that never wait hear all the same that they are called off.
+fn endless(asked: atomic[i64]) needs { par, suspend, alloc, io.clock, io.fs.read } {
+    await nursery n within ms(50) {
+        await par for _i in 0..32 {
+            while true { _ = add(asked, await fs.size(".") catch _ { 1 }) }
+        }
+    } catch _ { }
+}
+
+fn main() needs { par, suspend, alloc, io } {
+    let late = atomic.new(0)
+    let found = atomic.new(0)
+    await mixed(late, found)
+    await inside(late, found)
+    await beside(late, found)
+    let asked = atomic.new(0)
+    await endless(asked)
+    term.print("asked: {load(asked) > 0}")
+    term.print("{load(late)} late, found some: {load(found) > 0}")
+}
