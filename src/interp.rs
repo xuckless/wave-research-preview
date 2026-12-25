@@ -405,6 +405,17 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// What `v` is or refers to, without a copy.
+    fn seen<'v>(&'v self, v: &'v Value) -> Look<'v> {
+        match v {
+            Value::Ref(p) => match self.follow(p) {
+                Look::Value(v @ Value::Ref(_)) => self.seen(v),
+                other => other,
+            },
+            v => Look::Value(v),
+        }
+    }
+
     fn copied(&self, ty: &Ty) -> bool {
         self.w.class(ty) == Class::Copy && !self.w.holds_array(ty)
     }
@@ -1334,26 +1345,34 @@ impl<'a> Interp<'a> {
         }
     }
 
-    /// What a loop binds for each element of anything but a range.
-    fn elements(&mut self, seq: &Ex) -> Run<Vec<Vec<Value>>> {
-        let p = self.lent(seq)?;
-        Ok(match self.look(&p) {
-            Look::List(vs) => vs.iter().enumerate().map(|(i, v)| vec![if let Value::Ref(p) = v { Value::Ref(p.clone()) } else { Value::Ref(p.then(Step::Element(i))) }]).collect(),
-            Look::Bytes(s) => s.iter().map(|b| vec![byte_value(*b)]).collect(),
+    /// What a loop binds for the first element of anything but a range from `i` on, and where the next one may be.
+    fn element_from(&self, p: &Place, i: usize) -> Option<(Vec<Value>, usize)> {
+        let (i, bound) = match self.look(p) {
+            Look::List(vs) => (i, vec![if let Value::Ref(p) = vs.get(i)? { Value::Ref(p.clone()) } else { Value::Ref(p.then(Step::Element(i))) }]),
+            Look::Bytes(s) => (i, vec![byte_value(*s.get(i)?)]),
             Look::Value(Value::Map(m)) => {
-                let live = (0..m.entries.len()).filter(|i| m.entries[*i].is_some());
-                live.map(|i| vec![Value::Ref(p.then(Step::Key(i))), Value::Ref(p.then(Step::Entry(i)))]).collect()
+                let i = (i..m.entries.len()).find(|i| m.entries[*i].is_some())?;
+                (i, vec![Value::Ref(p.then(Step::Key(i))), Value::Ref(p.then(Step::Entry(i)))])
             }
             _ => unreachable!("the checker allows no other loop"),
-        })
+        };
+        Some((bound, i + 1))
+    }
+
+    fn elements(&mut self, seq: &Ex) -> Run<Vec<Vec<Value>>> {
+        let p = self.lent(seq)?;
+        let mut from = 0;
+        Ok(std::iter::from_fn(|| self.element_from(&p, from).map(|(bound, next)| (bound, from = next).0)).collect())
     }
 
     fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
-        let rounds = self.elements(seq)?;
-        self.spend(rounds.len(), seq.at)?;
-        let mark = self.slots.len();
-        for round in rounds {
-            for (b, v) in binds.iter().zip(round) {
+        let p = self.lent(seq)?;
+        let (mark, mut from) = (self.slots.len(), 0);
+        while let Some((bound, next)) = self.element_from(&p, from) {
+            // Entries that were removed from a map are passed over here.
+            self.spend(next - from, seq.at)?;
+            from = next;
+            for (b, v) in binds.iter().zip(bound) {
                 self.slots[self.base + b] = Some(v);
             }
             if self.round(body)? {
@@ -1628,7 +1647,7 @@ impl<'a> Interp<'a> {
         self.contracts = Contracts::Checked;
         let out = self.inside(f);
         let stopped = matches!(out, Err(Leave::Stop));
-        let out = self.finish(out, f.sig.lends.is_some())?;
+        let mut out = self.finish(out, f.sig.lends.is_some())?;
         if let Ok(v) = &out {
             if !ensures.is_empty() && !stopped {
                 self.olds.extend(kept);
@@ -1637,7 +1656,7 @@ impl<'a> Interp<'a> {
             }
         }
         if f.public || f.sig.kind != FnKind::Plain {
-            self.invariants(f, out.as_ref().ok())?;
+            self.invariants(f, out.as_mut().ok())?;
         }
         Ok(out)
     }
@@ -1656,25 +1675,36 @@ impl<'a> Interp<'a> {
     }
 
     /// Checks the types a public function hands back or had `mut` access to.
-    fn invariants(&mut self, f: &Func, result: Option<&Value>) -> Run<()> {
-        let changed = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 == Mode::Mut).map(|(i, p)| (Value::Ref(self.direct(self.base + i)), &p.2));
-        let checked: Vec<(Value, &Ty)> = changed.chain(result.map(|r| (r.clone(), &f.sig.ret))).collect();
-        for (v, ty) in checked {
-            if let Some(clause) = self.breaks(&v, ty)? {
+    fn invariants(&mut self, f: &Func, result: Option<&mut Value>) -> Run<()> {
+        let mark = self.slots.len();
+        // The result lies in a slot meanwhile, where a clause can refer to it.
+        let held = result.map(|r| (self.keep(std::mem::replace(r, Value::Unit)), r));
+        let changed = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 == Mode::Mut).map(|(i, p)| (self.direct(self.base + i), &p.2));
+        let checked: Vec<(Place, &Ty)> = changed.chain(held.as_ref().map(|(p, _)| (p.clone(), &f.sig.ret))).collect();
+        for (p, ty) in checked {
+            if let Some(clause) = self.breaks(p, ty)? {
                 return self.trap(clause.at, format!("`{}` left a `{ty}` that breaks this invariant", f.name));
             }
+        }
+        if let Some((p, r)) = held {
+            *r = if p.slot >= mark { self.slots[p.slot].take().expect("it was put there") } else { Value::Ref(p) };
+            self.slots.truncate(mark);
         }
         Ok(())
     }
 
-    /// The first invariant of `ty` that is false for `v`.
-    fn breaks(&mut self, v: &Value, ty: &Ty) -> Run<Option<&'a Ex>> {
+    /// The first invariant of `ty` that is false for what is at `p`.
+    fn breaks(&mut self, mut p: Place, ty: &Ty) -> Run<Option<&'a Ex>> {
         for (_, locals, clause) in self.p.invariants.iter().filter(|i| ty.is(&i.0)) {
-            let Value::Struct(_, fields) = self.own(v.clone()) else { continue };
+            while let Look::Value(Value::Ref(to)) = self.follow(&p) {
+                p = to.clone();
+            }
+            let Look::Value(Value::Struct(_, fields)) = self.follow(&p) else { continue };
+            let fields = fields.len();
             let outer = (self.base, self.slots.len());
             self.base = self.slots.len();
             self.slots.push(None);
-            self.slots.extend(fields.into_iter().map(Some));
+            (0..fields).for_each(|i| self.slots.push(Some(Value::Ref(p.then(Step::Part(i))))));
             self.slots.resize(self.base + locals.len());
             self.contracts = Contracts::Clause;
             let ok = self.truth(clause)?;

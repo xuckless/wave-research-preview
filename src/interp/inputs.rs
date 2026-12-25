@@ -90,7 +90,7 @@ impl Interp<'_> {
             }
             _ => (0..TRIES).find_map(|_| {
                 let v = self.shaped(ty, rng, depth)?;
-                matches!(self.breaks(&v, ty), Ok(None)).then_some(v)
+                self.unbroken(v, ty)
             }),
         }
     }
@@ -218,6 +218,15 @@ impl<'a> Interp<'a> {
         Some(trap)
     }
 
+    /// A made-up value, unless an invariant of its type is false. It holds no references.
+    fn unbroken(&mut self, v: Value, ty: &Ty) -> Option<Value> {
+        let p = self.keep(v);
+        let holds = matches!(self.breaks(p.clone(), ty), Ok(None));
+        let v = self.slots[p.slot].take();
+        self.slots.truncate(p.slot);
+        v.filter(|_| holds)
+    }
+
     /// Whether a value is still one of its type: its invariants hold, and its arrays are whole.
     fn sound(&mut self, v: &Value, ty: &Ty) -> bool {
         let ty = crate::check::peel(ty);
@@ -229,7 +238,7 @@ impl<'a> Interp<'a> {
             Value::List(vs) if ty.is("array") && args[1] != Ty::Int(vs.len() as i128) => false,
             Value::Struct(_, vs) => {
                 let fields = self.w.fields(ty).unwrap_or_default();
-                vs.iter().zip(&fields).all(|(v, f)| self.sound(v, &f.1)) && matches!(self.breaks(v, ty), Ok(None))
+                vs.iter().zip(&fields).all(|(v, f)| self.sound(v, &f.1)) && self.unbroken(v.clone(), ty).is_some()
             }
             Value::Variant(_, i, vs) => {
                 let parts = self.w.variants(ty).into_iter().find(|v| v.1 == *i).map_or(vec![], |v| v.3);

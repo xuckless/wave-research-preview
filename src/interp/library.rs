@@ -191,11 +191,14 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let new = own(cx, 1);
             std::mem::replace(cx.at_mut(&place(0)), new)
         }
-        ("option", "is_some") => Value::Bool(matches!(own(cx, 0), Value::Variant(_, 1, _))),
-        ("option", "unwrap_or") => match own(cx, 0) {
-            Value::Variant(_, 1, mut parts) => parts.remove(0),
-            _ => own(cx, 1),
-        },
+        ("option", "is_some") => Value::Bool(matches!(cx.seen(&args[0]), Look::Value(Value::Variant(_, 1, _)))),
+        ("option", "unwrap_or") => {
+            let [found, other] = <[Value; 2]>::try_from(args).unwrap();
+            match cx.own(found) {
+                Value::Variant(_, 1, mut parts) => parts.remove(0),
+                _ => cx.own(other),
+            }
+        }
         ("vec" | "store", "new") => Value::List(vec![]),
         ("vec", "push") => {
             let x = own(cx, 1);
@@ -224,8 +227,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             }
             Value::Unit
         }
-        ("buf", "cap") => match own(cx, 0) {
-            Value::Buf(_, cap) => whole(cap as i128),
+        ("buf", "cap") => match cx.seen(&args[0]) {
+            Look::Value(Value::Buf(_, cap)) => whole(*cap as i128),
             _ => unreachable!("a buf was asked for"),
         },
         ("vec" | "buf" | "store" | "pool" | "array", "drain") => {
