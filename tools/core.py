@@ -1030,6 +1030,7 @@ STRICTER = [
     ("E0107", r"would be either", "one enum with two types meets itself in a union, and no pattern names it"),
     ("E0115", r"", "a value that nothing uses"),
     ("E0125", r"", "an interface that no `dyn` can have"),
+    ("E0503", r"may be called here while another call of it waits", "the rule on frames, which the core leaves out"),
     ("E0101", r"there is no type", "a type parameter that the function does not have"),
 ]
 
