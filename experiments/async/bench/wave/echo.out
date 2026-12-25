@@ -1,0 +1,8 @@
+Echo, 4096 B messages, 64 connections, one core, median of 5 runs of 1.5 s, taking turns.
+A trial only: others used the computer too, with a load of 2.6 before and 3.6 after on 10 cores.
+
+server  cores  requests/s  spread  p50 us  p99 us  us/request  peak MiB
+c       one       112,008      3%     576    1058         8.5       2.8
+go      one       108,073      3%     586     967         9.1      10.7
+tokio   one       110,771      3%     601     715         8.7       3.2
+wave    one       107,629      3%     607     695         9.2       3.4

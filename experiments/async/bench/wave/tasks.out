@@ -1,5 +1,6 @@
 full form: median of 7 runs
-load before: 2.3 6.5 8.0
+load before: 3.0 5.8 7.6
+MEASURED ON A BUSY COMPUTER. A trial only: repeat on an idle one before quoting any number.
 macOS 27.3, arm64, 10 cores, 16 GiB
 Apple clang version 21.0.0 (clang-2100.5.3.3); go version go1.27.2 darwin/arm64; rustc 1.95.0 (59807616e 2026-04-14)
 tokio 1.55.0, hyper 1.13.1
@@ -7,27 +8,27 @@ flags: load: clang -O3, c: clang -O3, go: go build, tokio: cargo build --release
 
 spawn and join 1,000,000 tasks, 10,000 at a time, one core
 program  cores  ns per task  spread  CPU ms  peak MiB
-go       one            230     19%     234      42.7
-tokio    one            111     15%     113       3.6
-wave     one             18      4%      20       3.4
+go       one            244     19%     248      42.9
+tokio    one            114      7%     116       3.6
+wave     one             19     28%      21       3.4
 
 1,000,000 numbers through a channel of 128, from one task to another, one core
 program  cores  ns per number  spread  CPU ms  peak MiB
-go       one               29      2%      34       9.1
-tokio    one               38      3%      40       2.2
-wave     one               16      3%      17       1.7
+go       one               30      3%      34       9.2
+tokio    one               38      2%      40       2.2
+wave     one               16      2%      18       1.7
 
 100,000 tasks that each wait once, 400 at a time, one core
 program  cores  ns per task  spread  CPU ms  peak MiB
-go       one            150      8%      19      12.7
-tokio    one            191      3%      21       2.2
-wave     one             17      8%       3       1.8
+go       one            150      4%      20      12.7
+tokio    one            193      4%      21       2.2
+wave     one             17     15%       4       1.8
 
 100,000 tasks that each wait once, all at the same time, one core
 program  cores  ns per task  spread  CPU ms  peak MiB
-go       one           1070     28%     112     269.5
-tokio    one            223      6%      25      28.5
-wave     one             37     15%       6      24.7
+go       one           1139     15%     122     268.7
+tokio    one            226     14%      25      28.5
+wave     one             41     15%       6      24.7
 
 connections opened a second time: 0. failed cells: 0.
-load after: 2.3 6.4 8.0. took 6 s.
+load after: 3.0 5.7 7.6. took 8 s.
