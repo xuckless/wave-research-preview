@@ -1,0 +1,12 @@
+// The route the real backdoor took: native code. A package with `ffi` may call any C, and the signature then says only
+// `ffi`; what the C does is not checked. Only checked here, never run.
+extern "c" fn system(command: cstr) -> c_int needs { ffi }
+
+pub fn decompress(data: slice[u8]) -> vec[u8] needs { ffi, alloc } {
+    _ = system("true")
+    var out = vec.new[u8]()
+    for b in data { push(mut out, b) }
+    out
+}
+
+fn main() needs { alloc } { }

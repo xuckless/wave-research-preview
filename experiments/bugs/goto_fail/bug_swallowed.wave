@@ -1,0 +1,16 @@
+// What gets past the compiler: the failure is caught and dropped. Each line is something a hurried edit produces; the
+// empty `catch` is visible in review, and nothing else marks it.
+import term
+
+type tls_err = enum { bad_signature } derives eq, show
+
+fn verify_signature(forged: bool) fails tls_err needs {} { if forged { fail bad_signature } }
+
+fn verify_server_key(forged: bool) fails tls_err needs {} {
+    verify_signature(forged) catch e { }
+}
+
+fn main() needs { io.term, alloc } {
+    let accepted = match catch verify_server_key(true) { ok(_) => true, err(_) => false }
+    term.print("forged signature accepted: {accepted}")
+}

@@ -1,0 +1,15 @@
+// Path traversal in Wave, with public/index.txt and secret.txt beside this file: the requested name is joined to the public folder. The effect says this code reads files,
+// not which ones; grants that narrow `io.fs.read` to a folder are planned for 0.4.
+import fs
+import term
+
+fn serve(requested: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open("public/{requested}")
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+fn main() needs { suspend, io.fs.read, io.term, alloc } {
+    let text = await serve("../secret.txt") catch e { "not found" }
+    term.print("served: {text}")
+}

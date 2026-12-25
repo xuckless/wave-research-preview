@@ -1,0 +1,18 @@
+// Failure passes up with `try`; there is no shared exit label to jump to too early.
+import term
+
+type tls_err = enum { bad_signature } derives eq, show
+
+fn hash_update() needs {} { }
+fn verify_signature(forged: bool) fails tls_err needs {} { if forged { fail bad_signature } }
+
+fn verify_server_key(forged: bool) fails tls_err needs {} {
+    hash_update()
+    hash_update()
+    try verify_signature(forged)
+}
+
+fn main() needs { io.term, alloc } {
+    let r = catch verify_server_key(true)
+    term.print("forged signature: {r}")
+}

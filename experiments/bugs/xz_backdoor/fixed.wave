@@ -1,0 +1,10 @@
+// What an honest decompressor looks like to its caller: it may allocate, and nothing else.
+import term
+
+pub fn decompress(data: slice[u8]) -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    for b in data { push(mut out, b) }
+    out
+}
+
+fn main() needs { alloc, io.term } { term.print("{len(decompress(bytes("data")))} bytes") }

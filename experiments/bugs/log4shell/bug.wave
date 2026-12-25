@@ -1,0 +1,18 @@
+// Log4Shell, CVE-2021-44228: the logger expands `${…}` lookups in the text it is given, including text from the user.
+// Here the lookup reads a file, and the logger's signature says it only prints.
+import fs
+import term
+
+fn expand(msg: str) -> string needs { suspend, alloc } {
+    if starts_with(msg, "$\{file:") and ends_with(msg, "}") {
+        let path = msg[7..len(msg) - 1]
+        var f = await fs.open(path) catch e { return copy msg }
+        defer await fs.close(move f)
+        return await fs.read_all(mut f) catch e { copy msg }
+    }
+    copy msg
+}
+
+fn log(msg: str) needs { suspend, io.term, alloc } { term.print("[info] {await expand(msg)}") }
+
+fn main() needs { suspend, io.term, alloc } { await log("$\{file:bug.wave}") }

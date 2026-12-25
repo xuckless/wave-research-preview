@@ -1,0 +1,6 @@
+// A logger that only prints needs only `io.term`, and the compiler holds it to that.
+import term
+
+fn log(msg: str) needs { io.term, alloc } { term.print("[info] {msg}") }
+
+fn main() needs { io.term, alloc } { log("$\{file:bug.wave}") }

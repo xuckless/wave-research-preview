@@ -1,0 +1,7 @@
+// Command injection, the class of Shellshock (CVE-2014-6271): text from a request reaches a shell. Starting processes
+// is `io.proc`, which 0.2 does not have, so this is refused by name before anything else is checked.
+import proc
+
+fn thumbnail(name: str) needs { io.proc, alloc } { proc.run("convert {name} thumb.png") }
+
+fn main() needs { } { }

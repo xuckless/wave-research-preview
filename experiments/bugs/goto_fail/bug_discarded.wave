@@ -1,0 +1,11 @@
+// The fix that E0115 offers for bug_ignored.wave, taken without thought: `_ =` makes the forgotten check compile.
+import term
+
+fn verify_signature(forged: bool) -> bool needs {} { not forged }
+
+fn verify_server_key(forged: bool) -> bool needs {} {
+    _ = verify_signature(forged)
+    true
+}
+
+fn main() needs { io.term, alloc } { term.print("forged signature accepted: {verify_server_key(true)}") }

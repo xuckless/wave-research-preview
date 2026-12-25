@@ -1,0 +1,20 @@
+// The logger declares what its lookups do. Accepted, and it runs: the user's text reads a file. The effect is in the
+// signature of `log`, and so in every function that logs, up to `main`.
+import fs
+import term
+
+fn expand(msg: str) -> string needs { suspend, io.fs.read, alloc } {
+    if starts_with(msg, "$\{file:") and ends_with(msg, "}") {
+        let path = msg[7..len(msg) - 1]
+        var f = await fs.open(path) catch e { return copy msg }
+        defer await fs.close(move f)
+        return await fs.read_all(mut f) catch e { copy msg }
+    }
+    copy msg
+}
+
+fn log(msg: str) needs { suspend, io.fs.read, io.term, alloc } { term.print("[info] {await expand(msg)}") }
+
+fn handle(user_agent: str) needs { suspend, io.fs.read, io.term, alloc } { await log(user_agent) }
+
+fn main() needs { suspend, io.fs.read, io.term, alloc } { await handle("$\{file:bug_declared.wave}") }

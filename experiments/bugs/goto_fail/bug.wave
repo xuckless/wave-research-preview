@@ -1,0 +1,17 @@
+// goto fail, written with error codes as the C was, and the line duplicated.
+import term
+
+fn hash_update() -> i64 needs {} { 0 }
+fn verify_signature(forged: bool) -> i64 needs {} { if forged { -1 } else { 0 } }
+
+fn verify_server_key(forged: bool) -> i64 needs {} {
+    var err = hash_update()
+    if err != 0 { return err }
+    err = hash_update()
+    if err != 0 { return err }
+    return err
+    err = verify_signature(forged)
+    err
+}
+
+fn main() needs { io.term, alloc } { term.print("forged signature: {verify_server_key(true) == 0}") }

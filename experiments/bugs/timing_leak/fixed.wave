@@ -1,0 +1,16 @@
+// Compare every byte whatever is found, as Rack's `secure_compare` does: the time no longer depends on the prefix.
+fn same(secret: slice[u8], guess: slice[u8]) -> bool needs {} {
+    if len(secret) != len(guess) { return false }
+    var diff: u8 = 0
+    for i in 0..len(secret) { diff |= secret[i] ^ guess[i] }
+    diff == 0
+}
+
+fn main(args: vec[string]) -> i64 needs { alloc } {
+    let secret = repeat("s", 4000)
+    var hits = 0
+    for round in 0..20000 {
+        if same(bytes(secret), bytes(args[1])) { hits += 1 }
+    }
+    hits
+}

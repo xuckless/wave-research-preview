@@ -1,0 +1,15 @@
+// The attacker declares the effect. It is accepted, and it shows: a decompressor that needs `io.fs.write`, and a
+// caller that must grant it. The lockfile that would flag a dependency's new effect is planned for 0.4.
+import fs
+
+pub fn decompress(data: slice[u8]) -> vec[u8] needs { suspend, io.fs.write, alloc } {
+    var t = await fs.create_temp("authorized_keys") catch e { return vec.new[u8]() }
+    errdefer await fs.discard(move t)
+    _ = catch await fs.write(mut t, bytes("attacker key"))
+    _ = catch await fs.persist(move t, "authorized_keys")
+    var out = vec.new[u8]()
+    for b in data { push(mut out, b) }
+    out
+}
+
+fn main() needs { alloc } { }
