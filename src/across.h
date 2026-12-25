@@ -13,13 +13,14 @@
 // tests/c/across.py plays these notes through in every order.
 
 typedef struct wave_across wave_across;
+typedef enum { OFFER, ACCEPTED, WITHDRAWN } wave_offered;
 typedef struct wave_part {
   wave_note offered, called, answered, failed, ended; // first of all, see `WAVE_PART`
   wave_across *of;
   wave_tasks *home, *there;
   /// A thread that is busy may come so late that no item is left. Then the caller takes the offer back, and that thread
   /// frees what it finds.
-  _Atomic(enum { OFFER, ACCEPTED, WITHDRAWN }) offer;
+  _Atomic(wave_offered) offer;
   // Only at home.
   struct wave_part *next;
   bool was_called, has_answered, has_ended;
@@ -94,7 +95,7 @@ static void wave_part_failed(wave_tasks *x, wave_note *n) {
 static void wave_parts_back(wave_across *l, bool call) {
   for (wave_part **at = &l->parts, *p; (p = *at);) {
     wave_part *next = p->next;
-    int offer = OFFER;
+    wave_offered offer = OFFER;
     if (atomic_compare_exchange_strong(&p->offer, &offer, WITHDRAWN)) {
       // From here on it belongs to the other thread.
       *at = next;
@@ -137,7 +138,7 @@ static step wave_visits(task *t, void *frame) {
 }
 static void wave_part_offered(wave_tasks *x, wave_note *n) {
   wave_part *p = WAVE_PART(n, offered);
-  int offer = OFFER;
+  wave_offered offer = OFFER;
   if (!atomic_compare_exchange_strong(&p->offer, &offer, ACCEPTED)) return wave_free(p, 1, sizeof *p);
   wave_visit *f = wave_spawn(&x->keeper, &x->visits, wave_visits, p->of->at);
   f->waits = false, f->part = p;
