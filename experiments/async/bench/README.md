@@ -1,7 +1,7 @@
 # The rivals of Wave's tasks
 
-Wave's servers do not exist yet; its two tests without io do, in `wave/`. This folder holds what they are measured
-against, the load generator and the harness.
+Wave has the echo server and the two tests without io, in `wave/`, and no HTTP server yet. This folder holds what they are
+measured against, the load generator and the harness.
 
 ```sh
 python3 experiments/async/bench/run.py > experiments/async/bench/run.out          # a few minutes
@@ -87,8 +87,9 @@ thread of its own as soon as it waits, and only one of them runs at any time. Re
   It took 1.0 s, so 10 us for a task, with 16 MiB at the peak. 10,000 waiting tasks at a time would take as many
   threads, which was not tried.
 - **`channel`** switches threads only when the channel is full or empty, so 128 numbers share the cost of a switch.
-- **The time is that of the whole process.** Wave has no clock to read yet, so `run.py` measures from the start of the
-  program to its answer, where Go and Tokio time only the work.
+- **The time in `tasks.out` is that of the whole process**, since Wave had no clock to read then. Now it times only the
+  work, as Go and Tokio do.
+- **`echo` has not been measured in full.** The server reads 16 KiB at a time and sets `TCP_NODELAY`.
 
 ## Adding Wave
 

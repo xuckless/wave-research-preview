@@ -1,5 +1,7 @@
-// The two tests without io of the table in ../README.md. There is no clock to read yet, so `run.py` takes the time.
+// The echo server and the two tests without io of the table in ../README.md.
 import channel
+import clock
+import net
 import signal
 import term
 
@@ -67,15 +69,46 @@ fn sent() -> i64 fails closed needs { suspend, par, alloc } {
     sum
 }
 
-pub fn main(args: vec[string]) needs { suspend, par, io.term, alloc } {
+fn session(c: move conn) needs { suspend, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    while true {
+        let data = await net.read(mut sock, 16384) catch _ { return }
+        if len(data) == 0 { return }
+        await net.write(mut sock, data) catch _ { return }
+    }
+}
+
+fn echo() fails net_err needs { suspend, io, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    term.print("{net.port(l)}")
+    try await nursery n {
+        while true {
+            let c = try await net.accept(mut l)
+            spawn(n, fn[move c] { await session(move c) })
+        }
+    }
+}
+
+fn told(start: i64, sum: i64) needs { io, alloc } {
+    term.print("{f64(clock.now() - start) / 1e9} {sum}")
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io, alloc } {
+    let start = clock.now()
     let mode = if len(args) == 3 { copy args[1] } else { "" }
     if mode == "spawn" {
-        term.print("{await spawned()}")
+        told(start, await spawned())
     } else if mode == "channel" {
-        term.print("{await sent() catch _ { 0 }}")
+        told(start, await sent() catch _ { 0 })
     } else if mode == "wait" {
-        term.print("{await waited()}")
+        told(start, await waited())
+    } else if mode == "echo" {
+        await echo() catch e {
+            term.print("{e}")
+        }
     } else {
-        term.print("usage: tasks spawn|channel|wait one")
+        term.print("usage: tasks echo|spawn|channel|wait one")
     }
 }

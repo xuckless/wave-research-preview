@@ -96,7 +96,7 @@ def task(binary, mode):
     process = subprocess.Popen([binary, mode, "one"], stdout=subprocess.PIPE, text=True)
     usage = None
     try:
-        # Wave has no clock yet and says the sum alone: its time is that of the whole process, start and all.
+        # Whoever says the sum alone gets the time of the whole process, start and all.
         *seconds, total = line(process).split()
         seconds = seconds or [time.monotonic() - started]
         _, status, usage = os.wait4(process.pid, 0)
