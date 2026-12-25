@@ -74,7 +74,7 @@ doubt.
 | [goto fail](https://www.imperialviolet.org/2014/02/22/applebug.html) | CVE-2014-1266, 2014, no evidence | A duplicated jump skips the signature check (CWE-295) | Refused: E0123 nothing reaches this; an unused `bool` and an empty `catch e { }` are E0115 | `_ = check()` and `catch _ { }`, which say that ignoring it is meant | Not compared |
 | [xz backdoor](https://www.openwall.com/lists/oss-security/2024/03/29/4) | CVE-2024-3094, 2024, no evidence of use | Planted code changes the host's authentication (CWE-506) | No globals to change. Reaching out is refused (E0502) unless declared, and then `io.fs.write` stands on a decompressor | With `ffi`, the signature says only `ffi`; what C does is not checked | Not compared |
 | [protobuf](https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-735f-pc8j-v9w8) | CVE-2024-7254, 2024, no evidence | Recursion per nesting level, no limit (CWE-400) | Trap: `the stack is full: 10000 calls deep` | The denial of service | Aborts on its guard page (tried) |
-| [Rack](https://github.com/rack/rack/commit/0cd7e9aa397f8ebb3b8481d67dbac8b4863a7f07) | CVE-2013-0263, 2013, no evidence | HMAC compared with `==`, which stops early | Survives: 6 to 7 times slower for a guess right up to the last byte | Everything, unless the program calls `same_bytes` | Not compared |
+| [Rack](https://github.com/rack/rack/commit/0cd7e9aa397f8ebb3b8481d67dbac8b4863a7f07) | CVE-2013-0263, 2013, no evidence | HMAC compared with `==`, which stops early | Survives: about 40 times slower for a guess right up to the last byte | Everything, unless the program calls `same_bytes` | Not compared |
 
 "Exploited" means listed in CISA's Known Exploited Vulnerabilities catalog, checked on 2026-12-24, unless a vendor
 statement is named on the linked page. "No evidence" means not in the catalog, which does not prove it was never used.
@@ -152,7 +152,7 @@ open. One is left:
 - Several "survives" rows are logic bugs that no memory-safe language prevents. They are here to show where the line
   is, not to score against Wave.
 - Hash flooding and ReDoS were not tried. Wave's maps are seeded, and the SPEC lists a stronger hash as open.
-- The timing rows measure the compiled program from Python, best of three runs. A busy machine could blur them. That
+- The timing rows compare the processor time of whole compiled programs, best of nine runs each, start-up included. That
   `same_bytes` has no branch on what it compares was read in the machine code at `-O3`, for arm64 and for x86-64. The
   x86-64 code was not run, and the interpreter makes no such promise.
 - `fs.open_under` was tried on macOS only. The interpreter has its own numbers for Linux in `src/interp/under.rs`.

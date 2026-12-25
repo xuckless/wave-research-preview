@@ -7,7 +7,7 @@ Each program runs in a new temporary copy of its folder. A Wave program that run
 with `--sanitize`, and both must stop the same way and print the same. At most two jobs run at once, and every program
 has a timeout.
 """
-import os, re, shutil, subprocess, sys, tempfile, time
+import os, re, resource, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -180,14 +180,14 @@ def timed(cwd, file):
     b = run([str(WAVE), "build", file, "-o", "prog"], cwd, 120)
     if b[0] != 0:
         return None
+    # The time the program itself computes, since waiting for a core and starting up would hide the leak. Turn about, so
+    # that other work on the computer slows both alike.
     best = {}
-    for name, guess in (("early", "x" + "s" * 3999), ("late", "s" * 3999 + "x")):
-        times = []
-        for _ in range(3):
-            start = time.perf_counter()
-            run(["./prog", guess], cwd)
-            times.append(time.perf_counter() - start)
-        best[name] = min(times)
+    for _ in range(9):
+        for name, guess in (("early", "x" + "s" * 3999), ("late", "s" * 3999 + "x")):
+            before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+            subprocess.run(["./prog", guess], cwd=cwd, timeout=60)
+            best[name] = min(best.get(name, 60), resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
     return best["late"] / best["early"]
 
 
