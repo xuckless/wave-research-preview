@@ -1667,7 +1667,7 @@ There is one language, built in order. Every version is the same language with m
 | **0.3** Tasks | `await` that really waits, nurseries, channels, atomics, networking | An HTTP server, and a file search tool that uses every core | Both task lowerings and the interpreter agree, and the thread sanitizer stays silent |
 | **0.4** Neighbours | Exports, `hook`, C headers, packages, grants | A library called from C and Rust, and a window drawn through hooks | One real C library and one real interface framework are bound without a leak |
 | **0.5** Isolation | Isolates, locks, interrupts, the `core` profile | A service that survives its own bugs, and `blink` on a board | The proof in `Joined.lean` covers isolates and locks |
-| **0.9** Itself | The compiler, rewritten in this language | The compiler | It rebuilds itself byte for byte |
+| **0.9** Itself | The compiler, rewritten in this language with contracts on every pass; `--prove`, to prove as many of them as it can | The compiler | It rebuilds itself byte for byte, and a list says which contracts are proved and which are only checked |
 | **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
 
 ### Rules for every version
@@ -1742,7 +1742,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
 | 0.4 | `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages, the lockfile, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
-| After 1.0 | `--prove` |
+| 0.9 | `--prove` |
 
 ### The runtime under tasks
 
