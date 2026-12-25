@@ -30,6 +30,8 @@ import signs, tasks, turns
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
+# Seconds between two lines that say how far it is, so a run that is stopped has said how much it tried.
+EVERY = 300
 # How often a program with tasks is played through.
 RUNS = 200
 # With what seeds a program with tasks runs.
@@ -725,6 +727,11 @@ def main():
     end = time.time() + seconds
     tried = accepted = ran = played = 0
     codes, holes, kinds = {}, [], [0] * 4
+
+    def so_far():
+        return f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks or signatures accepted and played through; {len(holes)} holes"
+
+    told = time.time()
     with ThreadPoolExecutor(JOBS) as pool:
         while time.time() < end:
             for s, hole, ok, passed, errors, text in pool.map(lambda s: attempt(s, folder), range(seed, seed + 200)):
@@ -739,7 +746,10 @@ def main():
                 if hole:
                     holes.append((s, text))
             seed += 200
-    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks or signatures accepted and played through; {len(holes)} holes")
+            if time.time() - told > EVERY:
+                print(f"up to seed {seed}: {so_far()}", flush=True)
+                told = time.time()
+    print(so_far())
     print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
     if not all(kinds):
         # A kind that the checker always refuses tests nothing.
