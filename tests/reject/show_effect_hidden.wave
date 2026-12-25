@@ -1,0 +1,4 @@
+// E0502 what the body does is in its signature, and there it is too much
+import term
+type rec = struct { n: i64 }
+impl show for rec { fn show(_x: rec, _out: mut string) needs { alloc } { term.print("shown") } }

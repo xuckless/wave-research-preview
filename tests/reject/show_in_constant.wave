@@ -1,0 +1,4 @@
+// E0502 a constant takes no memory from the heap, so nothing is shown in it
+type rec = struct { n: i64 }
+impl show for rec { fn show(_x: rec, out: mut string) needs { alloc } { append(mut out, "r") } }
+const SIZE: i64 = len("{rec(n: 1)}")

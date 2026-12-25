@@ -1,0 +1,2 @@
+// E0108 how a list looks is not for one program to say
+impl show for vec[i64] { fn show(_x: vec[i64], _out: mut string) needs { alloc } { } }

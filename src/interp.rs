@@ -525,7 +525,8 @@ impl<'a> Interp<'a> {
                 let mut out = String::new();
                 for p in parts {
                     let v = self.eval(p)?;
-                    out.push_str(&self.show(&v));
+                    let text = self.spelled(v, &p.ty, p.at)?;
+                    out.push_str(&text);
                     self.spend(out.len(), e.at)?;
                 }
                 Value::Str(out)
@@ -1008,6 +1009,68 @@ impl<'a> Interp<'a> {
         a.iter().zip(b).map(|(x, y)| self.order(x, y)).find(|o| o.is_ne()).unwrap_or(a.len().cmp(&b.len()))
     }
 
+    /// What `"{x}"` makes of a value. The program may say so itself, for the value or for a part of it.
+    fn spelled(&mut self, v: Value, ty: &Ty, at: Span) -> Run<String> {
+        let ty = self.real(ty);
+        if self.w.shown(&ty).is_empty() {
+            return Ok(self.show(&v));
+        }
+        let mark = self.slots.len();
+        let place = self.keep(v);
+        let text = self.spelled_at(place, &ty, at)?;
+        self.slots.truncate(mark);
+        Ok(text)
+    }
+
+    fn spelled_at(&mut self, mut p: Place, ty: &Ty, at: Span) -> Run<String> {
+        while let Look::Value(Value::Ref(to)) = self.follow(&p) {
+            p = to.clone();
+        }
+        let (Ty::Named(name, args), false) = (ty, self.w.shown(ty).is_empty()) else { return Ok(self.show(&Value::Ref(p))) };
+        if self.w.shows_itself(ty) {
+            let f: &'a Func = self.fns[&(impl_module("show", name).as_str(), "show")];
+            let types = impl_types(&self.w.interfaces["show"][0], std::slice::from_ref(ty), &f.sig).unwrap_or_default();
+            let out = self.keep(Value::Str(String::new()));
+            let x = self.read(p, ty);
+            self.enter(f, types, vec![x, Value::Ref(out.clone())])?.expect("a `show` cannot fail");
+            let Value::Str(text) = self.own(Value::Ref(out)) else { unreachable!("a text") };
+            return Ok(text);
+        }
+        if name == "box" {
+            return self.spelled_at(p, &args[0], at);
+        }
+        // What is around the parts, and each part with what stands before it.
+        let (before, parts, after): (String, Vec<(String, Step, Ty)>, &str) = match self.look(&p) {
+            Look::List(vs) => ("[".into(), (0..vs.len()).map(|i| (String::new(), Step::Element(i), args[0].clone())).collect(), "]"),
+            Look::Value(v) if name == "one_of" => {
+                let fits: Vec<&Ty> = args.iter().filter(|t| matches!(t, Ty::Named(n, _) if self.may_be(v, n))).collect();
+                return match fits[..] {
+                    [t] => self.spelled_at(p, t, at),
+                    _ => self.exhausted(at, format!("the interpreter cannot tell which type of `{ty}` this is, and so how it is shown")),
+                };
+            }
+            Look::Value(Value::Struct(..)) => {
+                let fields = self.w.fields(ty).unwrap().into_iter().enumerate();
+                (format!("{name}("), fields.map(|(i, (n, t))| (format!("{n}: "), Step::Part(i), t)).collect(), ")")
+            }
+            Look::Value(Value::Variant(_, i, _)) => {
+                let (_, _, name, tys) = self.w.variants(ty).swap_remove(*i);
+                let parts: Vec<_> = tys.into_iter().enumerate().map(|(i, t)| (String::new(), Step::Part(i), t)).collect();
+                if parts.is_empty() { (name, parts, "") } else { (format!("{name}("), parts, ")") }
+            }
+            _ => return Ok(self.show(&Value::Ref(p))),
+        };
+        let mut out = before;
+        for (i, (label, step, ty)) in parts.into_iter().enumerate() {
+            out.push_str(if i > 0 { ", " } else { "" });
+            out.push_str(&label);
+            let text = self.spelled_at(p.then(step), &ty, at)?;
+            out.push_str(&text);
+        }
+        Ok(out + after)
+    }
+
+    /// The parts of a value, whatever the program says of its look: what a failure shows runs nothing.
     pub fn show(&self, v: &Value) -> String {
         let all = |vs: &[Value]| vs.iter().map(|v| self.show(v)).collect::<Vec<_>>().join(", ");
         let look = match v {

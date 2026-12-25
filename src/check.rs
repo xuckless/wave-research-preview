@@ -1393,7 +1393,7 @@ impl Cx<'_> {
                 Part::Expr(e) => {
                     let e = self.expr(e, None);
                     if !self.w.meets(&e.ty, "show", &self.generics) {
-                        self.say("E0113", e.at, format!("a `{}` cannot be shown", e.ty)).hint("add `derives show` to its type");
+                        self.say("E0113", e.at, format!("a `{}` cannot be shown", e.ty)).hint("add `derives show` to its type, or say with `impl show for` it how it looks");
                     }
                     self.need("alloc", at, "building this string");
                     out.push(e);
@@ -2097,14 +2097,15 @@ impl Cx<'_> {
                 let spaces = NAMESPACES.iter().find(|s| s.0 == t).map_or(&[][..], |s| s.1);
                 let hit = spaces.iter().find_map(|m| Some((self.w.fns.get(&(m.to_string(), n.clone()))?.clone(), Make::Fn(m.to_string()))));
                 found.extend(hit);
-                for (i, _) in self.w.impls.iter().filter(|i| i.1 == *t) {
+                // The text it is given has to be empty, so only `"{x}"` calls a `show`.
+                for (i, _) in self.w.impls.iter().filter(|i| i.1 == *t && i.0 != "show") {
                     let m = impl_module(i, t);
                     found.extend(self.w.fns.get(&(m.clone(), n.clone())).map(|s| (s.clone(), Make::Fn(m))));
                 }
             }
             Some(Ty::Param(p)) => {
                 let bounds = self.generics.iter().filter(|g| g.name.text == *p).flat_map(|g| &g.bounds);
-                for b in bounds.map(ast::Path::text) {
+                for b in bounds.map(ast::Path::text).filter(|b| b != "show") {
                     let method = self.w.interfaces.get(&b).and_then(|sigs| sigs.iter().find(|s| s.name == *n));
                     found.extend(method.map(|s| (s.clone(), Make::Method(b.clone()))));
                 }
@@ -2122,7 +2123,9 @@ impl Cx<'_> {
             }
             None => {
                 let bad = self.unknown(n, head.at);
-                if first.is_some_and(|f| of_text(&f.ty)) {
+                if n == "show" {
+                    self.diags.last_mut().unwrap().hint("`\"{x}\"` calls the `show` of `x`, as in `append(mut out, \"{x}\")`");
+                } else if first.is_some_and(|f| of_text(&f.ty)) {
                     self.diags.last_mut().unwrap().hint(PIECES);
                 }
                 bad

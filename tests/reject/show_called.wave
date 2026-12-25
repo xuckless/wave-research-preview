@@ -1,0 +1,4 @@
+// E0101 the text that a `show` is lent is empty, so only braces call it
+type rec = struct { n: i64 }
+impl show for rec { fn show(x: rec, out: mut string) needs { alloc } { append(mut out, "{x.n}") } }
+fn go(s: mut string) needs { alloc } { show(rec(n: 1), mut s) }

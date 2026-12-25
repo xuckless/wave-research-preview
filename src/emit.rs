@@ -1408,9 +1408,9 @@ impl<'a> Emit<'a> {
         let text = self.name("text");
         let ((), code) = self.nested(|cx| {
             cx.line(format!("string {text} = string_empty; string_c(&{text}, {});", quoted(&format!("{what}: the sides are "))));
-            cx.show(&text, &a, &ty);
+            cx.show(&text, &a, &ty, Shown::Parts);
             cx.line(format!("string_c(&{text}, \" and \");"));
-            cx.show(&text, &b, &ty);
+            cx.show(&text, &b, &ty, Shown::Parts);
             cx.line(format!("wave_trap_text({}, {text});", cx.at(span)));
         });
         self.line(format!("if (UNLIKELY(!({holds}))) {{\n{code}}}"));

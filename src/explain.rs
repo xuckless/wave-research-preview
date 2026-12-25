@@ -73,7 +73,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0124", "reject/yield_plain", "explain/E0124",
         "`yield` lends to the caller's block, so only an `access fn` or an `iter fn` has it, outside its closures and deferred statements.";
     "E0125", "reject/dyn_gives_self", "explain/E0125",
-        "A `dyn` hides which type is inside. So each method of its interface takes `self` first, names it nowhere else, and has no type parameters.";
+        "A `dyn` hides which type is inside. So each method of its interface takes `self` first, names it nowhere else, and has no type parameters. `eq`, `hash`, `order` and `show` have no method to call, so there is no `dyn` of them.";
     "E0190", "reject/hole", "explain/E0190",
         "A `?` stands for code that is not written yet. The message says what type goes there and which names fit.";
     "E0201", "reject/view_in_field", "explain/E0201",

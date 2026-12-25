@@ -73,6 +73,15 @@ pub enum Glue {
     Hash,
 }
 
+/// How a value is written out.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Shown {
+    /// Its parts, for the message of a failure. No code of the program runs.
+    Parts,
+    /// As `"{x}"` has it, where the program may say so itself. In a clause its contracts rest.
+    Text { rests: bool },
+}
+
 pub fn reference(ty: &Ty) -> Ty {
     Ty::of("$ref", ty.clone())
 }
@@ -361,7 +370,7 @@ impl<'a> Emit<'a> {
                 Glue::Copy => self.copy_body(ty, &c),
                 Glue::Eq => self.eq_body(ty),
                 Glue::Order => self.order_body(ty),
-                Glue::Show => self.show_body(ty),
+                Glue::Show => self.show_body(ty, Shown::Parts),
                 Glue::Hash => self.hash_body(ty),
             };
             self.heads.push_str(&format!("{head};\n"));
@@ -576,26 +585,65 @@ impl<'a> Emit<'a> {
         format!("int c; (void)c; {steps} return 0;")
     }
 
-    fn show_of(&mut self, ty: &Ty, place: &str) -> String {
-        format!("{}(out, &{place}); ", self.glue(Glue::Show, ty))
+    /// How to call the function that writes a `ty` as `shown`, up to its arguments, and what to pass it at the end.
+    pub(super) fn writer(&mut self, ty: &Ty, shown: Shown, depth: &str) -> (String, String) {
+        let Shown::Text { rests } = shown else { return (self.glue(Glue::Show, ty), String::new()) };
+        if self.w.shown(ty).is_empty() {
+            return (self.glue(Glue::Show, ty), String::new());
+        }
+        let passed = format!(", {}", self.passed(depth));
+        // Ids of different types are the same in C, and here they are not.
+        let key = format!("text {ty:?} {rests}");
+        if let Some(name) = self.instances.get(&key) {
+            return (name.clone(), passed);
+        }
+        let name = self.name("text");
+        self.instances.insert(key, name.clone());
+        let head = format!("static void {name}(string *out, const {} *x, {})", self.c(ty), self.context());
+        let body = if self.w.shows_itself(ty) { self.own_show(ty, rests) } else { self.show_body(ty, shown) };
+        self.heads.push_str(&format!("{head};\n"));
+        self.functions.push_str(&format!("{head} {{ {body} }}\n"));
+        (name, passed)
+    }
+
+    /// Calls the `show` of the program. It is promised an empty text, so it gets one unless it only appends.
+    fn own_show(&mut self, ty: &Ty, rests: bool) -> String {
+        let f = self.fns[&(impl_module("show", number(ty)).as_str(), "show")];
+        let declared = self.w.interfaces["show"][0].clone();
+        // The function that first shows this may be one where contracts rest.
+        let outer = std::mem::take(&mut self.bare);
+        let made = self.implementation(&declared, f, std::slice::from_ref(ty), &[], rests, f.at);
+        self.bare = outer;
+        let Some((name, _)) = made else { return String::new() };
+        let x = if self.by_pointer(ty, false) { "x" } else { "*x" };
+        let passed = self.passed("depth");
+        if text::only_appends(f) {
+            return format!("{name}({passed}, {x}, out);");
+        }
+        format!("string part = string_empty; {name}({passed}, {x}, &part); string_push(out, str_of(part)); string_drop(&part);")
+    }
+
+    fn show_of(&mut self, ty: &Ty, place: &str, shown: Shown) -> String {
+        let (show, passed) = self.writer(ty, shown, "depth");
+        format!("{show}(out, &{place}{passed}); ")
     }
 
     /// Text around the parts, with commas between.
-    fn show_parts(&mut self, before: &str, parts: Vec<(String, Ty, String)>, after: &str) -> String {
+    fn show_parts(&mut self, before: &str, parts: Vec<(String, Ty, String)>, after: &str, shown: Shown) -> String {
         let mut out = format!("string_c(out, {}); ", quoted(before));
         for (i, (label, ty, place)) in parts.iter().enumerate() {
             let label = format!("{}{label}", if i > 0 { ", " } else { "" });
             if !label.is_empty() {
                 out.push_str(&format!("string_c(out, {}); ", quoted(&label)));
             }
-            out.push_str(&self.show_of(ty, place));
+            out.push_str(&self.show_of(ty, place, shown));
         }
         out + &format!("string_c(out, {});", quoted(after))
     }
 
-    fn show_body(&mut self, ty: &Ty) -> String {
+    fn show_body(&mut self, ty: &Ty, shown: Shown) -> String {
         let list = |cx: &mut Self, elem: &Ty, at: &str, len: &str| {
-            let each = cx.show_of(elem, &format!("x->{at}[i]"));
+            let each = cx.show_of(elem, &format!("x->{at}[i]"), shown);
             format!("string_c(out, \"[\"); for (int64_t i = 0; i < {len}; i++) {{ if (i) string_c(out, \", \"); {each} }} string_c(out, \"]\");")
         };
         match self.shape(ty) {
@@ -605,19 +653,19 @@ impl<'a> Emit<'a> {
             Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
             Shape::Struct(fields) => {
                 let parts = fields.into_iter().map(|(n, t)| (format!("{n}: "), t, format!("x->f_{n}"))).collect();
-                self.show_parts(&format!("{}(", number(ty)), parts, ")")
+                self.show_parts(&format!("{}(", number(ty)), parts, ")", shown)
             }
             Shape::Enum(variants) => Self::switch(&variants, |i, name, tys| {
                 if tys.is_empty() {
                     return format!("string_c(out, {});", quoted(name));
                 }
-                self.show_parts(&format!("{name}("), tys.iter().enumerate().map(|(k, t)| (String::new(), t.clone(), format!("x->as.v{i}._{k}"))).collect(), ")")
+                self.show_parts(&format!("{name}("), tys.iter().enumerate().map(|(k, t)| (String::new(), t.clone(), format!("x->as.v{i}._{k}"))).collect(), ")", shown)
             }),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                Self::switch(&variants, |i, _, tys| self.show_of(&tys[0], &format!("x->as.e{i}")))
+                Self::switch(&variants, |i, _, tys| self.show_of(&tys[0], &format!("x->as.e{i}"), shown))
             }
-            Shape::Box(inner) => self.show_of(&inner, "**x"),
+            Shape::Box(inner) => self.show_of(&inner, "**x", shown),
             Shape::Scalar => match ty {
                 _ if self.is_id(ty) => "string_c(out, \"id \"); show_int(out, *x);".into(),
                 Ty::Named(n, _) if n == "handle" => "string_c(out, \"handle \"); show_int(out, x->index); string_c(out, \".\"); show_int(out, x->generation);".into(),

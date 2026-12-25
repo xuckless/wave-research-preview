@@ -1,0 +1,10 @@
+// What `context` and `facts` say where values show themselves.
+type price = copy struct { cents: i64 }
+impl show for price { fn show(x: price, out: mut string) needs { alloc } { append(mut out, "{(x.cents + 50) / 100} euro") } }
+type line = struct { what: string, cost: price } derives show
+
+fn label(x: line) -> string needs { alloc } { "{x}" }
+
+fn any_label[t: show](x: t) -> string needs { alloc } { "{x}" }
+
+test "a price is shown as money" { assert label(line(what: "tea", cost: price(cents: 200))) == "line(what: tea, cost: 2 euro)" }

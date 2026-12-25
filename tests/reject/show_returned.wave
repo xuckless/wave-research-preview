@@ -1,0 +1,3 @@
+// E0108 a `show` adds to the text it is lent, and returns none
+type rec = struct { n: i64 }
+impl show for rec { fn show(x: rec) -> string needs { alloc } { "{x.n}" } }

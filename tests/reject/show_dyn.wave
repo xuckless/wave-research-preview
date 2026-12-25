@@ -1,0 +1,2 @@
+// E0125 there is nothing to call on a `dyn[show]`
+fn go(x: dyn[show]) -> string needs { alloc } { "{x}" }

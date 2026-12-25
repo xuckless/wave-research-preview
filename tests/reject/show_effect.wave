@@ -1,0 +1,5 @@
+// E0503 whoever writes `"{x}"` sees no more than `alloc`
+import term
+type rec = struct { n: i64 }
+impl show for rec { fn show(x: rec, out: mut string) needs { alloc, io.term } { term.print("shown")
+    append(mut out, "{x.n}") } }

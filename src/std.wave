@@ -28,6 +28,10 @@ interface core {
     fn ms(n: i64) -> clock.duration needs {}
     fn sec(n: i64) -> clock.duration needs {}
 }
+/// What `"{x}"` calls for a type that says itself how it looks. `out` is empty each time.
+interface show {
+    fn show(x: self, out: mut string) needs { alloc }
+}
 interface option {
     fn is_some[t: any](o: option[t]) -> bool needs {}
     fn unwrap_or[t](o: move option[t], other: move t) -> t needs {}

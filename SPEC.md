@@ -272,7 +272,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - `array[t, n]` is inline and needs no heap.
 - Fields are private to the module unless `pub`.
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
-- Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`.
+- Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`. Only for printing may a type say itself how it is done, with an `impl show`.
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
 - Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
@@ -289,7 +289,7 @@ Eight things happen without being written. There are no others.
 2. `copy` types duplicate on use.
 3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
 4. `try` widens an error into a declared union that contains it.
-5. `"{x}"` calls `show` on `x`. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces. For text full of braces there is raw text, `r#"…"#`.
+5. `"{x}"` calls `show` on `x`, which needs `alloc` and can do nothing else but trap. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces. For text full of braces there is raw text, `r#"…"#`.
 6. Integer literals take the type their context requires.
 7. `box[t]` passes where `t` is read or mutated.
 8. `string` passes to C as `cstr`.
@@ -355,6 +355,39 @@ fn depth(t: tree) -> i64 needs {}
 - Type arguments may nest at most 64 deep, which stops polymorphic recursion.
 - A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
 - `dyn[shape]` is an owned box plus a method table, built with `dyn[shape](x)`, which needs `alloc`. The boxed type may not be linear. A call needs the effects that the interface declares. Such a type implements no other interface.
+
+### How a value looks
+
+`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
+
+```lang
+interface show {
+    fn show(x: self, out: mut string) needs { alloc }
+}
+```
+
+```lang
+type celsius = struct { tenths: i64 }
+
+impl show for celsius {
+    fn show(x: celsius, out: mut string) needs { alloc } { append(mut out, "{x.tenths / 10}.{x.tenths % 10} °C") }
+}
+
+type day = struct { name: string, high: celsius } derives show
+
+test "a type says how it looks" {
+    let d = day(name: "Monday", high: celsius(tenths: 215))
+    assert "{d}" == "day(name: Monday, high: 21.5 °C)"
+}
+```
+
+- `out` is empty at the start, and what it holds at the end is the text of `x`. So a `show` that cuts, replaces or reads `out` meets only what it wrote itself, and never the text around it.
+- It is an interface like any other: no effect but `alloc`, no failure, no pause, and `x` is only read. Whoever writes `"{x}"` declares `alloc`, and that is all that can happen besides a trap.
+- A derived `show` uses that of its parts, in structs, enums, options, results, lists, boxes and unions of errors. So does `[t: show]`, which a type with either kind meets. A type has one or the other, not both.
+- Only a type that the program declares may have its own, an id and a `linear` type too. One that holds a shared type may not: `notify` needs no effect, so showing such a value could change something that others see.
+- Only braces call it. Nobody writes `show(x, mut out)`, since that `out` might not be empty; in a `show`, `append(mut out, "{x.part}")` does the same and copies nothing twice. For the same reason `t.show` stands in no clause, and there is no `dyn[show]`. An interface whose values are shown through a `dyn` has a method for that.
+- The message of an assertion or contract that fails, and `dbg`, show values by their parts, whatever their types say. No code of the program runs in between, so a broken `show` can neither hide a failure nor put another in its place.
+- One that shows itself for ever fills the stack and traps like any recursion.
 
 ### Functions as values
 
@@ -1397,7 +1430,7 @@ The aim is the C++ one: a feature you do not use costs nothing, and one you use 
 | `dyn`, tasks, isolates | At run time | Paid by the code that uses them |
 
 - **It is tested.** Each abstraction in the library has a hand-written C twin. A release fails if the library version is more than 5% slower than the twin with the same safety checks.
-- **A text that is only passed on is not made.** In `append(mut s, "…{x}…")` and `term.print("…{x}…")` every value between the braces is worked out first, left to right, then `s` is resolved, and only then is anything written. So a piece that fails, leaves, waits or traps does so while `s` is as it was. The one allocation left is for the room that `s`, or the line, has to grow by. A text of its own is still made when a value that is shown without a copy might look different by then: it comes from the variable that `s` is in, or a later piece may change it. Every other `"…{x}…"` is a `string` of its own.
+- **A text that is only passed on is not made.** In `append(mut s, "…{x}…")` and `term.print("…{x}…")` every value between the braces is worked out first, left to right, then `s` is resolved, and only then is anything written. So a piece that fails, leaves, waits or traps does so while `s` is as it was. The one allocation left is for the room that `s`, or the line, has to grow by. A text of its own is still made when a value that is shown without a copy might look different by then: it comes from the variable that `s` is in, or a later piece may change it. A `show` of the program's own writes straight into `s` as well if all it does with its `out` is append. It may trap, so this holds only where the pieces after it are plain names, fields and numbers, and `s` is no element of a list. Any other of these makes a text of its own first, one for each value that is shown, or one for the whole. Every other `"…{x}…"` is a `string` of its own.
 - **Clang chooses the instructions.** Branches, unrolling and registers are its job, guided by a recorded profile when there is one. The library contains no hand-placed branch hints unless a benchmark in the suite needs one.
 - **The library chooses the algorithms:** a pattern-aware sort, a map that probes groups of slots with vector instructions, branch-free binary search, and vector search over bytes.
 

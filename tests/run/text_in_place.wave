@@ -6,6 +6,16 @@ type page = struct { title: string, body: string, lines: vec[string], n: i64 }
 type point = copy struct { x: i64, at: array[i64, 3] } derives show, eq
 type mark = enum { none_yet, at(i64, string), inside(box[mark]) } derives show, eq
 type wrong = enum { odd(i64) } derives show, eq
+type own = struct { name: string, n: i64 }
+impl show for own { fn show(x: own, out: mut string) needs { alloc } { append(mut out, "<{x.name} {x.n}>") } }
+type cut = struct { name: string }
+impl show for cut {
+    fn show(x: cut, out: mut string) needs { alloc } {
+        append(mut out, "{x.name}{len(out)}")
+        out = "{len(out)}"
+    }
+}
+type both = struct { a: own, b: vec[cut] } derives show
 
 fn checked(n: i64) -> i64 fails wrong needs {} { if n % 2 == 1 { fail odd(n) }
     n }
@@ -52,6 +62,18 @@ fn for_all(words: vec[string], f: mut fn(str)) needs { f } { for w in words { f(
 fn counted(s: mut string, k: i64) needs { alloc } {
     var n = k
     append(mut s, "{n}{bump(mut n)}{n}{len(s)};")
+}
+
+// A `show` of the program's own may trap, so what comes after it has to be plain.
+fn shown_by_itself(s: mut string, x: own, y: both) needs { alloc } { append(mut s, "{len(s)}{x}, {y} {x.name}{y.a.n}") }
+
+fn made_by_itself_first(s: mut string, x: own) needs { alloc } { append(mut s, "{x}{len(s)}") }
+
+fn made_by_itself_in_list(v: mut vec[string], x: own) needs { alloc } { append(mut v[0], "{x}") }
+
+fn made_by_itself_from(s: mut string, x: mut own) needs { alloc } {
+    append(mut x.name, "{x}")
+    append(mut s, "{x.name}")
 }
 
 // ---- pieces that look at the text itself, or change what an earlier one shows
@@ -178,6 +200,26 @@ test "places of every kind" {
     assert in_closure(collect(words("a b c"))) == "[a][b][c]"
     counted(mut s, 5)
     assert s == "manymanyfewzero56615;"
+}
+
+test "types that show themselves" {
+    var x = own(name: "x", n: 1)
+    var v = vec.new[cut]()
+    push(mut v, cut(name: "abc"))
+    push(mut v, cut(name: "abcdefghijk"))
+    let y = both(a: own(name: "y", n: 2), b: move v)
+    var s = "0123"
+    shown_by_itself(mut s, x, y)
+    assert s == "01234<x 1>, both(a: <y 2>, b: [4, 12]) x2"
+    s = ""
+    made_by_itself_first(mut s, x)
+    assert s == "<x 1>0"
+    var w = collect(split("a,b", ","))
+    made_by_itself_in_list(mut w, x)
+    assert w == collect(split("a<x 1>,b", ","))
+    s = ""
+    made_by_itself_from(mut s, mut x)
+    assert s == "x<x 1>"
 }
 
 test "pieces that look at the text or change each other" {

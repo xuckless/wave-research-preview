@@ -1,0 +1,4 @@
+// E0108 a text cannot fail
+type rec = struct { n: i64 }
+type bad = enum { bad }
+impl show for rec { fn show(_x: rec, _out: mut string) fails bad needs { alloc } { fail bad } }

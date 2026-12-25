@@ -1,0 +1,5 @@
+// E0113 the `show` of a table is for those whose rows have one
+type row = struct { n: i64 }
+type table[v] = struct { rows: vec[v] }
+impl[v: show] show for table[v] { fn show(x: table[v], out: mut string) needs { alloc } { append(mut out, "{x.rows}") } }
+fn go(t: table[row]) -> string needs { alloc } { "{t}" }

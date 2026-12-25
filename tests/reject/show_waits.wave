@@ -1,0 +1,4 @@
+// E0503 a text does not pause
+import clock
+type rec = struct { n: i64 }
+impl show for rec { fn show(_x: rec, _out: mut string) needs { alloc, suspend, io.clock } { await clock.sleep(ms(1)) } }

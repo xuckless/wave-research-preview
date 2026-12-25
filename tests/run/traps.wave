@@ -333,9 +333,36 @@ fn in_loops(name: str, n: i64) -> i64 needs { alloc } {
     n
 }
 
+// A `show` of the program's own: one that stops, one that shows itself for ever, and one that no failure runs.
+type mine = struct { n: i64 } derives eq
+impl show for mine {
+    fn show(x: mine, out: mut string) needs { alloc } {
+        append(mut out, "mine {x.n / (x.n - 3)}")
+        if x.n == 4 { append(mut out, "{x}") }
+    }
+}
+type pair_of = struct { a: mine, b: vec[mine] } derives show, eq
+fn told(n: i64) -> i64 needs { alloc, io.term } { term.print("told {n}")
+    n }
+fn pair_with(n: i64) -> pair_of needs { alloc } { pair_of(a: mine(n: 5), b: vec_of(n)) }
+fn vec_of(n: i64) -> vec[mine] needs { alloc } { var v = vec.new[mine]()
+    push(mut v, mine(n: n))
+    v }
+
+fn in_shows(name: str) needs { alloc, io.term } {
+    var s = "s"
+    if name == "show_stops" { append(mut s, "{told(1)}{pair_with(3)}{told(2)}") }
+    if name == "show_stops_last" { append(mut s, "{told(1)}{pair_with(3)}{len(s)}") }
+    if name == "show_stops_line" { term.print("{told(1)}{pair_with(3)}{told(2)}") }
+    if name == "show_forever" { append(mut s, "{pair_with(4)}") }
+    if name == "show_in_failure" { assert pair_with(3) == pair_with(4) }
+    if name == "show_in_length" { assert len("{mine(n: 6)}") == 7 }
+}
+
 fn main(args: vec[string]) -> i64 needs { alloc, io.term } {
     if len(args) < 2 { return 0 }
     term.print("before")
+    in_shows(args[1])
     let n = in_loops(args[1], check_all(args[1], 1))
     term.print("after {n}")
     0

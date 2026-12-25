@@ -838,13 +838,14 @@ impl<'a> Emit<'a> {
     }
 
     /// Adds what a lent `v` looks like to the text `out`.
-    pub(super) fn show(&mut self, out: &str, v: &str, ty: &Ty) {
+    pub(super) fn show(&mut self, out: &str, v: &str, ty: &Ty, shown: Shown) {
         if self.clause && int_range(ty).is_some() {
             return self.line(format!("show_big(&{out}, {v});"));
         }
         if !self.state.dead {
-            let (show, p) = (self.glue(Glue::Show, ty), self.address(v, ty));
-            self.line(format!("{show}(&{out}, {p});"));
+            let depth = self.bodies.last().unwrap().depth;
+            let ((show, passed), p) = (self.writer(ty, shown, depth), self.address(v, ty));
+            self.line(format!("{show}(&{out}, {p}{passed});"));
         }
     }
 

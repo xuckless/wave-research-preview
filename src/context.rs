@@ -9,7 +9,7 @@ use crate::hir::{Callee, Ex, ExKind, Program};
 use crate::json::{Json, list, map, text};
 use crate::parse::parse;
 use crate::report::quote;
-use crate::types::{Ty, World};
+use crate::types::{Ty, World, impl_module};
 
 /// How many bytes of a reply count as one token. Code takes between three and four.
 const BYTES: usize = 3;
@@ -136,7 +136,8 @@ fn node<'a>(w: &World, p: &Program, module: &str, defs: &'a [Def], def: &'a Def)
         let sig = &f.sig;
         sig.params.iter().map(|p| &p.2).chain([&sig.ret]).chain(&sig.fails).for_each(|t| spoken(t, f.at));
         if let Some((interface, _)) = f.module.split_once(" for ") {
-            once(&mut uses, format!("{module}.{interface}"), f.at);
+            // The library has one interface that a program implements, with one method.
+            once(&mut uses, if interface == "show" { "show.show".into() } else { format!("{module}.{interface}") }, f.at);
         }
         f.clauses().for_each(|c| c.walk(&mut |x| all.push(x)));
         all.extend(f.body.exprs());
@@ -149,6 +150,11 @@ fn node<'a>(w: &World, p: &Program, module: &str, defs: &'a [Def], def: &'a Def)
         spoken(&x.ty, x.at);
         if let Some(name) = used(module, x) {
             once(&mut uses, name, x.at);
+        }
+        if let ExKind::Join(parts) = &x.kind {
+            for own in parts.iter().flat_map(|p| w.shown(&p.ty)).filter_map(|t| if let Ty::Named(name, _) = t { Some(name) } else { None }) {
+                once(&mut uses, format!("{module}.{}.show", impl_module("show", &own)), x.at);
+            }
         }
     }
     let own = def.name.strip_prefix(&format!("{module}.")).unwrap_or(&def.name);

@@ -1,0 +1,122 @@
+// Types that say themselves how they look between braces: `out` is empty each time, and what it holds at the end is shown.
+type celsius = copy struct { tenths: i64 }
+impl show for celsius { fn show(x: celsius, out: mut string) needs { alloc } { append(mut out, "{x.tenths / 10}.{x.tenths % 10} C") } }
+
+// It cuts what it wrote, reads it, and starts again. None of that reaches the text around it.
+type odd = struct { word: string }
+impl show for odd {
+    fn show(x: odd, out: mut string) needs { alloc } {
+        append(mut out, "start of {x.word}")
+        assert len(out) == 9 + len(x.word)
+        out = "<{len(out)}>"
+        append(mut out, x.word)
+        out = "{out[0..len(out) - 1]}"
+    }
+}
+
+type quiet = struct { n: i64 }
+impl show for quiet { fn show(_x: quiet, _out: mut string) needs {} { } }
+
+type user_id = id
+type item_id = id
+impl show for user_id { fn show(_x: user_id, out: mut string) needs { alloc } { append(mut out, "a user") } }
+impl show for item_id { fn show(_x: item_id, out: mut string) needs { alloc } { append(mut out, "an item") } }
+
+type table[v] = struct { rows: vec[v], name: string }
+impl[v: show] show for table[v] {
+    fn show(x: table[v], out: mut string) needs { alloc } {
+        append(mut out, "{x.name}:")
+        for r in x.rows { append(mut out, " {r}") }
+    }
+}
+
+type tree = struct { value: celsius, below: vec[tree] }
+impl show for tree {
+    fn show(x: tree, out: mut string) needs { alloc } {
+        append(mut out, "{x.value}")
+        if len(x.below) > 0 { append(mut out, "{x.below}") }
+    }
+}
+
+type sky = enum { clear, rain(celsius, i64) } derives show
+type day = struct { at: celsius, sky: sky, note: odd, more: option[box[day]] } derives show
+type cold = struct { was: celsius }
+impl show for cold { fn show(x: cold, out: mut string) needs { alloc } { append(mut out, "cold: {x.was}") } }
+type lost = enum { lost(odd) } derives show
+type ticket = linear struct { n: i64 }
+impl show for ticket { fn show(x: ticket, out: mut string) needs { alloc } { append(mut out, "ticket {x.n}") } }
+
+fn told[t: show](x: t) -> string needs { alloc } { "[{x}]" }
+fn warm(n: i64) -> celsius needs {} { celsius(tenths: n) }
+fn check_it(n: i64) -> i64 fails cold | lost needs { alloc } {
+    if n < 0 { fail cold(was: warm(-n)) }
+    if n > 99 { fail lost.lost(odd(word: "far")) }
+    n
+}
+fn failed(n: i64) -> string needs { alloc } {
+    match catch check_it(n) {
+        ok(m) => "{m}",
+        err(e) => "{e}",
+    }
+}
+
+fn days() -> day needs { alloc } {
+    let last = day(at: warm(5), sky: clear, note: odd(word: "b"), more: none)
+    day(at: warm(215), sky: rain(warm(30), 4), note: odd(word: "abc"), more: some(box(move last)))
+}
+
+test "the text of a type of its own, alone and inside others" {
+    assert "{warm(215)}" == "21.5 C"
+    assert "{odd(word: "abc")}" == "<12>ab"
+    assert "a{quiet(n: 1)}b" == "ab"
+    assert "{days()}" == "day(at: 21.5 C, sky: rain(3.0 C, 4), note: <12>ab, more: some(day(at: 0.5 C, sky: clear, note: <10>, more: none)))"
+    assert "{[warm(1), warm(2)]}" == "[0.1 C, 0.2 C]"
+    assert told(some(warm(1))) == "[some(0.1 C)]"
+    assert told(3) == "[3]"
+}
+
+test "ids of two types look the same to a computer, and not here" {
+    var users = store.new[user_id, i64]()
+    var items = store.new[item_id, i64]()
+    let a = add(mut users, 1)
+    let b = add(mut items, 1)
+    assert "{a}{b}" == "a useran item"
+    assert "{[a]}{[b]}{some(a)}{some(b)}" == "[a user][an item]some(a user)some(an item)"
+}
+
+test "a type with a parameter shows what it holds" {
+    var t = table[celsius](rows: vec.new[celsius](), name: "t")
+    assert "{t}" == "t:"
+    push(mut t.rows, warm(10))
+    push(mut t.rows, warm(20))
+    assert "{t}" == "t: 1.0 C 2.0 C"
+    var both = vec.new[table[celsius]]()
+    push(mut both, copy t)
+    let outer = table[table[celsius]](rows: move both, name: "all")
+    assert "{outer}" == "all: t: 1.0 C 2.0 C"
+}
+
+test "one that shows itself below" {
+    var root = tree(value: warm(10), below: vec.new[tree]())
+    push(mut root.below, tree(value: warm(20), below: vec.new[tree]()))
+    push(mut root.below, tree(value: warm(30), below: vec.new[tree]()))
+    assert "{root}" == "1.0 C[2.0 C, 3.0 C]"
+}
+
+test "errors of several types, and a linear value" {
+    assert failed(-15) == "cold: 1.5 C"
+    assert failed(100) == "lost(<12>fa)"
+    assert failed(7) == "7"
+    let t = ticket(n: 4)
+    let said = "{t}"
+    let ticket(n) = move t
+    assert "{said} {n}" == "ticket 4 4"
+}
+
+test "a text that is appended to keeps what it had" {
+    var s = "before "
+    append(mut s, "{warm(1)}, {odd(word: "xyz")}{quiet(n: 1)}, {warm(2)}")
+    assert s == "before 0.1 C, <12>xy, 0.2 C"
+    append(mut s, "{odd(word: copy s)}")
+    assert s == "before 0.1 C, <12>xy, 0.2 C<36>before 0.1 C, <12>xy, 0.2 "
+}

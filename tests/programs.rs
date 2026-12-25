@@ -376,6 +376,11 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // What there is no room for is named.
     ("shop", &["context", "shop.sell", "--budget", "200"], &[r#""types": [{"def": "shop.item""#, r#""omitted": ["shop.shop_err", "shop.test \"a sale\"", "shop.test \"all sales\""]"#]),
     ("shop", &["context", "shop.gone"], &[r#""why": "there is not exactly one `shop.gone` here"#]),
+    // A text runs the `show` of what is in it, however deep.
+    ("labels", &["context", "labels.label"], &[r#"{"def": "labels.show for price.show", "text": "fn show(x: price, out: mut string) needs { alloc }"}"#]),
+    ("labels", &["context", "labels.show for price.show"], &[r#"{"def": "show.show", "text": "fn show(x: self, out: mut string) needs { alloc }"}"#, r#""callers": [{"def": "labels.label""#]),
+    ("labels", &["facts", "labels.label"], &[r#"{"trap": "overflow", "path": ["labels.label", "labels.show for price.show"]}"#]),
+    ("labels", &["facts", "labels.any_label"], &[r#"{"trap": "in how a `t` is shown", "path": ["labels.any_label"]}"#]),
     // A wrong body still has a context. Nothing ran, so there are no examples.
     ("broken", &["context", "broken.half"], &[r#""checked": false"#, r#""uses": [{"def": "broken.one", "text": "fn one() -> i64 needs {}"}]"#, r#""examples": []"#, r#""callers": [{"def": "broken.test \"half\"""#]),
 ];

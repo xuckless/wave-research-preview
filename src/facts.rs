@@ -241,7 +241,16 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
             let s = &mut steps[i];
             let mut alloc = || s.uses.push(("alloc".into(), None));
             match &x.kind {
-                ExKind::Join(_) | ExKind::Box(_) | ExKind::Dyn(_) => alloc(),
+                ExKind::Join(parts) => {
+                    alloc();
+                    for own in parts.iter().flat_map(|p| w.shown(&p.ty.with(&s.types))) {
+                        match &own {
+                            Ty::Named(name, _) => found.extend(function(p, &impl_module("show", name), "show").and_then(|f| Some((f, bind_args(&f.sig.generics, &impl_types(&w.interfaces["show"][0], std::slice::from_ref(&own), &f.sig)?))))),
+                            _ => s.unknown.push(format!("how a `{own}` is shown")),
+                        }
+                    }
+                }
+                ExKind::Box(_) | ExKind::Dyn(_) => alloc(),
                 ExKind::Copy(e) if !w.copies_at_once(&e.ty) => alloc(),
                 ExKind::FnName(name) => found.extend(function(p, "", name).map(|f| (f, HashMap::new()))),
                 // Its calls are done by now, but it may hold functions.

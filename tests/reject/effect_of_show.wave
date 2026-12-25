@@ -1,0 +1,2 @@
+// E0101 showing needs `alloc` and nothing else, so there is no `t.show` to speak of
+fn told[t: show](x: t) -> string needs { alloc, t.show } { "{x}" }

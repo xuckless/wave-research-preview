@@ -1,0 +1,4 @@
+// E0707 a signal can be set by whoever sees it, and showing a value changes nothing
+type job = struct { name: string, ready: signal }
+impl show for job { fn show(x: job, out: mut string) needs { alloc } { notify(x.ready)
+    append(mut out, x.name) } }

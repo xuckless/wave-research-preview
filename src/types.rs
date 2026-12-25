@@ -316,6 +316,10 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
     w.declare(&std, &mut diags);
     for item in &std.items {
         if let ItemKind::Interface(module, heads) = &item.kind {
+            if DERIVES.contains(&module.text.as_str()) {
+                w.interface(module, heads, &mut diags);
+                continue;
+            }
             w.modules.push(module.text.clone());
             for head in heads {
                 let opened = OPENED.contains(&(module.text.as_str(), head.name.text.as_str()));
@@ -342,11 +346,7 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
         }
     }
     for (name, heads) in interfaces() {
-        // `self` is the implementing type, so it acts as one more type parameter.
-        let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
-        let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
-        let sigs = heads.iter().map(|h| Rc::new(w.sig(FnKind::Plain, &with_self(h), &mut diags))).collect();
-        w.interfaces.insert(name.text.clone(), sigs);
+        w.interface(name, heads, &mut diags);
     }
     let mut seen: HashMap<String, Span> = HashMap::new();
     let mut define = |name: &Name, diags: &mut Vec<Diag>| {
@@ -392,10 +392,50 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
             ItemKind::Test(..) => {}
         }
     }
+    w.derived(file, &mut diags);
     (w, diags)
 }
 
 impl World {
+    fn interface(&mut self, name: &Name, heads: &[Head], diags: &mut Vec<Diag>) {
+        // `self` is the implementing type, so it acts as one more type parameter.
+        let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
+        let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
+        let sigs = heads.iter().map(|h| Rc::new(self.sig(FnKind::Plain, &with_self(h), diags))).collect();
+        self.interfaces.insert(name.text.clone(), sigs);
+    }
+
+    /// Looks at what types derive and at the `show` they have of their own, once every `impl` is known.
+    fn derived(&self, file: &File, diags: &mut Vec<Diag>) {
+        let defs: Vec<&TypeDef> = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None }).collect();
+        // A type parameter is checked where the type is used.
+        for (t, d) in defs.iter().flat_map(|t| t.derives.iter().filter(|d| DERIVES.contains(&d.text.as_str())).map(move |d| (t, d))) {
+            let bound = Path { at: d.at, parts: vec![d.text.clone()] };
+            let generics: Vec<Generic> = t.generics.iter().map(|g| Generic { bounds: vec![bound.clone()], ..g.clone() }).collect();
+            if let Some(part) = self.parts(&t.name.text).iter().find(|p| !self.meets(p, &d.text, &generics)) {
+                diags.push(Diag::new("E0113", d.at, format!("`{}` holds a `{part}`, which has no `{}`", t.name.text, d.text)));
+            }
+        }
+        for item in &file.items {
+            let ItemKind::Impl { interface, target, .. } = &item.kind else { continue };
+            if interface.text() != "show" {
+                continue;
+            }
+            let Some(t) = defs.iter().find(|t| t.name.text == target.name()) else {
+                diags.push(Diag::new("E0108", target.at, format!("only a type of this program may have its own `show`, and `{}` is none", target.name())));
+                continue;
+            };
+            if let Some(d) = t.derives.iter().find(|d| d.text == "show") {
+                let mut twice = Diag::new("E0102", interface.at, format!("`{}` derives `show` already", t.name.text));
+                twice.because.push((d.at, "derived here".into()));
+                diags.push(twice);
+            }
+            if let Some(part) = self.parts(&t.name.text).iter().find(|p| self.holds_shared(p)) {
+                diags.push(Diag::new("E0707", target.at, format!("`{}` holds a `{part}`, which its `show` could change, and `\"{{x}}\"` changes nothing", t.name.text)));
+            }
+        }
+    }
+
     /// Types may refer to each other in any order, so names go in before shapes.
     fn declare(&mut self, file: &File, diags: &mut Vec<Diag>) {
         let defs: Vec<&TypeDef> = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None }).collect();
@@ -447,14 +487,6 @@ impl World {
                 let mut d = Diag::new("E0406", t.name.at, format!("`{}` holds a `{part}`, which must be used up, so it must itself be declared `linear`", t.name.text));
                 d.hint(format!("`type {} = linear …`", t.name.text));
                 diags.push(d);
-            }
-        }
-        // A type parameter is checked where the type is used.
-        for (t, d) in defs.iter().flat_map(|t| t.derives.iter().filter(|d| DERIVES.contains(&d.text.as_str())).map(move |d| (t, d))) {
-            let bound = Path { at: d.at, parts: vec![d.text.clone()] };
-            let generics: Vec<Generic> = t.generics.iter().map(|g| Generic { bounds: vec![bound.clone()], ..g.clone() }).collect();
-            if let Some(part) = self.parts(&t.name.text).iter().find(|p| !self.meets(p, &d.text, &generics)) {
-                diags.push(Diag::new("E0113", d.at, format!("`{}` holds a `{part}`, which has no `{}`", t.name.text, d.text)));
             }
         }
         for t in defs.iter().filter(|t| t.kind == Kind::Copy && endless.is_empty()) {
@@ -666,7 +698,9 @@ impl World {
                 let name = parts.join(".");
                 if let ("dyn", [Type { at, kind: TypeKind::Path(interface, inner) }]) = (name.as_str(), &args[..]) {
                     let interface = interface.join(".");
-                    if !self.interfaces.contains_key(&interface) || !inner.is_empty() {
+                    if DERIVES.contains(&interface.as_str()) {
+                        diags.push(Diag::new("E0125", *at, format!("`{interface}` cannot be a `dyn`: it has no method that could be called")));
+                    } else if !self.interfaces.contains_key(&interface) || !inner.is_empty() {
                         diags.push(Diag::new("E0101", *at, format!("there is no interface `{interface}`")));
                     }
                     return Ty::of("dyn", Ty::named(&interface));
@@ -907,7 +941,11 @@ impl World {
                 && own(&sig) == own(want)
                 && sig.fails.iter().all(|f| want.fails.contains(f));
             if !same {
-                diags.push(Diag::new("E0108", def.head.name.at, format!("`{}` does not match its declaration in `{name}`", want.name)));
+                let mut d = Diag::new("E0108", def.head.name.at, format!("`{}` does not match its declaration in `{name}`", want.name));
+                if name == "show" {
+                    d.hint("write `fn show(x: …, out: mut string) needs { alloc }`; `out` is empty, and what it holds in the end is shown");
+                }
+                diags.push(d);
             }
             for n in sig.needs.iter().filter(|n| !want.needs.iter().any(|w| covers(w, n))) {
                 diags.push(Diag::new("E0503", def.head.name.at, format!("`{}` needs `{n}`, which `{name}` does not allow", want.name)));
@@ -999,6 +1037,7 @@ impl World {
                 "array" => all(&args[..1]),
                 "option" | "result" | "box" | "vec" | "slice" | "one_of" => all(args),
                 _ if is_number(ty) => !float || bound == "show",
+                _ if bound == "show" && self.implemented(ty, bound, generics) => true,
                 _ => match self.types.get(name) {
                     Some(TypeInfo { shape: ShapeTy::Id, .. }) => bound != "show",
                     Some(info) => info.derives.iter().any(|d| d == bound) && all(args),
@@ -1009,9 +1048,45 @@ impl World {
                 // A call through a table takes its frame from the heap.
                 let boxes = |s: &Rc<Sig>| ["suspend", "alloc"].map(|e| s.needs.iter().any(|n| n == e)) == [true, false];
                 let built = name == "dyn" && args[0].is(interface) && !self.interfaces[interface].iter().any(boxes);
-                built || self.impls.iter().zip(&self.targets).any(|(i, (of, target))| i.0 == interface && i.1 == name && self.is_a(ty, target, of, generics))
+                built || self.implemented(ty, interface, generics)
             }
         }
+    }
+
+    fn implemented(&self, ty: &Ty, interface: &str, generics: &[Generic]) -> bool {
+        self.impls.iter().zip(&self.targets).any(|(i, (of, target))| i.0 == interface && ty.is(&i.1) && self.is_a(ty, target, of, generics))
+    }
+
+    /// Whether the program says itself how a `ty` looks.
+    pub fn shows_itself(&self, ty: &Ty) -> bool {
+        self.impls.iter().any(|i| i.0 == "show" && ty.is(&i.1))
+    }
+
+    /// The types in the text of a `ty` that show themselves, and its type parameters, which may stand for such a type.
+    /// What is in one of them is its own affair.
+    pub fn shown(&self, ty: &Ty) -> Vec<Ty> {
+        let (mut todo, mut seen, mut out) = (vec![ty.clone()], Vec::new(), Vec::new());
+        if !self.impls.iter().any(|i| i.0 == "show") {
+            return out;
+        }
+        while let Some(ty) = todo.pop() {
+            let Ty::Named(name, args) = &ty else {
+                out.extend(matches!(ty, Ty::Param(_)).then_some(ty));
+                continue;
+            };
+            if self.shows_itself(&ty) {
+                out.push(ty);
+                continue;
+            }
+            todo.extend(args.iter().cloned());
+            // By name, since a type may hold ever larger ones of its own kind. Whatever differs in those is an argument.
+            if !seen.contains(name) {
+                seen.push(name.clone());
+                todo.extend(self.fields(&ty).into_iter().flatten().map(|f| f.1));
+                todo.extend(self.variants(&ty).into_iter().flat_map(|v| v.3));
+            }
+        }
+        out
     }
 
     /// Whether `ty` is `target` with something allowed in place of each parameter in `of`.
