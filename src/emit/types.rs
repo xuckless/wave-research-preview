@@ -519,6 +519,10 @@ impl<'a> Emit<'a> {
         match self.shape(ty) {
             Shape::Text if ty.is("str") => "return str_eq(*x, *y);".into(),
             Shape::Text => "return str_eq(str_of(*x), str_of(*y));".into(),
+            // Where equal means the same bytes, the system's search looks at many at once.
+            Shape::List(elem, _) if elem.is("bool") || library::whole_number(&elem).is_some() => {
+                "return x->len == y->len && (!x->len || memcmp(x->data, y->data, (size_t)x->len * sizeof *x->data) == 0);".into()
+            }
             Shape::List(elem, _) => format!("if (x->len != y->len) return false; {}", list(self, &elem, "data", "x->len")),
             Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
             Shape::Struct(fields) => format!("return {};", all(fields.iter().map(|(n, t)| self.eq_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect())),

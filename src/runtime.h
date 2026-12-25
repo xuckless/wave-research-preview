@@ -805,6 +805,16 @@ static inline uint64_t hash_text(uint64_t h, str s) {
     (over).left.data += (piece).len, \
     (over).left.len -= (piece).len, true))
 
+/// Counts what is SAME, which looks at place AT, in numbers no wider than an element: then a vector holds as many of one
+/// as of the other. No block has more places than the smallest of them can count.
+#define WAVE_COUNT(T, TOTAL, LIST, SAME, AT) \
+  for (int64_t AT = 0; AT < (LIST).len;) { \
+    int64_t most = sizeof(T) == 1 ? 128 : 4096, end = (LIST).len - AT < most ? (LIST).len : AT + most; \
+    __typeof__(_Generic((char (*)[sizeof(T)])0, char (*)[1]: (uint8_t)0, char (*)[2]: (uint16_t)0, char (*)[4]: (uint32_t)0, default: (uint64_t)0)) some = 0; \
+    for (; AT < end; AT++) some += SAME; \
+    TOTAL += some; \
+  }
+
 /// Finds the runs that are there, makes short ones longer, and merges neighbours in the order of powersort, so that what
 /// is merged is of like size. `sorted_by` in the interpreter makes the same comparisons in the same order, since `less`
 /// may be seen making them. A `less` that contradicts itself gives some order, but every element stays once: a merge

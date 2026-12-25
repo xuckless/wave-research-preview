@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
     ("slice", "swap", Any, "WAVE_SWAP($T, $0, $1, $2, $at)"),
     ("slice", "sort", Any, "$sort($0.data, $0.len, 0, $depth)"),
     ("slice", "sort_by", Any, "$sort($0.data, $0.len, $1, $depth)"),
-    ("slice", "count", Any, "for (int64_t $t = 0; $t < $0.len; $t++) $r += $eq(&$0.data[$t], $p1);"),
+    ("slice", "count", Any, "WAVE_COUNT($T, $r, $0, $eq(&$0.data[$t], $p1), $t)"),
     ("slice", "sum", Whole, "total_$N(0, $0.data, $0.len, $at)"),
     ("slice", "sum", Fraction, "sum_$N($0.data, $0.len)"),
     ("slice", "dot", Whole, "same_len($0.len, $1.len, $at); for (int64_t $t = 0; $t < $0.len; $t++) $r = add_$N($r, mul_$N($0.data[$t], $1.data[$t], $at), $at);"),
@@ -435,7 +435,7 @@ impl Emit<'_> {
 }
 
 /// For a whole number of at most eight bytes, the type without a sign and what turns its order into that type's.
-fn whole_number(ty: &Ty) -> Option<(&'static str, &'static str)> {
+pub(super) fn whole_number(ty: &Ty) -> Option<(&'static str, &'static str)> {
     const ROWS: [(&str, &str, &str); 8] = [
         ("i8", "uint8_t", "INT8_MIN"), ("i16", "uint16_t", "INT16_MIN"), ("i32", "uint32_t", "INT32_MIN"), ("i64", "uint64_t", "INT64_MIN"),
         ("u8", "uint8_t", "0"), ("u16", "uint16_t", "0"), ("u32", "uint32_t", "0"), ("u64", "uint64_t", "0"),
