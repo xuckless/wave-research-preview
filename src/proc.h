@@ -299,7 +299,8 @@ static bool wave_child_heard(wave_child *c) {
   return true;
 #else
   close(c->process);
-  c->process = (int)syscall(SYS_pidfd_open, c->pid, 0);
+  // Another thread may take that place at this very moment. The child runs already, so this waits until a file is free again.
+  for (int tries = 0; (c->process = (int)syscall(SYS_pidfd_open, c->pid, 0)) < 0 && (errno == EMFILE || errno == ENFILE) && tries < 1000; tries++) usleep(1000);
   return c->process >= 0 && wave_watches(c, c->process, false);
 #endif
 }
@@ -340,11 +341,9 @@ static void wave_child_spawn(void *p) {
   }
   c->in = near[0], c->out[0] = near[1], c->out[1] = near[2];
   if (!code && !wave_child_watch(c)) code = errno;
-  if (!code) {
-    code = wave_child_spawn_with(c, path, folder, args, vars, theirs);
-    if (!code && !wave_child_heard(c)) code = errno, kill(c->pid, SIGKILL), wave_child_collect(c);
-  }
+  if (!code) code = wave_child_spawn_with(c, path, folder, args, vars, theirs);
   for (int i = 0; i < 3; i++) if (theirs[i] >= 0) close(theirs[i]);
+  if (!code && !wave_child_heard(c)) code = errno, kill(c->pid, SIGKILL), wave_child_collect(c);
   free(path), free(args);
   if (code) wave_child_deaf(c);
   c->error = code;
