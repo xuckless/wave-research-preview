@@ -67,6 +67,11 @@ static void note_taken(task *t, const node *s, int *item) {
   note(t, s->id, text);
   wave_free(item);
 }
+/// A task whose frame begins as zero.
+static void *spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) {
+  void *frame = wave_spawn(t, n, run, at);
+  return n->room ? memset(frame, 0, n->room) : frame;
+}
 /// Statements that need no wait. The rest are written once for each lowering.
 static void at_once(task *t, captures *c, const node *s) {
   world *w = c->w;
@@ -78,7 +83,7 @@ static void at_once(task *t, captures *c, const node *s) {
 }
 static captures *start_task(task *t, captures *c, const node *s, step (*run)(task *, void *)) {
   if (c->w->count++ >= MOST_TASKS) return NULL;
-  captures *k = wave_spawn(t, c->around[c->depth - 1 - s->a], run, place(s));
+  captures *k = spawn(t, c->around[c->depth - 1 - s->a], run, place(s));
   // Lexically, what is around the task is what is around the nursery it belongs to.
   *k = (captures){.w = c->w, .body = s->body, .depth = c->depth - s->a};
   memcpy(k->around, c->around, sizeof k->around);
@@ -297,15 +302,6 @@ static step task_as_machine(task *t, void *frame) {
     }
   }
 }
-/// The second driver. It is all that this lowering needs besides what tasks.h has for both.
-static void drive(task *t) {
-  for (task *root = t;; t = wave_next(root->x)) {
-    if (t->run(t, t->frame) == PAUSED) continue;
-    if (t == root) return;
-    wave_ended(t);
-  }
-}
-
 // ---- running them
 
 typedef struct { uint64_t seed; int caps[CHANNELS]; node *body; } program;
@@ -320,7 +316,7 @@ static void run_program(const program *p, bool machines) {
   m->c = (captures){.w = w, .body = p->body};
   t->frame = m;
   for (int i = 0; i < CHANNELS; i++) w->channels[i] = wave_channel_new(t, p->caps[i], sizeof(int *), item_drop, NULL, &m->c.senders[i], 1);
-  if (machines) t->run = task_as_machine, drive(t);
+  if (machines) t->run = task_as_machine, wave_drive(t);
   else task_on_thread(t, m);
   for (int i = 0; i < CHANNELS; i++) if (!w->drained[i]) wave_receiver_drop(w->channels[i]);
   wave_tasks_close(&w->x);
@@ -386,7 +382,7 @@ static void alone_many(task *t) {
   int64_t sum = 0;
   wave_nursery_open(t, &n, sizeof(counted), 1);
   for (int round = 0; round < 1000; round++) {
-    for (int i = 0; i < 100; i++) ((counted *)wave_spawn(t, &n, adds_one, 1))->sum = &sum;
+    for (int i = 0; i < 100; i++) ((counted *)spawn(t, &n, adds_one, 1))->sum = &sum;
     wave_wait w;
     wave_await(&w, wave_sleep(t, &w, 1, 1));
   }
@@ -420,7 +416,7 @@ static step growing(task *t, void *frame) {
   switch (f->at) {
     case 0:
       wave_nursery_open(t, &f->n, sizeof(counted) + sizeof(wave_wait), 1);
-      for (int i = 0; i < 20000; i++) *(counted *)wave_spawn(t, &f->n, machine_waits, 1) = (counted){.n = i, .sum = &f->sum, .signal = &f->go};
+      for (int i = 0; i < 20000; i++) *(counted *)spawn(t, &f->n, machine_waits, 1) = (counted){.n = i, .sum = &f->sum, .signal = &f->go};
       f->at = 1;
       if (wave_sleep(t, &f->w, 5, 1) == PAUSED) return PAUSED;
     case 1:
@@ -433,7 +429,7 @@ static step growing(task *t, void *frame) {
 static void alone_grows(task *t) {
   grows *f = calloc(1, sizeof *f);
   t->run = growing, t->frame = f;
-  drive(t);
+  wave_drive(t);
   CHECK(f->sum == (int64_t)20000 * 19999 / 2);
   free(f);
 }
@@ -450,7 +446,7 @@ static void alone_clock(task *t) {
   nursery n;
   wave_nursery_open(t, &n, 0, 1);
   wave_within(&n, MS(10000));
-  for (int i = 0; i < 3; i++) wave_spawn(t, &n, sleeps, 1);
+  for (int i = 0; i < 3; i++) spawn(t, &n, sleeps, 1);
   join(t, &n);
   uint64_t took = wave_now(t->x) - before;
   CHECK(n.end == OPEN && took >= (uint64_t)MS(20));
@@ -627,7 +623,7 @@ static step bench_main(task *t, void *frame) {
   if (f->what == SPAWN || f->what == SPAWN_WAITS) {
     wave_nursery_open(t, &f->nursery, sizeof(worker), 1);
     for (; f->n > 0; f->n -= f->batch) {
-      for (int i = 0; i < f->batch; i++) wave_spawn(t, &f->nursery, f->what == SPAWN ? ends : f->machines ? pauses_m : pauses, 1);
+      for (int i = 0; i < f->batch; i++) spawn(t, &f->nursery, f->what == SPAWN ? ends : f->machines ? pauses_m : pauses, 1);
       f->at = 1;
       if (f->machines) { if (wave_sleep(t, &f->w, 9, 1) == PAUSED) return PAUSED; }
       else wave_await(&f->w, wave_sleep(t, &f->w, 9, 1));
@@ -663,7 +659,7 @@ static int run_cost(int count, char **args) {
         bench f = {.what = rows[i].what, .batch = rows[i].batch, .n = n, .machines = machines};
         t->run = bench_main, t->frame = &f;
         double before = seconds();
-        if (machines) drive(t); else bench_main(t, &f);
+        if (machines) wave_drive(t); else bench_main(t, &f);
         took[k] = (seconds() - before) / (double)n * 1e9;
         wave_tasks_close(&x);
       }
