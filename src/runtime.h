@@ -28,6 +28,7 @@
 // Not with C that the program calls: glibc would tell it the limits of the first stack.
 #if defined(__GLIBC__) && !defined(WAVE_CALLS_C) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
 #define WAVE_SWITCHES_STACK
+#include <malloc.h>
 #include <ucontext.h>
 #endif
 
@@ -1287,6 +1288,8 @@ static int wave_main(const char *file, int count, char **args, int (*run)(int, c
   wave_start.count = count, wave_start.args = args, wave_start.run = run;
 #ifdef WAVE_SWITCHES_STACK
   // Once there was a second thread, glibc locks its heap for many calls of `malloc` and `free`, which doubles their time.
+  // glibc gives the end of its heap back at once and asks for it again, and each page is cleared anew. It may keep this much.
+  mallopt(M_TOP_PAD, 64 << 20);
   static ucontext_t here, there;
   bool failed = getcontext(&there);
   there.uc_stack = (stack_t){.ss_sp = stack + GUARD, .ss_size = size - GUARD}, there.uc_link = &here;
