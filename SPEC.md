@@ -1019,7 +1019,7 @@ wave cc --target linux-arm64 main.c -o app
 | An unused import is an error, imports have no cycles, and a compiler reads only the direct import's summary. Go's authors call the last one [the biggest reason](https://go.dev/talks/2012/splash.article) it compiles faster than C++ | Same. The summary holds signatures and specs. `check` offers the fix for an unused import |
 | The project names its toolchain version, and [builds can be reproduced exactly](https://go.dev/blog/rebuild) | Same, including the Clang version |
 | A recorded profile guides the optimiser, for [2 to 14%](https://go.dev/doc/pgo) | `wave build --profile`, using Clang's own support |
-| Has its own backend, which compiles quickly | Not copied. Clang gives faster programs and slower release builds |
+| Has its own backend, which compiles quickly | Not copied for release builds: Clang gives faster programs and takes longer. For development builds it is open |
 | Calls C through cgo, which costs 24 ns a call here and is [off by default when cross-compiling](https://pkg.go.dev/cmd/cgo) | Not copied. Direct calls, and one Clang for every target |
 
 ### Compile-time evaluation
@@ -1399,6 +1399,12 @@ Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/lib
 - **Cancelling** calls the operation back and waits for its one answer: cancelled, or what happened. An echo server written by hand in C did this on macOS, clean under the address, undefined-behaviour and thread sanitizers (`experiments/async`).
 - **Linux older than 6.10** gets epoll, which by libratev's own text keeps the same contract. Nothing here has been tried on Linux or Windows.
 
+### The compiler in its own language
+
+- **It writes C, as today.** Clang comes with `wave` anyway, for `wave cc`. Skipping the C would save little: Clang's `-O3` took 537 ms for the C of `examples/jq.wave`, and 497 ms for the same program handed over as LLVM IR.
+- **It can be shipped as C.** Whoever has a C compiler can then build `wave` without having it already.
+- **The Clang that ships passes every test here.** The step that Apple's Clang 21 gets wrong can then be switched on again.
+
 ### Order inside the real programs
 
 The JSON tool comes first because it needs only text, enums and stores. A text processor in the style of `awk` is next, for the same reason. Search, file finding and disk usage wait for 0.3, since they need every core. Each is compared with the fastest existing tool, not only with the best known one, on published inputs, with its losses shown.
@@ -1445,6 +1451,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | How does a function say that what it is given never pauses? | It is so unless `needs` says `await f`. Assuming the worst put 43 marks on the JSON tool, for callbacks that never pause |
 | Are arenas needed? | Not as a feature. `store` is an arena that is freed at once and has no escape problem. Reconsider only if profiling shows temporary strings dominate |
 | Is generated C too slow to compile? | Not if units are chunked. One file per definition is. `check` never runs the C compiler |
+| Does development need a backend of its own, beside C? | Time an unoptimised rebuild of the compiler in 0.9. If it takes over a second with the work split across cores and only the changed parts compiled, prototype one for ARM64 |
 | How large do task frames get? | Bounded by the overlay rule and reported per function. By hand, a session of the echo server with a deadline and a `defer` takes 360 bytes, and a task adds 64. What the compiler reaches is not known yet |
 | Do the tasks of a nursery run on several cores? | No. Only `par for` does, and `await par for` when its body waits |
 | Does the language need Zig's `comptime`? | Only constant calls. Types computed by code would break checking each body once |
