@@ -1060,6 +1060,13 @@ def with_union(p):
                 e[2] = fn_type(a[1], a[4], {*a[5], *b[5]}, {*a[6], *b[6]})
 
 
+def without_plain(p):
+    """No pattern of an enum without type parameters. What it stood on goes too, unless that has a pattern of another enum."""
+    for e in walk(p):
+        if e[0] == "catch" and e[2] >= 20 and all(x[2] >= 20 for x in walk({"fns": [{"body": e[1]}]}) if x[0] in ("catch", "only")):
+            e[:] = ["bind", e[3], None, ["num", 0], ["ite", ["num", 1], e[4], e[5]]]
+
+
 # What only the core refuses: once the program says it in the way of the core, all rules accept it.
 LOOSER = [
     ("a clause names a variable that the function is lent, whose type says all it does", without_lent),
@@ -1069,6 +1076,10 @@ LOOSER = [
 ]
 
 
+# Only where that rule alone refuses.
+PLAIN = ("a pattern of an enum without type parameters, beside an error that is a type parameter", without_plain)
+
+
 def known(p, judge, refused, off, end, errors):
     """The rows that explain why the two differ, or none."""
     if not refused:
@@ -1076,9 +1087,7 @@ def known(p, judge, refused, off, end, errors):
         return set(rows) if None not in rows else set()
     if end in ("lies", "stuck"):
         return set()
-    if off == ["openTag"] and all(e[2] >= 20 for e in walk(p) if e[0] in ("catch", "only")):
-        return {"a pattern of an enum without type parameters, beside an error that is a type parameter"}
-    for why, change in LOOSER:
+    for why, change in LOOSER + [PLAIN] * (off == ["openTag"]):
         q = copy.deepcopy(p)
         change(q)
         if q != p and judge(q)[0]:
