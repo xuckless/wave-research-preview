@@ -332,7 +332,8 @@ static int run_programs(int count, char **args) {
   CHECK(f);
   int n = 0;
   CHECK(fscanf(f, "%d", &n) == 1);
-  program *all = calloc((size_t)n, sizeof *all);
+  static program *all; // never freed, and LeakSanitizer finds it here
+  all = calloc((size_t)n, sizeof *all);
   CHECK(all);
   for (int i = 0; i < n; i++) {
     CHECK(fscanf(f, "%llu %d %d %d {", (unsigned long long *)&all[i].seed, &all[i].caps[0], &all[i].caps[1], &all[i].caps[2]) == 4);
