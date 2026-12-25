@@ -1,0 +1,4 @@
+// E0110 a constant that holds a function promises what it does, as any other place
+const grows: fnptr(i64) -> i64 needs { alloc } = slow
+const calm: fnptr(i64) -> i64 needs {} = grows
+fn slow(x: i64) -> i64 needs { alloc } { len("{x}") }

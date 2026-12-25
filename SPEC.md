@@ -1086,7 +1086,7 @@ const crc_table: array[u32, 256] = make_crc_table()
 
 - The interpreter runs the call during `check`, with limits on steps, stack and result size. The value is stored in the program, so nothing runs before `main`.
 - A trap, a broken contract, an unhandled failure or a reached limit is a compile error at the constant.
-- The result may hold no heap memory, reference, function, linear value or shared type.
+- The result may hold no heap memory, reference, `fn`, linear value or shared type. A `fnptr` may be in it, since it holds nothing but which function it is, so a table of commands or routes can be a constant.
 - A constant may use other constants, but not in a cycle.
 - The code cannot ask which target it is built for, so a constant has the same value everywhere. It also cannot read a file.
 

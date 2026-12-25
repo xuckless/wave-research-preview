@@ -521,6 +521,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
     ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
+    ("tests/run/routes", &[], "ok(/all: /all /none)\nerr(refused)\nno route\nok(home)\n", 0),
     ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
     ("tests/run/blocks", &["0"], "<\n(\ns\n0\n)\n,\n>\nd\n000a\n", 0),
     ("tests/run/blocks", &["1"], "<\n(\ns\n0\n)\n,\n>\nr\n<\n(\ns\n1\n)\n,\n>\nr\nd\n[a, b] 2\n", 0),

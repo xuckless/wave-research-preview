@@ -1,0 +1,4 @@
+// E0503 also inside of something else
+type job = struct { name: string, run: fnptr(i64) -> i64 needs {} }
+const jobs: array[job, 1] = [job(name: "slow", run: slow)]
+fn slow(x: i64) -> i64 needs { alloc } { len("{x}") }

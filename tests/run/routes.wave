@@ -1,0 +1,36 @@
+// A constant may hold a `fnptr`, also one whose function uses the constant.
+import term
+
+type refused = enum { refused } derives eq, show
+type route = struct { path: string, run: fnptr(str) -> string fails refused needs { alloc } }
+
+const routes: array[route, 2] = [route(path: "/all", run: all_of_them), route(path: "/none", run: nothing)]
+const first: option[fnptr(str) -> string fails refused needs { alloc }] = some(nothing)
+
+fn all_of_them(asked: str) -> string fails refused needs { alloc } {
+    var out = "{asked}:"
+    for r in routes { append(mut out, " {r.path}") }
+    out
+}
+
+fn nothing(asked: str) -> string fails refused needs { alloc } {
+    if asked == "/" { return "home" }
+    fail refused
+}
+
+fn answer(asked: str) -> string needs { alloc } {
+    for r in routes {
+        if r.path != asked { continue }
+        let run = r.run
+        return "{catch run(asked)}"
+    }
+    "no route"
+}
+
+pub fn main() needs { io.term, alloc } {
+    for asked in ["/all", "/none", "/"] { term.print(answer(asked)) }
+    match first {
+        some(run) => { term.print("{catch run("/")}") },
+        none => { term.print("none") },
+    }
+}

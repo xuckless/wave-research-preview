@@ -1,0 +1,3 @@
+// E0122 or in an option, and one that fails
+const maybe: option[fnptr(i64) -> i64 needs {}] = some(broken)
+fn broken(x: i64) -> i64 fails string needs {} { fail "no" }

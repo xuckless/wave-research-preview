@@ -107,15 +107,13 @@ impl<'a> Emit<'a> {
                 format!("(&{name})")
             }
             ExKind::Closure { captures, params, body, .. } => self.closure(captures, params, body, want),
-            ExKind::FnName(name) => match (self.fns.get(&("", name.as_str())), want) {
-                (Some(f), Ty::Fn(to)) => {
-                    let lends = std::mem::take(&mut self.lends);
-                    let (name, from) = self.instance(f, &[], &[], self.clause, false);
-                    let thunk = self.bridge(&from, "", Bridged::Name(name, None), to);
-                    self.function_value(want, &thunk, "0", lends)
+            ExKind::FnName(name) => {
+                let lends = std::mem::take(&mut self.lends);
+                match self.named(name, want) {
+                    Some(code) => self.function_value(want, &code, "0", lends),
+                    None => self.refuse(e.at, format!("the C function `{name}` as a value")),
                 }
-                _ => self.refuse(e.at, format!("the C function `{name}` as a value")),
-            },
+            }
             _ => {
                 let got = self.raw(e, how);
                 self.coerce(got, want, how)
@@ -1063,6 +1061,13 @@ impl<'a> Emit<'a> {
         self.function_value(want, &format!("&code${name}"), &env, true)
     }
 
+    /// The code of the function `name` as a value of the type `want`, unless it is written in C.
+    fn named(&mut self, name: &str, want: &Ty) -> Option<String> {
+        let (Some(f), Ty::Fn(to)) = (self.fns.get(&("", name)), want) else { return None };
+        let (name, from) = self.instance(f, &[], &[], self.clause, false);
+        Some(self.bridge(&from, "", Bridged::Name(name, None), to))
+    }
+
     /// A value of the function type `want`. For one that waits, whoever makes it lends the room for the frame of one call.
     fn function_value(&mut self, want: &Ty, code: &str, env: &str, lends: bool) -> String {
         let c = self.c(want);
@@ -1699,8 +1704,12 @@ impl<'a> Emit<'a> {
         if !self.consts.contains_key(name) {
             let ty = self.plain(&self.w.consts[name]);
             let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name);
+            // Whoever uses it first, a function in it keeps its contracts.
+            let (clause, bare) = (std::mem::take(&mut self.clause), std::mem::take(&mut self.bare));
+            let known = known.map(|v| self.data_of(&v, &ty));
+            (self.clause, self.bare) = (clause, bare);
             let known = match known {
-                Ok(v) => match self.data_of(&v, &ty) {
+                Ok(data) => match data {
                     Some(data) if self.by_pointer(&ty, false) => {
                         let (var, c) = (self.name(name), self.c(&ty));
                         self.data.push_str(&format!("static {c} {var} = {data};\n"));
@@ -1763,8 +1772,9 @@ impl<'a> Emit<'a> {
                 let parts = types.iter().zip(vs).map(|(t, v)| self.data_of(v, &self.plain(t))).collect::<Option<Vec<_>>>()?;
                 Some(if parts.is_empty() { format!("{{.tag = {i}}}") } else { format!("{{.tag = {i}, .as.v{i} = {{{}}}}}", parts.join(", ")) })
             }
+            Value::Fn(name) => self.named(name, ty).filter(|_| matches!(ty, Ty::Fn(f) if f.pointer)),
             Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::End(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
-            | Value::Nothing | Value::Fn(_) | Value::Closure(..) => None,
+            | Value::Nothing | Value::Closure(..) => None,
         }
     }
 }

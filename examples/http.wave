@@ -62,9 +62,7 @@ fn plain(s: status, text: str) -> reply needs { alloc } {
 
 type route = struct { method: string, path: string, run: fnptr(request) -> reply needs { alloc } }
 
-fn routes() -> array[route, 2] needs {} {
-    [route(method: "GET", path: "/", run: hello), route(method: "POST", path: "/echo", run: echo)]
-}
+const routes: array[route, 2] = [route(method: "GET", path: "/", run: hello), route(method: "POST", path: "/echo", run: echo)]
 
 fn hello(_r: request) -> reply needs { alloc } { plain(fine, "Hello, World!") }
 
@@ -74,7 +72,7 @@ fn answer(r: request) -> reply needs { alloc } {
     // A HEAD asks for what a GET would get. `written` leaves the body out.
     let method = if r.method == "HEAD" { "GET" } else { copy r.method }
     var others: vec[string] = vec.new()
-    for x in routes() {
+    for x in routes {
         if x.path != r.path { continue }
         if x.method == method {
             let run = x.run
