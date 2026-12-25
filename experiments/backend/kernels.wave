@@ -1,4 +1,5 @@
-// Kernels that Wave 0.1 can write. `kernels.c` does the same by hand and `run.py` times both.
+// `kernels.c` does the same by hand and `run.py` times both.
+import math
 import term
 
 type node_id = id
@@ -211,6 +212,210 @@ fn formula(n: i64) -> string needs { alloc } {
     move s
 }
 
+fn small(n: i64, seed: i64) -> vec[i32] needs { alloc } {
+    var v = vec.new[i32]()
+    var x = seed
+    for i in 0..n {
+        x = next(x)
+        push(mut v, i32(x % 1000000))
+    }
+    move v
+}
+
+fn add_arrays(c: mut slice[i32], a: slice[i32], b: slice[i32]) needs {} {
+    for i in 0..len(c) { c[i] = a[i] + b[i] }
+}
+
+fn letters(n: i64) -> vec[u8] needs { alloc } {
+    var v = vec.new[u8]()
+    var x = 9
+    for i in 0..n {
+        x = next(x)
+        push(mut v, u8(x / 65536 % 64))
+    }
+    move v
+}
+
+fn count_loop(v: slice[u8], x: u8) -> i64 needs {} {
+    var n = 0
+    for c in v {
+        if c == x { n += 1 }
+    }
+    n
+}
+
+fn squares(n: i64, by: f64) -> vec[f64] needs { alloc } {
+    var v = vec.new[f64]()
+    var x = 3
+    for i in 0..n * n {
+        x = next(x)
+        push(mut v, f64(x % 100) / by)
+    }
+    move v
+}
+
+fn multiply(c: mut slice[f64], a: slice[f64], b: slice[f64], n: i64) needs {} {
+    for i in 0..n * n { c[i] = 0.0 }
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n { c[i * n + j] += x * b[k * n + j] }
+        }
+    }
+}
+
+fn sieve(composite: mut slice[bool]) -> i64 needs {} {
+    let n = len(composite)
+    for i in 0..n { composite[i] = false }
+    var found = 0
+    var i = 2
+    while i < n {
+        if not composite[i] {
+            found += 1
+            var j = i * i
+            while j < n {
+                composite[j] = true
+                j += i
+            }
+        }
+        i += 1
+    }
+    found
+}
+
+fn sift(v: mut slice[i64], start: i64, end: i64) needs {} {
+    var at = start
+    while true {
+        var kid = 2 * at + 1
+        if kid >= end { break }
+        if kid + 1 < end and v[kid] < v[kid + 1] { kid += 1 }
+        if v[at] >= v[kid] { break }
+        swap(mut v, at, kid)
+        at = kid
+    }
+}
+
+fn heapsort(v: mut slice[i64]) needs {} {
+    let n = len(v)
+    for i in 0..n / 2 { sift(mut v, n / 2 - 1 - i, n) }
+    for i in 0..n - 1 {
+        let end = n - 1 - i
+        swap(mut v, 0, end)
+        sift(mut v, 0, end)
+    }
+}
+
+type body = copy struct { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64 }
+
+fn planet(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64) -> body needs {} {
+    body(x: x, y: y, z: z, vx: vx, vy: vy, vz: vz, mass: mass)
+}
+
+fn planets() -> vec[body] needs { alloc } {
+    var v = vec.new[body]()
+    push(mut v, planet(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 39.0))
+    push(mut v, planet(4.8, -1.1, -0.1, 0.6, 2.8, -0.02, 0.03))
+    push(mut v, planet(8.3, 4.1, -0.4, -1.0, 1.8, 0.008, 0.01))
+    push(mut v, planet(12.0, -15.0, -0.2, 1.0, 0.8, -0.01, 0.001))
+    push(mut v, planet(15.0, -25.0, 0.17, 0.9, 0.5, -0.03, 0.002))
+    move v
+}
+
+fn advance(sky: mut slice[body], steps: i64) needs {} {
+    let n = len(sky)
+    for step in 0..steps {
+        for i in 0..n {
+            for j in i + 1..n {
+                with mut p, mut q = pair(mut sky, i, j) {
+                    let dx = p.x - q.x
+                    let dy = p.y - q.y
+                    let dz = p.z - q.z
+                    let d = dx * dx + dy * dy + dz * dz
+                    let g = 0.01 / (d * math.sqrt(d))
+                    p.vx -= dx * q.mass * g
+                    p.vy -= dy * q.mass * g
+                    p.vz -= dz * q.mass * g
+                    q.vx += dx * p.mass * g
+                    q.vy += dy * p.mass * g
+                    q.vz += dz * p.mass * g
+                }
+            }
+        }
+        for mut p in sky {
+            p.x += 0.01 * p.vx
+            p.y += 0.01 * p.vy
+            p.z += 0.01 * p.vz
+        }
+    }
+}
+
+// How often each key comes, over four passes.
+fn tally_numbers(keys: slice[i64]) -> i64 needs { alloc } {
+    var counts = map.new[i64, i64]()
+    var total = 0
+    for pass in 0..4 {
+        for k in keys {
+            with mut n = entry(mut counts, k, 0) {
+                n += 1
+                total += n
+            }
+        }
+    }
+    total
+}
+
+type tree = enum { leaf, branch(box[tree], box[tree]) }
+
+fn grow(depth: i64) -> tree needs { alloc } {
+    if depth == 0 { leaf } else { branch(box(grow(depth - 1)), box(grow(depth - 1))) }
+}
+
+fn nodes(t: tree) -> i64 needs {} {
+    match t {
+        leaf => 1,
+        branch(a, b) => 1 + nodes(a) + nodes(b),
+    }
+}
+
+type twig_id = id
+type twig = copy enum { tip, fork(twig_id, twig_id) }
+
+fn grow_in(s: mut store[twig_id, twig], depth: i64) -> twig_id needs { alloc } {
+    if depth == 0 { return add(mut s, tip) }
+    let a = grow_in(mut s, depth - 1)
+    let b = grow_in(mut s, depth - 1)
+    add(mut s, fork(a, b))
+}
+
+fn count_in(s: store[twig_id, twig], at: twig_id) -> i64 needs {} {
+    match s[at] {
+        tip => 1,
+        fork(a, b) => 1 + count_in(s, a) + count_in(s, b),
+    }
+}
+
+// Lines such as a report has.
+fn report(n: i64) -> string needs { alloc } {
+    var out = ""
+    for i in 0..n { append(mut out, "row {i}: {i * 7} of {n}\r\n") }
+    move out
+}
+
+// The same, a piece at a time.
+fn report_in_pieces(n: i64) -> string needs { alloc } {
+    var out = ""
+    for i in 0..n {
+        append(mut out, "row ")
+        append(mut out, "{i}")
+        append(mut out, ": ")
+        append(mut out, "{i * 7}")
+        append(mut out, " of ")
+        append(mut out, "{n}")
+        append(mut out, "\r\n")
+    }
+    move out
+}
+
 fn main(args: vec[string]) needs { alloc, io.term } {
     let rounds = with r = parse_i64(args[2]) { match r { some(n) => n, none => 1 } }
     let kernel = copy args[1]
@@ -245,6 +450,64 @@ fn main(args: vec[string]) needs { alloc, io.term } {
     } else if kernel == "calc" {
         let s = formula(5000)
         for i in 0..rounds { whole += calculate(s) catch e { -1 } }
+    } else if kernel == "add" {
+        var a = small(16384, 1)
+        let b = small(16384, 2)
+        var c = small(16384, 3)
+        for i in 0..rounds {
+            a[i % 16384] = i32(i % 1000)
+            add_arrays(mut c, a, b)
+            whole = whole ^ i64(c[i % 16384])
+        }
+    } else if kernel == "count" or kernel == "count_library" {
+        var v = letters(1000000)
+        for i in 0..rounds {
+            v[i] = 7
+            whole += if kernel == "count" { count_loop(v, 7) } else { count(v, 7) }
+        }
+    } else if kernel == "matrix" {
+        var a = squares(256, 9.0)
+        let b = squares(256, 11.0)
+        var c = squares(256, 1.0)
+        for i in 0..rounds {
+            a[i] = f64(i)
+            multiply(mut c, a, b, 256)
+            part += c[i]
+        }
+    } else if kernel == "text" or kernel == "text_pieces" {
+        for i in 0..rounds {
+            let made = if kernel == "text" { report(100000) } else { report_in_pieces(100000) }
+            whole += len(made) + i64(made[i])
+        }
+    } else if kernel == "sieve" {
+        var v = vec.new[bool]()
+        for i in 0..5000000 { push(mut v, false) }
+        for i in 0..rounds { whole += sieve(mut v) }
+    } else if kernel == "heap" {
+        let v = numbers(300000)
+        for i in 0..rounds {
+            var w = copy v
+            heapsort(mut w)
+            whole = whole ^ w[i]
+        }
+    } else if kernel == "nbody" {
+        var v = planets()
+        advance(mut v, rounds)
+        part = v[0].x
+    } else if kernel == "map" {
+        let keys = numbers(1000000)
+        for i in 0..rounds { whole += tally_numbers(keys) }
+    } else if kernel == "tree" {
+        for i in 0..rounds {
+            let t = grow(16)
+            whole += nodes(t)
+        }
+    } else if kernel == "store" {
+        for i in 0..rounds {
+            var s = store.new[twig_id, twig]()
+            let root = grow_in(mut s, 16)
+            whole += count_in(s, root)
+        }
     }
     term.print("{whole} {part}")
 }

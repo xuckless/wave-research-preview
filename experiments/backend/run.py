@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Times each kernel as a whole process: Wave through `wave build`, and C with the same Clang flags. Nine runs of each in
-turn, median. `alone` leaves out what the same program takes for no rounds, which is to make the numbers or the text, and
-stands with the middle half of its nine ratios.
+"""Times each kernel by the processor time of a whole process: Wave through `wave build`, and C with the same Clang flags.
+Nine runs of each in turn, median. `alone` leaves out what the same program takes for no rounds, which is to make the
+numbers or the text, and stands with the middle half of its nine ratios.
 
-    cargo build && python3 experiments/backend/run.py
+    cargo build && python3 experiments/backend/run.py [KERNEL...]
 """
-import statistics, subprocess, tempfile, time
+import os, statistics, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FLAGS = ["-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops"]
-# Kernel in Wave, the same in C, rounds
-ROWS = [("sum", "sum", 2000), ("sum_library", "sum", 2000), ("dot", "dot", 500), ("dot_library", "dot", 500),
-        ("sort", "sort", 5), ("sort", "qsort", 5), ("words", "words", 10), ("calc", "calc", 500)]
+TIMEOUT = 60
+# Kernel in Wave, the same in C, rounds. A `_library` row uses a library function where C has a loop.
+ROWS = [("sum", "sum", 2000), ("sum_library", "sum", 2000), ("add", "add", 40000), ("count", "count", 1000),
+        ("count_library", "count", 1000), ("dot", "dot", 500), ("dot_library", "dot", 500), ("matrix", "matrix", 50),
+        ("sieve", "sieve", 10), ("heap", "heap", 10), ("sort", "sort", 5), ("sort", "qsort", 5), ("nbody", "nbody", 1000000),
+        ("map", "map", 3), ("words", "words", 10), ("tree", "tree", 40), ("store", "store", 100), ("text", "text", 50),
+        ("text_pieces", "text", 50), ("calc", "calc", 500)]
 
 with tempfile.TemporaryDirectory() as folder:
     wave, c = f"{folder}/wave", f"{folder}/c"
@@ -20,15 +24,24 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["clang", *FLAGS, HERE / "kernels.c", "-o", c], check=True)
 
     def once(*command):
-        start = time.perf_counter()
-        out = subprocess.run(command, check=True, capture_output=True, text=True).stdout
-        return (time.perf_counter() - start) * 1000, [float(n) for n in out.split()]
+        # `ulimit` stops a run that hangs, and the shell gives way to the program.
+        run = subprocess.Popen(["sh", "-c", f'ulimit -t {TIMEOUT}; exec "$@"', "sh", *command], stdout=subprocess.PIPE, text=True)
+        out = run.stdout.read()
+        _, status, used = os.wait4(run.pid, 0)
+        run.returncode = os.waitstatus_to_exitcode(status)
+        if run.returncode:
+            sys.exit(f"{command} ended with {run.returncode}")
+        return (used.ru_utime + used.ru_stime) * 1000, [float(n) for n in out.split()]
 
-    print(f"{'Wave':12} {'C':6} {'rounds':>6} {'Wave ms':>9} {'C ms':>9} {'ratio':>6} {'alone':>6}  middle half")
+    print(f"load {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores")
+    print(f"{'Wave':13} {'C':6} {'rounds':>7} {'Wave ms':>9} {'C ms':>9} {'ratio':>6} {'alone':>6}  middle half")
     for ours, theirs, rounds in ROWS:
+        if sys.argv[1:] and ours not in sys.argv[1:]:
+            continue
         runs = [[once(program, kernel, str(n)) for program, kernel in ((wave, ours), (c, theirs)) for n in (rounds, 0)] for _ in range(9)]
         x, x0, y, y0 = (statistics.median(run[i][0] for run in runs) for i in range(4))
         low, _, high = statistics.quantiles(((a[0] - x0) / (b[0] - y0) for a, _, b, _ in runs), n=4)
         (whole, part), (c_whole, c_part) = runs[0][0][1], runs[0][2][1]
         same = whole == c_whole and abs(part - c_part) <= 1e-9 * abs(c_part)
-        print(f"{ours:12} {theirs:6} {rounds:6} {x:9.1f} {y:9.1f} {x / y:6.2f} {(x - x0) / (y - y0):6.2f}  {low:.2f} to {high:.2f}{'' if same else f'  results differ: {whole} {part} and {c_whole} {c_part}'}")
+        print(f"{ours:13} {theirs:6} {rounds:7} {x:9.1f} {y:9.1f} {x / y:6.2f} {(x - x0) / (y - y0):6.2f}  {low:.2f} to {high:.2f}{'' if same else f'  results differ: {whole} {part} and {c_whole} {c_part}'}", flush=True)
+    print(f"load {os.getloadavg()[0]:.1f}")
