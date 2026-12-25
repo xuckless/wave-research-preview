@@ -1,0 +1,61 @@
+// `append` copies a slice to the end of a `vec`, whatever is in it.
+
+type empty = struct { }
+type item = struct { name: string, parts: vec[i64] } derives eq, show
+
+fn list(xs: slice[i64]) -> vec[i64] needs { alloc } {
+    var v: vec[i64] = vec.new()
+    append(mut v, xs)
+    v
+}
+
+fn many(n: i64) -> vec[item] needs { alloc } {
+    var out: vec[item] = vec.new()
+    for i in 0..n { push(mut out, item(name: "number {i}", parts: list([i, i + 1]))) }
+    out
+}
+
+test "it grows, whatever length is added to whatever length" {
+    var got: vec[u8] = vec.new()
+    var want: vec[u8] = vec.new()
+    for n in 0..70 {
+        let more = repeat("abcdefg", n)
+        append(mut got, bytes(more)[0..n])
+        for b in bytes(more)[0..n] { push(mut want, b) }
+        assert got == want
+    }
+    assert len(got) == 70 * 69 / 2
+}
+
+test "far more than there is room for" {
+    var got: vec[u8] = vec.new()
+    append(mut got, bytes("a"))
+    append(mut got, bytes(repeat("b", 1000)))
+    assert got == bytes("a{repeat("b", 1000)}")
+}
+
+test "a part of another list, and nothing" {
+    var v = list([1, 2])
+    append(mut v, [3, 4, 5])
+    append(mut v, vec.new[i64]())
+    let w = copy v
+    append(mut v, w[1..3])
+    assert v == list([1, 2, 3, 4, 5, 2, 3])
+}
+
+test "what was copied belongs to the list that has it" {
+    let from = many(3)
+    var to = many(1)
+    append(mut to, from[1..3])
+    to[1].name = "changed"
+    push(mut to[2].parts, 9)
+    assert from == many(3)
+    assert "{to[1].name} {to[2].name} {to[2].parts}" == "changed number 2 [2, 3, 9]"
+}
+
+test "elements that take no room" {
+    var v: vec[empty] = vec.new()
+    append(mut v, [empty(), empty()])
+    append(mut v, [empty()])
+    assert len(v) == 3
+}

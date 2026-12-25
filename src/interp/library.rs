@@ -102,6 +102,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).push(x);
             Value::Unit
         }
+        ("vec", "append") => {
+            let more = cx.items(&args[1]).to_vec();
+            cx.spend(more.len(), at)?;
+            cx.whole_list(&place(0)).extend(more);
+            Value::Unit
+        }
         ("buf", "new") => match index_of(&args[0]) {
             n @ 0.. => Value::Buf(vec![], n as usize),
             n => return cx.trap(at, format!("a `buf` cannot hold {n} values")),

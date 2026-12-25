@@ -55,7 +55,7 @@ fn answer_once(server: mut listener, reply: str) -> string fails net_err needs {
     while not ends_with(unwrap_or(string.from_bytes(request), ""), "\r\n\r\n") {
         let some = try await net.read(mut c, 100)
         if len(some) == 0 { break }
-        for b in some { push(mut request, b) }
+        append(mut request, some)
     }
     try await net.write(mut c, bytes(reply))
     unwrap_or(string.from_bytes(request), "no text")

@@ -926,7 +926,7 @@ fn joined[t](a: slice[t], b: slice[t]) -> vec[t] needs { alloc }
     ensures len(result) == len(a) + len(b)
 {
     var out = copy a
-    for x in b { push(mut out, copy x) }
+    append(mut out, b)
     out
 }
 

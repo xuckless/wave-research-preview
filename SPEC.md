@@ -1208,7 +1208,7 @@ const usage: str = r##"usage: raw FILE
 | Module | Functions |
 |---|---|
 | `option`, `result` | `some`, `none`, `ok`, `err`, `is_some`, `unwrap_or` |
-| `vec`, `slice` | `len`, `push`, `pop`, `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count`; `join` puts a list of `string` together with a text between them. `same_bytes(a, b)` compares two `slice[u8]`, for secrets. In a compiled program its time depends on their lengths alone. The interpreter does not promise that |
+| `vec`, `slice` | `len`, `push`, `pop`, `append` (copies a slice behind what a `vec` holds), `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count`; `join` puts a list of `string` together with a text between them. `same_bytes(a, b)` compares two `slice[u8]`, for secrets. In a compiled program its time depends on their lengths alone. The interpreter does not promise that |
 | `map` | `insert`, `lookup`, `entry`, `remove`, `contains`, `len` |
 | `store`, `pool` | `add`, `len`; for `pool` also `remove`, `is_live`, `pair` |
 | `str`, `string` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number and `string.from_bytes` checks UTF-8. `find`, the two that parse and the two that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |

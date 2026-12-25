@@ -1,0 +1,2 @@
+// E0312 a list cannot grow by a part of itself while that is lent
+fn f(v: mut vec[i64]) needs { alloc } { append(mut v, v[0..1]) }

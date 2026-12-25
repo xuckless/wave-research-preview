@@ -94,7 +94,7 @@ fn written(r: reply, stays: bool, shows_body: bool) -> vec[u8] needs { alloc } {
     if not stays { append(mut head, "Connection: close\r\n") }
     append(mut head, "\r\n")
     var out: vec[u8] = copy bytes(head)
-    if shows_body { for b in r.body { push(mut out, b) } }
+    if shows_body { append(mut out, r.body) }
     out
 }
 
@@ -240,7 +240,7 @@ fn waiting(b: inbox) -> i64 needs {} { len(b.data) - b.at }
 // Waits for more. False when the client sends nothing any more.
 fn more(c: mut conn, b: mut inbox) -> bool fails net_err needs { suspend, alloc } {
     let new = try await net.read(mut c, 16384)
-    for x in new { push(mut b.data, x) }
+    append(mut b.data, new)
     len(new) > 0
 }
 

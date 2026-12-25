@@ -35,6 +35,8 @@ interface option {
 interface vec {
     fn new[t: any]() -> vec[t] needs { alloc }
     fn push[t: any](v: mut vec[t], x: move t) needs { alloc }
+    // Copies all of `more` behind what is there.
+    fn append[t](v: mut vec[t], more: slice[t]) needs { alloc }
     fn pop[t: any](v: mut vec[t]) -> t needs {}
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
     fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}

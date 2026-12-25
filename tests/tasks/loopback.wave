@@ -71,7 +71,7 @@ fn pieces(l: mut listener) fails net_err needs { suspend, io, alloc } {
             let some = try await net.read(mut c, 100)
             term.print("read {len(some)}")
             if len(some) == 0 { break }
-            for b in some { push(mut got, b) }
+            append(mut got, some)
         }
         assert got == bytes("{text}{text}")
     }

@@ -1,0 +1,2 @@
+// E0502 a list that grows takes memory
+fn f(v: mut vec[u8], more: slice[u8]) needs {} { append(mut v, more) }

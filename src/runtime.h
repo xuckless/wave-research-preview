@@ -128,13 +128,23 @@ static void wave_free(void *p) {
 #endif
   free(p);
 }
-/// Makes room for one more element.
-__attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) {
-  int64_t cap = v->cap ? v->cap * 2 : 4;
+/// Moves a list to where `cap` elements have room.
+static void wave_move(wave_list *v, int64_t cap, size_t size) {
   void *data = v->cap ? wave_check(realloc(v->data, wave_bytes(cap, size))) : wave_alloc(cap, size);
   if (!v->cap && v->len) memcpy(data, v->data, (size_t)v->len * size);
   v->data = data;
   v->cap = cap;
+}
+/// Makes room for one more element.
+__attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) { wave_move(v, v->cap ? v->cap * 2 : 4, size); }
+/// Puts the bytes of `count` elements behind those that are there. It grows as if they came one by one.
+static void wave_append(wave_list *v, const void *from, int64_t count, size_t size) {
+  if (!count) return;
+  int64_t cap = v->cap ? v->cap : 4;
+  while (cap - v->len < count) cap *= 2;
+  if (cap > v->cap) wave_move(v, cap, size);
+  memcpy((uint8_t *)v->data + (size_t)v->len * size, from, (size_t)count * size);
+  v->len += count;
 }
 
 /// Drops what owns nothing, where a function is asked for.

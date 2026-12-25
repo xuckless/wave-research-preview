@@ -68,6 +68,8 @@ const ROWS: &[Row] = &[
     ("option", "unwrap_or", Any, "if ($0.tag) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
     ("vec", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
     ("vec", "push", Any, "$V_push($0, $1)"),
+    // What the new ones own is copied where they lie by then.
+    ("vec", "append", Any, "int64_t $t = $0->len; wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); for (; $t < $0->len; $t++) $0->data[$t] = $copy(&$0->data[$t]); (void)$r;"),
     ("vec", "pop", Any, "$V_pop($0, $at)"),
     ("vec", "insert_at", Any, "$V_insert_at($0, $1, $2, $at)"),
     ("vec", "remove_at", Any, "$V_remove_at($0, $1, $at)"),

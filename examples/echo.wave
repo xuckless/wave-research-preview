@@ -57,7 +57,7 @@ fn answer(addr: str, text: str) -> string fails net_err needs { suspend, io.net.
     while len(got) < len(text) {
         let some = try await net.read(mut c, 4096)
         if len(some) == 0 { break }
-        for b in some { push(mut got, b) }
+        append(mut got, some)
     }
     unwrap_or(string.from_bytes(got), "no text")
 }
