@@ -12,7 +12,7 @@ type report = struct { path: string, hits: i64, out: vec[u8], wrong: string }
 const newline: u8 = '\n'
 // A longer file is read piece by piece, and is searched by all cores together when its turn has come.
 const kept: i64 = 1 << 19
-const piece: i64 = 1 << 23
+const piece: i64 = 1 << 22
 const part_of_piece: i64 = 1 << 18
 // How many files and folders are looked at before what they gave is shown.
 const at_once: i64 = 2048
@@ -64,6 +64,7 @@ fn named(path: str, after: str) -> vec[u8] needs { alloc } {
 fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> i64 needs { alloc } {
     let folded = if w.any_case { lower(data) } else { vec.new[u8]() }
     let text = if w.any_case { folded[0..len(folded)] } else { data }
+    let name = named(path, ":")
     var hits = 0
     var line = first
     var counted = 0
@@ -75,7 +76,7 @@ fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> 
         let end = line_end(data, hit)
         if w.shown == lines {
             let start = line_start(data, at, hit)
-            append(mut out, named(path, ":"))
+            append(mut out, name)
             if w.numbered {
                 line += count(data[counted..start], newline)
                 counted = start
