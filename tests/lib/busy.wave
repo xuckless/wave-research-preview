@@ -1,0 +1,99 @@
+// What needs threads, tasks or C of its caller. `busy.c` calls it.
+import channel
+import clock
+import fs
+import net
+import term
+
+type busy_err = copy enum { missing, late, refused }
+type pile = struct { lines: vec[string] }
+
+extern "c" fn back(n: i64) -> i64 needs { ffi }
+
+/// C calls Wave, which calls C, which calls Wave again.
+pub extern fn there(n: i64) -> i64 needs { ffi } { if n == 0 { 0 } else { 1 + back(n - 1) } }
+
+pub extern fn squares(n: i64) -> i64 needs { par } {
+    let sum = atomic.new(0)
+    par for i in 0..n { _ = add(sum, i * i) }
+    load(sum)
+}
+
+// With this much for each call, a helper is out of stack before it has counted too many.
+fn deeper(a: array[i64, 1000], n: i64) -> i64 needs {} {
+    var b = a
+    b[n % 1000] = 1
+    if n == 0 { 0 } else { b[n % 1000] + deeper(b, n - 1) }
+}
+
+/// Each item goes down on the stack of the thread that runs it.
+pub extern fn deep_items(n: i64, down: i64) -> i64 needs { par } {
+    let sum = atomic.new(0)
+    par for _ in 0..n { _ = add(sum, deeper(array.filled(0), down)) }
+    load(sum)
+}
+
+pub extern fn traps_in_item(n: i64) needs { par } {
+    par for i in 0..64 { assert i != n }
+}
+
+pub extern fn pile_new() -> box[pile] needs { alloc } { box pile(lines: vec.new[string]()) }
+
+/// Two tasks and a channel between them.
+pub extern fn relay(p: mut pile, n: i64) -> i64 needs { alloc, suspend } {
+    var sum = 0
+    let channel(tx, rx) = channel.new[i64](4)
+    await nursery g {
+        spawn(g, fn[move tx]() {
+            for i in 0..n { with slot = try await reserve(tx) { put(move slot, i) } }
+        })
+        while true {
+            match await recv(rx) {
+                some(x) => { sum += x },
+                none => { break },
+            }
+        }
+    } catch _ { }
+    push(mut p.lines, "{sum}")
+    sum + len(p.lines)
+}
+
+/// Waits on the real clock.
+pub extern fn rest(millis: i64) -> i64 needs { suspend, io.clock } {
+    let from = clock.now()
+    await clock.sleep(ms(millis))
+    (clock.now() - from) / 1000000
+}
+
+/// Reads on the helper threads.
+pub extern fn size_of(path: slice[u8]) -> i64 fails busy_err needs { alloc, suspend, io.fs } {
+    let name = match string.from_bytes(path) {
+        some(p) => p,
+        none => fail refused,
+    }
+    var f = await fs.open(name) catch _ { fail missing }
+    defer await fs.close(move f)
+    len(await fs.read_all(mut f) catch _ { fail missing })
+}
+
+/// A name that is looked up on a helper thread while the caller has given up.
+pub extern fn give_up(millis: i64) -> bool needs { alloc, suspend, io.clock, io.net } {
+    var there = false
+    await nursery g within ms(millis) {
+        match catch await net.connect("wave-does-not-exist.invalid:80") {
+            ok(c) => { await net.close(move c) },
+            err(_) => { there = true },
+        }
+    } catch _ { }
+    there
+}
+
+pub extern fn say(n: i64) needs { alloc, io.term } { term.print("line {n}") }
+
+pub extern fn say_long(n: i64) needs { alloc, io.term } {
+    var line = ""
+    for i in 0..n { append(mut line, "{i} ") }
+    term.print("{line}.")
+}
+
+pub extern fn part_of_line(n: i64) needs { alloc, io.term } { _ = term.write(bytes("part {n} ")) }

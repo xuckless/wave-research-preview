@@ -128,7 +128,7 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "tests/tasks", "tests/net", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    let all = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
 }
 
@@ -615,7 +615,7 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(&p)));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -1242,6 +1242,13 @@ fn tasks_take_turns_as_the_model_says() {
 #[test]
 fn threads_meet_in_every_order() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/across.py")));
+    assert!(ok, "{text}");
+}
+
+/// Libraries, called from C, C++ and Rust by threads that come and go, linked both ways and under the sanitizers.
+#[test]
+fn other_languages_call_a_library() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lib.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
     assert!(ok, "{text}");
 }
 

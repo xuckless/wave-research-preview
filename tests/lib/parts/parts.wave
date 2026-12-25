@@ -1,0 +1,30 @@
+// A library of several files. Its types come from all of them, and its functions from this one.
+import shapes
+import geo.spot
+
+pub extern fn unit() -> box[shapes.square] needs { alloc } { shapes.unit() }
+
+pub extern fn widen(s: mut shapes.square, by: i64) fails shapes.wrong needs { alloc }
+    changes s
+{ try grow(mut s, by) }
+
+pub extern fn area(s: shapes.square) -> i64 needs {} { size(s) }
+
+pub extern fn around(s: move box[shapes.square]) -> i64 needs {} { perimeter(s) }
+
+pub extern fn half(n: i64) -> i64 needs {} { shapes.half(n) }
+
+pub extern fn turns(them: slice[shapes.corner]) -> i64 needs {} {
+    var n = 0
+    for c in them { n += i64(c.turn) + i64(c.at.y) }
+    n
+}
+
+pub extern fn move_to(s: mut spot, to: spot) -> f64 fails spot_err needs {}
+    changes s
+{
+    if to.y > 9 { fail away }
+    if to.y == s.y { fail near }
+    s.x = to.x
+    s.x + 0.5
+}

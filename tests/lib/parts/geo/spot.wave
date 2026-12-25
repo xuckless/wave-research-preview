@@ -1,0 +1,4 @@
+// Its types are called like it, so nothing stands in front of them.
+pub type spot = extern struct { pub x: f64, pub y: i32 }
+
+pub type spot_err = copy enum { away, near } derives eq

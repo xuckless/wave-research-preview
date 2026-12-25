@@ -14,7 +14,8 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
-| `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random. A program of several files is a folder, and its root has the folder's name: `run/modules/modules.wave` |
+| `src/export.rs`, `src/emit/export.rs`, `src/library.h`, `src/library.rs` | `pub extern fn` and `build --lib`: which signatures C can call, and the header; the functions that C sees; what a library's runtime has in the place of a start; and how both libraries are linked. `tests/lib.py` tests it |
+| `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random; `lib/` are libraries and their callers in C and Rust, for `tests/lib.py`. A program of several files is a folder, and its root has the folder's name: `run/modules/modules.wave` |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. One in three is read again with its declarations in another order, which must change nothing. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
@@ -43,10 +44,12 @@ cargo run -- edit FILE              # definition edits, as JSON on stdin
 cargo run -- context FILE DEF       # what to know before changing DEF, such as `calc.eval`; --budget TOKENS, or 4000
 cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops, and through whom it uses each effect
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
+cargo run -- build --lib FILE [-o NAME] # libNAME.a, the shared library and NAME.h, from every `pub extern fn`
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
 python3 tests/net.py sanitized       # sockets, files and C that waits, under the sanitizers; `mistakes` plants errors
 python3 tests/par.py                 # loops on every core under the thread sanitizer and the others, about a minute; `mistakes` plants errors
+python3 tests/lib.py                 # libraries called from C, C++ and Rust, linked both ways and under the sanitizers, under a minute; `mistakes` plants errors
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tests/c/across.py            # a model of what tasks on two threads do to each other, in every order, and with mistakes put in
 python3 tests/http.py                # attacks examples/http.wave over real sockets, under the sanitizers

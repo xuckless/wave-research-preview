@@ -1,0 +1,158 @@
+// One of each thing that an export may take and give, and the ways in which one traps. `kit.c` and `kit.rs` call it.
+
+type kit_err = copy enum { empty, too_long, unknown } derives eq
+type point = extern struct { x: f64, y: f64 }
+type grid = extern struct { class: u8, rows: array[array[i32, 3], 2], corner: point }
+
+type counter = struct { total: i64, places: map[string, i64], names: vec[string] }
+type chain = struct { next: option[box[chain]], n: i64 } derives eq
+type mark = copy struct { n: i64 }
+type state = enum { idle, busy(string) }
+
+pub extern fn add(a: i64, b: i64) -> i64 needs {} { a + b }
+
+pub extern fn numbers(a: i8, b: u8, c: i16, d: u16, e: i32, f: u32, g: i64, h: u64, i: f32, j: f64, k: bool, l: c_int, m: c_long) -> f64 needs { ffi } {
+    let whole = i64(a) + i64(b) + i64(c) + i64(d) + i64(e) + i64(f) + g + i64(h) + i64(l) + i64(m)
+    f64(whole) + f64(i) + j + if k { 0.5 } else { 0.0 }
+}
+
+pub extern fn is_odd(n: u32) -> bool needs {} { n % 2 == 1 }
+
+pub extern fn nothing() needs {} { }
+
+pub extern fn mean(v: slice[f64]) -> f64 fails kit_err needs {} {
+    if len(v) == 0 { fail empty }
+    if len(v) > 1000 { fail too_long }
+    sum(v) / f64(len(v))
+}
+
+fn all_of(v: slice[i64]) -> slice[i64] from v needs {} { v[0..len(v)] }
+
+/// Even nothing has a place, or C may not count from there.
+pub extern fn given(v: slice[i64]) -> i64 needs {} { sum(all_of(v)) }
+
+/// Its names are words of C, and some would meet each other.
+pub extern fn words(int: mut slice[i32], int_len: i64, out: i32, class: i32) -> i64 fails kit_err
+    needs {}
+{
+    if out < 0 { fail unknown }
+    for mut x in int { x = x * class + out }
+    int_len + len(int)
+}
+
+pub extern fn known(n: i64) fails kit_err needs {} {
+    if n < 0 { fail unknown }
+}
+
+pub extern fn shift(p: mut point, by: point) needs {} {
+    p.x += by.x
+    p.y += by.y
+}
+
+pub extern fn furthest(ps: slice[point]) -> f64 needs {} {
+    var most = 0.0
+    for p in ps { most = max(most, p.x + p.y) }
+    most
+}
+
+pub extern fn turn(g: mut grid) -> i64 needs {} {
+    var n = 0
+    for mut row in g.rows {
+        for mut x in row {
+            n += i64(x)
+            x = -x
+        }
+    }
+    g.corner.x += f64(g.class)
+    n
+}
+
+pub extern fn half(n: i64) -> i64 needs {}
+    requires n % 2 == 0
+    ensures result * 2 == n
+{
+    n / 2
+}
+
+pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0, places: map.new[string, i64](), names: vec.new[string]()) }
+
+pub extern fn counter_add(c: mut counter, name: slice[u8], n: i64) -> i64 fails kit_err
+    needs { alloc }
+{
+    let text = match string.from_bytes(name) {
+        some(t) => t,
+        none => fail unknown,
+    }
+    if len(text) == 0 { fail empty }
+    c.total += n
+    push(mut c.names, "{text} {n}")
+    insert(mut c.places, move text, n)
+    c.total
+}
+
+pub extern fn counter_total(c: counter) -> i64 needs {} { c.total + len(c.names) }
+
+pub extern fn counter_split(c: counter, n: i64) -> box[counter] fails kit_err needs { alloc } {
+    if n < 0 { fail unknown }
+    var half = copy c
+    half.total = n
+    box move half
+}
+
+pub extern fn counter_end(c: move box[counter]) -> i64 needs {} { c.total }
+
+pub extern fn mark_new(n: i64) -> box[mark] needs { alloc } { box mark(n: n) }
+
+pub extern fn mark_next(m: mut mark) needs {} { m.n += 1 }
+
+pub extern fn mark_of(m: mark) -> i64 needs {} { m.n }
+
+pub extern fn state_new(busy: bool) -> box[state] needs { alloc } { box if busy { state.busy(copy "with it") } else { state.idle } }
+
+pub extern fn state_len(s: state) -> i64 needs {} {
+    match s {
+        idle => 0,
+        busy(what) => len(what),
+    }
+}
+
+// Each value is longer than the one inside it, down to the last.
+pub extern fn chain_new(n: i64) -> box[chain] needs { alloc } {
+    var top = chain(next: none, n: 0)
+    for i in 0..n {
+        let below = chain(next: none, n: i + 1)
+        let inner = replace(mut top, move below)
+        top.next = some(box move inner)
+    }
+    box move top
+}
+
+pub extern fn chain_same(a: chain, b: chain) -> bool needs {} { a == b }
+
+fn deeper(n: i64) -> i64 needs {} { if n == 0 { 0 } else { 1 + deeper(n - 1) } }
+
+/// Calls itself `n` times.
+pub extern fn deep(n: i64) -> i64 needs {} { deeper(n) }
+
+fn wide(a: array[i64, 500], n: i64) -> i64 needs {} {
+    var b = a
+    b[n % 500] = n
+    if n == 0 { b[0] } else { wide(b, n - 1) + b[n % 500] }
+}
+
+/// The same with four thousand bytes for each call.
+pub extern fn deep_wide(n: i64) -> i64 needs {} { wide(array.filled(1), n) }
+
+/// Allocates, uses the hash of the process, and leaves nothing.
+pub extern fn churn(n: i64) -> i64 needs { alloc } {
+    var seen = map.new[string, i64]()
+    for i in 0..n { insert(mut seen, "key {i % 100}", i) }
+    var sum = 0
+    for i in 0..100 {
+        with x = lookup(seen, "key {i}") { sum += x } else { }
+    }
+    sum + len(seen)
+}
+
+/// Nothing in it traps but the stack.
+pub extern fn halves(x: f64) -> f64 needs {} { if x < 1.0 { x } else { halves(x / 2.0) } }

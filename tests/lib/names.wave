@@ -1,0 +1,8 @@
+// Right as a program, and not as a library of any name.
+pub extern fn fine() needs {} {}
+
+pub extern fn once() needs {} {}
+
+pub extern fn b() needs {} {}
+
+pub extern fn a_b() needs {} {}

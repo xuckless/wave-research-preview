@@ -1,0 +1,313 @@
+"""Libraries that `wave build --lib` makes, called from C, C++ and Rust as a program does that knows nothing of Wave.
+
+  python3 tests/lib.py            the headers, the names that are seen, and each case of `lib/kit.c`, `lib/busy.c` and `lib/parts.c`:
+                                  linked both ways, and under the sanitizers
+  python3 tests/lib.py mistakes   each of MISTAKES put into a copy of the C, which some case has to notice
+
+JOBS says how many programs are built and run at once, 2 if it does not. `cargo build` comes first.
+"""
+import functools, os, re, shutil, subprocess, sys, tempfile, threading
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.join(ROOT, "tests", "lib")
+DRIVER = os.path.join(ROOT, "vendor", "libratev")
+WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
+JOBS = int(os.environ.get("JOBS", 2))
+MAC = sys.platform == "darwin"
+SHARED = "dylib" if MAC else "so"
+STRICT = ["-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+OPEN = ["-D_DARWIN_C_SOURCE"] if MAC else ["-D_GNU_SOURCE"]
+CALLER = ["-std=c11", *OPEN, *STRICT, "-O1", "-g", "-I", HERE]
+FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-fno-sanitize-recover=all"]
+# The name of each library and the program it is made of.
+LIBRARIES = {"kit": "kit", "twin": "kit", "busy": "busy", "parts": "parts/parts", "shapes": "parts/shapes"}
+NEEDS = {"kit": ["kit", "twin"], "busy": ["busy"], "parts": ["parts", "shapes"]}
+# How the library is made and linked: by `wave` itself, or here from its C with what the sanitizer needs.
+WAYS = {
+    "static": [], "shared": [], "address,undefined": ["-fsanitize=address,undefined"],
+    "address in the allocator": ["-fsanitize=address,undefined", "-DWAVE_CHECKED"], "thread": ["-fsanitize=thread"],
+}
+PLAIN = ["static", "shared"]
+# The first call takes its time to begin, so that others come and forks happen in the middle of it.
+SLOW = "slow to begin"
+WAYS[SLOW] = []
+PAUSED = ("return begin(), atomic_store", "return usleep(2000), begin(), usleep(2000), atomic_store")
+# The sanitizers have locks of their own, which may be locked for ever in a child, and memory of their own. That of threads
+# has room for a few calls only, and waits for whoever holds a file when it ends.
+OTHERS = [way for way in WAYS if way not in ("thread", SLOW)]
+ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
+FULL = "the stack is full, in "
+REQUIRES = "71:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"
+RECORD = "this `requires` of `half` is false: the sides are 1 and 0|71|14\n"
+
+
+def by_c(line, name, why):
+    return f"{line}:15: trap: `{name}` was called by C with {why}\n"
+
+
+# What a case prints, and what it says when it traps. The others print nothing and end well.
+SAYS = {
+    "kit trap_deep": ("", f"132:4: trap: {FULL}`deeper`\n"), "kit trap_deep_small": ("", f"132:4: trap: {FULL}`deeper`\n"), "kit trap_deep_wide": ("", f"137:4: trap: {FULL}`wide`\n"),
+    "kit trap_deep_same": ("", f"trap: {FULL}a value that is nested too deep\n"),
+    "kit trap_overflow": ("", "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
+    "kit trap_requires": ("", REQUIRES), "kit trap_line_held": ("", REQUIRES), "kit hook_gone": ("", REQUIRES),
+    "kit hook": (RECORD, REQUIRES), "kit trap_together": (RECORD, REQUIRES), "kit hook_traps": ("hook\n", REQUIRES),
+    "kit trap_null_list": ("", by_c(23, "mean", "a null pointer for `v`")), "kit trap_negative": ("", by_c(23, "mean", "a negative length for `v`")),
+    "kit trap_no_out": ("", by_c(23, "mean", "a null pointer for its result")), "kit trap_null_struct": ("", by_c(47, "shift", "a null pointer for `by`")),
+    "kit trap_null_object": ("", by_c(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", by_c(102, "counter_end", "a null pointer for `c`")),
+    "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
+    "busy trap_deep_item": ("", f"23:4: trap: {FULL}`deeper`\n"), "busy said_before_trap": ("part 1 ", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
+    "parts trap_elsewhere": ("shapes.wave:28:14: this `requires` of `half` is false: the sides are 1 and 0\n", "28:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"),
+    "parts trap_here": ("parts.wave:9:15: `area` was called by C with a null pointer for `s`\n", by_c(9, "area", "a null pointer for `s`")),
+    "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
+}
+# What the header says of a function, above it.
+NOTES = {
+    "int64_t kit_add(": "/* May trap. */", "double kit_halves(": "/* May trap. */", "bool kit_is_odd(": "", "int32_t kit_known(": "/* Gives a kit_err or kit_ok. */",
+    "int32_t kit_mean(": "/* Gives a kit_err or kit_ok; traps only on a null pointer or a negative length. */", "kit_counter *kit_counter_new(": "/* Free with kit_counter_free; may trap. */",
+    "bool kit_chain_same(": "/* May trap. */", "int64_t busy_rest(": "/* Comes back when all is done; may trap. */", "int64_t busy_there(": "/* May trap. */",
+}
+# What `wave build` does not make, and why.
+REFUSED = [
+    (["build", "--lib", "tests/lib/kit.wave", "-o", "Kit-1"], "`Kit-1` is no name for a library"),
+    (["build", "--lib", "tests/lib/kit.wave", "-o", "somewhere/1kit"], "`somewhere/1kit` is no name for a library"),
+    (["build", "--lib", "tests/run/names.wave"], "it has no `pub extern fn`, so there is nothing to call"),
+    (["build", "--lib", "tests/lib/kit.wave", "--tests"], "wave build"),
+    (["build", "--lib", "tests/lib/kit.wave", "--threads"], "wave build"),
+    (["build", "--lib", "tests/lib/kit.wave", "--cpu", "x86-64,x86-64-v3"], "E0001 not in 0.3: a library for several processors; `--cpu` takes one of them"),
+    # `wave_once` is the runtime's.
+    (["build", "--lib", "tests/lib/names.wave", "-o", "wave"], "names.wave:4:15: E0805 the export `once` is called `wave_once` in C, and the runtime has something of that name; `-o` gives the library another"),
+    (["build", "--lib", "tests/lib/names.wave", "-o", "a"], "names.wave:8:15: E0805 the export `a_b` is called `a_b` in C, and the export `b` is called so too"),
+]
+
+
+def told(args, **more):
+    return subprocess.run(args, capture_output=True, text=True, timeout=600, **more)
+
+
+def clang(*args, **more):
+    done = told(["clang", *args], **more)
+    assert done.returncode == 0, f"clang {' '.join(args)[-200:]}: {done.stderr[:2000]}"
+
+
+def cases(library):
+    return re.findall(r"CASE\((\w+)\)[,}]", open(os.path.join(HERE, f"{library}.c")).read())
+
+
+def wave(*args):
+    done = told([WAVE, *args])
+    assert done.returncode == 0, done.stdout[:500] + done.stderr[:500]
+
+
+@functools.cache
+def shipped(folder):
+    """All libraries as people get them."""
+    for name, source in LIBRARIES.items():
+        wave("build", "--lib", os.path.join(HERE, f"{source}.wave"), "-o", os.path.join(folder, name))
+    return folder
+
+
+@functools.cache
+def driver(folder, *flags):
+    into = tempfile.mkdtemp(dir=folder)
+    parts = [os.path.join(DRIVER, f"{p}.c") for p in ["common", "socket", "posix", "version", *(["epoll", "uring"] if sys.platform == "linux" else ["kqueue"])]]
+    clang(*FLAGS, *flags, "-c", *parts, cwd=into)
+    return [os.path.join(into, f) for f in os.listdir(into)]
+
+
+# What is wrong, what is there, what stands there instead, how it is built, and the case that notices it.
+MISTAKES = [
+    ("a thread that ends keeps its shelves", "pthread_key_create(&wave_shelves_key, wave_shelves_end)", "pthread_key_create(&wave_shelves_key, NULL)", "static", "kit come_and_go"),
+    ("a thread that ends keeps the room for its line", "enum { LONG_LINE = 0 };", "enum { LONG_LINE = 1 << 16 };", "static", "busy come_and_go"),
+    ("a thread that ends keeps the room for what it drops", "if (UNLIKELY(wave_drops.cap) && !wave_drops.depth)", "if (false)", "static", "kit come_and_go"),
+    ("each of the first threads has a seed", "return atomic_compare_exchange_strong(&wave_seed, &none, mine) ? mine : none;", "return usleep(200), atomic_store(&wave_seed, mine), mine;", "static", "kit first"),
+    ("nobody waits for the one that begins", "if (seen == mine) sched_yield();\n    else", "if (seen == mine) return;\n    else", "thread", "kit first"),
+    ("a child waits for one that is not there", "if (seen == mine) sched_yield();", "if (seen) sched_yield();", SLOW, "kit forked"),
+    ("a fork does not wait for the slabs", "if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go))", "if (false)", "static", "kit forked"),
+    ("a fork does not wait for the hands", "if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget))", "if (false)", "static", "busy forked"),
+    ("a child counts on helpers that it does not have", "  wave_helpers.waiting = wave_helpers.threads = wave_helpers.idle = 0;\n", "", "static", "busy forked"),
+    ("a lock is taken twice where a child began again", "if (wave_fork_begins(&wave_slabs_fork)) ", "", SLOW, "kit forked"),
+    ("only the calls are counted, and not the stack", " || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))", ")", "static", "kit trap_deep_small"),
+    ("any stack is that of the thread", "- wave_stack.low >= wave_stack.size) return 0;", "- wave_stack.low >= wave_stack.size) {}", "static", "kit other_stack"),
+    ("an item looks at the stack of the caller", "(((depth) & (DEEPEST - 1)) | wave_depth_here())", "(depth)", "static", "busy trap_deep_item"),
+    ("a value nests without end", "wave_go_down(); ", "", "static", "kit trap_deep_same"),
+    ("C may come back without end", "(t, wave_depth_here()", "(t, 0", "static", "busy trap_nested"),
+    ("every thread says why it traps", "if (!atomic_compare_exchange_strong(&whose, &nobody, &wave_me))", "if (false)", "static", "kit trap_together"),
+    ("a hook that traps waits for itself", "    if (nobody == &wave_me) _Exit(TRAPPED);\n", "", "static", "kit hook_traps"),
+    ("a trap waits for whoever prints", "if (!ftrylockfile(stdout)) fflush(stdout), funlockfile(stdout);", "fflush(stdout);", "static", "kit trap_line_held"),
+    ("what was printed is lost", "if (!ftrylockfile(stdout)) fflush(stdout), funlockfile(stdout);", "", "static", "busy said_before_trap"),
+    ("the hook is not called", "  if (hook) hook(&trap);\n", "", "static", "kit hook"),
+    ("our threads take the signals of others", "  pthread_sigmask(SIG_SETMASK, &all, &before);\n", "  pthread_sigmask(SIG_SETMASK, NULL, &before);\n", "static", "busy signals_stay"),
+    ("the caller's signals are held back", "  pthread_sigmask(SIG_SETMASK, &before, NULL);\n", "", "static", "busy quiet_signals"),
+    ("a lookup comes back to tasks that are gone", "  if (last) free(x->io.home);\n", "  free(x->io.home);\n", "address,undefined", "busy given_up"),
+    ("a driver stays open", "  ratev_driver_close(x->io.driver);\n", "", "static", "busy files_come_back"),
+    ("a negative length is taken", "p0_len < 0", "false", "static", "kit trap_negative"),
+    ("a null pointer is taken", "!p0 && p0_len", "false", "static", "kit trap_null_list"),
+]
+
+
+ONE_AT_A_TIME = threading.Lock()
+
+
+def caller(folder, library, way, mistake=None):
+    """The program that calls `library`, and perhaps a library with one place changed."""
+    into = tempfile.mkdtemp(dir=folder)
+    program, source = os.path.join(into, library), os.path.join(HERE, f"{library}.c")
+    with ONE_AT_A_TIME:
+        whole = shipped(folder)
+    if way in PLAIN and not mistake:
+        files = [os.path.join(whole, f"lib{name}.{'a' if way == 'static' else SHARED}") for name in NEEDS[library]]
+        clang(*CALLER, "-I", whole, source, *files, *([f"-Wl,-rpath,{whole}"] if way == "shared" else []), "-lm", "-lpthread", "-o", program)
+        return program
+    files = []
+    for name in NEEDS[library]:
+        c = os.path.join(into, f"{name}.c")
+        wave("build", "--lib", os.path.join(HERE, f"{LIBRARIES[name]}.wave"), "-o", c)
+        text = open(c).read()
+        for old, new in [*([mistake] if mistake else []), *([PAUSED] if way == SLOW else [])]:
+            assert old in text, f"there is no {old}"
+            text = text.replace(old, new)
+        open(c, "w").write(text)
+        files.append(f"{c}.o")
+        clang(*FLAGS, *WAYS[way], "-c", c, "-o", files[-1])
+    with ONE_AT_A_TIME:
+        files += driver(folder, *WAYS[way]) if library == "busy" else []
+    clang(*CALLER, *WAYS[way], "-I", into, source, *files, "-lm", "-lpthread", "-o", program)
+    return program
+
+
+def wrong(program, library, case):
+    """What is wrong with a case, or None."""
+    prints, says = SAYS.get(f"{library} {case}", ("", ""))
+    try:
+        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
+    except subprocess.TimeoutExpired:
+        return "it did not end"
+    said = re.sub(r"^\S*\.wave:\s?", "", done.stderr)
+    out = "".join(sorted(done.stdout.splitlines(True))) if case == "lines" else done.stdout
+    if (done.returncode, out, said) != (101 if says else 0, prints, says):
+        return f"{done.returncode} {done.stdout[:200]!r} {done.stderr[:1500]}"
+
+
+# ---- what is made, and what is seen of it
+
+def functions(folder, name):
+    """What the header says there is."""
+    return set(re.findall(rf"\b({name}_\w+)\((?!\*)", re.sub(r"/\*.*?\*/", "", open(os.path.join(folder, f"{name}.h")).read())))
+
+
+def seen(folder):
+    for name in LIBRARIES:
+        for file, how in [(f"lib{name}.a", "-g"), (f"lib{name}.{SHARED}", "-g" if MAC else "-D")]:
+            lines = [l.split() for l in told(["nm", how, os.path.join(folder, file)]).stdout.splitlines()]
+            found = {l[2].removeprefix("_") if MAC else l[2] for l in lines if len(l) == 3 and l[1] not in "Uvw"}
+            # The linker of Linux may add marks of its own.
+            found -= set() if MAC else {"_init", "_fini", "_edata", "_end", "__bss_start"}
+            yield f"what is seen of {file}", None if found == functions(folder, name) and found else f"not the same: {found ^ functions(folder, name)}"
+
+
+def headers(folder):
+    lines = "".join(open(os.path.join(folder, f"{name}.h")).read() for name in LIBRARIES).splitlines()
+    for start, note in NOTES.items():
+        above = next(lines[i - 1] for i, line in enumerate(lines) if line.startswith(start))
+        yield f"the note above {start}", None if above == note or not note and not above.startswith("/*") else above
+    includes = "".join(f'#include "{name}.h"\n' for name in LIBRARIES)
+    for language, version in [("c", "c11"), ("c", "c2x"), ("c++", "c++11"), ("c++", "c++20")]:
+        done = told(["clang", "-x", language, f"-std={version}", *STRICT, "-I", folder, "-fsyntax-only", "-"], input=includes * 2 + "int main(void) { return 0; }\n")
+        yield f"the headers as {version}", done.stderr[:1000] or None
+    program = os.path.join(folder, "plus")
+    text = f'{includes}int main() {{ int64_t n; kit_counter *c = kit_counter_new(); return kit_counter_add(c, nullptr, 0, 1, &n) != kit_err_empty || twin_add(1, 2) != 3; }}\n'
+    clang("-x", "c++", "-std=c++11", "-I", folder, "-", "-x", "none", *[os.path.join(folder, f"lib{n}.a") for n in NEEDS["kit"]], "-lpthread", "-lm", "-o", program, input=text)
+    yield "called from C++", None if told([program]).returncode == 0 else "it gives something else"
+
+
+def from_rust(folder):
+    for kind in ["static", "dylib"]:
+        # Each alone, since the linker would take the shared one.
+        into = tempfile.mkdtemp(dir=folder)
+        shutil.copy(os.path.join(folder, "libkit.a" if kind == "static" else f"libkit.{SHARED}"), into)
+        program = os.path.join(into, "from_rust")
+        made = told(["rustc", "--edition", "2021", "-O", os.path.join(HERE, "kit.rs"), "-L", into, "-l", f"{kind}=kit", "-C", f"link-arg=-Wl,-rpath,{into}", "-o", program])
+        done = told([program]) if made.returncode == 0 else made
+        yield f"from Rust, {kind}", None if (done.returncode, done.stdout) == (0, "right\n") else done.stderr[:1500]
+
+
+def loaded(folder):
+    program = os.path.join(folder, "load")
+    clang(*CALLER, os.path.join(HERE, "load.c"), "-lpthread", *([] if MAC else ["-ldl"]), "-o", program)
+    done = told([program, os.path.join(folder, f"libkit.{SHARED}")])
+    yield "loaded and let go", None if done.returncode == 0 else f"{done.returncode} {done.stderr[:500]}"
+
+
+def example(folder):
+    """`examples/tally.wave`, built as it says itself."""
+    into = tempfile.mkdtemp(dir=folder)
+    for end in ["wave", "c", "rs"]:
+        shutil.copy(os.path.join(ROOT, "examples", f"tally.{end}"), into)
+    commands = re.findall(r"^//   (.+)$", open(os.path.join(into, "tally.wave")).read(), re.M)
+    for command in commands:
+        program, *args = command.split()
+        done = told([{"wave": WAVE}.get(program, program), *args], cwd=into)
+        yield command, None if done.returncode == 0 else done.stderr[:1500]
+    for caller in ["./tally_c", "./tally_rs"]:
+        for texts, prints in [(["a b", "b c"], "4 words, and 2 times b\n"), ([], "no words\n")]:
+            done = told([caller, *texts], cwd=into)
+            yield f"{caller} {texts}", None if (done.returncode, done.stdout) == (0, prints) else done.stdout + done.stderr
+
+
+def refused(folder):
+    for args, why in REFUSED:
+        done = told([WAVE, *args], cwd=ROOT)
+        yield " ".join(args), None if done.returncode == 2 and why in done.stderr else f"{done.returncode} {done.stderr[:500]}"
+
+
+def everything(folder):
+    whole, bad = shipped(folder), []
+
+    def note(what, why):
+        print(f"{what}: {why or 'right'}", flush=True)
+        bad.extend([what] if why else [])
+
+    for look in [headers, seen, from_rust, loaded, example, refused]:
+        for what, why in look(whole):
+            note(what, why)
+
+    def tried(row):
+        library, way = row
+        program = caller(folder, library, way)
+        runs = [case for case in cases(library) if way in ONLY.get(case, [w for w in WAYS if w != SLOW])]
+        # Some go wrong only now and then.
+        return [(f"{library} {case}, {way}", next(filter(None, (wrong(program, library, case) for _ in range(10 if case == "first" else 1))), None)) for case in runs]
+
+    with ThreadPoolExecutor(JOBS) as pool:
+        for rows in pool.map(tried, [(library, way) for way in WAYS for library in NEEDS]):
+            for what, why in rows:
+                note(what, why)
+    print(f"{len(bad)} wrong")
+    return bad
+
+
+def mistakes(folder):
+    def missed(row):
+        what, *change, way, name = row
+        library, case = name.split()
+        program = caller(folder, library, way, change)
+        why = next(filter(None, (wrong(program, library, case) for _ in range(30 if case in ("first", "forked") else 1))), None)
+        shutil.rmtree(os.path.dirname(program))
+        return what, why
+
+    unseen = []
+    with ThreadPoolExecutor(JOBS) as pool:
+        for what, why in pool.map(missed, MISTAKES):
+            print(f"{what}: {' '.join(why.split())[:200] if why else 'NOT NOTICED'}", flush=True)
+            unseen += [] if why else [what]
+    return unseen
+
+
+if __name__ == "__main__":
+    folder = tempfile.mkdtemp(prefix="wave_lib_", dir=os.environ.get("TMPDIR"))
+    try:
+        sys.exit(bool(mistakes(folder) if sys.argv[1:] == ["mistakes"] else everything(folder)))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)

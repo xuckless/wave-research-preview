@@ -1,0 +1,29 @@
+// What `parts` imports, and a library of its own too.
+import geo.spot
+
+pub type square = struct { side: i64, names: vec[string] }
+    invariant side > 0
+
+pub type wrong = copy enum { shrinks, too_large } derives eq
+
+pub type corner = extern struct { pub at: spot, pub turn: u8 }
+
+pub extern fn unit() -> box[square] needs { alloc } { box square(side: 1, names: vec.new()) }
+
+pub extern fn grow(s: mut square, by: i64) fails wrong needs { alloc }
+    changes s
+{
+    if by < 0 { fail shrinks }
+    if by > 100 { fail too_large }
+    s.side += by
+    push(mut s.names, "one more")
+}
+
+pub extern fn size(s: square) -> i64 needs {} { s.side * s.side + len(s.names) }
+
+/// Only a library that is made of this file gives it to C.
+pub extern fn perimeter(s: square) -> i64 needs {} { 4 * s.side }
+
+pub fn half(n: i64) -> i64 needs {}
+    requires n % 2 == 0
+{ n / 2 }
