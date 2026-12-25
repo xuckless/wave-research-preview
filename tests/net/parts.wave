@@ -1,0 +1,92 @@
+// Files that are read in parts, of which the system may have some in memory and some not. No byte is lost or comes twice,
+// also when a read is called off, and a pipe is waited for until somebody writes to it.
+import fs
+import proc
+import term
+
+extern "c" fn usleep(n: c_uint) -> c_int needs { suspend, ffi }
+
+const length: i64 = 300_000
+
+fn byte_at(i: i64) -> u8 needs {} { u8((i * 31 + i / 256) % 251) }
+
+fn made() fails fs_err needs { suspend, io.fs, alloc } {
+    var data = vec.new[u8]()
+    for i in 0..length { push(mut data, byte_at(i)) }
+    var f = try await fs.create_temp("parts")
+    errdefer await fs.discard(move f)
+    try await fs.write(mut f, data)
+    try await fs.persist(move f, "parts")
+}
+
+// Whether what comes is what stands from `at` on, and where it ends.
+fn goes_on(data: slice[u8], at: i64) -> i64 needs {} {
+    for i in 0..len(data) { if data[i] != byte_at(at + i) { return -length } }
+    at + len(data)
+}
+
+fn read_by(size: i64) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open("parts")
+    defer await fs.close(move f)
+    var at = 0
+    while at >= 0 {
+        let data = try await fs.read(mut f, size)
+        if len(data) == 0 { return at }
+        at = goes_on(data, at)
+    }
+    at
+}
+
+// All helper threads are taken for a while, so what needs one is called off while it stands in line.
+fn called_off() -> i64 fails fs_err needs { suspend, ffi, io, alloc } {
+    var f = try await fs.open("parts")
+    defer await fs.close(move f)
+    var at = 0
+    await nursery n {
+        for _ in 0..64 { spawn(n, fn { _ = await usleep(200_000) }) }
+        spawn(n, fn[mut f, mut at] {
+            for _ in 0..20 {
+                await nursery inner within ms(2) {
+                    let data = await fs.read(mut f, 10_000) catch _ { vec.new[u8]() }
+                    at = goes_on(data, at)
+                } catch _ { }
+                await nursery inner within ms(2) {
+                    let other = await fs.open("parts") catch _ { return }
+                    await fs.close(move other)
+                } catch _ { }
+            }
+        })
+    }
+    while at >= 0 {
+        let data = try await fs.read(mut f, 100_000)
+        if len(data) == 0 { return at }
+        at = goes_on(data, at)
+    }
+    at
+}
+
+fn through_a_pipe() needs { suspend, io, alloc } {
+    _ = await proc.run(proc.command("mkfifo", ["pipe"])) catch _ { return }
+    await nursery n {
+        spawn(n, fn { _ = await proc.run(proc.command("sh", ["-c", "sleep 0.1; echo late > pipe"])) catch _ { return } })
+        var f = await fs.open("pipe") catch _ { return }
+        defer await fs.close(move f)
+        let text = catch await fs.read_all(mut f)
+        term.print("{text}")
+    }
+}
+
+fn main() needs { suspend, ffi, io, alloc } {
+    await made() catch e { term.print("{e}") }
+    let size = catch await fs.size("parts")
+    term.print("{size}")
+    for most in [777, 1000, 65_536, 70_000, 262_144, 400_000] {
+        let read = catch await read_by(most)
+        term.print("{most} at once: {read}")
+    }
+    let rest = catch await called_off()
+    term.print("called off: {rest}")
+    await through_a_pipe()
+    term.print("over")
+    _ = term.read_line()
+}

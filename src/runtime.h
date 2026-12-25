@@ -1258,8 +1258,9 @@ static void wave_dbg(string shown, wave_at at) {
 
 // `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
 // `persist` writes. These answer with an errno, with NO_CODE for a path that no system call was made for, or with NO_TEXT
-// for a file that is none.
-enum { NO_CODE = -1, NO_TEXT = -2 };
+// for a file that is none. Asked AT_ONCE they do only what the system has in memory, and WOULD_WAIT is for the rest.
+enum { NO_CODE = -1, NO_TEXT = -2, WOULD_WAIT = -3 };
+typedef enum { MAY_WAIT, AT_ONCE } wave_pace;
 /// The variants of `fs_err` in `std.wave`, in order.
 enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_TEXT, IO_FAILED };
 static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == NO_TEXT ? NOT_TEXT : IO_FAILED; }
@@ -1359,15 +1360,16 @@ static int kept_at(str path, wave_kept **out) {
   }
   return code;
 }
-static int file_open(str path, wave_source *out) {
+static int file_open(str path, wave_source *out, wave_pace pace) {
+  (void)pace;
   wave_kept *f;
   int code = kept_at(path, &f);
   if (!code) *out = (wave_source){.next = string_copy(str_of(f->bytes))};
   return code;
 }
-static int file_more(wave_source *f, string *out, int64_t most) { return (void)f, (void)out, (void)most, 0; }
+static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) { return (void)f, (void)out, (void)most, (void)pace, 0; }
 static void file_stop(wave_source *f) { (void)f; }
-static int file_open_under(str root, str name, wave_source *out) {
+static int file_open_under(str root, str name, wave_source *out, wave_pace pace) {
   if (!path_is_one(name) || !goes_down(name)) return EPERM;
   wave_kept *f;
   int code = kept_at(root, &f);
@@ -1376,11 +1378,12 @@ static int file_open_under(str root, str name, wave_source *out) {
   string whole = string_copy(root);
   string_c(&whole, "/");
   string_push(&whole, name);
-  code = file_open(str_of(whole), out);
+  code = file_open(str_of(whole), out, pace);
   string_drop(&whole);
   return code == EISDIR ? EPERM : code;
 }
-static int file_size(str path, int64_t *out) {
+static int file_size(str path, int64_t *out, wave_pace pace) {
+  (void)pace;
   wave_kept *f;
   int code = kept_at(path, &f);
   if (!code) *out = f->bytes.len;
@@ -1422,16 +1425,46 @@ static void wave_forget_files(void) {
 static void wave_forget_files(void) {}
 /// macOS refuses to read more at once than an `int` counts.
 enum { FIRST_BYTES = 1 << 16, ONE_READ = 1 << 30 };
+#ifdef __linux__
+#include <linux/openat2.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+/// The system says whether something is in memory. An old one does not know the question, and some containers forbid it.
+static atomic_bool wave_can_ask = true;
+static int open_at_once(int at, const uint8_t *name, int flags) {
+  if (!atomic_load_explicit(&wave_can_ask, memory_order_relaxed)) return errno = WOULD_WAIT, -1;
+  struct open_how how = {.flags = (uint64_t)flags, .resolve = RESOLVE_CACHED};
+  int fd = (int)syscall(SYS_openat2, at, name, &how, sizeof how);
+  if (fd >= 0 || errno == ENOENT) return fd;
+  if (errno == ENOSYS || errno == EINVAL || errno == EPERM) atomic_store_explicit(&wave_can_ask, false, memory_order_relaxed);
+  return errno = WOULD_WAIT, -1;
+}
+static ssize_t read_at_once(int fd, uint8_t *to, size_t most) {
+  // RWF_NOWAIT, which glibc only names under _GNU_SOURCE. The place is that of the file itself.
+  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, -1L, -1L, 8);
+}
+/// O_PATH, which needs _GNU_SOURCE as well.
+enum { ONLY_THE_NAME = 010000000 };
+#else
+static int open_at_once(int at, const uint8_t *name, int flags) { return (void)at, (void)name, (void)flags, errno = WOULD_WAIT, -1; }
+static ssize_t read_at_once(int fd, uint8_t *to, size_t most) { return (void)fd, (void)to, (void)most, -1; }
+enum { ONLY_THE_NAME = 0 };
+#endif
 static void file_stop(wave_source *f) {
   if (f->more) close(f->fd);
   f->more = false;
 }
-/// Reads until `out` has `most` bytes or the file ends. There, and when it fails, nothing stays open.
-static int file_more(wave_source *f, string *out, int64_t most) {
+/// So much is copied AT_ONCE at most, since other tasks stand still meanwhile.
+enum { SHORT_COPY = 1 << 18 };
+/// Reads until `out` has `most` bytes or the file ends. There, and when it fails, nothing stays open. After WOULD_WAIT the
+/// same call goes on where this one stopped.
+static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) {
   int code = 0;
   // What the system says about its length saves copies. It may be wrong by now, and is zero for a pipe.
   struct stat own;
   int64_t about = fstat(f->fd, &own) || !S_ISREG(own.st_mode) ? 0 : own.st_size - lseek(f->fd, 0, SEEK_CUR) + 1;
+  // Zero is for what is no regular file as well, and that may wait although the system says nothing of it.
+  if (pace == AT_ONCE && (about < 1 || WAVE_LEAST(about, most - out->len) > SHORT_COPY)) return WOULD_WAIT;
   while (f->more && out->len < most) {
     int64_t room = out->cap ? out->cap - 1 - out->len : 0;
     if (!room) {
@@ -1444,52 +1477,57 @@ static int file_more(wave_source *f, string *out, int64_t most) {
       out->cap = cap;
     }
     if (room > most - out->len) room = most - out->len;
-    ssize_t n = read(f->fd, out->data + out->len, (size_t)(room < ONE_READ ? room : ONE_READ));
+    size_t part = (size_t)(room < ONE_READ ? room : ONE_READ);
+    ssize_t n = pace == AT_ONCE ? read_at_once(f->fd, out->data + out->len, part) : read(f->fd, out->data + out->len, part);
     if (n > 0) out->len += n;
     else if (n == 0) file_stop(f);
+    // Whatever is wrong, a helper finds it again.
+    else if (pace == AT_ONCE) { code = WOULD_WAIT; break; }
     else if (errno != EINTR) code = errno, file_stop(f);
   }
   if (out->cap) out->data[out->len] = 0;
   return code;
 }
 /// Takes over `fd`, unless `code` says why there is none.
-static int file_begin(int fd, int code, wave_source *out) {
+static int file_begin(int fd, int code, wave_source *out, wave_pace pace) {
   *out = (wave_source){.next = string_empty, .fd = fd, .more = fd >= 0};
-  if (!code) code = file_more(out, &out->next, FIRST_BYTES);
-  if (code) file_stop(out), string_drop(&out->next);
+  if (!code) code = file_more(out, &out->next, FIRST_BYTES, pace);
+  if (code && code != WOULD_WAIT) file_stop(out), string_drop(&out->next);
   return code;
 }
 /// Below the open folder `at`. A signal may end the wait for a pipe's other end, or for a disk far away.
-static int file_at(int at, const uint8_t *name, int flags) {
+static int file_at(int at, const uint8_t *name, int flags, wave_pace pace) {
   int fd;
+  if (pace == AT_ONCE) return open_at_once(at, name, flags);
   do fd = openat(at, (const char *)name, flags, 0666);
   while (fd < 0 && errno == EINTR);
   return fd;
 }
-static int file_open(str path, wave_source *out) {
+static int file_open(str path, wave_source *out, wave_pace pace) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
-  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
+  // Neither a pipe without a writer nor a device is waited for AT_ONCE.
+  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_CLOEXEC | (pace == AT_ONCE ? O_NONBLOCK : 0), pace), code = fd < 0 ? errno : 0;
   string_drop(&name);
-  return file_begin(fd, code, out);
+  return file_begin(fd, code, out, pace);
 }
 /// Each part is opened inside the folder that is open already, and no link is followed, so whoever renames or replaces
 /// something meanwhile changes what is found below `root` and never leads out of it. `src/interp/under.rs` does the same.
-static int file_open_under(str root, str name, wave_source *out) {
+static int file_open_under(str root, str name, wave_source *out, wave_pace pace) {
   string top, parts;
   if (!path_bytes(name, &parts)) return EPERM;
   int refused = !goes_down(str_of(parts)) ? EPERM : !path_bytes(root, &top) ? NO_CODE : 0;
   if (refused) return string_drop(&parts), refused;
   // O_NONBLOCK: a pipe would wait for its writer. It changes nothing for a regular file.
   const int flags = O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
-  int fd = file_at(AT_FDCWD, top.data, flags | O_DIRECTORY), code = fd < 0 ? errno : 0;
+  int fd = file_at(AT_FDCWD, top.data, flags | O_DIRECTORY, pace), code = fd < 0 ? errno : 0;
   for (char *part = (char *)parts.data; part && !code;) {
     char *end = strchr(part, '/'), to;
     if (end) *end = 0;
-    int next = file_at(fd, (uint8_t *)part, flags | O_NOFOLLOW | (end ? O_DIRECTORY : 0));
+    int next = file_at(fd, (uint8_t *)part, flags | O_NOFOLLOW | (end ? O_DIRECTORY : 0), pace);
     code = next < 0 ? errno : 0;
     // A link, for which systems have different numbers, and what cannot be opened by name, such as a socket.
-    if (code == ELOOP || code == ENXIO || code == EOPNOTSUPP || (code && readlinkat(fd, part, &to, 1) >= 0)) code = EPERM;
+    if (code == ELOOP || code == ENXIO || code == EOPNOTSUPP || (code && code != WOULD_WAIT && readlinkat(fd, part, &to, 1) >= 0)) code = EPERM;
     close(fd);
     fd = next;
     part = end ? end + 1 : 0;
@@ -1499,13 +1537,15 @@ static int file_open_under(str root, str name, wave_source *out) {
   if (!code && !S_ISREG(own.st_mode)) code = EPERM;
   string_drop(&top);
   string_drop(&parts);
-  return file_begin(fd, code, out);
+  return file_begin(fd, code, out, pace);
 }
-static int file_size(str path, int64_t *out) {
+static int file_size(str path, int64_t *out, wave_pace pace) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
   struct stat own;
-  int code = stat((const char *)name.data, &own) ? errno : S_ISDIR(own.st_mode) ? EISDIR : S_ISREG(own.st_mode) ? 0 : EINVAL;
+  int fd = pace == AT_ONCE ? file_at(AT_FDCWD, name.data, ONLY_THE_NAME | O_CLOEXEC, pace) : -1;
+  int code = (pace == AT_ONCE ? fd < 0 || fstat(fd, &own) : stat((const char *)name.data, &own)) ? errno : S_ISDIR(own.st_mode) ? EISDIR : S_ISREG(own.st_mode) ? 0 : EINVAL;
+  if (fd >= 0) close(fd);
   string_drop(&name);
   if (!code) *out = own.st_size;
   return code;
@@ -1544,7 +1584,7 @@ static int file_write(str path, str bytes) {
   if (!path_bytes(path, &name)) return NO_CODE;
   string beside = string_copy(str_of(name));
   string_c(&beside, ".wave-tmp");
-  int fd = file_at(AT_FDCWD, beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC), code = fd < 0 ? errno : 0;
+  int fd = file_at(AT_FDCWD, beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, MAY_WAIT), code = fd < 0 ? errno : 0;
   while (!code && bytes.len) {
     ssize_t n = write(fd, bytes.data, (size_t)bytes.len);
     if (n >= 0) bytes.data += n, bytes.len -= n;
@@ -1561,13 +1601,13 @@ static int file_write(str path, str bytes) {
 /// Whether what was read ahead is less than `most` bytes, and more may come.
 static bool file_waits(const wave_source *f, int64_t most) { return f->more && f->next.len - f->at < most; }
 /// The next `most` bytes, or fewer where the file ends.
-static int file_next(wave_source *f, int64_t most, string *out) {
+static int file_next(wave_source *f, int64_t most, string *out, wave_pace pace) {
   int64_t left = f->next.len - f->at, n = left < most ? left : most;
   if (!f->at && n == left) *out = f->next, f->next = string_empty;
   else *out = string_copy((str){f->next.data + f->at, n}), f->at += n;
   if (f->at == f->next.len) string_drop(&f->next), f->next = string_empty, f->at = 0;
-  int code = file_waits(f, most - out->len) ? file_more(f, out, most) : 0;
-  if (code) string_drop(out);
+  int code = file_waits(f, most - out->len) ? file_more(f, out, most, pace) : 0;
+  if (code && code != WOULD_WAIT) string_drop(out);
   return code;
 }
 static void file_close(wave_source *f) { file_stop(f), string_drop(&f->next); }

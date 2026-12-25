@@ -1,0 +1,10 @@
+ok(300000)
+777 at once: ok(300000)
+1000 at once: ok(300000)
+65536 at once: ok(300000)
+70000 at once: ok(300000)
+262144 at once: ok(300000)
+400000 at once: ok(300000)
+called off: ok(300000)
+ok(late
+)

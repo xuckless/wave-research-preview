@@ -4,7 +4,7 @@
                                   tests/net/random.wave on the driver of tests/net/driver.c, which answers at random,
                                   and those in IN_MEMORY on simulated time, which `wave run --seed` must match,
                                   and those that start children of the system, or in TESTED make them up
-  python3 tests/net.py sanitized  the same, compiled in each of LOWERINGS under each of SANITIZERS
+  python3 tests/net.py sanitized  the same, compiled in each of LOWERINGS under each of SANITIZERS, and with COLD files
   python3 tests/net.py mistakes   each of MISTAKES put into a copy of the runtime, which some row has to notice in the
                                   lowering that ships
 
@@ -25,6 +25,14 @@ LOWERINGS = {"state machines": [], "a thread for each task": ["--threads"]}
 SEEDS = 3
 FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CHECKED", "-fno-sanitize-recover=all"]
 SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-fsanitize=thread"}
+# Nobody can say which files the system has in memory. In this build it seems to have a few bytes at a time, or nothing, so
+# reads stop and go on at any place. Elsewhere than on Linux it is never asked.
+COLD = "cold files"
+COLD_FILES = [
+    ("a file is not in memory", "  struct open_how how = {", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = WOULD_WAIT, -1;\n  struct open_how how = {"),
+    ("a few bytes are", "  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, -1L, -1L, 8);", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = EAGAIN, -1;\n  return syscall(SYS_preadv2, fd, &(struct iovec){to, WAVE_LEAST(most, 777)}, 1, -1L, -1L, 8);"),
+]
+CHECKS = {**SANITIZERS, COLD: SANITIZERS["address,undefined"]}
 
 # ---- peers: what each connection does, and what the server then says of it
 
@@ -146,9 +154,9 @@ PAUSES = {"is_stopped": 40}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
-# What must not stay open, besides the first three files: sockets, and pipes to children.
-LEFT = ("IPv4", "IPv6", "PIPE", "FIFO")
+ALONE = {"ways": False, "waits": True, "parts": True, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
+# What must not stay open, besides the first three files: sockets, pipes to children, and files.
+LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
 CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # They may ignore how children end as well. Only programs that start some change that, and the search for leaks on Linux has
@@ -360,7 +368,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "ways", "children", "quiet", "raise", "crowd")
+NAMED = ("waits", "parts", "ways", "children", "quiet", "raise", "crowd")
 
 
 def program(name):
@@ -376,18 +384,19 @@ def compiled(folder, how, lowering, mistake=None, names=("serve", *NAMED, "rando
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
-    clang([*FLAGS, SANITIZERS[how], *(os.path.join(DRIVER, p) for p in parts), "-c"], cwd=folder)
+    clang([*FLAGS, CHECKS[how], *(os.path.join(DRIVER, p) for p in parts), "-c"], cwd=folder)
     driver = [os.path.join(folder, p[:-1] + "o") for p in parts]
+    changes = [*(COLD_FILES if how == COLD else []), *([mistake[:3]] if mistake else [])]
     stand_in = os.path.join(folder, "stand_in.o")
-    clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, os.path.join(ROOT, "tests", "net", "driver.c"), "-c", "-o", stand_in])
+    clang([*FLAGS, CHECKS[how], "-I", DRIVER, os.path.join(ROOT, "tests", "net", "driver.c"), "-c", "-o", stand_in])
     for name in names:
         c = os.path.join(folder, name + ".c")
         subprocess.run([WAVE, "build", program(name), *lowering, *(["--tests"] if name in TESTED else []), "-o", c], check=True, timeout=60)
         text = open(c).read()
-        if mistake:
-            assert text.count(mistake[1]) == 1, f"{mistake[0]}: {text.count(mistake[1])} places are like that"
-            text = text.replace(mistake[1], mistake[2])
-        clang([*FLAGS, SANITIZERS[how], "-x", "c", "-", "-x", "none", *([stand_in] if name == "random" else driver), "-lm", "-o", os.path.join(folder, name)], text)
+        for what, old, new in changes:
+            assert text.count(old) == 1, f"{what}: {text.count(old)} places are like that"
+            text = text.replace(old, new)
+        clang([*FLAGS, CHECKS[how], "-x", "c", "-", "-x", "none", *([stand_in] if name == "random" else driver), "-lm", "-o", os.path.join(folder, name)], text)
     return lambda name: [os.path.join(folder, name)]
 
 
@@ -452,6 +461,12 @@ MISTAKES = [
     ("a task that is cancelled lets its child go on", "{ c->off = true; return wave_child_kill(c); }", "{ c->off = true; return; }", "address,undefined", ["children"]),
     ("to stop a child is to wait for it", "(c->off || kind == IN_STOP)", "c->off", "address,undefined", ["children"]),
     ("our ends of the pipes stay open", "  for (int i = 0; i < 2; i++) if (c->out[i] >= 0) close(c->out[i]);\n", "", "address,undefined", ["children"]),
+    ("what a read has is lost when it is called off", "    if (f->from) f->from->next = f->text, f->from->at = 0;\n", "    string_drop(&f->text);\n", COLD, ["parts"]),
+    ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", COLD, ["parts"]),
+    *([
+        ("a file that was opened at once stays open when it is called off", "    file_close(&f->file);\n", "    string_drop(&f->file.next);\n", COLD, ["parts"]),
+        ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){f->file.fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["parts"]),
+    ] if sys.platform == "linux" else []),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),
@@ -477,6 +492,7 @@ def sanitized(folder):
     for lowering, flags in LOWERINGS.items():
         for how in SANITIZERS:
             yield f"{lowering}, {how}", compiled(folder, how, flags), True
+    yield COLD, compiled(folder, COLD, []), True
 
 
 # What runs every row in one go, and whether MISTAKES follow.

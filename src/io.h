@@ -12,6 +12,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 
@@ -145,26 +146,47 @@ static step wave_on_helper(task *t, wave_call *c, wave_wait_kind kind, void (*ru
   wave_call_begin(c, run, with, wave_call_over, at);
   return wave_pause(&c->w);
 }
-static void wave_call_leaves(wave_wait *w) {
-  if (!wave_call_end((wave_call *)w)) return;
-  w->who->x->io.out--;
-  wave_over(w, CALLED_OFF);
-}
 
 // ---- files
 
-typedef struct { wave_call call; str path, more; wave_source file, *from; string text; int64_t size; wave_names names; int code; } wave_file_call;
-static void wave_file_open(void *p) { wave_file_call *f = p; f->code = file_open(f->path, &f->file); }
-static void wave_file_open_under(void *p) { wave_file_call *f = p; f->code = file_open_under(f->path, f->more, &f->file); }
-/// `size` is how much is wanted here.
-static void wave_file_next(void *p) { wave_file_call *f = p; f->code = file_next(f->from, f->size, &f->text); }
-/// What was read ahead is given at once.
-static step wave_file_read(task *t, wave_file_call *f, wave_at at) {
-  if (file_waits(f->from, f->size)) return wave_on_helper(t, &f->call, IN_FILE, wave_file_next, f, at);
-  if (!wave_begins(t, &f->call.w, IN_FILE, at)) return GONE;
-  return wave_file_next(f), wave_at_once(&f->call.w, HAPPENED);
+typedef struct { wave_call call; str path, more; wave_source file, *from; string text; int64_t size; wave_names names; int code; wave_pace pace; } wave_file_call;
+/// What was opened at once goes on from there. A pipe is waited for until it has a writer, as `open` does by itself.
+static bool wave_file_is_open(wave_file_call *f) {
+  if (!f->file.more) return false;
+  fcntl(f->file.fd, F_SETFL, O_RDONLY);
+  while (poll(&(struct pollfd){f->file.fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);
+  f->code = file_more(&f->file, &f->file.next, FIRST_BYTES, MAY_WAIT);
+  if (f->code) string_drop(&f->file.next);
+  return true;
 }
-static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size(f->path, &f->size); }
+static void wave_file_open(void *p) { wave_file_call *f = p; if (!wave_file_is_open(f)) f->code = file_open(f->path, &f->file, f->pace); }
+static void wave_file_open_under(void *p) { wave_file_call *f = p; if (!wave_file_is_open(f)) f->code = file_open_under(f->path, f->more, &f->file, f->pace); }
+/// `size` is how much is wanted here.
+static void wave_file_next(void *p) {
+  wave_file_call *f = p;
+  if (f->pace == AT_ONCE) { f->code = file_next(f->from, f->size, &f->text, AT_ONCE); return; }
+  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);
+  if (f->code) string_drop(&f->text);
+}
+static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size(f->path, &f->size, f->pace); }
+/// What is in memory costs less than the way to a helper and back, so that is asked for here first.
+static step wave_file_now(task *t, wave_file_call *f, void (*run)(void *), wave_at at) {
+  if (!wave_begins(t, &f->call.w, IN_FILE, at)) return GONE;
+  f->pace = AT_ONCE, run(f);
+  if (f->code != WOULD_WAIT) return wave_at_once(&f->call.w, HAPPENED);
+  return f->pace = MAY_WAIT, wave_on_helper(t, &f->call, IN_FILE, run, f, at);
+}
+static void wave_call_leaves(wave_wait *w) {
+  if (!wave_call_end((wave_call *)w)) return;
+  if (w->kind == IN_FILE) {
+    wave_file_call *f = (wave_file_call *)w;
+    file_close(&f->file);
+    // Nothing that was read is lost for whoever reads the file afterwards.
+    if (f->from) f->from->next = f->text, f->from->at = 0;
+  }
+  w->who->x->io.out--;
+  wave_over(w, CALLED_OFF);
+}
 static void wave_file_persist(void *p) { wave_file_call *f = p; f->code = file_write(f->path, f->more); }
 static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_names){(void *)wave_nowhere, 0, 0}, f->code = dir_read(f->path, &f->names); }
 
