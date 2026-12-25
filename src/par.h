@@ -77,7 +77,7 @@ static void *wave_hand(void *unused) {
     pthread_cond_signal(&wave_hands.more);
     pthread_mutex_unlock(&wave_hands.lock);
     wave_items_work(l, wave_hands.most);
-    wave_line_over();
+    wave_thread_over();
     pthread_mutex_lock(&wave_hands.lock);
     if (!--l->inside) pthread_cond_broadcast(&wave_hands.fewer);
   }

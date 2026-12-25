@@ -834,7 +834,7 @@ static void *wave_baton_main(void *p) {
       t = NULL;
     }
   }
-  wave_line_over();
+  wave_thread_over();
   return NULL;
 }
 static wave_baton *wave_baton_new(wave_at at) {

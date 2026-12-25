@@ -183,8 +183,9 @@ static WAVE_OWN struct { wave_dropped *data; int64_t len, cap, depth; } wave_dro
 
 __attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *), size_t size) {
   if (wave_drops.len == wave_drops.cap) {
-    wave_drops.cap = wave_drops.cap ? wave_drops.cap * 2 : 16;
-    wave_drops.data = wave_check(realloc(wave_drops.data, wave_bytes(wave_drops.cap, sizeof(wave_dropped))));
+    int64_t cap = wave_drops.cap ? wave_drops.cap * 2 : 16;
+    wave_drops.data = wave_drops.cap ? wave_resize(wave_drops.data, wave_drops.cap, cap, sizeof(wave_dropped)) : wave_alloc(cap, sizeof(wave_dropped));
+    wave_drops.cap = cap;
   }
   wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop, size};
 }
@@ -1173,8 +1174,13 @@ static void term_print(str s) {
 /// memory of its own. The room is kept for the next line, unless this one was long.
 static WAVE_OWN string wave_printed = {wave_nowhere, 0, 0};
 enum { LONG_LINE = 1 << 16 };
-/// Frees that room, which each thread has for itself when several print.
 static void wave_line_over(void) { string_drop(&wave_printed), wave_printed = string_empty; }
+/// Frees what a thread keeps for itself: the room for its lines, and that for its boxes which wait to be dropped.
+static void wave_thread_over(void) {
+  wave_line_over();
+  if (wave_drops.cap) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped));
+  wave_drops.cap = 0;
+}
 static void term_print_line(void) {
 #ifndef WAVE_TESTS
   string_add(&wave_printed, "\n", 1);
@@ -1530,7 +1536,7 @@ static void *wave_thread(void *unused) {
   sigaction(SIGBUS, &act, 0);
 #endif
   wave_start.code = wave_start.run(wave_start.count, wave_start.args);
-  wave_line_over();
+  wave_thread_over();
   return 0;
 }
 /// Runs the program on a stack of its own.
@@ -1588,7 +1594,7 @@ static int wave_try(const wave_case *cases, int count) {
     if (!child) {
       bool held = cases[i].run(1);
       wave_forget_files();
-      wave_line_over();
+      wave_thread_over();
       if (wave_live) fprintf(stderr, "%lld allocations were never freed\n", (long long)wave_live);
       _Exit(wave_live ? LEAKED : held ? 0 : 1);
     }
