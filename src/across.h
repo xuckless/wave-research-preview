@@ -202,31 +202,38 @@ static int wave_threads_for(int64_t count, int *all) {
     // The first loop begins on the main thread, or in a task of it.
     wave_threads.all[0] = wave_here;
   }
-  while (wave_threads.count < most && wave_threads.count < count) {
+  // All at once, since each needs a while to open its driver.
+  int from = wave_threads.count, to = from;
+  for (; to < most && to < count; to++) {
     uint8_t *stack = wave_stack_new();
-    if (!stack) { most = wave_threads.count; break; }
+    if (!stack) break;
     wave_guest *g = wave_alloc(1, sizeof *g);
-    *g = (wave_guest){.x.number = wave_threads.count, .stack = stack, .stop.act = wave_guest_stop};
-    wave_helper_ends[MOST_HELPERS + g->x.number - 1] = stack + GUARD;
+    *g = (wave_guest){.x.number = to, .stack = stack, .stop.act = wave_guest_stop};
     pthread_attr_t how;
     pthread_attr_init(&how);
     pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
     bool runs = !pthread_create(&g->thread, &how, wave_guest_thread, g);
     pthread_attr_destroy(&how);
-    // One after the other, so that those which run have the first numbers. It waits for the lock before it can rest.
-    while (runs && atomic_load(&g->start) == STARTS) sched_yield();
-    if (!runs || atomic_load(&g->start) == REFUSED_DRIVER) {
-      // The system is not asked again.
-      if (runs) pthread_join(g->thread, NULL);
-      most = wave_threads.count;
-      wave_helper_ends[MOST_HELPERS + g->x.number - 1] = 0;
-      munmap(stack, WAVE_STACK);
+    if (!runs) { munmap(stack, WAVE_STACK), wave_free(g, 1, sizeof *g); break; }
+    wave_threads.all[to] = &g->x;
+  }
+  for (int i = from; i < to; i++) {
+    wave_guest *g = (wave_guest *)wave_threads.all[i];
+    while (atomic_load(&g->start) == STARTS) sched_yield();
+    if (atomic_load(&g->start) == REFUSED_DRIVER) {
+      pthread_join(g->thread, NULL);
+      munmap(g->stack, WAVE_STACK);
       wave_free(g, 1, sizeof *g);
-      break;
+      continue;
     }
-    wave_threads.all[wave_threads.count++] = &g->x;
+    // Those which run have the first numbers. It waits for the lock before it can rest, and needs no number before.
+    g->x.number = wave_threads.count++;
+    wave_threads.all[g->x.number] = &g->x;
+    wave_helper_ends[MOST_HELPERS + g->x.number - 1] = g->stack + GUARD;
     wave_threads.awake++;
   }
+  // The system is not asked again for what it refused.
+  if (wave_threads.count < most && wave_threads.count < count) most = wave_threads.count;
   int there = *all = wave_threads.count;
   pthread_mutex_unlock(&wave_threads.lock);
   return count < there ? (int)count : there;
