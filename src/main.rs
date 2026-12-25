@@ -18,6 +18,7 @@ mod hir;
 mod interp;
 mod json;
 mod lex;
+mod library;
 mod mutants;
 mod parse;
 mod report;
@@ -39,6 +40,7 @@ use std::rc::Rc;
 const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--seed N] FILE
        wave run [--seed N] FILE [ARGS]
        wave build FILE [-o OUT] [--cpu NAMES] [--sanitize] [--tests]
+       wave build --lib FILE [-o NAME] [--cpu NAME] [--sanitize]
        wave explain CODE
        wave fmt FILE
        wave edit FILE
@@ -53,14 +55,16 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
 `facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C, which names what else it has to be linked with. `--cpu x86-64-v3,x86-64-v4` puts code for each into one
 program, which takes the best that the processor under it can run. `--sanitize` adds Clang's checks and counts what is
-never freed. `--tests` builds a program that runs the examples and tests.";
+never freed. `--tests` builds a program that runs the examples and tests.
+`build --lib` makes a static and a shared library of every `pub extern fn`, and a C header: libNAME.a and NAME.h, where NAME
+is that of the file unless `-o` gives another, with a folder in front if it is not to be this one.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
 /// Clang 21 from Apple computes wrong numbers when it eliminates constraints (`tests/run/clang_umin.wave`); Clang 22 does not.
 /// Without that step no kernel in experiments/backend takes over 3% longer.
 pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm", "-mllvm", "-enable-constraint-elimination=false"];
 const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
-const TRAPPED: u8 = 101;
+pub const TRAPPED: u8 = 101;
 /// And one that ended as it should, while some of what it printed did not arrive.
 const LOST: u8 = 1;
 /// How many tokens a reply to `context` may take when nobody says.
@@ -129,8 +133,8 @@ fn command() -> ExitCode {
     if matches!(todo, Todo::Check(_)) {
         return ExitCode::SUCCESS;
     }
-    let tests = matches!(&todo, Todo::Build(b) if b.tests);
-    if !tests && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
+    let starts = !matches!(&todo, Todo::Build(b) if b.kind != Made::Program);
+    if starts && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
         eprintln!("{path} has no `fn main`");
         return ExitCode::from(2);
     }
@@ -276,6 +280,7 @@ impl Todo {
             ["edit", path] => return Some((Todo::Edit, path)),
             ["run", "--seed", n, path, ..] => return Some((Todo::Run(Some(n.parse().ok()?)), path)),
             ["run", path, ..] => return Some((Todo::Run(None), path)),
+            ["build", "--lib", path, rest @ ..] => return Some((Todo::Build(Build::read(path, &[&["--lib"][..], rest].concat())?), path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
             ["check", rest @ ..] => rest,
             _ => return None,
@@ -310,12 +315,22 @@ impl Todo {
     }
 }
 
+/// What Clang makes.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Program,
+    /// It runs the examples and tests.
+    Tests,
+    /// Two libraries and a header, from the exports.
+    Library,
+}
+
 struct Build {
     out: String,
     /// The processors to hold code for, where somebody named them.
     cpu: Option<String>,
     sanitize: bool,
-    tests: bool,
+    kind: Made,
     /// `--threads` is not in the usage: it is there for the tools that compare the two lowerings.
     lowering: emit::Lowering,
 }
@@ -323,22 +338,68 @@ struct Build {
 impl Build {
     fn read(path: &str, mut words: &[&str]) -> Option<Build> {
         let stem = std::path::Path::new(path).file_stem()?.to_str()?;
-        let mut build = Build { out: stem.into(), cpu: None, sanitize: false, tests: false, lowering: emit::Lowering::Machines };
+        let mut build = Build { out: stem.into(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines };
         while let [word, rest @ ..] = words {
             words = rest;
             match (*word, rest) {
                 ("-o", [out, rest @ ..]) => (build.out, words) = (out.to_string(), rest),
                 ("--cpu", [list, rest @ ..]) => (build.cpu, words) = (Some(list.to_string()), rest),
                 ("--sanitize", _) => build.sanitize = true,
-                ("--tests", _) => build.tests = true,
+                ("--tests", _) if build.kind == Made::Program => build.kind = Made::Tests,
+                ("--lib", _) if build.kind == Made::Program => build.kind = Made::Library,
                 ("--threads", _) => build.lowering = emit::Lowering::Threads,
                 _ => return None,
             }
         }
-        Some(build)
+        // Each task on a thread of its own is for programs to be compared with.
+        (build.kind != Made::Library || build.lowering == emit::Lowering::Machines).then_some(build)
+    }
+
+    /// Writes the header, and beside it the libraries, or the C of them.
+    fn library(&self, world: &types::World, program: &hir::Program, path: &str) -> Result<(), ExitCode> {
+        let said = |why: String| {
+            eprintln!("{path}: {why}");
+            ExitCode::from(2)
+        };
+        let at = |at: ast::Span, why| {
+            eprintln!("{}:{}:{}: {why}", world.source.path(at), at.line, at.col);
+            ExitCode::from(2)
+        };
+        let out = self.out.strip_suffix(".c").unwrap_or(&self.out);
+        let name = library::name(out).ok_or_else(|| said(format!("`{out}` is no name for a library: every name in its header begins with it, so it has only small letters, digits and `_`; `-o` gives another")))?;
+        if export::exports(program).next().is_none() {
+            return Err(said("it has no `pub extern fn`, so there is nothing to call".into()));
+        }
+        let cpus = self.cpu.as_ref().map_or(Ok(vec![]), |list| cpu::named(list)).map_err(said)?;
+        if cpus.len() > 1 {
+            return Err(said("E0001 not in 0.3: a library for several processors; `--cpu` takes one of them".into()));
+        }
+        let clashes = export::clashes(world, program, name);
+        if let Some(d) = clashes.first() {
+            return Err(at(d.at, format!("{} {}", d.code, d.message)));
+        }
+        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering).map_err(|refused| {
+            refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));
+            ExitCode::FAILURE
+        })?;
+        if let Some((f, called)) = export::hides(program, name, &(c.c.clone() + &if c.driver { driver::text() } else { String::new() })) {
+            return Err(at(f.at, format!("E0805 the export `{}` is called `{called}` in C, and the runtime has something of that name; `-o` gives the library another", f.name)));
+        }
+        let failed = |e| said(format!("{out}: {e}"));
+        std::fs::write(format!("{out}.h"), export::header(world, program, name, &std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy())).map_err(failed)?;
+        if out != self.out {
+            return std::fs::write(&self.out, c.c).map_err(failed);
+        }
+        let cpu = cpus.first().map_or(vec![], |cpu| [cpu::ARCH, cpu.flags].concat());
+        let own = |args: &[&str]| Ok(self.start(&c.c, &[&cpu, args].concat())?.wait()?.success());
+        let flags = [&cpu, self.checks()].concat();
+        if library::build(&c, out, name, &flags, own).map_err(failed)? { Ok(()) } else { Err(said("Clang refused the library".into())) }
     }
 
     fn compile(&self, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
+        if self.kind == Made::Library {
+            return self.library(world, program, path).err().unwrap_or(ExitCode::SUCCESS);
+        }
         let to_c = self.out.ends_with(".c");
         let cpus = match &self.cpu {
             Some(_) if to_c => Err("the C is the same for every processor, so `--cpu` has no use there".into()),
@@ -352,7 +413,7 @@ impl Build {
                 return ExitCode::from(2);
             }
         };
-        let c = match emit::emit(world, program, if self.tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering) {
+        let c = match emit::emit(world, program, if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering) {
             Ok(done) => done,
             Err(refused) => {
                 refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));

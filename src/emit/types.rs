@@ -380,6 +380,14 @@ impl<'a> Emit<'a> {
         })
     }
 
+    /// The first statement of a function that calls itself for what is inside a value. A program has room for a very long
+    /// chain of them, and the stack of whoever calls a library may be small.
+    fn goes_down(&self, ty: &Ty) -> &'static str {
+        let again = |t: &Ty| t == ty || matches!(self.shape(t), Shape::Dyn(_));
+        let again = matches!(self.root, Root::Library(_)) && (matches!(self.shape(ty), Shape::Dyn(_)) || self.reaches(ty, &again, &mut vec![]));
+        if again { "wave_go_down(); " } else { "" }
+    }
+
     /// The name of the function that does `what` for `ty`, written on first use.
     pub fn glue(&mut self, what: Glue, ty: &Ty) -> String {
         let c = self.c(ty);
@@ -403,8 +411,9 @@ impl<'a> Emit<'a> {
                 Glue::Show => self.show_body(ty, Shown::Parts),
                 Glue::Hash => self.hash_body(ty),
             };
+            let down = self.goes_down(ty);
             self.heads.push_str(&format!("{head};\n"));
-            self.functions.push_str(&format!("{head} {{ {body} }}\n"));
+            self.functions.push_str(&format!("{head} {{ {down}{body} }}\n"));
         }
         name
     }
@@ -635,8 +644,9 @@ impl<'a> Emit<'a> {
         self.instances.insert(key, name.clone());
         let head = format!("static void {name}(string *out, const {} *x, {})", self.c(ty), self.context());
         let body = if self.w.shows_itself(ty) { self.own_show(ty, rests) } else { self.show_body(ty, shown) };
+        let down = self.goes_down(ty);
         self.heads.push_str(&format!("{head};\n"));
-        self.functions.push_str(&format!("{head} {{ {body} }}\n"));
+        self.functions.push_str(&format!("{head} {{ {down}{body} }}\n"));
         (name, passed)
     }
 

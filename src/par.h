@@ -59,9 +59,11 @@ static void wave_items_work(wave_items *l, int hands) {
 }
 
 static void *wave_hand(void *unused) {
+#ifndef WAVE_LIBRARY
 #if !__has_feature(address_sanitizer)
   void *room = malloc(1 << 16);
   if (room) sigaltstack(&(stack_t){.ss_sp = room, .ss_size = 1 << 16}, 0);
+#endif
 #endif
   (void)unused;
   pthread_mutex_lock(&wave_hands.lock);
@@ -99,6 +101,19 @@ static long wave_cores(void) {
 #endif
 }
 
+#ifdef WAVE_LIBRARY
+static void wave_hands_hold(void);
+static void wave_hands_let_go(void);
+static void wave_hands_forget(void);
+static wave_first wave_hands_once = WAVE_FIRST;
+/// Whoever holds these locks may want that of the slabs, so they are taken first: the last to register comes first.
+static void wave_hands_first(void) {
+#ifndef WAVE_CHECKED
+  wave_once(&wave_shelves_once, wave_shelves_first);
+#endif
+  if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget)) wave_trap(0, "out of memory");
+}
+#endif
 /// Starts helpers for `count` items, as many as there are other cores. Fewer do as well when the system has no more.
 static void wave_hire(int64_t count) {
   if (!wave_hands.most) {
@@ -118,7 +133,7 @@ static void wave_hire(int64_t count) {
     pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
     pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
     wave_helper_ends[wave_hands.started] = stack + GUARD;
-    if (!pthread_create(&thread, &how, wave_hand, 0)) wave_hands.started++;
+    if (!wave_thread_start(&thread, &how, wave_hand, 0)) wave_hands.started++;
     else wave_hands.most = wave_hands.started + 1;
     pthread_attr_destroy(&how);
   }
@@ -126,6 +141,9 @@ static void wave_hire(int64_t count) {
 
 static void wave_par(wave_items *l) {
   if (l->count <= 0) return;
+#ifdef WAVE_LIBRARY
+  wave_once(&wave_hands_once, wave_hands_first);
+#endif
   pthread_mutex_lock(&wave_hands.lock);
   wave_hire(l->count);
   int hands = wave_hands.most;
@@ -171,4 +189,22 @@ static void wave_unshare(int *unused) {
 }
 /// At the start of a function, up to its end.
 #define WAVE_SHARED __attribute__((cleanup(wave_unshare), unused)) int shared = wave_share()
+#endif
+
+#ifdef WAVE_LIBRARY
+/// A child of `fork` has only the thread that forked, so it hires helpers anew.
+static wave_fork wave_hands_fork;
+static void wave_hands_hold(void) {
+  if (wave_fork_begins(&wave_hands_fork)) pthread_mutex_lock(&wave_hands.lock), pthread_mutex_lock(&wave_shared);
+  wave_fork_holds(&wave_hands_fork);
+}
+static void wave_hands_let_go(void) {
+  if (wave_fork_ends(&wave_hands_fork)) pthread_mutex_unlock(&wave_shared), pthread_mutex_unlock(&wave_hands.lock);
+}
+static void wave_hands_forget(void) {
+  wave_hands.newest = NULL, wave_hands.started = 0;
+  pthread_cond_init(&wave_hands.more, NULL);
+  pthread_cond_init(&wave_hands.fewer, NULL);
+  wave_hands_let_go();
+}
 #endif

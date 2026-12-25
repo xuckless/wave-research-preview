@@ -190,6 +190,7 @@ struct wave_baton {
 /// What the tasks of one thread wait for outside of the program. src/io.h uses it.
 typedef struct wave_io {
   int64_t driver;
+  struct wave_home *home;   // where calls come back to
   pthread_t thread;         // the only one that may talk to the driver
   int64_t out;              // operations and calls that will still end
   wave_queue asked;         // what the driver has not been told yet
@@ -1185,7 +1186,10 @@ static task *wave_tasks_open(wave_tasks *x, int clock, uint64_t seed) {
 #endif
   x->top = (scope){.kind = TOP, .owner = &x->main};
   x->main = (task){.x = x, .scope = &x->top, .outer = &x->top, .baton = &x->own};
-  x->own = (wave_baton){.state = HOLDS, .stack = wave_stack_end - GUARD};
+  x->own = (wave_baton){.state = HOLDS};
+#ifndef WAVE_LIBRARY
+  x->own.stack = wave_stack_end - GUARD;
+#endif
   pthread_mutex_init(&x->own.lock, NULL);
   pthread_cond_init(&x->own.turn, NULL);
 #ifdef WAVE_IO

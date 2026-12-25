@@ -20,6 +20,11 @@ const FILES: &[(&str, &str)] = &[
     ("uring.c", include_str!("../vendor/libratev/uring.c")),
 ];
 
+/// All of its C, for whoever must not use a name that it uses.
+pub fn text() -> String {
+    FILES.iter().map(|f| f.1).collect()
+}
+
 /// What this system needs of it. They do not fit into one file of C: two of them use the same names on Linux.
 const PARTS: &[&str] = if cfg!(target_os = "linux") { &["common", "socket", "posix", "version", "epoll", "uring"] } else { &["common", "socket", "posix", "version", "kqueue"] };
 

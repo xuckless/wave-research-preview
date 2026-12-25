@@ -137,7 +137,7 @@ typedef struct { wave_shelf of[CLASSES]; } wave_shelves;
 static wave_shelves wave_no_shelves;
 static _Thread_local wave_shelves *wave_mine = &wave_no_shelves;
 static pthread_key_t wave_shelves_key;
-static pthread_once_t wave_shelves_once = PTHREAD_ONCE_INIT;
+static wave_first wave_shelves_once = WAVE_FIRST;
 
 /// Bytes in the first handful of a class, and in the largest. A thread that comes back takes twice as many: with 4 KB at a
 /// time, ten threads that grow trees wait for the lock most of the time, and take four times as long as one.
@@ -175,9 +175,22 @@ static void wave_shelves_end(void *all) {
   for (int c = 0; c < CLASSES; c++) wave_shelf_clear(&((wave_shelves *)all)->of[c], c, true);
   free(all);
 }
-static void wave_shelves_first(void) { if (pthread_key_create(&wave_shelves_key, wave_shelves_end)) wave_trap(0, "out of memory"); }
+#ifdef WAVE_LIBRARY
+static wave_fork wave_slabs_fork;
+static void wave_slabs_hold(void) {
+  if (wave_fork_begins(&wave_slabs_fork)) pthread_mutex_lock(&wave_slabs.lock);
+  wave_fork_holds(&wave_slabs_fork);
+}
+static void wave_slabs_let_go(void) { if (wave_fork_ends(&wave_slabs_fork)) pthread_mutex_unlock(&wave_slabs.lock); }
+#endif
+static void wave_shelves_first(void) {
+  if (pthread_key_create(&wave_shelves_key, wave_shelves_end)) wave_trap(0, "out of memory");
+#ifdef WAVE_LIBRARY
+  if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go)) wave_trap(0, "out of memory");
+#endif
+}
 static void wave_shelves_begin(void) {
-  pthread_once(&wave_shelves_once, wave_shelves_first);
+  wave_once(&wave_shelves_once, wave_shelves_first);
   // When a thread ends, macOS may take `wave_mine` before the shelves.
   wave_mine = pthread_getspecific(wave_shelves_key);
   if (wave_mine) return;

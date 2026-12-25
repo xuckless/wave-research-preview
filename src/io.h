@@ -38,30 +38,23 @@ typedef struct wave_call {
   void (*over)(wave_tasks *, struct wave_call *); // back among the tasks
   struct wave_call *next;
   bool begun;
-#ifdef WAVE_ACROSS
-  int home;                 // the number of the thread whose task made it
-#endif
+  struct wave_home *home;   // of the task that made it
 } wave_call;
 typedef struct { wave_call *first, *last; } wave_line;
 
-/// How many threads have tasks at most, and which of them made a call or is meant.
-#ifdef WAVE_ACROSS
-enum { HOMES = MOST_HELPERS + 1 };
-#define WAVE_HOME(O) (O)->home
-#define WAVE_NUMBER(X) (X)->number
-#else
-enum { HOMES = 1 };
-#define WAVE_HOME(O) 0
-#define WAVE_NUMBER(X) 0
-#endif
-/// It is never taken down, because a lookup that nobody waits for any more may outlast the tasks.
+/// Where the calls that tasks of one thread made come back to when they are over, and the driver that is told. A lookup that
+/// nobody waits for any more may outlast the tasks, and then its helper thread frees both.
+typedef struct wave_home {
+  wave_line over;
+  int64_t driver, calls;    // of which none has come back and been seen
+  bool left;                // the tasks are gone
+} wave_home;
 static struct {
   pthread_mutex_t lock;     // around all of it
   pthread_cond_t more;
   wave_line line;
   int64_t waiting;          // in the line
   int64_t threads, idle, most;
-  struct { wave_line over; int64_t driver; } homes[HOMES]; // whose thread is told when a call is over
 } wave_helpers = {.lock = PTHREAD_MUTEX_INITIALIZER, .more = PTHREAD_COND_INITIALIZER};
 
 static void wave_line_add(wave_line *l, wave_call *c) {
@@ -90,19 +83,21 @@ static void *wave_help(void *unused) {
     pthread_mutex_unlock(&wave_helpers.lock);
     c->run(c->with);
     pthread_mutex_lock(&wave_helpers.lock);
-    int home = WAVE_HOME(c);
-    wave_line_add(&wave_helpers.homes[home].over, c);
-    // Refused once the driver is closed, and then nobody waits.
-    ratev_driver_notify(wave_helpers.homes[home].driver);
+    wave_home *home = c->home;
+    if (home->left) {
+      c->over(NULL, c);
+      if (!--home->calls) free(home);
+      continue;
+    }
+    wave_line_add(&home->over, c);
+    ratev_driver_notify(home->driver);
   }
   return unused;
 }
-static void wave_call_begin(wave_call *c, void (*run)(void *), void *with, void (*over)(wave_tasks *, wave_call *), wave_at at) {
-  c->run = run, c->with = with, c->over = over, c->begun = false;
-#ifdef WAVE_ACROSS
-  c->home = wave_here->number;
-#endif
+static void wave_call_begin(wave_tasks *x, wave_call *c, void (*run)(void *), void *with, void (*over)(wave_tasks *, wave_call *), wave_at at) {
+  c->run = run, c->with = with, c->over = over, c->begun = false, c->home = x->io.home;
   pthread_mutex_lock(&wave_helpers.lock);
+  c->home->calls++;
   wave_line_add(&wave_helpers.line, c);
   if (!wave_helpers.most) wave_helpers.most = WAVE_LEAST(HELPERS, wave_files(FOR_CALLS));
   bool another = ++wave_helpers.waiting > wave_helpers.idle && wave_helpers.threads < wave_helpers.most;
@@ -113,7 +108,7 @@ static void wave_call_begin(wave_call *c, void (*run)(void *), void *with, void 
   pthread_t thread;
   pthread_attr_t how;
   pthread_attr_init(&how);
-  if (pthread_attr_setstacksize(&how, WAVE_HELPER_STACK) || pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED) || pthread_create(&thread, &how, wave_help, NULL))
+  if (pthread_attr_setstacksize(&how, WAVE_HELPER_STACK) || pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED) || wave_thread_start(&thread, &how, wave_help, NULL))
     wave_trap(at, "the system has no thread left for a call that blocks");
   pthread_attr_destroy(&how);
 }
@@ -127,6 +122,7 @@ static bool wave_call_end(wave_call *c) {
     if (before) before->next = c->next; else wave_helpers.line.first = c->next;
     if (wave_helpers.line.last == c) wave_helpers.line.last = before;
     wave_helpers.waiting--;
+    c->home->calls--;
   }
   pthread_mutex_unlock(&wave_helpers.lock);
   return !begun;
@@ -143,7 +139,7 @@ static step wave_on_helper(task *t, wave_call *c, wave_wait_kind kind, void (*ru
   // Simulated time stands still meanwhile.
   if (t->x->clock == VIRTUAL) return run(with), wave_at_once(&c->w, HAPPENED);
   t->x->io.out++;
-  wave_call_begin(c, run, with, wave_call_over, at);
+  wave_call_begin(t->x, c, run, with, wave_call_over, at);
   return wave_pause(&c->w);
 }
 
@@ -425,7 +421,7 @@ static void wave_net_look_up(wave_net *n) {
   own.family = inet_pton(AF_INET, l->host, own.bytes) == 1 ? RATEV_AF_INET : inet_pton(AF_INET6, l->host, own.bytes) == 1 ? RATEV_AF_INET6 : RATEV_AF_NONE;
   if (own.family == RATEV_AF_NONE) {
     l->runs = true;
-    return wave_call_begin(&l->call, wave_lookup_run, l, wave_lookup_over, n->w.at);
+    return wave_call_begin(n->w.who->x, &l->call, wave_lookup_run, l, wave_lookup_over, n->w.at);
   }
   l->found = wave_check(malloc(sizeof own));
   *l->found = own, l->count = 1;
@@ -468,8 +464,9 @@ static void wave_io_work(wave_tasks *x) {
   if (UNLIKELY(got < 0 && got != -RATEV_EINTR)) wave_trap(0, "the driver of `net` failed: %d", -got);
   for (int i = 0; i < got; i++) wave_net_land(x, &done[i]);
   pthread_mutex_lock(&wave_helpers.lock);
-  wave_line over = wave_helpers.homes[WAVE_NUMBER(x)].over;
-  wave_helpers.homes[WAVE_NUMBER(x)].over = (wave_line){0};
+  wave_line over = x->io.home->over;
+  x->io.home->over = (wave_line){0};
+  for (wave_call *c = over.first; c; c = c->next) x->io.home->calls--;
   pthread_mutex_unlock(&wave_helpers.lock);
   for (wave_call *c; (c = wave_line_take(&over));) c->over(x, c);
 }
@@ -503,6 +500,31 @@ COLD static void wave_no_driver(int error) {
   }
   wave_trap(0, "the system refused what tasks need to wait for files, sockets and other threads: %s%s", why, error == RATEV_EMFILE ? ". `ulimit -n` says how many this program may have open, and can allow more" : "");
 }
+#ifdef WAVE_LIBRARY
+/// A child of `fork` has none of the helper threads, and of what they had to do only what this thread waits for, which is
+/// nothing. A helper tells the driver while it holds this lock, and the driver has a lock of its own, which it
+/// registered before.
+static wave_fork wave_helpers_fork;
+static void wave_helpers_hold(void) {
+  if (wave_fork_begins(&wave_helpers_fork)) pthread_mutex_lock(&wave_helpers.lock);
+  wave_fork_holds(&wave_helpers_fork);
+}
+static void wave_helpers_let_go(void) { if (wave_fork_ends(&wave_helpers_fork)) pthread_mutex_unlock(&wave_helpers.lock); }
+static void wave_helpers_forget(void) {
+  wave_helpers.line = (wave_line){0};
+  wave_helpers.waiting = wave_helpers.threads = wave_helpers.idle = 0;
+  pthread_cond_init(&wave_helpers.more, NULL);
+  wave_helpers_let_go();
+}
+static wave_first wave_helpers_once = WAVE_FIRST;
+static void wave_helpers_first(void) {
+#ifndef WAVE_CHECKED
+  // As for the hands of `par for`: whoever holds this lock may want that of the slabs.
+  wave_once(&wave_shelves_once, wave_shelves_first);
+#endif
+  if (pthread_atfork(wave_helpers_hold, wave_helpers_let_go, wave_helpers_forget)) wave_trap(0, "out of memory");
+}
+#endif
 static void wave_io_open(wave_tasks *x) {
   if (x->clock == VIRTUAL) return;
   pthread_mutex_init(&x->io.lock, NULL);
@@ -514,20 +536,34 @@ static void wave_io_open(wave_tasks *x) {
   if (x->number && x->io.driver < 0) return;
 #endif
   if (x->io.driver < 0) wave_no_driver((int)-x->io.driver);
+#ifdef WAVE_LIBRARY
+  wave_once(&wave_helpers_once, wave_helpers_first);
+#else
 #ifdef __linux__
+#ifdef WAVE_ACROSS
+  if (!x->number)
+#endif
   // The table of open files has room for 64. When it grows, every thread that opens one stands still until all cores have
   // seen the new one, which is many milliseconds. Before there is a second thread it costs nothing.
-  if (!WAVE_NUMBER(x)) close(fcntl(0, F_DUPFD_CLOEXEC, (int)WAVE_LEAST(1023, wave_files(1) - 1)));
+  close(fcntl(0, F_DUPFD_CLOEXEC, (int)WAVE_LEAST(1023, wave_files(1) - 1)));
 #endif
-  pthread_mutex_lock(&wave_helpers.lock);
-  wave_helpers.homes[WAVE_NUMBER(x)].driver = x->io.driver;
-  pthread_mutex_unlock(&wave_helpers.lock);
+#endif
+  // Not counted with what the program allocates, since it may outlast that.
+  x->io.home = wave_check(calloc(1, sizeof *x->io.home));
+  x->io.home->driver = x->io.driver;
 }
 /// Every task has ended, and an operation ends before its task does. So the driver has nothing left.
 static void wave_io_close(wave_tasks *x) {
   if (x->clock == VIRTUAL) return;
   x->io.patience = 0;
   wave_io_work(x);
+  pthread_mutex_lock(&wave_helpers.lock);
+  // Some may have ended since.
+  for (wave_call *c; (c = wave_line_take(&x->io.home->over)); x->io.home->calls--) c->over(x, c);
+  x->io.home->left = true;
+  bool last = !x->io.home->calls;
+  pthread_mutex_unlock(&wave_helpers.lock);
+  if (last) free(x->io.home);
   ratev_driver_close(x->io.driver);
   if (x->io.slots_cap) wave_free(x->io.slots, x->io.slots_cap, sizeof *x->io.slots);
   pthread_mutex_destroy(&x->io.lock);

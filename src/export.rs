@@ -2,9 +2,11 @@
 
 use crate::ast::{File, FnDef, FnKind, ItemKind, Kind, Mode, Span};
 use crate::diag::Diag;
+use crate::TRAPPED;
 use crate::facts::{self, Uses};
 use crate::hir::{Func, Program};
 use crate::types::{Class, Meets, ShapeTy, Sig, Ty, World};
+use std::collections::HashSet;
 
 /// How a parameter comes from C.
 #[derive(Clone, Copy, PartialEq)]
@@ -193,6 +195,14 @@ fn types(w: &World, p: &Program) -> Vec<Ty> {
     out
 }
 
+/// The first export whose name in C the runtime has already, in the code `c` of the library.
+pub fn hides<'p>(p: &'p Program, library: &str, c: &str) -> Option<(&'p Func, String)> {
+    let code = c.replace("\\\"", "").replace("'\"'", "");
+    // What is said in quotes is no name.
+    let words: HashSet<&str> = code.lines().flat_map(|l| l.split('"').step_by(2)).flat_map(|c| c.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')).collect();
+    exports(p).map(|f| (f, c_name(library, &f.name))).find(|(_, name)| words.contains(name.as_str()))
+}
+
 /// Two things that would have one name in the header of `library`.
 pub fn clashes(w: &World, p: &Program, library: &str) -> Vec<Diag> {
     let mut taken: Vec<(String, String)> = LIBRARY_OWN.iter().map(|n| (c_name(library, n), "every library has one".to_string())).collect();
@@ -230,4 +240,137 @@ pub fn clashes(w: &World, p: &Program, library: &str) -> Vec<Diag> {
         }
     }
     diags
+}
+
+// ---- the header
+
+/// A number, as C writes it.
+const NUMBERS: &[(&str, &str)] = &[
+    ("bool", "bool"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"), ("u16", "uint16_t"), ("u32", "uint32_t"),
+    ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("c_char", "char"), ("c_short", "short"), ("c_ushort", "unsigned short"), ("c_int", "int"),
+    ("c_uint", "unsigned int"), ("c_long", "long"), ("c_ulong", "unsigned long"), ("c_longlong", "long long"), ("c_ulonglong", "unsigned long long"),
+];
+
+/// Names that a parameter or field of Wave may have, and that mean something in C or C++ or in the headers that most include.
+const TAKEN: &[&str] = &[
+    "alignas", "alignof", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch", "char", "class", "compl", "concept", "const", "consteval",
+    "constexpr", "constinit", "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast", "else", "enum",
+    "explicit", "export", "extern", "false", "float", "for", "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not",
+    "not_eq", "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register", "reinterpret_cast", "requires", "restrict", "return", "short",
+    "signed", "sizeof", "static", "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef",
+    "typeid", "typename", "typeof", "typeof_unqual", "union", "unsigned", "using", "virtual", "void", "volatile", "while", "xor", "xor_eq", "and",
+    "errno", "stdin", "stdout", "stderr", "assert", "linux", "unix", "i386", "near", "far", "interface", "small",
+];
+
+/// `name`, or with an end of its own where C would not take it. What ends in `_t` may be a type.
+fn free_name(library: &str, name: &str, taken: &[String]) -> String {
+    let mut out = name.to_string();
+    while TAKEN.contains(&out.as_str()) || out.ends_with("_t") || out.starts_with(&format!("{library}_")) || taken.contains(&out) {
+        out.push('_');
+    }
+    out
+}
+
+/// A type as the header has it. An array is written behind the name.
+fn written(w: &World, library: &str, ty: &Ty) -> String {
+    match NUMBERS.iter().find(|n| ty.is(n.0)) {
+        Some((_, c)) => c.to_string(),
+        None => type_name(w, library, ty),
+    }
+}
+
+/// `ty name` in C.
+fn field(w: &World, library: &str, ty: &Ty, name: &str) -> String {
+    match ty {
+        Ty::Named(n, of) if n == "array" => field(w, library, &of[0], &format!("{name}[{}]", of[1])),
+        ty => format!("{} {name}", written(w, library, ty)),
+    }
+}
+
+fn type_of(w: &World, library: &str, ty: &Ty) -> String {
+    let name = type_name(w, library, ty);
+    if w.objects.contains(ty) {
+        return format!("/* Belongs to the library. End it with {}. */\ntypedef struct {name} {name};\n", free_of(w, library, ty));
+    }
+    match w.fields(ty) {
+        Some(fields) => {
+            let mut taken = Vec::new();
+            let fields: String = fields.iter().map(|(n, t)| {
+                taken.push(free_name(library, n, &taken));
+                format!("  {};\n", field(w, library, t, taken.last().unwrap()))
+            }).collect();
+            format!("typedef struct {{\n{fields}}} {name};\n")
+        }
+        None => {
+            let variants = error(w, &ty.to_string()).unwrap_or_default();
+            let rows: Vec<String> = variants.iter().enumerate().map(|(i, v)| format!("{name}_{v} = {}", i + 1)).collect();
+            format!("typedef enum {{ {} }} {name};\n", rows.join(", "))
+        }
+    }
+}
+
+fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
+    let mut taken = Vec::new();
+    for (name, ..) in &f.sig.params {
+        taken.push(free_name(library, name, &taken));
+    }
+    let (mut list, mut trusts) = (vec![], false);
+    for (i, (_, mode, ty)) in f.sig.params.iter().enumerate() {
+        let (own, read) = (taken[i].clone(), if *mode == Mode::Read { "const " } else { "" });
+        let how = passes(w, &w.objects, *mode, ty).expect("the checker looked at it");
+        trusts |= how != Passes::Number;
+        let of = if let Ty::Named(_, of) = ty { of.first() } else { None };
+        list.push(match how {
+            Passes::Number => format!("{} {own}", written(w, library, ty)),
+            Passes::Struct | Passes::Object => format!("{read}{} *{own}", written(w, library, ty)),
+            Passes::Back => format!("{} *{own}", written(w, library, of.expect("a box"))),
+            Passes::List => {
+                taken.push(free_name(library, &format!("{}_len", f.sig.params[i].0), &taken));
+                format!("{read}{} *{own}, int64_t {}", written(w, library, of.expect("a slice")), taken.last().unwrap())
+            }
+        });
+    }
+    let mut notes = Vec::new();
+    let gives = match &f.sig.ret {
+        Ty::Named(n, of) if n == "box" => {
+            notes.push(format!("free with {}", free_of(w, library, &of[0])));
+            format!("{} *", written(w, library, &of[0]))
+        }
+        ty if ty.is("unit") => "void ".into(),
+        ty => written(w, library, ty) + " ",
+    };
+    let fails = error_of(&f.sig);
+    if fails.is_some() && gives != "void " {
+        list.push(format!("{gives}*{}", free_name(library, "out", &taken)));
+        trusts = true;
+    }
+    notes.extend(fails.as_ref().map(|e| format!("gives a {} or {}", type_name(w, library, e), c_name(library, OK))));
+    if f.sig.needs.iter().any(|n| n == "suspend") {
+        notes.push("comes back when all is done".into());
+    }
+    if facts::uses(w, p, f).contains(&Uses::Traps) {
+        notes.push("may trap".into());
+    } else if trusts {
+        notes.push("traps only on a null pointer or a negative length".into());
+    }
+    let list = if list.is_empty() { "void".into() } else { list.join(", ") };
+    let note = if notes.is_empty() { String::new() } else { format!("/* {}{}. */\n", notes[0][..1].to_uppercase(), &notes.join("; ")[1..]) };
+    format!("{note}{}{}({list});\n", if fails.is_some() { "int32_t " } else { &gives }, c_name(library, &f.name))
+}
+
+/// What C and C++ include to call the library. `from` is the file it was built from.
+pub fn header(w: &World, p: &Program, library: &str, from: &str) -> String {
+    let guard = format!("WAVE_{}_H", library.to_uppercase());
+    let types: String = types(w, p).iter().filter(|ty| !NUMBERS.iter().any(|n| ty.is(n.0))).map(|ty| type_of(w, library, ty)).collect();
+    let ok = if exports(p).any(|f| error_of(&f.sig).is_some()) { format!("enum {{ {} = 0 }};\n", c_name(library, OK)) } else { String::new() };
+    let functions: String = exports(p).map(|f| function(w, p, library, f)).collect();
+    let frees: String = w.objects.iter().map(|ty| format!("{}void {}({} *it);\n", if w.nests(ty) { "/* May trap, if it nests too deep for the stack. */\n" } else { "" }, free_of(w, library, ty), written(w, library, ty))).collect();
+    let (trap, on_trap) = (c_name(library, TRAP), c_name(library, ON_TRAP));
+    format!(
+        "/* Written by `wave build --lib` from {from}. Do not edit. */\n#ifndef {guard}\n#define {guard}\n#include <stdbool.h>\n#include <stdint.h>\n\
+         #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{ok}{types}\n{functions}{frees}\n\
+         /* A trap ends the process, with the exit code {TRAPPED}. Before that it calls `hook`, if there is one, on the thread that trapped. */\n\
+         typedef struct {{ const char *message, *file; uint32_t line, column; }} {trap};\nvoid {on_trap}(void (*hook)(const {trap} *trap));\n\n\
+         #ifdef __cplusplus\n}}\n#endif\n#endif\n"
+    )
 }

@@ -16,6 +16,7 @@ pub use types::{named, quoted};
 use frames::*;
 use types::*;
 
+mod export;
 mod expr;
 mod frames;
 mod library;
@@ -26,6 +27,8 @@ mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
 const ALLOC: &str = include_str!("alloc.h");
+/// What a library has where a program has a start.
+const LIBRARY: &str = include_str!("library.h");
 /// Only a program with a `par for` has this.
 const PAR: &str = include_str!("par.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
@@ -340,6 +343,8 @@ pub enum Lowering {
 #[derive(Clone, Copy)]
 pub enum Root<'a> {
     Main,
+    /// The exports, under the name of the library.
+    Library(&'a str),
     /// The examples and tests. This build checks the `audit` clauses.
     Tests,
     /// One function, in every copy that the program uses, to measure what Clang makes of it. It never runs.
@@ -383,8 +388,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         io: p.io && !matches!(root, Root::Tests),
         calls_c: false,
         machine: p.tasks && lowering == Lowering::Machines,
-        // A test is on simulated time, where one thread does all items. So do tasks that are threads.
-        across: p.across && !matches!(root, Root::Tests) && lowering == Lowering::Machines,
+        // A test is on simulated time, where one thread does all items. So do tasks that are threads. No export reaches one.
+        across: p.across && !matches!(root, Root::Tests | Root::Library(_)) && lowering == Lowering::Machines,
         shared: None,
         copies: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
@@ -423,6 +428,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     };
     let start = match root {
         Root::Main => cx.start(),
+        Root::Library(name) => cx.exports(name),
         Root::Tests => cx.cases(),
         Root::Measured(f) => cx.measured(f),
     };
@@ -437,32 +443,36 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         return Err(cx.refused);
     }
     let defines = match root {
-        Root::Main => "",
+        Root::Main | Root::Library(_) => "",
         Root::Tests => "#define WAVE_TESTS\n#define WAVE_CHECKED\n",
         Root::Measured(_) => "#define WAVE_MEASURED\n",
     };
-    let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
+    let library = matches!(root, Root::Library(_));
     let paths: Vec<String> = w.source.parts.iter().map(|p| quoted(&p.path)).collect();
-    let main = format!("{names}static const char *const paths[] = {{{}}};\n{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main(paths, count, args, start); }}\n", paths.join(", "));
-    let base = [RUNTIME, if p.par { PAR } else { "" }].concat();
+    let paths = format!("static const char *const paths[] = {{{}}};\n", paths.join(", "));
+    let main = if library { format!("{paths}static const char *const *wave_paths = paths;\n{start}") } else {
+        let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
+        format!("{names}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main(paths, count, args, start); }}\n")
+    };
+    let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
-    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
+    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if p.par || library { &["WAVE_THREADS"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
         (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
         (true, false) => fitted(&[&base, TASKS].concat(), &parts(&[])),
         (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
-    let runtime = runtime.replacen("#include \"alloc.h\"\n", ALLOC, 1);
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
     let sections = [defines, calls_c, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
 }
 
-/// The parts of the runtime that `#ifdef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
+/// The parts of the runtime that `#ifdef` or `#ifndef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
 /// program. WAVE_NET: they do, or are tested as if they did. WAVE_PROC: it calls `proc`. WAVE_PAR: items of a `par for` run
-/// on several threads. WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS"];
+/// on several threads. WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks. WAVE_LIBRARY:
+/// C calls it, on threads of its own. WAVE_THREADS: several threads run the program, for whichever reason.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_THREADS"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {
@@ -471,9 +481,12 @@ fn fitted(text: &str, parts: &[&str]) -> String {
     let mut around: Vec<Option<bool>> = vec![];
     for l in text.split_inclusive('\n') {
         let line = l.trim_end();
-        let part = line.strip_prefix("#ifdef ").and_then(|name| PARTS.iter().find(|p| **p == name));
+        let part = [("#ifdef ", true), ("#ifndef ", false)].into_iter().find_map(|(word, with)| {
+            let name = line.strip_prefix(word)?;
+            PARTS.contains(&name).then(|| parts.contains(&name) == with)
+        });
         match (line, around.last_mut()) {
-            _ if part.is_some() => around.push(part.map(|p| parts.contains(p))),
+            _ if part.is_some() => around.push(part),
             ("#else", Some(Some(kept))) => *kept = !*kept,
             ("#endif", Some(Some(_))) => _ = around.pop(),
             _ => {
@@ -511,7 +524,7 @@ impl<'a> Emit<'a> {
     fn start(&mut self) -> String {
         let f = self.fns[&("", "main")];
         let (name, sig) = self.instance(f, &[], &[], false, false);
-        let (mut before, mut args, mut after) = (String::new(), String::new(), "");
+        let (mut before, mut args, mut after) = (String::new(), vec![], "");
         if let Some((_, ty)) = sig.params.first() {
             let c = self.c(ty);
             before = format!(
@@ -519,20 +532,20 @@ impl<'a> Emit<'a> {
                  if (!wave_is_utf8((uint8_t *)args[i], n)) return fprintf(stderr, \"argument %d is not text\\n\", i), 2; \
                  {c}_push(&all, (string){{(uint8_t *)args[i], n, 0}}); }} "
             );
-            args = ", &all".into();
+            args.push("&all".into());
             after = "if (all.cap) wave_free(all.data, all.cap, sizeof *all.data); ";
         }
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);
         let (open, close) = self.playing();
-        let run = if sig.waits { Self::driven(&name, "0", &args) } else { format!("{ret} code = {name}({}{args}); ", self.passed("0")) };
+        let run = if sig.waits { Self::driven(&name, "0", &args) } else { format!("{ret} code = {name}({}); ", [vec![self.passed("0")], args].concat().join(", ")) };
         let result = if sig.waits { format!("{ret} code = frame.ret; ") } else { String::new() };
         format!("static int start(int count, char **args) {{ (void)count, (void)args; {open}{before}{run}{result}(void)code; {after}{close}return {code}; }}\n")
     }
 
     /// Runs `name` as the main task, and all others, until it has ended.
-    fn driven(name: &str, depth: &str, args: &str) -> String {
-        let args = args.strip_prefix(", ").map_or(String::new(), |a| format!("frame.p0 = {a}; "));
+    fn driven(name: &str, depth: &str, args: &[String]) -> String {
+        let args: String = args.iter().enumerate().map(|(i, a)| format!("frame.p{i} = {a}; ")).collect();
         format!("{name}_frame frame; frame.at = 0; frame.depth = {depth}; {args}t->run = {name}; t->frame = &frame; wave_drive(t); ")
     }
 
@@ -614,7 +627,7 @@ impl<'a> Emit<'a> {
             code.insert_str(0, &format!("{};\n", self.declare("unit", "ret")));
             let head = "int at, depth; bool held;".into();
             self.step(Step { name: &step, inline: "", before: String::new(), head, fixed: &["held"], top: "int64_t depth = frame->depth;\n".into(), code, ends: ENDS }, frame);
-            code = format!("{}held = frame.held;\n", Self::driven(&step, "depth", "").replacen("frame.at = 0;", "frame.at = 0; frame.held = false;", 1));
+            code = format!("{}held = frame.held;\n", Self::driven(&step, "depth", &[]).replacen("frame.at = 0;", "frame.at = 0; frame.held = false;", 1));
         }
         self.function(&format!("static bool {name}(int64_t depth)"), &format!("bool held = false; unit ret; (void)ret, (void)depth;\n{open}{code}{close}return held;\n"));
         name
@@ -985,7 +998,7 @@ impl<'a> Emit<'a> {
         }
         self.names.push_str(&format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name)));
         let head = format!("{inline}static {ret} {name}({}{list})", self.context());
-        let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(depth >= MAX_CALLS)) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
+        let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(WAVE_FULL(depth))) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
         let Some(frame) = body.frame else { return self.function(&head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
         let head = self.call_head(&sig.params, &ret, false) + &block.map_or(String::new(), |(_, c)| format!(" {c} block;"));
         self.step(Step { name, inline, before: String::new(), head, fixed: &["ret", "block"], top: "int64_t depth = frame->depth;\n".into(), code: format!("{deep}{before}{code}"), ends: ENDS }, frame);

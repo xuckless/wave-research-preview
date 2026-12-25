@@ -69,7 +69,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorems `block_ok` and `sizes_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
 | Speed close to C is reachable | Measured on compiler output for five kernels, and on hand-written C for ten | See Performance. `experiments/backend/run.out` and `experiments/perf/kernels.c`, Apple M2 Pro |
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
-| Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go, Python and Bun (`experiments/export`) |
+| Calling Wave from C costs nothing extra, and other languages can use the header | Measured on compiler output, on a busy machine | Two numbers: 0.91 ns a call against 0.89 ns for the same function in C, which looks for an overflow as well. Two structs: 3.60 against 3.54 ns (`experiments/export/cost.sh`, Apple M2 Pro). `tests/lib.py` calls libraries from C, C++ and Rust; a prototype was also called from Swift, Go, Python and Bun |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
 | No data race between the items of a `par for` | Argued, and tested | The body is checked as a function that takes nothing along and changes nothing outside. `tests/reject/par_*.wave` are the ways around that were tried, and `tests/par.py` runs random programs under ThreadSanitizer. `Freeze.lean` covers the same rule for tasks |
 | Tasks mean the same as state machines and as one thread per task | Tested on compiler output: both against the interpreter, on random programs and several orders, and against a model for part of them. Not proved | `tools/fuzz.py` and `tests/tasks/`, on simulated time. Iterators, `dyn` and function values that wait are only in the second. Real io is not compared |
@@ -1040,7 +1040,7 @@ pub extern fn counter_add(c: mut counter, n: i64) -> i64 needs {} {
 }
 ```
 
-In a package named `stats`, the header then contains:
+In a library named `stats`, the header then contains:
 
 ```c
 int32_t stats_mean(const double *v, int64_t v_len, double *out);
@@ -1054,7 +1054,7 @@ void stats_counter_free(stats_counter *c);
 | Scalars, `extern struct` | As in Calling C |
 | `slice[t]` | A pointer and a length. A negative length, or a null pointer with a length above zero, traps |
 | `fails e`, where `e` is a `copy enum` whose variants carry no data | The function returns an error code, with 0 for success. The result goes through a last `out` pointer |
-| `box[t]` | As a result: an opaque pointer that Wave owns, with a generated `_free` function. As a `move` parameter: Wave takes it back |
+| `box[t]` | As a result: an opaque pointer that Wave owns, with a generated `_free` function, which does nothing with a null pointer. As a `move` parameter: Wave takes it back |
 | `t` or `mut t`, for a type returned in a `box` | The same opaque pointer, lent for the call. The function cannot free it. `mut box[t]` is not allowed |
 
 Nothing else may appear in an exported signature: no generics, closures, `str`, linear values or returned references. Text arrives as `slice[u8]` and is checked by the function. `E0804` names what C has no way to say, among it:
@@ -1070,12 +1070,15 @@ A null pointer where a struct, an object or the place of the result should be tr
 
 - **Cost.** The call is an ordinary C call. The task context that Wave functions normally receive is a small value on the export's own stack, so two C threads never share one. An export that does not use it pays nothing.
 - **No setup.** The library has no start function and installs no signal handlers. The allocator and the hash seed start on first use.
-- **Names.** Every symbol starts with the package name. Each library is linked into one object with its other symbols made local, including the runtime and bundled C, so two Wave libraries can share a process. Hiding alone was not enough: in a test, two plain archives shared one runtime's state (`experiments/twolibs`).
-- **Processors.** `--lib` builds for the oldest processor of its target by default, since there is no startup check. A library built for several chooses on the first call.
-- **Stable.** Exported signatures, struct layouts and error numbers are in `spec.lock`, so a change that breaks C callers needs `accept`.
-- **Waiting.** An export that needs `suspend` blocks the calling thread until it is done, as `main` does.
-- **Traps** end the whole process after calling an optional hook with the record. The header marks each function that may trap. To survive a trap, the export runs the work in an isolate and returns an error code, which costs a copy of the data.
-- **The caller's duties.** C must pass valid pointers, must not overlap a `mut` argument with another, must not use a freed object, must not touch one object from two threads at once, must not call back into Wave with an object Wave is still using, and must not throw C++ exceptions through Wave. Builds with sanitizers catch many of these, and nothing catches them all.
+- **Names.** Every symbol starts with the library's name. Until there are packages, that is the name of the file, or that which `-o` gives: `-o DIR/NAME` writes `libNAME.a`, `libNAME.so` or `libNAME.dylib`, and `NAME.h`. It has only small letters, digits and `_`, and begins with a letter. An export `stats_mean` of the library `stats` is not called `stats_stats_mean`. Two things that would have one name in C are refused with `E0805`, among them `trap`, `on_trap` and `ok`, which every library has. A parameter or field whose name means something in C or C++ gets a `_` at its end in the header. Each library is linked into one object with its other symbols made local, including the runtime and bundled C, so two Wave libraries can share a process. Hiding alone was not enough: in a test, two plain archives shared one runtime's state (`experiments/twolibs`).
+- **Processors.** `--lib` builds for the oldest processor of its target by default, since there is no startup check. A library built for several chooses on the first call; 0.3 refuses that with `E0001`, and `--cpu` takes one.
+- **Stable.** The numbers of an error are those of its variants in order, from 1 on. Exported signatures, struct layouts and error numbers are in `spec.lock`, once there is one, so a change that breaks C callers needs `accept`.
+- **Waiting.** An export that needs `suspend` blocks the calling thread until it is done, as `main` does. Several threads may do so at once, each with tasks of its own, and 1,024 is the most of those that wait for something outside. What C keeps holds no signal, no end of a channel and, if the program has tasks, no `dyn`, since those belong to the tasks of one call.
+- **Threads.** The library knows none of the threads that call it. What it keeps for one is given back when that ends. The helpers of a `par for` and of files are its own, stay for the next call, and take no signal that is meant for the process. `await par for` and `proc` below an export are refused with `E0001`.
+- **Stack.** The stack belongs to the caller. An export that can recurse, or that calls C, which may call Wave again, looks up where the stack of its thread ends, and traps before that. On a stack that the system does not know, such as that of a fiber, only the calls are counted.
+- **`fork`** leaves a child that can use the library, and has helpers of its own. It must not come from C that Wave has called.
+- **Traps** end the whole process with the exit code 101, after calling an optional hook with the record: `stats_on_trap` takes the hook, and `stats_trap` has the message, the file, the line and the column. A hook that traps ends the process at once. The header marks each function that may trap. To survive a trap, the export runs the work in an isolate and returns an error code, which costs a copy of the data.
+- **The caller's duties.** C must pass valid pointers, must not overlap a `mut` argument with another, must not use a freed object, must not touch one object from two threads at once, must not call an export from a signal handler, must not change the environment while an export reads it, must not call back into Wave with an object Wave is still using, and must not throw C++ exceptions through Wave. Builds with sanitizers catch many of these, and nothing catches them all.
 
 An `extern fn` without `pub` is the same thing for callbacks: C can call it only if it is passed to C. 0.3 refuses it with `E0001`.
 
@@ -1146,7 +1149,7 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 | `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew |
 | `wave vendor`, `wave cache` | Copy the dependencies into the project; show or empty what is cached |
 | `wave publish` | Checks the package, works out its next version and makes the tag |
-| `wave build --lib` | Builds a library and a C header from the exported functions |
+| `wave build --lib FILE -o NAME` | Builds a static and a shared library and a C header from the exported functions |
 | `wave cc` | Acts as a C compiler, for any supported target |
 | `wave bind zlib.h` | Reads a C header with Clang and drafts the `extern` declarations |
 | `wave fmt` | One format, with no options |
@@ -1942,7 +1945,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
 | Standard library names and signatures | Draft |
 | Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. The count of 64 turns and the five seconds are neither proved nor tried |
-| Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype. Each waits for its version |
+| Isolates, locks and interrupts | Designed and reviewed, with no proof. Each waits for its version |
 | `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
 | The questions under Open | Undecided |
 

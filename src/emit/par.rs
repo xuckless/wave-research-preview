@@ -71,8 +71,8 @@ impl<'a> Emit<'a> {
             Some((c, ..)) => (format!("{c} mine = *({c} *)loop->env; // its own, so that C sees that no item changes it\n"), "&mine"),
             None => (String::new(), "0"),
         };
-        let context = self.passed("loop->depth");
-        let start = if self.p.tasks { "task *t = loop->task; (void)t;\n" } else { "" };
+        let context = self.passed("depth");
+        let start = format!("int64_t depth = WAVE_ON_THIS(loop->depth);\n{}", if self.p.tasks { "task *t = loop->task; (void)t;\n" } else { "" });
         let call = format!("{name}({own}, {context}{given});");
         let round = if sig.err == Ty::Never { call } else {
             let error = self.c(&sig.err);

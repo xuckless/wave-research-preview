@@ -245,7 +245,7 @@ impl<'a> Emit<'a> {
 
     /// The first fields of a frame that is started like any function: parameters by their number, and the result.
     pub(super) fn call_head(&mut self, params: &[(Mode, Ty)], ret: &str, env: bool) -> String {
-        let mut out = format!("int at, depth;{}", if env { " void *env;" } else { "" });
+        let mut out = format!("int at; wave_deep depth;{}", if env { " void *env;" } else { "" });
         for (i, (mode, ty)) in params.iter().enumerate() {
             // Other pointers may lead to the same place while this one waits.
             let c = match ty {
@@ -259,7 +259,7 @@ impl<'a> Emit<'a> {
 
     /// The first fields of the frame of a block that is lent a `lent`.
     pub(super) fn block_head(lent: &str) -> String {
-        format!("step (*run)(task *, void *); int at, depth; bool stop; {lent} lent;")
+        format!("step (*run)(task *, void *); int at; wave_deep depth; bool stop; {lent} lent;")
     }
 
     /// Writes a function that waits, and its frame.

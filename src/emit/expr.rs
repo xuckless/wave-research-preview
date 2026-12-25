@@ -1339,7 +1339,7 @@ impl<'a> Emit<'a> {
             Some(frame) => {
                 let (before, value) = Self::kept(&env, used);
                 let own = if before.is_empty() { String::new() } else { format!("{env} env; ") };
-                let top = format!("int64_t depth = 1;\n{}", if before.is_empty() { String::new() } else { format!("{env} *env = &frame->env;\n") });
+                let top = format!("int64_t depth = WAVE_ON_THIS(1);\n{}", if before.is_empty() { String::new() } else { format!("{env} *env = &frame->env;\n") });
                 let code = format!("{};\n{code}", self.declare(&ret, "ret"));
                 self.step(Step { name: &name, inline: "", before, head: format!("{own}int at;"), fixed: &[], top, code, ends: ENDS }, frame);
                 if let Some((l, _)) = &across {
@@ -1356,7 +1356,7 @@ impl<'a> Emit<'a> {
                     Some((c, first, value)) => (first, format!("*{name}_here = {value};"), c),
                     None => ("(void)env_;\n".into(), String::new(), "char".into()),
                 };
-                self.function(&format!("static step {name}(task *t, void *env_)"), &format!("{first}int64_t depth = 1; (void)depth;\n{ret} ret;\n{code}return {ENDS};\n"));
+                self.function(&format!("static step {name}(task *t, void *env_)"), &format!("{first}int64_t depth = WAVE_ON_THIS(1); (void)depth;\n{ret} ret;\n{code}return {ENDS};\n"));
                 (c, begun, "")
             }
         };

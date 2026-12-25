@@ -82,17 +82,23 @@ static void wave_last_words(void) {
   static atomic_flag said = ATOMIC_FLAG_INIT;
   if (atomic_flag_test_and_set(&said)) while (true) pause();
 }
+#else
+#define wave_last_words() ((void)0)
+#endif
+#ifdef WAVE_THREADS
 /// One for each thread, and a count that goes up and down on several.
 #define WAVE_OWN _Thread_local
 #define COUNT_UP(n) ((void)__atomic_fetch_add(n, 1, __ATOMIC_RELAXED))
 #define COUNT_DOWN(n) __atomic_sub_fetch(n, 1, __ATOMIC_ACQ_REL)
 #else
-#define wave_last_words() ((void)0)
 #define WAVE_OWN
 #define COUNT_UP(n) ((void)++*(n))
 #define COUNT_DOWN(n) (--*(n))
 #endif
 
+#ifdef WAVE_LIBRARY
+#include "library.h"
+#else
 #ifdef WAVE_PROC
 /// A trap leaves no child behind. See proc.h.
 static void wave_children_end(void);
@@ -114,6 +120,16 @@ COLD static void wave_trap(wave_at at, const char *message, ...) {
   _Exit(TRAPPED);
 }
 
+COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`", MAX_CALLS, name); }
+/// How many calls deep a function is.
+typedef int wave_deep;
+#define WAVE_FULL(depth) ((depth) >= MAX_CALLS)
+#define WAVE_ON_THIS(depth) (depth)
+#define wave_thread_start pthread_create
+typedef pthread_once_t wave_first;
+#define WAVE_FIRST PTHREAD_ONCE_INIT
+#define wave_once pthread_once
+#endif
 COLD static void wave_trap_text(wave_at at, string message) { wave_trap(at, "%.*s", (int)message.len, (const char *)message.data); }
 
 /// Room for the 39 digits, the sign and the end.
@@ -139,7 +155,6 @@ COLD static void trap_index(const char *what, big i, const char *of, int64_t len
 COLD static void trap_range(big a, big b, int64_t len, wave_at at) { wave_trap(at, "%s..%s is outside a length of %lld", DECIMAL(a), DECIMAL(b), (long long)len); }
 COLD static void trap_cut(int64_t a, int64_t b, wave_at at) { wave_trap(at, "%lld..%lld cuts a character in half", (long long)a, (long long)b); }
 COLD static void trap_stale(wave_at at) { wave_trap(at, "this handle is stale: its element was removed"); }
-COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`", MAX_CALLS, name); }
 
 // ---- memory
 
@@ -220,6 +235,10 @@ __attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(
     wave_free(next.p, 1, next.size);
   }
   wave_drops.depth--;
+#ifdef WAVE_LIBRARY
+  // Nothing tells that this thread ends.
+  if (UNLIKELY(wave_drops.cap) && !wave_drops.depth) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped)), wave_drops.cap = 0;
+#endif
 }
 
 #define WAVE_LEAST(a, b) ((a) < (b) ? (a) : (b))
@@ -886,7 +905,8 @@ static void wave_env_pretend(str name, str value, wave_at at) {
   snprintf(m->text, (size_t)(name.len + value.len) + 2, "%.*s=%.*s", (int)name.len, (const char *)name.data, (int)value.len, (const char *)value.data);
   wave_made_up = m;
 }
-#else
+#endif
+#ifndef WAVE_LIBRARY
 extern char **environ;
 #endif
 /// The value is lent. Nothing changes the environment while a program runs.
@@ -908,7 +928,10 @@ static bool wave_env(str name, str *value) {
 
 // ---- hashing
 
+#ifndef WAVE_LIBRARY
 static uint64_t wave_seed;
+#define wave_seed_now() wave_seed
+#endif
 static inline uint64_t wave_mix(uint64_t h, uint64_t x) {
   ubig p = (ubig)(h ^ x ^ 0x9e3779b97f4a7c15u) * 0xd6e8feb86659fd93u;
   return (uint64_t)p ^ (uint64_t)(p >> 64);
@@ -1120,7 +1143,7 @@ typedef struct { uint32_t hash, entry; } wave_place;
 #define WAVE_MAP_ENTRY(M, K, V) struct M##_entry { K key; V value; bool live; };
 #define WAVE_MAP(M, K, V, HASH, EQ) \
   static inline M M##_new(void) { return (M){.data = (void *)wave_nowhere}; } \
-  static inline uint32_t M##_hash(const K *key) { return (uint32_t)(HASH(wave_seed, key) >> 32) | 1u << 31; } \
+  static inline uint32_t M##_hash(const K *key) { return (uint32_t)(HASH(wave_seed_now(), key) >> 32) | 1u << 31; } \
   /* The entry with this key, or -1. */ \
   static inline int64_t M##_find(const M *m, const K *key, uint32_t hash) { \
     if (!m->places) return -1; \
@@ -1182,13 +1205,13 @@ static void wave_flush(void) {
 }
 #ifndef WAVE_TESTS
 static void wave_say(FILE *to, str s) {
-#ifdef WAVE_PAR
+#ifdef WAVE_THREADS
   // The lines of two items do not mix.
   flockfile(to);
 #endif
   bool said = fwrite(s.data, 1, (size_t)s.len, to) == (size_t)s.len && fputc('\n', to) != EOF;
   if (UNLIKELY(!said) && to == stdout) wave_lose();
-#ifdef WAVE_PAR
+#ifdef WAVE_THREADS
   funlockfile(to);
 #endif
 }
@@ -1201,7 +1224,12 @@ static void term_print(str s) {
 /// A line is put together here from its pieces, with nothing else running from the first to the last, so that it takes no
 /// memory of its own. The room is kept for the next line, unless this one was long.
 static WAVE_OWN string wave_printed = {wave_nowhere, 0, 0};
+#ifdef WAVE_LIBRARY
+// Nothing tells that this thread ends.
+enum { LONG_LINE = 0 };
+#else
 enum { LONG_LINE = 1 << 16 };
+#endif
 static void wave_line_over(void) { string_drop(&wave_printed), wave_printed = string_empty; }
 /// Frees what a thread keeps for itself: the room for its lines, and that for its boxes which wait to be dropped.
 static void wave_thread_over(void) {
@@ -1624,8 +1652,13 @@ static void file_close(wave_source *f) { file_stop(f), string_drop(&f->next); }
 /// A guard page under the stack. It is the second line of defence, after counting calls.
 static uint8_t *wave_stack_end;
 enum { GUARD = 1 << 20 };
+#ifdef WAVE_LIBRARY
+/// The process may not have so much room for threads that it did not ask for, and here the place counts, not only the calls.
+#define WAVE_STACK ((size_t)64 << 20)
+#else
 /// Large enough for MAX_CALLS ordinary calls. Untouched pages cost nothing.
 #define WAVE_STACK ((size_t)4 << 30)
+#endif
 /// Null when there is no room.
 static uint8_t *wave_stack_new(void) {
   uint8_t *stack = mmap(0, WAVE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
@@ -1641,6 +1674,7 @@ enum { HELPER_STACKS = MOST_HELPERS };
 #endif
 static uint8_t *wave_helper_ends[HELPER_STACKS];
 #endif
+#ifndef WAVE_LIBRARY
 /// The end of the stack that was full if `p` was touched, or null.
 static uint8_t *wave_full_at(const uint8_t *p) {
   if (p >= wave_stack_end - GUARD && p < wave_stack_end + GUARD) return wave_stack_end;
@@ -1803,3 +1837,4 @@ static int wave_try(const wave_case *cases, int count) {
   }
   return wrong;
 }
+#endif
