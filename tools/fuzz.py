@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Writes random programs and runs each twice: interpreted, and compiled with sanitizers that also count what is never
-freed. Both must print the same and stop the same way.
+freed. Both must print the same and stop the same way. Half of them have tasks: they run on simulated time in several
+orders, and for those of turns.py a model says as well what must come out.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
 import os, random, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import tasks, turns
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
 JOBS = int(os.environ.get("JOBS", 3))
 INPUTS = ["0", "1", "2", "3", "7"]
+SEEDS = ["0", "1", "2", "3", "7"]
 
 HEAD = """import term
 type rec = struct { name: string, n: i64, tags: vec[string] } derives eq, order, show, hash
@@ -506,25 +509,29 @@ class Gen:
         return text + 'fn main(args: vec[string]) needs { alloc, io.term } {\n    let n = with t = parse_i64(args[1]) { match t { some(x) => x, none => 0 } }\n    var log = ""\n' + calls + "\n}\n"
 
 
-def run(command):
-    p = subprocess.run(command, capture_output=True, text=True)
-    said = p.stderr.split("\n")[0]
+def run(command, seed=None):
+    p = subprocess.run(command, capture_output=True, text=True, timeout=120, env={**os.environ, **({"WAVE_SEED": seed} if seed else {})})
+    # Only the interpreter knows which calls led to a trap.
+    said = "\n".join(l for l in p.stderr.split("\n") if not l.startswith("    in `"))
     # A compiled program does not know the line of this one.
-    return p.returncode, p.stdout, "out of memory" if said.endswith(": trap: out of memory") else said
+    return p.returncode, p.stdout, "out of memory" if said.endswith(": trap: out of memory\n") else said
 
 
 def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
     source, binary = folder / f"{seed}.wave", folder / str(seed)
-    source.write_text(Gen(seed).program())
+    model = {1: turns.Program, 3: tasks.Program}.get(seed % 4, lambda _: None)(seed)
+    source.write_text(model.text if model else Gen(seed).program())
     code, out, err = run([WAVE, "build", source, "--sanitize", "-o", binary])
     if code == 1 and ": E" in out:
         source.unlink()
         return None if "E0002" not in out else f"{seed}: does not parse: {out[:200]}"
     if code:
         return f"{source}: does not build: {out[:300]} {err}"
-    for n in INPUTS:
-        a, b = run([WAVE, "run", source, n]), run([binary, n])
+    for n in SEEDS if model else INPUTS:
+        a, b = (run([WAVE, "run", "--seed", n, source]), run([binary], n)) if model else (run([WAVE, "run", source, n]), run([binary, n]))
+        if isinstance(model, turns.Program) and (a[1].splitlines(), a[2].partition(": trap: ")[2].split("\n")[0]) != turns.Run(model.body, int(n)).all():
+            return f"{source} {n}: runs otherwise than the model says"
         if a != b:
             return f"{source} {n}:\n  run   {str(a)[-600:]}\n  build {str(b)[-600:]}"
     source.unlink()
