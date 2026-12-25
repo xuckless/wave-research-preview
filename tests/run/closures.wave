@@ -133,3 +133,26 @@ test "what either of two functions does is written the shortest way" {
         g(n)
     }
 }
+
+// ---- types that say what they need wherever no clause could
+
+type step = struct { name: string, run: fnptr(i64) -> i64 needs {} }
+fn double(n: i64) -> i64 needs {} { n * 2 }
+fn every(steps: vec[step], start: i64) -> i64 needs {} {
+    var n = start
+    for s in steps {
+        let run = s.run
+        n = run(n)
+    }
+    n
+}
+// A parameter may leave it open, and `needs` names it. What it is given in its turn may not.
+fn lent_on(f: fn(fn(i64) -> i64 needs {}) -> i64) -> i64 needs { f } { f(double) }
+
+test "a stored function says what it needs, and can be called" {
+    var steps = vec.new[step]()
+    push(mut steps, step(name: "twice", run: double))
+    push(mut steps, step(name: "again", run: double))
+    assert every(steps, 3) == 12
+    assert lent_on(fn(g: fn(i64) -> i64 needs {}) { g(4) }) == 8
+}

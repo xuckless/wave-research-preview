@@ -1,0 +1,5 @@
+// E0501 a variable is no parameter, so `needs` cannot name it
+fn go() needs {} {
+    let f: fn(i64) = fn(_x: i64) { }
+    f(1)
+}

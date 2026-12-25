@@ -1,6 +1,6 @@
-// E0502 the type in the vec does not say what g does
+// E0502 the list was never given a type, and does not say what g does
 fn run(g: fn(i64)) needs { g } { g(1) }
 fn outer(g: fnptr(i64)) needs { g } {
-    let held: array[fnptr(i64), 1] = [g]
+    let held = [g]
     run(held[0])
 }

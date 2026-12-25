@@ -1,0 +1,2 @@
+// E0501 a field says all that is known of a function, and this one says nothing of what it needs
+type job = struct { name: string, run: fnptr(i64) }

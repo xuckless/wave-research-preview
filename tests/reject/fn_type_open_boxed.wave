@@ -1,0 +1,2 @@
+// E0501 what is in a box is no parameter by itself
+fn go(f: box[fnptr(i64)]) needs { } { _ = f }

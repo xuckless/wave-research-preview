@@ -367,6 +367,8 @@ fn depth(t: tree) -> i64 needs {}
 
 Mutated and moved captures are listed: `fn[mut total](x: u32) { total += x }`. A closure's result type comes from the function type it is passed to. Where that leaves it open, as `fn() -> t` does, the first `return` decides it, or else the final value.
 
+A function type says what it `needs`, `needs {}` for nothing. Only the type of a parameter of a named function may leave that open, because the function's own clause can speak of the parameter: `needs { f }`. Anywhere else nobody could ever call such a function: in a field, a list, a `box`, a result, a variable, a constant, the parameter of a closure, or a parameter of another function type.
+
 ### Linear types
 
 A `linear` value must be consumed on every path. Files, sockets and transactions are linear.
@@ -1561,6 +1563,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `impl shape for square { }` above `interface shape` | Its methods were not asked for, and the interpreter stopped with an internal error when one was called. One with its methods was refused | `E0108`, and the order says nothing |
 | An `impl` with `needs { f }`, or without `fails f`, for a method that says `needs { await f }` or `fails f` | `f` paused or failed where no `await` or `try` stood. The interpreter or the compiler stopped, or Clang refused the C | `E0503`, `E0122` |
 | `needs { s.draw }` or `fails s.draw`, where no interface of `s` has a `draw` | It counted as nothing, so a clause promised what does not exist | `E0101` |
+| A function type that is kept and does not say what it `needs`, such as a field `run: fnptr(i64)` | Nothing could call it, and the error came only at the call | `E0501` |
 
 ### What each version holds
 

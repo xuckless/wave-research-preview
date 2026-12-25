@@ -651,15 +651,16 @@ impl World {
         match &t.kind {
             TypeKind::Int(n) => Ty::Int(*n),
             TypeKind::Fn(f) => {
-                let mut one = |t: &Type| self.ty(t, generics, diags);
-                let params = f.params.iter().map(|(m, t)| (*m, one(t).passed(*m))).collect();
-                let ret = f.ret.as_ref().map_or_else(unit, one);
-                if self.class(&ret) == Class::View {
-                    diags.push(Diag::new("E0201", t.at, "a function type may not return a reference".into()));
+                let ty = self.function(t.at, f, generics, diags);
+                if f.needs.is_some() {
+                    return ty;
                 }
-                let fails = f.fails.iter().map(|p| self.ty(&path_type(p), generics, diags)).collect();
-                let needs = f.needs.as_ref().map(|ps| ps.iter().filter_map(|p| self.effect(p, false, diags)).collect());
-                Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: f.mode, params, ret, fails, needs }))
+                let mut d = Diag::new("E0501", t.at, format!("nothing can call a `{ty}` that comes from here, because the type leaves open what it needs"));
+                d.fix(Fixer::Semantic, "say what it may do at most, which is `needs {}` for nothing", vec![Edit::after(t.at, " needs {}")]);
+                diags.push(d);
+                // The rest is read as if it were fixed.
+                let Ty::Fn(f) = ty else { unreachable!("a function type") };
+                Ty::Fn(Rc::new(FnTy { needs: Some(vec![]), ..(*f).clone() }))
             }
             TypeKind::Path(parts, args) => {
                 let name = parts.join(".");
@@ -708,6 +709,20 @@ impl World {
         }
     }
 
+    /// A function type. Only that of a parameter of a function with a name may leave its `needs` open, since a clause can
+    /// speak of that parameter.
+    fn function(&self, at: Span, f: &FnType, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
+        let mut one = |t: &Type| self.ty(t, generics, diags);
+        let params = f.params.iter().map(|(m, t)| (*m, one(t).passed(*m))).collect();
+        let ret = f.ret.as_ref().map_or_else(unit, one);
+        if self.class(&ret) == Class::View {
+            diags.push(Diag::new("E0201", at, "a function type may not return a reference".into()));
+        }
+        let fails = f.fails.iter().map(|p| self.ty(&path_type(p), generics, diags)).collect();
+        let needs = f.needs.as_ref().map(|ps| ps.iter().filter_map(|p| self.effect(p, false, diags)).collect());
+        Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: f.mode, params, ret, fails, needs }))
+    }
+
     /// An effect, or the name of something whose effects are meant, which is `given`.
     fn effect(&self, e: &Effect, given: bool, diags: &mut Vec<Diag>) -> Option<String> {
         let (p, name) = (&e.path, e.path.text());
@@ -740,7 +755,13 @@ impl World {
             }
         }
         let read = if kind == FnKind::C { World::written } else { World::ty };
-        let params: Vec<_> = h.params.iter().map(|p| (p.name.text.clone(), p.mode, read(self, &p.ty, &h.generics, diags).passed(p.mode))).collect();
+        let params: Vec<_> = h.params.iter().map(|p| {
+            let ty = match &p.ty.kind {
+                TypeKind::Fn(f) => self.function(p.ty.at, f, &h.generics, diags),
+                TypeKind::Path(..) | TypeKind::Int(_) => read(self, &p.ty, &h.generics, diags),
+            };
+            (p.name.text.clone(), p.mode, ty.passed(p.mode))
+        }).collect();
         for (i, p) in h.params.iter().enumerate().filter(|(i, p)| h.params[..*i].iter().any(|q| q.name.text == p.name.text)) {
             diags.push(Diag::new("E0102", p.name.at, format!("parameter {} is also called `{}`", i + 1, p.name.text)));
         }

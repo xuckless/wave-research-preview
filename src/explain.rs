@@ -137,7 +137,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0409", "reject/iter_takes_linear", "explain/E0409",
         "A loop may leave an `iter fn` at any `yield`, so it can neither take nor give out what must be used up. `drain` does that.";
     "E0501", "reject/effect_unknown", "explain/E0501",
-        "The effects are a fixed list: `alloc`, `suspend`, `par`, `lock`, `ffi` and the ones under `io`. `needs` may also name a parameter that is a function, or a method such as `s.get`; `await` in front lets it pause.";
+        "The effects are a fixed list: `alloc`, `suspend`, `par`, `lock`, `ffi` and the ones under `io`. `needs` may also name a parameter that is a function, or a method such as `s.get`; `await` in front lets it pause. A function type says `needs` as well, unless it is that of a parameter of a named function, which a clause can speak of.";
     "E0502", "reject/effect_undeclared", "explain/E0502",
         "A function declares every effect of its body in `needs`. Adding one to a public function is for the owner of the program to decide.";
     "E0503", "reject/effect_not_allowed", "explain/E0503",

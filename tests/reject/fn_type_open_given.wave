@@ -1,0 +1,2 @@
+// E0501 no clause can speak of what a parameter is given in its turn
+fn twice(f: fn(fn(i64))) needs { f } { f(fn(_x: i64) { }) }
