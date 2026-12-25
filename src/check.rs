@@ -709,6 +709,11 @@ impl Cx<'_> {
     // ---- blocks and statements
 
     fn block(&mut self, b: &ast::Block, want: Option<&Ty>) -> hir::Block {
+        self.block_for(b, |_| want.cloned())
+    }
+
+    /// `want` is asked when the statements are done, since a `return` among them may decide what a closure gives.
+    fn block_for(&mut self, b: &ast::Block, want: impl Fn(&Self) -> Option<Ty>) -> hir::Block {
         self.scopes.push(Vec::new());
         let (mut stmts, mut value, mut ends) = (Vec::new(), None, false);
         // A statement that was refused may or may not end the block.
@@ -720,7 +725,7 @@ impl Cx<'_> {
                 break;
             }
             if last && matches!(s.kind, StmtKind::Expr(_) | StmtKind::MutRef(_)) {
-                let e = self.stmt_value(s, want);
+                let e = self.stmt_value(s, want(self).as_ref());
                 ends = e.ty == Ty::Never;
                 value = Some(Box::new(e));
                 break;
@@ -744,8 +749,8 @@ impl Cx<'_> {
             None => unit(),
         };
         let block = hir::Block { at: b.at, end: b.end, stmts, value, ty };
-        if let (Some(want), None) = (want, &block.value) {
-            self.fit(&block.ty, want, b.end);
+        if let (Some(want), None) = (want(self), &block.value) {
+            self.fit(&block.ty, &want, b.end);
         }
         block
     }
@@ -2188,6 +2193,10 @@ impl Cx<'_> {
         }
         for g in &sig.generics {
             let Some(ty) = solved.get(&format!("${}", g.name.text)).cloned() else {
+                let refused = |e: &Ex| e.ty.holds_never() || matches!(&e.ty, Ty::Fn(f) if f.ret.holds_never());
+                if done.iter().flatten().any(refused) && self.diags.iter().any(Diag::refuses) {
+                    return Ex { at, ty: Ty::Never, kind: ExKind::Bad };
+                }
                 let how = match &make {
                     Make::Variant(_) => format!("give the variable a type: `let x: {} = {name}{}`", sig.ret, if sig.params.is_empty() { "" } else { "(…)" }),
                     // Without an argument its module is written in front.
@@ -2539,15 +2548,18 @@ impl Cx<'_> {
             self.scopes.last_mut().unwrap().push((name, self.locals.len() - 1));
         }
         let nurseries = std::mem::take(&mut self.nurseries);
-        let mut body = self.block(body, Some(&f.ret).filter(|r| !unsolved(r)));
+        let before = self.diags.len();
+        let given = |cx: &Self| if let Returns::Value(ret) = &cx.frames.last().unwrap().ret { Some(ret.clone()) } else { None };
+        let mut body = self.block_for(body, given);
         self.nurseries = nurseries;
-        let ret = match self.frame().ret.clone() {
-            Returns::Value(ret) => ret,
-            Returns::Undecided => body.ty.clone(),
-            Returns::Deferred | Returns::Clause => unreachable!("only while one of those is checked"),
-        };
+        let mut ret = given(self).unwrap_or_else(|| body.ty.clone());
         if unsolved(&f.ret) {
-            self.fit(&body.ty, &ret, body.value.as_ref().map_or(body.end, |e| e.at));
+            // A `return` inside the final value came too late for it.
+            let refused = self.diags[before..].iter().any(Diag::refuses);
+            if refused || !self.fit(&body.ty, &ret, body.value.as_ref().map_or(body.end, |e| e.at)) {
+                // What was refused may have been meant to decide it.
+                ret = Ty::Never;
+            }
         }
         body.value.iter().for_each(|e| self.only(e, &ret));
         self.own_block(&mut body);

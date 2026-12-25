@@ -115,5 +115,10 @@ test "the first return decides what a closure gives" {
         let f = made_by(fn() { if n == 1 { return odd } else { return plain } })
         assert (applied(1, f) catch _ { 9 }) == (if n == 1 { 9 } else { 2 })
         made_by(fn() { if n == 1 { return } })
+        let found = made_by(fn() {
+            if n == 1 { return some(n) }
+            none
+        })
+        assert is_some(found) == (n == 1)
     }
 }

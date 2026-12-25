@@ -1,0 +1,11 @@
+// E0110 only this mistake is told, and not what follows from it for the calls around it
+fn called[t](f: fn() -> t) -> t needs { f } { f() }
+fn go(a: i64) needs { alloc } {
+    let n = called(fn() {
+        called(fn() {
+            if a > 1 { return "text{a}" }
+            2
+        }) + 1
+    })
+    _ = n
+}
