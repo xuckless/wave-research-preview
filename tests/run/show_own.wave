@@ -120,3 +120,20 @@ test "a text that is appended to keeps what it had" {
     append(mut s, "{odd(word: copy s)}")
     assert s == "before 0.1 C, <12>xy, 0.2 C<36>before 0.1 C, <12>xy, 0.2 "
 }
+
+type few = copy struct { n: i64 }
+impl show for few {
+    fn show(x: few, out: mut string) needs { alloc }
+        audit requires x.n != 3
+    { append(mut out, "few {x.n}") }
+}
+type group = struct { members: vec[few] } derives show
+fn count(g: group) -> i64 needs { alloc }
+    audit ensures len("{g}") >= result + 18
+{ len(g.members) }
+
+test "in a clause its contracts rest, as those of any function do" {
+    var v = vec.new[few]()
+    push(mut v, few(n: 3))
+    assert count(group(members: move v)) == 1
+}

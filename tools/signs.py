@@ -157,7 +157,7 @@ LIES = {
     "a deed": 1, "a way": 6, "a pointer": 2, "a let": 2, "a list": 2, "a constant": 2, "what is given back": 3, "a place that is lent": 2,
     "a place that allows less": 2, "an effect left out": 4, "a failure left out": 1, "a parameter left out": 2, "an await left out": 2,
     "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a name that two errors have": 2, "a generic error of two types": 1, "a frame that nobody makes room for": 2,
-    "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "what a type allows": 3,
+    "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "a show that does more": 6, "what a type allows": 3,
     "what may not pause": 3, "what is not named": 3, "what may not fail": 3, "what the giver may not do": 3,
 }
 # These are mistakes wherever they stand, so no run is needed to know that the program should have been refused.
@@ -231,7 +231,7 @@ class Program:
         self.paired = self.r.random() < 0.8 and self.plan != "a frame that nobody makes room for"
         text = [self.counter(), *(self.leaf() for _ in range(self.r.randrange(4, 7)))]
         text += [self.constant() for _ in range(self.r.randrange(3))]
-        text.append(self.interface())
+        text += [self.show(), self.interface()]
         for _ in range(self.r.randrange(3, 7)):
             text.append(self.r.choices([self.function, self.maker, self.opener, self.changer], [8, 2, 2, 1])[0]())
         text.append(self.function(main=True))
@@ -301,6 +301,8 @@ class Program:
         if error:
             return f'if x > 0 {{ dbg("^{error}")\nfail {self.r.choice(ERRORS[error])} }}'
         text = next((t for n, t in DEEDS if n == needs), "")
+        if needs == {"alloc"} and self.r.random() < 0.3:
+            text = '_ = len("{shown(n: x)}")'
         return "".join(f'dbg("!{n}")\n' for n in sorted(needs)) + text.replace("{n}", self.name())
 
     # ---- function values
@@ -964,6 +966,26 @@ class Program:
             self.fns.pop()
             return ""
         return f"fn {name}(x: i64) {failing(f.fails)}{spelled(needs)} {{\n{self.entered(id)}var p: {type} = {f.name}\n{put}(mut p)\n{call}\n}}\n"
+
+    def show(self):
+        """A type that shows itself. Whoever writes the braces says `alloc`, so nothing else may happen."""
+        id, needs, error = self.number(), frozenset({"alloc"}), None
+        self.signs[id] = (needs, NONE, {}, set())
+        more, body = "", ""
+        if self.lie("a show that does more"):
+            error = self.r.choice([None, None, *sorted(ERRORS)])
+            did = NONE if error else frozenset(self.r.choice([n for n, _ in DEEDS if n != {"alloc"}]))
+            needs |= did
+            # Either its own signature says so, or not even that does.
+            more = self.r.choice([failing({error} if error else NONE) + spelled(needs), ""])
+            body = self.done(did, error)
+        return f"""type shown = struct {{ n: i64 }}
+impl show for shown {{ fn show(o: shown, out: mut string) {more or "needs { alloc }"} {{
+let x = o.n
+{self.entered(id, False)}{body or 'dbg("!alloc")'}
+append(mut out, "{{x}}")
+}} }}
+"""
 
     def interface(self):
         """An interface with a method that is given a function, and two types that have it."""
