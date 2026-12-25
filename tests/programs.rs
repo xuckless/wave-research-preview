@@ -77,6 +77,8 @@ fn errors_show_the_line_and_its_repair() {
         ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and that of `bad` is written `bad.refused`"]),
         ("variant_of_union", &["    > fn go() fails disk | line needs {} { fail disk.denied }", "    > fn go() fails disk | line needs {} { fail line.denied }"]),
         ("variant_of_uncovered", &["variant_of_uncovered.wave:6:28: E0111 this match does not cover `line.denied` (in `told`)"]),
+        ("effect_method_unknown", &["effect_method_unknown.wave:4:31: E0101 no bound of `s` has a method `drow`", "    > fn go[s: shape](x: s) needs { s.draw } { draw(x) }"]),
+        ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run needs { } { run(x) catch _ { } }"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {

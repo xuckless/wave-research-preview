@@ -1,0 +1,2 @@
+// E0101 an interface does not say more about `self` than its own methods do
+interface shape { fn draw(x: self) needs { self.area } }

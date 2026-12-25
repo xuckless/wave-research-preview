@@ -1,7 +1,7 @@
 //! Types, signatures and what the file declares. Bodies are not looked at here.
 
 use crate::ast::*;
-use crate::diag::{Class as Fixer, Diag, Edit};
+use crate::diag::{Class as Fixer, Diag, Edit, distance};
 use std::collections::HashMap;
 use std::ffi;
 use std::rc::Rc;
@@ -755,12 +755,21 @@ impl World {
         for (p, effect) in h.needs.iter().map(|e| (&e.path, true)).chain(h.fails.iter().map(|p| (p, false))) {
             let n = p.parts[0].as_str();
             let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e.0))];
-            let methods = p.parts.get(1).map_or(0, |m| {
+            if let Some(m) = p.parts.get(1).filter(|_| given(p)) {
                 let bounds = h.generics.iter().filter(|g| g.name.text == n).flat_map(|g| &g.bounds).map(Path::text);
-                bounds.filter(|b| self.methods.get(b).is_some_and(|all| all.contains(m))).count()
-            });
-            if methods > 1 {
-                diags.push(Diag::new("E0118", p.at, format!("`{}` has two meanings here, because two interfaces of `{n}` have it", p.text())));
+                let all: Vec<&String> = bounds.filter_map(|b| self.methods.get(&b)).flatten().collect();
+                match all.iter().filter(|have| **have == m).count() {
+                    0 => {
+                        let mut d = Diag::new("E0101", p.at, format!("no bound of `{n}` has a method `{m}`"));
+                        match all.iter().min_by_key(|have| distance(have, m)) {
+                            Some(near) => d.fix(Fixer::Semantic, format!("write `{n}.{near}`"), vec![Edit::Replace(p.at, format!("{n}.{near}"))]),
+                            None => d.hint("a clause names only what the interfaces have that a type parameter is bound by, as in `[t: shape]`"),
+                        };
+                        diags.push(d);
+                    }
+                    1 => {}
+                    _ => diags.push(Diag::new("E0118", p.at, format!("`{}` has two meanings here, because two interfaces of `{n}` have it", p.text()))),
+                }
             }
             if meanings.iter().filter(|m| **m).count() > 1 {
                 let mut d = Diag::new("E0118", p.at, format!("`{n}` has two meanings here"));

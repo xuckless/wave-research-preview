@@ -1,0 +1,2 @@
+// E0101 nothing says that `s` has any method
+fn go[s](_x: s) needs { s.draw } { }

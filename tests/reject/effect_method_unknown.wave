@@ -1,0 +1,4 @@
+// E0101 `shape` has no `drow`, so nobody knows what this may do
+interface shape { fn draw(x: self) needs { }
+    fn area(x: self) -> i64 needs { } }
+fn go[s: shape](x: s) needs { s.drow } { draw(x) }

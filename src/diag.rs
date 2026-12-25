@@ -122,6 +122,20 @@ impl Diag {
     }
 }
 
+/// How many letters have to be changed, put in or left out to make `b` of `a`.
+pub fn distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.chars().enumerate() {
+            let same = before + usize::from(x != y);
+            before = row[j + 1];
+            row[j + 1] = same.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.chars().count()]
+}
+
 /// `src` with the edits made. They may not overlap; those at one place are made in order.
 pub fn applied(src: &str, edits: &[Edit]) -> String {
     let imports = || src.split_inclusive('\n').scan(0, |at, line| {

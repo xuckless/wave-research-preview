@@ -1,0 +1,3 @@
+// E0101 the interface has `run`, and no `ran`
+interface job { fn run(x: self) fails string needs { } }
+fn go[s: job](x: s) fails s.ran needs { } { run(x) catch _ { } }
