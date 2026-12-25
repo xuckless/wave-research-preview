@@ -1,0 +1,12 @@
+// E0503 the frame of `p` comes from the heap in `low`, which says nothing of `alloc`
+fn nap(_x: i64) needs { suspend } {
+    let s = signal.new()
+    notify(s)
+    await wait(s)
+}
+fn low(f: fn(i64) needs { suspend }) needs { suspend } { await f(1) }
+fn given_on(f: fn(i64) needs { suspend }) needs { suspend, await f } { await low(f) }
+fn main() needs { suspend, alloc } {
+    let p = nap
+    await given_on(p)
+}

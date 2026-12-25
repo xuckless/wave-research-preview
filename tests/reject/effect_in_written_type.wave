@@ -1,0 +1,5 @@
+// E0503 `f` may go wherever its type allows, so `needs { f }` lets nobody pass more than that
+import term
+fn pure(f: fn(i64) needs {}) needs {} { f(1) }
+fn given_on(f: fn(i64) needs {}) needs { f } { pure(f) }
+fn main() needs { io.term } { given_on(fn(_x: i64) { term.print("loud") }) }

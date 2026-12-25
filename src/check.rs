@@ -2344,7 +2344,7 @@ impl Cx<'_> {
                     self.closure_allowed(sig, pname, &e, declared);
                     // The emitter lends room for the frame of a function that is named in a call whose own frame lies here.
                     if !(marks.wait == Wait::Inside && matches!(e.kind, ExKind::FnName(_))) {
-                        heap |= self.no_room(&e, &ty, sig.needs.iter().any(|n| passed(n) == pname).then_some(name));
+                        heap |= self.no_room(&e, &ty, (declared.needs.is_none() && sig.needs.iter().any(|n| passed(n) == pname)).then_some(name));
                     }
                 }
                 _ => {}
@@ -2547,7 +2547,8 @@ impl Cx<'_> {
         }
     }
 
-    /// A function passed down may do what its parameter's type says, or anything the callee takes on as its own.
+    /// A function passed down may do what its parameter's type says. Where that leaves the effects open, it may do anything
+    /// the callee takes on as its own.
     fn closure_allowed(&mut self, sig: &Sig, param: &str, e: &Ex, declared: &FnTy) {
         let (fails, needs) = self.does(e);
         if !sig.fails_like.iter().any(|f| f == param) {
@@ -2555,7 +2556,7 @@ impl Cx<'_> {
                 self.say("E0122", e.at, format!("this function can fail with `{f}`, which `{}` does not allow", sig.name));
             }
         }
-        if let Some(own) = sig.needs.iter().find(|n| passed(n) == param) {
+        if let (Some(own), None) = (sig.needs.iter().find(|n| passed(n) == param), &declared.needs) {
             if own == param && needs.iter().any(|n| pauses(n)) {
                 self.say("E0503", e.at, format!("this function can pause, which `{}` does not allow", sig.name)).hint(format!("only one that says `needs {{ await {param} }}` takes a function that pauses"));
             }
