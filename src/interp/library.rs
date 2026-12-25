@@ -325,7 +325,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             if k < 0 || k > len as i128 {
                 return cx.trap(at, format!("{k} does not split a length of {len}"));
             }
-            Value::Two(p.then(Step::Slice(0, k as usize)), p.then(Step::Slice(k as usize, len)))
+            Value::Two(Box::new((p.then(Step::Slice(0, k as usize)), p.then(Step::Slice(k as usize, len)))))
         }
         ("slice", "chunks") => {
             let (p, len, k) = (place(0), cx.length(&args[0]), index_of(&args[1]));
@@ -422,11 +422,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let p = place(0);
             match (cx.element(&p, &args[1], at)?, cx.element(&p, &args[2], at)?) {
                 (Some(a), Some(b)) if a == b => Value::Nothing,
-                (Some(a), Some(b)) => Value::Two(p.then(a), p.then(b)),
+                (Some(a), Some(b)) => Value::Two(Box::new((p.then(a), p.then(b)))),
                 _ => return cx.trap(at, "`pair` was given a stale handle".into()),
             }
         }
-        ("map", "new") => Value::Map(Map::default()),
+        ("map", "new") => Value::Map(Box::default()),
         ("map", "len") => whole(cx.map(&place(0)).index.len() as i128),
         ("map", "contains") => Value::Bool(cx.map(&place(0)).index.contains_key(&cx.key(&args[1]))),
         ("map", "lookup") => {

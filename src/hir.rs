@@ -2,6 +2,7 @@
 
 use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::source::apart;
+use crate::table::Table;
 use crate::types::{Sig, Ty, World};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -201,6 +202,8 @@ pub enum Pat {
 #[derive(Debug, Default, Clone)]
 pub struct Program {
     pub fns: Vec<Func>,
+    /// Where each of them stands, by module and name.
+    places: Table<String, Table<String, usize>>,
     pub consts: Vec<(String, Vec<Local>, Ex)>,
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
@@ -219,6 +222,21 @@ pub struct Program {
     pub proc: bool,
     /// How the C that is written names each C function for the linker, which may know it by another name than its header.
     pub symbols: HashMap<String, String>,
+}
+
+impl Program {
+    pub fn find(&self, module: &str, name: &str) -> Option<&Func> {
+        Some(&self.fns[*self.places.get(module)?.get(name)?])
+    }
+
+    /// Leaves out the functions that `which` does not name, and notes where the others stand.
+    pub fn keep(&mut self, which: impl FnMut(&Func) -> bool) {
+        self.fns.retain(which);
+        self.places.clear();
+        for (i, f) in self.fns.iter().enumerate() {
+            self.places.entry(f.module.clone()).or_default().insert(f.name.clone(), i);
+        }
+    }
 }
 
 impl Pat {

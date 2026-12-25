@@ -42,6 +42,7 @@ mod sha256;
 mod size;
 mod source;
 mod store;
+mod table;
 mod trial;
 mod types;
 mod unseen;
@@ -877,7 +878,7 @@ fn check_all(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag
     // What only a later version runs refuses nothing yet, so that it hides no mistake.
     let (mut unbuilt, mut diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
     // A body with a type error hides its own later checks, and nobody else's.
-    program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
+    program.keep(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| (t.1.start..t.1.end).contains(&d.at.start)));
     diags.extend(export::clashes(&world, &program, export::ANY));
     diags.extend(flow::check(&world, &program));
