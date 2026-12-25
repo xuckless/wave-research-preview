@@ -1,0 +1,27 @@
+// A given function does the same under a second name.
+import signal
+type bad = enum { bad }
+fn twice(f: fn() -> i64) -> i64 needs { f } {
+    let g = f
+    let h = g
+    g() + h()
+}
+fn late(f: fn() -> i64) -> i64 fails f needs { await f } {
+    let g = f
+    try await g()
+}
+
+test "a second name for a given function" {
+    let n = 3
+    assert twice(fn() { n }) == 6
+}
+
+test "it pauses and fails as the first one does" {
+    let v = await late(fn() {
+        let s = signal.new()
+        notify(s)
+        await wait(s)
+        fail bad.bad
+    }) catch _ { 7 }
+    assert v == 7
+}

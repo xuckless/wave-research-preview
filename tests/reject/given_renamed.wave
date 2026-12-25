@@ -1,0 +1,5 @@
+// E0502 under its second name `f` still does what its caller passed in
+fn quiet(f: fn()) needs {} {
+    let g = f
+    g()
+}

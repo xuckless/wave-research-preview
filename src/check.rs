@@ -802,7 +802,11 @@ impl Cx<'_> {
                         let ty = self.w.ty(t, &self.generics, &mut self.diags);
                         self.stored_as(value, &ty)
                     }
-                    None => self.expr(value, None),
+                    // Under its new name a given function still does what the old one stands for.
+                    None => {
+                        let e = self.expr(value, None);
+                        self.chosen(e)
+                    }
                 };
                 self.only(&value, &value.ty.clone());
                 let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
