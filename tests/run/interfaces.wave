@@ -38,3 +38,14 @@ test "a list finds the methods of its type" {
     push(mut v, 2)
     assert is_big(v)
 }
+
+// An interface of one's own next to one of the library, under a name of its own.
+interface alike { fn alike(x: self, y: self) -> bool needs {} }
+type name = struct { text: string } derives eq
+impl alike for name { fn alike(x: name, y: name) -> bool needs {} { x == y or len(x.text) == len(y.text) } }
+fn paired[t: eq + alike](x: t, y: t) -> bool needs { t.alike } { x == y or alike(x, y) }
+
+test "a type has an interface by an impl, and one of the library by derives" {
+    assert paired(name(text: "ab"), name(text: "cd"))
+    assert not paired(name(text: "ab"), name(text: "abc"))
+}

@@ -1554,6 +1554,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A function that does more than `fn(i64) needs {}`, given to a parameter `f` of that type, in a function that says `needs { f }` | `f` went on to a function with `needs {}`, which then did io | `E0503` |
 | A pattern `bad.bad(n)` on the failure `e \| bad[i64]`, where `e` is a type parameter | `e` stood for `bad[string]`, and the text was used as a number | `E0107` |
 | A `match` on the failure `e \| disk` that names only what `disk` has | No arm was there for `e`, and the interpreter stopped | `E0111` |
+| `interface eq`, or `hash`, `order`, `show`, `int` or `number`, with methods of its own | `derives eq` counted as an `impl` of it. A call of such a method stopped the interpreter with an internal error, and callers did not see its effects | `E0102` |
 
 ### What each version holds
 

@@ -1,0 +1,6 @@
+// E0102 `derives eq` would count as an `impl` of it
+import term
+interface eq { fn go(x: self) needs { io.term } }
+type a = struct { n: i64 } derives eq
+fn f[t: eq](x: t) needs { t.go } { go(x) }
+fn main() needs { alloc } { f(a(n: 3)) }

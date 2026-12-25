@@ -357,6 +357,10 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
             }
             ItemKind::Interface(name, heads) => {
                 define(name, &mut diags);
+                // Whether a type meets one of these is asked of the type itself, and never of an `impl`.
+                if DERIVES.iter().chain(BOUNDS).any(|b| *b == name.text) {
+                    diags.push(Diag::new("E0102", name.at, format!("`{}` is an interface of the library", name.text)));
+                }
                 // `self` is the implementing type, so it acts as one more type parameter.
                 let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
                 let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
