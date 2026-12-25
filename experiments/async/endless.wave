@@ -1,4 +1,4 @@
-// Hole 8 of PLAN.md: `wave check` accepts this, though the frame of `total` would have no fixed size.
+// Hole 8 of PLAN.md: the frame of `total` would have no fixed size. `wave check` refuses it with E0703.
 import fs
 
 iter fn down(n: i64) -> i64 needs {} {

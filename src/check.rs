@@ -192,16 +192,63 @@ fn endless_frames(p: &Program) -> Vec<(usize, Span)> {
         parts.into_iter().for_each(|e| inside(p, e, &mut out));
         out
     }).collect();
-    let reaches = |from: usize, to: usize| {
-        let (mut seen, mut todo) = (vec![false; holds.len()], vec![from]);
-        while let Some(i) = todo.pop() {
-            if !std::mem::replace(&mut seen[i], true) {
-                todo.extend(holds[i].iter().map(|h| h.0));
-            }
+    let holds = &holds;
+    holds.iter().enumerate().flat_map(|(i, calls)| calls.iter().filter(move |c| reached(holds, c.0)[i]).map(move |c| (i, c.1))).collect()
+}
+
+/// Which functions the calls in `calls` lead to from `from`, itself included.
+fn reached(calls: &[Vec<(usize, Span)>], from: usize) -> Vec<bool> {
+    let (mut seen, mut todo) = (vec![false; calls.len()], vec![from]);
+    while let Some(i) = todo.pop() {
+        if !std::mem::replace(&mut seen[i], true) {
+            todo.extend(calls[i].iter().map(|c| c.0));
         }
-        seen[to]
+    }
+    seen
+}
+
+/// Each `for` over an `iter fn` and `with` on an `access fn` in `body`: which of the program's functions it opens, where,
+/// and what runs while that one is open.
+fn openings<'a>(p: &Program, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir::Block)> {
+    let loops = body.statements().into_iter().filter_map(|s| if let StKind::For { seq, body, .. } = &s.kind { Some((seq, body)) } else { None });
+    let withs = body.exprs().into_iter().filter_map(|e| if let ExKind::With { value, body, .. } = &e.kind { Some((&**value, body)) } else { None });
+    let opened = |(mut e, body): (&'a Ex, &'a hir::Block)| {
+        while let ExKind::Try(inner) | ExKind::CatchBlock(inner, ..) = &e.kind {
+            e = inner;
+        }
+        // Behind `box` the frame is on the heap.
+        let ExKind::Call { callee: Callee::Fn(module, name, _), wait: Wait::No | Wait::Inside, .. } = &e.kind else { return None };
+        let i = p.fns.iter().position(|f| f.sig.kind.opens() && f.name == *name && f.module == *module)?;
+        Some((i, e.at, body))
     };
-    holds.iter().enumerate().flat_map(|(i, calls)| calls.iter().filter(move |c| reaches(c.0, i)).map(move |c| (i, c.1))).collect()
+    loops.chain(withs).filter_map(opened).collect()
+}
+
+/// Whether the code waits here, outside its closures.
+fn waits(e: &Ex) -> bool {
+    let mut parts = Vec::new();
+    match &e.kind {
+        ExKind::Closure { .. } => return false,
+        ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. } => return true,
+        _ => e.parts(&mut parts),
+    }
+    parts.into_iter().any(waits)
+}
+
+/// Blocks that wait on top of a chain of open functions that has no end.
+fn endless_openings(p: &Program) -> Vec<(usize, Span)> {
+    let all: Vec<_> = p.fns.iter().map(|f| openings(p, &f.body)).chain(p.tests.iter().map(|t| openings(p, &t.3))).collect();
+    let calls: Vec<Vec<(usize, Span)>> = all.iter().take(p.fns.len()).map(|o| o.iter().map(|o| (o.0, o.1)).collect()).collect();
+    let endless = |from: usize| {
+        let seen = reached(&calls, from);
+        (0..calls.len()).any(|i| seen[i] && calls[i].iter().any(|c| reached(&calls, c.0)[i]))
+    };
+    let waiting = |b: &hir::Block| {
+        let mut parts = Vec::new();
+        b.parts(&mut parts);
+        parts.into_iter().any(waits)
+    };
+    all.iter().enumerate().flat_map(|(i, o)| o.iter().filter(|o| endless(o.0) && waiting(o.2)).map(move |o| (i, o.1))).collect()
 }
 
 /// What a call through a signature builds.
@@ -296,6 +343,10 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     for (i, at) in endless_frames(&p) {
         cx.def = p.fns[i].name.clone();
         cx.say("E0703", at, "this can lead back to the function it is in, so the size of its frame is not known".into()).put(at, "box ", "write `await box`");
+    }
+    for (i, at) in endless_openings(&p) {
+        cx.def = p.fns.get(i).map_or_else(|| format!("test \"{}\"", p.tests[i - p.fns.len()].0), |f| f.name.clone());
+        cx.say("E0703", at, "the block waits while this is open, and this opens itself again, so the size of its frame is not known".into()).hint("collect what it gives in a `vec` first and wait after that, or let it need `suspend` and open itself with `await box`");
     }
     for d in cx.diags.iter_mut().filter(|d| ["E0602", "E0607"].contains(&d.code)) {
         let note = "mark the clause `audit`: then it runs in `check` and tests only";

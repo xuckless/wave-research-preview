@@ -1,0 +1,41 @@
+import fs
+
+iter fn down(n: i64) -> i64 needs {} {
+    if n > 0 {
+        yield n
+        for x in down(n - 1) { yield x }
+    }
+}
+
+iter fn down_boxed(n: i64) -> i64 needs { suspend, alloc } {
+    if n > 0 {
+        yield n
+        for x in await box down_boxed(n - 1) { yield x }
+    }
+}
+
+iter fn twice(n: i64) -> i64 needs {} {
+    for x in 0..n { yield x }
+    for x in 0..n { yield x }
+}
+
+fn size(path: str) -> i64 needs { suspend, io.fs } {
+    await fs.size(path) catch e { 1 }
+}
+
+// The block waits in the last two, over frames of a known size.
+fn sums(n: i64) -> string needs { suspend, io.fs, alloc } {
+    var kept = vec.new[i64]()
+    for x in down(n) { push(mut kept, x) }
+    var first = 0
+    for x in kept { first += x * await size("none") }
+    var second = 0
+    for x in twice(n) { second += x * await size("none") }
+    var third = 0
+    for x in await down_boxed(n) { third += x * await size("none") }
+    "{first} {second} {third}"
+}
+
+test "sums" { assert await sums(4) == "10 12 10" }
+
+fn main() needs { suspend, io, alloc } { }

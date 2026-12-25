@@ -171,7 +171,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0702", "reject/await_nothing", "explain/E0702",
         "`await` goes in front of one call that can pause, after `try`: `try await f()`.";
     "E0703", "reject/await_recursive", "explain/E0703",
-        "The frame of a call that can pause lies inside its caller's, so its size must be known. Recursion, a `fnptr` and a `dyn` have no fixed size, and are written `await box f()`, which needs `alloc`.";
+        "The frame of a call that can pause lies inside its caller's, so its size must be known. Recursion, a `fnptr` and a `dyn` have no fixed size, and are written `await box f()`, which needs `alloc`. What a `for` or `with` opens lies there too while the block waits.";
     "E0801", "reject/c_struct", "explain/E0801",
         "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option[cptr[db]]`.";
     "E0802", "reject/c_no_length", "explain/E0802",

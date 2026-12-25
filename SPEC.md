@@ -482,7 +482,7 @@ fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
 ### Tasks and frames
 
 - A callee's frame is embedded in its caller's, so `await` allocates nothing. A recursive one, or one through `fnptr` or `dyn`, has no fixed size and is written `await box f()`. A chain of those has the same limit on its depth as other recursion.
-- The body of a `for` over an `iter fn`, or of a `with` on an `access fn`, may not wait if that function recurses without `await box`, because the frames under the body have no fixed size. This is `E0703`. The checker does not refuse it yet.
+- The body of a `for` over an `iter fn`, or of a `with` on an `access fn`, may not wait if that function recurses without `await box`, because the frames under the body have no fixed size. This is `E0703`.
 - Several tasks may run one closure at once, each in a frame of its own.
 - A frame is its own live locals plus the largest callee frame, not the sum: callees that never overlap share space.
 - Frames never move. A heap nursery grows by adding segments, and uses the memory of finished tasks again.
