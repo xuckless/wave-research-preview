@@ -1445,6 +1445,7 @@ Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/lib
 - **Files** run on the helper threads that waiting calls into C use, and so do name lookups. A lookup cannot be cut short, so a cancelled `connect` lets go of it and does not wait. libratev would block the thread on kqueue and epoll, and has no files on Windows.
 - **Buffers are copied**, never lent to the kernel. Up to 4 KB the difference was inside the spread. At 64 KB lending would save about a third, and it can come later without a change to the language.
 - **Cancelling** calls the operation back and waits for its one answer: cancelled, or what happened. An echo server written by hand in C did this on macOS, clean under the address, undefined-behaviour and thread sanitizers (`experiments/async`).
+- **Cores.** This is a matter of the runtime and the library, not of the language. A thread that runs tasks has a driver of its own, and no task is ever taken over by another thread. Today a program has one such thread. A server on every core would run one isolate for each, from 0.5 on, which share a port and nothing else. How they share it is not designed. The price is that a core with little to do cannot help a busy one.
 - **Linux older than 6.10** gets epoll, which by libratev's own text keeps the same contract. Nothing here has been tried on Linux or Windows.
 
 ### The compiler in its own language
