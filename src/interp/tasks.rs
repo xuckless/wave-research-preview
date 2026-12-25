@@ -4,6 +4,7 @@
 //! Only one of them runs at a time: the interpreter itself is the baton, and is moved to the thread whose turn it is. A
 //! new task runs on the thread of one that ended, if there is one, so only tasks that wait take up threads.
 
+use super::net::Asked;
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -86,24 +87,27 @@ enum Scope {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Wait {
+pub(super) enum Wait {
     Sleep,
     Recv(usize),
     Reserve(usize),
     Signal(usize),
     Drain(usize),
     Tasks(usize),
+    /// A function of `net`.
+    Net(&'static str),
 }
 
 impl Wait {
-    fn words(self) -> &'static str {
+    fn words(self) -> String {
         match self {
-            Wait::Sleep => "`clock.sleep`",
-            Wait::Recv(_) => "`recv`",
-            Wait::Reserve(_) => "`reserve`",
-            Wait::Signal(_) => "`wait`",
-            Wait::Drain(_) => "`drain`",
-            Wait::Tasks(_) => "a nursery for its tasks",
+            Wait::Sleep => "`clock.sleep`".into(),
+            Wait::Recv(_) => "`recv`".into(),
+            Wait::Reserve(_) => "`reserve`".into(),
+            Wait::Signal(_) => "`wait`".into(),
+            Wait::Drain(_) => "`drain`".into(),
+            Wait::Tasks(_) => "a nursery for its tasks".into(),
+            Wait::Net(name) => format!("`net.{name}`"),
         }
     }
 }
@@ -119,9 +123,10 @@ enum State {
     Over,
 }
 
-enum Given {
+pub(super) enum Given {
     /// The operation happened, and this is its result.
     Value(Value),
+    Failed(Value),
     Closed,
     Cancelled,
 }
@@ -278,7 +283,7 @@ pub struct Tasks<'a> {
     /// In the order in which they were started. None is taken out, so a reference to one that is over is noticed.
     all: Vec<Task<'a>>,
     /// Whose turn it is.
-    me: usize,
+    pub(super) me: usize,
     ready: VecDeque<usize>,
     /// Turns since the timers got a look.
     turns: usize,
@@ -292,6 +297,8 @@ pub struct Tasks<'a> {
     channels: Vec<Channel>,
     changed: Rc<RefCell<VecDeque<usize>>>,
     signals: Vec<Signal>,
+    /// What tasks wait for in `net`.
+    pub(super) asked: Vec<Asked>,
     crew: Option<&'a dyn Crew<'a>>,
     threads: usize,
     /// Threads whose task is over.
@@ -317,12 +324,16 @@ impl Tasks<'_> {
         }
     }
 
+    pub(super) fn is_real(&self) -> bool {
+        matches!(self.clock, Clock::Real(_))
+    }
+
     fn set_timer(&mut self, due: i128, timer: Timer) {
         self.set += 1;
         self.timers.insert((due, self.set), timer);
     }
 
-    fn wake(&mut self, task: usize, given: Given) {
+    pub(super) fn wake(&mut self, task: usize, given: Given) {
         self.all[task].state = State::Ready(given);
         self.ready.push_back(task);
     }
@@ -413,6 +424,7 @@ impl Tasks<'_> {
                 Wait::Drain(_) => unreachable!("`drain` is shielded"),
                 // Its tasks are called back themselves, and it still needs them to end.
                 Wait::Tasks(_) => continue,
+                Wait::Net(_) => self.asked.retain(|a| a.task != task),
             }
             self.wake(task, Given::Cancelled);
         }
@@ -483,7 +495,7 @@ impl<'a> Interp<'a> {
         self.pass().map(drop)
     }
 
-    fn wait(&mut self, wait: Wait, at: Span) -> Run<Given> {
+    pub(super) fn wait(&mut self, wait: Wait, at: Span) -> Run<Given> {
         let me = self.tasks.me;
         self.tasks.all[me].state = State::Waits(wait, at);
         self.tasks.limit(me);
@@ -578,12 +590,16 @@ impl<'a> Interp<'a> {
             self.check_timers()?;
         }
         while self.tasks.ready.is_empty() {
-            let Some(due) = self.tasks.timers.first_key_value().map(|t| t.0.0) else {
+            let due = self.tasks.timers.first_key_value().map(|t| t.0.0);
+            if due.is_none() && self.tasks.asked.is_empty() {
                 return Err(self.deadlock());
-            };
+            }
             match self.tasks.clock {
-                Clock::Virtual => self.tasks.now = self.tasks.now.max(due),
-                Clock::Real(_) => std::thread::sleep(Duration::from_nanos((due - self.tasks.time()).clamp(0, u64::MAX.into()) as u64)),
+                Clock::Virtual => self.tasks.now = self.tasks.now.max(due.expect("nobody waits for a socket on simulated time")),
+                Clock::Real(_) => {
+                    let left = due.map(|due| Duration::from_nanos((due - self.tasks.time()).clamp(0, u64::MAX.into()) as u64));
+                    self.poll(left);
+                }
             }
             self.check_timers()?;
         }
@@ -596,6 +612,9 @@ impl<'a> Interp<'a> {
     /// Lets every timer go off whose time has come.
     fn check_timers(&mut self) -> Result<(), Box<Trap>> {
         self.tasks.turns = 0;
+        if !self.tasks.asked.is_empty() {
+            self.poll(Some(Duration::ZERO));
+        }
         self.tasks.now = self.tasks.time();
         while let Some(first) = self.tasks.timers.first_entry().filter(|t| t.key().0 <= self.tasks.now) {
             match first.remove() {
@@ -831,7 +850,7 @@ impl<'a> Interp<'a> {
         match self.wait(Wait::Reserve(c), at)? {
             Given::Value(slot) => Ok(Some(slot)),
             Given::Closed => Ok(None),
-            Given::Cancelled => unreachable!("`pass` ends the task then"),
+            Given::Failed(_) | Given::Cancelled => unreachable!("it closes, and `pass` ends a cancelled task"),
         }
     }
 
@@ -867,7 +886,7 @@ impl<'a> Interp<'a> {
         channel.takers.push_back(self.tasks.me);
         match self.wait(Wait::Recv(c), at)? {
             Given::Value(item) => Ok(item),
-            Given::Closed | Given::Cancelled => unreachable!("`recv` ends in an option"),
+            Given::Failed(_) | Given::Closed | Given::Cancelled => unreachable!("`recv` ends in an option"),
         }
     }
 

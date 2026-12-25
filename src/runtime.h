@@ -101,7 +101,11 @@ COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the s
 
 // ---- memory
 
+#ifdef WAVE_IO
+static _Atomic int64_t wave_live; // helper threads allocate too
+#else
 static int64_t wave_live;
+#endif
 
 static void *wave_check(void *p) {
   if (UNLIKELY(!p)) wave_trap(0, "out of memory");

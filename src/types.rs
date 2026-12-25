@@ -79,7 +79,6 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("two", 1, Builtin::Is(Class::View)),
     ("view", 1, Builtin::Is(Class::View)),
     ("atomic", 1, Builtin::Later),
-    ("net_err", 0, Builtin::Later),
     ("signal", 0, Builtin::Is(Class::Owned)),
     // The library's `channel` holds one of each. What is still in a channel belongs to its receiver.
     ("sender", 1, Builtin::Is(Class::Owned)),
@@ -88,7 +87,6 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("channel.slot", 1, Builtin::Is(Class::View)),
     ("clock.duration", 0, Builtin::Is(Class::Copy)),
     ("mutex", 1, Builtin::Later),
-    ("conn", 0, Builtin::Later),
     ("hook", 1, Builtin::Later),
     ("hook_id", 1, Builtin::Later),
     // A number of C, whose range is in `INTS`.
@@ -125,8 +123,8 @@ const EFFECTS: &[(&str, Has)] = &[
     ("lock", Has::Refuses),
     ("io.fs.read", Has::Runs),
     ("io.fs.write", Has::Runs),
-    ("io.net.connect", Has::Refuses),
-    ("io.net.listen", Has::Refuses),
+    ("io.net.connect", Has::Runs),
+    ("io.net.listen", Has::Runs),
     ("io.clock", Has::Runs),
     ("io.rand", Has::Refuses),
     ("io.env", Has::Refuses),
@@ -135,10 +133,14 @@ const EFFECTS: &[(&str, Has)] = &[
     ("ffi", Has::Runs),
 ];
 
-const LATER_MODULES: &[&str] = &["net", "rand", "env", "proc", "board", "isolate", "hook"];
+const LATER_MODULES: &[&str] = &["rand", "env", "proc", "board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
-/// Bounds the compiler knows besides the derivable ones. `int` marks a whole-number parameter.
-const BOUNDS: &[&str] = &["any", "int", "number"];
+/// Bounds the compiler knows besides the derivable ones. `int` marks a whole-number parameter, and `net.socket` is
+/// what `net.close` takes.
+const BOUNDS: &[&str] = &["any", "int", "number", "net.socket"];
+/// What only `fs` and `net` make and take apart, and whether it is a socket. Having one is the permission to use it, so
+/// nobody may forge one.
+const SEALED: &[(&str, bool)] = &[("file", false), ("temp_file", false), ("conn", true), ("listener", true)];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -524,9 +526,9 @@ impl World {
         matches!(ty, Ty::Named(n, _) if matches!(self.types.get(n), Some(TypeInfo { kind: Kind::Extern, shape: ShapeTy::Struct(fields), .. }) if fields.is_empty()))
     }
 
-    /// What only `fs` makes and takes apart. Having one is the permission to use it, so nobody may forge one.
+    /// Whether only the library can make and take apart a `ty`.
     pub fn sealed(&self, ty: &Ty) -> bool {
-        ty.is("file") || ty.is("temp_file")
+        SEALED.iter().any(|s| ty.is(s.0))
     }
 
     /// Whether `ty` has a type in C where it `meets` it.
@@ -853,6 +855,7 @@ impl World {
             "any" => true,
             "number" => is_number(ty),
             "int" => false,
+            "net.socket" => SEALED.contains(&(name, true)),
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",

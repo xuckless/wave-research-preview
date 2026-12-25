@@ -1,2 +1,2 @@
-// E0001 net comes later
-import net
+// E0001 rand comes later
+import rand

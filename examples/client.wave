@@ -15,7 +15,8 @@ fn download(addr: str, path: str, dest: str)
 {
     var c = try await net.connect(addr)
     defer await net.close(move c)
-    try await net.write(mut c, "GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n")
+    let request = "GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n"
+    try await net.write(mut c, bytes(request))
     let reply = try await net.read_all(mut c)
     try check_status(reply)
     var tmp = try await fs.create_temp(dest)

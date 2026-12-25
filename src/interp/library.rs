@@ -449,6 +449,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let read = if matches!(cx.files, Files::Real) { std::io::stdin().read_line(&mut line).unwrap_or(0) } else { 0 };
             option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
         }
+        ("net", _) => return cx.net_call(name, &args, at),
         ("fs", _) => return file_call(cx, name, &args),
         _ => unreachable!("{module}.{name} is declared in std.wave but not written here"),
     }))
@@ -515,7 +516,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
             String::from_utf8(std::mem::take(bytes)).map(Value::Str).map_err(|_| std::io::ErrorKind::InvalidData.into())
         }
         "write" => {
-            let more: Vec<u8> = cx.items(&args[1]).iter().map(|v| index_of(v) as u8).collect();
+            let more = cx.bytes(&args[1]);
             let i = number(cx);
             let Open::Writing(bytes) = &mut cx.open[i] else { unreachable!("an open file") };
             bytes.extend(more);
@@ -596,7 +597,11 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
 }
 
 impl Interp<'_> {
-    fn text(&self, v: &Value) -> &str {
+    pub(super) fn bytes(&self, v: &Value) -> Vec<u8> {
+        self.items(v).iter().map(|v| index_of(v) as u8).collect()
+    }
+
+    pub(super) fn text(&self, v: &Value) -> &str {
         match v {
             Value::Ref(p) => match self.look(p) {
                 Look::Text(s) => s,

@@ -1,0 +1,269 @@
+//! Sockets, as `src/io.h` has them for compiled programs, in the simplest way that is right: they never block, and `poll`
+//! waits for all of them at once. So nothing but this file has a socket or its bytes while a task waits, and whoever is
+//! called back can go at once. What the system only does while it blocks, looking up names and connecting, a thread does,
+//! which is left to itself when nobody waits for it any more.
+
+use super::tasks::{Given, Wait};
+use super::*;
+use std::ffi::{c_int, c_short};
+use std::io::{Error, ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+#[repr(C)]
+struct Polled {
+    fd: c_int,
+    events: c_short,
+    revents: c_short,
+}
+const POLLIN: c_short = 1;
+const POLLOUT: c_short = 4;
+
+#[cfg(target_os = "macos")]
+type Count = std::ffi::c_uint;
+#[cfg(not(target_os = "macos"))]
+type Count = std::ffi::c_ulong;
+
+unsafe extern "C" {
+    fn poll(all: *mut Polled, count: Count, milliseconds: c_int) -> c_int;
+}
+
+/// As much as is read at once. A program may ask for less.
+const READS: usize = 64 << 10;
+/// Errors that have no kind in Rust and the same number on every system that Wave compiles for.
+const FULL_SYSTEM: i32 = 23;
+const FULL_PROCESS: i32 = 24;
+/// Where the system has no room for a socket's bytes.
+const NO_ROOM: i32 = if cfg!(target_os = "macos") { 55 } else { 105 };
+
+/// Why an operation failed.
+enum Why {
+    System(Error),
+    BadAddress,
+    UnknownHost,
+}
+
+impl From<Error> for Why {
+    fn from(e: Error) -> Why {
+        Why::System(e)
+    }
+}
+
+/// The variants of `net_err` in `std.wave`, in order.
+fn net_error(why: Why) -> Value {
+    use ErrorKind as K;
+    let (i, parts) = match &why {
+        Why::BadAddress => (0, vec![]),
+        Why::UnknownHost => (1, vec![]),
+        Why::System(e) => match (e.kind(), e.raw_os_error()) {
+            (_, Some(FULL_PROCESS | FULL_SYSTEM | NO_ROOM)) => (7, vec![]),
+            (K::ConnectionRefused, _) => (2, vec![]),
+            (K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown | K::TimedOut, _) => (3, vec![]),
+            (K::ConnectionReset | K::BrokenPipe | K::NotConnected | K::ConnectionAborted, _) => (4, vec![]),
+            (K::AddrInUse, _) => (5, vec![]),
+            (K::PermissionDenied, _) => (6, vec![]),
+            (K::AddrNotAvailable | K::OutOfMemory, _) => (7, vec![]),
+            (K::InvalidData, _) => (8, vec![]),
+            (_, n) => (9, vec![Value::Int(n.unwrap_or(0).into(), int_kind("i64"))]),
+        },
+    };
+    Value::Variant("net_err".into(), i, parts)
+}
+
+/// What a task waits for. A socket is named by its place among what is open.
+enum Doing {
+    /// A thread does it, and ends the other end of the first when it has sent the result.
+    Opening(UnixStream, Receiver<Result<Open, Why>>),
+    Accepting(usize),
+    Reading(usize, usize),
+    ReadingAll(usize, Vec<u8>),
+    /// The bytes, and how many of them went out.
+    Writing(usize, Vec<u8>, usize),
+}
+
+pub struct Asked {
+    pub task: usize,
+    doing: Doing,
+}
+
+/// Splits `host:port`. An address that has colons itself stands in brackets.
+fn host_and_port(s: &str) -> Option<(&str, u16)> {
+    let (host, port) = s.rsplit_once(':')?;
+    let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let digits = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    let host = inner.or((!host.contains(':')).then_some(host))?;
+    (digits && !host.is_empty() && host.len() < 1025 && !host.contains('\0')).then(|| Some((host, port.parse().ok()?)))?
+}
+
+fn listener(at: (&str, u16)) -> Result<Open, Why> {
+    let addresses: Vec<_> = at.to_socket_addrs().map_err(|_| Why::UnknownHost)?.collect();
+    let l = TcpListener::bind(&addresses[..]).map_err(|e| if e.kind() == ErrorKind::AddrNotAvailable { Why::BadAddress } else { e.into() })?;
+    l.set_nonblocking(true)?;
+    Ok(Open::Listener(l))
+}
+
+fn connection(at: (&str, u16)) -> Result<Open, Why> {
+    let addresses: Vec<_> = at.to_socket_addrs().map_err(|_| Why::UnknownHost)?.collect();
+    Ok(taken(TcpStream::connect(&addresses[..])?)?)
+}
+
+/// Without delay, as a small message would wait for the answer to the one before. Whether that worked does not matter.
+fn taken(c: TcpStream) -> std::io::Result<Open> {
+    let _ = c.set_nodelay(true);
+    c.set_nonblocking(true)?;
+    Ok(Open::Conn(c))
+}
+
+impl Interp<'_> {
+    pub(super) fn net_call(&mut self, name: &str, args: &[Value], at: Span) -> Run<Result<Value, Value>> {
+        let number = |cx: &Interp| match cx.own(args[0].clone()) {
+            Value::File(i) => i,
+            _ => unreachable!("a socket"),
+        };
+        let doing = match name {
+            "port" => {
+                let Open::Listener(l) = &self.open[number(self)] else { unreachable!("an open listener") };
+                return Ok(Ok(Value::Int(l.local_addr().map_or(0, |a| a.port()).into(), int_kind("i64"))));
+            }
+            "close" => {
+                let i = number(self);
+                self.open[i] = Open::Closed;
+                self.turn()?;
+                return Ok(Ok(Value::Unit));
+            }
+            "read" => match self.own(args[1].clone()) {
+                Value::Int(most @ 1.., _) => Doing::Reading(number(self), most as usize),
+                Value::Int(most, _) => return self.trap(at, format!("`net.read` asks for at least one byte, not for {most}")),
+                _ => unreachable!("a number"),
+            },
+            "accept" => Doing::Accepting(number(self)),
+            "read_all" => Doing::ReadingAll(number(self), vec![]),
+            "write" => Doing::Writing(number(self), self.bytes(&args[1]), 0),
+            "listen" | "connect" => {
+                self.start()?;
+                self.on_real_time(at)?;
+                let (address, listens) = (self.text(&args[0]).to_string(), name == "listen");
+                if host_and_port(&address).is_none_or(|a| !listens && a.1 == 0) {
+                    self.turn()?;
+                    return Ok(Err(net_error(Why::BadAddress)));
+                }
+                let (Ok((ours, theirs)), (done, result)) = (UnixStream::pair(), channel()) else { return Ok(Err(net_error(Error::last_os_error().into()))) };
+                let work = move || {
+                    let at = host_and_port(&address).expect("it was looked at above");
+                    // Where nobody waits any more, what was opened is closed again here.
+                    let _ = done.send(if listens { listener(at) } else { connection(at) });
+                    drop(theirs);
+                };
+                if std::thread::Builder::new().spawn(work).is_err() {
+                    return self.trap(at, "the system has no thread left for a call that blocks".into());
+                }
+                Doing::Opening(ours, result)
+            }
+            _ => unreachable!("net.{name} is declared in std.wave but not written here"),
+        };
+        self.start()?;
+        self.on_real_time(at)?;
+        if matches!(&doing, Doing::Writing(_, bytes, _) if bytes.is_empty()) {
+            self.turn()?;
+            return Ok(Ok(Value::Unit));
+        }
+        self.tasks.asked.push(Asked { task: self.tasks.me, doing });
+        let name = ["listen", "connect", "accept", "read", "read_all", "write"].into_iter().find(|n| *n == name).unwrap();
+        Ok(match self.wait(Wait::Net(name), at)? {
+            Given::Value(v) => Ok(v),
+            Given::Failed(e) => Err(e),
+            Given::Closed | Given::Cancelled => unreachable!("only a channel closes, and `pass` ends a cancelled task"),
+        })
+    }
+
+    fn on_real_time(&self, at: Span) -> Run<()> {
+        if self.tasks.is_real() {
+            return Ok(());
+        }
+        self.trap(at, "there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`".into())
+    }
+
+    /// Lets every operation end that can. Waits for the first as long as `patience` says, or for as long as it takes.
+    pub(super) fn poll(&mut self, patience: Option<Duration>) {
+        let mut all: Vec<Polled> = self.tasks.asked.iter().map(|a| {
+            let (fd, events) = self.awaited(&a.doing);
+            Polled { fd, events, revents: 0 }
+        }).collect();
+        // Rounded up, so that a timer is due afterwards.
+        let time = patience.map_or(-1, |p| p.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as c_int);
+        // SAFETY: `all` has as many rows as are named. Its descriptors are open, since `open` and `asked` hold them.
+        unsafe { poll(all.as_mut_ptr(), all.len() as Count, time) };
+        for (asked, polled) in std::mem::take(&mut self.tasks.asked).into_iter().zip(all) {
+            let Asked { task, doing } = asked;
+            match if polled.revents == 0 { Err(doing) } else { self.go_on_with(doing) } {
+                Err(doing) => self.tasks.asked.push(Asked { task, doing }),
+                Ok(done) => self.tasks.wake(task, done.map_or_else(|why| Given::Failed(net_error(why)), Given::Value)),
+            }
+        }
+    }
+
+    fn awaited(&self, doing: &Doing) -> (RawFd, c_short) {
+        match doing {
+            Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
+            Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
+            Doing::Reading(i, _) | Doing::ReadingAll(i, _) => (self.conn(*i).as_raw_fd(), POLLIN),
+            Doing::Writing(i, ..) => (self.conn(*i).as_raw_fd(), POLLOUT),
+        }
+    }
+
+    /// The result, or what is still to be done.
+    fn go_on_with(&mut self, doing: Doing) -> Result<Result<Value, Why>, Doing> {
+        let later = |e: &Error| [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind());
+        match doing {
+            Doing::Opening(_, result) => Ok(result.recv().expect("it sends before it ends").map(|o| self.socket(o))),
+            Doing::Accepting(i) => match self.listener(i).accept() {
+                // Whoever wanted to connect has left again. That is no failure of the listener.
+                Err(e) if later(&e) || e.kind() == ErrorKind::ConnectionAborted => Err(doing),
+                accepted => Ok(accepted.and_then(|(c, _)| taken(c)).map(|c| self.socket(c)).map_err(Why::from)),
+            },
+            Doing::Reading(i, most) => {
+                let mut bytes = vec![0; most.min(READS)];
+                match self.conn(i).read(&mut bytes) {
+                    Err(e) if later(&e) => Err(doing),
+                    read => Ok(read.map(|n| Value::List(bytes[..n].iter().map(|b| Value::Int((*b).into(), int_kind("u8"))).collect())).map_err(Why::from)),
+                }
+            }
+            Doing::ReadingAll(i, mut all) => {
+                let mut bytes = vec![0; READS];
+                match self.conn(i).read(&mut bytes) {
+                    Err(e) if later(&e) => Err(Doing::ReadingAll(i, all)),
+                    Err(e) => Ok(Err(e.into())),
+                    Ok(0) => Ok(String::from_utf8(all).map(Value::Str).map_err(|_| Error::from(ErrorKind::InvalidData).into())),
+                    Ok(n) => {
+                        all.extend(&bytes[..n]);
+                        Err(Doing::ReadingAll(i, all))
+                    }
+                }
+            }
+            Doing::Writing(i, bytes, from) => match self.conn(i).write(&bytes[from..]) {
+                Err(e) if later(&e) => Err(Doing::Writing(i, bytes, from)),
+                Err(e) => Ok(Err(e.into())),
+                Ok(n) if from + n < bytes.len() => Err(Doing::Writing(i, bytes, from + n)),
+                Ok(_) => Ok(Ok(Value::Unit)),
+            },
+        }
+    }
+
+    fn socket(&mut self, what: Open) -> Value {
+        self.open.push(what);
+        Value::File(self.open.len() - 1)
+    }
+
+    fn listener(&self, i: usize) -> &TcpListener {
+        let Open::Listener(l) = &self.open[i] else { unreachable!("an open listener") };
+        l
+    }
+
+    fn conn(&self, i: usize) -> &TcpStream {
+        let Open::Conn(c) = &self.open[i] else { unreachable!("an open connection") };
+        c
+    }
+}

@@ -185,6 +185,8 @@ pub struct Program {
     pub invariants: Vec<(String, Vec<Local>, Ex)>,
     /// Whether anything in it needs the runtime of tasks: a nursery, a channel, a signal or a timer.
     pub tasks: bool,
+    /// Whether its tasks may wait for what is outside of it: a socket, a file, or C that waits.
+    pub io: bool,
 }
 
 impl Pat {

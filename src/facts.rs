@@ -45,6 +45,13 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("pool", "pair", "stale"),
     // In cleanup it may be what takes more than five seconds.
     ("clock", "sleep", "cleanup"),
+    ("net", "listen", "cleanup"),
+    ("net", "connect", "cleanup"),
+    ("net", "accept", "cleanup"),
+    ("net", "read", "length"),
+    ("net", "read", "cleanup"),
+    ("net", "read_all", "cleanup"),
+    ("net", "write", "cleanup"),
     ("signal", "wait", "deadlock"),
     ("channel", "new", "length"),
     ("channel", "reserve", "deadlock"),
@@ -425,7 +432,7 @@ struct Measured {
 
 fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
     let refused = |r: Vec<(Span, String)>| format!("not yet in the C backend: {}", r.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(", "));
-    let Emitted { c, copies } = emit::emit(w, p, "", Root::Measured(f)).map_err(refused)?;
+    let Emitted { c, copies, .. } = emit::emit(w, p, "", Root::Measured(f)).map_err(refused)?;
     if copies.is_empty() {
         return Err("no function here uses it with types that are known, so it is not compiled".into());
     }

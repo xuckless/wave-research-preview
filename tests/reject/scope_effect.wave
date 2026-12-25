@@ -1,2 +1,2 @@
-// E0001 nothing in 0.2 opens a connection
-fn f() needs { io.net.connect } { }
+// E0001 nothing in 0.2 starts another program
+fn f() needs { io.proc } { }

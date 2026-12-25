@@ -1,0 +1,201 @@
+// Every way in which an operation of `net` ends, on both ends of connections inside one program.
+import clock
+import net
+import term
+
+fn wrong(addr: str) needs { suspend, io.net, io.term, alloc } {
+    match move catch await net.connect(addr) {
+        ok(c) => {
+            await net.close(move c)
+            term.print("{addr}: connected")
+        },
+        err(e) => { term.print("{addr}: {e}") },
+    }
+}
+
+fn wrong_listen(addr: str) needs { suspend, io.net, io.term, alloc } {
+    match move catch await net.listen(addr) {
+        ok(l) => {
+            await net.close(move l)
+            term.print("{addr}: listens")
+        },
+        err(e) => { term.print("{addr}: {e}") },
+    }
+}
+
+// A free port, which can have one listener at a time.
+fn taken() -> string fails net_err needs { suspend, io.net, io.term, alloc } {
+    let l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    let addr = "127.0.0.1:{net.port(l)}"
+    match move catch await net.listen(addr) {
+        ok(two) => {
+            await net.close(move two)
+            term.print("twice")
+        },
+        err(e) => { term.print("the same again: {e}") },
+    }
+    addr
+}
+
+fn addresses() fails net_err needs { suspend, io.net, io.term, alloc } {
+    for a in ["", "x", ":80", "127.0.0.1", "127.0.0.1:", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:+80", "::1:80", "[]:80", "a\u{0}b:80"] {
+        await wrong(a)
+    }
+    // An address of a network that is only for examples.
+    await wrong_listen("192.0.2.1:0")
+    await wrong_listen("127.0.0.1:x")
+    await wrong_listen("[::1]:0")
+    await wrong_listen("localhost:0")
+    let addr = try await taken()
+    match move catch await net.connect(addr) {
+        ok(c) => {
+            await net.close(move c)
+            term.print("connected to nobody")
+        },
+        err(e) => { term.print("after close: {e}") },
+    }
+}
+
+type pair = linear struct { near: conn, far: conn }
+
+fn joined(l: mut listener) -> pair fails net_err needs { suspend, io.net, alloc } {
+    let near = try await net.connect("localhost:{net.port(l)}")
+    errdefer await net.close(move near)
+    let far = try await net.accept(mut l)
+    pair(near: move near, far: move far)
+}
+
+fn parted(p: move pair) needs { suspend } {
+    let pair(near, far) = move p
+    defer await net.close(move near)
+    await net.close(move far)
+}
+
+// The time runs out in each kind of wait, and what was waited on still works afterwards.
+fn called_back(l: mut listener) fails net_err needs { suspend, io, alloc } {
+    await nursery n within ms(20) {
+        match move catch await net.accept(mut l) {
+            ok(c) => { await net.close(move c) },
+            err(e) => { term.print("{e}") },
+        }
+        term.print("nobody was accepted")
+    } catch e {
+        term.print("accept: {e}")
+    }
+    var p = try await joined(mut l)
+    defer await parted(move p)
+    await nursery n within ms(20) {
+        let data = try await net.read(mut p.near, 10)
+        term.print("read {len(data)}")
+    } catch e {
+        term.print("read: {e}")
+    }
+    try await net.write(mut p.far, bytes("still here"))
+    term.print("then {len(try await net.read(mut p.near, 100))}")
+    await nursery n within ms(20) {
+        let text = try await net.read_all(mut p.near)
+        term.print("read_all {text}")
+    } catch e {
+        term.print("read_all: {e}")
+    }
+    let much = repeat("0123456789abcdef", 1 << 20)
+    await nursery n within ms(100) {
+        try await net.write(mut p.near, bytes(much))
+        term.print("wrote it")
+    } catch e {
+        term.print("write: {e}")
+    }
+}
+
+// The connection may come about all the same, and is closed then. So nobody else may wait at this listener.
+fn connect_called_back() fails net_err needs { suspend, io, alloc } {
+    let l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    let port = net.port(l)
+    for host in ["localhost", "127.0.0.1"] {
+        await nursery n within ms(0) {
+            let c = try await net.connect("{host}:{port}")
+            await net.close(move c)
+        } catch e {
+            term.print("connect: {e}")
+        }
+    }
+}
+
+// What was sent arrives whole and in order, however it is cut up, and one end may finish before the other begins.
+fn whole(l: mut listener) fails net_err needs { suspend, io, alloc } {
+    let port = net.port(l)
+    let much = repeat("0123456789abcdef", 300_000)
+    try await nursery n {
+        spawn(n, fn[port, much] {
+            var c = try await net.connect("127.0.0.1:{port}")
+            defer await net.close(move c)
+            try await net.write(mut c, bytes(""))
+            try await net.write(mut c, bytes(much))
+        })
+        var c = try await net.accept(mut l)
+        defer await net.close(move c)
+        let got = try await net.read_all(mut c)
+        term.print("{len(got)} bytes, right: {got == much}")
+        term.print("then {len(try await net.read(mut c, 1))}")
+    }
+}
+
+fn said(c: move conn, data: slice[u8]) fails net_err needs { suspend } {
+    var ours = move c
+    defer await net.close(move ours)
+    try await net.write(mut ours, data)
+}
+
+fn no_text(l: mut listener) fails net_err needs { suspend, io, alloc } {
+    var p = try await joined(mut l)
+    let pair(near, far) = move p
+    var theirs = move far
+    defer await net.close(move theirs)
+    let bad: array[u8, 2] = [104, 255]
+    await said(move near, bad) catch e {
+        term.print("{e}")
+    }
+    match move catch await net.read_all(mut theirs) {
+        ok(text) => { term.print("{text}") },
+        err(e) => { term.print("{e}") },
+    }
+}
+
+// A timer goes off on time while others wait for sockets.
+fn on_time(l: mut listener) needs { suspend, io, alloc } {
+    let start = clock.now()
+    await nursery n within ms(60) {
+        spawn(n, fn {
+            for _ in 0..3 { await clock.sleep(ms(10)) }
+            term.print("three times")
+        })
+        match move catch await net.accept(mut l) {
+            ok(c) => { await net.close(move c) },
+            err(e) => { term.print("{e}") },
+        }
+    } catch e {
+        let took = clock.now() - start
+        term.print("{e}, on time: {took >= 60_000_000 and took < 2_000_000_000}")
+    }
+}
+
+fn every_way() fails net_err needs { suspend, io, alloc } {
+    try await addresses()
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    try await called_back(mut l)
+    try await connect_called_back()
+    try await whole(mut l)
+    try await no_text(mut l)
+    await on_time(mut l)
+}
+
+pub fn main() needs { suspend, io, alloc } {
+    await every_way() catch e {
+        term.print("failed: {e}")
+    }
+    term.print("over")
+    _ = term.read_line()
+}

@@ -523,7 +523,7 @@ The tasks of a thread share one queue, and each runs until it must wait or ends.
 - Cleanup that takes exactly five seconds is in time.
 - When a task traps, no `defer` of any task runs.
 - In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
-- Outside a test the system decides which io ends first.
+- Outside a test the system decides which io ends first. An operation of `net`, and in a compiled program also one of `fs` that takes a path and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
 
 ### Data parallelism
 
@@ -1193,7 +1193,7 @@ const usage: str = r##"usage: raw FILE
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
-| `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close`. `net_err` has `exhausted` for when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
+| `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
@@ -1206,6 +1206,16 @@ const usage: str = r##"usage: raw FILE
 - Only a regular file is opened. A folder, a pipe, a socket and a device are `denied`, and opening one never waits.
 - Every folder on the way must be readable, not only searchable.
 - A file outside that has a second name below `root`, by a hard link or a mount, cannot be told from any other.
+
+**Connections.** What `net` opens is used and closed as a file is.
+
+- `listen` gives a `listener`, `accept` and `connect` give a `conn`. Both are linear, and `close` takes either.
+- An address is a host and a port, such as `example.com:443`, `127.0.0.1:80` or `[::1]:80`. The addresses of a name are tried in turn. A listener on port 0 gets a free port, which `port` tells.
+- `read` waits for the first bytes, and gives what there is, up to the number asked for. Nothing means that the other end sends no more; one can still write then. Asking for less than one byte traps.
+- `write` ends when the system has taken all of it, which does not say that it arrived. Small messages are not held back to be sent together.
+- One task at a time uses a `conn`, since each operation asks for it with `mut`. So nobody closes one, or a listener, while another task waits on it.
+- Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. After a cancelled `write` a part may have been sent, and what a cancelled `read_all` had read is gone.
+- In a `test`, and under `wave run --seed`, `net` traps until the loopback network is there.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 
@@ -1424,7 +1434,7 @@ Each of these was accepted and is refused now.
 
 ### The runtime under tasks
 
-Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. A change of its licence to MIT or Apache-2.0, as the user chooses, is in preparation.
+Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. Its licence is MIT or Apache-2.0, as the user chooses, and `vendor/libratev` holds the part that is used here. A program has it only if its tasks use `net`, `fs` or C that waits.
 
 | This language says | libratev does |
 |---|---|
@@ -1432,7 +1442,7 @@ Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/lib
 | A cancelled read returns only when the kernel has let go of the buffer | The driver owns every byte the kernel touches, and copies out on request |
 | The bookkeeping under tasks must be trusted as little as possible | Its shared bookkeeping is proved. Its code for each operating system is tested, not proved |
 
-- **Files** run on the helper threads that waiting calls into C use, and so do name lookups. libratev would block the thread on kqueue and epoll, and has no files on Windows.
+- **Files** run on the helper threads that waiting calls into C use, and so do name lookups. A lookup cannot be cut short, so a cancelled `connect` lets go of it and does not wait. libratev would block the thread on kqueue and epoll, and has no files on Windows.
 - **Buffers are copied**, never lent to the kernel. Up to 4 KB the difference was inside the spread. At 64 KB lending would save about a third, and it can come later without a change to the language.
 - **Cancelling** calls the operation back and waits for its one answer: cancelled, or what happened. An echo server written by hand in C did this on macOS, clean under the address, undefined-behaviour and thread sanitizers (`experiments/async`).
 - **Linux older than 6.10** gets epoll, which by libratev's own text keeps the same contract. Nothing here has been tried on Linux or Windows.

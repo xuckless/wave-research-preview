@@ -60,8 +60,22 @@ typedef struct { wave_wait *first, *last; } wave_queue;
 typedef struct wave_channel wave_channel;
 
 /// What a task can wait for, and how a cancelled one gets out of it. A nursery's tasks must end first.
+#ifdef WAVE_IO
+/// LEAVES_LINE: only a call that no helper thread has begun yet. ASKS: the driver is asked, and its answer is waited for.
+typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE } wave_wait_kind;
+static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS } cancel; } wave_waits[] = {
+  [IN_C] = {"a call into C", LEAVES_LINE},
+  [IN_FILE] = {"a call of `fs`", LEAVES_LINE},
+  [IN_LISTEN] = {"`net.listen`", ASKS},
+  [IN_CONNECT] = {"`net.connect`", ASKS},
+  [IN_ACCEPT] = {"`net.accept`", ASKS},
+  [IN_READ] = {"`net.read`", ASKS},
+  [IN_READ_ALL] = {"`net.read_all`", ASKS},
+  [IN_WRITE] = {"`net.write`", ASKS},
+#else
 typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS } cancel; } wave_waits[] = {
+#endif
   [IN_SLEEP] = {"`clock.sleep`", LEAVES_HEAP},
   [IN_SIGNAL] = {"`wait`", LEAVES_QUEUE},
   [IN_RECV] = {"`recv`", LEAVES_QUEUE},
@@ -72,7 +86,12 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS 
 /// One operation. It lies in the frame of the call that waits, and starts as zero each time.
 struct wave_wait {
   /// REFUSED: nobody is left at the other end of the channel. CALLED_OFF: it never happened, and never will.
+#ifdef WAVE_IO
+  /// CALLED_BACK: the driver still has it, and will say whether it happened.
+  enum { NEW, WAITING, CALLED_BACK, HAPPENED, REFUSED, CALLED_OFF } state;
+#else
   enum { NEW, WAITING, HAPPENED, REFUSED, CALLED_OFF } state;
+#endif
   wave_wait_kind kind;
   wave_at at;
   task *who;
@@ -101,12 +120,34 @@ struct wave_baton {
   pthread_t thread;
   pthread_mutex_t lock;
   pthread_cond_t turn;
+#ifdef WAVE_IO
+  /// LOOKS: only the main task's thread is told that, see `wave_io_look`.
+  enum { WAITS, HOLDS, LEAVES, LOOKS } state;
+#else
   enum { WAITS, HOLDS, LEAVES } state;
+#endif
   uint8_t *stack;
   task *task;
   wave_baton *next;
 };
 
+#ifdef WAVE_IO
+/// What the tasks of one thread wait for outside of the program. src/io.h uses it.
+typedef struct wave_io {
+  int64_t driver;
+  pthread_t thread;         // the only one that may talk to the driver
+  int64_t out;              // operations and calls that will still end
+  wave_queue asked;         // what the driver has not been told yet
+  struct wave_asked *slots; // what it has, by number
+  int64_t slots_cap;
+  uint32_t slots_free;
+  int64_t patience;         // for the look that is asked for
+  bool looked;              // it is done. With the lock around it, since another thread may wait for that
+  pthread_mutex_t lock;
+  pthread_cond_t answer;
+} wave_io;
+
+#endif
 struct wave_tasks {
   enum { VIRTUAL, REAL } clock;
   uint64_t now;             // of the virtual clock, in nanoseconds
@@ -120,6 +161,9 @@ struct wave_tasks {
   scope top;
   task main;
   wave_baton own, *idle;
+#ifdef WAVE_IO
+  wave_io io;
+#endif
 };
 
 // ---- turns
@@ -170,7 +214,20 @@ static void wave_timer_unset(wave_tasks *x, wave_timer *t) {
 
 static void wave_fire(wave_timer *t);
 
+#ifdef WAVE_IO
+static void wave_io_look(wave_tasks *x, int64_t patience);
+static void wave_io_open(wave_tasks *x);
+static void wave_io_close(wave_tasks *x);
+static void wave_io_for_another(wave_tasks *x);
+static void wave_call_leaves(wave_wait *w);
+static void wave_net_call_back(wave_wait *w);
+
+/// Lets everything end that has, and waits for the first as long as `patience` says, or for ever if that is negative.
+static void wave_look_for(wave_tasks *x, int64_t patience) {
+  wave_io_look(x, patience);
+#else
 static void wave_look(wave_tasks *x) {
+#endif
   x->turns = 0;
   uint64_t now = wave_now(x);
   while (x->timers.len && x->timers.data[0]->due <= now) {
@@ -182,6 +239,24 @@ static void wave_look(wave_tasks *x) {
 
 COLD static void wave_deadlock(wave_tasks *x);
 
+#ifdef WAVE_IO
+static void wave_look(wave_tasks *x) { wave_look_for(x, 0); }
+
+/// No task is ready, so only the world outside can go on. This is the one place where that is waited for: for as long as
+/// until the next timer. `io.out` counts what else can wake a task.
+static void wave_idle(wave_tasks *x) {
+  if (!x->timers.len && !x->io.out) wave_deadlock(x);
+  // Whoever reads what this program prints may be the one that is waited for.
+  fflush(stdout);
+  int64_t patience = -1;
+  if (x->timers.len) {
+    uint64_t due = x->timers.data[0]->due, now = wave_now(x);
+    if (x->clock == VIRTUAL) x->now = due;
+    patience = due <= now ? 0 : due - now > INT64_MAX ? INT64_MAX : (int64_t)(due - now);
+  }
+  wave_look_for(x, patience);
+}
+#else
 /// No task is ready, so only the world outside can go on. This is the one place where that is waited for, and io plugs in
 /// here and in `wave_look`. Both ask the driver what has finished, this one for as long as until the next timer, and
 /// `wave_over` ends the wait of each task concerned. An operation in flight, or a call into C on a helper thread, then
@@ -195,6 +270,7 @@ static void wave_idle(wave_tasks *x) {
   else if (due > now) nanosleep(&(struct timespec){(time_t)((due - now) / 1000000000), (long)((due - now) % 1000000000)}, NULL);
   wave_look(x);
 }
+#endif
 
 /// The task that goes on now. Whoever pauses or ends asks for it.
 static task *wave_next(wave_tasks *x) {
@@ -245,6 +321,9 @@ static void wave_clean_up(task *t);
 /// How an operation ended that was PAUSED. The task goes on only once this is known.
 static step wave_waited(const wave_wait *w) {
   switch (w->state) {
+#ifdef WAVE_IO
+    case CALLED_BACK:
+#endif
     case NEW: case WAITING: return PAUSED;
     case HAPPENED: case REFUSED: return DONE;
     case CALLED_OFF: return GONE;
@@ -340,6 +419,10 @@ static void wave_cancel(nursery *n, int why) {
       case LEAVES_HEAP: wave_timer_unset(x, &w->timer); break;
       case LEAVES_QUEUE: wave_dequeue(w); break;
       case STAYS: continue;
+#ifdef WAVE_IO
+      case LEAVES_LINE: wave_call_leaves(w); continue;
+      case ASKS: wave_net_call_back(w); continue;
+#endif
     }
     wave_over(w, CALLED_OFF);
   }
@@ -637,7 +720,17 @@ COLD static void wave_overrun(nursery *n) { wave_trap_text(n->at, wave_list_task
 /// Waits for the baton, or for the end of the program.
 static bool wave_holds(wave_baton *me) {
   pthread_mutex_lock(&me->lock);
+#ifdef WAVE_IO
+  while (me->state == WAITS || me->state == LOOKS) {
+    if (me->state == WAITS) { pthread_cond_wait(&me->turn, &me->lock); continue; }
+    me->state = WAITS;
+    pthread_mutex_unlock(&me->lock);
+    wave_io_for_another(me->task->x);
+    pthread_mutex_lock(&me->lock);
+  }
+#else
   while (me->state == WAITS) pthread_cond_wait(&me->turn, &me->lock);
+#endif
   bool holds = me->state == HOLDS;
   pthread_mutex_unlock(&me->lock);
   // Where `wave_fault` looks. Only the holder of the baton can run out of stack.
@@ -731,6 +824,10 @@ static task *wave_tasks_open(wave_tasks *x, int clock, uint64_t seed) {
   x->own = (wave_baton){.state = HOLDS, .stack = wave_stack_end - GUARD};
   pthread_mutex_init(&x->own.lock, NULL);
   pthread_cond_init(&x->own.turn, NULL);
+#ifdef WAVE_IO
+  x->own.task = &x->main;
+  wave_io_open(x);
+#endif
   return &x->main;
 }
 /// A test plays on simulated time. So does a program made to be checked, when WAVE_SEED says in which order: it then does
@@ -748,6 +845,9 @@ static task *wave_tasks_begin(wave_tasks *x) {
 }
 /// The main task has ended, so every nursery is over and every thread is idle.
 static void wave_tasks_close(wave_tasks *x) {
+#ifdef WAVE_IO
+  wave_io_close(x);
+#endif
   for (wave_baton *b = x->idle, *next; b; b = next) {
     next = b->next;
     wave_tell(b, LEAVES);

@@ -1339,7 +1339,7 @@ impl<'a> Emit<'a> {
                 }
                 None => {
                     let s = self.signature(sig, &types, &given).1;
-                    (Target::Library(library::row(module, name, types.first()).expect("refused without one"), sig, library::turns(module, name)), s)
+                    (Target::Library(library::row(module, name, types.first(), self.io).expect("refused without one"), sig, library::turns(module, name, self.io)), s)
                 }
             },
             Callee::Method(_, name, sig) if types.last().unwrap().is("dyn") => {
@@ -1465,9 +1465,13 @@ impl<'a> Emit<'a> {
         }
         let given = if let Ty::Named(n, of) = &sig.ret && n == "option" { &of[0] } else { &sig.ret };
         let (name, c) = (self.name(&f.name), if given.is("unit") { "void".into() } else { self.c(given) });
-        let types = if types.is_empty() { "void".into() } else { types.join(", ") };
-        self.heads.push_str(&format!("extern {c} {name}({types}) C_NAME({});\n", quoted(&f.name)));
-        let out = self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")));
+        let list = if types.is_empty() { "void".into() } else { types.join(", ") };
+        self.heads.push_str(&format!("extern {c} {name}({list}) C_NAME({});\n", quoted(&f.name)));
+        let out = if self.io && f.sig.needs.iter().any(|n| n == "suspend") {
+            self.on_helper(f, given, &name, &types, &args)
+        } else {
+            self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")))
+        };
         if *given != sig.ret {
             return format!("(({}){{.tag = {out} != 0, .as.v1._0 = {out}}})", self.c(&sig.ret));
         }
@@ -1475,6 +1479,23 @@ impl<'a> Emit<'a> {
             self.line(format!("if (UNLIKELY(!{out})) wave_trap({}, \"`%s` gave back null, and its result is no `option`\", {});", self.at(f.at), quoted(&f.name)));
         }
         out
+    }
+
+    /// Lets a helper thread call the C function `name`, while the task waits.
+    fn on_helper(&mut self, f: &Func, ret: &Ty, name: &str, types: &[String], args: &[String]) -> String {
+        let (call, unit) = (self.name("call"), ret.is("unit"));
+        let mut fields: String = types.iter().enumerate().map(|(i, c)| format!(" {c} a{i};")).collect();
+        if !unit {
+            fields.push_str(&format!(" {} out;", self.c(ret)));
+        }
+        let given: Vec<String> = (0..args.len()).map(|i| format!("c->a{i}")).collect();
+        let result = if unit { "" } else { "c->out = " };
+        self.heads.push_str(&format!("typedef struct {{ wave_call call;{fields} }} {call};\nstatic void run_{call}(void *p) {{ {call} *c = p; {result}{name}({}); }}\n", given.join(", ")));
+        let (w, at) = (self.name("w"), self.at(f.at));
+        let set: String = args.iter().enumerate().map(|(i, a)| format!(", .a{i} = {a}")).collect();
+        self.line(format!("{call} {w} = {{.call = {{0}}{set}}};\nPAUSE(&{w}.call.w, wave_on_helper(t, &{w}.call, IN_C, run_{call}, &{w}, {at}));"));
+        self.cut("t->gone");
+        if unit { "0".into() } else { format!("{w}.out") }
     }
 
     // ---- constants

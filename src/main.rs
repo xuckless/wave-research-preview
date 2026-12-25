@@ -5,6 +5,7 @@ mod context;
 mod cpu;
 mod defs;
 mod diag;
+mod driver;
 mod edit;
 mod emit;
 mod explain;
@@ -328,14 +329,14 @@ impl Build {
             }
         };
         let c = match emit::emit(world, program, path, if self.tests { emit::Root::Tests } else { emit::Root::Main }) {
-            Ok(done) => done.c,
+            Ok(done) => done,
             Err(refused) => {
                 refused.iter().for_each(|(at, what)| eprintln!("{path}:{}:{}: not yet in the C backend: {what}", at.line, at.col));
                 return ExitCode::FAILURE;
             }
         };
         if to_c {
-            return written(std::fs::write(&self.out, c), &self.out);
+            return written(std::fs::write(&self.out, c.c), &self.out);
         }
         match self.clang(&c, &cpus, path) {
             Ok(false) => {
@@ -347,23 +348,40 @@ impl Build {
     }
 
     /// Compiles and links, and says whether Clang took it. Code for several processors is compiled at the same time.
-    fn clang(&self, c: &str, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<bool> {
-        let start = |c: &str, args: &[&str]| {
-            let checks = if self.sanitize { SANITIZE } else { &[] };
-            fed(Command::new("clang").args(CLANG).args(checks).args(args), c)
-        };
+    fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<bool> {
+        // Every processor can run the last row of a list, and with it the driver and what stands before the choice.
+        let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
+        if !program.driver {
+            return self.linked(&program.c, &[&base, &["-o", &self.out][..]].concat(), cpus, path);
+        }
+        let dir = format!("{}.ratev", self.out);
+        let object = format!("{dir}/all.o");
+        let done = driver::unpack(&dir).and_then(|()| {
+            let compiled = self.start(driver::ALL, &[&base, &["-I", &dir, "-c", "-o", &object][..]].concat())?.wait()?.success();
+            Ok(compiled && self.linked(&program.c, &[&base, &["-o", &self.out, "-x", "none", &object][..]].concat(), cpus, path)?)
+        });
+        std::fs::remove_dir_all(&dir)?;
+        done
+    }
+
+    fn start(&self, c: &str, args: &[&str]) -> std::io::Result<Child> {
+        let checks = if self.sanitize { SANITIZE } else { &[] };
+        fed(Command::new("clang").args(CLANG).args(checks).args(args), c)
+    }
+
+    /// `link` says how the last step goes.
+    fn linked(&self, c: &str, link: &[&str], cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<bool> {
         if cpus.is_empty() {
-            return Ok(start(c, &["-o", &self.out])?.wait()?.success());
+            return Ok(self.start(c, link)?.wait()?.success());
         }
         let objects: Vec<String> = cpus.iter().map(|cpu| format!("{}.{}.o", self.out, cpu.name)).collect();
-        let one = |(cpu, object): (&&cpu::Cpu, &String)| start(c, &[cpu::ARCH, cpu.flags, &["-c", &format!("-Dmain={}", cpu::entry(cpu)), "-o", object]].concat());
+        let one = |(cpu, object): (&&cpu::Cpu, &String)| self.start(c, &[cpu::ARCH, cpu.flags, &["-c", &format!("-Dmain={}", cpu::entry(cpu)), "-o", object]].concat());
         let compiling: Vec<_> = cpus.iter().zip(&objects).map(one).collect();
         let compiled: std::io::Result<Vec<_>> = compiling.into_iter().map(|child| child?.wait()).collect();
         let linked = compiled.and_then(|all| {
             let parts: Vec<&str> = objects.iter().map(String::as_str).collect();
-            // Every processor can run the last row, and with it what stands before the choice.
-            let args = [cpu::ARCH, cpu::X86.last().unwrap().flags, &["-o", &self.out, "-x", "none"], &parts].concat();
-            Ok(all.iter().all(|done| done.success()) && start(&cpu::chooser(path, cpus), &args)?.wait()?.success())
+            let args = [link, &["-x", "none"], &parts].concat();
+            Ok(all.iter().all(|done| done.success()) && self.start(&cpu::chooser(path, cpus), &args)?.wait()?.success())
         });
         for object in objects {
             let _ = std::fs::remove_file(object);

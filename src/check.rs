@@ -28,6 +28,8 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("signal", &["signal"]),
     ("file", &["fs"]),
     ("temp_file", &["fs"]),
+    ("conn", &["net"]),
+    ("listener", &["net"]),
 ];
 /// These hold types and need no import.
 const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal"];
@@ -422,21 +424,33 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         };
     }
     p.tasks = has_tasks(w, &p);
+    p.io = p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     (p, cx.diags)
 }
 
 /// The modules whose functions stand on the runtime of tasks.
-const ON_TASKS: &[&str] = &["clock", "signal", "channel"];
+const ON_TASKS: &[&str] = &["clock", "signal", "channel", "net"];
+
+fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
+    p.fns.iter().map(|f| &f.body).chain(p.tests.iter().map(|t| &t.3))
+}
+
+/// Whether `e` calls what blocks a thread, so that another one or the driver does it.
+fn goes_out(e: &Ex) -> bool {
+    match &e.kind {
+        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend"),
+        _ => false,
+    }
+}
 
 fn has_tasks(w: &World, p: &Program) -> bool {
     let mut locals = p.fns.iter().map(|f| &f.locals).chain(p.tests.iter().map(|t| &t.2)).flatten();
-    let mut bodies = p.fns.iter().map(|f| &f.body).chain(p.tests.iter().map(|t| &t.3));
     let starts = |e: &Ex| match &e.kind {
         ExKind::Nursery { .. } => true,
         ExKind::Call { callee: Callee::Fn(module, ..), .. } => ON_TASKS.contains(&module.as_str()),
         _ => false,
     };
-    locals.any(|l| w.holds_shared(&l.ty)) || bodies.any(|b| b.exprs().into_iter().any(starts))
+    locals.any(|l| w.holds_shared(&l.ty)) || bodies(p).any(|b| b.exprs().into_iter().any(starts))
 }
 
 /// The start of the plain `requires` or `ensures` around `at`.

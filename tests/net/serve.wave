@@ -1,0 +1,62 @@
+// Echoes COUNT connections, each for at most TIME milliseconds, and says how each ended. `tests/net.py` talks to it.
+import clock
+import net
+import term
+
+fn echo_loop(c: mut conn) fails net_err needs { suspend, alloc } {
+    while true {
+        let data = try await net.read(mut c, 16384)
+        if len(data) == 0 { break }
+        try await net.write(mut c, data)
+    }
+}
+
+fn session(c: move conn, time: i64) needs { suspend, io.clock, io.term, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    await nursery n within ms(time) {
+        try await echo_loop(mut sock)
+        term.print("ended")
+    } catch e {
+        term.print("{e}")
+    }
+}
+
+// A server that has no room for one more connection waits until one ends.
+fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock, io.term } {
+    var told = false
+    while true {
+        match move catch await net.accept(mut l) {
+            ok(c) => { return move c },
+            err(exhausted) => {
+                if not told { term.print("exhausted") }
+                told = true
+                await clock.sleep(ms(5))
+            },
+            err(e) => { fail e },
+        }
+    }
+}
+
+fn serve(time: i64, count: i64) fails net_err needs { suspend, io.net.listen, io.clock, io.term, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    term.print("{net.port(l)}")
+    try await nursery n {
+        for _ in 0..count {
+            let c = try await next(mut l)
+            spawn(n, fn[move c, time] { await session(move c, time) })
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.net.listen, io.clock, io.term, alloc } {
+    let time = unwrap_or(parse_i64(args[1]), 0)
+    let count = unwrap_or(parse_i64(args[2]), 0)
+    await serve(time, count) catch e {
+        term.print("server failed: {e}")
+    }
+    // Everything is closed now, and whoever counts what is open has the time to.
+    term.print("over")
+    _ = term.read_line()
+}

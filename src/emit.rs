@@ -21,6 +21,8 @@ mod types;
 const RUNTIME: &str = include_str!("runtime.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
+/// Only one whose tasks wait for what is outside of it has this, and is linked with the driver.
+const IO: &str = include_str!("io.h");
 /// Type arguments nested deeper than this come from a function that calls itself with ever larger types.
 pub const MAX_NESTING: usize = 64;
 
@@ -207,6 +209,8 @@ pub struct Emit<'a> {
     w: &'a World,
     p: &'a Program,
     root: Root<'a>,
+    /// Whether tasks wait for what is outside of the program. In tests files are in memory, and there is no network.
+    io: bool,
     copies: Vec<String>,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
     // Names given out so far, by what they stand for.
@@ -294,6 +298,8 @@ pub struct Emitted {
     pub c: String,
     /// The C names of the function that is measured.
     pub copies: Vec<String>,
+    /// Whether it is to be linked with the driver.
+    pub driver: bool,
 }
 
 /// A place of its own for each part of the source, also where two of them start together. Only `Root::Measured` uses it,
@@ -314,6 +320,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
         w,
         p,
         root,
+        io: p.io && !matches!(root, Root::Tests),
         copies: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
         types: HashMap::new(),
@@ -368,9 +375,35 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
     };
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
-    let runtime = if p.tasks { [RUNTIME, TASKS].concat() } else { RUNTIME.into() };
+    let runtime = match (p.tasks, cx.io) {
+        (false, _) => fitted(RUNTIME, false),
+        (true, false) => fitted(&[RUNTIME, TASKS].concat(), false),
+        (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS].concat(), true), IO].concat(),
+    };
     let sections = [defines, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &cx.heads, &cx.methods, &cx.data, &cx.functions, &main];
-    Ok(Emitted { c: sections.join("\n"), copies: cx.copies })
+    Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
+}
+
+/// The runtime with or without what `#ifdef WAVE_IO` surrounds, so that a program that has no use for it does not show it.
+fn fitted(text: &str, io: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Inside such a part: whether this half is kept, and how many other conditions are open in it.
+    let mut inside: Option<(bool, usize)> = None;
+    for l in text.split_inclusive('\n') {
+        match (l.trim_end(), &mut inside) {
+            ("#ifdef WAVE_IO", None) => inside = Some((io, 0)),
+            ("#else", Some((kept, 0))) => *kept = !*kept,
+            ("#endif", Some((_, 0))) => inside = None,
+            (line, Some((kept, open))) => {
+                *open = *open + usize::from(line.starts_with("#if")) - usize::from(line == "#endif");
+                if *kept {
+                    out.push_str(l);
+                }
+            }
+            (_, None) => out.push_str(l),
+        }
+    }
+    out
 }
 
 /// The ranges of C's numbers were taken from this machine, and checks were left out by them.
@@ -628,7 +661,7 @@ impl<'a> Emit<'a> {
     fn no_c(&self, e: &Ex) -> Option<String> {
         match &e.kind {
             ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if !module.is_empty() && !self.fns.contains_key(&(module.as_str(), name.as_str())) => {
-                library::row(module, name, types.first()).is_none().then(|| format!("`{module}.{name}`"))
+                library::row(module, name, types.first(), self.io).is_none().then(|| format!("`{module}.{name}`"))
             }
             _ => None,
         }
@@ -1442,7 +1475,7 @@ fn natural(e: &Ex, known: &HashSet<usize>) -> bool {
     match &e.kind {
         ExKind::Int(n) => *n >= 0,
         ExKind::Local(i) => known.contains(i),
-        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None).is_some(),
+        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None, false).is_some(),
         ExKind::Binary(BinOp::Add | BinOp::Mul | BinOp::Div, a, b) => natural(a, known) && natural(b, known),
         _ => false,
     }

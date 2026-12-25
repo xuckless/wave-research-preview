@@ -22,8 +22,12 @@ pub enum Turns {
     Shielded,
 }
 
-pub fn turns(module: &str, name: &str) -> Turns {
+/// `io` says that the program's tasks wait for what is outside of it.
+pub fn turns(module: &str, name: &str, io: bool) -> Turns {
     match (module, name) {
+        ("fs", "open" | "open_under" | "size" | "list") if io => Turns::Pauses,
+        ("fs", "persist") if io => Turns::Shielded,
+        ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
         ("fs", _) => Turns::AtOnce,
         (_, "drain") => Turns::Shielded,
@@ -46,6 +50,9 @@ const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $k
 
 /// The elements go one by one, and then the room they were in.
 const DRAIN: &str = "for (int64_t $t = 0; $t < $0.len; $t++) $1.call($1.env, $depth, $0.data[$t]); if ($0.cap) wave_free($0.data);";
+
+/// What a `test` finds. `src/io.h` says it for a run on simulated time.
+const NO_NET: &str = "wave_trap($at, \"there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\"); (void)$r;";
 
 const ROWS: &[Row] = &[
     ("core", "min", Any, "min_$N($0, $1)"),
@@ -162,6 +169,15 @@ const ROWS: &[Row] = &[
     ("channel", "recv", Any, "wave_wait $t; if (!PAUSE(&$t, wave_recv(t, &$t, *$0, &$r.as.v1._0, $at))) $r.tag = $t.state == HAPPENED;"),
     ("channel", "drain", Any, "wave_wait $t; PAUSE(&$t, wave_drain(t, &$t, $0, $at)); \
         for ($T $t_x; wave_channel_take($0, &$t_x);) $1.call($1.env, $depth, $t_x); wave_receiver_drop($0);"),
+    ("net", "listen", Any, NO_NET),
+    ("net", "connect", Any, NO_NET),
+    ("net", "accept", Any, NO_NET),
+    ("net", "read", Any, NO_NET),
+    ("net", "read_all", Any, NO_NET),
+    ("net", "write", Any, NO_NET),
+    // Where nothing opens a socket, nobody has one.
+    ("net", "port", Any, "0 * *$p0"),
+    ("net", "close", Any, "(void)$0"),
     ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "open_under", Any, "int $t = file_read_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),
@@ -176,18 +192,47 @@ const ROWS: &[Row] = &[
         if ($t.cap) wave_free($t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
 ];
 
-pub(super) fn row(module: &str, name: &str, on: Option<&Ty>) -> Option<&'static str> {
+/// These go before the others where tasks wait for what is outside of the program.
+const IO_ROWS: &[Row] = &[
+    ("fs", "open", Any, "wave_file_call $t = {.path = $0}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_open, &$t, $at))) { \
+        if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; else $r.ok = $t.text; }"),
+    ("fs", "open_under", Any, "wave_file_call $t = {.path = $0, .more = $1}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_open_under, &$t, $at))) { \
+        if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; else $r.ok = $t.text; }"),
+    ("fs", "persist", Any, "wave_file_call $t = {.path = $1, .more = str_of($0)}; PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_persist, &$t, $at)); \
+        string_drop($p0); if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true};"),
+    ("fs", "size", Any, "wave_file_call $t = {.path = $0}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_size, &$t, $at))) { \
+        if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; else $r.ok = $t.size; }"),
+    ("fs", "list", Any, "wave_file_call $t = {.path = $0}; if (!PAUSE(&$t.call.w, wave_on_helper(t, &$t.call, IN_FILE, wave_file_list, &$t, $at))) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
+        for (int64_t $t_i = 0; $t_i < $t.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.names.data[$t_i].name, {$t.names.data[$t_i].kind}}); \
+        if ($t.names.cap) wave_free($t.names.data); if ($t.code) $r = ($O){.err = FS_ERR($E, $t.code), .failed = true}; }"),
+    ("net", "listen", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_open(t, &$t, IN_LISTEN, $0, $at))) { \
+        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.fd; }"),
+    ("net", "connect", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_open(t, &$t, IN_CONNECT, $0, $at))) { \
+        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.fd; }"),
+    ("net", "accept", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_accept(t, &$t, *$0, $at))) { \
+        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.fd; }"),
+    ("net", "read", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_read(t, &$t, IN_READ, *$0, $1, $at))) { \
+        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = ($R){$t.read.data, $t.read.len, $t.read.cap}; }"),
+    ("net", "read_all", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_read(t, &$t, IN_READ_ALL, *$0, READS, $at))) { \
+        if (!$t.error && !wave_is_utf8($t.read.data, $t.read.len)) string_drop(&$t.read), $t.error = NO_TEXT; \
+        if ($t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true}; else $r.ok = $t.read; }"),
+    ("net", "write", Any, "wave_net $t; if (!PAUSE(&$t.w, wave_net_write(t, &$t, *$0, (str){$1.data, $1.len}, $at)) && $t.error) $r = ($O){.err = NET_ERR($E, $t.error), .failed = true};"),
+    ("net", "port", Any, "wave_net_port(*$p0)"),
+    ("net", "close", Any, "ratev_close($0)"),
+];
+
+pub(super) fn row(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Option<&'static str> {
     let fits = |r: &&Row| r.0 == module && r.1 == name && match r.2 {
         Any => true,
         Whole => on.is_some_and(|t| !is_float(t)),
         Fraction => on.is_some_and(is_float),
     };
-    ROWS.iter().find(fits).map(|r| r.3)
+    IO_ROWS.iter().filter(|_| io).chain(ROWS).find(fits).map(|r| r.3)
 }
 
 /// Whether a library function may trap at the place it is called from. `dbg` only prints the place.
 pub fn traps(module: &str, name: &str, on: Option<&Ty>) -> bool {
-    name != "dbg" && row(module, name, on).is_some_and(|r| r.contains("$at"))
+    name != "dbg" && row(module, name, on, false).is_some_and(|r| r.contains("$at"))
 }
 
 impl Emit<'_> {

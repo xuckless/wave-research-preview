@@ -23,20 +23,13 @@ fn session(c: move conn) needs { suspend, io.clock, io.term, alloc } {
     }
 }
 
-fn supervise(c: move conn) needs { suspend, io.clock, io.term, alloc } {
-    let w = isolate.start(session, move c, mb(16))
-    await isolate.join(move w) catch t {
-        term.print("connection trapped: {t}")
-    }
-}
-
 fn serve(addr: str) fails net_err needs { suspend, io.net.listen, io.clock, io.term, alloc } {
     var server = try await net.listen(addr)
     defer await net.close(move server)
     try await nursery n {
         while true {
             let c = try await net.accept(mut server)
-            spawn(n, fn[move c] { await supervise(move c) })
+            spawn(n, fn[move c] { await session(move c) })
         }
     }
 }

@@ -4,6 +4,9 @@
 type file = linear struct { fd: i64 }
 type temp_file = linear struct { fd: i64 }
 type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
+type conn = linear struct { fd: i64 }
+type listener = linear struct { fd: i64 }
+type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, io_failed(i64) } derives eq, show
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
 type channel[t: any] = struct { pub tx: sender[t], pub rx: receiver[t] }
@@ -161,6 +164,19 @@ interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
     // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.
     fn now() -> i64 needs { io.clock }
+}
+interface net {
+    // An address is a host and a port: `example.com:443`, `127.0.0.1:80`, `[::1]:80`. A listener on port 0 gets a free one.
+    fn listen(addr: str) -> listener fails net_err needs { suspend, io.net.listen }
+    fn port(l: listener) -> i64 needs {}
+    fn accept(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen }
+    fn connect(addr: str) -> conn fails net_err needs { suspend, io.net.connect }
+    // Waits for the first bytes, and gives what there is, up to `most`. Nothing once the other end sends no more.
+    fn read(c: mut conn, most: i64) -> vec[u8] fails net_err needs { suspend, alloc }
+    fn read_all(c: mut conn) -> string fails net_err needs { suspend, alloc }
+    // Waits until the system has taken all of it. When it is called back, a part may have been sent.
+    fn write(c: mut conn, data: slice[u8]) fails net_err needs { suspend }
+    fn close[t: any + net.socket](c: move t) needs { suspend }
 }
 interface fs {
     // A path takes an effect. A file that is open is itself the permission to use it.
