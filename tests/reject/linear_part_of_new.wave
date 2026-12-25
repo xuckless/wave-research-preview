@@ -1,0 +1,4 @@
+// E0402 reading a part drops the rest
+type tok = linear struct { n: i64 }
+fn made(n: i64) -> tok needs {} { tok(n: n) }
+fn f() -> i64 needs {} { made(1).n }

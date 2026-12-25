@@ -1,0 +1,7 @@
+// E0312 what row lent is still in use while its index is worked out
+fn row(v: vec[vec[string]]) -> vec[string] from v needs {} { v[0] }
+fn emptied(v: mut vec[vec[string]]) -> i64 needs {} {
+    clear(mut v)
+    0
+}
+fn f(v: mut vec[vec[string]]) -> i64 needs {} { len(row(v)[emptied(mut v)]) }

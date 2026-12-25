@@ -510,11 +510,17 @@ impl<'a> Walk<'a> {
         match &e.kind {
             ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
             ExKind::Local(_) => unreachable!("a local is a place"),
-            ExKind::Field(base, _) => self.value(base, lend),
+            ExKind::Field(base, _) => {
+                let roots = self.value(base, true);
+                if reference { roots } else { vec![] }
+            }
+            // What the call lent is held while the key is worked out, which may change what it points into.
             ExKind::Index(base, key) => {
-                let roots = self.value(base, reference);
-                let roots = if reference { self.unnamed(base, roots) } else { roots };
+                let mark = self.holds.len();
+                let roots = self.value(base, true);
+                self.hold(&roots, base.at);
                 self.value(key, false);
+                self.holds.truncate(mark);
                 if reference { roots } else { vec![] }
             }
             ExKind::Neg(a) | ExKind::Not(a) | ExKind::BitNot(a) | ExKind::Convert(a) | ExKind::Truncate(a) | ExKind::Box(a) | ExKind::Dyn(a) | ExKind::Copy(a) => {

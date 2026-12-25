@@ -139,7 +139,7 @@ So `append(mut s, trim(s))` is an error because `s` is held twice, and `for word
 
 ### Evaluation order
 
-1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated.
+1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated. So does what a call lends in front of an index: `row(v)[clear_all(mut v)]` is refused.
 2. Then places are resolved left to right. Bounds, stale-handle and moved-value checks happen here.
 3. Then the remaining holds begin and the call or assignment runs.
 
@@ -409,6 +409,7 @@ A function type says what it `needs`, `needs {}` for nothing. Only the type of a
 
 A `linear` value must be consumed on every path, and so in every arm of an `if` or `match`. Files, sockets and transactions are linear.
 
+- Reading a part of a new value, as in `open_it().size`, drops the rest, so a linear one needs a name first.
 - A struct or enum that holds a linear value must be declared `linear` itself, so a new private field can never change what callers must do. A generic type is linear when its argument is, which the caller wrote: `option[fs.file]`, `vec[fs.file]`.
 - Assigning over a linear value is an error.
 - `drain(move c, f)` empties a container of linear values, and `f` takes each by `move`. `f` may not fail, and the whole drain is shielded from cancellation.
@@ -1506,6 +1507,7 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 
 A `string` is a text in quotes or a raw text, and `literal` includes both.
 
+
 ### Raw text
 
 `r#"` begins a raw text, and the first `"#` behind it ends it. Text that is full of quotes and braces, such as JSON, needs no escapes this way: `r#"{"a": [1, {}]}"#`.
@@ -1967,6 +1969,8 @@ Each of these was accepted. Those with an error code are refused now; the others
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
 | The same `import` twice | Nothing. It is listed because it was accepted | `E0902` |
+| `row(v)[clear_all(mut v)]`, where a call lends what an index is taken of, and the index changes what it comes from | Memory was used after it was freed | `E0312` |
+| `made().size`, a part of a new linear value | The value was dropped, and nobody ended it | `E0402` |
 
 ### What each version holds
 
