@@ -227,8 +227,8 @@ impl End {
     /// The name of its type.
     pub fn name(&self) -> &'static str {
         match self.part {
-            Part::Sender => "sender",
-            Part::Receiver => "receiver",
+            Part::Sender => "channel.sender",
+            Part::Receiver => "channel.receiver",
             Part::Slot => "channel.slot",
         }
     }

@@ -1,0 +1,2 @@
+// E0101 the same for one of a module that is always there
+fn f(tx: sender[i64]) -> i64 needs { par } { if offer(tx, 1) { 1 } else { 0 } }

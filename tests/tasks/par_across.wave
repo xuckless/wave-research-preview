@@ -19,7 +19,7 @@ fn wakes(rounds: i64) needs { par, suspend, alloc, io.clock, io.term } {
     }
     term.print("wakes {load(given) == load(taken)} {load(given) > 0}")
 }
-fn one_end(gives: bool, tx: sender[i64], rx: receiver[i64], given: atomic[i64], taken: atomic[i64]) needs { par, suspend } {
+fn one_end(gives: bool, tx: channel.sender[i64], rx: channel.receiver[i64], given: atomic[i64], taken: atomic[i64]) needs { par, suspend } {
     while true {
         if gives {
             await give(tx, 1) catch _ { return }
@@ -32,10 +32,10 @@ fn one_end(gives: bool, tx: sender[i64], rx: receiver[i64], given: atomic[i64], 
         }
     }
 }
-fn give(tx: sender[i64], x: i64) fails closed needs { suspend } {
+fn give(tx: channel.sender[i64], x: i64) fails channel.closed needs { suspend } {
     with slot = try await reserve(tx) { put(move slot, x) }
 }
-fn rest(rx: receiver[i64], sum: atomic[i64]) needs { par, suspend } {
+fn rest(rx: channel.receiver[i64], sum: atomic[i64]) needs { par, suspend } {
     while true {
         match await recv(rx) {
             some(x) => { _ = add(sum, x) },
@@ -43,9 +43,9 @@ fn rest(rx: receiver[i64], sum: atomic[i64]) needs { par, suspend } {
         }
     }
 }
-fn eat(_tx: move sender[i64]) needs {} { }
+fn eat(_tx: move channel.sender[i64]) needs {} { }
 
-type ends = struct { tx: sender[i64], rx: receiver[string] }
+type ends = struct { tx: channel.sender[i64], rx: channel.receiver[string] }
 
 // The last holder of a channel is on another thread than the one that made it, and whoever waits at the other end hears.
 fn leaves(n: i64) needs { par, suspend, alloc, io.term } {

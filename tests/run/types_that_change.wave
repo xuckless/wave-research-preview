@@ -11,7 +11,7 @@ type up[t] = struct { v: t, next: option[box[down[i64]]] } derives show
 // What a `handle`, a `sender` or an id stands for is elsewhere.
 type mark[t] = copy enum { here }
 type key[t] = id
-type far[t] = struct { v: t, up: option[handle[far[vec[t]]]], say: option[sender[far[vec[t]]]], of: option[key[far[vec[t]]]], m: mark[far[vec[t]]] }
+type far[t] = struct { v: t, up: option[handle[far[vec[t]]]], say: option[channel.sender[far[vec[t]]]], of: option[key[far[vec[t]]]], m: mark[far[vec[t]]] }
 
 fn turn[a: show, b: show](x: a, y: b, n: i64) -> string needs { alloc } {
     if n == 0 { return "{x} {y}" }

@@ -59,7 +59,7 @@ fn handled() -> i64 needs { suspend, io.clock, alloc } {
 }
 
 // Files outlive the nursery that uses them, or go along with a task that closes them.
-fn files(a: move file, b: mut file) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+fn files(a: move fs.file, b: mut fs.file) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
     var size = 0
     try await nursery n {
         spawn(n, fn[move a]() { await fs.close(move a) })
@@ -100,7 +100,7 @@ fn nested() -> i64 needs { suspend, alloc } {
 
 // A closure and a deferred statement may open one of their own.
 fn run(f: fn()) needs { suspend, await f } { await f() }
-fn shielded(a: move file) needs { suspend, io.fs, io.clock, alloc } {
+fn shielded(a: move fs.file) needs { suspend, io.fs, io.clock, alloc } {
     defer await fs.close(move a)
     defer await nursery n within ms(5) { await clock.sleep(ms(50)) } catch _ { }
     await run(fn() { await nursery n { spawn(n, fn() { }) } })
@@ -137,9 +137,9 @@ fn never(b: bool) -> i64 needs { suspend } {
 }
 
 // What `drain` is given is finished, also when the nursery around it is cancelled.
-fn drained(v: move vec[file]) needs { suspend, io.fs, io.clock, alloc } {
+fn drained(v: move vec[fs.file]) needs { suspend, io.fs, io.clock, alloc } {
     await nursery n within ms(4) {
-        await drain(move v, fn(a: move file) {
+        await drain(move v, fn(a: move fs.file) {
             await clock.sleep(ms(1))
             await fs.close(move a)
         })

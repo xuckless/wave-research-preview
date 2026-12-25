@@ -5,7 +5,7 @@ import term
 
 const MOST: i64 = 9223372036854775807
 
-fn sent(c: move conn, size: i64) -> i64 fails net_err needs { suspend, alloc } {
+fn sent(c: move net.conn, size: i64) -> i64 fails net_err needs { suspend, alloc } {
     var ours = move c
     defer await net.close(move ours)
     try await net.write(mut ours, bytes(repeat("a", size)))
@@ -13,7 +13,7 @@ fn sent(c: move conn, size: i64) -> i64 fails net_err needs { suspend, alloc } {
     len(try await net.read_all(mut ours, 5))
 }
 
-fn rest(c: mut conn) -> i64 fails net_err needs { suspend, alloc } {
+fn rest(c: mut net.conn) -> i64 fails net_err needs { suspend, alloc } {
     var count = 0
     while true {
         let some = try await net.read(mut c, 10_000)
@@ -22,7 +22,7 @@ fn rest(c: mut conn) -> i64 fails net_err needs { suspend, alloc } {
     }
 }
 
-fn taken(l: mut listener, size: i64, limit: i64) fails net_err needs { suspend, io, alloc } {
+fn taken(l: mut net.listener, size: i64, limit: i64) fails net_err needs { suspend, io, alloc } {
     let port = net.port(l)
     var answer = 0
     try await nursery n {

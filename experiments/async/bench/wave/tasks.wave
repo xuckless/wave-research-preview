@@ -48,7 +48,7 @@ fn waited(rounds: i64, at_a_time: i64) -> i64 needs { suspend, alloc } {
     sum
 }
 
-fn sent() -> i64 fails closed needs { suspend, par, alloc } {
+fn sent() -> i64 fails channel.closed needs { suspend, par, alloc } {
     let channel(tx, rx) = channel.new[i64](128)
     var sum = 0
     try await nursery n {
@@ -69,7 +69,7 @@ fn sent() -> i64 fails closed needs { suspend, par, alloc } {
     sum
 }
 
-fn echo(c: move conn) needs { suspend, alloc } {
+fn echo(c: move net.conn) needs { suspend, alloc } {
     var sock = move c
     defer await net.close(move sock)
     while true {
@@ -82,7 +82,7 @@ fn echo(c: move conn) needs { suspend, alloc } {
 const reply: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, World!"
 
 // Like the C server, it looks only for the empty line that ends a request. examples/http.wave reads what is in front of it.
-fn small_http(c: move conn) needs { suspend, alloc } {
+fn small_http(c: move net.conn) needs { suspend, alloc } {
     var sock = move c
     defer await net.close(move sock)
     let last = bytes("\r\n\r\n")

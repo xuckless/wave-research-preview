@@ -285,7 +285,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
                 cx.lend(slot)?;
                 Value::Unit
             }
-            None => return Ok(Err(Value::Variant("closed".into(), 0, vec![]))),
+            None => return Ok(Err(Value::Variant("channel.closed".into(), 0, vec![]))),
         },
         ("channel", "put") => {
             let [slot, item] = <[Value; 2]>::try_from(args).unwrap();
@@ -765,7 +765,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             found.map(|mut found| {
                 found.sort();
                 found.dedup_by(|a, b| a.0 == b.0);
-                Value::List(found.into_iter().map(|(name, kind)| Value::Struct("dir_entry".into(), vec![Value::Str(name), Value::Variant("entry_kind".into(), kind, vec![])])).collect())
+                Value::List(found.into_iter().map(|(name, kind)| Value::Struct("fs.dir_entry".into(), vec![Value::Str(name), Value::Variant("fs.entry_kind".into(), kind, vec![])])).collect())
             })
         }
         _ => unreachable!("fs.{name} is declared in std.wave but not written here"),

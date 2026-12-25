@@ -890,7 +890,7 @@ impl<'a> Emit<'a> {
                     Form::Owned | Form::Value => (Some(format!("{c}.tag")), vec![Got { c: format!("{c}.as.v1._0"), ty: inner, form: Form::Value }]),
                 }
             }
-            (_, Ty::Named(n, args)) if n == "two" => {
+            (_, Ty::Named(n, args)) if n == "slice.two" => {
                 let c = self.raw(value, How::Lend(mutable)).c;
                 // The halves of a `split` are views, and never the same one.
                 let views = self.is_view(&args[0]);

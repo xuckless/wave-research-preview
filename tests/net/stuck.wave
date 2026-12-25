@@ -2,7 +2,7 @@
 import clock
 import net
 
-fn last_words(c: mut conn) needs { suspend, alloc } {
+fn last_words(c: mut net.conn) needs { suspend, alloc } {
     _ = await net.read(mut c, 10) catch _ { vec.new() }
 }
 

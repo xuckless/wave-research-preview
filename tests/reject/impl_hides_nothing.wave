@@ -1,7 +1,7 @@
 // E0402 the type error in one `get` says nothing about the other
 import fs
-interface source { fn get(s: self, f: move file) needs {} }
+interface source { fn get(s: self, f: move fs.file) needs {} }
 type a = struct { n: i64 }
 type b = struct { n: i64 }
-impl source for a { fn get(s: a, f: move file) needs {} { let n: string = 1 } }
-impl source for b { fn get(s: b, f: move file) needs {} { } }
+impl source for a { fn get(s: a, f: move fs.file) needs {} { let n: string = 1 } }
+impl source for b { fn get(s: b, f: move fs.file) needs {} { } }

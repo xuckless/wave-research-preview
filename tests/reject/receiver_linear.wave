@@ -1,3 +1,3 @@
 // E0402 the files that are still in the channel would be lost
 import channel
-fn f() needs { alloc } { let channel(tx, rx) = channel.new[file](1) }
+fn f() needs { alloc } { let channel(tx, rx) = channel.new[fs.file](1) }

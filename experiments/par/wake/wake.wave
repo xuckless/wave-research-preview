@@ -3,7 +3,7 @@ import channel
 import clock
 import term
 
-fn give(tx: sender[i64], x: i64) needs { suspend } {
+fn give(tx: channel.sender[i64], x: i64) needs { suspend } {
     with slot = await reserve(tx) catch _ { return } { put(move slot, x) }
 }
 fn main() needs { par, suspend, alloc, io } {

@@ -1,0 +1,2 @@
+// E0101 a type with its module in front is no value of it
+fn give(c: bool) fails channel.closed needs {} { if c { fail channel.closed } }

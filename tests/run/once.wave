@@ -47,7 +47,7 @@ test "each is called once" {
     assert n == 2
 }
 
-fn close_later(f: move file) needs { suspend } {
+fn close_later(f: move fs.file) needs { suspend } {
     await run_unit(fn[move f]() { await fs.close(move f) })
 }
 
@@ -55,9 +55,9 @@ fn run_unit(f: move fn()) needs { await f } { await f() }
 
 fn plain_too(f: fn()) needs { f } { run_unit(f) }
 
-fn closes(f: move file) needs { suspend } { defer await fs.close(move f) }
+fn closes(f: move fs.file) needs { suspend } { defer await fs.close(move f) }
 
-fn closes_inside(f: move file) needs { suspend } {
+fn closes_inside(f: move fs.file) needs { suspend } {
     {
         defer await fs.close(move f)
         _ = 1 + 1

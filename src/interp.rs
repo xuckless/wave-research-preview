@@ -1519,7 +1519,7 @@ impl<'a> Interp<'a> {
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",
             Value::Handle(..) => name == "handle",
-            Value::File(_) => ["file", "temp_file", "reading", "writing", "listener", "proc.child"].contains(&name),
+            Value::File(_) => ["fs.file", "fs.temp_file", "net.reading", "net.writing", "net.listener", "proc.child"].contains(&name),
             Value::Signal(_) => name == "signal",
             Value::Atomic(_) => name == "atomic",
             Value::Numbers(_) => name == "rand.repeatable",

@@ -6,15 +6,15 @@ use super::*;
 const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
-    ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("file", "wave_source"), ("temp_file", "string"), ("reading", "int32_t"), ("writing", "int32_t"), ("listener", "int32_t"),
-    ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("sender", "wave_tx"), ("receiver", "wave_rx"), ("channel.slot", "wave_slot"),
+    ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("fs.file", "wave_source"), ("fs.temp_file", "string"), ("net.reading", "int32_t"), ("net.writing", "int32_t"), ("net.listener", "int32_t"),
+    ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("channel.sender", "wave_tx"), ("channel.receiver", "wave_rx"), ("channel.slot", "wave_slot"),
     ("clock.duration", "int64_t"), ("proc.child", "void *"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"),
 ];
 
 /// What takes part in a channel, and how it stops doing so.
-const ENDS: &[(&str, &str)] = &[("sender", "wave_sender_drop(*x);"), ("receiver", "wave_receiver_drop(*x);"), ("channel.slot", "wave_slot_drop(x);")];
+const ENDS: &[(&str, &str)] = &[("channel.sender", "wave_sender_drop(*x);"), ("channel.receiver", "wave_receiver_drop(*x);"), ("channel.slot", "wave_slot_drop(x);")];
 
 pub fn named(ty: &str) -> Option<&'static str> {
     NAMED.iter().find(|k| k.0 == ty).map(|k| k.1)
@@ -121,7 +121,7 @@ impl<'a> Emit<'a> {
         }
         match name {
             "string" | "str" => Shape::Text,
-            "file" | "temp_file" | "reading" | "writing" | "listener" | "cstr" | "signal" | "rand.repeatable" | "proc.child" => Shape::Opaque,
+            "fs.file" | "fs.temp_file" | "net.reading" | "net.writing" | "net.listener" | "cstr" | "signal" | "rand.repeatable" | "proc.child" => Shape::Opaque,
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),
@@ -132,7 +132,7 @@ impl<'a> Emit<'a> {
             "box" => Shape::Box(args[0].clone()),
             "$ref" | "cptr" => Shape::Ref(args[0].clone()),
             "$out" => Shape::Out(args[0].clone(), args[1].clone()),
-            "two" => Shape::Two(args[0].clone()),
+            "slice.two" => Shape::Two(args[0].clone()),
             "atomic" => Shape::Struct(vec![("value".into(), args[0].clone())]),
             "map" => Shape::Map(args[0].clone(), args[1].clone()),
             "pool" => Shape::Pool(args[0].clone()),
@@ -272,7 +272,7 @@ impl<'a> Emit<'a> {
             }
             Shape::Struct(fields) => {
                 let fields: String = fields.iter().map(|(n, t)| self.part(t, &format!("f_{n}"))).collect();
-                let more = if ty.is("padded") { " char room[PADDED - 1];" } else { "" };
+                let more = if ty.is("atomic.padded") { " char room[PADDED - 1];" } else { "" };
                 let locks = if ty.is("atomic") { format!("NO_LOCK({name})\n") } else { String::new() };
                 format!("struct {name} {{ {}{more} }};\n{locks}", if fields.is_empty() { "char none;" } else { &fields })
             }
@@ -420,7 +420,7 @@ impl<'a> Emit<'a> {
     /// Whether a value of this type may have a sender in it that a deadlock would name. What is in a `dyn` or in a closure
     /// is not known, and what is in a channel belongs to nobody.
     pub fn sends(&self, ty: &Ty) -> bool {
-        let sender = |t: &Ty| t.is("sender");
+        let sender = |t: &Ty| t.is("channel.sender");
         sender(ty) || self.reaches(ty, &sender, &mut vec![])
     }
 

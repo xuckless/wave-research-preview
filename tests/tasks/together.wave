@@ -93,7 +93,7 @@ test "a closure from far outside" {
     assert "{seen}" == "[1, 10, 2, 20]"
 }
 
-type post = struct { answer: sender[i64], n: i64 }
+type post = struct { answer: channel.sender[i64], n: i64 }
 
 // Channels through channels: each question brings the sender for its answer.
 test "answers" {

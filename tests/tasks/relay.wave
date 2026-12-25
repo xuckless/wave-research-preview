@@ -3,7 +3,7 @@ import channel
 import clock
 import term
 
-fn produce(tx: move sender[string], n: i64) fails closed needs { suspend, io.clock, io.term, alloc } {
+fn produce(tx: move channel.sender[string], n: i64) fails channel.closed needs { suspend, io.clock, io.term, alloc } {
     defer {
         await clock.sleep(ms(2))
         term.print("producer closed")
@@ -17,7 +17,7 @@ fn produce(tx: move sender[string], n: i64) fails closed needs { suspend, io.clo
     }
 }
 
-fn consume(rx: receiver[string], seen: mut i64) needs { suspend, io.clock, io.term, alloc } {
+fn consume(rx: channel.receiver[string], seen: mut i64) needs { suspend, io.clock, io.term, alloc } {
     defer {
         await clock.sleep(ms(1))
         term.print("consumer closed after {seen}")

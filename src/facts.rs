@@ -231,7 +231,7 @@ fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) ->
 fn on_cores(item: &Ex) -> Vec<(&'static str, Json)> {
     let mut near = false;
     item.walk(&mut |x| near |= matches!(peel(&x.ty), Ty::Named(n, of) if ["vec", "slice", "array", "buf"].contains(&n.as_str()) && of[0].is("atomic")));
-    let warning = near.then(|| ("warning", text("these atomics lie side by side, so cores that use neighbours wait for each other: make it a list of `padded[atomic[…]]`")));
+    let warning = near.then(|| ("warning", text("these atomics lie side by side, so cores that use neighbours wait for each other: make it a list of `atomic.padded[atomic[…]]`")));
     [("cores", Json::Bool(true))].into_iter().chain(warning).collect()
 }
 
@@ -423,7 +423,7 @@ fn traps(w: &World, x: &Ex) -> Vec<Site> {
             (!fits).then_some("conversion")
         }
         ExKind::Index(base, _) => Some(if peel(&base.ty).is("pool") { "stale" } else { "index" }),
-        ExKind::With { value, other: None, .. } if matches!(&value.ty, Ty::Named(n, of) if n == "two" && w.class(&of[0]) != Class::View) => return vec![Site { trap: "overlap", at: value.at }],
+        ExKind::With { value, other: None, .. } if matches!(&value.ty, Ty::Named(n, of) if n == "slice.two" && w.class(&of[0]) != Class::View) => return vec![Site { trap: "overlap", at: value.at }],
         ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if emit::library_traps(module, name, types.first()) => {
             let kinds: Vec<&str> = LIBRARY.iter().filter(|l| (l.0, l.1) == (module, name)).map(|l| l.2).collect();
             assert!(!kinds.is_empty(), "`{module}.{name}` traps, and nothing says how");

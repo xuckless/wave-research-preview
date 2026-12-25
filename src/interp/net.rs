@@ -121,9 +121,9 @@ pub(super) fn next_of(limit: usize, all: &[u8]) -> usize {
     (limit - all.len()).saturating_add(1).min(READS)
 }
 
-/// The `conn` with this number.
+/// The `net.conn` with this number.
 pub(super) fn halves(i: usize) -> Value {
-    Value::Struct("conn".into(), vec![Value::File(i), Value::File(i)])
+    Value::Struct("net.conn".into(), vec![Value::File(i), Value::File(i)])
 }
 
 fn listener(at: (&str, u16)) -> Result<Open, Why> {

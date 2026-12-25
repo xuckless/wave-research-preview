@@ -1,6 +1,6 @@
 // E0402 the task may be cancelled while b is closed, with a still open
 import fs
-fn f(a: move file, b: move file) needs { suspend } {
+fn f(a: move fs.file, b: move fs.file) needs { suspend } {
     await fs.close(move b)
     await fs.close(move a)
 }

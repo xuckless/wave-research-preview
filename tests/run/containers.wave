@@ -69,19 +69,19 @@ test "a buf is as long as it was made" {
 }
 
 // A table with holes.
-fn put(t: mut buf[option[file]], i: i64, f: move file) needs { suspend } {
+fn put(t: mut buf[option[fs.file]], i: i64, f: move fs.file) needs { suspend } {
     match replace(mut t[i], some(move f)) {
         some(old) => await fs.close(move old),
         none => { },
     }
 }
 
-fn close_all(files: move vec[file]) needs { suspend } {
-    await drain(move files, fn(f: move file) { await fs.close(move f) })
+fn close_all(files: move vec[fs.file]) needs { suspend } {
+    await drain(move files, fn(f: move fs.file) { await fs.close(move f) })
 }
 
-fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { suspend, io.fs, alloc } {
-    var files = vec.new[file]()
+fn open_all(paths: slice[string]) -> vec[fs.file] fails fs_err needs { suspend, io.fs, alloc } {
+    var files = vec.new[fs.file]()
     errdefer await close_all(move files)
     for p in paths { push(mut files, try await fs.open(p)) }
     files
@@ -107,7 +107,7 @@ test "drain uses up every file" {
         return
     }
     errdefer await fs.close(move b)
-    var table = buf.new[option[file]](2)
+    var table = buf.new[option[fs.file]](2)
     errdefer await close_table(move table)
     push(mut table, none)
     await put(mut table, 0, move a)
@@ -115,8 +115,8 @@ test "drain uses up every file" {
     await close_table(move table)
 }
 
-fn close_table(t: move buf[option[file]]) needs { suspend } {
-    await drain(move t, fn(f: move option[file]) {
+fn close_table(t: move buf[option[fs.file]]) needs { suspend } {
+    await drain(move t, fn(f: move option[fs.file]) {
         match move f { some(g) => await fs.close(move g), none => { } }
     })
 }
@@ -155,7 +155,7 @@ test "chunks longer than what is left" {
     assert n == 3
 }
 
-fn close_from(files: mut vec[file]) needs { suspend, alloc } {
+fn close_from(files: mut vec[fs.file]) needs { suspend, alloc } {
     if len(files) == 0 { return }
     await fs.close(pop(mut files))
     await box close_from(mut files)
@@ -163,8 +163,8 @@ fn close_from(files: mut vec[file]) needs { suspend, alloc } {
 fn close_two() fails fs_err needs { suspend, io.fs, alloc } {
     try await make("a")
     try await make("b")
-    var files = vec.new[file]()
-    defer await drain(move files, fn(f: move file) { await fs.close(move f) })
+    var files = vec.new[fs.file]()
+    defer await drain(move files, fn(f: move fs.file) { await fs.close(move f) })
     push(mut files, try await fs.open("a"))
     push(mut files, try await fs.open("b"))
     await close_from(mut files)
@@ -174,8 +174,8 @@ fn close_two() fails fs_err needs { suspend, io.fs, alloc } {
 
 test "recursion that may pause" { await close_two() catch e { assert false } }
 
-fn close_some(files: move vec[file], limit: i64) needs { suspend, alloc } {
-    await drain(move files, fn(f: move file) {
+fn close_some(files: move vec[fs.file], limit: i64) needs { suspend, alloc } {
+    await drain(move files, fn(f: move fs.file) {
         await fs.close(move f)
         if limit == 0 { return }
     })

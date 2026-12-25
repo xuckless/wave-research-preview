@@ -14,7 +14,7 @@ import term
 type oops = enum { one, two, three } derives eq, show
 type holder = enum { left(string), right(i64, string), nobody }
 
-fn send(name: str, tx: sender[i64], d: i64, uses: bool) fails closed needs { suspend, io, par, alloc } {
+fn send(name: str, tx: channel.sender[i64], d: i64, uses: bool) fails channel.closed needs { suspend, io, par, alloc } {
     with slot = try await reserve(tx) {
         term.print("{name} has room")
         if d != 0 { await clock.sleep(ms(d)) }
@@ -114,7 +114,7 @@ class Program:
         self.write(self.body, 1)
         fallible = fails(self.body)
         ends = "    await go() catch e { term.print(\"failed {e}\") }" if fallible else "    await go()"
-        self.text = HEAD + f"fn go(){' fails oops | closed | timed_out' * fallible} needs {{ suspend, io, par, alloc }} {{\n" + "\n".join(self.lines) + "\n}\n\nfn main() needs { suspend, io, par, alloc } {\n" + ends + "\n    term.print(\"end\")\n}\n"
+        self.text = HEAD + f"fn go(){' fails oops | channel.closed | timed_out' * fallible} needs {{ suspend, io, par, alloc }} {{\n" + "\n".join(self.lines) + "\n}\n\nfn main() needs { suspend, io, par, alloc } {\n" + ends + "\n    term.print(\"end\")\n}\n"
 
     def name(self, stem):
         self.count += 1

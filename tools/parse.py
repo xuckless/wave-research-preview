@@ -228,8 +228,9 @@ class Parser:
     def stmt(self):
         k = self.opt("let", "var")
         if k:
-            n = self.name()
-            if self.opt("("): pat = self.sep(")", self.name)
+            n = self.path()
+            if len(n) > 1 or self.at("("):
+                self.eat("("); pat = self.sep(")", self.name)
             else: pat = self.type() if self.opt(":") else None
             self.eat("="); return (k, n, pat, self.expr())
         k = self.opt("defer", "errdefer")

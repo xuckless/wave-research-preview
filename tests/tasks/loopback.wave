@@ -3,9 +3,9 @@ import clock
 import net
 import term
 
-type pair = linear struct { near: conn, far: conn }
+type pair = linear struct { near: net.conn, far: net.conn }
 
-fn joined(l: mut listener) -> pair fails net_err needs { suspend, io.net, alloc } {
+fn joined(l: mut net.listener) -> pair fails net_err needs { suspend, io.net, alloc } {
     let near = try await net.connect("localhost:{net.port(l)}")
     errdefer await net.close(move near)
     let far = try await net.accept(mut l)
@@ -49,7 +49,7 @@ fn addresses() fails net_err needs { suspend, io, alloc } {
 }
 
 // Whatever does not fit waits. What comes at once is up to the seed, and it is all there in the end.
-fn pieces(l: mut listener) fails net_err needs { suspend, io, alloc } {
+fn pieces(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
     let port = net.port(l)
     var text = ""
     for i in 0..60 { append(mut text, "{i} ") }
@@ -77,7 +77,7 @@ fn pieces(l: mut listener) fails net_err needs { suspend, io, alloc } {
     }
 }
 
-fn never_read(c: mut conn, much: str) needs { suspend, io, alloc } {
+fn never_read(c: mut net.conn, much: str) needs { suspend, io, alloc } {
     await nursery n within ms(5) {
         try await net.write(mut c, bytes(much))
         term.print("all of it fits")
@@ -88,7 +88,7 @@ fn never_read(c: mut conn, much: str) needs { suspend, io, alloc } {
 
 // What comes until it stops, which has to be 0 to g again and again. No power of two is a multiple of 17, so bytes that
 // are left over from the last time round the room are others.
-fn reads_on(c: mut conn) -> i64 needs { suspend, io, alloc } {
+fn reads_on(c: mut net.conn) -> i64 needs { suspend, io, alloc } {
     var got = 0
     await nursery n within ms(5) {
         while true {
@@ -101,7 +101,7 @@ fn reads_on(c: mut conn) -> i64 needs { suspend, io, alloc } {
     got
 }
 
-fn full(near: mut conn, far: mut conn) fails net_err needs { suspend, io, alloc } {
+fn full(near: mut net.conn, far: mut net.conn) fails net_err needs { suspend, io, alloc } {
     let much = repeat("0123456789abcdefg", 10_000)
     try await net.write(mut near, bytes(much)[0..1 << 16])
     // Nothing of this goes out, so nothing is lost, and the connection is as good as before.
@@ -116,7 +116,7 @@ fn full(near: mut conn, far: mut conn) fails net_err needs { suspend, io, alloc 
     term.print("{got} bytes were sent and read")
 }
 
-fn told(c: mut conn, name: str) needs { suspend, io.term, alloc } {
+fn told(c: mut net.conn, name: str) needs { suspend, io.term, alloc } {
     match catch await net.read(mut c, 100) {
         ok(data) => { term.print("{name} reads {len(data)}") },
         err(e) => { term.print("{name} reads: {e}") },
@@ -128,7 +128,7 @@ fn told(c: mut conn, name: str) needs { suspend, io.term, alloc } {
 }
 
 // What the other end finds depends on whether everything was read by whoever closed.
-fn closed_early(l: mut listener, reads: bool) fails net_err needs { suspend, io, alloc } {
+fn closed_early(l: mut net.listener, reads: bool) fails net_err needs { suspend, io, alloc } {
     let p = try await joined(mut l)
     let pair(near, far) = move p
     var a = move near
@@ -154,10 +154,10 @@ fn not_accepted() fails net_err needs { suspend, io, alloc } {
 }
 
 // So many wait for a listener, and the next has to wait before it is connected.
-fn crowded(l: mut listener) fails net_err needs { suspend, io, alloc } {
+fn crowded(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
     let addr = "127.0.0.1:{net.port(l)}"
-    var many: vec[conn] = vec.new()
-    defer await drain(move many, fn(c: move conn) { await net.close(move c) })
+    var many: vec[net.conn] = vec.new()
+    defer await drain(move many, fn(c: move net.conn) { await net.close(move c) })
     for _ in 0..128 { push(mut many, try await net.connect(addr)) }
     await nursery n within ms(5) {
         push(mut many, try await net.connect(addr))
@@ -180,7 +180,7 @@ fn crowded(l: mut listener) fails net_err needs { suspend, io, alloc } {
     }
 }
 
-fn answers(c: mut conn) fails net_err needs { suspend, io, alloc } {
+fn answers(c: mut net.conn) fails net_err needs { suspend, io, alloc } {
     let data = try await net.read(mut c, 100)
     term.print("got {len(data)}, though the time is over")
     await clock.sleep(ms(0))
@@ -188,7 +188,7 @@ fn answers(c: mut conn) fails net_err needs { suspend, io, alloc } {
 }
 
 // The time runs out in each kind of wait, and what was waited on still works afterwards.
-fn called_back(l: mut listener, near: mut conn, far: mut conn) fails net_err needs { suspend, io, alloc } {
+fn called_back(l: mut net.listener, near: mut net.conn, far: mut net.conn) fails net_err needs { suspend, io, alloc } {
     await nursery n within ms(5) {
         let c = try await net.accept(mut l)
         await net.close(move c)
@@ -215,7 +215,7 @@ fn called_back(l: mut listener, near: mut conn, far: mut conn) fails net_err nee
     }
 }
 
-fn no_text(near: move conn, far: mut conn) needs { suspend, io, alloc } {
+fn no_text(near: move net.conn, far: mut net.conn) needs { suspend, io, alloc } {
     var c = move near
     errdefer await net.close(move c)
     let bad: array[u8, 2] = [104, 255]

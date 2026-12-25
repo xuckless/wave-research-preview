@@ -4,7 +4,7 @@
 import fs
 import term
 
-fn has(folder: str, name: str, kind: entry_kind) -> bool needs { suspend, io.fs.read, alloc } {
+fn has(folder: str, name: str, kind: fs.entry_kind) -> bool needs { suspend, io.fs.read, alloc } {
     let entries = await fs.list(folder) catch e { return false }
     for entry in entries {
         if entry.name == name and entry.kind == kind { return true }

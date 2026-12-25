@@ -1,1 +1,1 @@
-iter fn f(a: mut file) -> i64 needs {} { yield 1 }
+iter fn f(a: mut fs.file) -> i64 needs {} { yield 1 }

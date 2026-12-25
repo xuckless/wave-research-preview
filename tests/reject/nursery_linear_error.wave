@@ -1,5 +1,5 @@
 // E0401 an error may be dropped, also by a nursery that has one already
 import fs
-fn f(a: move file) needs { suspend, alloc } {
+fn f(a: move fs.file) needs { suspend, alloc } {
     _ = await nursery n { spawn(n, fn[move a]() { fail a }) } catch _ { }
 }

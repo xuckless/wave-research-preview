@@ -103,13 +103,13 @@ fn captures() needs { suspend, io.clock, alloc, io.term } {
     }
 }
 
-fn give(tx: sender[i64], n: i64) fails closed needs { suspend, par } { with slot = try await reserve(tx) { hand(move slot, n) } }
+fn give(tx: channel.sender[i64], n: i64) fails channel.closed needs { suspend, par } { with slot = try await reserve(tx) { hand(move slot, n) } }
 fn hand(slot: move channel.slot[i64], n: i64) needs { par } { if n % 2 == 0 { put(move slot, n) } else { _ = move slot } }
 
-type ask = struct { n: i64, back: sender[string] }
+type ask = struct { n: i64, back: channel.sender[string] }
 
 // An answer comes back on a sender that went along with the question.
-fn answers() -> string fails closed needs { suspend, io.clock, par, alloc } {
+fn answers() -> string fails channel.closed needs { suspend, io.clock, par, alloc } {
     let channel(tx, rx) = channel.new[ask](2)
     var out = ""
     try await nursery n {

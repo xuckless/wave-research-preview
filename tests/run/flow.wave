@@ -73,7 +73,7 @@ fn copy_file(from_path: str, to: str) fails fs_err needs { suspend, io.fs, alloc
     try await fs.persist(move b, to)
 }
 
-fn close_each(a: move option[file]) needs { suspend } {
+fn close_each(a: move option[fs.file]) needs { suspend } {
     match move a {
         some(f) => await fs.close(move f),
         none => { },

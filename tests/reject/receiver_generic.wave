@@ -1,3 +1,3 @@
 // E0203 a type parameter without any may be copied
 fn g[t](x: t) needs { alloc } { _ = copy x }
-fn f(rx: receiver[i64]) needs { alloc } { g(rx) }
+fn f(rx: channel.receiver[i64]) needs { alloc } { g(rx) }

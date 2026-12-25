@@ -1,5 +1,5 @@
 // E0214 one slot takes one item
-fn f(tx: sender[i64]) fails closed needs { suspend } {
+fn f(tx: channel.sender[i64]) fails channel.closed needs { suspend } {
     with slot = try await reserve(tx) { put(move slot, 1)
         put(move slot, 2) }
 }

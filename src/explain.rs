@@ -57,7 +57,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0116", "reject/array_empty", "explain/E0116",
         "A type that nothing decides is written down.";
     "E0117", "reject/field_unnamed", "explain/E0117",
-        "A struct is built with every field named, in order, and only the fields it has can be read. What is in a `file` is private to `fs`, and of a `conn` only the two halves can be named.";
+        "A struct is built with every field named, in order, and only the fields it has can be read. What is in a `fs.file` is private to `fs`, and of a `net.conn` only the two halves can be named.";
     "E0118", "reject/shadow", "explain/E0118",
         "A name means one thing. A second variable with the same name is refused while the first can be seen.";
     "E0119", "reject/failure_unmarked", "explain/E0119",
@@ -185,7 +185,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0706", "reject/nursery_gives_linear", "explain/E0706",
         "A nursery may still fail after its block has its value, and that value is dropped then. So what must be used up stays inside, or in a variable from outside.";
     "E0707", "reject/signal_const", "explain/E0707",
-        "A `sender`, a `receiver`, a `signal` and an `atomic` change while they are only lent. So none is in a constant, where everyone would share it, and no clause hands one to a function, since a clause may be left out.";
+        "A `channel.sender`, a `channel.receiver`, a `signal` and an `atomic` change while they are only lent. So none is in a constant, where everyone would share it, and no clause hands one to a function, since a clause may be left out.";
     "E0708", "reject/task_changes_in_loop", "explain/E0708",
         "The tasks of all rounds run at the same time, so none of them may change a variable from outside the loop. They send what they find through a channel, or one task does the whole loop.";
     "E0709", "reject/atomic_spin", "explain/E0709",

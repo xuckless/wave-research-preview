@@ -22,7 +22,7 @@ fn read_some[r: any + net.reads](c: mut r, next: mut i64) fails net_err needs { 
     }
 }
 
-fn talk(c: mut conn, time: i64, seen: mut told) needs { suspend, io.clock, alloc } {
+fn talk(c: mut net.conn, time: i64, seen: mut told) needs { suspend, io.clock, alloc } {
     var next = 0
     for i in 0..6 {
         await nursery n within ms((time + i) % 2) {
@@ -61,7 +61,7 @@ fn talk(c: mut conn, time: i64, seen: mut told) needs { suspend, io.clock, alloc
 }
 
 // One task reads while another writes, on the same connection.
-fn at_once(r: mut reading, w: mut writing, next: mut i64, sent: mut i64) fails net_err needs { suspend, alloc } {
+fn at_once(r: mut net.reading, w: mut net.writing, next: mut i64, sent: mut i64) fails net_err needs { suspend, alloc } {
     try await nursery n {
         spawn(n, fn[mut r, mut next] { try await read_some(mut r, mut next) })
         spawn(n, fn[mut w, mut sent] {
@@ -76,7 +76,7 @@ fn at_once(r: mut reading, w: mut writing, next: mut i64, sent: mut i64) fails n
 
 // Whatever became of a write that was called back, the next one says: it goes on where the last whole one ended, or it is
 // `disconnected`, since a part had gone out.
-fn afterwards(w: mut writing, sent: mut i64, seen: mut told) needs { suspend, alloc } {
+fn afterwards(w: mut net.writing, sent: mut i64, seen: mut told) needs { suspend, alloc } {
     match catch await net.write(mut w, numbers(sent, 50)) {
         ok(_) => {
             sent += 50
@@ -89,7 +89,7 @@ fn afterwards(w: mut writing, sent: mut i64, seen: mut told) needs { suspend, al
     }
 }
 
-fn accepted(l: mut listener, time: i64, seen: mut told) needs { suspend, io, alloc } {
+fn accepted(l: mut net.listener, time: i64, seen: mut told) needs { suspend, io, alloc } {
     await nursery n within ms(time % 3 * 9) {
         match catch await net.accept(mut l) {
             ok(new) => {

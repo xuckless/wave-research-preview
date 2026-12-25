@@ -3,9 +3,9 @@ import clock
 import net
 import term
 
-type pair = linear struct { near: conn, far: conn }
+type pair = linear struct { near: net.conn, far: net.conn }
 
-fn joined(l: mut listener) -> pair fails net_err needs { suspend, io.net, alloc } {
+fn joined(l: mut net.listener) -> pair fails net_err needs { suspend, io.net, alloc } {
     let near = try await net.connect("127.0.0.1:{net.port(l)}")
     errdefer await net.close(move near)
     let far = try await net.accept(mut l)
@@ -19,7 +19,7 @@ fn parted(p: move pair) needs { suspend } {
 }
 
 // One task reads while another writes, on the same connection.
-fn exchange(r: mut reading, w: mut writing, data: str) -> string fails net_err needs { suspend, alloc } {
+fn exchange(r: mut net.reading, w: mut net.writing, data: str) -> string fails net_err needs { suspend, alloc } {
     var got = ""
     try await nursery n {
         spawn(n, fn[mut r, mut got] { got = try await net.read_all(mut r, 1 << 22) })
@@ -32,7 +32,7 @@ fn exchange(r: mut reading, w: mut writing, data: str) -> string fails net_err n
 }
 
 // Neither end could write all of this before it reads: more than fits is under way in both directions.
-fn both_ways(a: mut conn, b: mut conn) fails net_err needs { suspend, io.term, alloc } {
+fn both_ways(a: mut net.conn, b: mut net.conn) fails net_err needs { suspend, io.term, alloc } {
     let there = repeat("0123456789abcdefg", 100_000)
     let back = repeat("hijklmnopqrst", 100_000)
     var at_a = ""
@@ -46,7 +46,7 @@ fn both_ways(a: mut conn, b: mut conn) fails net_err needs { suspend, io.term, a
 
 fn said(name: str, r: result[unit, net_err]) needs { io.term, alloc } { term.print("{name}: {r}") }
 
-fn told(name: str, r: mut reading) needs { suspend, io.term, alloc } {
+fn told(name: str, r: mut net.reading) needs { suspend, io.term, alloc } {
     match catch await net.read(mut r, 100) {
         ok(data) => { term.print("{name}: {unwrap_or(string.from_bytes(data), "?")}") },
         err(e) => { term.print("{name}: {e}") },
@@ -54,7 +54,7 @@ fn told(name: str, r: mut reading) needs { suspend, io.term, alloc } {
 }
 
 // What was sent before is read, then nothing, and the other direction goes on.
-fn finished(a: mut conn, b: mut conn) fails net_err needs { suspend, io.term, alloc } {
+fn finished(a: mut net.conn, b: mut net.conn) fails net_err needs { suspend, io.term, alloc } {
     try await net.write(mut a, bytes("the last"))
     try await net.finish(mut a)
     said("written after it", catch await net.write(mut a, bytes("more")))
@@ -72,7 +72,7 @@ fn finished(a: mut conn, b: mut conn) fails net_err needs { suspend, io.term, al
 }
 
 // A part of what is written goes out before the time is over, so whatever came next would be read as the rest of it.
-fn cut_off(a: mut conn, b: mut conn) fails net_err needs { suspend, io, alloc } {
+fn cut_off(a: mut net.conn, b: mut net.conn) fails net_err needs { suspend, io, alloc } {
     let much = repeat("0123456789abcdef", 1 << 20)
     await nursery n within ms(100) { try await net.write(mut a, bytes(much)) } catch e { term.print("write: {e}") }
     said("written after a part", catch await net.write(mut a, bytes("x")))
@@ -82,7 +82,7 @@ fn cut_off(a: mut conn, b: mut conn) fails net_err needs { suspend, io, alloc } 
 }
 
 // A task that waits for a half is called back, and the other half goes on as if nothing had been.
-fn one_called_back(a: mut conn, b: mut conn) fails net_err needs { suspend, io, alloc } {
+fn one_called_back(a: mut net.conn, b: mut net.conn) fails net_err needs { suspend, io, alloc } {
     let much = repeat("0123456789abcdefg", 100_000)
     var got = ""
     try await nursery n {
@@ -112,7 +112,7 @@ fn one_called_back(a: mut conn, b: mut conn) fails net_err needs { suspend, io, 
 }
 
 // The other end closes with something unread, which ends both halves.
-fn cut(l: mut listener) fails net_err needs { suspend, io, alloc } {
+fn cut(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
     let p = try await joined(mut l)
     let pair(near, far) = move p
     var a = move near
@@ -129,7 +129,7 @@ fn cut(l: mut listener) fails net_err needs { suspend, io, alloc } {
     said("finished", catch await net.finish(mut a))
 }
 
-fn both(r: mut reading, w: mut writing) fails net_err needs { suspend, io, alloc } {
+fn both(r: mut net.reading, w: mut net.writing) fails net_err needs { suspend, io, alloc } {
     try await nursery n {
         spawn(n, fn[mut r] {
             _ = try await net.read(mut r, 10)
@@ -144,7 +144,7 @@ fn both(r: mut reading, w: mut writing) fails net_err needs { suspend, io, alloc
 }
 
 // The same to one that has finished, and only wanted to read.
-fn cut_when_finished(l: mut listener) fails net_err needs { suspend, io, alloc } {
+fn cut_when_finished(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
     let p = try await joined(mut l)
     let pair(near, far) = move p
     var a = move near
@@ -161,7 +161,7 @@ fn cut_when_finished(l: mut listener) fails net_err needs { suspend, io, alloc }
     await told("read by who finished", mut a.incoming)
 }
 
-fn with_two(l: mut listener, which: i64) fails net_err needs { suspend, io, alloc } {
+fn with_two(l: mut net.listener, which: i64) fails net_err needs { suspend, io, alloc } {
     var p = try await joined(mut l)
     defer await parted(move p)
     match which {

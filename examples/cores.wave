@@ -12,7 +12,7 @@ fn hash(line: slice[u8]) -> i64 needs {} {
     h
 }
 
-fn answer(c: mut conn) fails net_err needs { suspend, alloc } {
+fn answer(c: mut net.conn) fails net_err needs { suspend, alloc } {
     var line: vec[u8] = vec.new()
     while true {
         let got = try await net.read(mut c, 4096)
@@ -28,23 +28,23 @@ fn answer(c: mut conn) fails net_err needs { suspend, alloc } {
     }
 }
 
-fn session(c: move conn) needs { suspend, alloc } {
+fn session(c: move net.conn) needs { suspend, alloc } {
     var sock = move c
     defer await net.close(move sock)
     // A visitor that goes away ends nothing else.
     await answer(mut sock) catch _ { }
 }
 
-fn accepts(l: mut listener, out: move sender[conn]) fails net_err | closed needs { suspend, io.net.listen } {
+fn accepts(l: mut net.listener, out: move channel.sender[net.conn]) fails net_err | channel.closed needs { suspend, io.net.listen } {
     while true {
         with slot = try await reserve(out) { put(move slot, try await net.accept(mut l)) }
     }
 }
 
 // Each item is on a thread of its own, if there are as many, and serves any number of visitors there.
-fn serve(l: mut listener, cores: i64) fails net_err | closed needs { suspend, io.net.listen, par, alloc } {
-    let channel(tx, rx) = channel.new[conn](16)
-    defer await drain(move rx, fn(c: move conn) { await net.close(move c) })
+fn serve(l: mut net.listener, cores: i64) fails net_err | channel.closed needs { suspend, io.net.listen, par, alloc } {
+    let channel(tx, rx) = channel.new[net.conn](16)
+    defer await drain(move rx, fn(c: move net.conn) { await net.close(move c) })
     try await nursery n {
         spawn(n, fn[mut l, move tx] { try await accepts(mut l, move tx) })
         await par for _core in 0..cores {
@@ -81,7 +81,7 @@ fn visit(addr: str, line: str) -> string fails net_err needs { suspend, io.net.c
 }
 
 // The server never ends by itself, so the nursery ends it once the visitors are gone.
-fn visited(right: atomic[i64]) fails net_err | closed | timed_out needs { suspend, io, par, alloc } {
+fn visited(right: atomic[i64]) fails net_err | channel.closed | timed_out needs { suspend, io, par, alloc } {
     var l = try await net.listen("127.0.0.1:0")
     defer await net.close(move l)
     let addr = "127.0.0.1:{net.port(l)}"

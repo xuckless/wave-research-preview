@@ -1,2 +1,2 @@
 // E0203 what must be used up exists once, so it cannot be copied to the end of another list
-fn f(v: mut vec[file], more: slice[file]) needs { alloc } { append(mut v, more) }
+fn f(v: mut vec[fs.file], more: slice[fs.file]) needs { alloc } { append(mut v, more) }

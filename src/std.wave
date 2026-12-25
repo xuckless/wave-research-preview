@@ -1,14 +1,14 @@
-// What the library offers in 0.2. Each interface is a module; `view[k]` is `str` for `string` and `k` otherwise.
-// `items[t]` can only be looped over, and `two[t]` only opened by `with`.
+// What the library offers in 0.2. Each interface is a module; `map.view[k]` is `str` for `string` and `k` otherwise.
+// `items[t]` can only be looped over, and `slice.two[t]` only opened by `with`.
 
 // What is open is private to its module: only what stands between its braces here can be named.
-type file = linear struct { }
-type temp_file = linear struct { }
+type fs.file = linear struct { }
+type fs.temp_file = linear struct { }
 type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
-type conn = linear struct { pub incoming: reading, pub outgoing: writing }
-type reading = linear struct { }
-type writing = linear struct { }
-type listener = linear struct { }
+type net.conn = linear struct { pub incoming: net.reading, pub outgoing: net.writing }
+type net.reading = linear struct { }
+type net.writing = linear struct { }
+type net.listener = linear struct { }
 type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, too_much, io_failed(i64) } derives eq, show
 type env_err = enum { not_text } derives eq, show
 type rand.repeatable = struct { }
@@ -21,12 +21,12 @@ type proc.piece = enum { out(vec[u8]), error(vec[u8]) } derives eq, show
 type proc.finished = struct { pub ending: proc.ending, pub out: vec[u8], pub error: vec[u8] } derives eq, show
 type proc_err = enum { not_found, denied, no_directory, bad_text, exhausted, too_much, io_failed(i64) } derives eq, show
 type proc.child = linear struct { }
-type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
-type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
-type channel[t: any] = struct { pub tx: sender[t], pub rx: receiver[t] }
+type fs.entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
+type fs.dir_entry = struct { pub name: string, pub kind: fs.entry_kind } derives eq, show
+type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.receiver[t] }
 // Wide enough that no two of them share a line of any cache.
-type padded[t: any] = struct { pub value: t }
-type closed = enum { closed } derives eq, show
+type atomic.padded[t: any] = struct { pub value: t }
+type channel.closed = enum { closed } derives eq, show
 type timed_out = enum { timed_out } derives eq, show
 
 interface core {
@@ -68,8 +68,8 @@ interface slice {
     fn count[t: eq](v: slice[t], x: t) -> i64 needs {}
     fn sum[t: number](v: slice[t]) -> t needs {}
     fn dot[t: number](a: slice[t], b: slice[t]) -> t needs {}
-    fn pair[t: any](v: mut slice[t], i: i64, j: i64) -> mut two[t] from v needs {}
-    fn split[t: any](v: mut slice[t], k: i64) -> mut two[slice[t]] from v needs {}
+    fn pair[t: any](v: mut slice[t], i: i64, j: i64) -> mut slice.two[t] from v needs {}
+    fn split[t: any](v: mut slice[t], k: i64) -> mut slice.two[slice[t]] from v needs {}
     fn chunks[t: any](v: mut slice[t], k: i64) -> mut items[slice[t]] from v needs {}
     // Compares secrets: once compiled, its time depends on the lengths alone, and not on where the bytes differ.
     fn same_bytes(a: slice[u8], b: slice[u8]) -> bool needs {}
@@ -86,7 +86,7 @@ interface buf {
     fn push[t: any](b: mut buf[t], x: move t) needs {}
     fn pop[t: any](b: mut buf[t]) -> t needs {}
     fn swap[t: any](b: mut buf[t], i: i64, j: i64) needs {}
-    fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut two[t] from b needs {}
+    fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut slice.two[t] from b needs {}
     fn len[t: any](b: buf[t]) -> i64 needs {}
     fn cap[t: any](b: buf[t]) -> i64 needs {}
     fn drain[t: any](c: move buf[t], f: fn(move t)) needs { await f }
@@ -95,10 +95,10 @@ interface map {
     fn new[k: hash + eq, v]() -> map[k, v] needs { alloc }
     fn len[k: hash + eq, v](m: map[k, v]) -> i64 needs {}
     fn insert[k: hash + eq, v](m: mut map[k, v], key: move k, value: move v) needs { alloc }
-    fn lookup[k: hash + eq, v](m: map[k, v], key: view[k]) -> v? from m needs {}
-    fn entry[k: hash + eq, v](m: mut map[k, v], key: view[k], init: move v) -> mut v from m needs { alloc }
-    fn remove[k: hash + eq, v](m: mut map[k, v], key: view[k]) -> option[v] needs {}
-    fn contains[k: hash + eq, v](m: map[k, v], key: view[k]) -> bool needs {}
+    fn lookup[k: hash + eq, v](m: map[k, v], key: map.view[k]) -> v? from m needs {}
+    fn entry[k: hash + eq, v](m: mut map[k, v], key: map.view[k], init: move v) -> mut v from m needs { alloc }
+    fn remove[k: hash + eq, v](m: mut map[k, v], key: map.view[k]) -> option[v] needs {}
+    fn contains[k: hash + eq, v](m: map[k, v], key: map.view[k]) -> bool needs {}
 }
 interface store {
     fn new[k: any, t: any]() -> store[k, t] needs { alloc }
@@ -113,7 +113,7 @@ interface pool {
     fn is_live[t: any](p: pool[t], h: handle[t]) -> bool needs {}
     fn len[t: any](p: pool[t]) -> i64 needs {}
     fn drain[t: any](c: move pool[t], f: fn(move t)) needs { await f }
-    fn pair[t: any](p: mut pool[t], a: handle[t], b: handle[t]) -> mut two[t] from p needs {}
+    fn pair[t: any](p: mut pool[t], a: handle[t], b: handle[t]) -> mut slice.two[t] from p needs {}
 }
 interface str {
     fn len(s: str) -> i64 needs {}
@@ -172,14 +172,14 @@ interface channel {
     // Room for `cap` items, at least one.
     fn new[t: any](cap: i64) -> channel[t] needs { alloc }
     // Waits for room. Only `with` opens it, and room that was not used is free again when the block ends.
-    fn reserve[t: any](tx: sender[t]) -> channel.slot[t] from tx fails closed needs { suspend }
+    fn reserve[t: any](tx: channel.sender[t]) -> channel.slot[t] from tx fails channel.closed needs { suspend }
     fn put[t: any](s: move channel.slot[t], x: move t) needs {}
     // Never waits. False when there is no room or no receiver, and the item is dropped then.
-    fn offer[t](tx: sender[t], x: move t) -> bool needs { par }
+    fn offer[t](tx: channel.sender[t], x: move t) -> bool needs { par }
     // Nothing once every sender is gone and every item was taken.
-    fn recv[t: any](rx: receiver[t]) -> option[t] needs { suspend }
+    fn recv[t: any](rx: channel.receiver[t]) -> option[t] needs { suspend }
     // Closes the channel, waits for the room that is still reserved, and hands over what is left.
-    fn drain[t: any](c: move receiver[t], f: fn(move t)) needs { suspend, await f }
+    fn drain[t: any](c: move channel.receiver[t], f: fn(move t)) needs { suspend, await f }
 }
 // Each is one step that no other thread sees half of, and all threads see all of them in one order.
 interface atomic {
@@ -242,11 +242,11 @@ interface proc {
 }
 interface net {
     // An address is a host and a port: `example.com:443`, `127.0.0.1:80`, `[::1]:80`. A listener on port 0 gets a free one.
-    fn listen(addr: str) -> listener fails net_err needs { suspend, io.net.listen }
-    fn port(l: listener) -> i64 needs {}
-    fn accept(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen }
-    fn connect(addr: str) -> conn fails net_err needs { suspend, io.net.connect }
-    // These take a `conn`, or the half of it that they use: `mut c.incoming` to read, and `mut c.outgoing` to write.
+    fn listen(addr: str) -> net.listener fails net_err needs { suspend, io.net.listen }
+    fn port(l: net.listener) -> i64 needs {}
+    fn accept(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen }
+    fn connect(addr: str) -> net.conn fails net_err needs { suspend, io.net.connect }
+    // These take a `net.conn`, or the half of it that they use: `mut c.incoming` to read, and `mut c.outgoing` to write.
     // Waits for the first bytes, and gives what there is, up to `most`. Nothing once the other end sends no more.
     fn read[t: any + net.reads](c: mut t, most: i64) -> vec[u8] fails net_err needs { suspend, alloc }
     // All that the other end sends, if that is at most `limit` bytes. One more and it fails with `too_much`.
@@ -259,25 +259,25 @@ interface net {
 }
 interface fs {
     // A path takes an effect. A file that is open is itself the permission to use it.
-    fn open(path: str) -> file fails fs_err needs { suspend, io.fs.read }
+    fn open(path: str) -> fs.file fails fs_err needs { suspend, io.fs.read }
     // Opens a file below `root`. A `name` with an empty part, a `.` or a `..` is `denied`, and so is a link on the way and
     // whatever is no regular file. A link in `root` itself is followed.
-    fn open_under(root: str, name: str) -> file fails fs_err needs { suspend, io.fs.read }
+    fn open_under(root: str, name: str) -> fs.file fails fs_err needs { suspend, io.fs.read }
     // The next `most` bytes, whatever they are, or fewer where the file ends. Nothing once it has ended.
-    fn read(f: mut file, most: i64) -> vec[u8] fails fs_err needs { suspend, alloc }
+    fn read(f: mut fs.file, most: i64) -> vec[u8] fails fs_err needs { suspend, alloc }
     // All that was not read yet, if it is text.
-    fn read_all(f: mut file) -> string fails fs_err needs { suspend, alloc }
-    fn close(f: move file) needs { suspend }
-    fn create_temp(path: str) -> temp_file fails fs_err needs { suspend, io.fs.write }
-    fn write(f: mut temp_file, data: slice[u8]) fails fs_err needs { suspend }
-    fn persist(f: move temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
-    fn discard(f: move temp_file) needs { suspend }
+    fn read_all(f: mut fs.file) -> string fails fs_err needs { suspend, alloc }
+    fn close(f: move fs.file) needs { suspend }
+    fn create_temp(path: str) -> fs.temp_file fails fs_err needs { suspend, io.fs.write }
+    fn write(f: mut fs.temp_file, data: slice[u8]) fails fs_err needs { suspend }
+    fn persist(f: move fs.temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
+    fn discard(f: move fs.temp_file) needs { suspend }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
     // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }
     // Sorted by the bytes of each `name`, each once, without `.` and `..`. A symbolic link is named as one, not followed.
     // A byte that is no text is written in a `name` as a zero byte and two digits, which every function here understands.
-    fn list(path: str) -> vec[dir_entry] fails fs_err needs { suspend, io.fs.read, alloc }
+    fn list(path: str) -> vec[fs.dir_entry] fails fs_err needs { suspend, io.fs.read, alloc }
     // The bytes that a path has in the system. Nothing if no path is written like this.
     fn name_bytes(path: str) -> option[vec[u8]] needs { alloc }
 }

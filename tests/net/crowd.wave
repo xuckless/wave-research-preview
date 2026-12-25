@@ -34,7 +34,7 @@ fn once(i: i64) -> bool fails proc_err needs { suspend, io.proc, alloc } {
     how == exited(i % 100) and unwrap_or(string.from_bytes(said), "") == "item {i}\n"
 }
 
-fn starts(to: move sender[proc.child]) fails proc_err | closed needs { suspend, io.proc, alloc } {
+fn starts(to: move channel.sender[proc.child]) fails proc_err | channel.closed needs { suspend, io.proc, alloc } {
     for _ in 0..60 {
         with slot = try await reserve(to) {
             var c = try await proc.start(sh("echo soon; sleep 0.05; echo later; exit 7"))
@@ -56,7 +56,7 @@ fn ends(c: move proc.child) -> bool needs { suspend, alloc } {
     }
 }
 
-fn handed_over(right: atomic[i64]) fails proc_err | closed needs { suspend, io.proc, par, alloc } {
+fn handed_over(right: atomic[i64]) fails proc_err | channel.closed needs { suspend, io.proc, par, alloc } {
     let channel(to, from) = channel.new[proc.child](1)
     defer await drain(move from, fn(c: move proc.child) { await proc.stop(move c) })
     try await nursery n {

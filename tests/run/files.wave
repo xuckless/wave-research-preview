@@ -3,8 +3,8 @@ import fs
 import term
 
 // Whoever is given an open file may use it.
-fn text_of(f: mut file) -> string fails fs_err needs { suspend, alloc } { try await fs.read_all(mut f) }
-fn fill(f: mut temp_file, data: slice[u8]) fails fs_err needs { suspend } { try await fs.write(mut f, data) }
+fn text_of(f: mut fs.file) -> string fails fs_err needs { suspend, alloc } { try await fs.read_all(mut f) }
+fn fill(f: mut fs.temp_file, data: slice[u8]) fails fs_err needs { suspend } { try await fs.write(mut f, data) }
 
 fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     var f = try await fs.open(path)

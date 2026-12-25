@@ -1,6 +1,6 @@
 // E0408 this runs when the loop is left
 import fs
-iter fn f(v: mut vec[file]) -> i64 needs { suspend } {
+iter fn f(v: mut vec[fs.file]) -> i64 needs { suspend } {
     defer await fs.close(pop(mut v))
     yield 1
 }

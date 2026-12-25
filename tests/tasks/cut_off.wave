@@ -190,7 +190,7 @@ fn out_of_a_nursery(how: i64) -> string fails bad needs { suspend, io.clock, all
     "at the end"
 }
 
-fn collect(rx: receiver[i64]) -> i64 needs { suspend } {
+fn collect(rx: channel.receiver[i64]) -> i64 needs { suspend } {
     var sum = 0
     while true {
         match await recv(rx) {
@@ -201,7 +201,7 @@ fn collect(rx: receiver[i64]) -> i64 needs { suspend } {
     sum
 }
 
-fn in_channels() -> i64 fails closed needs { suspend, io.clock, par, alloc, io.term } {
+fn in_channels() -> i64 fails channel.closed needs { suspend, io.clock, par, alloc, io.term } {
     let channel(tx, rx) = channel.new[i64](1)
     defer term.print("  channel done")
     var sum = 0

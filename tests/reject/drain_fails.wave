@@ -1,7 +1,7 @@
 // E0122 the rest would be lost
 import fs
-fn f(v: move vec[file]) fails fs_err needs { suspend, io.fs, alloc } {
-    await drain(move v, fn(f: move file) {
+fn f(v: move vec[fs.file]) fails fs_err needs { suspend, io.fs, alloc } {
+    await drain(move v, fn(f: move fs.file) {
         var g = move f
         defer await fs.close(move g)
         _ = try await fs.read_all(mut g)

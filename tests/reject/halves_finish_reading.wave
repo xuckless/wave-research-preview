@@ -1,3 +1,3 @@
 // E0113 only the half that writes can finish
 import net
-fn f(c: mut conn) fails net_err needs { suspend } { try await net.finish(mut c.incoming) }
+fn f(c: mut net.conn) fails net_err needs { suspend } { try await net.finish(mut c.incoming) }

@@ -2,7 +2,7 @@
 import fs
 import clock
 type oops = enum { no }
-fn f(a: move file) fails oops needs { suspend, io, alloc } {
+fn f(a: move fs.file) fails oops needs { suspend, io, alloc } {
     try await nursery n {
         spawn(n, fn[move a]() { await clock.sleep(ms(5))
             await fs.close(move a) })

@@ -1,10 +1,10 @@
 // What each operation of an atomic does and gives back. That they are single steps is for `par for` to show.
-type state = struct { ready: atomic[bool], last: atomic[job], hits: padded[atomic[u64]], misses: padded[atomic[u64]] }
+type state = struct { ready: atomic[bool], last: atomic[job], hits: atomic.padded[atomic[u64]], misses: atomic.padded[atomic[u64]] }
 
 type job = id
 
 fn state_new(first: job) -> state needs {} {
-    state(ready: atomic.new(false), last: atomic.new(first), hits: padded(value: atomic.new(0)), misses: padded(value: atomic.new(0)))
+    state(ready: atomic.new(false), last: atomic.new(first), hits: atomic.padded(value: atomic.new(0)), misses: atomic.padded(value: atomic.new(0)))
 }
 
 fn bump(a: atomic[i64]) -> i64 needs { par } { add(a, 1) }
@@ -82,6 +82,6 @@ test "ids, and in a struct" {
     assert load(s.ready) and load(s.hits.value) == 2 and load(s.misses.value) == 3
     // Whoever has it for himself changes it like anything else.
     var again = move s
-    again.hits = padded(value: atomic.new(8))
+    again.hits = atomic.padded(value: atomic.new(8))
     assert load(again.hits.value) == 8
 }

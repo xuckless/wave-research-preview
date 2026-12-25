@@ -1,6 +1,6 @@
 // E0408 this runs after the caller's block
 import fs
-access fn first(v: mut vec[file]) -> mut file from v needs { suspend } {
+access fn first(v: mut vec[fs.file]) -> mut fs.file from v needs { suspend } {
     defer await fs.close(pop(mut v))
     yield mut v[0]
 }

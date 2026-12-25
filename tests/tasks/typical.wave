@@ -5,7 +5,7 @@ import signal
 
 type job = struct { id: i64, name: string }
 
-fn sum(count: i64) -> i64 fails closed needs { suspend, alloc } {
+fn sum(count: i64) -> i64 fails channel.closed needs { suspend, alloc } {
     let channel(tx, rx) = channel.new[job](16)
     var sum = 0
     try await nursery n {
@@ -25,9 +25,9 @@ fn sum(count: i64) -> i64 fails closed needs { suspend, alloc } {
 }
 
 // Files that nobody took are closed. A slot that is not used is free again.
-fn hand_over(paths: slice[string]) fails fs_err | closed needs { suspend, io.fs, alloc } {
-    let channel(tx, rx) = channel.new[file](2)
-    defer await drain(move rx, fn(f: move file) { await fs.close(move f) })
+fn hand_over(paths: slice[string]) fails fs_err | channel.closed needs { suspend, io.fs, alloc } {
+    let channel(tx, rx) = channel.new[fs.file](2)
+    defer await drain(move rx, fn(f: move fs.file) { await fs.close(move f) })
     for p in paths {
         with slot = try await reserve(tx) {
             let f = try await fs.open(p)
@@ -37,7 +37,7 @@ fn hand_over(paths: slice[string]) fails fs_err | closed needs { suspend, io.fs,
     with slot = try await reserve(tx) { }
 }
 
-fn told(go: signal, tx: sender[i64]) -> bool needs { suspend, par } {
+fn told(go: signal, tx: channel.sender[i64]) -> bool needs { suspend, par } {
     await wait(go)
     offer(tx, 1)
 }

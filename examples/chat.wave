@@ -21,15 +21,15 @@ const goodbye: i64 = 1000
 
 type event = enum {
     // Who came, and where to put what it should read. It is over for whoever has the other end once this is dropped.
-    came(i64, sender[blob]),
+    came(i64, channel.sender[blob]),
     said(i64, string),
     // It may be told twice. The text, if there is any, is the last that the member reads.
     left(i64, string),
 }
 
-type member = struct { id: i64, out: sender[blob] }
+type member = struct { id: i64, out: channel.sender[blob] }
 
-fn tell(hub: sender[event], e: move event) fails closed needs { suspend } {
+fn tell(hub: channel.sender[event], e: move event) fails channel.closed needs { suspend } {
     with place = try await reserve(hub) { put(move place, move e) }
 }
 
@@ -51,7 +51,7 @@ fn pass_on(members: mut vec[member], from: i64, text: str) needs { par, alloc } 
     }
 }
 
-fn run_hub(events: receiver[event], most: i64) needs { suspend, par, alloc } {
+fn run_hub(events: channel.receiver[event], most: i64) needs { suspend, par, alloc } {
     var members: vec[member] = vec.new()
     while true {
         match await recv(events) {
@@ -83,7 +83,7 @@ fn run_hub(events: receiver[event], most: i64) needs { suspend, par, alloc } {
 // ---- A member
 
 // Hands on each line, and gives what is wrong when the member is to be let go, or nothing when it said all it had to say.
-fn listen_to(r: mut reading, id: i64, hub: sender[event]) -> string fails net_err | closed needs { suspend, alloc } {
+fn listen_to(r: mut net.reading, id: i64, hub: channel.sender[event]) -> string fails net_err | channel.closed needs { suspend, alloc } {
     var now: vec[u8] = vec.new()
     while true {
         let data = try await net.read(mut r, 4096)
@@ -104,7 +104,7 @@ fn listen_to(r: mut reading, id: i64, hub: sender[event]) -> string fails net_er
     }
 }
 
-fn read_side(r: mut reading, id: i64, hub: sender[event], ended: signal) fails net_err | closed needs { suspend, alloc } {
+fn read_side(r: mut net.reading, id: i64, hub: channel.sender[event], ended: signal) fails net_err | channel.closed needs { suspend, alloc } {
     let why = try await listen_to(mut r, id, hub)
     let polite = why == ""
     try await tell(hub, left(id, move why))
@@ -114,7 +114,7 @@ fn read_side(r: mut reading, id: i64, hub: sender[event], ended: signal) fails n
 }
 
 // Ends when the hub has let go of this member, and then says so to the other end.
-fn write_side(w: mut writing, lines: receiver[blob]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+fn write_side(w: mut net.writing, lines: channel.receiver[blob]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     while true {
         match await recv(lines) {
             some(text) => { try await nursery n within ms(patience) { try await net.write(mut w, bytes(text)) } },
@@ -123,8 +123,8 @@ fn write_side(w: mut writing, lines: receiver[blob]) fails net_err | timed_out n
     }
 }
 
-fn converse(r: mut reading, w: mut writing, id: i64, hub: sender[event], lines: receiver[blob])
-    fails net_err | closed | timed_out
+fn converse(r: mut net.reading, w: mut net.writing, id: i64, hub: channel.sender[event], lines: channel.receiver[blob])
+    fails net_err | channel.closed | timed_out
     needs { suspend, io.clock, alloc }
 {
     let ended = signal.new()
@@ -136,7 +136,7 @@ fn converse(r: mut reading, w: mut writing, id: i64, hub: sender[event], lines: 
     }
 }
 
-fn session(c: move conn, id: i64, hub: sender[event]) needs { suspend, par, io.clock, alloc } {
+fn session(c: move net.conn, id: i64, hub: channel.sender[event]) needs { suspend, par, io.clock, alloc } {
     var sock = move c
     defer await net.close(move sock)
     let channel(out, lines) = channel.new[blob](most_waiting)
@@ -148,7 +148,7 @@ fn session(c: move conn, id: i64, hub: sender[event]) needs { suspend, par, io.c
 }
 
 // The next connection. A system that has no room for one more gets some time.
-fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock } {
+fn next(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen, io.clock } {
     while true {
         match catch await net.accept(mut l) {
             ok(c) => { return move c },
@@ -159,7 +159,7 @@ fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, i
 }
 
 // Never ends by itself.
-fn serve(l: mut listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
+fn serve(l: mut net.listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
     requires most > 0
 {
     let channel(hub, events) = channel.new[event](16)
@@ -270,7 +270,7 @@ fn past_a_slow_one(count: i64) -> string fails net_err | timed_out needs { suspe
     "{got} {took} {len(slow) > 0 and len(slow) < count * longest_line}"
 }
 
-fn chatter(from: mut conn, to: mut conn, count: i64, got: mut i64) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+fn chatter(from: mut net.conn, to: mut net.conn, count: i64, got: mut i64) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     let text = repeat("x", longest_line)
     for _ in 0..count {
         try await net.write(mut from, bytes("{text}\n"))

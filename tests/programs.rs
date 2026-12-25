@@ -51,6 +51,11 @@ fn errors_show_the_line_and_its_repair() {
         ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
         ("match_only_looks", &["    fix: take what is matched apart with `match move …`", "    >     match move v {"]),
         ("match_lent_result", &["    >         some(x) => copy x,"]),
+        ("match_struct", &["    fix: take it apart with `let point(x, y) = …`"]),
+        ("name_of_module_type", &["name_of_module_type.wave:2:6: E0102 `items` is a type of the library's module `items`"]),
+        ("type_of_builtin_module", &["    > fn f(tx: channel.sender[i64]) -> i64 needs { par } { if offer(tx, 1) { 1 } else { 0 } }"]),
+        ("struct_without_module", &["    >     let p = atomic.padded(value: 3)"]),
+        ("type_as_value", &["type_as_value.wave:2:62: E0101 `channel.closed` is an enum, and not one of its values; it has `closed` (in `give`)"]),
         ("match_fresh_linear", &["match_fresh_linear.wave:7:20: E0402 `f` must be used up on every path, and this one drops it (in `size`)"]),
         ("match_move_fresh", &["    fix: leave the `move` out", "    >     match make(1) { some(x) => x, none => \"\" }"]),
         ("move_fresh", &["    > fn f() needs { alloc } { eat(make()) }"]),
@@ -369,7 +374,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // Two examples of its own are enough. One that fails is no example.
     ("shop", &["context", "shop.share"], &[r#""examples": []"#, r#"{"def": "shop.limit", "text": "const limit: i64 = 100"}"#]),
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
-    ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { }"}"#, r#"{"def": "fs.open""#]),
+    ("shop", &["context", "shop.load"], &[r#"{"def": "fs.file", "text": "type fs.file = linear struct { }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
     // A method that is known where it is called, and a function that waits for its tasks.
     ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
@@ -1161,9 +1166,9 @@ fn sanitized(program: &Path) -> Command {
 /// What stops `tests/tasks/deadlocks.wave`, by its argument. The interpreter alone says through which calls a trap came,
 /// and has room for fewer tasks and calls: what is in `ONLY_RUN` stops nothing as state machines, and never runs as threads.
 const STUCK: &[(&str, &str)] = &[
-    ("sender", "23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 23:11\n  task 1, spawned at 24:18, waits in `recv` at 14:68; senders are held by the main task, task 1\n  task 2, spawned at 28:18, waits in `recv` at 14:68; senders are held by task 2\n"),
-    ("cycle", "14:68: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `recv` at 14:68; senders are held by the main task\n  task 1, spawned at 39:18, waits in `recv` at 14:68; senders are held by the main task\n"),
-    ("full", "16:81: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `reserve` at 16:81\n"),
+    ("sender", "23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 23:11\n  task 1, spawned at 24:18, waits in `recv` at 14:76; senders are held by the main task, task 1\n  task 2, spawned at 28:18, waits in `recv` at 14:76; senders are held by task 2\n"),
+    ("cycle", "14:76: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `recv` at 14:76; senders are held by the main task\n  task 1, spawned at 39:18, waits in `recv` at 14:76; senders are held by the main task\n"),
+    ("full", "16:97: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `reserve` at 16:97\n"),
     ("signal", "57:21: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `wait` at 57:21\n"),
     ("slot", "64:47: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `drain` at 64:47\n"),
     ("loop", "133:5: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 133:5\n  task 1, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 2, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 3, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 4, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n"),

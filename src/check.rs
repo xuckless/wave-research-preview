@@ -26,17 +26,17 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("option", &["option"]),
     ("blob", &["blob"]),
     ("items", &["items"]),
-    ("sender", &["channel"]),
-    ("receiver", &["channel"]),
+    ("channel.sender", &["channel"]),
+    ("channel.receiver", &["channel"]),
     ("channel.slot", &["channel"]),
     ("signal", &["signal"]),
     ("atomic", &["atomic"]),
-    ("file", &["fs"]),
-    ("temp_file", &["fs"]),
-    ("conn", &["net"]),
-    ("reading", &["net"]),
-    ("writing", &["net"]),
-    ("listener", &["net"]),
+    ("fs.file", &["fs"]),
+    ("fs.temp_file", &["fs"]),
+    ("net.conn", &["net"]),
+    ("net.reading", &["net"]),
+    ("net.writing", &["net"]),
+    ("net.listener", &["net"]),
     ("rand.repeatable", &["rand"]),
     ("proc.command", &["proc"]),
     ("proc.child", &["proc"]),
@@ -852,7 +852,7 @@ impl Cx<'_> {
                     self.own(&mut value, false);
                 }
                 self.present(&value);
-                if value.ty.is("unit") || value.ty.is("range") || value.ty.is("two") {
+                if value.ty.is("unit") || value.ty.is("range") || value.ty.is("slice.two") {
                     let how = if value.ty.is("unit") { "this gives nothing to name" } else { "this can only be opened by `with` or `for`" };
                     self.say("E0114", value.at, how.into());
                 }
@@ -1127,7 +1127,7 @@ impl Cx<'_> {
             (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read || w.mode == Mode::Move),
             (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if a[0] == args[0]),
             (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && (w == "str" || w == "cstr") => true,
-            (_, Ty::Named(w, args)) if w == "view" => *got == args[0],
+            (_, Ty::Named(w, args)) if w == "map.view" => *got == args[0],
             (_, Ty::Named(w, args)) if w == "one_of" => args.contains(got),
             (Ty::Named(g, args), _) if g == "box" => self.fits(&args[0], want),
             _ => false,
@@ -1281,7 +1281,7 @@ impl Cx<'_> {
                     };
                 }
             }
-            ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..) if e.lends(self.w) == Some(true) || e.ty.is("two") => {}
+            ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..) if e.lends(self.w) == Some(true) || e.ty.is("slice.two") => {}
             ExKind::Bad => {}
             _ => drop(self.say("E0205", e.at, "this is not a place that can be changed".into())),
         }
@@ -1321,6 +1321,11 @@ impl Cx<'_> {
                         Ok(false) => {}
                         Ok(true) => return self.plain_variant(Some(&of), &name.text, want, at).expect("the enum has it"),
                     }
+                }
+                // Next to its module a type looks like something that the module has.
+                if let Some((of, ShapeTy::Enum(vs))) = self.type_named(e).and_then(|of| Some((of.clone(), &self.w.types.get(&of)?.shape))) {
+                    let text = format!("`{of}` is an enum, and not one of its values; it has {}", vs.iter().map(|v| format!("`{}`", v.0)).collect::<Vec<_>>().join(", "));
+                    return self.bad("E0101", at, text);
                 }
                 let base = self.expr(base, None);
                 let Some(fields) = self.w.fields(peel(&base.ty)).filter(|f| !f.is_empty() || self.w.sealed(peel(&base.ty)).is_none()) else {
@@ -1552,9 +1557,14 @@ impl Cx<'_> {
 
     fn unknown(&mut self, n: &str, at: Span) -> Ex {
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
-        let owner = self.w.one_of_a_module(|module, _, t| self.imports.iter().any(|i| i == module) && matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == n)));
+        let shape = |module: &str, own: &str| self.w.types.get(&format!("{module}.{own}")).map(|t| &t.shape);
+        let made = self.w.one_of_a_module(|module, own| own == n && matches!(shape(module, own), Some(ShapeTy::Struct(_))));
+        let owner = self.w.one_of_a_module(|module, own| self.imports.iter().any(|i| i == module) && matches!(shape(module, own), Some(ShapeTy::Enum(vs)) if vs.iter().any(|v| v.0 == n)));
         let d = self.diags.last_mut().unwrap();
         d.habit(n);
+        if let Some(whole) = made {
+            d.fix(Fixer::Mechanical, format!("the library has `{whole}`"), vec![Edit::before(at, whole.strip_suffix(n).unwrap())]);
+        }
         if let Some(of) = owner {
             d.put(at, &format!("{of}."), format!("the library has a variant of that name: `{of}.{n}`"));
         }
@@ -1855,7 +1865,7 @@ impl Cx<'_> {
         let value = self.opening(value, FnKind::Access);
         let (types, may_miss) = match &value.ty {
             // The halves of a `split` are always there; a `pair` may be the same element twice.
-            Ty::Named(n, args) if n == "two" => (vec![args[0].clone(), args[0].clone()], other.is_some() && !args[0].is("slice")),
+            Ty::Named(n, args) if n == "slice.two" => (vec![args[0].clone(), args[0].clone()], other.is_some() && !args[0].is("slice")),
             Ty::Named(n, args) if n == "maybe" => (vec![args[0].clone()], true),
             // It is meant as one that may be absent, and what follows is read that way.
             Ty::Named(n, args) if n == "option" && other.is_some() => {
@@ -1969,7 +1979,7 @@ impl Cx<'_> {
     /// The name of a nursery stands in one place.
     fn no_value(&mut self, n: &str, at: Span) -> Ex {
         let bad = self.bad("E0705", at, format!("`{n}` is a nursery, and only `spawn({n}, …)` in its own block may name it"));
-        self.diags.last_mut().unwrap().hint("what is called from there starts tasks in a nursery of its own, or sends what is to do through a `sender`");
+        self.diags.last_mut().unwrap().hint("what is called from there starts tasks in a nursery of its own, or sends what is to do through a `channel.sender`");
         bad
     }
 
@@ -2910,6 +2920,12 @@ impl Cx<'_> {
                 let Ok(Some((owner, i, n, tys))) = hit else {
                     // The names inside are used further on.
                     parts.iter().for_each(|p| drop(self.pattern(p, &Ty::Never, origin, again)));
+                    if let (Ok(_), true, Some(fields)) = (&hit, ty.is(&path.text()), self.w.fields(ty)) {
+                        let names: Vec<String> = fields.into_iter().map(|f| f.0).collect();
+                        let d = self.say("E0110", p.at, format!("a `{ty}` is a struct, and a pattern takes only variants apart"));
+                        d.hint(format!("take it apart with `let {}({}) = …`", path.text(), names.join(", ")));
+                        return Pat::Any;
+                    }
                     return if hit.is_err() { Pat::Any } else { wrong(self, &format!("`{}`", path.text())) };
                 };
                 if tys.len() != parts.len() {
@@ -3074,7 +3090,7 @@ fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
             // A view of text is learned as the text it views, since a view cannot be a type argument.
             map.entry(p.clone()).or_insert_with(|| if got.is("str") { Ty::named("string") } else { got.clone() });
         }
-        (Ty::Named(p, a), _) if p == "view" => solve(&a[0], got, map),
+        (Ty::Named(p, a), _) if p == "map.view" => solve(&a[0], got, map),
         (Ty::Named(p, a), Ty::Named(g, b)) if p == g || (p == "slice" && (g == "vec" || g == "array")) => a.iter().zip(b).for_each(|(x, y)| solve(x, y, map)),
         (_, Ty::Named(g, b)) if g == "box" => solve(param, &b[0], map),
         (Ty::Fn(p), Ty::Fn(g)) => {

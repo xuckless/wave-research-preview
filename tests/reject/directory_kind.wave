@@ -1,2 +1,2 @@
 // E0111 symlink is not covered: whether to follow one is always decided
-fn is_leaf(e: dir_entry) -> bool needs {} { match e.kind { regular | special => true, directory => false } }
+fn is_leaf(e: fs.dir_entry) -> bool needs {} { match e.kind { regular | special => true, directory => false } }

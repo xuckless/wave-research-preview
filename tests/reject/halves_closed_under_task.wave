@@ -1,6 +1,6 @@
 // E0312 a connection cannot be closed while a task has a half of it
 import net
-fn f(c: move conn) fails net_err needs { suspend, alloc } {
+fn f(c: move net.conn) fails net_err needs { suspend, alloc } {
     var here = move c
     with mut w = here.outgoing {
         try await nursery n {

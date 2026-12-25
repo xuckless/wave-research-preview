@@ -1,7 +1,7 @@
 // E0405 a cancelled nursery would lose the file on its way
 import fs
-fn g(a: move file, x: i64) needs { suspend } { await fs.close(move a) }
-fn f(a: move file) needs { suspend, io.fs, alloc } {
+fn g(a: move fs.file, x: i64) needs { suspend } { await fs.close(move a) }
+fn f(a: move fs.file) needs { suspend, io.fs, alloc } {
     await g(move a, await nursery n { spawn(n, fn() { })
         1 })
 }

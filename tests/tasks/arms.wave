@@ -14,7 +14,7 @@ fn chosen(c: bool, s: move string) -> string needs { suspend, io.clock, alloc } 
 }
 
 // What stays open is given back, and the other file is closed.
-fn one_of(c: bool, a: move file, b: move file) -> file needs { suspend } {
+fn one_of(c: bool, a: move fs.file, b: move fs.file) -> fs.file needs { suspend } {
     if c {
         defer await fs.close(move b)
         a

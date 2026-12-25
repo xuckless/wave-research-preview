@@ -443,7 +443,11 @@ impl Parser<'_> {
                 self.slips.push(d);
                 self.i += 1;
             }
-            let name = self.name()?;
+            let path = self.path()?;
+            let name = Name { at: path.at, text: path.text() };
+            if path.parts.len() > 1 && !self.is("(") {
+                return self.fail("`(`, since only a type has its module in front");
+            }
             if self.opt("(") {
                 let names = self.list(")", |p| p.name())?;
                 self.eat("=")?;

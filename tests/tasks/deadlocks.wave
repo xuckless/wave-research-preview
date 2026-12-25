@@ -11,9 +11,9 @@ fn end(t: move tok) needs { io.term, alloc } {
     term.print("ended {n}")
 }
 
-fn take(rx: receiver[i64]) needs { suspend } { while is_some(await recv(rx)) { } }
+fn take(rx: channel.receiver[i64]) needs { suspend } { while is_some(await recv(rx)) { } }
 
-fn send(tx: sender[i64]) fails closed needs { suspend } { with slot = try await reserve(tx) { put(move slot, 1) } }
+fn send(tx: channel.sender[i64]) fails channel.closed needs { suspend } { with slot = try await reserve(tx) { put(move slot, 1) } }
 
 // The parent keeps a sender that nobody uses.
 fn sender_kept() needs { suspend, alloc } {
@@ -32,7 +32,7 @@ fn sender_kept() needs { suspend, alloc } {
     }
 }
 
-fn cycle() fails closed needs { suspend, alloc } {
+fn cycle() fails channel.closed needs { suspend, alloc } {
     let channel(tx, rx) = channel.new[i64](1)
     let channel(other, more) = channel.new[i64](1)
     try await nursery n {
@@ -45,7 +45,7 @@ fn cycle() fails closed needs { suspend, alloc } {
     }
 }
 
-fn full() fails closed needs { suspend, alloc } {
+fn full() fails channel.closed needs { suspend, alloc } {
     let channel(tx, _rx) = channel.new[i64](1)
     try await send(tx)
     try await send(tx)
@@ -59,7 +59,7 @@ fn never_notified() needs { suspend, io.clock, alloc } {
     }
 }
 
-fn drained_inside() fails closed needs { suspend, alloc } {
+fn drained_inside() fails channel.closed needs { suspend, alloc } {
     let channel(tx, rx) = channel.new[i64](1)
     with slot = try await reserve(tx) { await drain(move rx, fn(_x: move i64) { }) }
 }

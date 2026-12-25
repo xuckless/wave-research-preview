@@ -15,7 +15,7 @@ import term
 
 type oops = enum { odd(string), low } derives eq, show
 type cell = struct { n: i64, name: string, at: array[i64, 3] } derives eq, show
-type shared = struct { sum: atomic[i64], most: atomic[i64], bits: atomic[i64], mix: padded[atomic[i64]] }
+type shared = struct { sum: atomic[i64], most: atomic[i64], bits: atomic[i64], mix: atomic.padded[atomic[i64]] }
 
 fn fresh(n: i64, k: i64) -> vec[i64] needs { alloc } {
     var v = vec.new[i64]()
@@ -40,10 +40,10 @@ fn deep(n: i64, x: i64, g: shared) needs { par } {
     }
 }
 fn nap(x: i64) needs { suspend, io.clock } { await clock.sleep(ms(x & 1)) }
-fn give(tx: sender[i64], x: i64) needs { suspend } {
+fn give(tx: channel.sender[i64], x: i64) needs { suspend } {
     with slot = await reserve(tx) catch _ { return } { put(move slot, x & 1023) }
 }
-fn gather(rx: receiver[i64], g: shared) needs { suspend, par } {
+fn gather(rx: channel.receiver[i64], g: shared) needs { suspend, par } {
     while true {
         match await recv(rx) { some(x) => { _ = add(g.sum, x) }, none => { break } }
     }
@@ -284,7 +284,7 @@ class Program:
         self.text = HEAD + "".join(steps) + f"""fn main() needs {{ par, alloc, suspend, io.term, io.clock }} {{
     let k = {k}
     let w = fresh({len(w)}, 5)
-    let g = shared(sum: atomic.new(0), most: atomic.new(0), bits: atomic.new(0), mix: padded(value: atomic.new(0)))
+    let g = shared(sum: atomic.new(0), most: atomic.new(0), bits: atomic.new(0), mix: atomic.padded(value: atomic.new(0)))
 {run}
 }}
 """

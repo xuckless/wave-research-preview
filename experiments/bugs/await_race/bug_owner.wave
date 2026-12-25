@@ -4,9 +4,9 @@
 import channel
 import term
 
-type request = enum { ask(sender[i64]), withdraw(i64) }
+type request = enum { ask(channel.sender[i64]), withdraw(i64) }
 
-fn bank(rx: receiver[request], start: i64) -> i64 needs { suspend } {
+fn bank(rx: channel.receiver[request], start: i64) -> i64 needs { suspend } {
     var balance = start
     while true {
         match await recv(rx) {
@@ -22,7 +22,7 @@ fn bank(rx: receiver[request], start: i64) -> i64 needs { suspend } {
     balance
 }
 
-fn client(tx: sender[request], amount: i64) fails closed needs { suspend, alloc } {
+fn client(tx: channel.sender[request], amount: i64) fails channel.closed needs { suspend, alloc } {
     let channel(reply_tx, reply_rx) = channel.new[i64](1)
     with slot = try await reserve(tx) { put(move slot, ask(move reply_tx)) }
     let seen = unwrap_or(await recv(reply_rx), 0)

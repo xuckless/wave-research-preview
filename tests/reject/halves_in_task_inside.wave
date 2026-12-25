@@ -1,6 +1,6 @@
 // E0704 the connection would end before the nursery does
 import net
-fn f(l: mut listener) fails net_err needs { suspend, io.net.listen, alloc } {
+fn f(l: mut net.listener) fails net_err needs { suspend, io.net.listen, alloc } {
     try await nursery n {
         var c = try await net.accept(mut l)
         defer await net.close(move c)

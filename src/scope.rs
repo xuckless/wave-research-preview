@@ -29,14 +29,10 @@ pub fn later(toks: &[Token]) -> Vec<Diag> {
     LATER.iter().filter_map(hit).collect()
 }
 
-/// Library types that are named without their module, and so do not show that its import is used.
-const TYPES_OF: &[(&str, &[&str])] = &[("fs", &["file", "temp_file", "fs_err", "entry_kind", "dir_entry"]), ("net", &["conn", "reading", "writing", "listener", "net_err"]), ("env", &["env_err"]), ("proc", &["proc_err"])];
-
 /// Imports that nothing in the file needs.
 pub fn unused(file: &File, toks: &[Token]) -> Vec<Diag> {
-    let types = |m: &str| TYPES_OF.iter().find(|t| t.0 == m).map_or(&[][..], |t| t.1);
     let used = |m: &str| toks.windows(3).any(|w| match &w[1].tok {
-        Tok::Name(n) => w[0].tok != Tok::Sym("import") && (n == m && w[2].tok == Tok::Sym(".") || types(m).contains(&n.as_str())),
+        Tok::Name(n) => w[0].tok != Tok::Sym("import") && (n == m && w[2].tok == Tok::Sym(".") || n.strip_suffix("_err") == Some(m)),
         // Text may call something between its braces.
         Tok::Str(s) => s.contains(&format!("{m}.")),
         Tok::Sym(_) | Tok::Raw(_) | Tok::Int(_) | Tok::Float(_) | Tok::Char(_) | Tok::Newline | Tok::End => false,

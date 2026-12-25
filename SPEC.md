@@ -409,7 +409,7 @@ A function type says what it `needs`, `needs {}` for nothing. Only the type of a
 
 A `linear` value must be consumed on every path, and so in every arm of an `if` or `match`. Files, sockets and transactions are linear.
 
-- A struct or enum that holds a linear value must be declared `linear` itself, so a new private field can never change what callers must do. A generic type is linear when its argument is, which the caller wrote: `option[file]`, `vec[file]`.
+- A struct or enum that holds a linear value must be declared `linear` itself, so a new private field can never change what callers must do. A generic type is linear when its argument is, which the caller wrote: `option[fs.file]`, `vec[fs.file]`.
 - Assigning over a linear value is an error.
 - `drain(move c, f)` empties a container of linear values, and `f` takes each by `move`. `f` may not fail, and the whole drain is shielded from cancellation.
 - Error types may not be linear, because a nursery keeps one of several errors.
@@ -432,7 +432,7 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 
 A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
 
-What is already open is a permission in itself. Whoever is given a `file`, a `temp_file` or a `conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size` and `list`.
+What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size` and `list`.
 
 ### Rules
 
@@ -534,12 +534,12 @@ A trap records the check, its operand values, the location and every task's stat
 Concurrency is stackless tasks inside nurseries. Every pause is written `await`, and each task is a state machine whose size is known at compile time.
 
 ```lang
-fn fetch(c: mut conn, path: str) -> string fails net_err needs { suspend, alloc } {
+fn fetch(c: mut net.conn, path: str) -> string fails net_err needs { suspend, alloc } {
     try await send_line(mut c, path)
     try await read_all(mut c, 1 << 20)
 }
 
-fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
+fn fetch_both(a: mut net.conn, b: mut net.conn, left: mut string, right: mut string)
     fails net_err | timed_out
     needs { suspend, io.clock, alloc }
 {
@@ -631,7 +631,7 @@ The body may read anything outside it and mutate only its own item. The item seq
 
 - **What it goes over.** A range, `vec`, `slice`, `array`, `buf`, `map`, or `chunks`. What gives one item after the other, such as `words` or an `iter fn`, is collected first.
 - **What the body may need.** `alloc`, `par`, `io.term` and `io.clock`, and the methods and functions whose types say that they need no more. Not `suspend`, `ffi` or an effect that a caller brings in. It takes nothing along, so it cannot move a value from outside either.
-- **What it shares.** `atomic`, `signal.notify`, `offer`, and copies of a `sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
+- **What it shares.** `atomic`, `signal.notify`, `offer`, and copies of a `channel.sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
 - **Order.** Items begin in order, in runs of neighbours. A thread takes the next run when it has done its last one, and a run gets longer while its items are short. So item 9 may begin before item 2 has, on another thread. Nothing in a plain body can wait for another item.
 - **Failures.** When several items fail, the function fails with the error of the first of them in the list. All items before that one have run, so it is the same error every time. Some after it may have run too.
 - **Traps.** The first trap in time ends the program, and nothing of a second one is printed. Which it is, when several items trap or when one fails and one traps, may change from run to run.
@@ -643,8 +643,8 @@ The body may read anything outside it and mutate only its own item. The item seq
 A `par for` whose body waits is written `await par for`, and needs `suspend` and `alloc` as well as `par`: like a nursery that grows, it has frames for the items under way.
 
 ```lang
-fn hits(paths: slice[string], word: str, out: sender[string])
-    fails fs_err | closed
+fn hits(paths: slice[string], word: str, out: channel.sender[string])
+    fails fs_err | channel.closed
     needs { suspend, par, io.fs.read, alloc }
 {
     await par for path in paths {
@@ -690,7 +690,7 @@ Only these can change through a read reference.
 
 | Type | Use | Needs |
 |---|---|---|
-| `sender[t]`, `receiver[t]` | Bounded channel; each end is a value that can be moved to a task or isolate | `suspend`; `offer` needs only `par` |
+| `channel.sender[t]`, `channel.receiver[t]` | Bounded channel; each end is a value that can be moved to a task or isolate | `suspend`; `offer` needs only `par` |
 | `mutex[t]` | `with mut g = lock(m) { }` | `lock` |
 | `atomic[t]` | Counters, flags and small state machines | `par` |
 | `signal` | `notify` it, `await wait` for it | `suspend` to wait; `notify` needs nothing |
@@ -698,7 +698,7 @@ Only these can change through a read reference.
 - `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender. Receivers and signals cannot be copied.
 - `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`. `recv` only reads the receiver, so several tasks may take from one channel, and each item goes to one of them.
 - A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
-- `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
+- `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `channel.closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
 - Inside a `lock` block, `await`, `yield` and any call that needs `lock` are errors. So is a call to a function value or interface method whose effects are not spelled out, because it might do either. `with mut a, mut b = lock(m1, m2) { }` takes several in one global order, and traps if two are the same mutex. Mutexes therefore cannot deadlock.
 
 ### Atomics
@@ -707,7 +707,7 @@ Only these can change through a read reference.
 
 - **One memory order.** Every atomic operation is sequentially consistent. There is no `relaxed` or `acquire` to choose. Ordinary data cannot race, so every real run matches some interleaving of whole steps, and the simulated runtime can switch between the items of a `par for` at each atomic to search for bad ones. Weaker orders would break that, so only the runtime uses them. The price is an uncontended add at 3.8 ns where a relaxed one takes 2.0 ns; loads and stores measured the same.
 - **Only what the chip can do.** An atomic the target cannot perform without a hidden lock is a compile error. Small microcontrollers have no `cas`.
-- **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. It is a struct with one field: `padded(value: atomic.new(0))`, and `add(hits.value, 1)`. `facts` warns about a list of unpadded atomics that the body of a `par for` uses.
+- **Padding is explicit.** `atomic.padded[atomic[u64]]` keeps two counters off one cache line. It is a struct with one field: `atomic.padded(value: atomic.new(0))`, and `add(hits.value, 1)`. `facts` warns about a list of unpadded atomics that the body of a `par for` uses.
 - **No spinning.** Wait with a `signal` or a channel. A `while` that only re-reads an atomic is an error, since it can hang its thread. So is one that repeats a `store`, `swap`, `max`, `bit_or`, `bit_and` or `cas` with the same values, which is a lock made by hand. A `cas` that tries again with what it has just read is fine, and so is a loop that counts its rounds.
 
 | Apple M2 Pro | Cost of one add |
@@ -980,11 +980,11 @@ extern fn on_hit(ui: mut layout, x: f64, y: f64) -> i32 needs {} else -1 {
     find_box(ui.boxes, x, y)
 }
 
-extern fn on_key(out: sender[key_event], e: key_event) needs { par } else {} {
+extern fn on_key(out: channel.sender[key_event], e: key_event) needs { par } else {} {
     _ = offer(out, e)
 }
 
-extern "c" fn win_on_hit[s](w: cptr[window], f: fnptr(hook_id[s], f64, f64) -> i32, ctx: hook_id[s]) needs { ffi }
+extern "c" fn win_on_hit[s](w: cptr[window], f: fnptr(hook.id[s], f64, f64) -> i32, ctx: hook.id[s]) needs { ffi }
 
 fn attach(w: cptr[window], ui: move layout) -> hook[layout] needs { alloc, ffi } {
     let h = hook.new(move ui, on_hit)
@@ -1000,7 +1000,7 @@ The hook owns the state. The first parameter of the handler is that state, and i
 | Handler takes its state | Runs | Use it for |
 |---|---|---|
 | `mut` | Alone. If the state is in use, on another thread or further up the same stack, C gets the `else` value at once | Questions C needs answered now: hit tests, menu checks, filling an audio buffer |
-| By read | Together with other reads, on any thread | Events. The state is a `sender`, and the event becomes data for the program's own loop |
+| By read | Together with other reads, on any thread | Events. The state is a `channel.sender`, and the event becomes data for the program's own loop |
 
 - **`else` is required.** It is what C gets when the hook is closed or its state is in use. Nothing waits, so nothing can deadlock.
 - **The program reaches the state** with `with mut ui = hook.state(h) { … } else { … }`. While that block runs, a `mut` handler answers with its `else` value.
@@ -1008,7 +1008,7 @@ The hook owns the state. The first parameter of the handler is that state, and i
 - **Numbers are not reused.** Each holds a slot and a generation. The table of slots is never returned to the system, so an old number reads a valid slot, finds a newer generation and is refused.
 - **Types.** `s` ties the function to the state in the extern's signature, so a handler cannot be registered with another handler's state. This is the only type parameter an extern may have.
 - **What the state may be.** Anything another thread could be given: no references, no linear values. A handler captures nothing, may not `suspend`, and touches only its state and arguments. A buffer that C passes in is a `slice` that lasts for the call.
-- **Lost events.** An event that arrives while a `mut` state is in use is dropped. So `check` warns about a `mut` handler with no result, and suggests a `sender`. `offer` never waits, and returns false when the channel is full.
+- **Lost events.** An event that arrives while a `mut` state is in use is dropped. So `check` warns about a `mut` handler with no result, and suggests a `channel.sender`. `offer` never waits, and returns false when the channel is full.
 - **When an isolate ends,** its hooks are closed first, and its heap is freed after the last callback has left.
 - **Cost.** About 10 ns a call, for one atomic step on entry and one on exit.
 - **Left to the binding.** An API with no context argument, an Objective-C delegate or a block needs a small C file that stores the number. The `core` profile has no hooks, since interrupts do that job.
@@ -1247,7 +1247,7 @@ mtype    = [ "mut" | "move" ] type
 path     = name { "." name }
 
 block    = "{" { stmt } "}"                      (* a final expression is the value *)
-stmt     = ( "let" | "var" ) name ( [ ":" type ] | "(" name { "," name } ")" ) "=" expr
+stmt     = ( "let" | "var" ) ( name [ ":" type ] | path "(" name { "," name } ")" ) "=" expr
          | "_" "=" expr
          | ( "defer" | "errdefer" ) stmt
          | leave | "yield" [ "mut" ] expr | "assert" expr
@@ -1323,7 +1323,7 @@ const usage: str = r##"usage: raw FILE
 | `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
-| `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
+| `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
@@ -1334,7 +1334,7 @@ const usage: str = r##"usage: raw FILE
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
-**Types of a module.** A type of the library is written with its module, such as `clock.duration` or `rand.repeatable`, so a program may have a type `repeatable` of its own. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module. The types of `fs`, `net`, `channel`, `signal` and `atomic`, and what is called `…_err`, have no module in front.
+**Types of a module.** A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one that ends in `_err`, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
 
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
@@ -1381,7 +1381,7 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 - A name without a `/` is looked for in our own PATH, whatever `env` says. A part of PATH that is empty or does not begin with `/` is passed over, since it would mean the folder one happens to be in. A name with a `/` counts from our own folder and not from `dir`.
 - A child gets the three streams and nothing else that this program has open, no signal is blocked, and it takes a broken pipe and the end of its own children as any program does. This needs macOS or glibc 2.34, and `build` says so elsewhere.
 - `bad_text` is what no system can pass on: a zero byte, or a variable whose name is empty or has a `=`. Fields can be changed until the start, so nothing is said before.
-- One task at a time uses a child. Items of an `await par for` may start their own on any thread, but not share one from outside (`E0710`). A child goes to another thread as a `conn` does: moved through a channel, while nobody waits for it.
+- One task at a time uses a child. Items of an `await par for` may start their own on any thread, but not share one from outside (`E0710`). A child goes to another thread as a `net.conn` does: moved through a channel, while nobody waits for it.
 - `exhausted` says that the system had no room for one more program or for the files it takes: up to seven while it starts and four while it runs, and on Linux one more. The program has not begun, so one can wait and try again. Only on Linux, if another thread takes the last file at that very moment, may it have begun and been killed at once.
 - **In a `test`** no program starts. Its block says what one would do: `proc.pretend(c, sec(5), proc.finished(ending: exited(2), out: …, error: …))`. It goes for a command that is equal in every field. The last one said counts, and any other command is `not_found`. The outputs are there at once and the end comes after that time, which passes only while everybody waits. A seed cuts up what `read` gives. Only the block of a `test` calls it (`E0616`).
 - `wave run --seed` traps when a program is to be started, since nothing could make that do the same again.
@@ -1402,20 +1402,20 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 
 **Connections.** What `net` opens is used and closed as a file is.
 
-- `listen` gives a `listener`, `accept` and `connect` give a `conn`. Both are linear, and `close` takes either.
+- `listen` gives a `net.listener`, `accept` and `connect` give a `net.conn`. Both are linear, and `close` takes either.
 - An address is a host and a port, such as `example.com:443`, `127.0.0.1:80` or `[::1]:80`. The addresses of a name are tried in turn. A listener on port 0 gets a free port, which `port` tells.
 - `read` waits for the first bytes, and gives what there is, up to the number asked for. Nothing means that the other end sends no more; one can still write then. Asking for less than one byte traps.
 - `read_all(mut c, limit)` gives all that the other end sends as text, if that is at most `limit` bytes. One byte more, and it fails with `too_much`. Whoever sends may be a stranger, so the limit has to be written, and the library never reads more than one byte past it. A limit below zero traps. `fs.read_all` has none, because files are the user's own and `fs.size` tells the length before.
 - `write` ends when the system has taken all of it, which does not say that it arrived. Small messages are not held back to be sent together.
-- A `conn` has two halves: `c.incoming`, a `reading`, and `c.outgoing`, a `writing`. `read` and `read_all` take the whole or its `incoming`, `write` and `finish` the whole or its `outgoing`, and `close` only the whole.
+- A `net.conn` has two halves: `c.incoming`, a `net.reading`, and `c.outgoing`, a `net.writing`. `read` and `read_all` take the whole or its `incoming`, `write` and `finish` the whole or its `outgoing`, and `close` only the whole.
 - Each operation asks for what it uses with `mut`. So one task at a time uses a half, and two tasks can use the two halves at once, as below. Nobody closes a connection, or a listener, while another task waits on it.
-- A half stays where it is. Only `net` makes a `conn`, and nobody takes one apart, so its halves have one owner and end together.
+- A half stays where it is. Only `net` makes a `net.conn`, and nobody takes one apart, so its halves have one owner and end together.
 - `finish` says that nothing more is sent, and one can still read. The other end reads what is left, and then nothing. A `write` after it is `disconnected`, even one of no bytes. To finish again changes nothing and is no failure. The connection still has to be closed.
 - Cancelling loses nothing in silence. A `read`, `accept` or `connect` that happened at that very moment gives its result, and the task ends at its next wait. Otherwise nothing was read and nothing is open. What a cancelled `read_all` had read is gone, and so it is after `too_much`: the `limit` and one byte. In both cases one can still read what comes after that, and write.
 - After a cancelled `write` a part may have been sent, and whatever came next would be read as the rest of it. So then each later `write` and `finish` is `disconnected`, while one can still read. If nothing had been sent, the half is as good as before. The next `write` tells which it was. A `write` that failed after a part is no different.
 
 ```lang
-fn relay(r: mut reading, w: mut writing, out: receiver[string], into: sender[vec[u8]])
+fn relay(r: mut net.reading, w: mut net.writing, out: channel.receiver[string], into: channel.sender[vec[u8]])
     fails net_err
     needs { suspend, par, alloc }
 {
@@ -1843,7 +1843,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
 | Does a nursery need a way to end its tasks that is no failure? | Count the errors that the HTTP server of 0.3 declares only for that |
 | Should a whole nursery be able to move to a core that has nothing to do? It could help where connections live long and grow busy later. It would have to share nothing with what is outside, and that would have to be checked | Only if a real server, with one isolate for each core and new connections given to the least busy one, still leaves cores idle while others are full |
-| Should a program be able to talk with a child, and not only give it all its input at the start? Two tasks would need two halves of it, as with a `conn`, and a program that writes before it reads can lock up both | Only if a real program needs it, such as one that drives a debugger. A socket does it until then |
+| Should a program be able to talk with a child, and not only give it all its input at the start? Two tasks would need two halves of it, as with a `net.conn`, and a program that writes before it reads can lock up both | Only if a real program needs it, such as one that drives a debugger. A socket does it until then |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### The evaluation that could kill it

@@ -1,5 +1,5 @@
 // E0201 the slot is released before the task may use it
-fn f(tx: sender[i64]) fails closed needs { suspend, alloc } {
+fn f(tx: channel.sender[i64]) fails channel.closed needs { suspend, alloc } {
     try await nursery n {
         with slot = try await reserve(tx) { spawn(n, fn[move slot]() { put(move slot, 1) }) }
     }

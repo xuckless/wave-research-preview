@@ -3,12 +3,12 @@ import channel
 import clock
 
 type tok = linear struct { n: i64 }
-type both = struct { tx: sender[i64], n: i64 }
+type both = struct { tx: channel.sender[i64], n: i64 }
 
-fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+fn say(log: channel.sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
 
 // All that was said, in order.
-fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+fn told(log: move channel.sender[string], seen: move channel.receiver[string]) -> string needs { suspend, alloc } {
     _ = move log
     var out = ""
     while true {
@@ -66,12 +66,12 @@ test "a slot keeps its room, and gives it back" {
     assert (await told(move log, move seen)) == "unused free some(2) "
 }
 
-fn kept(tx: move sender[i64]) needs { suspend, io.clock } {
+fn kept(tx: move channel.sender[i64]) needs { suspend, io.clock } {
     await clock.sleep(ms(2))
     _ = offer_one(tx)
 }
 
-fn offer_one(_tx: sender[i64]) -> bool needs {} { true }
+fn offer_one(_tx: channel.sender[i64]) -> bool needs {} { true }
 
 // A sender ends with whatever has it: a function, a block, a struct, a vec, or an item nobody took.
 test "the last sender" {
@@ -94,7 +94,7 @@ test "the last sender" {
                     await clock.sleep(ms(len(v)))
                 },
                 3 => {
-                    let channel(a, b) = channel.new[sender[i64]](1)
+                    let channel(a, b) = channel.new[channel.sender[i64]](1)
                     with slot = await reserve(a) catch e { return } { put(move slot, move tx) }
                     await clock.sleep(ms(1))
                     say(log, "b ")
@@ -120,12 +120,12 @@ test "the last sender" {
     assert (await told(move log, move seen)) == "0none 1none 2none b 3none 4none late true 5some(4) late "
 }
 
-fn channel_of() -> sender[i64] needs { alloc } {
+fn channel_of() -> channel.sender[i64] needs { alloc } {
     let channel(tx, _rx) = channel.new[i64](1)
     tx
 }
 
-fn send(tx: sender[i64], x: i64) fails closed needs { suspend } {
+fn send(tx: channel.sender[i64], x: i64) fails channel.closed needs { suspend } {
     with slot = try await reserve(tx) { put(move slot, x) }
 }
 

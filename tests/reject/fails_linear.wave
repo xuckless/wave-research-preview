@@ -1,2 +1,2 @@
 // E0401 an error may be dropped
-fn f() fails file needs {} { }
+fn f() fails fs.file needs {} { }

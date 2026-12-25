@@ -1,5 +1,5 @@
 // E0117 only net makes a connection of two halves, or two halves of one
 import net
-fn f(c: move conn) needs { suspend } {
+fn f(c: move net.conn) needs { suspend } {
     let conn(incoming, outgoing) = move c
 }

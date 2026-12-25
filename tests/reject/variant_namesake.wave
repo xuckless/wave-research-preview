@@ -1,7 +1,7 @@
 // E0105 what may fail decides whose variant this is, and a type of the program has one of the same name
 import net
 type bad = enum { refused(string), other }
-fn f(l: mut listener) fails net_err needs { suspend, io, alloc } {
+fn f(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
     let c = try await net.accept(mut l)
     await net.close(move c)
     fail refused("too many")

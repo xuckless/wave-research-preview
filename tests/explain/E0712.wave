@@ -1,7 +1,7 @@
 // The body computes, and what it found is sent after the loop. The type of `f` says that it needs nothing.
 import channel
 
-fn send_all(v: mut slice[i64], f: fn(i64) -> i64 needs {}, out: sender[i64]) needs { par, suspend } {
+fn send_all(v: mut slice[i64], f: fn(i64) -> i64 needs {}, out: channel.sender[i64]) needs { par, suspend } {
     par for mut x in v { x = f(x) }
     for x in v {
         with slot = await reserve(out) catch _ { return } { put(move slot, x) }

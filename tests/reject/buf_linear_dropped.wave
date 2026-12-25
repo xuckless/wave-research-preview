@@ -1,3 +1,3 @@
 // E0402 what a buf holds must be used up too
 import fs
-fn f() needs { alloc } { let b = buf.new[file](2) }
+fn f() needs { alloc } { let b = buf.new[fs.file](2) }

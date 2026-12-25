@@ -7,7 +7,7 @@ import term
 type seen = struct { late: atomic[i64], whole: atomic[i64], cut: atomic[i64] }
 
 // It never ends, so this read takes as long as the memory does.
-fn read_much(f: mut file, them: seen) fails fs_err needs { suspend, par, alloc } {
+fn read_much(f: mut fs.file, them: seen) fails fs_err needs { suspend, par, alloc } {
     let got = try await fs.read(mut f, 1 << 25)
     if len(got) == 1 << 25 and count(got, 0) == len(got) { _ = add(them.whole, 1) }
 }

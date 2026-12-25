@@ -1,2 +1,2 @@
 // E0406 the type hides that it must be closed
-type log = struct { out: file, lines: i64 }
+type log = struct { out: fs.file, lines: i64 }

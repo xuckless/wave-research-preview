@@ -48,7 +48,7 @@ test "to and fro" {
 
 test "files have such names" {
     assert await save("d/\u{0}ff") and await read("d/\u{0}ff") == "kept" and await read_under("d", "\u{0}ff") == "kept"
-    let found = await fs.list("d") catch e { vec.new[dir_entry]() }
+    let found = await fs.list("d") catch e { vec.new[fs.dir_entry]() }
     assert len(found) == 1 and found[0].name == "\u{0}ff"
 }
 

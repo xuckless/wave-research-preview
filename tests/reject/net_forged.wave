@@ -1,2 +1,2 @@
 // E0117 only `net` makes a connection, so that having one shows that it may be used
-fn f(n: i64) -> conn needs {} { conn(fd: n) }
+fn f(n: i64) -> net.conn needs {} { net.conn(fd: n) }

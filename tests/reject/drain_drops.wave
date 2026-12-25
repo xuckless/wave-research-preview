@@ -1,3 +1,3 @@
 // E0402 the closure must use each one up
 import fs
-fn f(v: move vec[file]) needs {} { drain(move v, fn(f: move file) { }) }
+fn f(v: move vec[fs.file]) needs {} { drain(move v, fn(f: move fs.file) { }) }

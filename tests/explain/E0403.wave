@@ -1,5 +1,5 @@
 import fs
-fn f(a: move file, b: move file) needs { suspend } {
+fn f(a: move fs.file, b: move fs.file) needs { suspend } {
     defer await fs.close(move b)
     await fs.close(move a)
 }

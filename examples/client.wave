@@ -51,7 +51,7 @@ pub fn main(args: vec[string])
 }
 
 // A server for one visitor. It reads the request up to its empty line, says `reply`, and gives what it was asked.
-fn answer_once(server: mut listener, reply: str) -> string fails net_err needs { suspend, io.net.listen, alloc } {
+fn answer_once(server: mut net.listener, reply: str) -> string fails net_err needs { suspend, io.net.listen, alloc } {
     var c = try await net.accept(mut server)
     defer await net.close(move c)
     var request: vec[u8] = vec.new()

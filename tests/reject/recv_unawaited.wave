@@ -1,2 +1,2 @@
 // E0701 there may be nothing yet
-fn f(rx: receiver[i64]) needs { suspend } { _ = recv(rx) }
+fn f(rx: channel.receiver[i64]) needs { suspend } { _ = recv(rx) }

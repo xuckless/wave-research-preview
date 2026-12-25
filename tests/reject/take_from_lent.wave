@@ -1,4 +1,4 @@
 // E0212 a call that lends does not give the file away, so it cannot be closed twice
 import fs
-fn first(v: vec[file]) -> file from v needs {} { v[0] }
-fn f(v: vec[file]) needs { suspend } { await fs.close(first(v)) }
+fn first(v: vec[fs.file]) -> fs.file from v needs {} { v[0] }
+fn f(v: vec[fs.file]) needs { suspend } { await fs.close(first(v)) }

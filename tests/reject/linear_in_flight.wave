@@ -2,5 +2,5 @@
 import fs
 type e = enum { no }
 fn g() -> i64 fails e needs {} { fail no }
-fn h(a: move file, n: i64) needs { suspend } { await fs.close(move a) }
-fn f(a: move file) fails e needs { suspend } { await h(move a, try g()) }
+fn h(a: move fs.file, n: i64) needs { suspend } { await fs.close(move a) }
+fn f(a: move fs.file) fails e needs { suspend } { await h(move a, try g()) }

@@ -1,2 +1,2 @@
 // E0203 unwrap_or might drop the file
-fn f(a: move option[file], b: move file) -> file needs {} { unwrap_or(move a, move b) }
+fn f(a: move option[fs.file], b: move fs.file) -> fs.file needs {} { unwrap_or(move a, move b) }

@@ -1,4 +1,4 @@
 // E0402 the task has the file now, and never closes it
-fn f(a: move file) needs { suspend, alloc } {
+fn f(a: move fs.file) needs { suspend, alloc } {
     await nursery n { spawn(n, fn[move a]() { }) }
 }

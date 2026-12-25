@@ -1,9 +1,9 @@
 // E0312 whoever has a whole connection has both its halves
 import net
-fn both(c: mut conn, w: mut writing) fails net_err needs { suspend, alloc } {
+fn both(c: mut net.conn, w: mut net.writing) fails net_err needs { suspend, alloc } {
     try await nursery n {
         spawn(n, fn[mut c] { try await net.write(mut c, bytes("x")) })
         spawn(n, fn[mut w] { try await net.write(mut w, bytes("y")) })
     }
 }
-fn f(c: mut conn) fails net_err needs { suspend, alloc } { try await both(mut c, mut c.outgoing) }
+fn f(c: mut net.conn) fails net_err needs { suspend, alloc } { try await both(mut c, mut c.outgoing) }

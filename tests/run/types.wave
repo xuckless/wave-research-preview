@@ -4,7 +4,7 @@ type table[k, v] = struct { rows: vec[row[k, v]], count: i64 }
 type row[k, v] = struct { pub key: k, value: v }
 type spot = copy struct { x: f64, y: f64 } derives show
 type key = id
-type held = linear struct { source: file, by: option[key] }
+type held = linear struct { source: fs.file, by: option[key] }
 
 fn given_up[e](x: move e) fails e needs {} { fail x }
 fn tried_with[e](f: fn(i64) fails e) fails e needs { f } { try f(1) }

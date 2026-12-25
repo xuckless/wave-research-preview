@@ -89,19 +89,19 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("str", 0, Builtin::Is(Class::View)),
     ("slice", 1, Builtin::Is(Class::View)),
     ("items", 1, Builtin::Is(Class::View)),
-    ("two", 1, Builtin::Is(Class::View)),
-    ("view", 1, Builtin::Is(Class::View)),
+    ("slice.two", 1, Builtin::Is(Class::View)),
+    ("map.view", 1, Builtin::Is(Class::View)),
     ("atomic", 1, Builtin::Is(Class::Owned)),
     ("signal", 0, Builtin::Is(Class::Owned)),
     // The library's `channel` holds one of each. What is still in a channel belongs to its receiver.
-    ("sender", 1, Builtin::Is(Class::Owned)),
-    ("receiver", 1, Builtin::Holds(Class::Owned)),
+    ("channel.sender", 1, Builtin::Is(Class::Owned)),
+    ("channel.receiver", 1, Builtin::Holds(Class::Owned)),
     // The room that `reserve` lends for one item. It may be given away, and not kept.
     ("channel.slot", 1, Builtin::Is(Class::View)),
     ("clock.duration", 0, Builtin::Is(Class::Copy)),
     ("mutex", 1, Builtin::Later),
     ("hook", 1, Builtin::Later),
-    ("hook_id", 1, Builtin::Later),
+    ("hook.id", 1, Builtin::Later),
     // A number of C, whose range is in `INTS`.
     ("c_char", 0, Builtin::Is(Class::Copy)),
     ("c_short", 0, Builtin::Is(Class::Copy)),
@@ -118,7 +118,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 
 /// What can change through a read reference, whether `copy` makes another one of it, and whether it needs the runtime of
 /// tasks.
-const SHARED: &[(&str, bool, bool)] = &[("sender", true, true), ("receiver", false, true), ("signal", false, true), ("atomic", false, false)];
+const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false)];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
 const OPENED: &[(&str, &str)] = &[("channel", "reserve")];
@@ -154,12 +154,12 @@ const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
 const OPENED_BY: &[(&str, &[&str], &str)] = &[
-    ("net.socket", &["conn", "listener"], "only a whole `conn` or a `listener` has it"),
-    ("net.reads", &["conn", "reading"], "only a `conn` and its `incoming` have it"),
-    ("net.writes", &["conn", "writing"], "only a `conn` and its `outgoing` have it"),
+    ("net.socket", &["net.conn", "net.listener"], "only a whole `net.conn` or a `net.listener` has it"),
+    ("net.reads", &["net.conn", "net.reading"], "only a `net.conn` and its `incoming` have it"),
+    ("net.writes", &["net.conn", "net.writing"], "only a `net.conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net"), ("rand.repeatable", "rand"), ("proc.command", "proc"), ("proc.child", "proc")];
+const SEALED: &[&str] = &["fs.file", "fs.temp_file", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "proc.command", "proc.child"];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -404,10 +404,16 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
 }
 
 impl World {
+    /// The module that a type of the library shows in its name.
+    fn module_of(&self, name: &str) -> Option<&String> {
+        self.modules.iter().find(|m| [Some(name), name.strip_suffix("_err"), name.split_once('.').map(|n| n.0)].contains(&Some(m)))
+    }
+
     /// The one type with a module in front that `fits`, by its module, its own name and what it is. Where two do, nobody can
     /// say which is meant.
-    pub fn one_of_a_module(&self, fits: impl Fn(&str, &str, &TypeInfo) -> bool) -> Option<&String> {
-        let mut all = self.types.iter().filter(|(name, t)| name.split_once('.').is_some_and(|(module, own)| fits(module, own, t))).map(|(name, _)| name);
+    pub fn one_of_a_module(&self, fits: impl Fn(&str, &str) -> bool) -> Option<&str> {
+        let names = self.types.keys().map(String::as_str).chain(BUILTIN.iter().map(|b| b.0));
+        let mut all = names.filter(|name| name.split_once('.').is_some_and(|(module, own)| fits(module, own)));
         all.next().filter(|_| all.next().is_none())
     }
 
@@ -455,7 +461,12 @@ impl World {
         let defs: Vec<&TypeDef> = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None }).collect();
         // The library is declared first, so what is there already is its own.
         for t in defs.iter().filter(|t| BUILTIN.iter().any(|b| b.0 == t.name.text) || self.types.contains_key(&t.name.text)) {
-            diags.push(Diag::new("E0102", t.name.at, format!("`{}` is a type of the library", t.name.text)));
+            let name = &t.name.text;
+            let whose = match self.module_of(name) {
+                Some(module) => format!("the library's module `{module}`"),
+                None => "the language".into(),
+            };
+            diags.push(Diag::new("E0102", t.name.at, format!("`{name}` is a type of {whose}")));
         }
         for t in &defs {
             let derives = t.derives.iter().map(|d| d.text.clone()).collect();
@@ -560,8 +571,8 @@ impl World {
     /// The class inside a generic body, where a parameter with the bound `any` may turn out linear.
     pub fn class_in(&self, ty: &Ty, generics: &[Generic]) -> Class {
         let any = generics.iter().filter(|g| g.bounds.iter().any(|b| b.text() == "any"));
-        // `file` stands in for the worst such type.
-        self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("file"))).collect()))
+        // `fs.file` stands in for the worst such type.
+        self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("fs.file"))).collect()))
     }
 
     /// The rows of `SHARED` for what is in `ty`.
@@ -648,7 +659,7 @@ impl World {
 
     /// The module that alone can make and take apart a `ty`.
     pub fn sealed(&self, ty: &Ty) -> Option<&'static str> {
-        SEALED.iter().find(|s| ty.is(s.0)).map(|s| s.1)
+        SEALED.iter().find(|s| ty.is(s)).map(|s| s.split_once('.').unwrap().0)
     }
 
     /// Whether `ty` has a type in C where it `meets` it.
@@ -768,9 +779,8 @@ impl World {
                     let word = Span { end: t.at.start + name.len(), ..t.at };
                     let mut d = Diag::new("E0101", word, format!("there is no type `{name}`"));
                     d.habit(&name);
-                    // It may also be one of the program that was forgotten, so this is no mechanical fix.
-                    if let Some(whole) = self.one_of_a_module(|_, own, _| own == name) {
-                        d.put(t.at, whole.strip_suffix(name.as_str()).unwrap(), format!("the library has `{whole}`"));
+                    if let Some(whole) = self.one_of_a_module(|_, own| own == name) {
+                        d.fix(Fixer::Mechanical, format!("the library has `{whole}`"), vec![Edit::before(t.at, whole.strip_suffix(name.as_str()).unwrap())]);
                     }
                     diags.push(d);
                     return Ty::Never;
@@ -779,7 +789,7 @@ impl World {
                     diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
                     return Ty::Never;
                 }
-                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "two", "view"].contains(&name.as_str())) {
+                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str())) {
                     diags.push(Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument")));
                 }
                 if let Some(a) = args.first().filter(|a| name == "atomic" && !self.meets(a, "atomic.value", generics)) {
@@ -1274,15 +1284,15 @@ impl Ty {
         }
     }
 
-    /// Replaces type parameters. `view[string]` becomes `str`, and `view` of anything else that thing.
+    /// Replaces type parameters. `map.view[string]` becomes `str`, and `map.view` of anything else that thing.
     pub fn with(&self, map: &HashMap<String, Ty>) -> Ty {
         match self {
             Ty::Param(p) => map.get(p).cloned().unwrap_or_else(|| self.clone()),
             Ty::Named(n, args) => {
                 let args: Vec<Ty> = args.iter().map(|a| a.with(map)).collect();
                 match (n.as_str(), args.first()) {
-                    ("view", Some(Ty::Named(s, _))) if s == "string" => Ty::named("str"),
-                    ("view", Some(Ty::Named(..))) => args[0].clone(),
+                    ("map.view", Some(Ty::Named(s, _))) if s == "string" => Ty::named("str"),
+                    ("map.view", Some(Ty::Named(..))) => args[0].clone(),
                     _ => Ty::Named(n.clone(), args),
                 }
             }
@@ -1320,4 +1330,24 @@ pub fn covers(have: &str, need: &str) -> bool {
 
 fn path_type(p: &Path) -> Type {
     Type { at: p.at, kind: TypeKind::Path(p.parts.clone(), Vec::new()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What belongs to the language. Any other type would take a word from programs, so it stands behind its module.
+    const LANGUAGE: &[&str] = &[
+        "bool", "unit", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "result", "box", "dyn", "handle", "timed_out", "cptr", "cstr",
+        "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong",
+    ];
+
+    #[test]
+    fn types_of_the_library_show_their_module() {
+        let (file, _) = crate::parse::parse("").unwrap();
+        let (w, _) = collect(&file);
+        let built_in = BUILTIN.iter().filter(|b| !matches!(b.2, Builtin::Later)).map(|b| b.0);
+        let bare: Vec<&str> = w.types.keys().map(String::as_str).chain(built_in).filter(|n| !LANGUAGE.contains(n) && w.module_of(n).is_none()).collect();
+        assert!(bare.is_empty(), "in no module: {bare:?}");
+    }
 }

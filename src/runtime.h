@@ -1269,7 +1269,7 @@ static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code 
 /// A file that is read. `next` was read ahead, and `at` bytes of it were given out. `fd` is open as long as there may be `more`.
 typedef struct { string next; int64_t at; int fd; bool more; } wave_source;
 
-/// The variants of `entry_kind` in `std.wave`, in order.
+/// The variants of `fs.entry_kind` in `std.wave`, in order.
 enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
 typedef struct { string name; uint8_t kind; } wave_name;
 typedef struct { wave_name *data; int64_t len, cap; } wave_names;

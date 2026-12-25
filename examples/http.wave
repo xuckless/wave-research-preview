@@ -236,14 +236,14 @@ type inbox = struct { data: vec[u8], at: i64 }
 fn waiting(b: inbox) -> i64 needs {} { len(b.data) - b.at }
 
 // Waits for more. False when the client sends nothing any more.
-fn more(c: mut conn, b: mut inbox) -> bool fails net_err needs { suspend, alloc } {
+fn more(c: mut net.conn, b: mut inbox) -> bool fails net_err needs { suspend, alloc } {
     let new = try await net.read(mut c, 16384)
     append(mut b.data, new)
     len(new) > 0
 }
 
 // The next line, without its end. `why` is what is wrong with one that is too long.
-fn read_line(c: mut conn, b: mut inbox, why: status) -> string fails net_err | refusal needs { suspend, alloc } {
+fn read_line(c: mut net.conn, b: mut inbox, why: status) -> string fails net_err | refusal needs { suspend, alloc } {
     var i = b.at
     while true {
         while i < len(b.data) {
@@ -275,7 +275,7 @@ fn line_of(data: slice[u8]) -> string fails refusal needs { alloc }
     }
 }
 
-fn read_headers(c: mut conn, b: mut inbox) -> vec[header] fails net_err | refusal needs { suspend, alloc } {
+fn read_headers(c: mut net.conn, b: mut inbox) -> vec[header] fails net_err | refusal needs { suspend, alloc } {
     var headers: vec[header] = vec.new()
     var size = 0
     while true {
@@ -288,7 +288,7 @@ fn read_headers(c: mut conn, b: mut inbox) -> vec[header] fails net_err | refusa
 }
 
 // The next request, or nothing when the client has no more.
-fn read_request(c: mut conn, b: mut inbox) -> option[request] fails net_err | refusal needs { suspend, alloc } {
+fn read_request(c: mut net.conn, b: mut inbox) -> option[request] fails net_err | refusal needs { suspend, alloc } {
     if waiting(b) == 0 and not try await more(mut c, mut b) { return none }
     var line = try await read_line(mut c, mut b, line_too_long)
     // Some clients end a body with one line end too many.
@@ -309,13 +309,13 @@ fn read_request(c: mut conn, b: mut inbox) -> option[request] fails net_err | re
 
 // ---- Connections
 
-fn send(c: mut conn, data: slice[u8]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+fn send(c: mut net.conn, data: slice[u8]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     try await nursery n within ms(patience) { try await net.write(mut c, data) }
 }
 
 // Closing a connection with something unread in it can destroy a reply on its way. So one that was refused hears that
 // nothing more comes, and gets some time to read that and to leave by itself.
-fn let_go(c: mut conn) needs { suspend, io.clock, alloc } {
+fn let_go(c: mut net.conn) needs { suspend, io.clock, alloc } {
     await nursery n within ms(goodbye) {
         try await net.finish(mut c)
         while len(try await net.read(mut c, 16384)) > 0 { }
@@ -323,7 +323,7 @@ fn let_go(c: mut conn) needs { suspend, io.clock, alloc } {
 }
 
 // Answers one request after the other, until one of the two has enough.
-fn converse(c: mut conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     var b = inbox(data: vec.new(), at: 0)
     while true {
         let got = catch await nursery n within ms(patience) { try await read_request(mut c, mut b) }
@@ -350,7 +350,7 @@ fn converse(c: mut conn) fails net_err | timed_out needs { suspend, io.clock, al
     }
 }
 
-fn session(c: move conn) needs { suspend, io.clock, alloc } {
+fn session(c: move net.conn) needs { suspend, io.clock, alloc } {
     var sock = move c
     defer await net.close(move sock)
     // Whoever left does not hear why it ended.
@@ -358,7 +358,7 @@ fn session(c: move conn) needs { suspend, io.clock, alloc } {
 }
 
 // The next connection. A system that has no room for one more gets some time.
-fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock } {
+fn next(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen, io.clock } {
     while true {
         match catch await net.accept(mut l) {
             ok(c) => { return move c },
@@ -369,7 +369,7 @@ fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, i
 }
 
 // Never ends by itself. Whoever has a place may accept a connection, and there are `most` places.
-fn serve(l: mut listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
+fn serve(l: mut net.listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
     requires most > 0
 {
     let channel(free, places) = channel.new[i64](most)
@@ -483,7 +483,7 @@ test "what can be read in two ways is refused, and nothing after it is read" {
 }
 
 // Sends what is refused, and gives the reply with the time until its end was heard, though nobody has closed anything yet.
-fn heard(c: mut conn) -> string fails net_err needs { suspend, io.clock, alloc } {
+fn heard(c: mut net.conn) -> string fails net_err needs { suspend, io.clock, alloc } {
     let start = clock.now()
     try await net.write(mut c, bytes("BREW / HTTP/1.1\r\nHost: a\r\n\r\n"))
     let got = try await net.read_all(mut c, 1 << 20)

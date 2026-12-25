@@ -1,0 +1,7 @@
+// E0110 a struct has no variants, so `let` takes it apart and no pattern does
+type point = struct { x: i64, y: i64 }
+fn make() -> point needs {} { point(x: 1, y: 2) }
+
+fn f() -> i64 needs {} {
+    match make() { point(x, y) => x + y }
+}

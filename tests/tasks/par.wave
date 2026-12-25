@@ -4,9 +4,9 @@ import channel
 import signal
 import term
 
-type note = struct { from: i64, reply: sender[i64] }
+type note = struct { from: i64, reply: channel.sender[i64] }
 
-fn work(n: i64, out: sender[i64], full: atomic[i64], done: signal) needs { par, alloc } {
+fn work(n: i64, out: channel.sender[i64], full: atomic[i64], done: signal) needs { par, alloc } {
     par for i in 0..n {
         let mine = copy out
         if not offer(mine, i) { _ = add(full, 1) }

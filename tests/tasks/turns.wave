@@ -3,10 +3,10 @@ import channel
 import clock
 import signal
 
-fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+fn say(log: channel.sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
 
 // All that was said, in order.
-fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+fn told(log: move channel.sender[string], seen: move channel.receiver[string]) -> string needs { suspend, alloc } {
     _ = move log
     var out = ""
     while true {
@@ -80,7 +80,7 @@ test "no time and less" {
     assert (await told(move log, move seen)) == "ab"
 }
 
-fn count(n: i64, log: sender[string]) needs { suspend, io.clock, par, alloc } {
+fn count(n: i64, log: channel.sender[string]) needs { suspend, io.clock, par, alloc } {
     for i in 0..n {
         await clock.sleep(ms(0))
         say(log, "{i} ")

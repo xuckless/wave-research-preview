@@ -7,10 +7,10 @@ import signal
 type tok = linear struct { n: i64 }
 type oops = enum { oops, other } derives eq, show
 
-fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+fn say(log: channel.sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
 
 // All that was said, in order.
-fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+fn told(log: move channel.sender[string], seen: move channel.receiver[string]) -> string needs { suspend, alloc } {
     _ = move log
     var out = ""
     while true {
@@ -22,7 +22,7 @@ fn told(log: move sender[string], seen: move receiver[string]) -> string needs {
     out
 }
 
-fn end(t: move tok, log: sender[string]) needs { par, alloc } {
+fn end(t: move tok, log: channel.sender[string]) needs { par, alloc } {
     let tok(n) = move t
     say(log, "end{n} ")
 }
@@ -158,13 +158,13 @@ test "drain finishes" {
     assert (await told(move log, move seen)) == "end0 end1 end2 timed_out"
 }
 
-access fn opened(s: mut string, log: sender[string]) -> mut string from s needs { par, alloc } {
+access fn opened(s: mut string, log: channel.sender[string]) -> mut string from s needs { par, alloc } {
     defer say(log, "shut ")
     yield mut s
     say(log, "after ")
 }
 
-iter fn twice(log: sender[string]) -> i64 needs { par, alloc } {
+iter fn twice(log: channel.sender[string]) -> i64 needs { par, alloc } {
     defer say(log, "stop ")
     for i in 0..2 { yield i }
 }

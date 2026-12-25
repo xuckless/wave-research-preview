@@ -3,7 +3,7 @@ import clock
 import net
 import term
 
-fn echo_loop(c: mut conn) fails net_err needs { suspend, alloc } {
+fn echo_loop(c: mut net.conn) fails net_err needs { suspend, alloc } {
     while true {
         let data = try await net.read(mut c, 16384)
         if len(data) == 0 { break }
@@ -11,7 +11,7 @@ fn echo_loop(c: mut conn) fails net_err needs { suspend, alloc } {
     }
 }
 
-fn session(c: move conn, time: i64) needs { suspend, io.clock, io.term, alloc } {
+fn session(c: move net.conn, time: i64) needs { suspend, io.clock, io.term, alloc } {
     var sock = move c
     defer await net.close(move sock)
     await nursery n within ms(time) {
@@ -23,7 +23,7 @@ fn session(c: move conn, time: i64) needs { suspend, io.clock, io.term, alloc } 
 }
 
 // A server that has no room for one more connection waits until one ends.
-fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock, io.term } {
+fn next(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen, io.clock, io.term } {
     var told = false
     while true {
         match catch await net.accept(mut l) {

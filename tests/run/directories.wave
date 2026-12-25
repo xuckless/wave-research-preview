@@ -9,7 +9,7 @@ fn save(path: str) fails fs_err needs { suspend, io.fs.write } {
     try await fs.persist(move tmp, path)
 }
 
-fn named(entries: slice[dir_entry]) -> string needs { alloc } {
+fn named(entries: slice[fs.dir_entry]) -> string needs { alloc } {
     var out = ""
     for e in entries { append(mut out, "{e.name}:{e.kind} ") }
     out

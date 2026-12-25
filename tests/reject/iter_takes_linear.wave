@@ -1,6 +1,6 @@
 // E0409 the loop may end first
 import fs
-iter fn f(a: move file) -> i64 needs {} {
+iter fn f(a: move fs.file) -> i64 needs {} {
     yield 1
     fs.close(move a)
 }

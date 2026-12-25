@@ -1,7 +1,7 @@
 // E0117 having a file is the permission to read it, so only fs makes one
 import fs
 fn f() -> string fails fs_err needs { suspend, alloc } {
-    var a = file(fd: 3)
+    var a = fs.file(fd: 3)
     defer await fs.close(move a)
     try await fs.read_all(mut a)
 }

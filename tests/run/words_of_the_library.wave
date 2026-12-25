@@ -1,0 +1,56 @@
+// A type of the library stands behind its module, so programs have its everyday words for themselves.
+import fs
+import term
+
+type file = struct { name: string, size: i64 }
+type two = struct { left: string, right: string }
+type view = enum { near, far } derives show
+type sender = struct { of: channel.sender[i64] }
+type conn = copy enum { closed, open } derives eq, show
+
+fn told(f: file) -> string needs { alloc } { "{f.name} {f.size}" }
+
+fn give(tx: channel.sender[i64], late: bool) fails channel.closed | timed_out needs { suspend, io.clock, par } {
+    try await nursery n within ms(20) {
+        if late { await wait(signal.new()) }
+        with slot = try await reserve(tx) { put(move slot, 1) }
+    }
+}
+
+fn why(e: move result[unit, channel.closed]) -> string needs { alloc } {
+    match move e {
+        ok(_) => "sent",
+        err(channel.closed.closed) => "no receiver",
+    }
+}
+
+fn main() needs { suspend, io, par, alloc } {
+    term.print(told(file(name: "a", size: 3)))
+    let two(left, right) = two(left: "l", right: "r")
+    let far_off: view = far
+    let state: conn = closed
+    term.print("{left}{right} {far_off} {state}")
+
+    let entry = fs.dir_entry(name: "b", kind: fs.entry_kind.regular)
+    let fs.dir_entry(name, kind) = move entry
+    term.print("{name} {kind}")
+    let atomic.padded(value) = atomic.padded(value: 7)
+    term.print("{value}")
+
+    let channel(tx, rx) = channel.new[i64](1)
+    let mine = sender(of: move tx)
+    await give(mine.of, true) catch e { term.print("{e}") }
+    _ = move rx
+    await give(mine.of, false) catch e {
+        match e {
+            closed => term.print("{e}: nobody takes it"),
+            timed_out => term.print("{e}: too late"),
+        }
+    }
+    term.print(why(err(closed)))
+}
+
+test "words are free" {
+    assert told(file(name: "x", size: 1)) == "x 1"
+    assert why(err(closed)) == "no receiver"
+}

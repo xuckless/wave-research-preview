@@ -1,5 +1,5 @@
 // E0402 the file inside is dropped
-fn f(a: move option[file]) needs {} {
+fn f(a: move option[fs.file]) needs {} {
     match move a {
         some(_) => { },
         none => { },

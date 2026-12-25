@@ -1,9 +1,9 @@
 // On simulated time nobody else can wake what waits for a socket. The argument says in which way it waits.
 import net
 
-type pair = linear struct { near: conn, far: conn }
+type pair = linear struct { near: net.conn, far: net.conn }
 
-fn joined(l: mut listener) -> pair fails net_err needs { suspend, io.net, alloc } {
+fn joined(l: mut net.listener) -> pair fails net_err needs { suspend, io.net, alloc } {
     let near = try await net.connect("localhost:{net.port(l)}")
     errdefer await net.close(move near)
     let far = try await net.accept(mut l)

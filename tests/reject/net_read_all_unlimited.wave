@@ -1,3 +1,3 @@
 // E0105 a stranger may send without end, so whoever reads it all says how much that may be
 import net
-fn everything(c: mut conn) -> string fails net_err needs { suspend, alloc } { try await net.read_all(mut c) }
+fn everything(c: mut net.conn) -> string fails net_err needs { suspend, alloc } { try await net.read_all(mut c) }

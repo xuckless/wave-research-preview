@@ -9,7 +9,7 @@ fn near(v: slice[i64], hits: slice[atomic[i64]]) needs { par } {
     par for x in v { _ = add(hits[x], 1) }
 }
 
-fn apart(v: slice[i64], hits: slice[padded[atomic[i64]]]) needs { par } {
+fn apart(v: slice[i64], hits: slice[atomic.padded[atomic[i64]]]) needs { par } {
     par for x in v { _ = add(hits[x].value, 1) }
 }
 
@@ -27,7 +27,7 @@ test "all" {
     whole()
     let hits = [atomic.new(0), atomic.new(0)]
     near([0, 1, 1], hits)
-    let more = [padded(value: atomic.new(0))]
+    let more = [atomic.padded(value: atomic.new(0))]
     apart([0, 0], more)
     assert load(hits[1]) == 2 and load(more[0].value) == 2
 }

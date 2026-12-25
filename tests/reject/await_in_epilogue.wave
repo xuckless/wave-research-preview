@@ -1,6 +1,6 @@
 // E0408 the caller's block is over, and must not wait
 import fs
-access fn first(v: mut vec[file]) -> mut file from v needs { suspend } {
+access fn first(v: mut vec[fs.file]) -> mut fs.file from v needs { suspend } {
     yield mut v[0]
     await fs.close(pop(mut v))
 }

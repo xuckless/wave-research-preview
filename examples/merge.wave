@@ -69,20 +69,20 @@ fn numbers(text: str, into: mut vec[i64]) fails merge_err needs { alloc } {
     }
 }
 
-fn close_all(files: move vec[file]) needs { suspend } {
-    await drain(move files, fn(f: move file) { await fs.close(move f) })
+fn close_all(files: move vec[fs.file]) needs { suspend } {
+    await drain(move files, fn(f: move fs.file) { await fs.close(move f) })
 }
 
 // All of them, or none.
-fn open_all(paths: slice[string]) -> vec[file] fails fs_err needs { suspend, io.fs.read, alloc } {
-    var files = vec.new[file]()
+fn open_all(paths: slice[string]) -> vec[fs.file] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var files = vec.new[fs.file]()
     errdefer await close_all(move files)
     for p in paths { push(mut files, try await fs.open(p)) }
     files
 }
 
 // Writes with `fill`, and puts the file in place only if that went well.
-fn replace_file(path: str, fill: fn(mut temp_file) fails fs_err) fails fs_err needs { suspend, io.fs.write, await fill } {
+fn replace_file(path: str, fill: fn(mut fs.temp_file) fails fs_err) fails fs_err needs { suspend, io.fs.write, await fill } {
     var tmp = try await fs.create_temp(path)
     errdefer await fs.discard(move tmp)
     try await fill(mut tmp)
@@ -98,7 +98,7 @@ fn merge_files(to: str, from: slice[string]) -> i64 fails fs_err | merge_err nee
         try numbers(text, mut all_numbers)
     }
     sort_all(mut all_numbers)
-    try await replace_file(to, fn(out: mut temp_file) {
+    try await replace_file(to, fn(out: mut fs.temp_file) {
         for block in blocks(all_numbers, 100) { try await fs.write(mut out, bytes(block)) }
     })
     len(all_numbers)
@@ -129,7 +129,7 @@ pub fn main(args: vec[string]) needs { suspend, io.fs, io.term, alloc } {
 }
 
 fn write_text(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
-    try await replace_file(path, fn(out: mut temp_file) { try await fs.write(mut out, bytes(text)) })
+    try await replace_file(path, fn(out: mut fs.temp_file) { try await fs.write(mut out, bytes(text)) })
 }
 
 fn read_text(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {

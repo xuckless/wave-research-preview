@@ -96,7 +96,7 @@ test "a channel of boxes ends" {
     drop_it(move tx)
     assert (await recv(rx)) == maybe_box(1) and (await recv(rx)) == maybe_box(2) and (await recv(rx)) == maybe_box(0)
 }
-fn drop_it(tx: move sender[box[i64]]) needs {} { }
+fn drop_it(tx: move channel.sender[box[i64]]) needs {} { }
 
 fn main() needs { alloc, io.term } {
     term.print("{chained(3)} {maybe_box(0)} {maybe_box(2)} {why(0)} {why(1)} {length(chained(1000))}")

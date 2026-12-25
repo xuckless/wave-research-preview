@@ -1,6 +1,6 @@
 // E0703 the frame of f would hold another frame of f
 import fs
-fn f(files: mut vec[file]) needs { suspend } {
+fn f(files: mut vec[fs.file]) needs { suspend } {
     if len(files) == 0 { return }
     await fs.close(pop(mut files))
     await f(mut files)

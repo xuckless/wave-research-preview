@@ -1,0 +1,5 @@
+// E0101 one is also made with the module in front
+fn g() -> i64 needs {} {
+    let p = padded(value: 3)
+    p.value
+}

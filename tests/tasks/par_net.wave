@@ -9,7 +9,7 @@ fn hash(text: slice[u8]) -> i64 needs { par } {
     load(sum)
 }
 
-fn serve(l: mut listener, sum: atomic[i64]) fails net_err needs { suspend, io.net, par, alloc } {
+fn serve(l: mut net.listener, sum: atomic[i64]) fails net_err needs { suspend, io.net, par, alloc } {
     var c = try await net.accept(mut l)
     defer await net.close(move c)
     while true {

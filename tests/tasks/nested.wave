@@ -4,10 +4,10 @@ import clock
 
 type oops = enum { one, two } derives eq, show
 
-fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+fn say(log: channel.sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
 
 // All that was said, in order.
-fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+fn told(log: move channel.sender[string], seen: move channel.receiver[string]) -> string needs { suspend, alloc } {
     _ = move log
     var out = ""
     while true {
@@ -19,7 +19,7 @@ fn told(log: move sender[string], seen: move receiver[string]) -> string needs {
     out
 }
 
-fn work(n: i64, log: sender[string]) fails oops needs { suspend, io.clock, par, alloc } {
+fn work(n: i64, log: channel.sender[string]) fails oops needs { suspend, io.clock, par, alloc } {
     defer say(log, "w{n} ")
     await clock.sleep(ms(n))
     if n == 1 { fail one }
@@ -27,7 +27,7 @@ fn work(n: i64, log: sender[string]) fails oops needs { suspend, io.clock, par, 
 }
 
 // How its block ends, and the first failure of its tasks.
-fn ends(how: i64, n: i64, log: sender[string]) -> i64 fails oops needs { suspend, io.clock, par, alloc } {
+fn ends(how: i64, n: i64, log: channel.sender[string]) -> i64 fails oops needs { suspend, io.clock, par, alloc } {
     var rounds = 0
     for i in 0..3 {
         rounds = i

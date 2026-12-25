@@ -39,7 +39,7 @@ fn grid(n: i64, sum: atomic[i64]) needs { par, suspend, alloc, io.clock } {
     }
 }
 
-fn squares(n: i64, out: sender[i64]) fails closed needs { par, suspend, alloc } {
+fn squares(n: i64, out: channel.sender[i64]) fails channel.closed needs { par, suspend, alloc } {
     await par for i in 0..n {
         with slot = try await reserve(out) { put(move slot, i * i) }
     }
@@ -129,7 +129,7 @@ test "the receiver is gone" {
     await squares(50, tx) catch _ { failed = true }
     assert failed
 }
-fn eat(_rx: move receiver[i64]) needs {} { }
+fn eat(_rx: move channel.receiver[i64]) needs {} { }
 
 test "cancelled from outside" {
     let open = atomic.new(0)
