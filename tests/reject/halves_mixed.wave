@@ -1,0 +1,2 @@
+// E0212 the halves of two connections cannot change places
+fn f(a: mut conn, b: mut conn) needs {} { a.outgoing = b.outgoing }

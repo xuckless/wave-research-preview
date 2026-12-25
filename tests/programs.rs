@@ -346,7 +346,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // Two examples of its own are enough. One that fails is no example.
     ("shop", &["context", "shop.share"], &[r#""examples": []"#, r#"{"def": "shop.limit", "text": "const limit: i64 = 100"}"#]),
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
-    ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { fd: i64 }"}"#, r#"{"def": "fs.open""#]),
+    ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
     // A method that is known where it is called, and a function that waits for its tasks.
     ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),

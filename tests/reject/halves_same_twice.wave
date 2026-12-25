@@ -1,0 +1,10 @@
+// E0312 two tasks may have the two halves of a connection, and not the same one
+import net
+fn say(w: mut writing) fails net_err needs { suspend } { try await net.write(mut w, bytes("x")) }
+fn both(a: mut writing, b: mut writing) fails net_err needs { suspend, alloc } {
+    try await nursery n {
+        spawn(n, fn[mut a] { try await say(mut a) })
+        spawn(n, fn[mut b] { try await say(mut b) })
+    }
+}
+fn f(c: mut conn) fails net_err needs { suspend, alloc } { try await both(mut c.outgoing, mut c.outgoing) }

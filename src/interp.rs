@@ -1341,7 +1341,7 @@ impl<'a> Interp<'a> {
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",
             Value::Handle(..) => name == "handle",
-            Value::File(_) => ["file", "temp_file", "conn", "listener"].contains(&name),
+            Value::File(_) => ["file", "temp_file", "reading", "writing", "listener"].contains(&name),
             Value::Signal(_) => name == "signal",
             Value::End(end) => end.name() == name,
             Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),

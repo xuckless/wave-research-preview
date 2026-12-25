@@ -100,6 +100,11 @@ pub(super) fn host_and_port(s: &str) -> Option<(&str, u16)> {
     (digits && !host.is_empty() && host.len() < 1025 && !host.contains('\0')).then(|| Some((host, port.parse().ok()?)))?
 }
 
+/// The `conn` with this number.
+pub(super) fn halves(i: usize) -> Value {
+    Value::Struct("conn".into(), vec![Value::File(i), Value::File(i)])
+}
+
 fn listener(at: (&str, u16)) -> Result<Open, Why> {
     let addresses: Vec<_> = at.to_socket_addrs().map_err(|_| Why::UnknownHost)?.collect();
     let l = TcpListener::bind(&addresses[..]).map_err(|e| if e.kind() == ErrorKind::AddrNotAvailable { Why::BadAddress } else { e.into() })?;
@@ -121,8 +126,13 @@ fn taken(c: TcpStream) -> std::io::Result<Open> {
 
 impl Interp<'_> {
     pub(super) fn net_call(&mut self, name: &str, args: &[Value], at: Span) -> Run<Result<Value, Value>> {
+        // Both halves of a connection have the number of the whole.
         let number = |cx: &Interp| match cx.own(args[0].clone()) {
             Value::File(i) => i,
+            Value::Struct(_, halves) => match halves[..] {
+                [Value::File(i), _] => i,
+                _ => unreachable!("a connection"),
+            },
             _ => unreachable!("a socket"),
         };
         let doing = match name {
@@ -252,8 +262,10 @@ impl Interp<'_> {
     }
 
     pub(super) fn socket(&mut self, what: Open) -> Value {
+        let ends = matches!(what, Open::Conn(_));
         self.open.push(what);
-        Value::File(self.open.len() - 1)
+        let i = self.open.len() - 1;
+        if ends { halves(i) } else { Value::File(i) }
     }
 
     fn listener(&self, i: usize) -> &TcpListener {

@@ -28,6 +28,10 @@ typedef struct wave_net {
   string read;
 } wave_net;
 
+/// The halves of a connection, from a pointer to all of it or to one of them: what is read comes first, what is written last.
+#define WAVE_INCOMING(c) ((int32_t *)(c))
+#define WAVE_OUTGOING(c) ((int32_t *)((c) + 1) - 1)
+
 /// Splits `host:port`. An address that has colons itself stands in brackets.
 static bool wave_host_port(str s, str *host, uint16_t *port) {
   int64_t colon = s.len - 1, number = 0;

@@ -1,0 +1,6 @@
+// E0304 a half ends with its connection, so nothing that lasts longer may have it
+import net
+fn f(l: mut listener) -> mut writing from l fails net_err needs { suspend, io.net.listen } {
+    var c = try await net.accept(mut l)
+    mut c.outgoing
+}

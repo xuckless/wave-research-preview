@@ -1,0 +1,3 @@
+// E0113 a connection is closed as a whole
+import net
+fn f(w: move writing) needs { suspend } { await net.close(move w) }

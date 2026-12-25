@@ -148,11 +148,16 @@ const EFFECTS: &[(&str, Has)] = &[
 
 const LATER_MODULES: &[&str] = &["rand", "env", "proc", "board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
-/// Bounds the compiler knows besides the derivable ones. `int` marks a whole-number parameter, and `net.socket` is
-/// what `net.close` takes.
-const BOUNDS: &[&str] = &["any", "int", "number", "net.socket"];
+/// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
+const BOUNDS: &[&str] = &["any", "int", "number"];
+/// Bounds that only types of the library meet: which they are, and what to say of any other.
+const OPENED_BY: &[(&str, &[&str], &str)] = &[
+    ("net.socket", &["conn", "listener"], "only a whole `conn` or a `listener` has it"),
+    ("net.reads", &["conn", "reading"], "only a `conn` and its `incoming` have it"),
+    ("net.writes", &["conn", "writing"], "only a `conn` and its `outgoing` have it"),
+];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("listener", "net")];
+const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net")];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -714,7 +719,7 @@ impl World {
     fn sig(&self, kind: FnKind, h: &Head, diags: &mut Vec<Diag>) -> Sig {
         for b in h.generics.iter().flat_map(|g| &g.bounds) {
             let name = b.text();
-            if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && !self.interfaces.contains_key(&name) {
+            if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && closed_bound(&name).is_none() && !self.interfaces.contains_key(&name) {
                 diags.push(Diag::new("E0101", b.at, format!("there is no interface `{name}`")));
             }
         }
@@ -894,11 +899,13 @@ impl World {
         };
         let all = |ts: &[Ty]| ts.iter().all(|t| self.meets(t, bound, generics));
         let float = name == "f32" || name == "f64";
+        if let Some((_, types, _)) = closed_bound(bound) {
+            return types.contains(&name);
+        }
         match bound {
             "any" => true,
             "number" => is_number(ty),
             "int" => false,
-            "net.socket" => SEALED.contains(&(name, "net")),
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
@@ -933,6 +940,11 @@ impl World {
             (any || self.copyable(a, generics)) && g.bounds.iter().all(|b| self.meets(a, &b.text(), generics))
         })
     }
+}
+
+/// The row of a bound that no type of a program can meet.
+pub fn closed_bound(bound: &str) -> Option<&'static (&'static str, &'static [&'static str], &'static str)> {
+    OPENED_BY.iter().find(|b| b.0 == bound)
 }
 
 pub fn impl_module(interface: &str, ty: &str) -> String {

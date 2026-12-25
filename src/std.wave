@@ -1,11 +1,14 @@
 // What the library offers in 0.2. Each interface is a module; `view[k]` is `str` for `string` and `k` otherwise.
 // `items[t]` can only be looped over, and `two[t]` only opened by `with`.
 
-type file = linear struct { fd: i64 }
-type temp_file = linear struct { fd: i64 }
+// What is open is private to its module: only what stands between its braces here can be named.
+type file = linear struct { }
+type temp_file = linear struct { }
 type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
-type conn = linear struct { fd: i64 }
-type listener = linear struct { fd: i64 }
+type conn = linear struct { pub incoming: reading, pub outgoing: writing }
+type reading = linear struct { }
+type writing = linear struct { }
+type listener = linear struct { }
 type net_err = enum { bad_address, unknown_host, refused, unreachable, disconnected, in_use, denied, exhausted, not_text, io_failed(i64) } derives eq, show
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
@@ -171,11 +174,12 @@ interface net {
     fn port(l: listener) -> i64 needs {}
     fn accept(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen }
     fn connect(addr: str) -> conn fails net_err needs { suspend, io.net.connect }
+    // These take a `conn`, or the half of it that they use: `mut c.incoming` to read, and `mut c.outgoing` to write.
     // Waits for the first bytes, and gives what there is, up to `most`. Nothing once the other end sends no more.
-    fn read(c: mut conn, most: i64) -> vec[u8] fails net_err needs { suspend, alloc }
-    fn read_all(c: mut conn) -> string fails net_err needs { suspend, alloc }
+    fn read[t: any + net.reads](c: mut t, most: i64) -> vec[u8] fails net_err needs { suspend, alloc }
+    fn read_all[t: any + net.reads](c: mut t) -> string fails net_err needs { suspend, alloc }
     // Waits until the system has taken all of it. When it is called back, a part may have been sent.
-    fn write(c: mut conn, data: slice[u8]) fails net_err needs { suspend }
+    fn write[t: any + net.writes](c: mut t, data: slice[u8]) fails net_err needs { suspend }
     fn close[t: any + net.socket](c: move t) needs { suspend }
 }
 interface fs {

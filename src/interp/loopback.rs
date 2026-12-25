@@ -2,7 +2,7 @@
 //! operation is tried whenever the runtime looks, until it has happened. `src/net.h` has the same for compiled programs,
 //! and takes the same numbers from a seed.
 
-use super::net::{Asked, Doing, Why, host_and_port, net_error};
+use super::net::{Asked, Doing, Why, halves, host_and_port, net_error};
 use super::tasks::Given;
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -71,7 +71,7 @@ impl Interp<'_> {
             }
             Doing::Accepting(l) => {
                 let Open::Port(_, waiting) = &mut self.open[l] else { unreachable!("an open listener") };
-                waiting.pop_front().map_or(Waits(doing), |c| Ended(Ok(Value::File(c))))
+                waiting.pop_front().map_or(Waits(doing), |c| Ended(Ok(halves(c))))
             }
             Doing::Reading(c, most) => match self.arrived(c, most) {
                 Err(waits) => if waits { Waits(doing) } else { failed(ErrorKind::ConnectionReset) },
@@ -118,7 +118,7 @@ impl Interp<'_> {
         for other in [near + 1, near] {
             self.open.push(Open::End(End { other, unread: VecDeque::new(), cut: false }));
         }
-        Some(Ended(Ok(Value::File(near))))
+        Some(Ended(Ok(halves(near))))
     }
 
     /// Some of what arrived, or nothing when no more will. Otherwise whether it is worth waiting.

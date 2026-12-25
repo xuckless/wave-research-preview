@@ -1,0 +1,6 @@
+// E0213 a half stays in its connection, which has one owner
+import net
+fn f(c: move conn) needs { suspend } {
+    let w = move c.outgoing
+    await net.close(move c)
+}

@@ -29,6 +29,8 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("file", &["fs"]),
     ("temp_file", &["fs"]),
     ("conn", &["net"]),
+    ("reading", &["net"]),
+    ("writing", &["net"]),
     ("listener", &["net"]),
 ];
 /// These hold types and need no import.
@@ -819,11 +821,10 @@ impl Cx<'_> {
                 let mut value = self.expr(value, None);
                 self.own(&mut value, false);
                 let fields = self.w.fields(&value.ty).unwrap_or_default();
-                if value.ty != Ty::Never && (!value.ty.is(&path.text) || fields.len() != names.len()) {
-                    self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));
-                }
                 if let Some(module) = self.w.sealed(&value.ty) {
                     self.say("E0117", path.at, format!("only `{module}` takes a `{}` apart", value.ty)).hint("close it");
+                } else if value.ty != Ty::Never && (!value.ty.is(&path.text) || fields.len() != names.len()) {
+                    self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));
                 }
                 let types = fields.into_iter().map(|f| f.1).chain(std::iter::repeat(Ty::Never));
                 let origin = Origin::Owned { mutable: *mutable };
@@ -1246,7 +1247,7 @@ impl Cx<'_> {
             ExprKind::Name(n) => self.name(n, want, at),
             ExprKind::Field(base, name) => {
                 let base = self.expr(base, None);
-                let Some(fields) = self.w.fields(peel(&base.ty)).filter(|_| self.w.sealed(peel(&base.ty)).is_none()) else {
+                let Some(fields) = self.w.fields(peel(&base.ty)).filter(|f| !f.is_empty() || self.w.sealed(peel(&base.ty)).is_none()) else {
                     if base.ty == Ty::Never {
                         return ex(Ty::Never, ExKind::Bad);
                     }
@@ -2172,8 +2173,8 @@ impl Cx<'_> {
             };
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {
-                let hint = if b == "net.socket" {
-                    "only what `net` opened has it".into()
+                let hint = if let Some(c) = closed_bound(&b) {
+                    c.2.into()
                 } else if matches!(&ty, Ty::Named(d, of) if d == "dyn" && of[0].is(&b)) {
                     format!("a call through a `dyn` takes its frame from the heap, so each method of `{b}` that may pause has to say `alloc`")
                 } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
