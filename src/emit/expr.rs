@@ -593,8 +593,8 @@ impl<'a> Emit<'a> {
             ExKind::Variant(i, parts) => {
                 let types = self.w.variants(&ty).swap_remove(*i).3.iter().map(|t| self.real(t)).collect();
                 let parts = self.parts(parts, types);
-                let parts = if parts.is_empty() { String::new() } else { format!(", .as.v{i} = {{{}}}", parts.join(", ")) };
-                self.owned(ty, &format!("{{.tag = {i}{parts}}}"))
+                let made = self.variant_of(&ty, *i, &parts);
+                self.owned(ty, &made)
             }
             ExKind::Array(parts) => {
                 let Ty::Named(_, args) = &ty else { unreachable!("an array") };
@@ -938,9 +938,9 @@ impl<'a> Emit<'a> {
             Ty::Named(n, all) if n == "one_of" => {
                 let k = all.iter().position(|t| t.is(owner)).unwrap();
                 let inside = format!("{place}.as.e{k}");
-                (format!("{place}.tag == {k} && {inside}.tag == {i}"), inside, all[k].clone())
+                (format!("{place}.tag == {k} && {} == {i}", self.tag(&all[k], &inside)), inside, all[k].clone())
             }
-            _ => (format!("{place}.tag == {i}"), place.to_string(), ty.clone()),
+            _ => (format!("{} == {i}", self.tag(ty, place)), place.to_string(), ty.clone()),
         };
         let types = self.w.variants(&ty).swap_remove(i).3;
         (test, types.iter().enumerate().map(|(k, t)| (format!("{place}.as.v{i}._{k}"), self.real(t))).collect())
@@ -1768,7 +1768,7 @@ impl<'a> Emit<'a> {
             Value::Variant(_, i, vs) => {
                 let types = self.w.variants(ty).swap_remove(*i).3;
                 let parts = types.iter().zip(vs).map(|(t, v)| self.data_of(v, &self.plain(t))).collect::<Option<Vec<_>>>()?;
-                Some(if parts.is_empty() { format!("{{.tag = {i}}}") } else { format!("{{.tag = {i}, .as.v{i} = {{{}}}}}", parts.join(", ")) })
+                Some(self.variant_of(ty, *i, &parts))
             }
             Value::Fn(name) => self.named(name, ty).filter(|_| matches!(ty, Ty::Fn(f) if f.pointer)),
             Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::End(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)

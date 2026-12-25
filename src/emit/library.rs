@@ -44,6 +44,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// `$N` the name of a number type, `$n` an array's length
 /// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
 /// `$dropper` `$holder` the first of these, and the one that gives its senders to a task, as pointers to functions
+/// `$tag0` the variant that the first argument is, `$mark(…)` says whether the `option` in the result is `some`
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
 /// `$sort` a function that sorts, by order or by the function given
 type Row = (&'static str, &'static str, On, &'static str);
@@ -64,8 +65,8 @@ const ROWS: &[Row] = &[
     ("core", "sec", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1000000000), &$r))) wave_trap($at, \"sec(%lld) in nanoseconds does not fit in `i64`\", (long long)$0);"),
     ("core", "dbg", Any, "string $t = string_empty; $show(&$t, $p0); wave_dbg($t, $at); string_drop(&$t); (void)$r;"),
     ("core", "replace", Any, "$r = *$0; *$0 = $1;"),
-    ("option", "is_some", Any, "$p0->tag == 1"),
-    ("option", "unwrap_or", Any, "if ($0.tag) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
+    ("option", "is_some", Any, "$tag0 == 1"),
+    ("option", "unwrap_or", Any, "if ($tag0) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
     ("vec", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
     ("vec", "push", Any, "$V_push($0, $1)"),
     // What the new ones own is copied where they lie by then.
@@ -110,7 +111,7 @@ const ROWS: &[Row] = &[
         else { $drop(&$0->data[$t_i].key); $dropU(&$0->data[$t_i].value); $0->data[$t_i].key = $1; $0->data[$t_i].value = $2; } (void)$r;"),
     ("map", "lookup", Any, "$find if ($t_i >= 0) $r = &$0->data[$t_i].value;"),
     ("map", "entry", Any, "$find if ($t_i < 0) $r = &$V_append($0, $own, $2, $t_h)->value; else { $dropU($p2); $r = &$0->data[$t_i].value; }"),
-    ("map", "remove", Any, "$find if ($t_i >= 0) { $r.tag = 1; $r.as.v1._0 = $0->data[$t_i].value; $drop(&$0->data[$t_i].key); $V_forget($0, $t_h, $t_i); }"),
+    ("map", "remove", Any, "$find if ($t_i >= 0) { $mark(1); $r.as.v1._0 = $0->data[$t_i].value; $drop(&$0->data[$t_i].key); $V_forget($0, $t_h, $t_i); }"),
     ("map", "contains", Any, "$V_find($0, $key, $V_hash($key)) >= 0"),
     ("store", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
     ("store", "add", Any, "$V_add($0, $1, $at)"),
@@ -167,7 +168,7 @@ const ROWS: &[Row] = &[
         if ($w.state == REFUSED) $r.failed = true; else $each{|(wave_slot){(*$0)->to}} }"),
     ("channel", "put", Any, "wave_slot $t = $0; wave_put(&$t, $p1);"),
     ("channel", "offer", Any, "wave_offer(*$0, $p1)"),
-    ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $r.tag = $w.state == HAPPENED;"),
+    ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $mark($w.state == HAPPENED);"),
     ("channel", "drain", Any, "$wait{wave_drain(t, &$w, $0, $at)} \
         $each{for ($T $t_x; wave_channel_take($0, &$t_x);) |$t_x} wave_receiver_drop($0);"),
     ("net", "listen", Any, "$net{wave_net_start(t, &$w, IN_LISTEN, 0, NULL, $0, 1, $at)} if (!t->gone) { \
@@ -381,6 +382,12 @@ impl Emit<'_> {
                 "copy" => glue(self, Glue::Copy, 0),
                 "eq" => glue(self, Glue::Eq, 0),
                 "show" => glue(self, Glue::Show, 0),
+                "tag0" => {
+                    let place = if self.by_pointer(&sig.params[0].1, sig.params[0].0 == Mode::Mut) && sig.params[0].0 != Mode::Move { format!("(*{})", args[0]) } else { args[0].clone() };
+                    self.tag(&sig.params[0].1, &place)
+                }
+                // Without a tag, what is there says it.
+                "mark" => if self.null_box(&sig.ret).is_some() { "(void)".into() } else { format!("{result}.tag = ") },
                 "key" => match &sig.params[1].1 {
                     ty if ty.is("str") => format!("(string[1]){{string_lent({})}}", args[1]),
                     ty if sig.params[1].0 != Mode::Move && self.by_pointer(ty, false) => args[1].clone(),

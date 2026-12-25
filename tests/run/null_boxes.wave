@@ -1,0 +1,103 @@
+// An enum of two variants, of which one holds nothing and the other a box, is told apart by the box alone.
+import channel
+import term
+
+type tree = enum { leaf, branch(box[tree], box[tree]) } derives eq, order, hash, show
+// The empty one comes last, and the box is not the first part.
+type chain = enum { link(string, box[chain], i64), end } derives eq, order, hash, show
+// Neither is one of these: three variants, or a box in both.
+type three = enum { none_yet, one(box[string]), other } derives eq, show
+type both = enum { left(box[i64]), right(box[i64]) } derives eq, show
+type failure = enum { quiet, told(box[string]) } derives eq, show
+type other_failure = enum { broken(i64) } derives eq, show
+
+const nothing: chain = end
+
+fn chained(n: i64) -> chain needs { alloc } {
+    var c: chain = end
+    for i in 0..n { c = link("{i}", box(move c), i) }
+    move c
+}
+fn length(c: chain) -> i64 needs {} {
+    match c {
+        end => 0,
+        link(_, rest, _) => 1 + length(rest),
+    }
+}
+fn unchained(c: move chain) -> string needs { alloc } {
+    match move c {
+        link(s, rest, n) => "{s}{n}{unchained(move rest)}",
+        end => "",
+    }
+}
+fn maybe_box(n: i64) -> option[box[i64]] needs { alloc } {
+    if n > 0 { some(box(n)) } else { none }
+}
+fn tried(n: i64) -> i64 fails failure | other_failure needs { alloc } {
+    if n == 0 { fail quiet }
+    if n == 1 { fail told(box("why")) }
+    if n == 2 { fail broken(2) }
+    n
+}
+fn why(n: i64) -> string needs { alloc } {
+    match catch tried(n) {
+        ok(x) => "{x}",
+        err(quiet) => "quiet",
+        err(told(s)) => "told {s}",
+        err(broken(k)) => "broken {k}",
+    }
+}
+
+test "the box tells which variant it is" {
+    let two = chained(2)
+    assert length(two) == 2 and length(nothing) == 0
+    assert "{two}" == "link(1, link(0, end, 0), 1)" and "{nothing}" == "end"
+    assert two == chained(2) and two != chained(3) and chained(0) == nothing
+    // The first variant is less, here the one with the box.
+    assert two < nothing and not (nothing < two) and leaf < branch(box(leaf), box(leaf))
+    let other = copy two
+    assert unchained(move other) == "1100"
+    var seen = map.new[chain, i64]()
+    insert(mut seen, copy two, 2)
+    insert(mut seen, end, 0)
+    assert contains(seen, chained(2)) and contains(seen, nothing) and not contains(seen, chained(1))
+}
+
+test "an option of a box has no tag" {
+    let one = maybe_box(1)
+    assert is_some(one) and not is_some(maybe_box(0)) and "{one} {maybe_box(0)}" == "some(1) none"
+    assert unwrap_or(move one, box(7)) == box(1) and unwrap_or(maybe_box(0), box(7)) == box(7)
+    var boxes: map[i64, box[string]] = map.new()
+    insert(mut boxes, 1, box("one"))
+    assert "{remove(mut boxes, 2)} {remove(mut boxes, 1)} {remove(mut boxes, 1)}" == "none some(one) none"
+    var held = maybe_box(3)
+    match mut held {
+        some(x) => { x = 4 },
+        none => { assert false },
+    }
+    assert held == maybe_box(4)
+    held = none
+    assert held == none and replace(mut held, maybe_box(5)) == none and held == maybe_box(5)
+}
+
+test "others keep their tag" {
+    let all_three = [none_yet, one(box("x")), other]
+    assert "{all_three}" == "[none_yet, one(x), other]" and left(box(1)) != right(box(1))
+}
+
+test "a failure may be one" {
+    assert why(0) == "quiet" and why(1) == "told why" and why(2) == "broken 2" and why(3) == "3"
+}
+
+test "a channel of boxes ends" {
+    let made: channel[box[i64]] = channel.new(2)
+    let channel(tx, rx) = move made
+    assert offer(tx, box(1)) and offer(tx, box(2))
+    drop_it(move tx)
+    assert (await recv(rx)) == maybe_box(1) and (await recv(rx)) == maybe_box(2) and (await recv(rx)) == maybe_box(0)
+}
+fn drop_it(tx: move sender[box[i64]]) needs {} { }
+
+fn main() needs { alloc, io.term } {
+    term.print("{chained(3)} {maybe_box(0)} {maybe_box(2)} {why(0)} {why(1)} {length(chained(1000))}")
+}

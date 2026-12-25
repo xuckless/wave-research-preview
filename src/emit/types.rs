@@ -151,6 +151,33 @@ impl<'a> Emit<'a> {
         matches!(ty, Ty::Named(n, _) if matches!(self.w.types.get(n), Some(t) if matches!(t.shape, ShapeTy::Id)))
     }
 
+    /// An enum of two variants, of which one holds nothing and the other a box, has no tag: the box is null for the first.
+    /// This says which variant has the box, and which of its parts that is.
+    pub fn null_box(&self, ty: &Ty) -> Option<(usize, usize)> {
+        let Shape::Enum(variants) = self.shape(ty) else { return None };
+        let full = match &variants[..] {
+            [a, b] if a.1.is_empty() != b.1.is_empty() => usize::from(a.1.is_empty()),
+            _ => return None,
+        };
+        variants[full].1.iter().position(|t| matches!(self.shape(t), Shape::Box(_))).map(|part| (full, part))
+    }
+
+    /// The number of the variant that the enum at `place` is.
+    pub fn tag(&self, ty: &Ty, place: &str) -> String {
+        match self.null_box(ty) {
+            Some((full, part)) => format!("({place}.as.v{full}._{part} ? {full} : {})", 1 - full),
+            None => format!("{place}.tag"),
+        }
+    }
+
+    /// The variant `i` of an enum as a C initialiser.
+    pub fn variant_of(&self, ty: &Ty, i: usize, parts: &[String]) -> String {
+        let tag = self.null_box(ty).is_none().then(|| format!(".tag = {i}"));
+        let parts = (!parts.is_empty()).then(|| format!(".as.v{i} = {{{}}}", parts.join(", ")));
+        let said: Vec<String> = tag.into_iter().chain(parts).collect();
+        format!("{{{}}}", if said.is_empty() { "0".into() } else { said.join(", ") })
+    }
+
     /// The C name of a type. Its definition comes later, unless a value of it is needed first.
     pub fn c(&mut self, ty: &Ty) -> String {
         match ty {
@@ -252,8 +279,8 @@ impl<'a> Emit<'a> {
                     let fields: String = tys.iter().enumerate().map(|(k, t)| self.part(t, &format!("_{k}"))).collect();
                     parts.push_str(&format!("struct {{ {fields} }} v{i}; "));
                 }
-                let tag = if variants.len() > 256 { "uint32_t" } else { "uint8_t" };
-                format!("struct {name} {{ {tag} tag;{} }};\n", if parts.is_empty() { String::new() } else { format!(" union {{ {parts}}} as;") })
+                let tag = if self.null_box(ty).is_some() { "" } else if variants.len() > 256 { "uint32_t tag;" } else { "uint8_t tag;" };
+                format!("struct {name} {{ {tag}{} }};\n", if parts.is_empty() { String::new() } else { format!(" union {{ {parts}}} as;") })
             }
             Shape::OneOf(tys) => {
                 let parts: String = tys.iter().enumerate().map(|(k, t)| self.part(t, &format!("e{k}"))).collect();
@@ -408,10 +435,10 @@ impl<'a> Emit<'a> {
             Shape::List(elem, _) => format!("for (int64_t i = 0; i < x->len; i++) {}", self.hold_of(&elem, "x->data[i]", "who")),
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hold_of(&elem, "x->at[i]", "who")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hold_of(t, &format!("x->f_{n}"), "who")).collect(),
-            Shape::Enum(variants) => Self::switch(&variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hold_of(t, &format!("x->as.v{i}._{k}"), "who")).collect()),
+            Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hold_of(t, &format!("x->as.v{i}._{k}"), "who")).collect()),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                Self::switch(&variants, |i, _, tys| self.hold_of(&tys[0], &format!("x->as.e{i}"), "who"))
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| self.hold_of(&tys[0], &format!("x->as.e{i}"), "who"))
             }
             Shape::Box(inner) => format!("if (*x) {}", self.hold_of(&inner, "**x", "who")),
             Shape::Map(k, v) => {
@@ -424,9 +451,9 @@ impl<'a> Emit<'a> {
     }
 
     /// `case` lines for the variants that have something to do.
-    fn switch(variants: &[(String, Vec<Ty>)], mut one: impl FnMut(usize, &str, &[Ty]) -> String) -> String {
+    fn switch(tag: &str, variants: &[(String, Vec<Ty>)], mut one: impl FnMut(usize, &str, &[Ty]) -> String) -> String {
         let arms: String = variants.iter().enumerate().map(|(i, (name, tys))| (i, one(i, name, tys))).filter(|a| !a.1.is_empty()).map(|(i, s)| format!("case {i}: {s} break; ")).collect();
-        if arms.is_empty() { arms } else { format!("switch (x->tag) {{ {arms}}}") }
+        if arms.is_empty() { arms } else { format!("switch ({tag}) {{ {arms}}}") }
     }
 
     fn drop_body(&mut self, ty: &Ty) -> String {
@@ -440,10 +467,10 @@ impl<'a> Emit<'a> {
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
-            Shape::Enum(variants) => Self::switch(&variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.drop_of(t, &format!("x->as.v{i}._{k}"))).collect()),
+            Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.drop_of(t, &format!("x->as.v{i}._{k}"))).collect()),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                Self::switch(&variants, |i, _, tys| self.drop_of(&tys[0], &format!("x->as.e{i}")))
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| self.drop_of(&tys[0], &format!("x->as.e{i}")))
             }
             Shape::Box(inner) if self.reaches(&inner, &|t| *t == inner, &mut vec![]) => format!("wave_drop_box(*x, {}, sizeof **x);", self.glue(Glue::Drop, &inner)),
             Shape::Box(inner) => {
@@ -482,12 +509,12 @@ impl<'a> Emit<'a> {
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) y.at[i] = {};", self.copy_of(&elem, "&x->at[i]")),
             Shape::Struct(fields) => fields.iter().filter(|f| self.needs_drop(&f.1)).cloned().collect::<Vec<_>>().iter().map(|(n, t)| format!("y.f_{n} = {}; ", self.copy_of(t, &format!("&x->f_{n}")))).collect(),
-            Shape::Enum(variants) => Self::switch(&variants, |i, _, tys| {
+            Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| {
                 tys.iter().enumerate().map(|(k, t)| if self.needs_drop(t) { format!("y.as.v{i}._{k} = {}; ", self.copy_of(t, &format!("&x->as.v{i}._{k}"))) } else { String::new() }).collect()
             }),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                Self::switch(&variants, |i, _, tys| format!("y.as.e{i} = {};", self.copy_of(&tys[0], &format!("&x->as.e{i}"))))
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| format!("y.as.e{i} = {};", self.copy_of(&tys[0], &format!("&x->as.e{i}"))))
             }
             Shape::Box(inner) => {
                 let copy = self.copy_of(&inner, "*x");
@@ -536,12 +563,14 @@ impl<'a> Emit<'a> {
             Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
             Shape::Struct(fields) => format!("return {};", all(fields.iter().map(|(n, t)| self.eq_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect())),
             Shape::Enum(variants) => format!(
-                "if (x->tag != y->tag) return false; {} return true;",
-                Self::switch(&variants, |i, _, tys| if tys.is_empty() { String::new() } else { format!("return {};", all(tys.iter().enumerate().map(|(k, t)| self.eq_of(t, &format!("x->as.v{i}._{k}"), &format!("y->as.v{i}._{k}"))).collect())) })
+                "if ({} != {}) return false; {} return true;",
+                self.tag(ty, "(*x)"),
+                self.tag(ty, "(*y)"),
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| if tys.is_empty() { String::new() } else { format!("return {};", all(tys.iter().enumerate().map(|(k, t)| self.eq_of(t, &format!("x->as.v{i}._{k}"), &format!("y->as.v{i}._{k}"))).collect())) })
             ),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                format!("if (x->tag != y->tag) return false; {} return true;", Self::switch(&variants, |i, _, tys| format!("return {};", self.eq_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}")))))
+                format!("if (x->tag != y->tag) return false; {} return true;", Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| format!("return {};", self.eq_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}")))))
             }
             Shape::Box(inner) => format!("return {};", self.eq_of(&inner, "**x", "**y")),
             Shape::Scalar if ty.is("handle") => "return x->index == y->index && x->generation == y->generation;".into(),
@@ -567,15 +596,17 @@ impl<'a> Emit<'a> {
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", first(vec![self.order_of(&elem, "x->at[i]", "y->at[i]")])),
             Shape::Struct(fields) => first(fields.iter().map(|(n, t)| self.order_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect()),
             Shape::Enum(variants) => format!(
-                "if (x->tag != y->tag) return x->tag < y->tag ? -1 : 1; {}",
-                Self::switch(&variants, |i, _, tys| first(tys.iter().enumerate().map(|(k, t)| self.order_of(t, &format!("x->as.v{i}._{k}"), &format!("y->as.v{i}._{k}"))).collect()))
+                "if ((c = (int){} - (int){})) return c < 0 ? -1 : 1; {}",
+                self.tag(ty, "(*x)"),
+                self.tag(ty, "(*y)"),
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| first(tys.iter().enumerate().map(|(k, t)| self.order_of(t, &format!("x->as.v{i}._{k}"), &format!("y->as.v{i}._{k}"))).collect()))
             ),
             Shape::OneOf(tys) => {
                 // Errors of different types go by the names of the types.
                 let rank = |t: &Ty| tys.iter().filter(|o| number(o) < number(t)).count().to_string();
                 let ranks = tys.iter().map(rank).collect::<Vec<_>>().join(", ");
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                let same = Self::switch(&variants, |i, _, tys| first(vec![self.order_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}"))]));
+                let same = Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| first(vec![self.order_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}"))]));
                 format!("static const uint8_t rank[] = {{{ranks}}}; if (x->tag != y->tag) return rank[x->tag] < rank[y->tag] ? -1 : 1; {same}")
             }
             Shape::Box(inner) => return format!("return {};", self.order_of(&inner, "**x", "**y")),
@@ -655,7 +686,7 @@ impl<'a> Emit<'a> {
                 let parts = fields.into_iter().map(|(n, t)| (format!("{n}: "), t, format!("x->f_{n}"))).collect();
                 self.show_parts(&format!("{}(", number(ty)), parts, ")", shown)
             }
-            Shape::Enum(variants) => Self::switch(&variants, |i, name, tys| {
+            Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, name, tys| {
                 if tys.is_empty() {
                     return format!("string_c(out, {});", quoted(name));
                 }
@@ -663,7 +694,7 @@ impl<'a> Emit<'a> {
             }),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                Self::switch(&variants, |i, _, tys| self.show_of(&tys[0], &format!("x->as.e{i}"), shown))
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| self.show_of(&tys[0], &format!("x->as.e{i}"), shown))
             }
             Shape::Box(inner) => self.show_of(&inner, "**x", shown),
             Shape::Scalar => match ty {
@@ -690,10 +721,10 @@ impl<'a> Emit<'a> {
             Shape::List(elem, _) => format!("h = wave_mix(h, (uint64_t)x->len); for (int64_t i = 0; i < x->len; i++) {}", self.hash_of(&elem, "x->data[i]")),
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hash_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hash_of(t, &format!("x->f_{n}"))).collect(),
-            Shape::Enum(variants) => format!("h = wave_mix(h, x->tag); {}", Self::switch(&variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hash_of(t, &format!("x->as.v{i}._{k}"))).collect())),
+            Shape::Enum(variants) => format!("h = wave_mix(h, {}); {}", self.tag(ty, "(*x)"), Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hash_of(t, &format!("x->as.v{i}._{k}"))).collect())),
             Shape::OneOf(tys) => {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                format!("h = wave_mix(h, x->tag); {}", Self::switch(&variants, |i, _, tys| self.hash_of(&tys[0], &format!("x->as.e{i}"))))
+                format!("h = wave_mix(h, x->tag); {}", Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| self.hash_of(&tys[0], &format!("x->as.e{i}"))))
             }
             Shape::Box(inner) => self.hash_of(&inner, "**x"),
             Shape::Scalar if ty.is("handle") => "h = wave_mix(h, (uint64_t)x->index << 32 | x->generation);".into(),
