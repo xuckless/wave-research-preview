@@ -327,6 +327,8 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["facts", "shop.shuffle"], &[r#"{"trap": "index", "text": "swap(mut b, i, 0)", "nth": [1]}"#, r#"{"trap": "overlap", "text": "pair(mut b, i, 1)", "nth": [1]}"#]),
     ("shop", &["facts", "shop.steps"], &[r#"{"trap": "stack", "path": ["shop.steps"]}"#, r#""stack": {"why": "`steps` calls itself"}"#]),
     ("shop", &["facts", "shop.nested"], &[r#""stack": {"why": "copying, comparing"#]),
+    // Boxes in boxes are freed a few at a time, and a list in itself all the way down.
+    ("shop", &["facts", "shop.freed"], &[r#""stack": {"bytes": "#]),
     // Loops: one that becomes a call of the runtime, one that Clang widens, one it does not, and one in an `iter fn`.
     ("shop", &["facts", "shop.total"], &[r#"{"text": "for x in v { t += x }", "nth": 1, "width": "#]),
     ("shop", &["facts", "shop.mix"], &[r#"{"text": "for i in 0..len(v) { v[i] = v[i] ^ key }", "nth": 1, "width": "#, r#""traps": []"#]),

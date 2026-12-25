@@ -94,6 +94,10 @@ fn nested(a: tree, b: tree) -> bool needs {} {
     a == b
 }
 
+type chain = enum { last, link(box[chain]) }
+
+fn freed(_c: move chain) needs {} {}
+
 fn each(v: slice[i64], f: fn(i64)) needs { f } {
     for x in v { f(x) }
 }

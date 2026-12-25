@@ -150,25 +150,39 @@ static void wave_append(wave_list *v, const void *from, int64_t count, size_t si
 /// Drops what owns nothing, where a function is asked for.
 static void wave_nothing(void *p) { (void)p; }
 
-/// Boxes of a type that holds itself wait here, so that a long chain is freed by a loop.
+/// Boxes of a type that holds itself are dropped where they are found, up to NEAR of them inside each other. Deeper ones
+/// wait here, so that a long chain is freed by a loop.
+enum { NEAR = 16 };
 typedef struct { void *p; void (*drop)(void *); } wave_dropped;
-static struct { wave_dropped *data; int64_t len, cap; bool draining; } wave_drops;
+static struct { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
 
-static void wave_drop_box(void *p, void (*drop)(void *)) {
-  if (!p) return;
+__attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *)) {
   if (wave_drops.len == wave_drops.cap) {
     wave_drops.cap = wave_drops.cap ? wave_drops.cap * 2 : 16;
     wave_drops.data = wave_check(realloc(wave_drops.data, wave_bytes(wave_drops.cap, sizeof(wave_dropped))));
   }
   wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop};
-  if (wave_drops.draining) return;
-  wave_drops.draining = true;
-  while (wave_drops.len) {
+}
+#ifdef WAVE_MEASURED
+/// `wave facts` counts what is under it on its own.
+__attribute__((noinline, used))
+#endif
+static void wave_drop_box(void *p, void (*drop)(void *)) {
+  if (!p) return;
+  if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop);
+  wave_drops.depth++;
+#ifdef WAVE_CHECKED
+  if (wave_drops.depth > NEAR) wave_trap(0, "a mistake in `wave`: boxes are dropped too deep");
+#endif
+  drop(p);
+  wave_free(p);
+  // Only the outermost one looks for those that wait, and dropping one of them may bring more.
+  while (UNLIKELY(wave_drops.len > 0) && wave_drops.depth == 1) {
     wave_dropped next = wave_drops.data[--wave_drops.len];
     next.drop(next.p);
     wave_free(next.p);
   }
-  wave_drops.draining = false;
+  wave_drops.depth--;
 }
 
 // ---- numbers

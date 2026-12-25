@@ -538,7 +538,7 @@ struct Calls {
     direct: HashMap<String, Vec<String>>,
     /// Functions whose address is passed on, and which may be called from there.
     lent: HashMap<String, Vec<String>>,
-    /// Those that free what a box holds. They wait in a list, so one runs at a time however deep the boxes nest.
+    /// Those that free what a box holds. Only `emit::NEAR` run inside each other, however deep the boxes nest.
     queued: HashMap<String, Vec<String>>,
 }
 
@@ -576,9 +576,9 @@ impl Calls {
             self.under(name, &mut known, &mut vec![])?;
         }
         for name in self.queued.values().flatten() {
-            freed = freed.max(known[name]);
+            freed = freed.max(known[name] + self.frames.get("wave_drop_box").copied().unwrap_or(0));
         }
-        Ok(copies.iter().map(|c| known[c]).max().unwrap_or(0) + freed)
+        Ok(copies.iter().map(|c| known[c]).max().unwrap_or(0) + freed * emit::NEAR)
     }
 
     fn under<'c>(&'c self, name: &'c str, known: &mut HashMap<String, u64>, open: &mut Vec<&'c str>) -> Result<u64, String> {

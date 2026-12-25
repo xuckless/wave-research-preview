@@ -456,13 +456,16 @@ fn fitted(text: &str, parts: &[&str]) -> String {
     out
 }
 
+/// How many boxes inside each other are dropped before one has to wait, as the runtime says too.
+pub const NEAR: u64 = 16;
+
 /// The ranges of C's numbers were taken from this machine, and checks were left out by them.
 fn sizes() -> String {
     let rows = INTS.iter().filter(|i| varies(&Ty::named(i.0)));
-    rows.map(|(name, lo, hi)| {
+    format!("_Static_assert(NEAR == {NEAR}, \"`wave facts` counts so many\");\n") + &rows.map(|(name, lo, hi)| {
         let (c, sign) = (named(name).unwrap(), if *lo < 0 { "<" } else { ">" });
         format!("_Static_assert(sizeof({c}) * 8 == {} && ({c})-1 {sign} 0, \"this C is for another target\");\n", width((*lo, *hi)))
-    }).collect()
+    }).collect::<String>()
 }
 
 impl<'a> Emit<'a> {
