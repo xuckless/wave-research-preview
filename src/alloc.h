@@ -4,7 +4,7 @@
 // few classes, and lies in a slab full of blocks of that class. A thread has a shelf of free blocks for each class. An
 // empty shelf is filled with a handful from the slabs, and a full one gives a handful back. So it does not matter which
 // thread frees a block, and only a handful of blocks for each class is ever kept from the others. What is not SMALL comes
-// from `malloc`.
+// from the system's heap, at the start of a cache line.
 //
 // A program made to be checked has every block from `malloc`, where the sanitizers see it, and checks each size.
 
@@ -215,9 +215,20 @@ __attribute__((noinline)) static void wave_shelf_full(void *p, int c) {
 
 // ---- blocks
 
+/// glibc puts a large block 16 bytes behind a multiple of 32, where every other vector of 32 bytes lies in two lines.
+enum { LINE = 64 };
+static void *wave_get_large(size_t bytes) {
+#ifdef __APPLE__
+  return malloc(bytes); // macOS starts them on a line by itself
+#else
+  void *p;
+  return posix_memalign(&p, LINE, bytes) ? NULL : p;
+#endif
+}
+
 /// Null when there is no memory left.
 static INLINE inline void *wave_get(size_t bytes) {
-  if (UNLIKELY(bytes > SMALL)) return malloc(bytes);
+  if (UNLIKELY(bytes > SMALL)) return wave_get_large(bytes);
   int c = wave_class(bytes);
   wave_shelf *mine = &wave_mine->of[c];
   return UNLIKELY(!mine->free) ? wave_shelf_fill(c) : wave_shelf_take(mine);
@@ -230,10 +241,15 @@ static INLINE inline void wave_put_back(void *p, size_t bytes) {
   wave_shelf_put(mine, p);
 }
 static void *wave_get_more(void *p, size_t old, size_t bytes) {
-  if (old > SMALL && bytes > SMALL) return realloc(p, bytes);
   if (old <= SMALL && bytes <= SMALL && wave_class(old) == wave_class(bytes)) return p;
+  bool large = old > SMALL && bytes > SMALL;
+  if (large) {
+    p = realloc(p, bytes);
+    // It may have left the start of a line. From a MiB on another copy costs more than that.
+    if (!p || bytes >= 1 << 20 || (uintptr_t)p % LINE == 0) return p;
+  }
   void *to = wave_get(bytes);
-  if (!to) return NULL;
+  if (!to) return large ? p : NULL;
   memcpy(to, p, old < bytes ? old : bytes);
   wave_put_back(p, old);
   return to;

@@ -30,6 +30,7 @@ IN_THE_ALLOCATOR = [
     ("a full shelf keeps what it has", "  if (!mine->room) wave_shelf_clear(mine, c, false);\n", "", "plain"),
     ("empty slabs are never given back", "wave_slabs.spare > SPARE &&", "wave_slabs.spare < SPARE &&", "plain"),
     ("nobody looks whether the system had memory", "if (got == MAP_FAILED) return false;", "", "plain"),
+    ("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"),
     ("a large block comes from a slab when it is freed", "if (UNLIKELY(bytes > SMALL)) return free(p);", "if (UNLIKELY(bytes > SMALL + 8)) return free(p);", "address"),
 ]
 # Only macOS takes `wave_mine` from a thread that ends before the shelves.

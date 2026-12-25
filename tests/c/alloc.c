@@ -25,10 +25,11 @@ static int64_t some_size(uint32_t *seed) {
   int64_t near = (int64_t)wave_class_size((int)(draw(seed) % CLASSES)) + draw(seed) % 3 - 1;
   return draw(seed) % 50 ? near : 1 + draw(seed) % 100000;
 }
+static void block_lies_well(block b) { CHECK((uintptr_t)b.p % (b.bytes > SMALL ? LINE : b.bytes % 16 ? 8 : 16) == 0); }
 static block block_new(uint32_t *seed) {
   block b = {.bytes = some_size(seed), .mark = (uint8_t)draw(seed)};
   b.p = wave_alloc(b.bytes, 1);
-  CHECK((uintptr_t)b.p % (b.bytes % 16 ? 8 : 16) == 0);
+  block_lies_well(b);
   return memset(b.p, b.mark, (size_t)b.bytes), b;
 }
 static void block_look(block b, int64_t bytes) { for (int64_t i = 0; i < bytes; i++) CHECK(b.p[i] == b.mark); }
@@ -42,6 +43,7 @@ static block block_resize(block b, uint32_t *seed) {
   b.p = wave_resize(b.p, b.bytes, bytes, 1);
   block_look(b, b.bytes < bytes ? b.bytes : bytes);
   b.bytes = bytes;
+  block_lies_well(b);
   return memset(b.p, b.mark, (size_t)bytes), b;
 }
 
