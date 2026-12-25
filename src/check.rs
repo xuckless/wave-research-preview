@@ -1620,7 +1620,7 @@ impl Cx<'_> {
                 let word = if op == UnOp::Try { "try" } else { "catch" };
                 let (wait, call) = awaited(inner);
                 let hint = match want {
-                    Some(Ty::Named(n, args)) if op == UnOp::Catch => Some(args[0].clone()).filter(|_| n == "result"),
+                    Some(Ty::Named(n, args)) if op == UnOp::Catch => args.first().cloned().filter(|_| n == "result"),
                     Some(w) if op == UnOp::Try => Some(w.clone()),
                     _ => None,
                 };

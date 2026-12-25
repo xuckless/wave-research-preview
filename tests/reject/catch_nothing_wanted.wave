@@ -1,0 +1,2 @@
+// E0120 `catch` in front of what is no call, where a number is wanted
+fn f(n: i64) -> i64 needs {} { catch n }
