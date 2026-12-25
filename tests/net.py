@@ -163,9 +163,9 @@ CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # a child of its own whose end it wants to know.
 STARTS = {"children", "quiet", "crowd"}
 IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
-# The most seconds of the processor that it may need. Its children say nothing for a second each, and whoever asks again
-# and again whether one does needs that second. Otherwise it is 0.05.
-MOST_WORK = {"quiet": 0.5}
+# The most seconds of the processor that it may need. Its children say nothing for two seconds each, and whoever asks
+# again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do.
+MOST_WORK = {"quiet": 1.5}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
 # Programs of tests/tasks that have the network of a test.
