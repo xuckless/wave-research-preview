@@ -93,8 +93,8 @@ one thread. Read the rows with this in mind:
   they pay there for something that Wave's have no need of.
 - **Wave's tasks are the smallest that wait.** A frame grows with what is alive in it. Go's rows would hardly change.
 - **All three time the work alone**, by their own clock, without the start of the program.
-- **With a thread for each task**, as `wave build FILE --threads` still does for comparison, `wait` took 1.9 s, so
-  19 us for a task.
+- **With a thread for each task**, as `wave build FILE --threads` still does for comparison, `wait` takes 0.9 s, so
+  9 us for a task.
 - **`echo` has not been measured in full.** The server reads 16 KiB at a time and sets `TCP_NODELAY`.
 
 ## Adding Wave
