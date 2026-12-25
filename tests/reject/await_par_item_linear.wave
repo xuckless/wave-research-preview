@@ -1,0 +1,12 @@
+// E0402 another item may fail while this one waits, and `h` would be lost
+import clock
+type held = linear struct { n: i64 }
+fn done(h: move held) needs {} { let held(n) = move h
+    _ = n }
+fn f() needs { suspend, par, alloc, io.clock } {
+    await par for i in 0..3 {
+        let h = held(n: i)
+        await clock.sleep(ms(i))
+        done(move h)
+    }
+}

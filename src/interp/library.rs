@@ -24,7 +24,7 @@ fn fs_error(e: &std::io::Error) -> Value {
     Value::Variant("fs_err".into(), i, parts)
 }
 
-fn whole(n: i128) -> Value {
+pub(super) fn whole(n: i128) -> Value {
     Value::Int(n, int_kind("i64"))
 }
 

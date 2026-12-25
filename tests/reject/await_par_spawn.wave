@@ -1,0 +1,6 @@
+// E0705 the nursery of the caller belongs to its own task
+fn f() needs { suspend, par, alloc } {
+    await nursery g {
+        await par for i in 0..3 { spawn(g, fn() { _ = i }) }
+    }
+}

@@ -1,0 +1,7 @@
+// E0712 an item of a plain loop may not wait
+import clock
+fn f() needs { suspend, par, alloc, io.clock } {
+    par for i in 0..3 {
+        await par for j in 0..i { await clock.sleep(ms(j)) }
+    }
+}

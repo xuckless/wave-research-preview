@@ -9,8 +9,10 @@ struct Over {
     c: String,
     value: String,
     count: String,
-    /// Said at the start of each round, to find the item with number `i`.
-    find: String,
+    /// When there is no item with this number.
+    gap: Option<String>,
+    /// The C type and value of an item that is made on the way.
+    piece: Option<(String, String)>,
     /// The parts of the item.
     places: Vec<String>,
 }
@@ -20,7 +22,7 @@ impl<'a> Emit<'a> {
         let ExKind::Closure { captures, params, body, .. } = &item.kind else { unreachable!("the checker made one") };
         let Ty::Fn(f) = self.real(&item.ty) else { unreachable!("a closure is a function") };
         let mutable = f.params.iter().any(|p| p.0 == Mode::Mut);
-        let Some(over) = self.over(seq, mutable) else { return };
+        let Some(over) = self.over(seq, mutable, ["over", "i", "piece"]) else { return };
         if self.state.dead {
             return;
         }
@@ -58,11 +60,13 @@ impl<'a> Emit<'a> {
                  wave_failed_done();\nreturn;\n}}"
             )
         };
+        let mut find = over.gap.map_or(String::new(), |g| format!("if ({g}) continue;\n"));
+        find.extend(over.piece.map(|(c, v)| format!("{c} piece = {v};\n")));
         let mark = mark(seq.at);
         let from = format!("{} over = *({} *)loop->over;\n", over.c, over.c);
         self.function(
             &format!("static void {name}_run(wave_items *loop, int64_t i, int64_t to)"),
-            &format!("{start}{mine}{from}{mark} for (; i < to; i++) {{\n{}{round}\n{mark}\n}}\n", over.find),
+            &format!("{start}{mine}{from}{mark} for (; i < to; i++) {{\n{}{round}\n{mark}\n}}\n", find),
         );
 
         let (loop_, error) = (self.name("loop"), self.name("error"));
@@ -93,14 +97,62 @@ impl<'a> Emit<'a> {
         }
     }
 
-    fn over(&mut self, seq: &'a Ex, mutable: bool) -> Option<Over> {
+    /// The nursery of an `await par for`, and what its tasks share.
+    pub(super) fn await_par(&mut self, seq: &'a Ex, over: &'a [usize], next: usize, run: &'a Ex) {
+        let scope = self.scopes.len() - 1;
+        let values = if let ExKind::Range(a, b) = &seq.kind {
+            let ty = self.real(&a.ty);
+            vec![self.value(a, &ty, How::Own), self.value(b, &ty, How::Own)]
+        } else {
+            let ty = peel(&self.real(&seq.ty)).clone();
+            vec![self.value(seq, &ty, self.bound(over[0]))]
+        };
+        if self.state.dead {
+            return;
+        }
+        over.iter().zip(values).for_each(|(i, v)| self.bind(*i, &v, scope));
+        let c = self.c(&self.local_type(next));
+        self.bind(next, &format!("({c}){{0}}"), scope);
+        self.value(run, &unit(), How::Own);
+    }
+
+    /// A loop over the items whose numbers it draws from the counter `next`. None begins once the loop is cancelled.
+    pub(super) fn turns(&mut self, binds: &'a [usize], seq: &'a Ex, body: &'a Block, next: &'a Ex) {
+        let ExKind::Local(next) = next.kind else { unreachable!("the checker made it") };
+        let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
+        let (name, i, piece, count) = (self.name("over"), self.name("i"), self.name("piece"), self.name("count"));
+        let Some(over) = self.over(seq, mutable, [&name, &i, &piece]) else { return };
+        let next = self.local(next);
+        for (c, name, value) in [(over.c.as_str(), &name, over.value), ("int64_t", &count, over.count), ("int64_t", &i, "0".into())] {
+            let declared = self.declare(c, name);
+            self.line(format!("{declared} = {value};"));
+        }
+        let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
+            if let Some((c, value)) = &over.piece {
+                let declared = cx.declare(c, &piece);
+                cx.line(format!("{declared} = {value};"));
+            }
+            for (b, place) in binds.iter().zip(&over.places) {
+                let ty = cx.local_type(*b);
+                let pointer = matches!(cx.bound(*b), How::Lend(mutable) if cx.by_pointer(&ty, mutable));
+                cx.bind(*b, &if pointer { format!("&{place}") } else { place.clone() }, cx.scopes.len() - 1);
+            }
+            cx.round(body, LOOP);
+        }));
+        let gap = over.gap.map_or(String::new(), |g| format!("if ({g}) continue;\n"));
+        let draw = format!("if (t->scope->cancelled || ({i} = __atomic_fetch_add(&{next}.f_value, 1, __ATOMIC_SEQ_CST)) >= {count}) break;\n");
+        self.looped(mark(seq.at), "for (;;) ", format!("{draw}{gap}{code}"));
+    }
+
+    /// `o`, `i` and `piece` are the names of what it goes over, of the number and of the item.
+    fn over(&mut self, seq: &'a Ex, mutable: bool, [o, i, piece]: [&str; 3]) -> Option<Over> {
         if let ExKind::Range(a, b) = &seq.kind {
             let ty = self.real(&a.ty);
             let (a, b) = (self.value(a, &ty, How::Own), self.value(b, &ty, How::Own));
             let c = self.c(&ty);
             // More than an `int64_t` can count will never all have run.
             let count = format!("({a} < {b} ? (int64_t)WAVE_LEAST((big){b} - {a}, INT64_MAX) : 0)");
-            return Some(Over { value: a, count, find: String::new(), places: vec![format!("(({c})(over + ({c})i))")], c });
+            return Some(Over { value: a, count, gap: None, piece: None, places: vec![format!("(({c})({o} + ({c}){i}))")], c });
         }
         let ty = peel(&self.real(&seq.ty)).clone();
         let Ty::Named(kind, args) = &ty else { return None };
@@ -109,17 +161,18 @@ impl<'a> Emit<'a> {
         Some(match kind.as_str() {
             "vec" | "slice" | "array" | "buf" => {
                 let value = self.value(seq, &list, how);
-                Over { c: self.c(&list), value, count: "over.len".into(), find: String::new(), places: vec!["over.data[i]".into()] }
+                Over { c: self.c(&list), value, count: format!("{o}.len"), gap: None, piece: None, places: vec![format!("{o}.data[{i}]")] }
             }
             "items" => {
-                let (value, piece) = (self.value(seq, &ty, how), self.c(&args[0]));
-                let find = format!("{piece} piece = {{over.left.data + i * over.size, WAVE_LEAST(over.size, over.left.len - i * over.size)}};\n");
-                Over { c: self.c(&ty), value, count: "((over.left.len - 1) / over.size + (over.left.len > 0))".into(), find, places: vec!["piece".into()] }
+                let (value, c) = (self.value(seq, &ty, how), self.c(&args[0]));
+                let made = format!("({c}){{{o}.left.data + {i} * {o}.size, WAVE_LEAST({o}.size, {o}.left.len - {i} * {o}.size)}}");
+                Over { c: self.c(&ty), value, count: format!("(({o}.left.len - 1) / {o}.size + ({o}.left.len > 0))"), gap: None, piece: Some((c, made)), places: vec![piece.into()] }
             }
             "map" => {
                 let value = self.value(seq, &ty, how);
                 let carried = self.carried(&ty, how);
-                Over { c: self.c(&carried), value, count: "over->len".into(), find: "if (!over->data[i].live) continue;\n".into(), places: vec!["over->data[i].key".into(), "over->data[i].value".into()] }
+                let places = vec![format!("{o}->data[{i}].key"), format!("{o}->data[{i}].value")];
+                Over { c: self.c(&carried), value, count: format!("{o}->len"), gap: Some(format!("!{o}->data[{i}].live")), piece: None, places }
             }
             _ => unreachable!("the checker allows no other"),
         })

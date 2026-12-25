@@ -1,0 +1,146 @@
+// `await par for`: items that wait, how they fail, and what ends them. In a test they share one thread.
+import channel
+import clock
+import term
+
+type held = linear struct { n: i64 }
+
+fn done(h: move held, left: atomic[i64]) needs { par } {
+    let held(n) = move h
+    _ = add(left, 0 - n)
+}
+
+fn twice(v: mut slice[i64]) needs { par, suspend, alloc, io.clock } {
+    await par for mut x in v {
+        if x == 3 { continue }
+        await clock.sleep(ms(x))
+        x *= 2
+    }
+}
+
+// No item begins after the failure, and those that wait clean up.
+fn picky(n: i64, begun: atomic[i64], open: atomic[i64]) fails string needs { par, suspend, alloc, io.clock } {
+    await par for i in 0..n {
+        _ = add(begun, 1)
+        _ = add(open, 1)
+        let h = held(n: 1)
+        defer done(move h, open)
+        if i == 5 { fail "item {i}" }
+        await clock.sleep(ms(10))
+    }
+}
+
+fn grid(n: i64, sum: atomic[i64]) needs { par, suspend, alloc, io.clock } {
+    await par for i in 0..n {
+        await par for j in 0..n {
+            await clock.sleep(ms(j))
+            par for k in 0..n { _ = add(sum, i * j + k) }
+        }
+    }
+}
+
+fn squares(n: i64, out: sender[i64]) fails closed needs { par, suspend, alloc } {
+    await par for i in 0..n {
+        with slot = try await reserve(out) { put(move slot, i * i) }
+    }
+}
+
+fn forever(open: atomic[i64]) needs { par, suspend, alloc, io.clock } {
+    await par for _i in 0..100 {
+        _ = add(open, 1)
+        defer _ = add(open, 0 - 1)
+        await clock.sleep(sec(1000))
+    }
+}
+
+test "changes its own item" {
+    var v = [1, 2, 3, 4, 5, 6, 7]
+    await twice(mut v)
+    assert v == [2, 4, 3, 8, 10, 12, 14]
+}
+
+test "the first failure ends it" {
+    let begun = atomic.new(0)
+    let open = atomic.new(0)
+    var said = ""
+    await picky(1000, begun, open) catch e { said = move e }
+    assert said == "item 5"
+    assert load(begun) < 10
+    assert load(open) == 0
+    await picky(5, begun, open) catch e { said = move e }
+    assert said == "item 5"
+}
+
+test "nothing to do" {
+    var none: vec[i64] = vec.new[i64]()
+    await twice(mut none)
+    let sum = atomic.new(0)
+    await grid(0, sum)
+    await par for i in 5..2 { _ = add(sum, i) }
+    assert load(sum) == 0
+}
+
+test "one in another" {
+    let sum = atomic.new(0)
+    await grid(6, sum)
+    assert load(sum) == 15 * 15 * 6 + 36 * 15
+}
+
+test "maps and pieces" {
+    var m = map.new[string, i64]()
+    for i in 0..20 { insert(mut m, "{i}", i) }
+    for i in 0..10 { _ = remove(mut m, "{i * 2}") }
+    let sum = atomic.new(0)
+    await par for k, x in m {
+        await clock.sleep(ms(len(k)))
+        _ = add(sum, x)
+    }
+    assert load(sum) == 100
+    var w = vec.new[i64]()
+    for i in 0..10 { push(mut w, i) }
+    await par for mut part in chunks(mut w, 3) {
+        await clock.sleep(ms(1))
+        let n = len(part)
+        for mut x in part { x += n }
+    }
+    assert w[0] == 3
+    assert w[9] == 10
+}
+
+test "through a channel" {
+    let channel(tx, rx) = channel.new[i64](2)
+    var sum = 0
+    await nursery n {
+        spawn(n, fn[move tx]() { try await squares(50, tx) })
+        while true {
+            match await recv(rx) {
+                some(x) => { sum += x },
+                none => { break },
+            }
+        }
+    } catch _ { assert false }
+    assert sum == 40425
+}
+
+test "the receiver is gone" {
+    let channel(tx, rx) = channel.new[i64](1)
+    eat(move rx)
+    var failed = false
+    await squares(50, tx) catch _ { failed = true }
+    assert failed
+}
+fn eat(_rx: move receiver[i64]) needs {} { }
+
+test "cancelled from outside" {
+    let open = atomic.new(0)
+    var late = false
+    await nursery n within ms(20) { await forever(open) } catch _ { late = true }
+    assert late
+    assert load(open) == 0
+}
+
+fn main() needs { par, suspend, alloc, io.clock, io.term } {
+    let sum = atomic.new(0)
+    await grid(8, sum)
+    term.print("{load(sum)}")
+}

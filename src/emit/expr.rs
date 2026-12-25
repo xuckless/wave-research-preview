@@ -525,8 +525,9 @@ impl<'a> Emit<'a> {
         let small = |c: String, ty: Ty| Got { c, ty, form: Form::Value };
         match &e.kind {
             ExKind::Bad => unreachable!("only checked programs are compiled"),
-            ExKind::Spawn { nursery, task, .. } => {
-                self.spawn(*nursery, task);
+            ExKind::Spawn { nursery, task, times, .. } => {
+                let ((), code) = self.nested(|cx| cx.spawn(*nursery, task));
+                if *times == 1 { self.line(code) } else { self.braces(&format!("for (int times = 0; times < {times}; times++) "), code) }
                 small("0".into(), ty)
             }
             ExKind::Unit => small("0".into(), ty),

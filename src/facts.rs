@@ -197,8 +197,10 @@ fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) ->
     let mut loops: Vec<(Span, Span, Option<String>, Vec<(&str, Json)>)> = Vec::new();
     for s in f.body.statements() {
         match &s.kind {
+            // Its own statement speaks for it.
+            StKind::For { turns: Some(_), .. } => {}
             StKind::For { seq, .. } => loops.push((s.at, seq.at, seq.opens().map(|o| o.name.clone()), vec![])),
-            StKind::Par { seq, item } => loops.push((s.at, seq.at, None, on_cores(item))),
+            StKind::Par { seq, item } | StKind::AwaitPar { seq, run: item, .. } => loops.push((s.at, seq.at, None, on_cores(item))),
             StKind::While(cond, _) => loops.push((s.at, cond.at, None, vec![])),
             StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Yield(_) => {}
         }
@@ -252,7 +254,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
             s.unknown.push(format!("the C function `{}`", s.f.name));
             s.uses.extend(s.f.sig.needs.iter().map(|n| (n.clone(), None)));
         }
-        if steps[i].f.body.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. })) {
+        if steps[i].f.body.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })) {
             steps[i].uses.push(("par".into(), None));
         }
         for (x, locals) in exprs(p, steps[i].f) {
@@ -389,7 +391,7 @@ fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
         let trap = match &s.kind {
             StKind::Assign(Some(op), place, _) => arithmetic(*op, &place.ty),
             StKind::Assert(_) => Some("assertion"),
-            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(None, ..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => None,
+            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(None, ..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::Yield(_) => None,
         };
         out.extend(trap.map(|trap| Site { trap, at: s.at }));
     }

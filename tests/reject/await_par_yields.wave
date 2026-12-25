@@ -1,0 +1,7 @@
+// E0408 the caller's block would run in the middle of a wait
+import clock
+type one = struct { a: i64 }
+access fn f(p: one) -> i64 from p needs { suspend, par, alloc, io.clock } {
+    yield p.a
+    await par for i in 0..3 { await clock.sleep(ms(i)) }
+}

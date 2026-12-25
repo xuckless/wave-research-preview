@@ -78,10 +78,14 @@ pub enum StKind {
     Discard(Ex),
     Defer { on_error: bool, stmt: Box<St> },
     Assert(Ex),
-    For { binds: Vec<usize>, seq: Ex, body: Block },
+    /// With `turns` it shares a counter with other loops over the same, and does only the items whose number it draws.
+    For { binds: Vec<usize>, seq: Ex, body: Block, turns: Option<Ex> },
     While(Ex, Block),
     /// `par for`: calls the closure `item`, which captures nothing, for each item of `seq`, on any thread and in any order.
     Par { seq: Ex, item: Ex },
+    /// `await par for`: `run` is a nursery of `HANDS` tasks, which share one loop with the counter `next`. That loop goes
+    /// over what `over` names: the two ends of a range, or the place that `seq` lends.
+    AwaitPar { seq: Ex, over: Vec<usize>, next: usize, run: Ex },
     /// Lends a place, or hands over a value, to the block of the `with` or `for` that called this function.
     Yield(Ex),
 }
@@ -144,7 +148,8 @@ pub enum ExKind {
     /// or with `timed_out`. `size` is how many tasks it has room for, or `None` for one that grows.
     Nursery { name: usize, size: Option<i128>, within: Option<Box<Ex>>, body: Block, fails: Vec<Ty> },
     /// Starts a closure as a task of the nursery with that name. With a `size` it waits for room.
-    Spawn { nursery: usize, task: Box<Ex>, wait: Wait },
+    /// `times` is how many tasks do the same.
+    Spawn { nursery: usize, task: Box<Ex>, wait: Wait, times: usize },
     /// `locals` is where the locals declared inside start and end. Parameters come first, then one for each `move`
     /// capture, in the order of `captures`; `params` lists both.
     Closure { captures: Vec<(Mode, usize)>, params: Vec<usize>, locals: (usize, usize), body: Block },
@@ -389,7 +394,7 @@ impl Block {
 
     /// Whether a loop runs anywhere inside.
     pub fn loops(&self) -> bool {
-        self.statements().iter().any(|s| matches!(s.kind, StKind::For { .. } | StKind::While(..) | StKind::Par { .. }))
+        self.statements().iter().any(|s| matches!(s.kind, StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. }))
     }
 
     /// Whether anything in it may pause, outside its closures.
@@ -405,7 +410,20 @@ impl Block {
     }
 }
 
+/// How many items of an `await par for` one thread has under way.
+pub const HANDS: usize = 4;
+
 impl St {
+    /// The loop that the tasks of an `await par for` share: where its locals start, what it binds, and its body.
+    pub fn shared(run: &Ex) -> (usize, &[usize], &Block) {
+        let nursery = if let ExKind::Try(n) = &run.kind { n } else { run };
+        let ExKind::Nursery { body, .. } = &nursery.kind else { unreachable!("the checker made one") };
+        let StKind::Do(Ex { kind: ExKind::Spawn { task, .. }, .. }) = &body.stmts[0].kind else { unreachable!("the checker made one") };
+        let ExKind::Closure { locals: (first, _), body, .. } = &task.kind else { unreachable!("the checker made one") };
+        let StKind::For { binds, body, .. } = &body.stmts[0].kind else { unreachable!("the checker made one") };
+        (*first, binds, body)
+    }
+
     /// What this moves, its own locals included. An `errdefer` is switched off once one of them is gone.
     pub fn takes(&self) -> Vec<usize> {
         let (mut out, mut parts) = (Vec::new(), Vec::new());
@@ -432,11 +450,16 @@ impl St {
             StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => out.push(e),
             StKind::Assign(_, a, b) => out.extend([a, b]),
             StKind::Defer { stmt, .. } => stmt.parts(out),
-            StKind::For { seq: e, body, .. } | StKind::While(e, body) => {
+            StKind::For { seq: e, body, turns, .. } => {
+                out.push(e);
+                out.extend(turns);
+                body.parts(out);
+            }
+            StKind::While(e, body) => {
                 out.push(e);
                 body.parts(out);
             }
-            StKind::Par { seq, item } => out.extend([seq, item]),
+            StKind::Par { seq, item: run } | StKind::AwaitPar { seq, run, .. } => out.extend([seq, run]),
         }
     }
 }

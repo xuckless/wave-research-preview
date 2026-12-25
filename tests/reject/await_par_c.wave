@@ -1,0 +1,5 @@
+// E0712 C may not be ready for several calls at the same time
+extern "c" fn getpid() -> i32 needs { ffi }
+fn f() needs { suspend, par, alloc, ffi } {
+    await par for _i in 0..3 { _ = getpid() }
+}

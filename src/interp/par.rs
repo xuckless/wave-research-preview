@@ -77,4 +77,47 @@ impl Interp<'_> {
             }
         }
     }
+
+    /// `await par for`: what its tasks share, and the nursery that runs them.
+    pub(super) fn await_par(&mut self, seq: &Ex, over: &[usize], next: usize, run: &Ex) -> Run<()> {
+        let ends = if seq.ty.is("range") {
+            let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!("a range") };
+            vec![Value::Int(a, k), Value::Int(b, k)]
+        } else {
+            vec![Value::Ref(self.lent(seq)?)]
+        };
+        for (i, v) in over.iter().zip(ends) {
+            self.slots[self.base + i] = Some(v);
+        }
+        self.atomics.push(library::whole(0));
+        self.slots[self.base + next] = Some(Value::Atomic(self.atomics.len() - 1));
+        self.eval(run).map(drop)
+    }
+
+    /// The loop of one of those tasks. It begins no item once the loop is cancelled.
+    pub(super) fn turns(&mut self, binds: &[usize], seq: &Ex, body: &Block, next: &Ex) -> Run<()> {
+        let Value::Atomic(next) = self.eval(next)? else { unreachable!("the counter") };
+        let (count, given): (i128, Box<dyn Fn(i128) -> Vec<Value>>) = if let ExKind::Range(..) = &seq.kind {
+            let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!("a range") };
+            (b - a, Box::new(move |i| vec![Value::Int(a + i, k)]))
+        } else {
+            let all = self.elements(seq)?;
+            (all.len() as i128, Box::new(move |i| all[i as usize].clone()))
+        };
+        let mark = self.slots.len();
+        while !self.tasks.is_cancelled(self.tasks.me) {
+            let Value::Int(i, _) = &mut self.atomics[next] else { unreachable!("a counter") };
+            let mine = *i;
+            *i += 1;
+            if mine >= count {
+                break;
+            }
+            for (b, v) in binds.iter().zip(given(mine)) {
+                self.slots[self.base + b] = Some(v);
+            }
+            self.round(body)?;
+            self.slots.truncate(mark);
+        }
+        Ok(())
+    }
 }

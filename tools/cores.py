@@ -3,10 +3,15 @@
 What an item leaves behind never depends on the order: it changes its own part of a list, and uses each atomic in one way
 that gives the same whoever comes first. So one run in Python, item after item, says what every other must print. A line
 that an item prints begins with `~`; those of one loop come in any order, and never after what follows the loop.
+
+Some steps wait: their loops are `await par for`, and their items sleep and send through a channel that all share. Which of
+several failures ends such a loop is open, so the program says only that one did.
 """
 import random
 
-HEAD = """import term
+HEAD = """import channel
+import clock
+import term
 
 type oops = enum { odd(string), low } derives eq, show
 type cell = struct { n: i64, name: string, at: array[i64, 3] } derives eq, show
@@ -34,6 +39,15 @@ fn deep(n: i64, x: i64, g: shared) needs { par } {
         if n > 0 and i != 1 { deep(n - 1, x ^ i, g) } else { mixed(g.mix.value, x) }
     }
 }
+fn nap(x: i64) needs { suspend, io.clock } { await clock.sleep(ms(x & 1)) }
+fn give(tx: sender[i64], x: i64) needs { suspend } {
+    with slot = await reserve(tx) catch _ { return } { put(move slot, x & 1023) }
+}
+fn gather(rx: receiver[i64], g: shared) needs { suspend, par } {
+    while true {
+        match await recv(rx) { some(x) => { _ = add(g.sum, x) }, none => { break } }
+    }
+}
 fn reset(g: shared) needs { par } {
     store(g.sum, 0)
     store(g.most, 0)
@@ -46,6 +60,13 @@ fn told(at: i64, v: slice[i64], c: slice[cell], g: shared) needs { par, alloc, i
     term.print("{at}: {load(g.sum)} {load(g.most)} {load(g.bits)} {load(g.mix.value)}")
 }
 """
+# The steps that wait, without and with failures. Whoever gathers ends with the last sender.
+GATHERED = ["""    await nursery n {
+        let channel(tx, rx) = channel.new[i64](3)
+        spawn(n, fn[move rx]() { await gather(rx, g) })
+%s
+    }"""]
+GATHERED.append(GATHERED[0].replace("await nursery", "try await nursery"))
 SIZES = [1, 1, 2, 3, 7, 20, 64, 300]
 OPS = ["+%", "-%", "*%", "^", "&", "|"]
 WIDE = 2**63
@@ -132,7 +153,9 @@ class Run:
                 here["cell"][0] = one
                 here["cell"][1] += f"{two},"
                 here["cell"][2][one & 1] = two
-            elif kind == "sum":
+            elif kind == "sleep":
+                pass
+            elif kind in ("sum", "send"):
                 self.sum += self.ex(s[1], here) & 1023
             elif kind == "defer":
                 self.deferred.append((s[1], here))
@@ -188,8 +211,8 @@ def lines(body, pad):
                     yield f"{pad}}} else {{"
                     yield from lines(other, pad + "    ")
             else:
-                over, item, inner = rest
-                yield f"{pad}par for " + {"range": "{0} in {3}..{4} {{", "list": "{0} in {2} {{", "each": "mut {0} in {2} {{", "chunks": "mut {0} in chunks(mut {2}, {3}) {{", "cells": "mut cell in {2} {{"}[over[0]].format(item, *over)
+                over, item, inner, waits = rest
+                yield f"{pad}{'await ' * waits}par for " + {"range": "{0} in {3}..{4} {{", "list": "{0} in {2} {{", "each": "mut {0} in {2} {{", "chunks": "mut {0} in chunks(mut {2}, {3}) {{", "cells": "mut cell in {2} {{"}[over[0]].format(item, *over)
                 if over[0] == "cells":
                     yield f"{pad}    let {item} = cell.n"
                 yield from lines(inner, pad + "    ")
@@ -199,7 +222,7 @@ def lines(body, pad):
         yield pad + {
             "let": "let {0} = {1}", "set": "{0} = {1}", "put": "{0}[({1} & 1048575) % len({0})] = {2}", "for": "for mut y in {0} {{ y = {1} }}",
             "cell": "let {0} = {1}\n" + pad + "let {0}s = {2}\n" + pad + "cell.n = {0}\n" + pad + "append(mut cell.name, \"{{{0}s}},\")\n" + pad + "cell.at[{0} & 1] = {0}s",
-            "sum": "_ = add(g.sum, {0} & 1023)", "defer": "defer _ = add(g.sum, {0} & 1023)", "most": "_ = max(g.most, {0})", "bits": "_ = bit_or(g.bits, {0})",
+            "sum": "_ = add(g.sum, {0} & 1023)", "sleep": "await nap({0})", "send": "await give(tx, {0})", "defer": "defer _ = add(g.sum, {0} & 1023)", "most": "_ = max(g.most, {0})", "bits": "_ = bit_or(g.bits, {0})",
             "mix": "mixed(g.mix.value, {0})", "deep": "deep({0}, {1}, g)", "print": "term.print(\"~ {{{0}}}\")", "continue": "continue", "fail": "fail odd(\"{{{0}}}\")"}[kind].format(*e)
 
 
@@ -215,19 +238,20 @@ class Program:
         v, c = self.fresh(n, k), self.cells(m, k)
         for at in range(r.randrange(2, 5)):
             self.fails, self.prints = r.random() < .3, r.random() < .3
-            body = [self.par(["k"], "v", 0)]
-            steps.append(f"fn step{at}(v: mut slice[i64], c: mut slice[cell], w: slice[i64], k: i64, g: shared){' fails oops' if self.fails else ''} needs {{ par, alloc, io.term }} {{\n" + "\n".join(lines(body, "    ")) + "\n}\n")
-            call = f"step{at}(mut v, mut c, w, k, g)"
+            waits = r.random() < .4
+            body = [self.par(["k"], "v", 0, waits)]
+            steps.append(f"fn step{at}(v: mut slice[i64], c: mut slice[cell], w: slice[i64], k: i64, g: shared){' fails oops' if self.fails else ''} needs {{ par, alloc, io.term{', suspend, io.clock' * waits} }} {{\n" + (GATHERED["fail odd" in (text := "\n".join(lines(body, "        ")))] % text if waits else "\n".join(lines(body, "    "))) + "\n}\n")
+            call = f"{'await ' * waits}step{at}(mut v, mut c, w, k, g)"
             try:
                 model.block(body, {"v": v, "c": c, "w": w, "k": k})
                 calls.append(f"    {call}" + (" catch e { term.print(\"{e}\") }" if self.fails else ""))
                 model.told(at, v, c)
             except Failed as e:
                 # Only what stands before the first failure is sure to be there.
-                model.out.append(str(e))
-                size = body[0][1]
+                model.out.append("failed" if waits else str(e))
+                size = body[0][1] if not waits else ("nothing",)
                 sure = {"each": e.at, "chunks": e.at * size[2] if size[0] == "chunks" else 0}.get(size[0], 0)
-                calls.append(f"    {call} catch e {{ term.print(\"{{e}}\") }}\n    term.print(\"{{v[0..{sure}]}} {{c[0..{e.at if size[0] == 'cells' else 0}]}}\")\n    v = fresh({n}, k)\n    c = cells({m}, k)\n    reset(g)")
+                calls.append(f"    {call} catch {'_' if waits else 'e'} {{ term.print(\"{'failed' if waits else '{e}'}\") }}\n    term.print(\"{{v[0..{sure}]}} {{c[0..{e.at if size[0] == 'cells' else 0}]}}\")\n    v = fresh({n}, k)\n    c = cells({m}, k)\n    reset(g)")
                 cells = Run()
                 cells.told(0, v[:sure], c[:e.at if size[0] == "cells" else 0])
                 model.out.append(f"{cells.out[0][3:]} {cells.out[1][3:]}")
@@ -244,7 +268,7 @@ class Program:
         run = "\n".join([f"    var v = fresh({n}, k)", f"    var c = cells({m}, k)", *calls])
         if r.random() < .3:
             run = "    await nursery n {\n        spawn(n, fn() {\n" + "\n".join("        " + l for l in run.split("\n")) + "\n        })\n    }"
-        self.text = HEAD + "".join(steps) + f"""fn main() needs {{ par, alloc, suspend, io.term }} {{
+        self.text = HEAD + "".join(steps) + f"""fn main() needs {{ par, alloc, suspend, io.term, io.clock }} {{
     let k = {k}
     let w = fresh({len(w)}, 5)
     let g = shared(sum: atomic.new(0), most: atomic.new(0), bits: atomic.new(0), mix: padded(value: atomic.new(0)))
@@ -276,7 +300,7 @@ class Program:
         mask = self.r.choice([1, 3, 7, 15])
         return self.value(names), mask, self.r.randrange(mask + 1)
 
-    def par(self, names, own, depth):
+    def par(self, names, own, depth, waits):
         """A loop in a body that has `own` for itself: nothing, `x`, its part of `v`, or a cell. Only the first reaches all lists."""
         r = self.r
         kinds = ["range", "range"] + (["list"] if self.short or not depth else []) + (["chunks", "each"] * 2 if own and own[0] == "v" else []) + (["cells", "cells"] if not depth else [])
@@ -285,14 +309,15 @@ class Program:
         low = r.randrange(-3, 3)
         over = {"range": (kind, "", low, low + size), "chunks": (kind, own, r.choice([1, 2, 3, 10, 100])), "list": (kind, "w"), "each": (kind, own), "cells": (kind, "c")}[kind]
         item = {"range": "i", "chunks": "v"}.get(kind, "x") + str(depth)
-        return "par", over, item, self.body(names if kind == "chunks" else [*names, item], {"range": None, "list": None, "cells": "cell"}.get(kind, item), depth)
+        return "par", over, item, self.body(names if kind == "chunks" else [*names, item], {"range": None, "list": None, "cells": "cell"}.get(kind, item), depth, waits), waits
 
-    def body(self, names, own, depth, nested=False):
+    def body(self, names, own, depth, waits, nested=False):
         r, out, names = self.r, [], list(names)
         for _ in range(r.randrange(1, 4)):
             kinds = ["let", "sum", "most", "bits", "mix", "if"] + {"": [], "x": ["set"] * 3, "v": ["put", "for", "for"], "c": ["cell"] * 2}[own[0] if own else ""]
             kinds += ["par"] * 2 if depth < 2 else []
             kinds += ["deep"] if not depth else []
+            kinds += ["sleep", "send"] * 2 if waits else []
             kinds += ["defer"] if not nested else ["continue", *(["fail"] * 3 if self.fails else [])]
             kinds += ["print"] if self.prints and not self.fails else []
             kind = r.choice(kinds)
@@ -301,7 +326,7 @@ class Program:
                 out.append((kind, f"t{self.names}", self.value(names)))
                 names.append(f"t{self.names}")
             elif kind == "if":
-                out.append((kind, self.test(names), self.body(names, own, depth, True), self.body(names, own, depth, True) if r.random() < .3 else []))
+                out.append((kind, self.test(names), self.body(names, own, depth, waits, True), self.body(names, own, depth, waits, True) if r.random() < .3 else []))
                 if leaves(out):
                     break
             elif kind == "set":
@@ -314,7 +339,7 @@ class Program:
             elif kind == "deep":
                 out.append((kind, r.randrange(4), self.value(names)))
             elif kind == "par":
-                out.append(self.par(names, own, depth + 1))
+                out.append(self.par(names, own, depth + 1, waits and r.random() < .7))
             elif kind in ("continue", "fail"):
                 out.append((kind, self.value(names)) if kind == "fail" else (kind,))
                 break

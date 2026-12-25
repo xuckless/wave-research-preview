@@ -151,8 +151,8 @@ enum Returns {
     Deferred,
     /// Nothing: a clause or a constant ends in its value.
     Clause,
-    /// Nothing: an item of a `par for` ends alone, with `continue`.
-    Item,
+    /// Nothing: an item of a `par for` ends alone, with `continue`. It is a function, or a round of a loop.
+    Item(Across),
 }
 
 /// What a function or closure may do, and what it has done so far.
@@ -447,7 +447,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         };
     }
     p.tasks = has_tasks(w, &p);
-    let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. })));
+    let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })));
     p.par = par;
     p.io = p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     (p, cx.diags)
@@ -928,7 +928,7 @@ impl Cx<'_> {
                     Returns::Value(ret) => Ok(Some(ret)),
                     Returns::Undecided => Ok(None),
                     Returns::Deferred => Err(STAYS),
-                    Returns::Item => return St { at: s.at, kind: StKind::Do(self.leaves_items("return", s.at)) },
+                    Returns::Item(_) => return St { at: s.at, kind: StKind::Do(self.leaves_items("return", s.at)) },
                     Returns::Clause => Err("a clause or a constant ends in its value, and has nothing to return from"),
                 };
                 let ret = match why {
@@ -970,8 +970,9 @@ impl Cx<'_> {
                 match (f.loops.last_mut(), &f.ret) {
                     (Some(left), _) => *left |= breaks,
                     (None, Returns::Deferred) => drop(self.say("E0114", s.at, STAYS.into())),
-                    (None, Returns::Item) if breaks => return St { at: s.at, kind: StKind::Do(self.leaves_items("break", s.at)) },
-                    (None, Returns::Item) => return St { at: s.at, kind: leave(ExKind::Return(None)) },
+                    (None, Returns::Item(_)) if breaks => return St { at: s.at, kind: StKind::Do(self.leaves_items("break", s.at)) },
+                    (None, Returns::Item(Across::AwaitPar)) => {}
+                    (None, Returns::Item(Across::Par | Across::Turn)) => return St { at: s.at, kind: leave(ExKind::Return(None)) },
                     (None, Returns::Value(_) | Returns::Undecided | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
                 }
                 leave(if breaks { ExKind::Break } else { ExKind::Continue })
@@ -993,14 +994,14 @@ impl Cx<'_> {
                 leave(ExKind::Fail(Box::new(e)))
             }
             StmtKind::Assert(e) => StKind::Assert(self.expr_as(e, &Ty::named("bool"))),
-            StmtKind::For { across: Across::Par | Across::AwaitPar, binds, seq, body } => self.par(binds, seq, body, s.at),
+            StmtKind::For { across: across @ (Across::Par | Across::AwaitPar), binds, seq, body } => self.par(*across, binds, seq, body, s.at),
             StmtKind::For { across: Across::Turn, binds, seq, body } => {
                 let (seq, items) = self.sequence(binds, seq);
                 self.scopes.push(Vec::new());
                 let binds = items.into_iter().map(|(name, ty, origin)| self.declare(name, ty, origin)).collect();
                 let body = self.loop_body(body);
                 self.scopes.pop();
-                StKind::For { binds, seq, body }
+                StKind::For { binds, seq, body, turns: None }
             }
             StmtKind::While(cond, body) => {
                 let cond = self.expr_as(cond, &Ty::named("bool"));
@@ -1979,7 +1980,7 @@ impl Cx<'_> {
             (false, Wait::Inside) => self.need("suspend", at, "`await spawn`"),
             (false, Wait::Boxed) => drop(self.say("E0702", at, "`spawn` takes `await` without `box`".into())),
         }
-        Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: local, task: Box::new(task), wait: marks.wait } }
+        Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: local, task: Box::new(task), wait: marks.wait, times: 1 } }
     }
 
     // ---- calls
