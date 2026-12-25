@@ -1,0 +1,7 @@
+// E0707 the method may tell the signal inside
+import signal
+interface part { fn seen(p: self) -> bool needs {} }
+type bell = struct { s: signal }
+impl part for bell { fn seen(p: bell) -> bool needs {} { signal.notify(p.s)
+    true } }
+fn f(b: bell) needs {} requires seen(b) { }

@@ -52,6 +52,18 @@ fn tell() needs { suspend, par, alloc } {
     }
 }
 
+// A clause may look at one, and a test may use it.
+fn several(them: vec[signal]) needs {}
+    requires len(them) > 1
+{ }
+
+test "a signal" {
+    let go = signal.new()
+    defer notify(go)
+    notify(go)
+    await wait(go)
+}
+
 // A program's own names for these come first.
 type gate = enum { open, closed } derives eq
 fn shut(g: gate) -> bool needs {} { g == closed }

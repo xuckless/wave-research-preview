@@ -2185,12 +2185,17 @@ impl Cx<'_> {
             self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
         let ty = ret.with(&solved);
-        let library = !matches!(&make, Make::Fn(m) if m.is_empty());
-        if library && sig.params.iter().map(|p| &p.2).chain([&sig.ret]).any(Ty::unbuilt) {
+        let unbuilt = sig.params.iter().map(|p| &p.2).chain([&sig.ret]).any(Ty::unbuilt);
+        if unbuilt {
             self.diags.push(Diag::unbuilt(at, &format!("`{name}`")));
         }
-        // A clause that is checked or left out must not make a difference.
-        if matches!(self.frames[0].ret, Returns::Clause) && matches!(make, Make::Fn(_) | Make::Method(_)) {
+        // A clause that is checked or left out must not make a difference. The library's `len` and the like only look.
+        let changes = match &make {
+            Make::Fn(module) => unbuilt || !self.w.modules.contains(module),
+            Make::Method(_) => true,
+            Make::Variant(_) | Make::Struct => false,
+        };
+        if changes && matches!(self.frames[0].ret, Returns::Clause) {
             if let Some((_, e)) = out.iter().find(|a| self.w.holds_shared(&a.1.ty)) {
                 let (at, ty) = (e.at, e.ty.clone());
                 self.say("E0707", at, format!("`{name}` could change this `{ty}`, and a clause or a constant changes nothing")).hint("write a `test` for it");
