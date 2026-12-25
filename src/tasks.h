@@ -1221,6 +1221,13 @@ static task *wave_tasks_begin(wave_tasks *x) {
 /// The main task has ended, so every nursery is over and every thread is idle.
 static void wave_tasks_close(wave_tasks *x) {
 #ifdef WAVE_ACROSS
+#ifndef WAVE_LIBRARY
+#ifndef WAVE_CHECKED
+  // The program ends, and the system ends idle threads sooner than they do it one by one. One of them may still look
+  // whether it has to ring this one, so nothing here is taken down.
+  if (!x->number && wave_threads.count > 1) return;
+#endif
+#endif
   if (!x->number) wave_threads_close();
   // Offers that were withdrawn may still lie there.
   wave_read_notes(x);

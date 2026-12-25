@@ -538,6 +538,8 @@ impl<'a> Emit<'a> {
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);
         let (open, close) = self.playing();
+        // Other threads may look at it until the program is gone.
+        let open = open.replacen("wave_tasks tasks", "static wave_tasks tasks", 1);
         let run = if sig.waits { Self::driven(&name, "0", &args) } else { format!("{ret} code = {name}({}); ", [vec![self.passed("0")], args].concat().join(", ")) };
         let result = if sig.waits { format!("{ret} code = frame.ret; ") } else { String::new() };
         format!("static int start(int count, char **args) {{ (void)count, (void)args; {open}{before}{run}{result}(void)code; {after}{close}return {code}; }}\n")
