@@ -39,6 +39,7 @@ cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
+python3 tests/http.py                # attacks examples/http.wave over real sockets, under the sanitizers
 python3 tests/net.py all             # sockets, files and C that waits, the same way
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`

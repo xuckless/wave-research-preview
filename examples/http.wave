@@ -1,0 +1,535 @@
+// A server for HTTP/1.1. It answers GET, HEAD and small POST requests, one after the other on each connection, and refuses
+// whatever two programs could read in two ways: that is how a request is smuggled past the one that should stop it.
+//
+// Usage: http [ADDRESS]
+import channel
+import clock
+import net
+import term
+
+// ---- What a client may ask for
+
+// The longest line, and all header lines together, in bytes.
+const longest_line: i64 = 8000
+const longest_head: i64 = 32_000
+const most_headers: i64 = 100
+const longest_body: i64 = 100_000
+// Milliseconds that a client has for each request, for each reply, and to leave after it was refused.
+const patience: i64 = 10_000
+const goodbye: i64 = 1000
+// More connections than this wait until another one ends.
+const most_connections: i64 = 1000
+
+// ---- What is said
+
+type status = copy enum {
+    fine, bad_request, not_found, wrong_method, too_slow, too_large, line_too_long, head_too_large, not_built, wrong_version,
+} derives eq, show
+
+fn words_of(s: status) -> string needs {} {
+    match s {
+        fine => "200 OK",
+        bad_request => "400 Bad Request",
+        not_found => "404 Not Found",
+        wrong_method => "405 Method Not Allowed",
+        too_slow => "408 Request Timeout",
+        too_large => "413 Content Too Large",
+        line_too_long => "414 URI Too Long",
+        head_too_large => "431 Request Header Fields Too Large",
+        not_built => "501 Not Implemented",
+        wrong_version => "505 HTTP Version Not Supported",
+    }
+}
+
+// Why a request gets no answer but this one. The connection ends with it, since nobody knows where the next one begins.
+type refusal = enum { rejected(status) } derives eq, show
+
+// The name of a header is in small letters.
+type header = struct { name: string, value: string } derives eq, show
+type start = struct { method: string, path: string, minor: i64 } derives eq, show
+// How a request goes on after its head, and whether the connection does after it.
+type framing = struct { length: i64, stays: bool, waits: bool } derives eq, show
+type request = struct { method: string, path: string, headers: vec[header], body: vec[u8], stays: bool }
+type reply = struct { status: status, headers: vec[header], body: vec[u8] }
+
+fn plain(s: status, text: str) -> reply needs { alloc } {
+    var headers: vec[header] = vec.new()
+    push(mut headers, header(name: "Content-Type", value: "text/plain"))
+    reply(status: s, headers: move headers, body: copy bytes(text))
+}
+
+// ---- What is on offer
+
+type route = struct { method: string, path: string, run: fnptr(request) -> reply needs { alloc } }
+
+fn routes() -> array[route, 2] needs {} {
+    [route(method: "GET", path: "/", run: hello), route(method: "POST", path: "/echo", run: echo)]
+}
+
+fn hello(_r: request) -> reply needs { alloc } { plain(fine, "Hello, World!") }
+
+fn echo(r: request) -> reply needs { alloc } { reply(status: fine, headers: vec.new(), body: copy r.body) }
+
+fn answer(r: request) -> reply needs { alloc } {
+    // A HEAD asks for what a GET would get. `written` leaves the body out.
+    let method = if r.method == "HEAD" { "GET" } else { copy r.method }
+    var others: vec[string] = vec.new()
+    for x in routes() {
+        if x.path != r.path { continue }
+        if x.method == method {
+            let run = x.run
+            return run(r)
+        }
+        push(mut others, copy x.method)
+    }
+    if len(others) == 0 { return plain(not_found, "there is nothing here\n") }
+    var no = plain(wrong_method, "not with this method\n")
+    push(mut no.headers, header(name: "Allow", value: join(others, ", ")))
+    no
+}
+
+fn written(r: reply, stays: bool, shows_body: bool) -> vec[u8] needs { alloc } {
+    var head = "HTTP/1.1 {words_of(r.status)}\r\nContent-Length: {len(r.body)}\r\n"
+    for h in r.headers { append(mut head, "{h.name}: {h.value}\r\n") }
+    if not stays { append(mut head, "Connection: close\r\n") }
+    append(mut head, "\r\n")
+    var out: vec[u8] = copy bytes(head)
+    if shows_body { for b in r.body { push(mut out, b) } }
+    out
+}
+
+// ---- Reading what a request says. Nothing here waits.
+
+fn is_digit(c: u8) -> bool needs {} { c >= '0' and c <= '9' }
+
+// What a method or the name of a header is made of.
+fn is_token_part(c: u8) -> bool needs {} {
+    match c {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => is_digit(c) or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z',
+    }
+}
+
+fn is_token(s: str) -> bool needs {}
+    example is_token("Content-Length")
+    example not is_token("Content-Length ")
+    example not is_token("")
+{
+    for c in bytes(s) { if not is_token_part(c) { return false } }
+    len(s) > 0
+}
+
+// The first line of a request.
+fn read_start(line: str) -> start fails refusal needs { alloc }
+    example (catch read_start("GET /a?b=1 HTTP/1.1")) == ok(start(method: "GET", path: "/a", minor: 1))
+    example (catch read_start("GET  / HTTP/1.1")) == err(rejected(bad_request))
+    example (catch read_start("GET /")) == err(rejected(bad_request))
+    example (catch read_start("GET / HTTP/2.0")) == err(rejected(wrong_version))
+    example (catch read_start("BREW / HTTP/1.1")) == err(rejected(not_built))
+{
+    let parts = collect(split(line, " "))
+    if len(parts) != 3 or not is_token(parts[0]) { fail rejected(bad_request) }
+    let version = bytes(parts[2])
+    if len(version) != 8 or not starts_with(parts[2], "HTTP/") { fail rejected(bad_request) }
+    if not is_digit(version[5]) or version[6] != '.' or not is_digit(version[7]) { fail rejected(bad_request) }
+    if version[5] != '1' { fail rejected(wrong_version) }
+    let path = try read_target(parts[1])
+    if not is_method(parts[0]) { fail rejected(not_built) }
+    start(method: copy parts[0], path: move path, minor: i64(version[7] - '0'))
+}
+
+// Those that have a meaning, whether or not anything here answers to them.
+fn is_method(s: str) -> bool needs {} {
+    match s {
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "OPTIONS" | "PATCH" | "TRACE" => true,
+        _ => false,
+    }
+}
+
+// The path in what is asked for, which a proxy may have written with the host in front.
+fn read_target(target: str) -> string fails refusal needs { alloc }
+    example (catch read_target("/a/b?c")) == ok("/a/b")
+    example (catch read_target("HTTP://example.com/a")) == ok("/a")
+    example (catch read_target("http://example.com?c")) == ok("/")
+    example (catch read_target("a")) == err(rejected(bad_request))
+{
+    for c in bytes(target) { if c <= ' ' or c >= 0x7f { fail rejected(bad_request) } }
+    let path = target[0..unwrap_or(find(target, "?"), len(target))]
+    if starts_with(path, "/") { return copy path }
+    if not starts_with(ascii_lower(path), "http://") { fail rejected(bad_request) }
+    let rest = path[7..len(path)]
+    match find(rest, "/") {
+        some(i) => copy rest[i..len(rest)],
+        none => "/",
+    }
+}
+
+fn read_header(line: str) -> header fails refusal needs { alloc }
+    example (catch read_header("Host: a:80 ")) == ok(header(name: "host", value: "a:80"))
+    example (catch read_header("Empty:")) == ok(header(name: "empty", value: ""))
+    // A space before the colon, and a line that goes on from the one before: some programs read past them.
+    example (catch read_header("Content-Length : 5")) == err(rejected(bad_request))
+    example (catch read_header(" more")) == err(rejected(bad_request))
+{
+    let colon = unwrap_or(find(line, ":"), 0)
+    let name = line[0..colon]
+    if not is_token(name) { fail rejected(bad_request) }
+    header(name: ascii_lower(name), value: copy trim(line[colon + 1..len(line)]))
+}
+
+// How long a body is. Only digits will do, though many programs take more.
+fn read_length(value: str) -> i64 fails refusal needs {}
+    example (catch read_length("0012")) == ok(12)
+    example (catch read_length("+5")) == err(rejected(bad_request))
+    example (catch read_length("5, 5")) == err(rejected(bad_request))
+    example (catch read_length("")) == err(rejected(bad_request))
+    example (catch read_length("100000")) == ok(longest_body)
+    example (catch read_length("100001")) == err(rejected(too_large))
+    example (catch read_length("99999999999999999999")) == err(rejected(too_large))
+{
+    for c in bytes(value) { if not is_digit(c) { fail rejected(bad_request) } }
+    if len(value) == 0 { fail rejected(bad_request) }
+    let length = unwrap_or(parse_i64(value), longest_body + 1)
+    if length > longest_body { fail rejected(too_large) }
+    length
+}
+
+fn count_of(headers: slice[header], name: str) -> i64 needs {} {
+    var n = 0
+    for h in headers { if h.name == name { n += 1 } }
+    n
+}
+
+// Whether `word` stands in one of the lists that headers of this name hold.
+fn lists(headers: slice[header], name: str, word: str) -> bool needs { alloc }
+    example lists([header(name: "connection", value: "x, Close")], "connection", "close")
+    example not lists([header(name: "connection", value: "closed")], "connection", "close")
+{
+    for h in headers {
+        if h.name != name { continue }
+        for item in split(h.value, ",") { if ascii_lower(trim(item)) == word { return true } }
+    }
+    false
+}
+
+// Everything that says where a request ends is judged here, and in one place only.
+fn read_framing(minor: i64, headers: slice[header]) -> framing fails refusal needs { alloc }
+    ensures minor > 0 or not result.stays
+    example (catch read_framing(0, vec.new[header]())) == ok(framing(length: 0, stays: false, waits: false))
+{
+    let hosts = count_of(headers, "host")
+    let lengths = count_of(headers, "content-length")
+    let codings = count_of(headers, "transfer-encoding")
+    if hosts > 1 or hosts == 0 and minor > 0 { fail rejected(bad_request) }
+    // Two lengths are refused even if they agree, since the next program may take another one of them.
+    if lengths > 1 or codings > 0 and (lengths > 0 or minor == 0) { fail rejected(bad_request) }
+    if codings > 0 { fail rejected(not_built) }
+    var length = 0
+    for h in headers { if h.name == "content-length" { length = try read_length(h.value) } }
+    framing(length: length, stays: minor > 0 and not lists(headers, "connection", "close"), waits: minor > 0 and lists(headers, "expect", "100-continue"))
+}
+
+// ---- Reading from a connection
+
+// What came and was not used yet begins at `at`.
+type inbox = struct { data: vec[u8], at: i64 }
+    invariant at >= 0 and at <= len(data)
+
+fn waiting(b: inbox) -> i64 needs {} { len(b.data) - b.at }
+
+// Waits for more. False when the client sends nothing any more.
+fn more(c: mut conn, b: mut inbox) -> bool fails net_err needs { suspend, alloc } {
+    let new = try await net.read(mut c, 16384)
+    for x in new { push(mut b.data, x) }
+    len(new) > 0
+}
+
+// The next line, without its end. `why` is what is wrong with one that is too long.
+fn read_line(c: mut conn, b: mut inbox, why: status) -> string fails net_err | refusal needs { suspend, alloc } {
+    var i = b.at
+    while true {
+        while i < len(b.data) {
+            if b.data[i] == '\n' {
+                let line = try line_of(b.data[b.at..i])
+                b.at = i + 1
+                return move line
+            }
+            i += 1
+            if i - b.at > longest_line { fail rejected(why) }
+        }
+        if not try await more(mut c, mut b) { fail rejected(bad_request) }
+    }
+}
+
+// The text in front of a line feed, which has to end in a carriage return and may hold no other one.
+fn line_of(data: slice[u8]) -> string fails refusal needs { alloc }
+    example (catch line_of(bytes("a\tb\r"))) == ok("a\tb")
+    example (catch line_of(bytes("a"))) == err(rejected(bad_request))
+    example (catch line_of(bytes("a\rb\r"))) == err(rejected(bad_request))
+    example (catch line_of(bytes(""))) == err(rejected(bad_request))
+{
+    let end = len(data) - 1
+    if end < 0 or data[end] != '\r' { fail rejected(bad_request) }
+    for x in data[0..end] { if x < ' ' and x != '\t' or x == 0x7f { fail rejected(bad_request) } }
+    match move string.from_bytes(data[0..end]) {
+        some(line) => line,
+        none => { fail rejected(bad_request) },
+    }
+}
+
+fn read_headers(c: mut conn, b: mut inbox) -> vec[header] fails net_err | refusal needs { suspend, alloc } {
+    var headers: vec[header] = vec.new()
+    var size = 0
+    while true {
+        let line = try await read_line(mut c, mut b, head_too_large)
+        if len(line) == 0 { return headers }
+        size += len(line)
+        if size > longest_head or len(headers) == most_headers { fail rejected(head_too_large) }
+        push(mut headers, try read_header(line))
+    }
+}
+
+// The next request, or nothing when the client has no more.
+fn read_request(c: mut conn, b: mut inbox) -> option[request] fails net_err | refusal needs { suspend, alloc } {
+    if waiting(b) == 0 and not try await more(mut c, mut b) { return none }
+    var line = try await read_line(mut c, mut b, line_too_long)
+    // Some clients end a body with one line end too many.
+    if len(line) == 0 { line = try await read_line(mut c, mut b, line_too_long) }
+    let start(method, path, minor) = try read_start(line)
+    let headers = try await read_headers(mut c, mut b)
+    let f = try read_framing(minor, headers)
+    if f.waits and waiting(b) < f.length { try await net.write(mut c, bytes("HTTP/1.1 100 Continue\r\n\r\n")) }
+    while waiting(b) < f.length {
+        if not try await more(mut c, mut b) { fail rejected(bad_request) }
+    }
+    let end = b.at + f.length
+    let body = copy b.data[b.at..end]
+    b.data = copy b.data[end..len(b.data)]
+    b.at = 0
+    some(request(method: move method, path: move path, headers: move headers, body: move body, stays: f.stays))
+}
+
+// ---- Connections
+
+fn send(c: mut conn, data: slice[u8]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+    try await nursery n within ms(patience) { try await net.write(mut c, data) }
+}
+
+// Closing a connection with something unread in it can destroy a reply on its way. So one that was refused gets some time
+// to read that, and to leave by itself.
+fn let_go(c: mut conn) needs { suspend, io.clock, alloc } {
+    await nursery n within ms(goodbye) {
+        while len(try await net.read(mut c, 16384)) > 0 { }
+    } catch _ { }
+}
+
+// Answers one request after the other, until one of the two has enough.
+fn converse(c: mut conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+    var b = inbox(data: vec.new(), at: 0)
+    while true {
+        let got = catch await nursery n within ms(patience) { try await read_request(mut c, mut b) }
+        let why = match got {
+            ok(some(r)) => {
+                let out = written(answer(r), r.stays, r.method != "HEAD")
+                try await send(mut c, out)
+                if r.stays { continue }
+                // It said that this was its last request, so nothing unread can be left.
+                return
+            },
+            ok(none) => { return },
+            err(rejected(s)) => s,
+            err(timed_out) => {
+                // Between two requests nobody waits for an answer.
+                if waiting(b) == 0 { return }
+                too_slow
+            },
+            err(e) => { return },
+        }
+        try await send(mut c, written(plain(why, "{words_of(why)}\n"), false, true))
+        await let_go(mut c)
+        return
+    }
+}
+
+fn session(c: move conn) needs { suspend, io.clock, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    // Whoever left does not hear why it ended.
+    await converse(mut sock) catch _ { }
+}
+
+// The next connection. A system that has no room for one more gets some time.
+fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock } {
+    while true {
+        match move catch await net.accept(mut l) {
+            ok(c) => { return move c },
+            err(exhausted) => { await clock.sleep(ms(50)) },
+            err(e) => { fail e },
+        }
+    }
+}
+
+// Never ends by itself. Whoever has a place may accept a connection, and there are `most` places.
+fn serve(l: mut listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
+    requires most > 0
+{
+    let channel(free, places) = channel.new[i64](most)
+    for i in 0..most { assert offer(free, i) }
+    try await nursery n {
+        while true {
+            let place = unwrap_or(await recv(places), 0)
+            let c = try await next(mut l)
+            spawn(n, fn[move c, move place] {
+                defer assert offer(free, place)
+                await session(move c)
+            })
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
+    // Port 0 asks for any that is free.
+    let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
+    var l = await net.listen(addr) catch e {
+        term.print("cannot listen: {e}")
+        return
+    }
+    defer await net.close(move l)
+    term.print("port {net.port(l)}")
+    await serve(mut l, most_connections) catch e {
+        term.print("server failed: {e}")
+    }
+}
+
+// ---- Tests, on the network in memory
+
+// Sends the parts, a second between them, and gives back all that is answered until the server closes.
+fn told(addr: str, parts: slice[string]) -> string needs { suspend, io.net.connect, io.clock, alloc } {
+    var c = await net.connect(addr) catch e { return "{e}" }
+    defer await net.close(move c)
+    for part in parts {
+        await net.write(mut c, bytes(part)) catch _ { break }
+        await clock.sleep(ms(1000))
+    }
+    await net.read_all(mut c) catch e { "{e}" }
+}
+
+// What a client that sends these parts gets from a server of its own.
+fn asked(parts: slice[string]) -> string needs { suspend, par, io.net, io.clock, alloc } {
+    var l = await net.listen("127.0.0.1:80") catch e { return "{e}" }
+    defer await net.close(move l)
+    var got = ""
+    // The server never ends by itself, so it is stopped when everything else is long over.
+    await nursery n within ms(60_000) {
+        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        got = await told("127.0.0.1:80", parts)
+    } catch _ { }
+    got
+}
+
+fn refused_with(s: status) -> string needs { alloc } {
+    let text = "{words_of(s)}\n"
+    "HTTP/1.1 {words_of(s)}\r\nContent-Length: {len(text)}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{text}"
+}
+
+const hello_said: string = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nContent-Type: text/plain\r\n\r\nHello, World!"
+const hello_last: string = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nHello, World!"
+
+test "requests that come at once are answered in their order" {
+    let first = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+    let second = "\r\nPOST /echo?x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nh\r\n\ti"
+    let third = "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: x, Close\r\n\r\n"
+    let echoed = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nh\r\n\ti"
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
+    assert await asked(["{first}{second}{third}"]) == "{hello_said}{echoed}{head}"
+}
+
+test "a request may come in pieces" {
+    let parts = ["GET ", "/ HTTP/1.1\r", "\nHost: a\r\n", "\r", "\nGET / HTTP/1.0\r\n\r\n"]
+    assert await asked(parts) == "{hello_said}{hello_last}"
+}
+
+test "whoever asks to go on is told so" {
+    let head = "POST /echo HTTP/1.1\r\nHost: a\r\nConnection: close\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n"
+    let want = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+    assert await asked([move head, "h", "i"]) == want
+}
+
+test "what is not here, and what cannot be done with it" {
+    let end = "HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    assert starts_with(await asked(["GET /no {end}"]), "HTTP/1.1 404 Not Found\r\n")
+    let got = await asked(["PUT /echo {end}"])
+    assert starts_with(got, "HTTP/1.1 405 Method Not Allowed\r\n")
+    assert contains(got, "\r\nAllow: POST\r\n")
+}
+
+test "what can be read in two ways is refused, and nothing after it is read" {
+    let next = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+    let start = "POST /echo HTTP/1.1\r\nHost: a\r\n"
+    let bad = [
+        "{start}Content-Length: 1\r\nContent-Length: 2\r\n\r\n",
+        "{start}Content-Length: 1\r\nContent-Length: 1\r\n\r\n",
+        "{start}Content-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "{start}Content-Length : 1\r\n\r\n",
+        "{start}Content-Length: +1\r\n\r\n",
+        "{start}X: a\r\n Content-Length: 1\r\n\r\n",
+        "{start}X: a\nContent-Length: 1\r\n\r\n",
+        "{start}X: a\rContent-Length: 1\r\n\r\n",
+        "{start}Host: b\r\n\r\n",
+        "GET / HTTP/1.1\r\n\r\n",
+        "GET / HTTP/1.1\nHost: a\n\n",
+    ]
+    for b in bad { assert await asked(["{b}{next}"]) == refused_with(bad_request) }
+    assert await asked(["{start}Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n{next}"]) == refused_with(not_built)
+}
+
+// `s` so many times.
+fn times(s: str, n: i64) -> string needs { alloc }
+    example times("ab", 2) == "abab"
+{
+    var out = ""
+    for _ in 0..n { append(mut out, s) }
+    out
+}
+
+test "what is too large is refused" {
+    assert await asked(["GET /{times("a", 9000)} HTTP/1.1\r\n"]) == refused_with(line_too_long)
+    let start = "POST /echo HTTP/1.1\r\nHost: a\r\n"
+    assert await asked(["{start}X: {times("a", 9000)}\r\n\r\n"]) == refused_with(head_too_large)
+    assert await asked(["{start}{times("X: a\r\n", 100)}\r\n"]) == refused_with(head_too_large)
+    assert await asked(["{start}{times("X: {times("a", 7000)}\r\n", 5)}\r\n"]) == refused_with(head_too_large)
+    // It hears of that although most of what it sent was never looked at.
+    assert await asked(["{start}Content-Length: 100001\r\n\r\n{times("a", 50_000)}"]) == refused_with(too_large)
+}
+
+test "a silent client is sent away, with an answer if it had begun" {
+    let start = clock.now()
+    assert await asked(["GET / HTTP/1.1\r\nHost: a\r\n\r\n"]) == hello_said
+    assert await asked(["GET / HTTP/1.1\r\nHost"]) == refused_with(too_slow)
+    assert clock.now() - start == 120_000_000_000
+}
+
+// Has three clients that say nothing at a server with two places, and gives back after how many seconds each was sent away.
+fn sent_away() -> vec[i64] fails net_err needs { suspend, par, io.net, io.clock, alloc } {
+    var l = try await net.listen("127.0.0.1:80")
+    defer await net.close(move l)
+    let start = clock.now()
+    let channel(tx, rx) = channel.new[i64](3)
+    await nursery n within ms(60_000) {
+        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        for _ in 0..3 {
+            spawn(n, fn() {
+                _ = await told("127.0.0.1:80", [""])
+                assert offer(tx, (clock.now() - start) / 1_000_000_000)
+            })
+        }
+    } catch _ { }
+    var after: vec[i64] = vec.new()
+    for _ in 0..3 { push(mut after, unwrap_or(await recv(rx), 0)) }
+    after
+}
+
+test "one more than there are places waits for one to leave" {
+    let seconds = await sent_away() catch _ { vec.new() }
+    assert "{seconds}" == "[10, 10, 20]"
+}
