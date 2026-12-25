@@ -253,6 +253,30 @@ class Gen:
             return r.choice([f"dyn[thing]({self.own('rec', 1)})", f"dyn[thing]({self.num(1)})"])
         return "map.new[string, rec]()"
 
+    def given(self, d=2):
+        """A value that leaves the function, mostly from arms that do not meet again, so each may move what it likes."""
+        r = self.r
+        self.fuel -= 1
+        if d == 0 or self.lent or self.fuel < 0 or r.random() < .3:
+            return self.own(self.ret, 1)
+        live = [v.live for v in self.vars]
+        def arm(binds=()):
+            mark = len(self.vars)
+            self.vars += binds
+            text = self.given(d - 1)
+            if r.random() < .3 and (v := self.pick(r.choice(SHOWN))):
+                text = f"eat(mut log, copy {v.name})\n{text}"
+            del self.vars[mark:]
+            for v, l in zip(self.vars, live):
+                v.live = l
+            return text
+        if (v := self.pick("kind")) and v.owned and r.random() < .6:
+            v.live, live = False, [l and w is not v for w, l in zip(self.vars, live)]
+            x, y = self.fresh(), self.fresh()
+            return (f"match move {v.name} {{ word({x}) | both(_, some({x})) => {{ {arm([Var(x, 'string', False, self.depth)])} }}, "
+                    f"both({y}, none) => {{ {arm([Var(y, 'rec', False, self.depth)])} }}, empty | count(_, _) | deep(_) => {{ {arm()} }} }}")
+        return f"if {self.cond()} {{ {arm()} }} else {{ {arm()} }}"
+
     # ---- statements
 
     def block(self, n, lent=()):
@@ -279,7 +303,7 @@ class Gen:
         elif k == 1:
             self.say(r.choice([f"fail bad({self.own('string', 1)})", f"fail odd({self.num(0)})", "fail worse"]))
         else:
-            self.say(f"return {self.own(self.ret, 1)}")
+            self.say(f"return {self.given()}")
         self.ends = False
         for v, live in zip(self.vars, before):
             v.live = live
@@ -508,7 +532,8 @@ class Gen:
             for _ in range(self.r.randrange(6, 20)):
                 self.stmt()
             self.ends = True
-            self.say(self.own(self.ret, 1))
+            self.fuel = 25
+            self.say(self.given())
             self.ends = False
             text += f"fn f{i}(n: i64, arg: move rec, log: mut string) -> {self.ret} fails e1 | e2 needs {{ alloc }} {{\n" + "\n".join(self.out) + "\n}\n"
             self.fns.append((f"f{i}", self.ret))
