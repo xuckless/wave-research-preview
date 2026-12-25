@@ -146,7 +146,7 @@ impl<'a> Shapes<'a> {
         // A factor of zero or less would undo the other one.
         let above_zero = |x: &Ex| if constant(x) { self.range(x).is_some_and(|r| r.0 > 0) } else { grows(x) };
         match &e.kind {
-            ExKind::Local(_) | ExKind::Field(..) => is_given(e),
+            ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..) => is_given(e, left),
             ExKind::Binary(BinOp::Add, a, b) => [a, b].iter().all(|x| constant(x) || grows(x)),
             ExKind::Binary(BinOp::Sub, a, b) => grows(a) && constant(b),
             ExKind::Binary(BinOp::Mul, a, b) => above_zero(a) && above_zero(b),
@@ -192,11 +192,12 @@ fn constant(e: &Ex) -> bool {
     fixed
 }
 
-/// A whole number that C gets, by itself or in a struct. A `requires` sees no locals but the parameters.
-fn is_given(e: &Ex) -> bool {
+/// A whole number that C gets, by itself, in a struct or in a slice that is measured. A `requires` sees no locals but the
+/// parameters.
+fn is_given(e: &Ex, left: &[usize]) -> bool {
     let mut root = e;
-    while let ExKind::Field(of, _) = &root.kind {
+    while let ExKind::Field(of, _) | ExKind::Index(of, _) = &root.kind {
         root = of;
     }
-    int_range(&e.ty).is_some() && matches!(root.kind, ExKind::Local(_))
+    int_range(&e.ty).is_some() && matches!(root.kind, ExKind::Local(i) if !left.contains(&i))
 }

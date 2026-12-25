@@ -249,7 +249,7 @@ fn no_edit_drops_a_failure() {
 const MEASURES: &[(&str, &str)] = &[
     ("i64(n) <= len(p)", ""), ("len(p) > i64(n)", ""), ("i64(n) == len(p)", ""), ("n <= c_ulong(len(p))", ""), ("len(p) >= three", ""), ("len(p) > 0", ""),
     ("len(p) == len(q)", ""), ("i64(h.size) + i64(n) <= len(p)", ""), ("1 + (i64(n) - 1) * abs(i) <= len(p)", ""), ("(i64(n) + 7) / 8 <= len(p)", ""),
-    ("min(i64(n), 16) <= len(p)", ""), ("max(i, 0) <= len(p)", ""), ("i >= 0 and i <= len(p)", ""),
+    ("min(i64(n), 16) <= len(p)", ""), ("max(i, 0) <= len(p)", ""), ("i >= 0 and i <= len(p)", ""), ("i64(q[0]) <= len(p)", ""),
     // True whatever the values are.
     ("len(p) >= 0", "E0601"), ("len(p) > -1", "E0601"), ("len(p) >= three - 3", "E0601"), ("len(p) >= i64(n) * 0", "E0601"), ("len(p) >= i64(n) % 1", "E0601"),
     ("len(p) >= i64(n) & 0", "E0601"), ("len(p) >= min(i64(n), 0)", "E0601"), ("len(p) >= -i64(n)", "E0601"), ("i64(n) - 9223372036854775807 <= len(p)", "E0601"),
@@ -258,7 +258,7 @@ const MEASURES: &[(&str, &str)] = &[
     ("len(p) <= i64(n)", "E0802"), ("len(p) != i64(n)", "E0802"), ("i64(n) <= len(p) or i > 5", "E0802"), ("if i > 0 { i64(n) <= len(p) } else { false }", "E0802"),
     ("not (i64(n) > len(p))", "E0802"), ("len(p) >= i64(n) - i64(n)", "E0802"), ("i64(n) - i <= len(p)", "E0802"), ("len(p) >= 1 - i64(n)", "E0802"),
     ("len(p) >= i64(n) - len(q)", "E0802"), ("len(p) >= len(p) - 1", "E0802"), ("len(p) + i64(n) >= i64(n)", "E0802"), ("i64(n) <= len(p) * 1000", "E0802"),
-    ("len(p) >= zero(i64(n))", "E0802"), ("len(p) >= round", "E0802"), ("trunc[u8](len(p)) >= 1", "E0802"), ("len(q) >= len(p)", "E0802"),
+    ("len(p) >= zero(i64(n))", "E0802"), ("len(p) >= round", "E0802"), ("trunc[u8](len(p)) >= 1", "E0802"), ("i64(p[0]) <= len(p)", "E0802"), ("len(q) >= len(p)", "E0802"),
 ];
 
 #[test]
