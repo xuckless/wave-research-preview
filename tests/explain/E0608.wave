@@ -1,0 +1,4 @@
+pub type purse = struct { cents: i64, pub name: string }
+    invariant cents >= 0
+
+pub fn cents(p: purse) -> i64 needs {} { p.cents }

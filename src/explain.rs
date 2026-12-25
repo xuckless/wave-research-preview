@@ -181,6 +181,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "A plain function cannot lend a field that an invariant mentions, since nobody would check the invariant afterwards. An `access fn` can.";
     "E0607", "reject/quant_plain", "explain/E0607",
         "`all` and `any` walk a range, so they stand in `audit` clauses only.";
+    "E0608", "reject/invariant_open", "explain/E0608",
+        "An `invariant` speaks only of private fields. Everyone who has the value can change a `pub` one, and only the functions of its own file are checked.";
     "E0610", "reject/example_false", "explain/E0610",
         "Every `example` is run, and must be true.";
     "E0611", "reject/example_traps", "explain/E0611",

@@ -354,6 +354,15 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
                         cx.declare(&Name { at: t.name.at, text: n.clone() }, ty.clone(), Origin::Ref { mutable: false });
                     }
                     let value = cx.expr_as(inv, &Ty::named("bool"));
+                    let mut open = Vec::new();
+                    value.walk(&mut |x| {
+                        // After the fields come the locals of its closures.
+                        let field = if let ExKind::Local(i) = x.kind { i.checked_sub(1).and_then(|i| fields.get(i)) } else { None };
+                        open.extend(field.filter(|f| w.open_field(&name, &f.0)).map(|f| (x.at, &f.0)));
+                    });
+                    for (at, field) in open {
+                        cx.say("E0608", at, format!("`{field}` is `pub`, so what this says about it could be broken from outside, where nobody checks it")).hint("leave the `pub` out, and let a public function give the value");
+                    }
                     p.invariants.push((name.clone(), cx.close(), value));
                 }
             }

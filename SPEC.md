@@ -813,7 +813,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - `changes a.balance` lists all that a function may change in its `mut` parameters. The compiler checks it against the body, so it costs nothing at run time. Without it, any part of a `mut` parameter may change. For a public function, `check` then lists each field that the body changes and no clause mentions.
 - Arithmetic on integers inside a clause is done in 128 bits, so `ensures result == min(a + b, max_i64)` means what it says even when `a + b` does not fit. A clause that needs more than 128 bits traps.
 - Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
-- An `invariant` may mention only private fields. It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
+- An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
 - `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
 - Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network. They may use any effect.
 
@@ -1873,6 +1873,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
+| An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
 | The same `import` twice | Nothing. It is listed because it was accepted | `E0902` |
 
 ### What each version holds
