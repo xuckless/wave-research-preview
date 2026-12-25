@@ -10,10 +10,11 @@ bool knows_its_stack(void) {
     pthread_attr_t all;
     void *low;
     size_t size;
-    char here;
+    // A local may lie somewhere else under a sanitizer.
+    char *here = __builtin_frame_address(0);
     if (pthread_getattr_np(pthread_self(), &all) || pthread_attr_getstack(&all, &low, &size)) return false;
     pthread_attr_destroy(&all);
-    return &here > (char *)low && &here < (char *)low + size;
+    return here > (char *)low && here < (char *)low + size;
 #else
     return true;
 #endif
