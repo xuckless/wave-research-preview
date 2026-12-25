@@ -1,3 +1,9 @@
-type a = enum { red, blue }
-type b = enum { red, green }
-fn f() -> a needs {} { red }
+type disk = enum { denied, torn }
+type line = enum { denied, cut }
+fn go(n: i64) fails disk | line needs {} { if n > 0 { fail line.denied } else { fail torn } }
+fn told(n: i64) -> string needs { alloc } {
+    go(n) catch e {
+        return match e { disk.denied => "disk", line.denied => "line", torn | cut => "broken" }
+    }
+    "fine"
+}

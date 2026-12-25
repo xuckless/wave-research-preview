@@ -1,0 +1,4 @@
+// E0110 the enum in front does not make a value of the wanted type out of another one
+type disk = enum { denied, full(i64) }
+type line = enum { denied, full(string) }
+fn go() -> line needs {} { disk.denied }

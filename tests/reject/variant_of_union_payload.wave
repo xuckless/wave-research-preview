@@ -1,0 +1,4 @@
+// E0107 both errors have a `full`, also where the value inside fits only one
+type disk = enum { denied, full(i64) }
+type line = enum { denied, full(string) }
+fn go() fails disk | line needs { alloc } { fail full("to the brim") }

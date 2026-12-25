@@ -1258,6 +1258,13 @@ impl Cx<'_> {
             }
             ExprKind::Name(n) => self.name(n, want, at),
             ExprKind::Field(base, name) => {
+                if let ExprKind::Name(of) = &base.kind {
+                    match self.enum_named(of, &name.text, at, false) {
+                        Err(bad) => return bad,
+                        Ok(false) => {}
+                        Ok(true) => return self.plain_variant(Some(of), &name.text, want, at).expect("the enum has it"),
+                    }
+                }
                 let base = self.expr(base, None);
                 let Some(fields) = self.w.fields(peel(&base.ty)).filter(|f| !f.is_empty() || self.w.sealed(peel(&base.ty)).is_none()) else {
                     if base.ty == Ty::Never {
@@ -1416,15 +1423,8 @@ impl Cx<'_> {
         if n == "none" && want.is_some_and(|w| w.is("maybe")) {
             return Ex { at, ty: want.unwrap().clone(), kind: ExKind::NoRef };
         }
-        match self.constructor(n, want, at) {
-            Ok(Some((sig, make))) if sig.params.is_empty() => return self.through(&sig, make, vec![], &[], None, want, at, Marks { handled: false, wait: Wait::No, front: at }),
-            Ok(Some((sig, _))) => {
-                let bad = self.bad("E0105", at, format!("`{n}` carries {} values: `{n}(…)`", sig.params.len()));
-                self.namesake(n, &sig.ret);
-                return bad;
-            }
-            Err(bad) => return bad,
-            Ok(None) => {}
+        if let Some(e) = self.plain_variant(None, n, want, at) {
+            return e;
         }
         if let Some(sig) = self.w.fns.get(&(String::new(), n.to_string())) {
             if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
@@ -1437,14 +1437,59 @@ impl Cx<'_> {
         self.unknown(n, at)
     }
 
+    /// A variant without values, or `None` when nothing is called `n`.
+    fn plain_variant(&mut self, of: Option<&str>, n: &str, want: Option<&Ty>, at: Span) -> Option<Ex> {
+        match self.constructor(of, n, want, at) {
+            Ok(Some((sig, make))) if sig.params.is_empty() => Some(self.through(&sig, make, vec![], &[], None, want, at, Marks { handled: false, wait: Wait::No, front: at })),
+            Ok(Some((sig, _))) => {
+                let bad = self.bad("E0105", at, format!("`{n}` carries {} values: `{n}(…)`", sig.params.len()));
+                self.namesake(n, &sig.ret);
+                Some(bad)
+            }
+            Err(bad) => Some(bad),
+            Ok(None) => None,
+        }
+    }
+
+    /// Whether `of.n` is the variant `n` of the enum `of`. Only a type can stand in front of it in a pattern.
+    fn enum_named(&mut self, of: &str, n: &str, at: Span, pattern: bool) -> Result<bool, Ex> {
+        let Some(ShapeTy::Enum(vs)) = self.w.types.get(of).map(|t| &t.shape) else { return Ok(false) };
+        let names: Vec<&str> = vs.iter().map(|v| v.0.as_str()).collect();
+        let has = names.contains(&n);
+        let other = [
+            (self.generics.iter().any(|g| g.name.text == of), "a type parameter"),
+            (!pattern && self.find(of).is_some(), "a variable"),
+            (!pattern && self.w.modules.iter().any(|m| m == of) && (!has || self.w.fns.contains_key(&(of.into(), n.into()))), "a module"),
+        ].into_iter().find(|o| o.0);
+        match other {
+            Some((_, what)) if has => Err(self.bad("E0107", at, format!("`{of}` is an enum with a variant `{n}`, and also {what} here; rename one of them"))),
+            Some(_) => Ok(false),
+            None if has => Ok(true),
+            None => {
+                let text = format!("`{of}` has no variant `{n}`; it has {}", names.join(", "));
+                Err(self.bad("E0101", at, text))
+            }
+        }
+    }
+
+    /// Reports a variant that several enums have, with each way to say which one.
+    fn which(&mut self, n: &str, owners: &[String], at: Span) -> Ex {
+        let bad = self.bad("E0107", at, format!("`{n}` is a variant of {}, and the type here does not decide", owners.join(" and ")));
+        for of in owners {
+            self.diags.last_mut().unwrap().put(at, &format!("{of}."), format!("say which one: `{of}.{n}`"));
+        }
+        bad
+    }
+
     fn unknown(&mut self, n: &str, at: Span) -> Ex {
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
         self.diags.last_mut().unwrap().habit(n);
         bad
     }
 
-    /// The signature of a struct or variant called `n`. A variant of the wanted type wins over others.
-    fn constructor(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Result<Option<(Sig, Make)>, Ex> {
+    /// The signature of a struct or variant called `n`, or of the variant of the enum `of`. A variant of the wanted type
+    /// wins over others.
+    fn constructor(&mut self, of: Option<&str>, n: &str, want: Option<&Ty>, at: Span) -> Result<Option<(Sig, Make)>, Ex> {
         let owned = |name: &str, generics: Vec<Generic>, parts: Vec<(String, Ty)>, ret: Ty| Sig {
             kind: FnKind::Plain,
             name: name.into(),
@@ -1459,7 +1504,7 @@ impl Cx<'_> {
         };
         let unnamed = |tys: Vec<Ty>| tys.into_iter().map(|t| (String::new(), t)).collect::<Vec<_>>();
         if let Some(want) = want {
-            if let Some((owner, i, _, tys)) = self.w.variants(want).into_iter().find(|v| v.2 == n) {
+            if let Some((owner, i, _, tys)) = self.variant_of(want, of, n, at)? {
                 let ret = match want {
                     Ty::Named(o, all) if o == "one_of" => all.iter().find(|t| t.is(&owner)).unwrap().clone(),
                     _ => want.clone(),
@@ -1470,6 +1515,7 @@ impl Cx<'_> {
         let generic = |g: &str| Generic { name: Name { at, text: g.into() }, bounds: vec![ast::Path { at, parts: vec!["any".into()] }] };
         let param = |g: &str| Ty::Param(g.into());
         match n {
+            _ if of.is_some() => {}
             "some" => return Ok(Some((owned(n, vec![generic("t")], unnamed(vec![param("t")]), Ty::of("option", param("t"))), Make::Variant(1)))),
             "none" => return Ok(Some((owned(n, vec![generic("t")], vec![], Ty::of("option", param("t"))), Make::Variant(0)))),
             "ok" | "err" => {
@@ -1481,7 +1527,7 @@ impl Cx<'_> {
         }
         let this = |name: &str, info: &TypeInfo| Ty::Named(name.into(), info.generics.iter().map(|g| param(&g.name.text)).collect());
         let any = |info: &TypeInfo| info.generics.iter().map(|g| generic(&g.name.text)).collect::<Vec<_>>();
-        if let Some(info @ TypeInfo { shape: ShapeTy::Struct(fields), .. }) = self.w.types.get(n) {
+        if let Some(info @ TypeInfo { shape: ShapeTy::Struct(fields), .. }) = self.w.types.get(n).filter(|_| of.is_none()) {
             if self.w.opaque(&Ty::named(n)) {
                 return Err(self.bad("E0801", at, format!("only C knows what a `{n}` is, so only C makes one")));
             }
@@ -1492,6 +1538,7 @@ impl Cx<'_> {
         }
         let mut owners: Vec<_> = self.w.types.iter().filter_map(|(name, info)| {
             let ShapeTy::Enum(vs) = &info.shape else { return None };
+            of.is_none_or(|of| name == of).then_some(())?;
             let i = vs.iter().position(|v| v.0 == n)?;
             Some((name, info, i, vs[i].1.clone()))
         }).collect();
@@ -1504,8 +1551,8 @@ impl Cx<'_> {
             [] => Ok(None),
             [(name, info, i, tys)] => Ok(Some((owned(n, any(info), unnamed(tys.clone()), this(name, info)), Make::Variant(*i)))),
             many => {
-                let names: Vec<&str> = many.iter().map(|o| o.0.as_str()).collect();
-                Err(self.bad("E0107", at, format!("`{n}` is a variant of {}; the type wanted here does not decide", names.join(" and "))))
+                let owners: Vec<String> = many.iter().map(|o| o.0.clone()).collect();
+                Err(self.which(n, &owners, at))
             }
         }
     }
@@ -1928,6 +1975,11 @@ impl Cx<'_> {
         };
         if let ExprKind::Field(module, name) = &head.kind {
             if let ExprKind::Name(m) = &module.kind {
+                match self.enum_named(m, &name.text, head.at, false).and_then(|is| if is { self.constructor(Some(m), &name.text, want, at) } else { Ok(None) }) {
+                    Err(bad) => return bad,
+                    Ok(None) => {}
+                    Ok(Some((sig, make))) => return self.through(&sig, make, types, args, None, want, at, marks),
+                }
                 if self.find(m).is_none() && self.w.modules.contains(m) {
                     if !ALWAYS.contains(&m.as_str()) && !self.imports.contains(m) {
                         self.say("E0101", module.at, format!("`{m}` is not imported")).fix(Fixer::Mechanical, format!("add `import {m}`"), vec![Edit::AddImport(m.clone())]);
@@ -2009,7 +2061,7 @@ impl Cx<'_> {
             }
             _ => {}
         }
-        match self.constructor(n, want, at) {
+        match self.constructor(None, n, want, at) {
             Ok(Some((sig, make))) => {
                 let before = self.diags.len();
                 let built = self.through(&sig, make, types, args, None, want, at, marks);
@@ -2132,7 +2184,7 @@ impl Cx<'_> {
         let has = |t: &TypeInfo| matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == n));
         let other = self.w.types.iter().filter(|(name, t)| *name != taken && has(t)).map(|(name, _)| name).min();
         if let Some(other) = other {
-            let note = format!("this `{n}` is the one of `{taken}`, and `{other}` has one too: give yours a name of its own");
+            let note = format!("this `{n}` is the one of `{taken}`, and that of `{other}` is written `{other}.{n}`");
             self.diags.last_mut().unwrap().hint(note);
         }
     }
@@ -2634,9 +2686,11 @@ impl Cx<'_> {
         };
         let mut hint = want.cloned();
         let mut out: Vec<hir::Arm> = Vec::new();
+        // What a refused pattern was meant to cover is not known.
+        let mut clear = ty != Ty::Never;
         for arm in arms {
             self.scopes.push(Vec::new());
-            let known = self.locals.len();
+            let (known, told) = (self.locals.len(), self.diags.len());
             let mut patterns = Vec::new();
             for (i, p) in arm.patterns.iter().enumerate() {
                 let before = self.scopes.last().unwrap().len();
@@ -2645,6 +2699,7 @@ impl Cx<'_> {
                     self.say("E0109", p.at, "alternatives must bind the same names".into());
                 }
             }
+            clear &= !self.diags[told..].iter().any(Diag::refuses);
             if free {
                 self.matched.extend(self.locals[known..].iter().map(|l| (l.at.start, value.at)));
             }
@@ -2653,7 +2708,7 @@ impl Cx<'_> {
             hint = hint.or_else(|| Some(body.ty.clone()).filter(|t| *t != Ty::Never));
             out.push(hir::Arm { patterns, body });
         }
-        if ty != Ty::Never {
+        if clear {
             let mut rows: Vec<Vec<&Pat>> = Vec::new();
             for (arm, src) in out.iter().zip(arms) {
                 for (p, at) in arm.patterns.iter().zip(src.patterns.iter().map(|p| p.at)) {
@@ -2694,7 +2749,10 @@ impl Cx<'_> {
             PatternKind::Str(s) if ty.is("string") || ty.is("str") => Pat::Str(s.clone()),
             PatternKind::Str(_) => wrong(self, "text"),
             PatternKind::Name(n) => {
-                if let Some((owner, i, _, tys)) = self.w.variants(ty).into_iter().find(|v| v.2 == *n) {
+                if let Some((owner, i, _, tys)) = match self.variant_of(ty, None, n, p.at) {
+                    Err(_) => return Pat::Any,
+                    Ok(hit) => hit,
+                } {
                     if !tys.is_empty() {
                         self.say("E0105", p.at, format!("`{n}` carries {} values: `{n}({})`", tys.len(), vec!["_"; tys.len()].join(", ")));
                         self.namesake(n, &Ty::named(&owner));
@@ -2719,10 +2777,15 @@ impl Cx<'_> {
                 Pat::Bind(known.unwrap_or_else(|| self.declare(&Name { at: p.at, text: n.clone() }, ty.clone(), origin)))
             }
             PatternKind::Variant(path, parts) => {
-                let Some((owner, i, n, tys)) = self.w.variants(ty).into_iter().find(|v| v.2 == path.text()) else {
+                let hit = match path.parts.as_slice() {
+                    [n] => self.variant_of(ty, None, n, p.at),
+                    [of, n] if *ty != Ty::Never => self.enum_named(of, n, p.at, true).and_then(|_| self.variant_of(ty, Some(of), n, p.at)),
+                    _ => Ok(None),
+                };
+                let Ok(Some((owner, i, n, tys))) = hit else {
                     // The names inside are used further on.
                     parts.iter().for_each(|p| drop(self.pattern(p, &Ty::Never, origin, again)));
-                    return wrong(self, &format!("`{}`", path.text()));
+                    return if hit.is_err() { Pat::Any } else { wrong(self, &format!("`{}`", path.text())) };
                 };
                 if tys.len() != parts.len() {
                     self.say("E0105", p.at, format!("`{n}` carries {} values, and here are {}", tys.len(), parts.len()));
@@ -2734,6 +2797,15 @@ impl Cx<'_> {
         }
     }
 
+    /// The variant of `ty` that a pattern names, with the enum in front if there is one. An error was reported.
+    fn variant_of(&mut self, ty: &Ty, of: Option<&str>, n: &str, at: Span) -> Result<Option<(String, usize, String, Vec<Ty>)>, Ex> {
+        let mut hits: Vec<_> = self.w.variants(ty).into_iter().filter(|v| v.2 == n && of.is_none_or(|of| v.0 == of)).collect();
+        if hits.len() > 1 {
+            return Err(self.which(n, &hits.into_iter().map(|v| v.0).collect::<Vec<_>>(), at));
+        }
+        Ok(hits.pop())
+    }
+
     /// A case that no row covers, or `None`. With `only`, looks just inside that pattern.
     fn missing(&self, rows: &[Vec<&Pat>], tys: &[Ty], only: Option<&[&Pat]>) -> Option<Vec<String>> {
         let Some((ty, rest)) = tys.split_first() else { return rows.is_empty().then(Vec::new) };
@@ -2741,7 +2813,10 @@ impl Cx<'_> {
         let ctors: Vec<(Pat, String, Vec<Ty>)> = if ty.is("bool") {
             [false, true].map(|b| (Pat::Bool(b), b.to_string(), vec![])).to_vec()
         } else {
-            self.w.variants(ty).into_iter().map(|(o, i, n, tys)| (Pat::Variant(o, i, vec![]), n, tys)).collect()
+            let all = self.w.variants(ty);
+            let clash = |n: &str| all.iter().filter(|v| v.2 == n).count() > 1;
+            let named = |o: &str, n: &str| if clash(n) { format!("{o}.{n}") } else { n.to_string() };
+            all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).collect()
         };
         let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));
         // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.

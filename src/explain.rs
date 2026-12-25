@@ -36,8 +36,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "A call names a function and gives one argument for each parameter. There are no methods: the value is the first argument. A variant with values is always written with them.";
     "E0106", "reject/literal_range", "explain/E0106",
         "A number must fit the type that is wanted where it stands. Without one it is an `i64`.";
-    "E0107", "reject/variant_ambiguous", "explain/E0107",
-        "A name that could mean two things is an error. The type that is wanted decides between variants of the same name.";
+    "E0107", "reject/variant_of_union", "explain/E0107",
+        "A name that could mean two things is an error. The type that is wanted decides between variants of the same name, and where it is a union that has several, the enum stands in front: `net_err.denied`.";
     "E0108", "reject/impl_differs", "explain/E0108",
         "An `impl` has exactly the functions of its interface, with the same parameters, result and failures. `main` takes nothing or one `vec[string]`, gives nothing or a whole number, and cannot fail.";
     "E0109", "reject/pattern_catches_all", "explain/E0109",

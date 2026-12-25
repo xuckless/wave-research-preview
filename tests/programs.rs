@@ -74,7 +74,9 @@ fn errors_show_the_line_and_its_repair() {
         ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
         ("unused_result", &["    fix: discard it with `_ = …`", "    >     _ = g()"]),
         ("const_breaks_contract", &["const_breaks_contract.wave:5:19: E0615 `each` cannot be computed: this `requires` of `share` is false: the sides are 0 and 0 (in `each`)", "const_breaks_contract.wave:3:14: it stops here, in `share`"]),
-        ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and `bad` has one too: give yours a name of its own"]),
+        ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and that of `bad` is written `bad.refused`"]),
+        ("variant_of_union", &["    > fn go() fails disk | line needs {} { fail disk.denied }", "    > fn go() fails disk | line needs {} { fail line.denied }"]),
+        ("variant_of_uncovered", &["variant_of_uncovered.wave:6:28: E0111 this match does not cover `line.denied` (in `told`)"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
@@ -87,7 +89,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)

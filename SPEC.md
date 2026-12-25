@@ -297,6 +297,30 @@ Eight things happen without being written. There are no others.
 
 `match x` reads, `match mut x` lends mutable parts, and `match move x` consumes. Copy fields bind by value. Matches are exhaustive, and `1 | 2 =>` lists alternatives that bind the same names. A bare pattern name that is a variant of the matched type matches that variant. One that equals a constant, or a variant of another type, is an error, because it would silently match everything.
 
+A variant may be written with its enum in front, as a value and as a pattern: `net_err.denied`, `net_err.io_failed(n)`. That is always allowed and never needed, except where several enums of a union have a variant of that name. There the bare name is an error:
+
+```lang
+fn kind(n: i64) -> str needs {} {
+    reach(n) catch e {
+        return match e {
+            fs_err.denied => "file",
+            net_err.denied => "connection",
+            _ => "other",
+        }
+    }
+    "none"
+}
+
+fn reach(n: i64) fails fs_err | net_err needs {} {
+    if n > 0 { fail net_err.denied }
+}
+```
+
+- Outside a union the type that is wanted or matched decides, so the bare name is enough. `wave fmt` keeps the form that was written.
+- `match` names what it does not cover in the same way, with the enum in front where names clash.
+- `x.denied` is an error where `x` is an enum with that variant and also a variable, a type parameter or a module with a function `denied`. In a pattern only a type can stand there, so a variable or a module does not disturb it.
+- `option` and `result` are built with `some`, `none`, `ok` and `err` alone.
+
 ```lang
 type tree = enum { leaf(string), branch(box[tree], box[tree]) }
 
@@ -1495,7 +1519,7 @@ There is one language, built in order. Every version is the same language with m
 
 ### Holes closed since 0.2 was published
 
-Each of these was accepted. Those with an error code are refused now; the other is right, and works.
+Each of these was accepted. Those with an error code are refused now; the others are right, and work.
 
 | What was accepted | What could happen | Now |
 |---|---|---|
@@ -1519,6 +1543,8 @@ Each of these was accepted. Those with an error code are refused now; the other 
 | A `return` in a closure given to `fn() -> t`, with another type than the final value | A value of one type was used as another, and a function hid what it does | `E0110`, `E0503`, `E0122` |
 | A nursery whose tasks fail with `bad[i64]` and with `bad[string]` | A `match` on the failure took a value of one type for the other | `E0107` |
 | `string.from_bytes` of no bytes, given to C as a `cstr` | C was given a null pointer, and the program crashed | The empty text has a place |
+| `fail denied` or `denied =>`, where two enums of the union have a `denied` | It was the one of the first enum, and the other one went to `_` | `E0107` |
+| A pattern with a dot and no values, such as `net_err.denied =>` | It was a new name, and matched everything | It matches that variant |
 
 ### What each version holds
 

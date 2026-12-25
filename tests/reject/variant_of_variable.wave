@@ -1,0 +1,5 @@
+// E0107 `line.denied` would be the field of the variable or the variant of the enum
+type disk = enum { denied, full(i64) }
+type line = enum { denied, full(string) }
+type gate = struct { denied: i64 }
+fn go(line: gate) -> i64 needs {} { line.denied }

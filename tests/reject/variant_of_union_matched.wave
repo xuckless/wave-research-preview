@@ -1,0 +1,8 @@
+// E0107 the arm would match one of the two, and the other would fall through
+type disk = enum { denied, full(i64) }
+type line = enum { denied, full(string) }
+fn go(n: i64) fails disk | line needs {} { if n > 0 { fail line.denied } else { fail disk.denied } }
+fn told(n: i64) -> i64 needs {} {
+    go(n) catch e { return match e { denied => 1, _ => 2 } }
+    0
+}

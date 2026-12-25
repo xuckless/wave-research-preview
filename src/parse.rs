@@ -765,6 +765,8 @@ impl Parser<'_> {
                 let id = self.id();
                 let kind = if self.opt("(") {
                     PatternKind::Variant(path, self.list(")", |p| p.pattern())?)
+                } else if path.parts.len() > 1 {
+                    PatternKind::Variant(path, vec![])
                 } else {
                     PatternKind::Name(path.text())
                 };

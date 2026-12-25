@@ -1,0 +1,4 @@
+// E0101 an enum has only its own variants
+type disk = enum { denied, full(i64) }
+type line = enum { denied, full(string) }
+fn go() -> line needs {} { line.torn }

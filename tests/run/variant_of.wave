@@ -1,0 +1,87 @@
+// The enum in front of its variant says which one is meant where several have the name.
+import fs
+import net
+
+type disk = enum { denied, full(i64), torn } derives eq, show
+type line = enum { denied, full(string), cut } derives eq, show
+type side[t] = enum { left(t), right } derives eq
+type held = struct { full: i64 }
+
+fn go(n: i64) -> i64 fails disk | line needs { alloc }
+    example (catch go(0)) == err(disk.denied)
+    example (catch go(1)) == err(line.denied)
+    example (catch go(5)) == ok(5)
+{
+    if n == 0 { fail disk.denied }
+    if n == 1 { fail line.denied }
+    if n == 2 { fail disk.full(7) }
+    if n == 3 { fail line.full("to the brim") }
+    if n == 4 { fail cut }
+    n
+}
+
+fn seen(n: i64) -> string needs { alloc } {
+    _ = go(n) catch e {
+        return match e {
+            disk.denied => "disk",
+            line.denied => "line",
+            disk.full(used) => "{used + 1}",
+            line.full(text) => copy text,
+            torn | cut => "broken",
+        }
+    }
+    "fine"
+}
+
+test "each of two variants with one name is told apart" {
+    let want = ["disk", "line", "8", "to the brim", "broken", "fine"]
+    for n in 0..6 { assert seen(n) == want[n] }
+}
+
+test "one arm for both, and one for the rest" {
+    let r = catch go(1)
+    match r {
+        err(disk.denied) | err(line.denied) => { },
+        err(_) | ok(_) => { assert false },
+    }
+    let o = some(catch go(3))
+    match o {
+        some(err(line.full(text))) => { assert text == "to the brim" },
+        _ => { assert false },
+    }
+}
+
+const none_left: disk = disk.full(0)
+
+test "the enum may stand in front where nothing clashes" {
+    let d = disk.denied
+    assert d == disk.denied
+    assert d == denied
+    assert (match d { disk.denied => 1, full(_) => 2, disk.torn => 3 }) == 1
+    assert none_left == disk.full(0)
+    let s = side.left(3)
+    assert s == left(3)
+    let t: side[string] = side.right
+    assert (match t { side.left(_) => 1, side.right => 2 }) == 2
+    let u = side.left[u8](4)
+    assert (match u { side.left(n) => n, side.right => 0 }) == u8(4)
+}
+
+test "a field stays a field" {
+    let side = held(full: 2)
+    assert side.full == 2
+}
+
+fn reach(n: i64) fails fs_err | net_err needs {} {
+    if n == 0 { fail fs_err.denied }
+    fail net_err.denied
+}
+
+test "errors of the library share names" {
+    for n in 0..2 {
+        reach(n) catch e {
+            let from = match e { fs_err.denied => 0, net_err.denied => 1, _ => 2 }
+            assert from == n
+        }
+    }
+}

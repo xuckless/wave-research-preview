@@ -1,8 +1,9 @@
-// E0105 a library's error may have a variant of the same name, and it comes first here
+// E0105 what may fail decides whose variant this is, and a type of the program has one of the same name
 import net
 type bad = enum { refused(string), other }
-fn f(l: mut listener) fails net_err | bad needs { suspend, io, alloc } {
+fn f(l: mut listener) fails net_err needs { suspend, io, alloc } {
     let c = try await net.accept(mut l)
     await net.close(move c)
     fail refused("too many")
 }
+fn g() -> bad needs {} { other }

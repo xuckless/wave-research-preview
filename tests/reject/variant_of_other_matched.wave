@@ -1,0 +1,4 @@
+// E0110 a variant of another enum matches nothing here
+type disk = enum { denied, full(i64) }
+type line = enum { denied, full(string) }
+fn go(l: line) -> i64 needs {} { match l { disk.denied => 1, _ => 2 } }

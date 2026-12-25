@@ -1,0 +1,4 @@
+// E0107 `net.close` would be the function of the library or the variant of the enum
+import net
+type net = enum { close(i64), open }
+fn go() -> net needs {} { net.close(1) }

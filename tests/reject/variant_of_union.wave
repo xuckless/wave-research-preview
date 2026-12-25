@@ -1,0 +1,4 @@
+// E0107 both errors have a `denied`, and nothing says which one is meant
+type disk = enum { denied, torn }
+type line = enum { denied, cut }
+fn go() fails disk | line needs {} { fail denied }
