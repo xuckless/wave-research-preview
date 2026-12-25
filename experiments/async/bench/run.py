@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measures the rivals of Wave's tasks: TCP echo, a small HTTP server, and tasks without io. Each number is the median
-of several runs, taken in turn so that a slow spell of the computer falls on all of them. macOS only. See README.md.
+of several runs, taken in turn so that a slow spell of the computer falls on all of them. macOS and Linux. See README.md.
 
     python3 experiments/async/bench/run.py [--full] [--tasks] [--wave BINARY] > experiments/async/bench/run.out
 """
@@ -33,16 +33,24 @@ FORMS = {  # runs, warm up ms, measured ms, connections, sizes in bytes
 }
 GENERATOR_THREADS = 4
 TIMEOUT = 60  # seconds, for any one server or load run
+MAC = sys.platform == "darwin"
+MAXRSS = 1 if MAC else 1024  # the bytes that one of `ru_maxrss` stands for
+
+
+def free_memory():
+    """In percent."""
+    if MAC:
+        said = subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True, timeout=TIMEOUT).stdout
+        free = re.search(r"free percentage: (\d+)%", said)
+        return int(free[1]) if free else 100
+    kib = dict(re.findall(r"^(\w+): +(\d+) kB", Path("/proc/meminfo").read_text(), re.M))
+    return 100 * int(kib["MemAvailable"]) // int(kib["MemTotal"])
 
 
 def wait_for_memory():
     """Waits while less than a fifth of memory is free."""
-    while True:
-        said = subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True, timeout=TIMEOUT).stdout
-        free = re.search(r"free percentage: (\d+)%", said)
-        if not free or int(free[1]) >= 20:
-            return
-        print(f"waiting: {free[1]}% of memory is free", file=sys.stderr)
+    while (free := free_memory()) < 20:
+        print(f"waiting: {free}% of memory is free", file=sys.stderr)
         time.sleep(10)
 
 
@@ -83,7 +91,7 @@ def exchange(binary, serve, setting, load, size, connections, threads, warm, mea
         usage = stop(server)
         if generator.wait(timeout=TIMEOUT):
             raise RuntimeError(generator.stderr.read().strip())
-        result["peak_mib"] = usage.ru_maxrss / 2**20
+        result["peak_mib"] = usage.ru_maxrss * MAXRSS / 2**20
         return result
     finally:
         if usage is None and server.returncode is None:
@@ -105,7 +113,7 @@ def task(binary, mode, count, sum):
         process.returncode = status
         if status or int(total) != sum:
             raise RuntimeError(f"wrong sum {total}")
-        return {"ns": float(seconds[0]) * 1e9 / count, "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1e3, "peak_mib": usage.ru_maxrss / 2**20}
+        return {"ns": float(seconds[0]) * 1e9 / count, "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1e3, "peak_mib": usage.ru_maxrss * MAXRSS / 2**20}
     finally:
         if usage is None and process.returncode is None:
             stop(process)
@@ -140,7 +148,8 @@ def describe():
         return subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT).stdout.split("\n")[0] if shutil.which(command[0]) else "not installed"
 
     memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
-    print(f"macOS {platform.mac_ver()[0]}, {platform.machine()}, {os.cpu_count()} cores, {memory:.0f} GiB")
+    system = f"macOS {platform.mac_ver()[0]}" if MAC else f"Linux {platform.release()}"
+    print(f"{system}, {platform.machine()}, {os.cpu_count()} cores, {memory:.0f} GiB")
     print(f"{first('clang', '--version')}; {first('go', 'version')}; {first('rustc', '--version')}")
     locked = dict(re.findall(r'name = "(tokio|hyper)"\nversion = "([^"]+)"', (HERE / "rust/Cargo.lock").read_text()))
     print(f"tokio {locked.get('tokio')}, hyper {locked.get('hyper')}")

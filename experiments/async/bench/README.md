@@ -10,19 +10,19 @@ python3 experiments/async/bench/run.py --wave BINARY                            
 python3 experiments/async/bench/run.py --tasks --full --wave BINARY               # only the tests without io, 20 seconds
 ```
 
-It needs macOS, Clang, Python 3, and for their rows Go and Cargo. A rival whose tool is missing is skipped. The
+It needs macOS or Linux, Clang, Python 3, and for their rows Go and Cargo. A rival whose tool is missing is skipped. The
 `--full` form opens 1,000 connections and loads the computer for long. It has not been run yet.
 
 ## What is compared
 
 | Program | Echo and HTTP | Tasks without io |
 |---|---|---|
-| `server.c` | C with kqueue by hand | none |
+| `server.c` | C with kqueue by hand, or epoll on Linux | none |
 | `go/main.go` | `net` with one goroutine for each connection; `net/http` | goroutines, `sync.WaitGroup`, buffered channels |
 | `rust/src/main.rs` | Tokio with one task for each connection; hyper | `tokio::spawn`, `tokio::sync::mpsc`, `Notify` |
 
 `one` means one thread runs everything, as Wave's tasks do: `GOMAXPROCS=1` for Go, `current_thread` for Tokio, one
-kqueue for C. `all` means the default on every core: Go and Tokio as they come, and for C one thread and one kqueue for
+queue for C. `all` means the default on every core: Go and Tokio as they come, and for C one thread and one queue for
 each core. Read the two apart. Wave can only be set against `one`.
 
 | Built with | Flags |
@@ -59,7 +59,9 @@ each core. Read the two apart. Wave can only be set against `one`.
 - **Tokio's rows of the tasks tests in `run.out` are too slow.** Its runtime was built with io then, and so asked the
   system for news after every 61 tasks, which none of the others does without a socket. That took two thirds of the
   time. The program has it only for the servers now, and `wave/tasks.out` was measured after that.
-- **Linux and Windows** are not covered.
+- **On Linux, `peak MiB` is never less than the harness itself**, since a process that it starts begins with the peak of
+  its parent. Read only what stands clearly above the rows beside it.
+- **Windows** is not covered.
 
 ## Is the generator the limit?
 

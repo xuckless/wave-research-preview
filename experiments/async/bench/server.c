@@ -1,6 +1,7 @@
-// The C rival: kqueue by hand. `server echo|http|wrong one|all` listens on a free loopback port and prints it.
-// `all` is one kqueue and one thread per core; the first thread also accepts and deals the connections out.
+// The C rival: kqueue by hand, or epoll on Linux. `server echo|http|wrong one|all` listens on a free loopback port and prints it.
+// `all` is one queue and one thread per core; the first thread also accepts and deals the connections out.
 // `wrong` is an echo that spoils a byte, to show that the load generator notices.
+#define _GNU_SOURCE // for memmem
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,9 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/event.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "system.h"
 
 #define BUFFER 16384 // the same in all three servers
 #define MOST_THREADS 64
@@ -64,16 +65,8 @@ static void die(const char *what) {
 }
 
 static void drop(conn *c) {
-  close(c->fd); // also takes it out of the kqueue
+  close(c->fd); // also takes it out of the queue
   free(c);
-}
-
-// Only one of the two filters is on at a time: reading, or waiting for room to write.
-static void watch(int kq, conn *c, int writing) {
-  struct kevent change[2];
-  EV_SET(&change[0], c->fd, EVFILT_READ, writing ? EV_DISABLE : EV_ENABLE, 0, 0, c);
-  EV_SET(&change[1], c->fd, EVFILT_WRITE, writing ? EV_ENABLE : EV_DISABLE, 0, 0, c);
-  if (kevent(kq, change, 2, NULL, 0, NULL) < 0) die("kevent");
 }
 
 // Writes what it can, then makes and writes further replies. 1: all written, 0: the socket is full, -1: broken.
@@ -99,24 +92,22 @@ static void take(void) {
   if (!c) die("calloc");
   c->fd = fd;
   static int turn;
-  struct kevent change[2];
-  EV_SET(&change[0], fd, EVFILT_READ, EV_ADD, 0, 0, c);
-  EV_SET(&change[1], fd, EVFILT_WRITE, EV_ADD | EV_DISABLE, 0, 0, c);
-  if (kevent(queues[turn++ % workers], change, 2, NULL, 0, NULL) < 0) die("kevent");
+  queue_add(queues[turn++ % workers], fd, c);
 }
 
 static void *serve(void *queue) {
-  int kq = *(int *)queue;
-  struct kevent events[256];
+  int q = *(int *)queue;
+  event events[MOST_EVENTS];
   for (;;) {
-    int count = kevent(kq, NULL, 0, events, 256, NULL);
+    int count = queue_wait(q, events, -1);
     for (int i = 0; i < count; i++) {
-      conn *c = events[i].udata;
+      conn *c = events[i].of;
       if (!c) {
         take();
         continue;
       }
-      int writing = events[i].filter == EVFILT_WRITE;
+      // It waits for one of the two at a time: for more to read, or for room to write.
+      int writing = !events[i].reads;
       if (!writing) {
         ssize_t n = read(c->fd, c->in + c->have, BUFFER - c->have);
         if (n < 0 && errno == EAGAIN) continue;
@@ -128,7 +119,7 @@ static void *serve(void *queue) {
       }
       int done = flush(c);
       if (done < 0 || (done && c->have == BUFFER)) drop(c); // the second: a request head that does not fit
-      else if (writing == done) watch(kq, c, !done);
+      else if (writing == done) queue_watch(q, c->fd, c, done, !done);
     }
   }
   return NULL;
@@ -148,11 +139,8 @@ int main(int argc, char **argv) {
   if (bind(listener, (struct sockaddr *)&at, size) || listen(listener, SOMAXCONN) || getsockname(listener, (struct sockaddr *)&at, &size))
     die("listen");
 
-  for (int i = 0; i < workers; i++)
-    if ((queues[i] = kqueue()) < 0) die("kqueue");
-  struct kevent change;
-  EV_SET(&change, listener, EVFILT_READ, EV_ADD, 0, 0, NULL);
-  if (kevent(queues[0], &change, 1, NULL, 0, NULL) < 0) die("kevent");
+  for (int i = 0; i < workers; i++) queues[i] = queue_new();
+  queue_add(queues[0], listener, NULL);
   for (int i = 1; i < workers; i++) {
     pthread_t thread;
     if (pthread_create(&thread, NULL, serve, &queues[i])) die("pthread_create");

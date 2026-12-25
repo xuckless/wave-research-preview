@@ -1,11 +1,10 @@
 // The one load generator, closed loop: each connection sends, waits for the whole reply, and sends again. Every byte
 // is compared. `load PORT SERVER_PID echo|http SIZE CONNECTIONS THREADS WARMUP_MS MEASURE_MS` prints one line of JSON,
 // then waits for the server to be stopped, so that the server closes first and no client port is left in TIME_WAIT.
+#define _GNU_SOURCE // for strcasestr
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <libproc.h>
-#include <mach/mach_time.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -15,10 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/event.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include "system.h"
 
 #define SLIDE 4096 // message n of a connection starts at its own place in the pattern, so a stale byte is seen
 #define PATIENCE 30000000000ull // ns to go on trying to open one connection
@@ -54,8 +53,6 @@ static void die(const char *what) {
   fprintf(stderr, "load: %s\n", what);
   exit(1);
 }
-
-static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 static void compose(conn *c) {
   c->sent = c->got = 0;
@@ -132,47 +129,34 @@ static void open_one(conn *c, const struct sockaddr_in *at) {
   die("a connection could not be opened");
 }
 
-static double thread_cpu(void) { return (double)clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
+static double thread_cpu(void) { return (double)clock_ns(CLOCK_THREAD_CPUTIME_ID); }
 
-static void watch(int kq, conn *c, int filter, int flags) {
-  struct kevent change;
-  EV_SET(&change, c->fd, filter, flags, 0, 0, c);
-  if (kevent(kq, &change, 1, NULL, 0, NULL) < 0) die("kevent");
-}
-
-static void start(int kq, conn *c) {
+static void start(int queue, conn *c) {
   compose(c);
   c->started = now();
-  if (!push(c)) watch(kq, c, EVFILT_WRITE, EV_ENABLE);
+  if (!push(c)) queue_watch(queue, c->fd, c, 1, 1);
 }
 
 static void *drive(void *argument) {
   worker *w = argument;
-  int kq = kqueue(), flying = w->count;
+  int queue = queue_new(), flying = w->count;
   static __thread char scratch[65536];
   double cpu_from = -1, cpu_to = -1;
-  for (int i = 0; i < w->count; i++) {
-    watch(kq, &w->conns[i], EVFILT_READ, EV_ADD);
-    watch(kq, &w->conns[i], EVFILT_WRITE, EV_ADD | EV_DISABLE);
-  }
-  for (int i = 0; i < w->count; i++) start(kq, &w->conns[i]);
+  for (int i = 0; i < w->count; i++) queue_add(queue, w->conns[i].fd, &w->conns[i]);
+  for (int i = 0; i < w->count; i++) start(queue, &w->conns[i]);
   uint64_t progress = now();
   while (flying > 0) {
-    struct kevent events[256];
-    struct timespec tick = {.tv_nsec = 10000000};
-    int count = kevent(kq, NULL, 0, events, 256, &tick);
+    event events[MOST_EVENTS];
+    int count = queue_wait(queue, events, 10);
     uint64_t time = now();
     if (cpu_from < 0 && time >= from) cpu_from = thread_cpu();
     if (cpu_to < 0 && time >= to) cpu_to = thread_cpu();
     if (count > 0) progress = time;
     else if (time - progress > 10000000000ull) die("nothing has moved for ten seconds");
     for (int i = 0; i < count; i++) {
-      conn *c = events[i].udata;
-      if (events[i].filter == EVFILT_WRITE) {
-        if (push(c)) watch(kq, c, EVFILT_WRITE, EV_DISABLE);
-        continue;
-      }
-      if (!pull(c, scratch, sizeof scratch)) continue;
+      conn *c = events[i].of;
+      if (events[i].writes && push(c)) queue_watch(queue, c->fd, c, 1, 0);
+      if (!events[i].reads || !pull(c, scratch, sizeof scratch)) continue;
       if (c->sent < c->length) die("a reply came before the message was sent");
       uint64_t end = now();
       if (end >= from && end < to && w->done < MOST_SAMPLES) {
@@ -180,7 +164,7 @@ static void *drive(void *argument) {
           die("no memory");
         w->latency[w->done++] = (uint32_t)(end - c->started);
       }
-      if (end < to) start(kq, c);
+      if (end < to) start(queue, c);
       else flying--;
     }
   }
@@ -188,17 +172,8 @@ static void *drive(void *argument) {
   if (cpu_to < 0) cpu_to = thread_cpu();
   if (w->done == MOST_SAMPLES) die("the window holds more replies than can be kept");
   w->busy = (cpu_to - cpu_from) / (double)(to - from);
-  close(kq);
+  close(queue);
   return NULL;
-}
-
-// Seconds of CPU that the server has used, user and system.
-static double server_cpu(int pid) {
-  struct rusage_info_v4 usage;
-  mach_timebase_info_data_t base;
-  mach_timebase_info(&base);
-  if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&usage)) die("cannot read the server's CPU time");
-  return (double)(usage.ri_user_time + usage.ri_system_time) * base.numer / base.denom / 1e9;
 }
 
 static void sleep_until(uint64_t time) {
@@ -240,9 +215,9 @@ int main(int argc, char **argv) {
     if (pthread_create(&workers[i].thread, NULL, drive, &workers[i])) die("no thread");
   }
   sleep_until(from);
-  double before = server_cpu(pid);
+  double before = cpu_of(pid);
   sleep_until(to);
-  double cpu = server_cpu(pid) - before;
+  double cpu = cpu_of(pid) - before;
 
   size_t total = 0, next = 0;
   double busiest = 0;
