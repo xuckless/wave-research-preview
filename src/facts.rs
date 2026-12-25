@@ -11,7 +11,7 @@ use crate::emit::{self, Emitted, Root};
 use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, StKind};
 use crate::json::{Json, list, map, text};
 use crate::report::anchor;
-use crate::types::{Class, Sig, Ty, World, bind_args, covers, impl_module, int_range, is_float, passed};
+use crate::types::{Class, Ty, World, bind_args, covers, impl_module, int_range, is_float};
 use std::collections::{HashMap, HashSet};
 
 /// Every kind of trap that a check can end in, in the order they are listed.
