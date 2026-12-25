@@ -1,9 +1,10 @@
 """Programs that use `net`, interpreted and compiled, against peers written here with plain sockets.
 
-  python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled, and tests/net/random.wave
-                                  on the driver of tests/net/driver.c, which answers at random
+  python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled in each of LOWERINGS, and
+                                  tests/net/random.wave on the driver of tests/net/driver.c, which answers at random
   python3 tests/net.py all        the same, compiled under Clang's checks and under the thread sanitizer, and then with
-                                  each of MISTAKES put into a copy of the runtime, which some row has to notice
+                                  each of MISTAKES put into a copy of the runtime, which some row has to notice in
+                                  the lowering that ships
 
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
@@ -14,6 +15,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
 PATIENCE = 40
+# How a function that waits is compiled: the way that ships, and the one it is compared with.
+LOWERINGS = {"state machines": [], "a thread for each task": ["--threads"]}
 SEEDS = 3
 FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CHECKED", "-fno-sanitize-recover=all"]
 SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-fsanitize=thread"}
@@ -275,7 +278,7 @@ def clang(args, text=None, cwd=None):
     assert out.returncode == 0, out.stderr[:2000]
 
 
-def compiled(folder, how, mistake=None, names=("serve", *ALONE, "random")):
+def compiled(folder, how, lowering, mistake=None, names=("serve", *ALONE, "random")):
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
@@ -285,7 +288,7 @@ def compiled(folder, how, mistake=None, names=("serve", *ALONE, "random")):
     clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, os.path.join(ROOT, "tests", "net", "driver.c"), "-c", "-o", stand_in])
     for name in names:
         c = os.path.join(folder, name + ".c")
-        subprocess.run([WAVE, "build", program(name), "-o", c], check=True, timeout=60)
+        subprocess.run([WAVE, "build", program(name), *lowering, "-o", c], check=True, timeout=60)
         text = open(c).read()
         if mistake:
             assert text.count(mistake[1]) == 1, f"{mistake[0]}: {text.count(mistake[1])} places are like that"
@@ -320,19 +323,22 @@ def main():
     folder = tempfile.mkdtemp(prefix="wave_net_", dir=os.environ.get("TMPDIR"))
     failed = 0
     try:
-        for name in ["serve", *ALONE]:
-            subprocess.run([WAVE, "build", program(name), "-o", os.path.join(folder, name)], check=True, timeout=60)
-        random = compiled(folder, "address,undefined", names=["random"])
-        ways = [("wave run", lambda name: [WAVE, "run", program(name)], False), ("compiled", lambda name: random(name) if name == "random" else [os.path.join(folder, name)], True)]
         thorough = sys.argv[1:] == ["all"]
-        if thorough:
-            ways += [(how, compiled(folder, how), True) for how in SANITIZERS]
+        ways = [("wave run", lambda name: [WAVE, "run", program(name)], False)]
+        for lowering, flags in LOWERINGS.items():
+            own = tempfile.mkdtemp(dir=folder)
+            for name in ["serve", *ALONE]:
+                subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
+            random = compiled(folder, "address,undefined", flags, names=["random"])
+            ways.append((lowering, lambda name, own=own, random=random: random(name) if name == "random" else [os.path.join(own, name)], True))
+            if thorough:
+                ways += [(f"{lowering}, {how}", compiled(folder, how, flags), True) for how in SANITIZERS]
         for how, run, built in ways:
             wrong = rows(run, built)
             failed += len(wrong)
             print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "")
         for mistake in MISTAKES if thorough else []:
-            wrong = rows(compiled(folder, mistake[3], mistake, ["serve" if n not in ALONE and n != "random" else n for n in mistake[4]]), True, mistake[4])
+            wrong = rows(compiled(folder, mistake[3], [], mistake, ["serve" if n not in ALONE and n != "random" else n for n in mistake[4]]), True, mistake[4])
             failed += not wrong
             print(f"{mistake[0]}: " + (", ".join(f"{n} ({w.strip().splitlines()[0][:110]})" for n, w in wrong.items()) if wrong else "NOT NOTICED"), flush=True)
     finally:
