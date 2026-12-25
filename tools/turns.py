@@ -12,6 +12,7 @@ import signal
 import term
 
 type oops = enum { one, two, three } derives eq, show
+type holder = enum { left(string), right(i64, string), nobody }
 
 fn send(name: str, tx: sender[i64], d: i64, uses: bool) fails closed needs { suspend, io, par, alloc } {
     with slot = try await reserve(tx) {
@@ -77,7 +78,7 @@ CALLED = [1, 1, 2, 3, 49152, 49152, 49153]
 
 def inside(s):
     """The blocks directly inside a statement."""
-    return {"loop": s[2:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:]}.get(s[0], ())
+    return {"loop": s[2:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:]}.get(s[0], ())
 
 
 def fails(block, name=None):
@@ -168,9 +169,9 @@ class Program:
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
             reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
-            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve"],
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either"],
                                   [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
-                                   25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2)])[0]
+                                   25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2), 3 * (depth < 5)])[0]
             tx, rx, sig, c, l = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1), any_of("conn", 1), any_of("listener", 1)
             small = (size + 1) // 2
             if kind == "say": out.append(("say", self.name("say ")))
@@ -204,6 +205,7 @@ class Program:
             elif kind == "notify" and sig: out.append(("notify", sig))
             elif kind == "wait" and sig: out.append(("wait", sig))
             elif kind == "loop" and depth < 4: out.append(("loop", self.r.randrange(1, 4), self.block(seen, small, open, {*ways, "break", "continue"}, depth + 1, deferred)))
+            elif kind == "either": out.append(("either", self.name("either "), self.r.random() < 0.5, self.r.random() < 0.5, self.block(seen, small, open, (), depth + 1, deferred)))
             elif kind == "spin": out.append(("spin", self.r.choice([3, 30, 64, 70])))
             elif kind == "defer": out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
             elif kind == "nursery":
@@ -294,6 +296,12 @@ class Program:
             elif kind == "fail": put(f"fail {s[1]}")
             elif kind in LEAVES: put(kind)
             elif kind == "loop": braces(f"for {self.name('_i')} in 0..{s[1]}", s[2])
+            elif kind == "either":
+                # Two patterns bind the name, and it outlasts the waits of the arm.
+                x, y = self.name("x"), self.name("y")
+                put(f'let {x} = {"left(" if s[2] else "right(3, "}"{s[1]}")')
+                braces(f"match {'move ' if s[3] else ''}{x} {{ left({y}) | right(_, {y}) =>", s[4], f"    term.print({y})")
+                put("}, nobody => { } }")
             elif kind == "spin": 
                 i = self.name("i")
                 put(f'for {i} in 0..{s[1]} {{'); put("    await clock.sleep(ms(0))"); put(f'    if {i} > 55 {{ term.print("spin {{{i}}}") }}'); put("}")
@@ -682,6 +690,9 @@ class Run:
                 except Leave as e:
                     if e.kind == "break": break
                     if e.kind != "continue": raise
+        elif kind == "either":
+            # The name is printed before what the block has at its end, such as a `defer`.
+            yield from self.block([*s[4], ("say", s[1])], env, me, [])
         elif kind == "defer": later.append(s[1:])
         elif kind == "spawn": self.spawn(s, env)
         elif kind == "halves":
