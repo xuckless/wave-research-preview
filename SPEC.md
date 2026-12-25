@@ -486,6 +486,7 @@ There are three ways out of a function besides returning. A failure is expected 
 ### Failure
 
 - `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`. So it is for a struct or a number in a union, since no pattern names one there.
+- Two errors of a union are equal only if their types are too. In an order, errors of different types go by the names of the types.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
@@ -1606,6 +1607,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A function type that is kept and does not say what it `needs`, such as a field `run: fnptr(i64)` | Nothing could call it, and the error came only at the call | `E0501` |
 | `type a = struct { w: option[wrap[a]] }`, where a `wrap[t]` holds a `t` | The type has no size, and `wave build` did not end | `E0104` |
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
+| `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 
 ### What each version holds
 

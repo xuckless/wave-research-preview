@@ -1,0 +1,79 @@
+// Errors of several types that look the same when they run: which one it is decides how it compares and how it is shown.
+import term
+
+type abe = struct { n: i64 } derives eq, order, show
+type ka = id
+impl show for ka { fn show(x: ka, out: mut string) needs { alloc } { append(mut out, "a") } }
+type kb = id
+impl show for kb { fn show(x: kb, out: mut string) needs { alloc } { append(mut out, "b") } }
+
+type zed = struct { n: i64 } derives eq, order, show
+
+fn structs(n: i64) -> i64 fails zed | abe | string | i64 | u8 needs { alloc } {
+    if n < 2 { fail zed(n: n) }
+    if n < 4 { fail abe(n: n - 2) }
+    if n == 4 { fail "a" }
+    if n == 5 { fail 1 }
+    if n == 6 { fail u8(1) }
+    n
+}
+
+fn ids(n: i64, a: ka, b: kb) -> i64 fails ka | kb needs {} {
+    if n == 0 { fail a }
+    if n == 1 { fail b }
+    n
+}
+
+fn two[e, f](x: fn() fails e needs { alloc }, y: fn() fails f needs { alloc }, n: i64) -> i64 fails e | f needs { alloc } {
+    if n == 0 { try x() }
+    if n == 1 { try y() }
+    n
+}
+
+fn give[e](x: e) fails e needs { alloc } { fail copy x }
+
+fn again(n: i64, a: ka, b: kb) -> i64 fails kb | string | ka needs { alloc } {
+    if n > 5 { fail "text" }
+    ids(n, a, b) catch e { fail e }
+}
+
+test "errors of two types differ, and go by the names of the types" {
+    assert catch structs(0) != catch structs(2)
+    assert catch structs(3) < catch structs(0)
+    assert catch structs(4) != catch structs(5)
+    assert catch structs(5) != catch structs(6) and catch structs(5) < catch structs(6)
+    assert catch structs(3) == catch structs(3) and catch structs(2) < catch structs(3)
+}
+
+fn main() needs { io.term, alloc } {
+    var s: store[ka, i64] = store.new()
+    var t: store[kb, i64] = store.new()
+    let a = add(mut s, 1)
+    let b = add(mut t, 1)
+    for i in 0..3 {
+        let x = catch ids(i, a, b)
+        term.print("{x}")
+        let y = catch again(i * 3, a, b)
+        term.print("{y}")
+        for j in 0..3 {
+            let z = catch ids(j, a, b)
+            term.print("{x == z}")
+        }
+    }
+    let p = catch two[i64, box[i64]](fn { fail 1 }, fn { fail box(1) }, 0)
+    let q = catch two[i64, box[i64]](fn { fail 1 }, fn { fail box(1) }, 1)
+    term.print("{p == q} {p < q} {p}")
+    let v = catch two[abe, box[abe]](fn { fail abe(n: 1) }, fn { fail box(abe(n: 1)) }, 0)
+    let w = catch two[abe, box[abe]](fn { fail abe(n: 1) }, fn { fail box(abe(n: 1)) }, 1)
+    term.print("{v == w} {v < w} {v} {w}")
+    let same = catch two[i64, i64](fn { fail 1 }, fn { fail 1 }, 1)
+    match same {
+        ok(n) => { term.print("{n}") },
+        err(n) => { term.print("{n + 1}") },
+    }
+    for i in 0..8 {
+        for j in 0..8 { term.print("{i} {j} {catch structs(i) == catch structs(j)} {catch structs(i) < catch structs(j)}") }
+    }
+    give(a) catch e { term.print("{e} {e == a}") }
+    give(7) catch e { term.print("{e + 1}") }
+}

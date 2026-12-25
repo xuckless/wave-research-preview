@@ -975,6 +975,7 @@ pub fn holds(v: &Value, like: &dyn Fn(&End) -> bool) -> bool {
     match v {
         Value::End(end) => like(end),
         Value::List(vs) | Value::Buf(vs, _) | Value::Struct(_, vs) | Value::Variant(_, _, vs) | Value::Closure(_, _, vs) => vs.iter().any(|v| holds(v, like)),
+        Value::OneOf(_, v) => holds(v, like),
         Value::Map(m) => m.entries.iter().flatten().any(|(_, v)| holds(v, like)),
         Value::Pool(vs) => vs.iter().flat_map(|s| &s.1).any(|v| holds(v, like)),
         Value::Unit | Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Str(_) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_)

@@ -41,6 +41,8 @@ pub enum Value {
     Buf(Vec<Value>, usize),
     Struct(Rc<str>, Vec<Value>),
     Variant(Rc<str>, usize, Vec<Value>),
+    /// An error that does not know the name of its type, such as an id, with that name. Any of several types may be there.
+    OneOf(Rc<str>, Box<Value>),
     Map(Map),
     Pool(Vec<(u32, Option<Value>)>),
     Range(i128, i128, usize),
@@ -305,6 +307,7 @@ impl<'a> Interp<'a> {
         for s in &p.steps {
             now = match (now, *s) {
                 (Look::Value(Value::Struct(_, vs) | Value::Variant(_, _, vs)), Step::Part(i)) => Look::Value(&vs[i]),
+                (Look::Value(Value::OneOf(_, v)), Step::Part(0)) => Look::Value(v),
                 (Look::Value(Value::List(vs) | Value::Buf(vs, _)), Step::Element(i)) => Look::Value(&vs[i]),
                 (Look::List(vs), Step::Element(i)) => Look::Value(&vs[i]),
                 (Look::Value(Value::Pool(vs)), Step::Element(i)) => Look::Value(vs[i].1.as_ref().expect("internal error: a stale element was read")),
@@ -341,6 +344,7 @@ impl<'a> Interp<'a> {
                     v
                 }
                 (Value::Struct(_, vs) | Value::Variant(_, _, vs), Step::Part(i)) => &mut vs[i],
+                (Value::OneOf(_, v), Step::Part(0)) => v,
                 (Value::List(vs) | Value::Buf(vs, _), Step::Element(i)) => &mut vs[std::mem::take(&mut shift) + i],
                 (Value::Pool(vs), Step::Element(i)) => vs[i].1.as_mut().expect("internal error: a stale element was changed"),
                 (Value::Map(m), Step::Entry(i)) => &mut m.entries[i].as_mut().unwrap().1,
@@ -495,8 +499,8 @@ impl<'a> Interp<'a> {
             }
         }
         match self.look(&p) {
-            Look::Value(v @ (Value::Struct(..) | Value::Variant(..))) if self.w.class(ty) == Class::Copy => v.clone(),
-            Look::Value(Value::Struct(..) | Value::Variant(..) | Value::Map(_) | Value::Pool(_) | Value::End(_)) => Value::Ref(p),
+            Look::Value(v @ (Value::Struct(..) | Value::Variant(..) | Value::OneOf(..))) if self.w.class(ty) == Class::Copy => v.clone(),
+            Look::Value(Value::Struct(..) | Value::Variant(..) | Value::OneOf(..) | Value::Map(_) | Value::Pool(_) | Value::End(_)) => Value::Ref(p),
             Look::Text(_) | Look::Bytes(_) | Look::List(_) => Value::Ref(p),
             Look::Value(v) => v.clone(),
         }
@@ -552,12 +556,12 @@ impl<'a> Interp<'a> {
             },
             ExKind::CatchResult(call) => match self.failing(call)? {
                 Ok(v) => Value::Variant("result".into(), 0, vec![self.own(v)]),
-                Err(error) => Value::Variant("result".into(), 1, vec![error]),
+                Err(error) => Value::Variant("result".into(), 1, vec![self.caught(error, call)]),
             },
             ExKind::CatchBlock(call, name, body) => match self.failing(call)? {
                 Ok(v) => v,
                 Err(error) => {
-                    self.slots[self.base + name] = Some(error);
+                    self.slots[self.base + name] = Some(self.caught(error, call));
                     let out = self.block(body);
                     self.gone([name], out)?
                 }
@@ -708,13 +712,34 @@ impl<'a> Interp<'a> {
                 };
                 return Err(Leave::Return(v));
             }
-            ExKind::Fail(v) => {
-                let v = self.eval(v)?;
-                return Err(Leave::Fail(self.own(v)));
+            ExKind::Fail(x) => {
+                let v = self.eval(x)?;
+                let v = self.own(v);
+                return Err(Leave::Fail(self.thrown(v, &x.ty)));
             }
             ExKind::Break => return Err(Leave::Break),
             ExKind::Continue => return Err(Leave::Continue),
         })
+    }
+
+    /// An error of type `ty` as it goes up to who catches it, where it may be one of several.
+    fn thrown(&self, v: Value, ty: &Ty) -> Value {
+        match (&v, self.real(ty)) {
+            (Value::OneOf(..), _) => v,
+            (Value::Struct(n, _) | Value::Variant(n, ..), Ty::Named(name, _)) if name == "one_of" || **n == *name => v,
+            (_, Ty::Named(name, _)) => Value::OneOf(name.into(), Box::new(v)),
+            (_, Ty::Param(_) | Ty::Fn(_) | Ty::Int(_) | Ty::Never) => v,
+        }
+    }
+
+    /// The same where `call` is what failed and somebody handles it. Where only one type can be there, its name is of no use.
+    fn caught(&self, error: Value, call: &Ex) -> Value {
+        let (ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. }) = &call.kind else { unreachable!("`catch` marks a call or a nursery") };
+        let several = |all: &[Ty]| all.iter().any(|t| t.is("one_of") || *t != all[0]);
+        match error {
+            Value::OneOf(_, v) if !several(&fails.iter().map(|t| self.real(t)).filter(|t| *t != Ty::Never).collect::<Vec<_>>()) => *v,
+            error => error,
+        }
     }
 
     fn owned(&mut self, parts: &[Ex]) -> Run<Vec<Value>> {
@@ -814,7 +839,7 @@ impl<'a> Interp<'a> {
             (Ok(_), _) => Ok(Some(Value::Unit)),
             (Err(error), None) => Err(Leave::Fail(error)),
             (Err(error), Some((name, handler))) => {
-                self.slots[self.base + name] = Some(error);
+                self.slots[self.base + name] = Some(self.caught(error, call));
                 self.block(handler).map(Some)
             }
         }
@@ -991,13 +1016,18 @@ impl<'a> Interp<'a> {
             (Look::List(x), Look::Bytes(y)) => self.order_all(x, &byte_values(y)),
             (Look::Bytes(x), Look::List(y)) => self.order_all(&byte_values(x), y),
             (Look::List(x), Look::List(y)) => self.order_all(x, y),
+            // Errors of different types go by the names of the types.
+            (Look::Value(Value::OneOf(m, x)), Look::Value(Value::OneOf(n, y))) => m.cmp(n).then_with(|| self.order(x, y)),
+            (Look::Value(Value::OneOf(m, _)), Look::Value(Value::Struct(n, _) | Value::Variant(n, ..))) => m.cmp(n),
+            (Look::Value(Value::Struct(m, _) | Value::Variant(m, ..)), Look::Value(Value::OneOf(n, _))) => m.cmp(n),
             (Look::Value(x), Look::Value(y)) => match (x, y) {
                 (Value::Unit, Value::Unit) => Ordering::Equal,
                 (Value::Int(x, _), Value::Int(y, _)) => x.cmp(y),
                 (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
                 (Value::Id(x), Value::Id(y)) => x.cmp(y),
                 (Value::Handle(x, g), Value::Handle(y, h)) => (x, g).cmp(&(y, h)),
-                (Value::Struct(_, x), Value::Struct(_, y)) => self.order_all(x, y),
+                (Value::Struct(m, x), Value::Struct(n, y)) => m.cmp(n).then_with(|| self.order_all(x, y)),
+                (Value::Struct(m, _), Value::Variant(n, ..)) | (Value::Variant(m, ..), Value::Struct(n, _)) => m.cmp(n),
                 (Value::Variant(m, i, x), Value::Variant(n, j, y)) => (m, i).cmp(&(n, j)).then_with(|| self.order_all(x, y)),
                 _ => unreachable!("the checker asked for an order"),
             },
@@ -1042,12 +1072,13 @@ impl<'a> Interp<'a> {
         // What is around the parts, and each part with what stands before it.
         let (before, parts, after): (String, Vec<(String, Step, Ty)>, &str) = match self.look(&p) {
             Look::List(vs) => ("[".into(), (0..vs.len()).map(|i| (String::new(), Step::Element(i), args[0].clone())).collect(), "]"),
-            Look::Value(v) if name == "one_of" => {
-                let fits: Vec<&Ty> = args.iter().filter(|t| matches!(t, Ty::Named(n, _) if self.may_be(v, n))).collect();
-                return match fits[..] {
-                    [t] => self.spelled_at(p, t, at),
-                    _ => self.exhausted(at, format!("the interpreter cannot tell which type of `{ty}` this is, and so how it is shown")),
-                };
+            Look::Value(Value::OneOf(n, _)) => {
+                let t = args.iter().find(|t| t.is(n)).expect("the checker listed every error");
+                return self.spelled_at(p.then(Step::Part(0)), t, at);
+            }
+            Look::Value(Value::Struct(n, _) | Value::Variant(n, ..)) if name == "one_of" => {
+                let t = args.iter().find(|t| t.is(n)).expect("the checker listed every error");
+                return self.spelled_at(p.clone(), t, at);
             }
             Look::Value(Value::Struct(..)) => {
                 let fields = self.w.fields(ty).unwrap().into_iter().enumerate();
@@ -1098,6 +1129,7 @@ impl<'a> Interp<'a> {
                     let name = self.variant_name(n, *i);
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
+                Value::OneOf(_, v) => self.show(v),
                 Value::File(_) | Value::Signal(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
@@ -1409,7 +1441,7 @@ impl<'a> Interp<'a> {
     /// Whether a value can be of the type called `name`. Lists and ids do not know their type.
     fn may_be(&self, v: &Value, name: &str) -> bool {
         match v {
-            Value::Struct(n, _) | Value::Variant(n, _, _) => &**n == name,
+            Value::Struct(n, _) | Value::Variant(n, _, _) | Value::OneOf(n, _) => &**n == name,
             Value::Int(_, k) => INTS[*k].0 == name,
             Value::Float(_, single) => name == if *single { "f32" } else { "f64" },
             Value::Bool(_) => name == "bool",
