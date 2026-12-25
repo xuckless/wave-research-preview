@@ -27,8 +27,11 @@ into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, and three that 
 A trap is not prevention. It turns a memory-corruption bug into a crash, which is still a denial of service. In 0.2 a
 trap ends the whole process. Isolates, which would limit a trap to one request, come in 0.5.
 
-No hole was found: no accepted program written only in Wave broke memory safety under `--sanitize`, the compiler did
-not crash, and the interpreted and compiled runs stopped the same way and printed the same in every case. The one
+These programs found no hole in memory safety, and there was one. Two of them, `await_race/bug_owner.wave` and
+`await_race/fixed.wave`, wrote `match move r` where `r` was only lent. The checker accepted it, and a compiled program
+that does so frees memory twice. They were run by the interpreter alone, which does not notice. It was found when tasks
+were first compiled, and is refused now (`E0213`). Otherwise no accepted program written only in Wave broke memory
+safety under `--sanitize`, the compiler did not crash, and the interpreted and compiled runs stopped the same way and printed the same in every case. The one
 memory error in a compiled Wave program comes through C (`heartbleed/bug_ffi_weak.wave`, below).
 
 ## What changed

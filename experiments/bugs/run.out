@@ -101,8 +101,8 @@ deep_recursion/bug.wave                trap       trap the stack is full        
 deep_recursion/bug.rs                  evidence   rust has overflowed its stack                  exit -6
 deep_recursion/fixed.wave              fixed      runs deep: none, shallow: some(2)              interpreted exit 0, compiled exit 0
 timing_leak/bug.c                      evidence   c none the time leaks the prefix               exit 0
-timing_leak/bug.wave                   survives   timed leaks                                    6.7x slower when the guess is right longer
-timing_leak/fixed.wave                 fixed      timed flat                                     0.9x slower when the guess is right longer
+timing_leak/bug.wave                   survives   timed leaks                                    4.6x slower when the guess is right longer
+timing_leak/fixed.wave                 fixed      timed flat                                     1.0x slower when the guess is right longer
 
 rows per class: evidence 21, fixed 21, later 6, refused 21, signature 3, survives 15, trap 17
 104 of 104 as expected
