@@ -653,7 +653,9 @@ fn hits(paths: slice[string], word: str, out: sender[string])
 ```
 
 - Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
-- Items begin in order. At least four of them are under way at once, or all if there are fewer, however few cores there are. How many more depends on the machine, and a program must not count on it: an item that waits for one that has not begun may wait for ever. A test runs four at a time, so it shows that.
+- Items begin in order. At least four of them are under way at once, or all if there are fewer, however few cores there are. How many more depends on the machine, and a program must not count on it: an item that waits for one that has not begun may wait for ever. A test runs four at a time, so it shows a program that counts on more.
+- An item that never ends keeps its place. A loop with an item for each connection that serves it for as long as it is open serves only as many as are under way, and the rest get no answer. Let one task accept and give the connections through a channel to one item for each core, which spawns a task for each, as `examples/cores.wave` does.
+- A short loop does not pay. Waking the other threads takes about 25 µs in all on an Apple M2 Pro with 10 cores, and the first such loop of a program 0.4 ms more, in which they start. A loop of one item runs on its caller's thread.
 - The body may need `suspend` and io besides what that of a plain loop may, but not `ffi`.
 - `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
 - The first failure in time ends the loop, as in a nursery: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. In a plain `par for` nothing is cancelled, so there it is the first in the list. Cancelling the caller of an `await par for` cancels its items in the same way.

@@ -244,17 +244,18 @@ static void wave_threads_close(void) {
 
 // ---- the loop
 
-/// So many items are under way at least, if the loop has them.
-enum { HANDS = 4 };
+/// So many items may be under way on each thread: experiments/par/hands.out has what other numbers do. In simulated time
+/// there are no more than SPEC.md promises, so that a test shows a program that counts on more.
+enum { HANDS = 16, PROMISED = 4 };
 
 /// Shares `count` items out. `room` is what a hand keeps. The nursery has room for that and for a `wave_waiter`.
 static void wave_share_out(task *t, wave_across *l, nursery *n, void (*hire)(task *, nursery *, const void *, int), const void *env, size_t room, int64_t *next, int64_t count, wave_at at) {
   *l = (wave_across){.hire = hire, .env = env, .in = n, .next = next, .at = at, .room = room, .hands = HANDS};
   // On simulated time one thread does it all, and always in the same way.
-  if (t->x->clock == VIRTUAL) return hire(t, n, env, HANDS);
+  if (t->x->clock == VIRTUAL) return hire(t, n, env, PROMISED);
   if (count < 1) return;
   int all, threads = wave_threads_for(count, &all);
-  // One on each thread before any has two. So either all items are under way at once, or four on every thread.
+  // One on each thread before any has two. So either all items are under way at once, or HANDS on every thread.
   int64_t each = (count + threads - 1) / threads;
   if (each < HANDS) l->hands = (int)each;
   if (threads > 1) {
