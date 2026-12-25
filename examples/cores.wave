@@ -77,7 +77,7 @@ fn visit(addr: str, line: str) -> string fails net_err needs { suspend, io.net.c
     defer await net.close(move c)
     try await net.write(mut c, bytes("{line}\n"))
     try await net.finish(mut c)
-    try await net.read_all(mut c)
+    try await net.read_all(mut c, 1 << 10)
 }
 
 // The server never ends by itself, so the nursery ends it once the visitors are gone.
