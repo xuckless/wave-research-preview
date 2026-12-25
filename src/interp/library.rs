@@ -35,7 +35,7 @@ fn is_decimal(s: &str) -> bool {
     let (whole, part) = number.split_once('.').map_or((number, None), |(w, p)| (w, Some(p)));
     unsigned(whole) && part.is_none_or(digits) && exponent.is_none_or(unsigned)
 }
-fn option(v: Option<Value>) -> Value {
+pub fn option(v: Option<Value>) -> Value {
     match v {
         None => Value::Variant("option".into(), 0, vec![]),
         Some(v) => Value::Variant("option".into(), 1, vec![v]),
@@ -83,6 +83,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             eprintln!("{}:{}: {}", at.line, at.col, cx.show(&args[0]));
             Value::Unit
         }
+        ("core", "ms" | "sec") => {
+            let unit = if name == "ms" { 1_000_000 } else { 1_000_000_000 };
+            cx.fit(index_of(&own(cx, 0)) * unit, int_kind("i64"), at, || format!("{name}({}) in nanoseconds", index_of(&args[0])))?
+        }
         ("core", "replace") => {
             let new = own(cx, 1);
             std::mem::replace(cx.at_mut(&place(0)), new)
@@ -119,14 +123,48 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             _ => unreachable!("a buf was asked for"),
         },
         ("vec" | "buf" | "store" | "pool" | "array", "drain") => {
-            let all = match own(cx, 0) {
+            let [all, f] = <[Value; 2]>::try_from(args).unwrap();
+            let all = match all {
                 Value::List(vs) | Value::Buf(vs, _) => vs,
                 Value::Pool(vs) => vs.into_iter().filter_map(|s| s.1).collect(),
                 _ => unreachable!("a container was asked for"),
             };
-            for x in all {
-                let _ = cx.apply(&args[1], vec![x])?;
+            cx.shielded(|cx| all.into_iter().try_for_each(|x| cx.apply(&f, vec![x]).map(drop)))?;
+            Value::Unit
+        }
+        ("clock", "sleep") => {
+            cx.sleep(&own(cx, 0), at)?;
+            Value::Unit
+        }
+        ("signal", "new") => cx.signal(),
+        ("signal", "notify" | "wait") => {
+            let Value::Signal(s) = own(cx, 0) else { unreachable!("a signal was asked for") };
+            if name == "wait" { cx.wait_for(s, at)? } else { cx.notify(s) }
+            Value::Unit
+        }
+        ("channel", "new") => match usize::try_from(index_of(&args[0])) {
+            Ok(room) if room > 0 => Value::Struct("channel".into(), cx.channel(room).into()),
+            _ => return cx.trap(at, format!("a channel has room for at least one item, not for {}", index_of(&args[0]))),
+        },
+        ("channel", "reserve") => match cx.reserve(&args[0], at)? {
+            Some(slot) => {
+                cx.lend(slot)?;
+                Value::Unit
             }
+            None => return Ok(Err(Value::Variant("closed".into(), 0, vec![]))),
+        },
+        ("channel", "put") => {
+            let [slot, item] = <[Value; 2]>::try_from(args).unwrap();
+            cx.put(slot, item);
+            Value::Unit
+        }
+        ("channel", "offer") => {
+            let [tx, item] = <[Value; 2]>::try_from(args).unwrap();
+            Value::Bool(cx.offer(tx, item))
+        }
+        ("channel", "recv") => cx.recv(&args[0], at)?,
+        ("channel", "drain") => {
+            cx.shielded(|cx| cx.drain(&args[0], &args[1], at))?;
             Value::Unit
         }
         ("slice", "split") => {
@@ -427,7 +465,13 @@ fn kept_at<'a>(files: &'a HashMap<String, Vec<u8>>, path: &str) -> std::io::Resu
     Err(std::io::Error::from_raw_os_error(why))
 }
 
+/// These use up a file, so nothing calls them back.
+const SHIELDED: &[&str] = &["close", "discard", "persist"];
+
 fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, Value>> {
+    if !SHIELDED.contains(&name) {
+        cx.start()?;
+    }
     let number = |cx: &Interp| match cx.own(args[0].clone()) {
         Value::File(i) => i,
         _ => unreachable!("a file"),
@@ -527,6 +571,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
         }
         _ => unreachable!("fs.{name} is declared in std.wave but not written here"),
     };
+    cx.turn()?;
     Ok(done.map_err(|e| fs_error(&e)))
 }
 

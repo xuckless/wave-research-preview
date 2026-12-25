@@ -105,7 +105,9 @@ fn literal(w: &World, ty: &Ty) -> bool {
 fn notice(w: &World, p: &mut Program, i: usize, inputs: &[Vec<Value>]) -> Vec<Span> {
     let mut out = Vec::new();
     for args in inputs {
-        while let Outcome::Trapped(t) = interp(w, p).trial(&p.fns[i], args, STEPS) {
+        loop {
+            let ended = interp(w, p).trial(&p.fns[i], args, STEPS);
+            let Outcome::Trapped(t) = ended else { break };
             let f = &mut p.fns[i];
             let Some(at) = f.clauses().map(|c| c.at).find(|at| t.clause.is_some_and(|c| c.0 == *at)) else { break };
             [&mut f.requires, &mut f.ensures, &mut f.audit_requires, &mut f.audit_ensures].into_iter().for_each(|cs| cs.retain(|c| c.at != at));

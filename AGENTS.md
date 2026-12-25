@@ -11,10 +11,11 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/` | The checker and interpreter, in Rust, no dependencies |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h` | The C backend. What `wave run` does is what it must do |
 | `src/tasks.h` | What compiled tasks will stand on: turns, nurseries, channels, a thread for each task. Tested by `tests/c/tasks.py`; the emitter does not use it yet |
-| `tests/` | `run/` must pass, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C |
+| `tests/` | `run/` must pass, `tasks/` must pass too, and is what `build` still refuses, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
+| `tools/tasks.py`, `tools/turns.py` | Programs with tasks for `holes.py`: one plays through every order, the other knows what each seed must print |
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `proofs/` | Lean proofs of the core rules |
@@ -26,6 +27,7 @@ Wave (working name) is a programming language for agents to write and people to 
 cargo test                          # everything
 cargo run -- check FILE             # check, then run its examples and tests
 cargo run -- run FILE [ARGS]        # check, then run main
+cargo run -- run --seed N FILE      # tasks on simulated time, in the order that N gives; `check --seed N` does so in tests
 cargo run -- check --json FILE      # one record per finding; --fix applies the mechanical fixes
 cargo run -- explain CODE           # the rule, a refused program and an accepted one
 cargo run -- fmt FILE               # the one layout

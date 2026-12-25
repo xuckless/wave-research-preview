@@ -1,0 +1,6 @@
+// E0001 fixed places need no heap
+fn placed(xs: slice[i64]) needs { suspend } {
+    await nursery[4] n { for x in xs { await spawn(n, fn() { _ = len(xs) }) } }
+}
+
+fn main() needs { suspend } { await placed([1, 2]) }

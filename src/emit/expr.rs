@@ -1377,7 +1377,7 @@ impl<'a> Emit<'a> {
                 let parts = types.iter().zip(vs).map(|(t, v)| self.data_of(v, &self.plain(t))).collect::<Option<Vec<_>>>()?;
                 Some(if parts.is_empty() { format!("{{.tag = {i}}}") } else { format!("{{.tag = {i}, .as.v{i} = {{{}}}}}", parts.join(", ")) })
             }
-            Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+            Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::End(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
             | Value::Nothing | Value::Fn(_) | Value::Closure(..) => None,
         }
     }

@@ -25,8 +25,8 @@ network, no clock.
 ## Where it is
 
 This is an early experiment, not something to build on. The checker, the interpreter and the C backend cover the language up
-to version 0.2, which is everything that runs on one thread. There are no tasks, networking or packages yet. It has only been
-tried on an Apple Silicon Mac. The syntax will change.
+to version 0.2, which is everything that runs on one thread. Tasks run in the interpreter only so far, and there is no networking and there are
+no packages. It has only been tried on an Apple Silicon Mac. The syntax will change.
 
 The first real program is [`examples/jq.wave`](examples/jq.wave), a JSON query tool in the style of `jq`. On one 40 MB file it
 was faster than `jq` 1.7.1 on all five queries timed, and slower than Node, whose parser is hand-tuned native code, on four of them. It covers a small part of what `jq`

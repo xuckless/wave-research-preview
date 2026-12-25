@@ -1,0 +1,187 @@
+// Tasks together with the rest of the language: what is opened, lent, called and checked in one while others wait.
+import channel
+import clock
+
+const table: array[i64, 3] = [1, 2, 3]
+
+type gauge = struct { n: i64, names: vec[string] }
+type oops = enum { oops } derives eq, show
+interface step { fn next(x: mut self) -> i64 needs { suspend, io.clock } }
+impl step for gauge {
+    fn next(x: mut gauge) -> i64 needs { suspend, io.clock } {
+        await clock.sleep(ms(x.n))
+        x.n += 1
+        x.n
+    }
+}
+
+fn one_name() -> vec[string] needs { alloc } {
+    var v = vec.new[string]()
+    push(mut v, "a")
+    v
+}
+
+access fn names(g: mut gauge, log: mut i64) -> mut vec[string] from g needs { alloc } {
+    log += 1
+    yield mut g.names
+    log += 10
+}
+
+iter fn evens(n: i64) -> i64 needs {} { for i in 0..n { if i % 2 == 0 { yield i } } }
+
+fn raised(x: mut i64, by: i64) needs { suspend, io.clock }
+    requires by > 0
+    ensures x == old(x) + by
+{
+    let was = x
+    await clock.sleep(ms(by))
+    x = was + by
+}
+
+test "what the parent opened stays open for the tasks" {
+    var g = gauge(n: 1, names: one_name())
+    var log = 0
+    with mut list = names(mut g, mut log) {
+        for s in list {
+            await nursery n {
+                spawn(n, fn() {
+                    await clock.sleep(ms(1))
+                    assert s == "a"
+                })
+                spawn(n, fn() { assert s == "a" })
+            }
+        }
+        await nursery n {
+            spawn(n, fn[mut list]() {
+                for i in evens(5) {
+                    await clock.sleep(ms(1))
+                    push(mut list, "{i}")
+                }
+            })
+        }
+        assert len(list) == 4
+    }
+    assert log == 11
+}
+
+test "contracts, constants and methods in turns" {
+    var a = 0
+    var b = 0
+    var g: dyn[step] = dyn[step](gauge(n: 1, names: vec.new[string]()))
+    var got = 0
+    await nursery n {
+        spawn(n, fn[mut a]() { for i in 1..5 { await raised(mut a, i) } })
+        spawn(n, fn[mut b]() { for x in table { await raised(mut b, x) } })
+        spawn(n, fn[mut g, mut got]() { for _i in 0..3 { got += await box next(mut g) } })
+    }
+    assert a == 10 and b == 6 and got == 9
+}
+
+fn twice(f: mut fn(i64)) needs { suspend, alloc, await f } {
+    await f(1)
+    await nursery n { spawn(n, fn[mut f]() { await f(2) }) }
+}
+
+// The closure is called from a task of a task, and changes what is two functions away.
+test "a closure from far outside" {
+    var seen = vec.new[i64]()
+    await twice(fn[mut seen](x: i64) {
+        await clock.sleep(ms(1))
+        await nursery n { spawn(n, fn[mut seen]() { push(mut seen, x) }) }
+        push(mut seen, x * 10)
+    })
+    assert "{seen}" == "[1, 10, 2, 20]"
+}
+
+type post = struct { answer: sender[i64], n: i64 }
+
+// Channels through channels: each question brings the sender for its answer.
+test "answers" {
+    let channel(ask, asked) = channel.new[post](1)
+    var total = 0
+    await nursery n {
+        spawn(n, fn() {
+            while true {
+                match move await recv(asked) {
+                    some(p) => { assert offer(p.answer, p.n * 2) },
+                    none => { return },
+                }
+            }
+        })
+        spawn(n, fn[move ask, mut total]() {
+            for i in 0..5 {
+                let channel(tx, rx) = channel.new[i64](1)
+                with slot = await reserve(ask) catch e { return } { put(move slot, post(answer: move tx, n: i)) }
+                total += unwrap_or(await recv(rx), -100)
+                // The other end went with the question.
+                assert await recv(rx) == none
+            }
+        })
+    }
+    assert total == 20
+}
+
+test "drain of a vec waits" {
+    var seen = 0
+    let channel(tx, rx) = channel.new[i64](9)
+    let r = catch await nursery n within ms(2) {
+        await drain([1, 2, 3], fn(x: move i64) {
+            await clock.sleep(ms(x))
+            assert offer(tx, x)
+        })
+        await clock.sleep(ms(0))
+        assert false
+    }
+    for _i in 0..3 { seen += unwrap_or(await recv(rx), 0) }
+    assert "{r}" == "err(timed_out)" and seen == 6
+}
+
+fn deep(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    if n == 0 {
+        await clock.sleep(ms(1))
+        return 0
+    }
+    1 + (await box deep(n - 1))
+}
+
+test "many" {
+    var a = 0
+    var b = 0
+    await nursery n {
+        spawn(n, fn[mut a]() { a = await deep(5000) })
+        spawn(n, fn[mut b]() { b = await deep(5000) })
+    }
+    assert a + b == 10000
+    let channel(tx, rx) = channel.new[i64](20000)
+    await nursery n {
+        for i in 0..400 {
+            spawn(n, fn[move i]() {
+                await clock.sleep(ms(400 - i))
+                assert offer(tx, i)
+            })
+        }
+    }
+    assert await recv(rx) == some(399)
+    // One after the other they need no more than one place.
+    for i in 0..20 { await nursery n { for j in 0..500 { spawn(n, fn() { assert offer(tx, 1) }) } } }
+}
+
+test "a failure leaves a loop and what is open" {
+    var g = gauge(n: 1, names: vec.new[string]())
+    var log = 0
+    for i in 0..3 {
+        await nursery n {
+            spawn(n, fn() {
+                await clock.sleep(ms(1))
+                if i == 1 { fail oops }
+            })
+            with mut list = names(mut g, mut log) {
+                push(mut list, "x")
+                await clock.sleep(ms(2))
+                if i == 2 { break }
+            }
+        } catch e { continue }
+        log += 100
+    }
+    assert log == 133
+}

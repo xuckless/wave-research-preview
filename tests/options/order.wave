@@ -1,0 +1,11 @@
+// The test holds only while the tasks go on in order, which a seed finds out.
+import channel
+
+test "the first comes first" {
+    let channel(tx, rx) = channel.new[i64](2)
+    await nursery n {
+        spawn(n, fn() { _ = offer(tx, 1) })
+        spawn(n, fn() { _ = offer(tx, 2) })
+    }
+    assert await recv(rx) == some(1)
+}

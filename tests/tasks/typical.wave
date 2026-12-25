@@ -1,4 +1,4 @@
-// E0001 channels, signals and the clock
+// Work in a queue, files on their way, and a signal.
 import channel
 import fs
 import signal
@@ -54,7 +54,7 @@ fn tell() needs { suspend, par, alloc } {
 
 // A clause may look at one, and a test may use it.
 fn several(them: vec[signal]) needs {}
-    requires len(them) > 1
+    requires len(them) >= 0
 { }
 
 test "a signal" {

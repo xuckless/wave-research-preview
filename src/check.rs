@@ -1726,7 +1726,7 @@ impl Cx<'_> {
             let why = fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | ");
             self.say("E0119", at, format!("this nursery can fail with `{why}`")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
-        self.diags.push(Diag::unbuilt(at, "a nursery"));
+        self.diags.push(if size.is_some() { Diag::unbuilt(at, "a nursery of a fixed size") } else { Diag::uncompiled(at, "a nursery") });
         let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, size, within, body, fails } };
         self.kept(&e);
         e
@@ -2185,13 +2185,13 @@ impl Cx<'_> {
             self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
         let ty = ret.with(&solved);
-        let unbuilt = sig.params.iter().map(|p| &p.2).chain([&sig.ret]).any(Ty::unbuilt);
-        if unbuilt {
-            self.diags.push(Diag::unbuilt(at, &format!("`{name}`")));
+        let uncompiled = sig.params.iter().map(|p| &p.2).chain([&sig.ret]).any(Ty::uncompiled);
+        if uncompiled {
+            self.diags.push(Diag::uncompiled(at, &format!("`{name}`")));
         }
         // A clause that is checked or left out must not make a difference. The library's `len` and the like only look.
         let changes = match &make {
-            Make::Fn(module) => unbuilt || !self.w.modules.contains(module),
+            Make::Fn(module) => uncompiled || !self.w.modules.contains(module),
             Make::Method(_) => true,
             Make::Variant(_) | Make::Struct => false,
         };

@@ -1,0 +1,212 @@
+// Items go once each, in order, and the last sender or receiver that goes is noticed.
+import channel
+import clock
+
+type tok = linear struct { n: i64 }
+type both = struct { tx: sender[i64], n: i64 }
+
+fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+
+// All that was said, in order.
+fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+    _ = move log
+    var out = ""
+    while true {
+        match await recv(seen) {
+            some(s) => { append(mut out, s) },
+            none => { break },
+        }
+    }
+    out
+}
+
+test "full, and in the order of put" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](2)
+    await nursery n {
+        spawn(n, fn[move tx]() {
+            for i in 0..5 {
+                with slot = try await reserve(tx) {
+                    put(move slot, i)
+                    say(log, "p{i} ")
+                }
+            }
+        })
+        await clock.sleep(ms(1))
+        while true {
+            match await recv(rx) {
+                some(x) => { say(log, "r{x} ") },
+                none => { break },
+            }
+        }
+    } catch e { }
+    assert (await told(move log, move seen)) == "p0 p1 r0 r1 p2 p3 p4 r2 r3 r4 "
+}
+
+test "a slot keeps its room, and gives it back" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn() {
+            with slot = try await reserve(tx) {
+                assert not offer(tx, 1)
+                await clock.sleep(ms(2))
+                say(log, "unused ")
+            }
+        })
+        await clock.sleep(ms(1))
+        with slot = try await reserve(tx) {
+            say(log, "free ")
+            put(move slot, 2)
+        }
+    } catch e { }
+    assert not offer(tx, 3)
+    say(log, "{await recv(rx)} ")
+    assert offer(tx, 3)
+    assert (await told(move log, move seen)) == "unused free some(2) "
+}
+
+fn kept(tx: move sender[i64]) needs { suspend, io.clock } {
+    await clock.sleep(ms(2))
+    _ = offer_one(tx)
+}
+
+fn offer_one(_tx: sender[i64]) -> bool needs {} { true }
+
+// A sender ends with whatever has it: a function, a block, a struct, a vec, or an item nobody took.
+test "the last sender" {
+    let channel(log, seen) = channel.new[string](99)
+    for i in 0..6 {
+        let how = copy i
+        let channel(tx, rx) = channel.new[i64](1)
+        await nursery n {
+            spawn(n, fn[move rx, move i]() { say(log, "{i}{await recv(rx)} ") })
+            await clock.sleep(ms(1))
+            match how {
+                0 => { await kept(move tx) },
+                1 => {
+                    let b = both(tx: move tx, n: 1)
+                    await clock.sleep(ms(b.n))
+                },
+                2 => {
+                    var v = [move tx]
+                    v = [channel_of()]
+                    await clock.sleep(ms(len(v)))
+                },
+                3 => {
+                    let channel(a, b) = channel.new[sender[i64]](1)
+                    with slot = await reserve(a) catch e { return } { put(move slot, move tx) }
+                    await clock.sleep(ms(1))
+                    say(log, "b ")
+                    _ = move b
+                },
+                4 => {
+                    if true { let mine = copy tx }
+                    _ = move tx
+                    await clock.sleep(ms(1))
+                    say(log, "late ")
+                },
+                _ => {
+                    match move some(move tx) {
+                        some(t) => { say(log, "{offer(t, 4)} ") },
+                        none => { },
+                    }
+                    await clock.sleep(ms(1))
+                    say(log, "late ")
+                },
+            }
+        }
+    }
+    assert (await told(move log, move seen)) == "0none 1none 2none b 3none 4none late true 5some(4) late "
+}
+
+fn channel_of() -> sender[i64] needs { alloc } {
+    let channel(tx, _rx) = channel.new[i64](1)
+    tx
+}
+
+fn send(tx: sender[i64], x: i64) fails closed needs { suspend } {
+    with slot = try await reserve(tx) { put(move slot, x) }
+}
+
+test "no receiver" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](1)
+    assert offer(tx, 1)
+    await nursery n {
+        spawn(n, fn[move rx]() {
+            await clock.sleep(ms(1))
+            _ = move rx
+        })
+        await send(tx, 5) catch e { say(log, "{e} ") }
+    }
+    assert not offer(tx, 2)
+    await send(tx, 5) catch e { say(log, "{e} ") }
+    assert (await told(move log, move seen)) == "closed closed "
+}
+
+// `drain` lets nobody in, and waits for what has been let in.
+test "drained" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[tok](2)
+    await nursery n {
+        defer say(log, "drained")
+        defer await drain(move rx, fn(t: move tok) {
+            let tok(i) = move t
+            await clock.sleep(ms(1))
+            say(log, "t{i} ")
+        })
+        spawn(n, fn() {
+            with slot = await reserve(tx) catch e { return } {
+                await clock.sleep(ms(3))
+                say(log, "put ")
+                put(move slot, tok(n: 1))
+            }
+        })
+        spawn(n, fn() {
+            with slot = await reserve(tx) catch e { return } { put(move slot, tok(n: 0)) }
+            with slot = await reserve(tx) catch e {
+                say(log, "{e} ")
+                return
+            } { put(move slot, tok(n: 2)) }
+        })
+        await clock.sleep(ms(1))
+    }
+    assert (await told(move log, move seen)) == "closed put t0 t1 drained"
+}
+
+test "several take from one" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](4)
+    await nursery n {
+        for i in 0..3 {
+            spawn(n, fn[move i]() {
+                while true {
+                    match await recv(rx) {
+                        some(x) => { say(log, "{i}{x} ") },
+                        none => { return },
+                    }
+                }
+            })
+        }
+        spawn(n, fn[move tx]() { for x in 0..4 { with slot = try await reserve(tx) { put(move slot, x) } } })
+    } catch e { }
+    assert (await told(move log, move seen)) == "00 03 11 22 "
+}
+
+test "what was made last ends first" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(a, from_a) = channel.new[i64](1)
+    let channel(b, from_b) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move from_a]() { say(log, "a {await recv(from_a)} ") })
+        spawn(n, fn[move from_b]() { say(log, "b {await recv(from_b)} ") })
+        spawn(n, fn[move a, move b]() {
+            let first = move a
+            let second = move b
+            defer say(log, "defer ")
+            await clock.sleep(ms(1))
+        })
+    }
+    assert (await told(move log, move seen)) == "defer b none a none "
+}

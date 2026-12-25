@@ -1,0 +1,49 @@
+// Two tasks pass messages through a channel, with a deadline and a `defer` that waits.
+import channel
+import clock
+import term
+
+fn produce(tx: move sender[string], n: i64) fails closed needs { suspend, io.clock, io.term, alloc } {
+    defer {
+        await clock.sleep(ms(2))
+        term.print("producer closed")
+    }
+    for i in 0..n {
+        await clock.sleep(ms(i % 2 * 3))
+        with slot = try await reserve(tx) {
+            put(move slot, "message {i}")
+            term.print("sent {i}")
+        }
+    }
+}
+
+fn consume(rx: receiver[string], seen: mut i64) needs { suspend, io.clock, io.term, alloc } {
+    defer {
+        await clock.sleep(ms(1))
+        term.print("consumer closed after {seen}")
+    }
+    while true {
+        match await recv(rx) {
+            some(text) => { term.print("got {text}") },
+            none => { return },
+        }
+        seen += 1
+        await clock.sleep(ms(3))
+    }
+}
+
+fn run(n: i64, limit: i64) needs { suspend, io.clock, io.term, alloc } {
+    let channel(tx, rx) = channel.new[string](2)
+    var seen = 0
+    let r = catch await nursery both within ms(limit) {
+        spawn(both, fn[move tx]() { try await produce(move tx, n) })
+        spawn(both, fn[mut seen]() { await consume(rx, mut seen) })
+    }
+    term.print("{r}: {seen} of {n}")
+}
+
+fn main(args: vec[string]) needs { suspend, io, alloc } {
+    let n = unwrap_or(parse_i64(args[1]), 0)
+    await run(n, 1000)
+    await run(n, 7)
+}

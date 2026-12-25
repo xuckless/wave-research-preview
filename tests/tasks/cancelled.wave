@@ -1,0 +1,216 @@
+// A task is called back wherever it waits, cleans up, and ends.
+import channel
+import clock
+import fs
+import signal
+
+type tok = linear struct { n: i64 }
+type oops = enum { oops, other } derives eq, show
+
+fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+
+// All that was said, in order.
+fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+    _ = move log
+    var out = ""
+    while true {
+        match await recv(seen) {
+            some(s) => { append(mut out, s) },
+            none => { break },
+        }
+    }
+    out
+}
+
+fn end(t: move tok, log: sender[string]) needs { par, alloc } {
+    let tok(n) = move t
+    say(log, "end{n} ")
+}
+
+test "in every kind of wait" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](1)
+    let channel(none_yet, empty) = channel.new[i64](1)
+    let go = signal.new()
+    let r = catch await nursery n within ms(5) {
+        with slot = try await reserve(tx) { put(move slot, 1) }
+        for i in 0..5 {
+            let t = tok(n: i)
+            spawn(n, fn[move i, move t]() {
+                defer end(move t, log)
+                match i {
+                    0 => { await clock.sleep(sec(9)) },
+                    1 => { with slot = try await reserve(tx) { put(move slot, 2) } },
+                    2 => { _ = await recv(empty) },
+                    3 => { await wait(go) },
+                    _ => {
+                        await nursery inner {
+                            spawn(inner, fn() {
+                                defer say(log, "inner ")
+                                await wait(go)
+                            })
+                        }
+                    },
+                }
+                say(log, "never")
+            })
+        }
+        defer say(log, "block ")
+        await clock.sleep(sec(9))
+        say(log, "never")
+    }
+    say(log, "{r} ")
+    // What was called back left nothing behind: the item is still there, and nobody else is in line.
+    say(log, "{await recv(rx)} ")
+    assert offer(none_yet, 1)
+    notify(go)
+    await wait(go)
+    assert (await told(move log, move seen)) == "block end0 end1 end2 end3 inner end4 err(timed_out) some(1) "
+}
+
+// The result of what happened is there, and the task ends at its next operation.
+test "either happens or is called back" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn() {
+            defer say(log, "over")
+            match await recv(rx) {
+                some(x) => { say(log, "got {x} ") },
+                none => { },
+            }
+            await clock.sleep(ms(0))
+            say(log, "never")
+        })
+        await clock.sleep(ms(1))
+        with slot = try await reserve(tx) { put(move slot, 7) }
+        fail oops
+    } catch e { say(log, "{e} ") }
+    assert (await told(move log, move seen)) == "got 7 overoops "
+}
+
+test "every task starts" {
+    let channel(log, seen) = channel.new[string](99)
+    let r = catch await nursery n {
+        let t = tok(n: 1)
+        spawn(n, fn[move t]() {
+            defer end(move t, log)
+            say(log, "starts ")
+            await clock.sleep(ms(1))
+            say(log, "never")
+        })
+        fail oops
+    }
+    assert "{r}" == "err(oops)"
+    assert (await told(move log, move seen)) == "starts end1 "
+}
+
+// It waits as long as it likes, up to five seconds after the cancel.
+test "cleanup may wait" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n within ms(1) {
+        spawn(n, fn() {
+            defer {
+                await clock.sleep(sec(5))
+                say(log, "slow ")
+            }
+            errdefer say(log, "called back ")
+            await clock.sleep(sec(60))
+        })
+    } catch e { say(log, "{e}") }
+    assert (await told(move log, move seen)) == "called back slow timed_out"
+}
+
+// A nursery in cleanup is not called back from outside, but by its own time.
+test "a nursery in cleanup" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n within ms(1) {
+        defer await nursery m {
+            spawn(m, fn() {
+                await clock.sleep(ms(10))
+                say(log, "all of it ")
+            })
+        }
+        defer await nursery m within ms(10) {
+            spawn(m, fn() {
+                defer say(log, "cut ")
+                await clock.sleep(ms(20))
+                say(log, "never")
+            })
+        } catch e { say(log, "{e} ") }
+        await clock.sleep(sec(1))
+    } catch e { say(log, "outer {e}") }
+    assert (await told(move log, move seen)) == "cut timed_out all of it outer timed_out"
+}
+
+test "drain finishes" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[tok](3)
+    await nursery n within ms(1) {
+        defer await drain(move rx, fn(t: move tok) {
+            await clock.sleep(ms(5))
+            end(move t, log)
+        })
+        for i in 0..3 { with slot = try await reserve(tx) { put(move slot, tok(n: i)) } }
+        await clock.sleep(sec(1))
+        say(log, "never")
+    } catch e { say(log, "{e}") }
+    assert (await told(move log, move seen)) == "end0 end1 end2 timed_out"
+}
+
+access fn opened(s: mut string, log: sender[string]) -> mut string from s needs { par, alloc } {
+    defer say(log, "shut ")
+    yield mut s
+    say(log, "after ")
+}
+
+iter fn twice(log: sender[string]) -> i64 needs { par, alloc } {
+    defer say(log, "stop ")
+    for i in 0..2 { yield i }
+}
+
+test "in what an accessor or an iterator lends to" {
+    let channel(log, seen) = channel.new[string](99)
+    var s = ""
+    await nursery n within ms(5) {
+        with mut t = opened(mut s, log) { append(mut t, "x") }
+        with mut t = opened(mut s, log) {
+            defer say(log, "body ")
+            await clock.sleep(sec(1))
+            append(mut t, "never")
+        }
+    } catch e { say(log, "{e} ") }
+    await nursery n within ms(5) {
+        for i in twice(log) {
+            say(log, "{i} ")
+            await clock.sleep(ms(3))
+        }
+        say(log, "never")
+    } catch e { say(log, "{e} ") }
+    assert s == "x"
+    assert (await told(move log, move seen)) == "after shut body after shut timed_out 0 1 stop timed_out "
+}
+
+test "files are not opened, and still closed" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        spawn(n, fn() {
+            let f = try await fs.create_temp("a")
+            defer {
+                await fs.discard(move f)
+                say(log, "discarded ")
+            }
+            await clock.sleep(ms(1))
+        })
+        spawn(n, fn() {
+            await clock.sleep(ms(0))
+            fail oops
+        })
+        spawn(n, fn() {
+            defer say(log, "nothing ")
+            _ = try await fs.size("a")
+            say(log, "never")
+        })
+    } catch e { say(log, "{e}") }
+    assert (await told(move log, move seen)) == "nothing discarded oops"
+}

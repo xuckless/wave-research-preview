@@ -22,14 +22,15 @@ mod trial;
 mod types;
 
 use diag::{Class, Diag};
-use json::Json;
+use interp::tasks::{Order, played};
 use interp::{Files, Interp, Trap, Value};
+use json::Json;
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Child, Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--seed N]] FILE
-       wave run FILE [ARGS]
+const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--seed N] FILE
+       wave run [--seed N] FILE [ARGS]
        wave build FILE [-o OUT] [--cpu NAMES] [--sanitize] [--tests]
        wave explain CODE
        wave fmt FILE
@@ -38,6 +39,8 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
        wave facts FILE DEF
 
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
+`--seed` chooses the inputs of `--fuzz`, and which of the tasks that are ready goes on in a `test`; 0 keeps them in order.
+`run --seed` does so for the whole program, and time passes only while every task waits.
 `fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
 `context` gives what one needs to know to change a definition, which is named as in `check --json`: `calc.eval` in calc.wave.
 `facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
@@ -54,7 +57,7 @@ const TRAPPED: u8 = 101;
 /// How many tokens a reply to `context` may take when nobody says.
 const BUDGET: usize = 4000;
 /// The interpreter recurses with the program, and stops it at a fixed depth before this runs out.
-const STACK: usize = 4 << 30;
+pub const STACK: usize = 4 << 30;
 
 fn main() -> ExitCode {
     std::thread::Builder::new().stack_size(STACK).spawn(command).unwrap().join().unwrap_or(ExitCode::from(2))
@@ -119,6 +122,10 @@ fn command() -> ExitCode {
     if matches!(todo, Todo::Check(_)) {
         return ExitCode::SUCCESS;
     }
+    if let (Todo::Build(_), Some(d)) = (&todo, &program.uncompiled) {
+        report::people(path, &src, d);
+        return ExitCode::FAILURE;
+    }
     let tests = matches!(&todo, Todo::Build(b) if b.tests);
     if !tests && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
         eprintln!("{path} has no `fn main`");
@@ -128,7 +135,8 @@ fn command() -> ExitCode {
         return build.compile(&world, &program, path);
     }
     // The program's own name comes first, as everywhere.
-    match Interp::new(&world, &program, Files::Real).main(args[1..].to_vec()) {
+    let (order, from) = if let Todo::Run(Some(seed)) = todo { (Order::Played(seed), 3) } else { (Order::Real, 1) };
+    match played(&world, &program, Files::Real, order, |cx| cx.main(args[from..].to_vec())) {
         Ok(code) => ExitCode::from(code),
         Err(t) => {
             eprintln!("{path}:{}:{}: trap: {}", t.at.line, t.at.col, t.message);
@@ -170,6 +178,9 @@ fn first_error(diags: &[Diag]) -> String {
 
 fn facts(module: &str, src: &str, def: &str) -> Result<Json, String> {
     let (world, program, _) = check(src).map_err(|r| first_error(&r.diags))?;
+    if let Some(d) = &program.uncompiled {
+        return Err(first_error(std::slice::from_ref(d)));
+    }
     let (file, _) = parse::parse(src).map_err(|d| first_error(&[d]))?;
     facts::facts(&world, &program, src, &defs::all(module, &file), def)
 }
@@ -180,7 +191,7 @@ fn context(module: &str, src: &str, def: &str, budget: usize) -> Result<Json, St
     let defs = defs::all(module, &file);
     match check(src) {
         Ok((world, program, _)) => {
-            let failed = try_examples(&world, &program);
+            let failed = try_examples(&world, &program, 0);
             context::context(&world, &program, src, module, &defs, def, budget, Some(&|at| !failed.iter().any(|d| d.at == at)))
         }
         Err(refused) if refused.stage >= Stage::Bodies => {
@@ -219,7 +230,8 @@ fn explained(code: &str) -> ExitCode {
 
 enum Todo {
     Check(Vec<Extra>),
-    Run,
+    /// With a seed the tasks play on simulated time.
+    Run(Option<u64>),
     Build(Build),
     Fmt,
     Edit,
@@ -233,7 +245,8 @@ enum Extra {
     Json,
     Fix,
     Mutate,
-    Fuzz(u64),
+    Fuzz,
+    Seed(u64),
 }
 
 impl Todo {
@@ -245,7 +258,8 @@ impl Todo {
             ["context", path, def] => return Some((Todo::Context(def.to_string(), BUDGET), path)),
             ["context", path, def, "--budget", n] => return Some((Todo::Context(def.to_string(), n.parse().ok()?), path)),
             ["edit", path] => return Some((Todo::Edit, path)),
-            ["run", path, ..] => return Some((Todo::Run, path)),
+            ["run", "--seed", n, path, ..] => return Some((Todo::Run(Some(n.parse().ok()?)), path)),
+            ["run", path, ..] => return Some((Todo::Run(None), path)),
             ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
             ["check", rest @ ..] => rest,
             _ => return None,
@@ -265,12 +279,12 @@ impl Todo {
                     extra.push(Extra::Mutate);
                     rest
                 }
-                ["--fuzz", "--seed", n, rest @ ..] => {
-                    extra.push(Extra::Fuzz(n.parse().ok()?));
+                ["--fuzz", rest @ ..] => {
+                    extra.push(Extra::Fuzz);
                     rest
                 }
-                ["--fuzz", rest @ ..] => {
-                    extra.push(Extra::Fuzz(0));
+                ["--seed", n, rest @ ..] => {
+                    extra.push(Extra::Seed(n.parse().ok()?));
                     rest
                 }
                 [path] if !path.starts_with('-') => return Some((Todo::Check(extra), path)),
@@ -381,7 +395,7 @@ enum Stage {
     Scope,
     Declarations,
     Bodies,
-    /// Every check passed, and it needs what nothing runs yet.
+    /// Every check passed, and it needs what a later version has.
     Unbuilt,
 }
 
@@ -405,8 +419,10 @@ fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> 
     }
     let declared = diags;
     let (mut program, found) = check::check(&world, &file);
-    // What is only checked refuses nothing yet, so that it hides no mistake.
-    let (mut unbuilt, mut diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
+    // What only a later version or the interpreter runs refuses nothing yet, so that it hides no mistake.
+    let (mut unbuilt, diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
+    let (uncompiled, mut diags): (Vec<Diag>, Vec<Diag>) = diags.into_iter().partition(|d| d.code == diag::UNCOMPILED);
+    program.uncompiled = uncompiled.into_iter().min_by_key(|d| d.at.start).map(|d| Diag { code: "E0001", ..d });
     // A body with a type error hides its own later checks, and nobody else's.
     program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| d.def == format!("test \"{}\"", t.0)));
@@ -431,8 +447,9 @@ fn examined(src: &str, todo: &Todo) -> (Option<(types::World, hir::Program)>, Ve
         Ok(checked) => checked,
         Err(refused) => return (None, refused.diags),
     };
-    diags.extend(try_examples(&world, &program));
     let extra: &[Extra] = if let Todo::Check(extra) = todo { extra } else { &[] };
+    let seed = extra.iter().find_map(|e| if let Extra::Seed(n) = e { Some(*n) } else { None }).unwrap_or(0);
+    diags.extend(try_examples(&world, &program, seed));
     if !diags.iter().any(Diag::refuses) || matches!(todo, Todo::Check(_)) {
         diags.extend(trial::vacuity(&world, &program));
     }
@@ -441,8 +458,8 @@ fn examined(src: &str, todo: &Todo) -> (Option<(types::World, hir::Program)>, Ve
         for e in extra {
             let found = match e {
                 Extra::Mutate => trial::mutate(&world, &program),
-                Extra::Fuzz(seed) => trial::fuzz(&world, &program, *seed),
-                Extra::Json | Extra::Fix => continue,
+                Extra::Fuzz => trial::fuzz(&world, &program, seed),
+                Extra::Json | Extra::Fix | Extra::Seed(_) => continue,
             };
             // Each tries the contracts for itself, and may find the same.
             let known = |d: &Diag| diags.iter().any(|k| (k.code, k.at, &k.message) == (d.code, d.at, &d.message));
@@ -504,14 +521,13 @@ fn fixed(src: &str) -> String {
 }
 
 /// Runs every `example`, `traps` and `test`, on files that exist only in memory.
-fn try_examples(world: &types::World, program: &hir::Program) -> Vec<Diag> {
+fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<Diag> {
     let mut out = Vec::new();
     let mut say = |code, at, def: &str, message| out.push(Diag { def: def.into(), ..Diag::new(code, at, message) });
-    let fresh = || Interp::new(world, program, Files::Memory(HashMap::new()));
     let trapped = |t: Option<Box<Trap>>| t.map_or("it failed".to_string(), |t| format!("line {}: {}", t.at.line, t.message));
     for f in &program.fns {
         for e in &f.examples {
-            let mut cx = fresh();
+            let mut cx = Interp::new(world, program, Files::Memory(HashMap::new()));
             let got = cx.alone(f.locals.len(), "example", |cx| cx.example(&e.value));
             match (got, e.traps) {
                 (Ok(Value::Bool(true)), false) | (Err(Some(_)), true) => {}
@@ -524,7 +540,7 @@ fn try_examples(world: &types::World, program: &hir::Program) -> Vec<Diag> {
         }
     }
     for (name, at, locals, body) in &program.tests {
-        if let Err(t) = fresh().alone(locals.len(), "test", |cx| cx.test(body)) {
+        if let Err(t) = played(world, program, Files::Memory(HashMap::new()), Order::Played(seed), |cx| cx.alone(locals.len(), "test", |cx| cx.test(body))) {
             say("E0613", *at, name, format!("this test failed: {}", trapped(t)));
         }
     }

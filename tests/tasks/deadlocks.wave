@@ -1,0 +1,123 @@
+// The argument says how nothing can go on any more, or what else stops a program with tasks.
+import channel
+import clock
+import signal
+import term
+
+type tok = linear struct { n: i64 }
+
+fn end(t: move tok) needs { io.term, alloc } {
+    let tok(n) = move t
+    term.print("ended {n}")
+}
+
+fn take(rx: receiver[i64]) needs { suspend } { while is_some(await recv(rx)) { } }
+
+fn send(tx: sender[i64]) fails closed needs { suspend } { with slot = try await reserve(tx) { put(move slot, 1) } }
+
+// The parent keeps a sender that nobody uses.
+fn sender_kept() needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[i64](1)
+    let channel(other, more) = channel.new[i64](1)
+    let mine = copy tx
+    await nursery n {
+        spawn(n, fn[move mine]() {
+            await take(rx)
+            _ = move mine
+        })
+        spawn(n, fn[move other]() {
+            await take(more)
+            _ = move other
+        })
+    }
+}
+
+fn cycle() fails closed needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[i64](1)
+    let channel(other, more) = channel.new[i64](1)
+    try await nursery n {
+        spawn(n, fn() {
+            await take(more)
+            try await send(tx)
+        })
+        await take(rx)
+        try await send(other)
+    }
+}
+
+fn full() fails closed needs { suspend, alloc } {
+    let channel(tx, _rx) = channel.new[i64](1)
+    try await send(tx)
+    try await send(tx)
+}
+
+fn never_notified() needs { suspend, io.clock, alloc } {
+    let go = signal.new()
+    await nursery n {
+        defer await wait(go)
+        spawn(n, fn() { await clock.sleep(sec(100)) })
+    }
+}
+
+fn drained_inside() fails closed needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[i64](1)
+    with slot = try await reserve(tx) { await drain(move rx, fn(_x: move i64) { }) }
+}
+
+fn deep(n: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(n))
+    if n == 0 { 0 } else { 1 / (n - 1) }
+}
+
+fn deeper(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    if n == 0 {
+        await clock.sleep(ms(1))
+        return 0
+    }
+    1 + (await box deeper(n - 1))
+}
+
+fn down(n: i64) needs { suspend, alloc } { await box down(n + 1) }
+
+fn main(args: vec[string]) needs { suspend, io, alloc } {
+    let how: str = args[1]
+    if how == "cleanup" {
+        await nursery n within ms(1) {
+            defer {
+                await clock.sleep(sec(3))
+                await clock.sleep(ms(2001))
+            }
+            await clock.sleep(sec(1))
+        } catch e { }
+    }
+    if how == "trap" {
+        let t = tok(n: 1)
+        await nursery n {
+            spawn(n, fn[move t]() {
+                defer end(move t)
+                await clock.sleep(sec(1))
+            })
+            spawn(n, fn() { _ = await deep(1) })
+            spawn(n, fn() { await clock.sleep(ms(9)) })
+            defer term.print("never")
+            await clock.sleep(ms(5))
+        }
+    }
+    if how == "calls" { await nursery n { spawn(n, fn() { await down(0) }) } }
+    if how == "deep" {
+        await nursery n { for _i in 0..4 { spawn(n, fn() { _ = await deeper(9000) }) } }
+    }
+    if how == "room" {
+        let channel(tx, _rx) = channel.new[i64](len(args) - 2)
+        await send(tx) catch e { }
+    }
+    if how == "time" { await clock.sleep(sec(len(args) * 9000000000)) }
+    if how == "many" {
+        await nursery n { for _i in 0..5000 { spawn(n, fn() { await clock.sleep(ms(1)) }) } }
+    }
+    if how == "sender" { await sender_kept() }
+    if how == "cycle" { await cycle() catch e { } }
+    if how == "full" { await full() catch e { } }
+    if how == "signal" { await never_notified() }
+    if how == "slot" { await drained_inside() catch e { } }
+}

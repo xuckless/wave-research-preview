@@ -1,0 +1,120 @@
+// Whose turn it is, without a seed.
+import channel
+import clock
+import signal
+
+fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+
+// All that was said, in order.
+fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+    _ = move log
+    var out = ""
+    while true {
+        match await recv(seen) {
+            some(s) => { append(mut out, s) },
+            none => { break },
+        }
+    }
+    out
+}
+
+test "a new task goes to the end, and the parent goes on" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        spawn(n, fn() { say(log, "b") })
+        spawn(n, fn() {
+            say(log, "c")
+            await clock.sleep(ms(1))
+            say(log, "e")
+        })
+        say(log, "a")
+    }
+    say(log, "f")
+    await nursery n {
+        spawn(n, fn() {
+            say(log, "h")
+            await nursery inner { spawn(inner, fn() { say(log, "j") }) }
+            say(log, "k")
+        })
+        spawn(n, fn() { say(log, "i") })
+        say(log, "g")
+    }
+    assert (await told(move log, move seen)) == "abcefghijk"
+}
+
+test "timers go off by time and then by age" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        spawn(n, fn() {
+            await clock.sleep(ms(2))
+            say(log, "c")
+        })
+        spawn(n, fn() {
+            await clock.sleep(ms(1))
+            say(log, "a")
+        })
+        spawn(n, fn() {
+            await clock.sleep(ms(2))
+            say(log, "d")
+        })
+        spawn(n, fn() {
+            await clock.sleep(ms(1))
+            say(log, "b")
+            await clock.sleep(ms(1))
+            say(log, "e")
+        })
+    }
+    assert (await told(move log, move seen)) == "abcde"
+}
+
+// Neither waits, so both go on at once and time stands still.
+test "no time and less" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        spawn(n, fn() { say(log, "b") })
+        await clock.sleep(ms(0))
+        await clock.sleep(ms(-5))
+        await clock.sleep(sec(-1))
+        say(log, "a")
+    }
+    assert (await told(move log, move seen)) == "ab"
+}
+
+fn count(n: i64, log: sender[string]) needs { suspend, io.clock, par, alloc } {
+    for i in 0..n {
+        await clock.sleep(ms(0))
+        say(log, "{i} ")
+    }
+}
+
+// The test has the first turn and the task begins with the second, so after 62 more it makes room.
+test "64 turns at once" {
+    let channel(log, seen) = channel.new[string](200)
+    await nursery n {
+        spawn(n, fn() { await count(70, log) })
+        spawn(n, fn() { say(log, "other ") })
+    }
+    let order = await told(move log, move seen)
+    assert contains(order, " 60 other 61 ")
+}
+
+// The clock does not move while tasks keep each other ready.
+test "time waits for all" {
+    let ping = signal.new()
+    let pong = signal.new()
+    var rounds = 0
+    await nursery n within ms(1) {
+        spawn(n, fn() {
+            for _i in 0..500 {
+                await wait(ping)
+                notify(pong)
+            }
+        })
+        for _i in 0..500 {
+            notify(ping)
+            await wait(pong)
+            rounds += 1
+        }
+    } catch e { rounds = -1 }
+    assert rounds == 500
+}

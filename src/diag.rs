@@ -81,6 +81,8 @@ const HABITS: &[(&str, &str, Option<&str>)] = &[
 
 /// Stands for `E0001` until all else is checked.
 pub const UNBUILT: &str = "unbuilt";
+/// What the interpreter runs and the C backend does not. It refuses nothing but `build`.
+pub const UNCOMPILED: &str = "uncompiled";
 
 impl Diag {
     pub fn new(code: &'static str, at: Span, message: String) -> Diag {
@@ -90,6 +92,11 @@ impl Diag {
     /// Something that is checked here and that nothing runs yet. It refuses a program that is right in every other way.
     pub fn unbuilt(at: Span, what: &str) -> Diag {
         Diag::new(UNBUILT, at, format!("not in 0.2: {what}, and every other check passed"))
+    }
+
+    /// Something that no compiled program can do yet.
+    pub fn uncompiled(at: Span, what: &str) -> Diag {
+        Diag::new(UNCOMPILED, at, format!("not in 0.2: {what} in a compiled program, while `check` and `run` take it"))
     }
 
     pub fn refuses(&self) -> bool {

@@ -94,14 +94,8 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
-    report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, text), p)| !ok && !(p.parent().unwrap().ends_with("explain") && passes_all_but_running(text))).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
-}
-
-/// Whether every check passed, and only something that nothing runs yet refuses it.
-fn passes_all_but_running(said: &str) -> bool {
-    let said: Vec<&str> = said.lines().filter(|l| !l.starts_with(' ')).collect();
-    matches!(said[..], [one] if one.contains(": E0001 not in 0.2: ") && one.contains(", and every other check passed"))
+    let all = ["tests/run", "tests/tasks", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
 }
 
 /// The first line of a rejected program is `// CODE why`.
@@ -301,8 +295,8 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
     ("shop", &["context", "shop.load"], &[r#"{"def": "file", "text": "type file = linear struct { fd: i64 }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
-    // A method that is known where it is called, and a program that is refused only because nothing runs tasks yet.
-    ("bells", &["context", "bells.ring"], &[r#""checked": false"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
+    // A method that is known where it is called, and a program that only the interpreter runs.
+    ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
     ("bells", &["facts", "bells.ring"], &["E0001 not in 0.2"]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
@@ -379,7 +373,7 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/tasks", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&p));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -429,6 +423,9 @@ const OPTIONS: &[(&[&str], &str, bool, &[&str])] = &[
     (&["--mutate"], "clamp", true, &["unspecified", "notices", "notices", "notices", "survived", "survived"]),
     (&["--fuzz"], "clamp", false, &["E0614"]),
     (&["--fuzz", "--seed", "7"], "clamp", false, &["E0614"]),
+    (&[], "order", true, &[]),
+    (&["--seed", "0"], "order", true, &[]),
+    (&["--seed", "3"], "order", false, &["E0613"]),
     (&["--mutate"], "unreached", true, &["untested", "untested"]),
     (&["--fuzz"], "unreached", true, &["untested", "untested"]),
 ];
@@ -674,11 +671,100 @@ fn what_is_not_compiled_yet_is_named() {
         // Those of a later version stop one step earlier.
         if why.starts_with("E0001 ") {
             let (_, text) = check(p);
-            return (!passes_all_but_running(&text)).then(|| format!("{}: {text}", p.display()));
+            let said: Vec<&str> = text.lines().filter(|l| !l.starts_with(' ')).collect();
+            let right = matches!(said[..], [one] if one.contains(": E0001 not in 0.2: ") && one.ends_with(", and every other check passed"));
+            return (!right).then(|| format!("{}: {text}", p.display()));
         }
         let got = build(p, "unbuilt", &[]).err().unwrap_or_default();
         (!got.contains(&format!(": not yet in the C backend: {why}"))).then(|| format!("{}: wanted {why}, got: {got}", p.display()))
     });
+}
+
+/// No program with tasks is compiled yet, and the first of what is missing is named.
+#[test]
+fn tasks_are_not_compiled_yet() {
+    all_of(&programs("tests/tasks"), |p| {
+        let said = build(p, "tasks", &[]).err().unwrap_or_default();
+        let one = said.lines().filter(|l| !l.starts_with(' ')).count() == 1;
+        (!one || !said.contains(": E0001 not in 0.2: ") || !said.contains(" in a compiled program, while `check` and `run` take it")).then(|| format!("{}: {said}", p.display()))
+    });
+}
+
+/// What stops `tests/tasks/deadlocks.wave`, by its argument.
+const STUCK: &[(&str, &str)] = &[
+    ("sender", "23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 23:11\n  task 1, spawned at 24:18, waits in `recv` at 14:68; senders are held by the main task, task 1\n  task 2, spawned at 28:18, waits in `recv` at 14:68; senders are held by task 2\n"),
+    ("cycle", "14:68: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `recv` at 14:68; senders are held by the main task\n  task 1, spawned at 39:18, waits in `recv` at 14:68; senders are held by the main task\n"),
+    ("full", "16:81: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `reserve` at 16:81\n"),
+    ("signal", "57:21: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `wait` at 57:21\n"),
+    ("slot", "64:47: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in `drain` at 64:47\n"),
+    ("cleanup", "85:15: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `clock.sleep` at 88:23\n"),
+    ("trap", "69:28: trap: 1 / 0 divides by zero\n    in `deep`\n    in `main`\n"),
+    ("calls", "80:4: trap: the stack is full: 10000 calls deep, in `down`\n"),
+    ("deep", "108:53: trap: the stacks are full: the tasks that wait are more than 30000 calls deep together\n"),
+    ("many", "116:56: trap: too many tasks wait at once: the interpreter has threads for 500\n"),
+    ("room", "111:32: trap: a channel has room for at least one item, not for 0\n    in `main`\n"),
+    ("time", "114:42: trap: sec(18000000000) in nanoseconds does not fit in `i64`\n    in `main`\n"),
+];
+
+fn play(program: &str, seed: &str, arg: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_wave")).args(["run", "--seed", seed]).arg(wave(program)).arg(arg).output().unwrap()
+}
+
+#[test]
+fn what_stops_a_program_with_tasks_is_told() {
+    all_of(STUCK, |(how, why)| {
+        let out = play("tests/tasks/deadlocks", "0", how);
+        let said = String::from_utf8_lossy(&out.stderr);
+        let right = out.status.code() == Some(101) && out.stdout.is_empty() && said.split_once("deadlocks.wave:").is_some_and(|(_, said)| said == *why || *how == "calls" && said.starts_with(why));
+        (!right).then(|| format!("{how}: {said}"))
+    });
+}
+
+/// Two tasks and their messages: in time, and called back while one of them still works.
+const RELAY: &str = "\
+sent 0
+got message 0
+sent 1
+sent 2
+got message 1
+sent 3
+got message 2
+sent 4
+producer closed
+got message 3
+got message 4
+consumer closed after 5
+ok(unit): 5 of 5
+sent 0
+got message 0
+sent 1
+sent 2
+got message 1
+sent 3
+got message 2
+sent 4
+producer closed
+consumer closed after 3
+err(timed_out): 3 of 5
+";
+
+/// The same seed gives the same run.
+#[test]
+fn a_seed_always_gives_the_same_run() {
+    let said = |seed: &str| {
+        let out = play("tests/tasks/relay", seed, "5");
+        assert!(out.status.success(), "seed {seed}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    assert_eq!(String::from_utf8_lossy(&said("0")), RELAY);
+    let seeds: Vec<String> = (1..=1000).map(|n| n.to_string()).collect();
+    let others = std::sync::atomic::AtomicUsize::new(0);
+    all_of(&seeds, |seed| {
+        let once = said(seed);
+        others.fetch_add((once != RELAY.as_bytes()) as usize, std::sync::atomic::Ordering::SeqCst);
+        (once != said(seed)).then(|| format!("seed {seed} gives two runs"))
+    });
+    assert!(others.into_inner() > 0, "no seed changes the order");
 }
 
 /// Frames so large that the stack ends before the 10,000th call. The sanitizers have an answer of their own to that, so

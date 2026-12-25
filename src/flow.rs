@@ -784,16 +784,8 @@ impl<'a> Walk<'a> {
 
     /// What a closure refers to outside itself. A view cannot be captured by `move`, so that points to nothing.
     fn captures(&self, closure: &Ex) -> Vec<Hold> {
-        let ExKind::Closure { captures, locals: (first, _), body, .. } = &closure.kind else { return vec![] };
-        let mut found: Vec<(usize, bool)> = captures.iter().filter(|c| c.0 == Mode::Mut).map(|c| (c.1, true)).collect();
-        for e in body.exprs() {
-            if let ExKind::Local(i) = e.kind {
-                if i < *first && !found.iter().any(|f| f.0 == i) {
-                    found.push((i, false));
-                }
-            }
-        }
-        found.into_iter().map(|(local, mutable)| Hold { place: Place { local, steps: vec![] }, mutable, at: closure.at }).collect()
+        let ExKind::Closure { captures, .. } = &closure.kind else { return vec![] };
+        closure.outside().into_iter().map(|local| Hold { place: Place { local, steps: vec![] }, mutable: captures.contains(&(Mode::Mut, local)), at: closure.at }).collect()
     }
 
     /// The tasks of earlier rounds still run in the later ones, so what they read is held from the start.

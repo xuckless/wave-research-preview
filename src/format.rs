@@ -242,7 +242,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
         let mut out = vec![("std".to_string(), read(&root.join("src/std.wave")))];
-        for dir in ["examples", "tests/run", "tests/reject", "tests/remark", "tests/options", "tests/explain", "tests/unbuilt", "tests/format"] {
+        for dir in ["examples", "tests/run", "tests/tasks", "tests/reject", "tests/remark", "tests/options", "tests/explain", "tests/unbuilt", "tests/format"] {
             let files = std::fs::read_dir(root.join(dir)).unwrap().map(|f| f.unwrap().path());
             out.extend(files.filter(|p| p.extension().is_some_and(|e| e == "wave")).map(|p| (p.display().to_string(), read(&p))));
         }

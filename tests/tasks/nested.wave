@@ -1,0 +1,204 @@
+// What ends a nursery, and what comes of it.
+import channel
+import clock
+
+type oops = enum { one, two } derives eq, show
+
+fn say(log: sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+
+// All that was said, in order.
+fn told(log: move sender[string], seen: move receiver[string]) -> string needs { suspend, alloc } {
+    _ = move log
+    var out = ""
+    while true {
+        match await recv(seen) {
+            some(s) => { append(mut out, s) },
+            none => { break },
+        }
+    }
+    out
+}
+
+fn work(n: i64, log: sender[string]) fails oops needs { suspend, io.clock, par, alloc } {
+    defer say(log, "w{n} ")
+    await clock.sleep(ms(n))
+    if n == 1 { fail one }
+    if n == 2 { fail two }
+}
+
+// How its block ends, and the first failure of its tasks.
+fn ends(how: i64, n: i64, log: sender[string]) -> i64 fails oops needs { suspend, io.clock, par, alloc } {
+    var rounds = 0
+    for i in 0..3 {
+        rounds = i
+        try await nursery m {
+            defer say(log, "d ")
+            spawn(m, fn() { try await work(n, log) })
+            if how == 0 { return 10 }
+            if how == 1 { break }
+            if how == 2 { continue }
+            if how == 3 { fail two }
+            await clock.sleep(ms(9))
+        }
+    }
+    say(log, "r{rounds} ")
+    rounds
+}
+
+test "a failure wins over return and break" {
+    let channel(log, seen) = channel.new[string](99)
+    for how in 0..5 {
+        say(log, "{catch await ends(how, 1, log)}, ")
+    }
+    assert (await told(move log, move seen)) == "d w1 err(one), d w1 err(one), d w1 err(one), d w1 err(two), w1 d err(one), "
+}
+
+test "without one they do what they say, once the tasks have ended" {
+    let channel(log, seen) = channel.new[string](99)
+    for how in 0..3 {
+        say(log, "{catch await ends(how, 3, log)}, ")
+    }
+    assert (await told(move log, move seen)) == "d w3 ok(10), d w3 r0 ok(0), d w3 d w3 d w3 r2 ok(2), "
+}
+
+// The timer is older than the wait that ends at the same moment, and even after it the task has not ended yet.
+test "timed out at the same moment" {
+    let a = catch await nursery n within ms(5) { spawn(n, fn() { await clock.sleep(ms(5)) }) }
+    let b = catch await nursery n within ms(5) { spawn(n, fn() { await clock.sleep(ms(4)) }) }
+    let c = catch await nursery n within ms(5) {
+        spawn(n, fn() {
+            await clock.sleep(ms(5))
+            fail one
+        })
+    }
+    let d = catch await nursery n within ms(5) {
+        spawn(n, fn() {
+            await clock.sleep(ms(4))
+            fail one
+        })
+        await clock.sleep(sec(1))
+    }
+    assert "{a} {b} {c} {d}" == "err(timed_out) ok(unit) err(timed_out) err(one)"
+}
+
+// The time is up at once, and is noticed when nothing is ready.
+test "no time at all" {
+    let channel(log, seen) = channel.new[string](99)
+    for d in 0..2 {
+        let r = catch await nursery n within ms(-d) {
+            spawn(n, fn() {
+                say(log, "a ")
+                await clock.sleep(ms(0))
+                say(log, "b ")
+                await clock.sleep(ms(1))
+                say(log, "never")
+            })
+        }
+        say(log, "{r} ")
+    }
+    assert "{catch await nursery n within ms(0) { 5 }}" == "ok(5)"
+    assert (await told(move log, move seen)) == "a b err(timed_out) a b err(timed_out) "
+}
+
+// What stands in the outer nursery is not called back with the inner one.
+test "a task of the outer nursery" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery outer {
+        await nursery inner within ms(2) {
+            spawn(outer, fn() {
+                await clock.sleep(ms(5))
+                say(log, "outer ")
+            })
+            spawn(inner, fn() {
+                await clock.sleep(ms(5))
+                say(log, "never")
+            })
+        } catch e { say(log, "{e} ") }
+    }
+    assert (await told(move log, move seen)) == "timed_out outer "
+}
+
+// Its own failure counts for more than what came from outside, so it is caught, and the next operation ends the task.
+test "a task for a nursery that is being called back" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery outer {
+        spawn(outer, fn() { fail one })
+        await nursery inner {
+            await clock.sleep(ms(0))
+            defer say(log, "inner ")
+            await clock.sleep(ms(1))
+        }
+    } catch e { say(log, "{e} ") }
+    await nursery outer within ms(1) {
+        await nursery inner within ms(1) {
+            defer say(log, "cleanup ")
+            spawn(outer, fn() {
+                defer say(log, "late ")
+                await clock.sleep(ms(2))
+                say(log, "never")
+            })
+            await clock.sleep(ms(3))
+        } catch e { say(log, "caught ") }
+    } catch e { say(log, "{e}") }
+    assert (await told(move log, move seen)) == "inner one cleanup caught late timed_out"
+}
+
+// The owner goes first, and then each task before those that it started itself.
+test "who is called back first" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n within ms(1) {
+        defer say(log, "owner ")
+        for i in 0..2 {
+            spawn(n, fn[move i]() {
+                await nursery m {
+                    defer say(log, "{i} ")
+                    for j in 0..2 {
+                        spawn(m, fn[move j]() {
+                            defer say(log, "{i}{j} ")
+                            await clock.sleep(sec(1))
+                        })
+                    }
+                    await clock.sleep(sec(1))
+                }
+            })
+        }
+        await clock.sleep(sec(1))
+    } catch e { }
+    assert (await told(move log, move seen)) == "owner 0 00 01 1 10 11 "
+}
+
+// Each of them runs `f` with its own locals.
+fn both(f: fn(i64) -> i64) -> i64 needs { suspend, alloc, await f } {
+    var a = 0
+    var b = 0
+    await nursery n {
+        spawn(n, fn[mut a]() { a = await f(1) })
+        spawn(n, fn[mut b]() { b = await f(2) })
+        a_third(await f(3))
+    }
+    a * 10 + b
+}
+
+fn a_third(_n: i64) needs {} { }
+
+test "one closure in several tasks" {
+    let by = 2
+    let got = await both(fn(n: i64) {
+        let mine = n * by
+        await clock.sleep(ms(1))
+        mine + n
+    })
+    assert got == 36
+}
+
+fn made[t](make: fn() -> t) -> vec[t] needs { suspend, alloc, await make } {
+    var out = vec.new[t]()
+    await nursery n {
+        spawn(n, fn[mut out]() {
+            for _i in 0..2 { push(mut out, await make()) }
+        })
+    }
+    out
+}
+
+test "a type parameter in a task" { assert len(await made(fn() { "x" })) == 2 }

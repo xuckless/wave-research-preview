@@ -1,4 +1,4 @@
-// E0001 every rule for nurseries and their tasks, kept
+// Every rule for nurseries and their tasks, kept.
 import clock
 import fs
 
@@ -109,11 +109,6 @@ fn shielded(a: move file) needs { suspend, io.fs, io.clock, alloc } {
 // What `f` fails with is what the nursery fails with.
 fn like(f: fn()) fails f needs { suspend, alloc, await f } {
     try await nursery n { spawn(n, fn() { try await f() }) }
-}
-
-// Fixed places need no heap.
-fn placed(xs: slice[i64]) needs { suspend } {
-    await nursery[4] n { for x in xs { await spawn(n, fn() { _ = len(xs) }) } }
 }
 
 // What was lent before the nursery may be lent on to its tasks.

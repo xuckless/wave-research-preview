@@ -11,6 +11,11 @@ use std::rc::Rc;
 
 pub mod inputs;
 mod library;
+mod stack;
+pub mod tasks;
+
+use stack::Stack;
+use tasks::{End, Tasks};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -21,9 +26,12 @@ pub enum Value {
     Float(f64, bool),
     Bool(bool),
     Str(String),
+    /// Also what a nursery is known by while it is open.
     Id(usize),
     Handle(usize, u32),
     File(usize),
+    Signal(usize),
+    End(End),
     /// Also arrays, stores and blobs. A box is not seen here at all.
     List(Vec<Value>),
     /// What it holds, and how much it can.
@@ -103,6 +111,8 @@ impl Trap {
 enum Leave {
     Return(Value),
     Fail(Value),
+    /// The task was called back. `defer` and `errdefer` run, and nothing catches it.
+    Cancel,
     /// The loop that ran this `iter fn` ended before it did.
     Stop,
     Break,
@@ -152,7 +162,7 @@ pub struct Interp<'a> {
     w: &'a World,
     p: &'a Program,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
-    slots: Vec<Option<Value>>,
+    slots: Stack,
     base: usize,
     calls: Vec<&'a str>,
     /// Where the frame of each running generic function starts, and what its type parameters stand for.
@@ -165,6 +175,9 @@ pub struct Interp<'a> {
     steps_left: u64,
     files: Files,
     open: Vec<Open>,
+    tasks: Tasks<'a>,
+    /// Whether the program uses tasks or channels. Then it matters when a value ends, and not only that it does.
+    shares: bool,
 }
 
 const MAX_CALLS: usize = 10_000;
@@ -175,7 +188,12 @@ impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
         let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
-        Interp { w, p, fns, slots: vec![], base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left, files, open: vec![] }
+        Interp { fns, steps_left, files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
+    }
+
+    /// What is left in a thread that gave the interpreter away.
+    fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], tasks: Tasks::default(), shares: p.uncompiled.is_some() }
     }
 
     /// Runs `main` and returns the exit code.
@@ -189,18 +207,25 @@ impl<'a> Interp<'a> {
             Ok(Ok(Value::Int(n, _))) => Ok(n as u8),
             Ok(Ok(_)) => Ok(0),
             Ok(Err(_)) => unreachable!("main does not fail"),
-            Err(Leave::Trap(t)) => Err(t),
+            Err(Leave::Trap(t)) => {
+                self.stop(&t);
+                Err(t)
+            }
             Err(_) => unreachable!("a call ends its own exits"),
         }
     }
 
     /// Runs a block or an expression that has locals of its own, outside any function.
     pub fn alone(&mut self, locals: usize, name: &'a str, run: impl FnOnce(&mut Self) -> Result<Value, Option<Box<Trap>>>) -> Result<Value, Option<Box<Trap>>> {
-        self.slots = vec![None; locals];
+        self.slots = Stack::new(vec![None; locals]);
         self.base = 0;
         self.calls = vec![name];
         self.types.clear();
-        run(self)
+        let out = run(self);
+        if let Err(Some(trap)) = &out {
+            self.stop(trap);
+        }
+        out
     }
 
     pub fn test(&mut self, body: &Block) -> Result<Value, Option<Box<Trap>>> {
@@ -451,7 +476,7 @@ impl<'a> Interp<'a> {
         }
         match self.look(&p) {
             Look::Value(v @ (Value::Struct(..) | Value::Variant(..))) if self.w.class(ty) == Class::Copy => v.clone(),
-            Look::Value(Value::Struct(..) | Value::Variant(..) | Value::Map(_) | Value::Pool(_)) => Value::Ref(p),
+            Look::Value(Value::Struct(..) | Value::Variant(..) | Value::Map(_) | Value::Pool(_) | Value::End(_)) => Value::Ref(p),
             Look::Text(_) | Look::List(_) => Value::Ref(p),
             Look::Value(v) => v.clone(),
         }
@@ -512,7 +537,8 @@ impl<'a> Interp<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     self.slots[self.base + name] = Some(error);
-                    self.block(body)?
+                    let out = self.block(body);
+                    self.gone([name], out)?
                 }
             },
             ExKind::Quant { all, bind, range, body } => {
@@ -635,9 +661,21 @@ impl<'a> Interp<'a> {
                 let hit = arms.iter().find_map(|a| a.patterns.iter().find(|q| self.matches(q, &p)).map(|q| (q, &a.body)));
                 let (pattern, body) = hit.expect("internal error: no arm matches");
                 self.bind(pattern, &p, *mode);
-                self.eval(body)?
+                let out = self.eval(body);
+                let mut names = Vec::new();
+                if self.shares {
+                    pattern.names(&mut names);
+                }
+                self.gone(names, out)?
             }
-            ExKind::Nursery { .. } | ExKind::Spawn { .. } => unreachable!("a program with tasks is only checked"),
+            ExKind::Nursery { .. } => match self.failing(e)? {
+                Ok(v) => v,
+                Err(_) => unreachable!("a nursery that fails is marked"),
+            },
+            ExKind::Spawn { nursery, task, .. } => {
+                self.spawn(*nursery, task)?;
+                Value::Unit
+            }
             ExKind::Closure { captures, .. } => {
                 let moved = captures.iter().filter(|c| c.0 == Mode::Move).map(|(_, i)| self.slots[self.base + i].take().expect("internal error: moved twice"));
                 Value::Closure(self.base, e, moved.collect())
@@ -707,7 +745,7 @@ impl<'a> Interp<'a> {
         self.calls.push(name);
         let outer = (self.base, self.slots.len(), std::mem::replace(&mut self.contracts, Contracts::Checked));
         self.base = self.slots.len();
-        self.slots.resize(self.base + locals.len(), None);
+        self.slots.resize(self.base + locals.len());
         let v = self.eval(e)?;
         let v = self.own(v);
         (self.base, self.contracts) = (outer.0, outer.2);
@@ -761,17 +799,19 @@ impl<'a> Interp<'a> {
         }
     }
 
-    /// Runs the caller's block in the caller's frame, on top of this one.
-    fn give(&mut self, e: &Ex) -> Run<()> {
-        let place = self.lent(e)?;
+    /// Runs the caller's block in the caller's frame, on top of this one, with `v` under the name it has there.
+    fn lend(&mut self, v: Value) -> Run<()> {
         let mut resume = self.resumes.pop().expect("somebody waits for each `yield`");
         let here = (self.base, self.slots.len(), self.contracts);
         if let Some(body) = resume.body {
             // SAFETY: as in `apply`, both point into the program.
             let (body, binds) = unsafe { (&*body, &*resume.binds) };
             (self.base, self.contracts) = (resume.base, resume.contracts);
-            binds.iter().for_each(|b| self.slots[self.base + b] = Some(Value::Ref(place.clone())));
-            let out = match self.block(body) {
+            binds.iter().for_each(|b| self.slots[self.base + b] = Some(v.clone()));
+            // One clone fewer: a slot in a channel counts.
+            drop(v);
+            let out = self.block(body);
+            let out = match self.gone(binds, out) {
                 Ok(v) => Ok(self.out_of(v, here.0)),
                 Err(Leave::Return(v)) => Err(Leave::Return(self.out_of(v, here.0))),
                 out => out,
@@ -815,8 +855,8 @@ impl<'a> Interp<'a> {
     fn bind(&mut self, pattern: &Pat, p: &Place, mode: Mode) {
         match pattern {
             Pat::Bind(i) => {
-                let v = Value::Ref(p.clone());
-                let v = if mode == Mode::Move { self.own(v) } else { v };
+                // What is moved was evaluated for this, so nobody else has it.
+                let v = if mode == Mode::Move { std::mem::replace(self.at_mut(p), Value::Unit) } else { Value::Ref(p.clone()) };
                 self.slots[self.base + i] = Some(v);
             }
             Pat::Variant(_, _, parts) => parts.iter().enumerate().for_each(|(k, q)| self.bind(q, &p.then(Step::Part(k)), mode)),
@@ -971,7 +1011,7 @@ impl<'a> Interp<'a> {
                     let name = self.variant_name(n, *i);
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
-                Value::File(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+                Value::File(_) | Value::Signal(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
@@ -986,17 +1026,34 @@ impl<'a> Interp<'a> {
 
     fn block(&mut self, b: &Block) -> Run<Value> {
         let mut defers: Vec<Deferred> = Vec::new();
-        let mut out = self.stmts(b, &mut defers);
+        let out = self.stmts(b, &mut defers);
         if matches!(out, Err(Leave::Trap(_))) {
             return out;
         }
         for (takes, s) in defers.into_iter().rev() {
-            if takes.is_some_and(|takes| !matches!(out, Err(Leave::Fail(_))) || takes.iter().any(|i| self.slots[self.base + i].is_none())) {
+            if takes.is_some_and(|takes| !matches!(out, Err(Leave::Fail(_) | Leave::Cancel)) || takes.iter().any(|i| self.slots[self.base + i].is_none())) {
                 continue;
             }
-            if let Err(trap) = self.stmt(s, &mut vec![]) {
-                out = Err(trap);
-                break;
+            self.shielded(|cx| cx.stmt(s, &mut vec![]))?;
+        }
+        let mut names: Vec<&usize> = Vec::new();
+        if self.shares {
+            b.stmts.iter().for_each(|s| match &s.kind {
+                StKind::Let(i, _) => names.push(i),
+                StKind::Destructure(more, _) => names.extend(more),
+                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => {}
+            });
+        }
+        self.gone(names, out)
+    }
+
+    /// Ends the ends of channels in some locals here and not with their function, the last one first. The rest need not
+    /// go yet, and may not: a literal in a local outlives it. After a trap everything ends anyway.
+    fn gone<'i>(&mut self, names: impl IntoIterator<Item = &'i usize, IntoIter: DoubleEndedIterator>, out: Run<Value>) -> Run<Value> {
+        if self.shares && !matches!(out, Err(Leave::Trap(_))) {
+            for i in names.into_iter().rev() {
+                let slot = &mut self.slots[self.base + i];
+                slot.take_if(|v| tasks::holds(v, &|_| true));
             }
         }
         out
@@ -1006,11 +1063,34 @@ impl<'a> Interp<'a> {
         for s in &b.stmts {
             self.stmt(s, defers)?;
         }
-        b.value.as_ref().map_or(Ok(Value::Unit), |v| self.eval(v))
+        let mark = self.slots.len();
+        let out = b.value.as_ref().map_or(Ok(Value::Unit), |v| self.eval(v));
+        self.ended(out, mark)
+    }
+
+    /// Ends what a statement made for itself, once it is left with a value or in another way.
+    fn ended(&mut self, out: Run<Value>, mark: usize) -> Run<Value> {
+        if !self.shares || matches!(out, Err(Leave::Trap(_))) {
+            return out;
+        }
+        let out = match out {
+            Ok(v) => Ok(self.out_of(v, mark)),
+            Err(Leave::Return(v)) => Err(Leave::Return(self.out_of(v, mark))),
+            out => out,
+        };
+        self.slots.truncate(mark);
+        out
     }
 
     fn stmt<'s>(&mut self, s: &'s St, defers: &mut Vec<Deferred<'s>>) -> Run<()> {
         let mark = self.slots.len();
+        match self.act(s, defers, mark) {
+            Ok(()) => Ok(()),
+            Err(left) => self.ended(Err(left), mark).map(drop),
+        }
+    }
+
+    fn act<'s>(&mut self, s: &'s St, defers: &mut Vec<Deferred<'s>>, mark: usize) -> Run<()> {
         match &s.kind {
             StKind::Let(i, e) => {
                 let v = self.reach(e)?;
@@ -1054,7 +1134,10 @@ impl<'a> Interp<'a> {
                 *self.at_mut(&p) = new;
             }
             StKind::Do(e) | StKind::Discard(e) => drop(self.eval(e)?),
-            StKind::Yield(e) => self.give(e)?,
+            StKind::Yield(e) => {
+                let place = self.lent(e)?;
+                self.lend(Value::Ref(place))?;
+            }
             // Its own locals are still empty here.
             StKind::Defer { on_error, stmt } => {
                 let here = |i: &usize| self.slots[self.base + i].is_some();
@@ -1136,7 +1219,8 @@ impl<'a> Interp<'a> {
     fn failing(&mut self, e: &Ex) -> Run<Result<Value, Value>> {
         match &e.kind {
             ExKind::Call { callee, args, .. } => self.call(callee, args, e),
-            _ => unreachable!("`try` and `catch` mark a call"),
+            ExKind::Nursery { name, within, body, .. } => self.nursery(*name, within.as_deref(), body, e.at),
+            _ => unreachable!("`try` and `catch` mark a call or a nursery"),
         }
     }
 
@@ -1217,13 +1301,14 @@ impl<'a> Interp<'a> {
                 }
             }
             Callee::Value(_) => self.apply(&callee_value.unwrap(), values),
-        }?;
-        Ok((out, if opens { self.resumes.pop() } else { None }))
+        };
+        let resume = if opens { self.resumes.pop() } else { None };
+        Ok((out?, resume))
     }
 
     /// A type as it is where the program runs now.
     fn real(&self, ty: &Ty) -> Ty {
-        self.types.iter().rfind(|t| t.0 == self.base).map_or_else(|| ty.clone(), |t| ty.with(&t.1))
+        self.types_at(self.base).map_or_else(|| ty.clone(), |t| ty.with(t))
     }
 
     /// The type arguments of a call.
@@ -1247,6 +1332,8 @@ impl<'a> Interp<'a> {
             Value::Pool(_) => name == "pool",
             Value::Handle(..) => name == "handle",
             Value::File(_) => ["file", "temp_file"].contains(&name),
+            Value::Signal(_) => name == "signal",
+            Value::End(end) => end.name() == name,
             Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),
             Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,
         }
@@ -1260,19 +1347,56 @@ impl<'a> Interp<'a> {
             _ => unreachable!("only functions are called"),
         };
         // SAFETY: closures point into the program, which outlives the interpreter and never changes.
-        let ExKind::Closure { params, locals, body, .. } = &unsafe { &*closure }.kind else { unreachable!() };
-        let before = std::mem::replace(&mut self.base, base);
+        let closure = unsafe { &*closure };
+        let ExKind::Closure { params, locals, body, .. } = &closure.kind else { unreachable!() };
+        let before = self.base;
+        if !self.slots.owns(base) {
+            // It belongs to another task, which may be running it too.
+            let (first, given) = (self.slots.len(), args.into_iter().chain(moved).collect());
+            let frame = self.frame(base, closure, given);
+            self.slots.extend(frame);
+            let types = self.types_at(base).cloned().map(|t| (first, t));
+            let mark = self.types.len();
+            self.types.extend(types);
+            self.base = first;
+            let out = self.block(body);
+            let out = self.finish(out, false);
+            if !matches!(out, Err(Leave::Trap(_))) {
+                self.base = before;
+                self.types.truncate(mark);
+                self.slots.truncate(first);
+            }
+            return out;
+        }
+        self.base = base;
         // It may be running already, further out, and that run keeps its own locals.
         let mine = base + locals.0..base + locals.1;
-        let outer: Vec<Option<Value>> = self.slots[mine.clone()].iter_mut().map(Option::take).collect();
+        let outer = self.slots.take(&mine);
         for (p, v) in params.iter().zip(args.into_iter().chain(moved)) {
             self.slots[base + p] = Some(v);
         }
         let out = self.block(body);
         let out = self.finish(out, false);
-        self.slots.splice(mine, outer);
+        self.slots.put_back(mine, outer);
         self.base = before;
         out
+    }
+
+    /// The slots of a closure that runs apart from the function around it: references to what it uses there, and then
+    /// its own locals, of which `given` are the first.
+    fn frame(&self, base: usize, closure: &Ex, given: Vec<Value>) -> Vec<Option<Value>> {
+        let ExKind::Closure { params, locals, .. } = &closure.kind else { unreachable!("a closure") };
+        let mut frame = vec![None; locals.1];
+        for i in closure.outside() {
+            frame[i] = self.slots[base + i].is_some().then(|| Value::Ref(self.direct(base + i)));
+        }
+        params.iter().zip(given).for_each(|(p, v)| frame[*p] = Some(v));
+        frame
+    }
+
+    /// What the type parameters stand for in the frame at `base`, which may be another task's.
+    fn types_at(&self, base: usize) -> Option<&HashMap<String, Ty>> {
+        self.types_of(base).iter().rfind(|t| t.0 == base).map(|t| &t.1)
     }
 
     fn finish(&self, out: Run<Value>, lends: bool) -> Run<Result<Value, Value>> {
@@ -1281,6 +1405,7 @@ impl<'a> Interp<'a> {
             Ok(v) | Err(Leave::Return(v)) => Ok(Ok(if lends { v } else { self.own(v) })),
             Err(Leave::Fail(error)) => Ok(Err(error)),
             Err(Leave::Trap(t)) => Err(Leave::Trap(t)),
+            Err(Leave::Cancel) => Err(Leave::Cancel),
             Err(Leave::Break | Leave::Continue) => unreachable!("the checker keeps these in loops"),
         }
     }
@@ -1291,7 +1416,7 @@ impl<'a> Interp<'a> {
         }
         let outer = (self.base, self.slots.len());
         self.base = self.slots.len();
-        self.slots.resize(self.base + f.locals.len(), None);
+        self.slots.resize(self.base + f.locals.len());
         for (i, v) in args.into_iter().enumerate() {
             self.slots[self.base + i] = Some(v);
         }
@@ -1300,7 +1425,7 @@ impl<'a> Interp<'a> {
             self.types.push((self.base, f.sig.generics.iter().map(|g| g.name.text.clone()).zip(types.iter().cloned()).collect()));
         }
         let out = self.body(f);
-        if out.is_err() {
+        if matches!(out, Err(Leave::Trap(_))) {
             return out;
         }
         self.calls.pop();
@@ -1399,7 +1524,7 @@ impl<'a> Interp<'a> {
             self.base = self.slots.len();
             self.slots.push(None);
             self.slots.extend(fields.into_iter().map(Some));
-            self.slots.resize(self.base + locals.len(), None);
+            self.slots.resize(self.base + locals.len());
             self.contracts = Contracts::Clause;
             let ok = self.truth(clause)?;
             self.contracts = Contracts::Checked;
@@ -1432,7 +1557,7 @@ fn size(v: &Value) -> usize {
 fn trap_only(l: Leave) -> Option<Box<Trap>> {
     match l {
         Leave::Trap(t) => Some(t),
-        Leave::Return(_) | Leave::Fail(_) | Leave::Stop | Leave::Break | Leave::Continue => None,
+        Leave::Return(_) | Leave::Fail(_) | Leave::Cancel | Leave::Stop | Leave::Break | Leave::Continue => None,
     }
 }
 

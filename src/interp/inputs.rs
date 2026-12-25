@@ -160,7 +160,7 @@ const SHRINK_ROUNDS: usize = 2_000;
 
 impl<'a> Interp<'a> {
     pub fn trial(&mut self, f: &'a Func, args: &[Value], steps: u64) -> Outcome {
-        self.slots = args.iter().cloned().map(Some).collect();
+        self.slots = Stack::new(args.iter().cloned().map(Some).collect());
         (self.base, self.contracts, self.steps_left) = (0, Contracts::Checked, steps);
         self.calls = vec!["a trial"];
         self.types.clear();

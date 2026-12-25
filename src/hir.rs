@@ -1,6 +1,7 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
 use crate::ast::{BinOp, Mode, Span, Wait};
+use crate::diag::Diag;
 use crate::types::{Sig, Ty};
 use std::rc::Rc;
 
@@ -183,6 +184,19 @@ pub struct Program {
     pub tests: Vec<(String, Span, Vec<Local>, Block)>,
     /// Checked on one value of the type, which is local 0.
     pub invariants: Vec<(String, Vec<Local>, Ex)>,
+    /// The first thing that only the interpreter can run yet.
+    pub uncompiled: Option<Diag>,
+}
+
+impl Pat {
+    /// The locals it binds.
+    pub fn names<'a>(&'a self, out: &mut Vec<&'a usize>) {
+        match self {
+            Pat::Bind(i) => out.push(i),
+            Pat::Variant(_, _, parts) => parts.iter().for_each(|p| p.names(out)),
+            Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+        }
+    }
 }
 
 impl Func {
@@ -285,6 +299,19 @@ impl Ex {
                 out.extend(arms.iter().map(|a| &a.body));
             }
         }
+    }
+
+    /// The locals of the function around it that a closure refers to, each once. What it takes along is its own.
+    pub fn outside(&self) -> Vec<usize> {
+        let ExKind::Closure { captures, locals: (first, _), body, .. } = &self.kind else { return vec![] };
+        let named = body.exprs().into_iter().filter_map(|e| if let ExKind::Local(i) = e.kind { Some(i) } else { None });
+        let mut found: Vec<usize> = Vec::new();
+        for i in captures.iter().filter(|c| c.0 == Mode::Mut).map(|c| c.1).chain(named) {
+            if i < *first && !found.contains(&i) {
+                found.push(i);
+            }
+        }
+        found
     }
 
     /// The same without the `move` in front.
