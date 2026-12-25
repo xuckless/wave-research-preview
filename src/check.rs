@@ -2190,8 +2190,11 @@ impl Cx<'_> {
             if !self.fit(&e.ty, &ty, e.at) {
                 e.ty = Ty::Never;
             }
-            if let (Ty::Fn(_), Ty::Fn(declared)) = (&e.ty, &ty) {
-                self.closure_allowed(sig, pname, &e, declared);
+            match (&e.ty, &ty) {
+                // The callee may put another function there, so what it may do has to be the same on both sides.
+                (Ty::Fn(_), Ty::Fn(f)) if *mode == Mode::Mut && f.pointer && e.ty != ty => self.fit_exact(&e, &ty),
+                (Ty::Fn(_), Ty::Fn(declared)) => self.closure_allowed(sig, pname, &e, declared),
+                _ => {}
             }
             match (mode, a.mutable) {
                 (Mode::Mut, true) => self.writable(&e),
