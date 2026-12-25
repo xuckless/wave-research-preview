@@ -658,6 +658,13 @@ fn an_extern_struct_lies_as_in_c() {
     assert_eq!(Command::new(&out).status().unwrap().code(), Some(0));
 }
 
+/// The runtime of tasks, before the emitter uses it: random programs in both lowerings, against a model in Python.
+#[test]
+fn tasks_take_turns_as_the_model_says() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/tasks.py")));
+    assert!(ok, "{text}");
+}
+
 /// The first line of a program that is correct, but not compiled yet, says what is missing.
 #[test]
 fn what_is_not_compiled_yet_is_named() {
