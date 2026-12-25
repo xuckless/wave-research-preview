@@ -9,6 +9,7 @@ use crate::diag::{Class, Diag, Edit};
 use crate::hir::{Callee, Ex, ExKind, Program};
 use crate::interp::{Files, Interp, Value};
 use crate::json::Json;
+use crate::native;
 use crate::lex::KEYWORDS;
 use crate::settings::C;
 use crate::source::apart;
@@ -162,7 +163,7 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
         }
     }
     let Second { asked, questions, mut diags, .. } = second;
-    let (code, differ) = clang(&asked.text, &["-S", "-emit-llvm", "-o", "-", "-Xclang", "-disable-llvm-passes"], c)?;
+    let (code, differ) = clang(&asked.text, &["-S", "-emit-llvm", "-o", "-", "-Xclang", "-disable-llvm-passes", "-MMD", "-MF", "-", "-MT", "wave_made_of"], c)?;
     for mut q in questions {
         let Some(why) = differ.get(&q.line) else { continue };
         // The first thing that is wrong at one place says enough.
@@ -178,6 +179,13 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
         if let Some(why) = refused.get(&line).filter(|why| ["static assertion failed", "static_assert failed"].iter().any(|s| why.starts_with(s))) {
             let said = numbers(why).map_or(String::new(), |(theirs, ours)| format!(": {theirs} there, and {ours} here"));
             diags.push(Diag::new("E0811", at, format!("`{name}` is another number in C{said}")));
+        }
+    }
+    // What a header includes lies below the folder too. Clang lists the files only where nothing else is wrong.
+    if let (Some(c), Some(at)) = (c, code.find("wave_made_of: ")) {
+        let list = code[at..].split_inclusive('\n').scan(true, |goes_on, line| std::mem::replace(goes_on, line.ends_with("\\\n")).then_some(line));
+        if let Some(file) = native::outside(&c.folder, &list.collect::<String>()) {
+            return Ok(Err(Wrong::Settings(Diag::new("E0810", c.headers[0].1, format!("this header or one after it includes `{file}`, which is outside of the folder of `wave.toml`")))));
         }
     }
     // There is no code as long as anything is wrong.

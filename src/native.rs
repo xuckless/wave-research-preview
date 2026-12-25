@@ -43,7 +43,7 @@ pub fn compile(c: &C, dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Re
 const SDK: &str = "/SDKSettings.json";
 
 /// The first file outside of `folder` in what Clang says that an object was made of. The headers of the system are not in there.
-fn outside(folder: &Path, made_of: &str) -> Option<String> {
+pub fn outside(folder: &Path, made_of: &str) -> Option<String> {
     let files = made_of.split_once(": ")?.1.replace("\\\n", " ").replace("\\ ", "\0");
     let mut files = files.split_whitespace().map(|f| f.replace('\0', " "));
     files.find(|f| !f.ends_with(SDK) && !folder.join(f).canonicalize().is_ok_and(|f| f.starts_with(folder)))
