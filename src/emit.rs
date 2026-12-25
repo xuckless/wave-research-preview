@@ -228,6 +228,8 @@ pub struct Emit<'a> {
     root: Root<'a>,
     /// Whether tasks wait for what is outside of the program. In tests files are in memory, and there is no network.
     io: bool,
+    /// Whether it calls C, which may ask for the limits of its stack.
+    calls_c: bool,
     /// Whether the functions that wait are state machines.
     machine: bool,
     copies: Vec<String>,
@@ -363,6 +365,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
         p,
         root,
         io: p.io && !matches!(root, Root::Tests),
+        calls_c: false,
         machine: p.tasks && lowering == Lowering::Machines,
         copies: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
@@ -427,7 +430,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
         (true, false) => fitted(&[RUNTIME, TASKS].concat(), &[]),
         (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS, NET].concat(), &["WAVE_NET", "WAVE_IO"]), IO].concat(),
     };
-    let sections = [defines, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
+    let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
+    let sections = [defines, calls_c, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
 }
 

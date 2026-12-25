@@ -1669,6 +1669,7 @@ impl<'a> Emit<'a> {
         let given = if let Ty::Named(n, of) = &sig.ret && n == "option" { &of[0] } else { &sig.ret };
         let (name, c) = (self.name(&f.name), if given.is("unit") { "void".into() } else { self.c(given) });
         let list = if types.is_empty() { "void".into() } else { types.join(", ") };
+        self.calls_c = true;
         self.heads.push_str(&format!("extern {c} {name}({list}) C_NAME({});\n", quoted(&f.name)));
         let out = if self.io && f.sig.needs.iter().any(|n| n == "suspend") {
             self.on_helper(f, given, &name, &types, &args)

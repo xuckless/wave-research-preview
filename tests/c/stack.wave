@@ -1,0 +1,11 @@
+// `stack.c` does with the stack under it what C may do. Each answer is true where the system cannot be asked.
+extern "c" fn knows_its_stack() -> bool needs { ffi }
+extern "c" fn jumps() -> bool needs { ffi }
+extern "c" fn starts_a_thread() -> bool needs { ffi }
+
+fn main() -> i64 needs { ffi } {
+    if not knows_its_stack() { return 1 }
+    if not jumps() { return 2 }
+    if not starts_a_thread() { return 3 }
+    0
+}

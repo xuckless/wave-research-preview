@@ -765,14 +765,16 @@ fn only_compiled_programs_call_c() {
 
 /// `tests/c/layout.c` is compiled as C is, and compares each field with what the program passed.
 #[test]
-fn an_extern_struct_lies_as_in_c() {
-    let (c, out) = (Path::new(env!("CARGO_TARGET_TMPDIR")).join("layout.c"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("layout"));
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/layout")).arg("-o").arg(&c));
-    assert!(ok, "{text}");
-    let real = wave("tests/c/layout").with_extension("c");
-    let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-O2", "-w"]).args([&c, &real]).arg("-lm").arg("-o").arg(&out));
-    assert!(ok, "{text}");
-    assert_eq!(Command::new(&out).status().unwrap().code(), Some(0));
+fn real_c_finds_what_it_expects() {
+    for name in ["layout", "stack"] {
+        let (path, out) = (wave(&format!("tests/c/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        let c = out.with_extension("c");
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
+        assert!(ok, "{text}");
+        let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-O2", "-w"]).args([&c, &path.with_extension("c")]).arg("-lm").arg("-o").arg(&out));
+        assert!(ok, "{text}");
+        assert_eq!(Command::new(&out).status().unwrap().code(), Some(0), "{name}");
+    }
 }
 
 /// The runtime of tasks alone: random programs in both lowerings, against a model in Python.

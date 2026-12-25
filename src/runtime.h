@@ -25,7 +25,8 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#if defined(__GLIBC__) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+// Not with C that the program calls: glibc would tell it the limits of the first stack.
+#if defined(__GLIBC__) && !defined(WAVE_CALLS_C) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
 #define WAVE_SWITCHES_STACK
 #include <ucontext.h>
 #endif
@@ -366,7 +367,9 @@ static bool wave_adds(const int64_t *v, int64_t n, int64_t *out) {
 #else
 /// Clang turns this into vector code, and `wave facts` asks it how wide.
 static bool wave_adds(const int64_t *v, int64_t n, int64_t *out) {
-  uint64_t sum = 0, bits = 0; // the lowest number becomes 0, and one outside of -2^52 .. 2^52 sets a bit above the 53
+  // -2^52 .. 2^52 - 1 becomes 0 .. 2^53 - 1, which has no bit above the lowest 53. Any smaller number wraps round to at
+  // least 2^63, and any larger one becomes at least 2^53, so each has such a bit, and an `or` loses none.
+  uint64_t sum = 0, bits = 0;
   /* loop total_i64 */ for (int64_t i = 0; i < n; i++) sum += (uint64_t)v[i], bits |= (uint64_t)v[i] + (1ull << 52);
   *out = (int64_t)sum;
   return !(bits >> 53);
