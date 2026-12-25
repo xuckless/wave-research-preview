@@ -1,0 +1,8 @@
+// E0713 other items are under way
+import clock
+fn f() needs { suspend, par, alloc, io.clock } {
+    await par for i in 0..3 {
+        await clock.sleep(ms(i))
+        if i == 1 { break }
+    }
+}

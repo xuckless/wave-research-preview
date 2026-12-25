@@ -1,0 +1,8 @@
+// E0710 a task that an item starts changes what lies outside the loop
+fn f() -> i64 needs { suspend, par, alloc } {
+    var n = 0
+    await par for i in 0..3 {
+        await nursery g { spawn(g, fn[mut n]() { n += i }) }
+    }
+    n
+}

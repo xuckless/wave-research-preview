@@ -1,0 +1,10 @@
+// E0710 other items change `n` while this one waits
+import clock
+fn f() -> i64 needs { suspend, par, alloc, io.clock } {
+    var n = 0
+    await par for i in 0..3 {
+        await clock.sleep(ms(i))
+        n += i
+    }
+    n
+}

@@ -1501,8 +1501,10 @@ impl<'a> Emit<'a> {
             }
             StKind::Yield(e) => self.lend(e),
             StKind::Assert(e) => self.demand(e, s.at, "this assertion is false"),
-            StKind::For { binds, seq, body } => self.each(binds, seq, body),
+            StKind::For { binds, seq, body, turns: None } => self.each(binds, seq, body),
+            StKind::For { binds, seq, body, turns: Some(next) } => self.turns(binds, seq, body, next),
             StKind::Par { seq, item } => self.par(seq, item),
+            StKind::AwaitPar { seq, over, next, run } => self.await_par(seq, over, *next, run),
             StKind::While(cond, body) => {
                 let ((), code) = self.nested(|cx| {
                     cx.scoped(Kind::Statement, |cx| {
@@ -1649,7 +1651,7 @@ fn naturals(body: &Block) -> HashSet<usize> {
                 writes.push((*i, e));
             }
             StKind::Assign(None | Some(BinOp::Add), Ex { kind: ExKind::Local(i), .. }, e) => writes.push((*i, e)),
-            StKind::Assign(_, e, _) | StKind::For { seq: e, .. } | StKind::Par { seq: e, .. } => lent.push(e),
+            StKind::Assign(_, e, _) | StKind::For { seq: e, .. } | StKind::Par { seq: e, .. } | StKind::AwaitPar { seq: e, .. } => lent.push(e),
             StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => {}
         }
     }
@@ -1700,7 +1702,7 @@ fn leaves(body: &Block) -> bool {
     }
     body.stmts.iter().any(|s| match &s.kind {
         // A loop inside keeps its own breaks.
-        StKind::For { seq: e, .. } | StKind::While(e, _) | StKind::Par { seq: e, .. } => within(e),
+        StKind::For { seq: e, .. } | StKind::While(e, _) | StKind::Par { seq: e, .. } | StKind::AwaitPar { seq: e, .. } => within(e),
         StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => within(e),
         StKind::Assign(_, a, b) => within(a) || within(b),
         StKind::Defer { .. } => false,

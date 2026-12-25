@@ -1,0 +1,5 @@
+// E0502 each task that takes part has a frame
+import clock
+fn f() needs { suspend, par, io.clock } {
+    await par for i in 0..3 { await clock.sleep(ms(i)) }
+}

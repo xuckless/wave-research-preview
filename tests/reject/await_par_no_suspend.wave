@@ -1,0 +1,4 @@
+// E0502 the loop waits for its items
+fn f() needs { par, alloc } {
+    await par for i in 0..3 { _ = i }
+}

@@ -1,0 +1,5 @@
+// E0711 `words` finds one after the other
+import clock
+fn f(s: str) needs { suspend, par, alloc, io.clock } {
+    await par for w in words(s) { await clock.sleep(ms(len(w))) }
+}

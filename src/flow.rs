@@ -606,7 +606,7 @@ impl<'a> Walk<'a> {
             }
             ExKind::Block(b) => self.block(b, lend),
             ExKind::Nursery { .. } => self.attempt(e, lend).0,
-            ExKind::Spawn { nursery, task, wait } => {
+            ExKind::Spawn { nursery, task, wait, .. } => {
                 // Every task starts, and from then on its nursery can cancel it, even where the parent is shielded.
                 let outer = std::mem::replace(&mut self.ends, Ends::Task);
                 self.value(task, false);
@@ -704,6 +704,9 @@ impl<'a> Walk<'a> {
                     if matches!(e.kind, ExKind::Break) && self.state.is_some() {
                         self.bodies.last_mut().unwrap().loops.last_mut().unwrap().left = true;
                     }
+                } else {
+                    // `continue` in an item of an `await par for`.
+                    self.exit(Exit::Normal, self.bodies.last().unwrap().depth, &[], e.at);
                 }
                 self.state = None;
                 vec![]
@@ -714,13 +717,17 @@ impl<'a> Walk<'a> {
     /// Walks a closure once, where it stands, and gives back what it holds from outside.
     fn closure(&mut self, e: &Ex, runs: Runs) -> Vec<Root> {
         let ExKind::Closure { captures, params, locals: (first, _), body } = &e.kind else { unreachable!("only a closure") };
+        self.called(captures, params, *first, body, e.at, runs)
+    }
+
+    fn called(&mut self, captures: &[(Mode, usize)], params: &[usize], first: usize, body: &Block, at: Span, runs: Runs) -> Vec<Root> {
         let before = self.state.clone();
         let ends = if self.cancellable() { Ends::Task } else { self.ends };
         let outer = (std::mem::replace(&mut self.ends, ends), std::mem::replace(&mut self.shield, self.scopes.len()));
         // Leaving the closure loses nothing that waits outside it.
         let pending = std::mem::take(&mut self.pending);
-        self.bodies.push(Body { runs, depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
-        self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len(), nursery: None });
+        self.bodies.push(Body { runs, depth: self.scopes.len(), first, captures: captures.to_vec(), used: vec![], loops: vec![] });
+        self.scopes.push(Scope { locals: params.to_vec(), defers: vec![], mark: self.holds.len(), nursery: None });
         params.iter().for_each(|p| self.live(*p));
         self.block(body, false);
         self.close(body.end, &[]);
@@ -736,13 +743,13 @@ impl<'a> Walk<'a> {
         let around = self.bodies.last_mut().unwrap();
         around.used.extend(used.iter().filter(|i| **i < around.first));
         for (_, local) in captures.iter().filter(|c| c.0 == Mode::Move) {
-            self.touch(&Place { local: *local, steps: vec![] }, Access::Move, e.at);
+            self.touch(&Place { local: *local, steps: vec![] }, Access::Move, at);
         }
         used.into_iter().map(|local| {
             let mutable = captures.contains(&(Mode::Mut, local));
             let place = Place { local, steps: vec![] };
             let before = self.diags.len();
-            self.touch(&place, if mutable { Access::Change } else { Access::Read }, e.at);
+            self.touch(&place, if mutable { Access::Change } else { Access::Read }, at);
             if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0312") {
                 d.hint("a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own");
             }
@@ -949,7 +956,7 @@ impl<'a> Walk<'a> {
             StKind::Yield(e) => self.yielded(e, s.at),
             StKind::Defer { on_error, stmt } => self.scopes.last_mut().unwrap().defers.push((*on_error, (**stmt).clone())),
             StKind::Assert(e) => drop(self.value(e, false)),
-            StKind::For { binds, seq, body } => {
+            StKind::For { binds, seq, body, .. } => {
                 let mark = self.holds.len();
                 let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
                 let roots = if seq.ty.is("range") { self.value(seq, false) } else { self.lent(seq, mutable) };
@@ -962,16 +969,29 @@ impl<'a> Walk<'a> {
                 self.repeat(mark, binds, &roots.into_iter().chain(made).collect::<Vec<_>>(), body);
                 self.holds.truncate(mark);
             }
-            StKind::Par { seq, item } => {
+            StKind::Par { .. } | StKind::AwaitPar { .. } => {
                 let mark = self.holds.len();
-                let ExKind::Closure { params, .. } = &item.kind else { unreachable!("the checker made one") };
+                let (seq, waits, fails, first, params, body) = match &s.kind {
+                    StKind::Par { seq, item: Ex { ty: Ty::Fn(f), kind: ExKind::Closure { params, locals: (first, _), body, .. }, .. } } => (seq, false, !f.fails.is_empty(), *first, &params[..], body),
+                    StKind::AwaitPar { seq, run, .. } => {
+                        let (first, params, body) = St::shared(run);
+                        (seq, true, matches!(run.kind, ExKind::Try(_)), first, params, body)
+                    }
+                    _ => unreachable!("the checker made a closure"),
+                };
                 let mutable = params.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
                 let roots = if seq.ty.is("range") { self.value(seq, false) } else { self.lent(seq, mutable) };
                 self.hold(&roots, seq.at);
-                self.closure(item, Runs::Items);
-                let Ty::Fn(f) = &item.ty else { unreachable!("a closure is a function") };
+                // An item that waits can be cancelled by its own loop, wherever that stands.
+                let ends = if waits { Ends::Task } else { self.ends };
+                let outer = std::mem::replace(&mut self.ends, ends);
+                self.called(&[], params, first, body, s.at, Runs::Items);
+                self.ends = outer;
+                if waits {
+                    self.paused(s.at);
+                }
                 // An item that fails ends the function, or the nursery around the loop.
-                if !f.fails.is_empty() {
+                if fails {
                     self.may_still("fail", s.at);
                     self.exit(Exit::Error, self.fails_to(), &[], s.at);
                 }

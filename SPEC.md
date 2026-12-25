@@ -636,7 +636,7 @@ The body may read anything outside it and mutate only its own item. The item seq
 - **Stack.** An item counts its calls from where its loop stands, so "the stack is full" comes at the same depth on every thread.
 - **In a test** and under `run --seed`, items take turns on one thread. A seed may go on with another item at each atomic and at the end of each item; without one they run in order. The other tasks of the thread stand still until the loop ends, compiled as well.
 
-A `par for` whose body waits is written `await par for`, and needs `suspend` and `alloc` as well as `par`: like a nursery that grows, it has a frame for each thread that takes part.
+A `par for` whose body waits is written `await par for`, and needs `suspend` and `alloc` as well as `par`: like a nursery that grows, it has frames for the items under way.
 
 ```lang
 fn hits(paths: slice[string], word: str, out: sender[string])
@@ -653,7 +653,8 @@ fn hits(paths: slice[string], word: str, out: sender[string])
 ```
 
 - Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
-- Items begin in order. One that waits for a later one may wait for ever.
+- Items begin in order, four at a time on each thread that takes part. One that waits for an item that has not begun may wait for ever.
+- The body may need `suspend` and io besides what that of a plain loop may, but not `ffi`.
 - `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
 - The first failure in time ends the loop, as in a nursery: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. In a plain `par for` nothing is cancelled, so there it is the first in the list. Cancelling the caller of an `await par for` cancels its items in the same way.
 - Tasks never change threads. Each thread that takes part has its own queue, timers and io. Only channels, signals and the end of the loop reach from one to another.
@@ -1716,7 +1717,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
 | Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
 | Standard library names and signatures | Draft |
-| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. `await par for`, the count of 64 turns and the five seconds are neither proved nor tried |
+| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. `await par for` runs its items as tasks of one thread so far, never on two; how threads meet is played through in `tests/c/across.py`. The count of 64 turns and the five seconds are neither proved nor tried |
 | Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype. Each waits for its version |
 | `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
 | The questions under Open | Undecided |

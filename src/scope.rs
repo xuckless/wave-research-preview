@@ -12,7 +12,6 @@ enum Next {
 /// A keyword, what must follow it to mean the later feature, and what to say.
 const LATER: &[(&str, Next, &str)] = &[
     ("interrupt", Next::Anything, "interrupts"),
-    ("await", Next::Sym("par"), "`await par for`"),
     ("extern", Next::Sym("fn"), "exported functions"),
 ];
 

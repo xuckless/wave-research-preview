@@ -709,8 +709,10 @@ impl<'a> Interp<'a> {
                 Ok(v) => v,
                 Err(_) => unreachable!("a nursery that fails is marked"),
             },
-            ExKind::Spawn { nursery, task, .. } => {
-                self.spawn(*nursery, task)?;
+            ExKind::Spawn { nursery, task, times, .. } => {
+                for _ in 0..*times {
+                    self.spawn(*nursery, task)?;
+                }
                 Value::Unit
             }
             ExKind::Closure { captures, .. } => {
@@ -1172,7 +1174,7 @@ impl<'a> Interp<'a> {
             b.stmts.iter().for_each(|s| match &s.kind {
                 StKind::Let(i, _) => names.push(i),
                 StKind::Destructure(more, _) => names.extend(more),
-                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => {}
+                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::Yield(_) => {}
             });
         }
         self.gone(names, out)
@@ -1280,7 +1282,8 @@ impl<'a> Interp<'a> {
                     return self.trap(s.at, format!("this assertion is false{sides}"));
                 }
             }
-            StKind::For { binds, seq, body } => {
+            StKind::For { binds, seq, body, turns: Some(next) } => self.turns(binds, seq, body, next)?,
+            StKind::For { binds, seq, body, turns: None } => {
                 if let ExKind::Range(..) = &seq.kind {
                     let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!() };
                     let mut i = a;
@@ -1301,6 +1304,7 @@ impl<'a> Interp<'a> {
                 }
             }
             StKind::Par { seq, item } => self.par(seq, item)?,
+            StKind::AwaitPar { seq, over, next, run } => self.await_par(seq, over, *next, run)?,
             StKind::While(cond, body) => {
                 while self.truth(cond)? {
                     if self.round(body)? {

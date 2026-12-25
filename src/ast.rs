@@ -248,7 +248,7 @@ pub struct Stmt {
 }
 
 /// How a `for` runs its items: in turn, on every core, or on every core where each may wait.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Across {
     Turn,
     Par,

@@ -373,7 +373,7 @@ impl Tasks<'_> {
         }).any(|c| c)
     }
 
-    fn is_cancelled(&self, task: usize) -> bool {
+    pub(super) fn is_cancelled(&self, task: usize) -> bool {
         self.cancelled(&self.all[task].scopes)
     }
 

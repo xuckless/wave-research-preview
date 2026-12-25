@@ -79,7 +79,7 @@ fn deeper(n: i64) -> i64 needs { suspend, io.clock, alloc } {
 
 fn down(n: i64) needs { suspend, alloc } { await box down(n + 1) }
 
-fn main(args: vec[string]) needs { suspend, io, alloc } {
+fn main(args: vec[string]) needs { suspend, par, io, alloc } {
     let how: str = args[1]
     if how == "cleanup" {
         await nursery n within ms(1) {
@@ -124,4 +124,12 @@ fn main(args: vec[string]) needs { suspend, io, alloc } {
     if how == "full" { await full() catch _ { } }
     if how == "signal" { await never_notified() }
     if how == "slot" { await drained_inside() catch _ { } }
+    if how == "loop" { await items_wait() }
+}
+
+// Two items are done, and nobody sends what the others wait for.
+fn items_wait() needs { suspend, par, alloc } {
+    let channel(tx, rx) = channel.new[i64](1)
+    await par for i in 0..9 { if i > 1 { _ = await recv(rx) } }
+    _ = offer(tx, 1)
 }

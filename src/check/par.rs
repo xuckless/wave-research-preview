@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// What a body may need, or why it may not. Whatever is not here is refused as well: its name stands for what a caller
+/// What the body of a plain loop may need, or why it may not. One that may wait can do io as well. Whatever is not here is refused as well: its name stands for what a caller
 /// passes in, and that may be anything.
 const IN_ITEMS: &[(&str, Result<(), &str>)] = &[
     ("alloc", Ok(())),
@@ -13,18 +13,32 @@ const IN_ITEMS: &[(&str, Result<(), &str>)] = &[
     ("ffi", Err("and C may not be ready for several calls at the same time")),
 ];
 
+/// What the body of an `await par for` may need besides.
+const IN_WAITING: &[&str] = &["suspend", "io"];
+
 /// Library functions that lend pieces of which no two overlap. All others that loops go over give one after the other.
 const PIECES: &[(&str, &str)] = &[("slice", "chunks")];
 
 impl Cx<'_> {
-    pub(super) fn par(&mut self, binds: &[Bind], seq: &Expr, body: &ast::Block, at: Span) -> StKind {
+    pub(super) fn par(&mut self, across: Across, binds: &[Bind], seq: &Expr, body: &ast::Block, at: Span) -> StKind {
         self.need("par", at, "`par for`");
         let (seq, items) = self.sequence(binds, seq);
         let pieces = matches!(&seq.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if PIECES.contains(&(m, n)));
         if (seq.opens().is_some() || peel(&seq.ty).is("items")) && !pieces {
             self.say("E0711", seq.at, "this gives one item after the other, and a `par for` needs all of them at once".into()).hint("loop over a list, a range, a map or `chunks`; `collect` makes a list");
         }
-        self.frames.push(Frame { ret: Returns::Item, lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        let waits = across == Across::AwaitPar;
+        // What the tasks of a loop that waits share lies outside them.
+        let mut hidden = |ty, origin| self.hidden(ty, origin, at);
+        let shared = waits.then(|| {
+            let next = hidden(Ty::of("atomic", Ty::named("i64")), Origin::Owned { mutable: false });
+            let over: Vec<usize> = match &seq.kind {
+                ExKind::Range(a, _) => (0..2).map(|_| hidden(a.ty.clone(), Origin::Owned { mutable: false })).collect(),
+                _ => vec![hidden(peel(&seq.ty).clone(), Origin::Ref { mutable: binds.iter().any(|b| b.mutable) })],
+            };
+            (next, over, hidden(Ty::named("nursery"), Origin::Ref { mutable: false }))
+        });
+        self.frames.push(Frame { ret: Returns::Item(across), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let nurseries = std::mem::take(&mut self.nurseries);
         let first = self.locals.len();
@@ -34,16 +48,46 @@ impl Cx<'_> {
         self.scopes.pop();
         let Frame { fails, needs, .. } = self.frames.pop().unwrap();
         for n in &needs {
-            if let Some(why) = self.unfit(n) {
+            if let Some(why) = self.unfit(n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n)))) {
                 self.say("E0712", at, format!("the body of this `par for` needs `{n}`, {why}"));
             }
             self.need(n, at, "the body of this `par for`");
         }
         fails.iter().for_each(|ty| self.may_fail(ty, at));
+        if let Some((next, over, name)) = shared {
+            self.need("suspend", at, "`await par for`");
+            self.need("alloc", at, "`await par for`, which has a frame for each task that takes part,");
+            let run = Self::hands((next, &over, name), &seq, params, (first, self.locals.len()), body, (fails, needs), at);
+            return StKind::AwaitPar { seq, over, next, run };
+        }
         let mode = |i: &usize| if self.locals[*i].origin == (Origin::Ref { mutable: true }) { Mode::Mut } else { Mode::Read };
         let ty = FnTy { pointer: false, mode: Mode::Read, params: params.iter().map(|i| (mode(i), self.locals[*i].ty.clone())).collect(), ret: unit(), fails, needs: Some(needs) };
         let kind = ExKind::Closure { captures: vec![], params, locals: (first, self.locals.len()), body };
         StKind::Par { seq, item: Ex { at, ty: Ty::Fn(Rc::new(ty)), kind } }
+    }
+
+    fn hidden(&mut self, ty: Ty, origin: Origin, at: Span) -> usize {
+        self.locals.push(Local { name: "shared".into(), at, ty, origin });
+        self.locals.len() - 1
+    }
+
+    /// The nursery that runs an `await par for`.
+    fn hands((next, over, name): (usize, &[usize], usize), seq: &Ex, binds: Vec<usize>, locals: (usize, usize), body: hir::Block, (fails, needs): (Vec<Ty>, Vec<String>), at: Span) -> Ex {
+        let end = body.end;
+        let ex = |ty: &Ty, kind| Ex { at: seq.at, ty: ty.clone(), kind };
+        let block = |kind| hir::Block { at, stmts: vec![St { at, kind }], end, value: None, ty: unit() };
+        let (seq, changes) = match (&seq.kind, over) {
+            (ExKind::Range(a, b), [from, to]) => (ex(&seq.ty, ExKind::Range(Box::new(ex(&a.ty, ExKind::Local(*from))), Box::new(ex(&b.ty, ExKind::Local(*to))))), vec![]),
+            _ => (ex(peel(&seq.ty), ExKind::Local(over[0])), vec![(Mode::Mut, over[0])]),
+        };
+        let turns = Some(ex(&Ty::of("atomic", Ty::named("i64")), ExKind::Local(next)));
+        let ty = FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: fails.clone(), needs: Some(needs) };
+        let looped = block(StKind::For { binds, seq, body, turns });
+        let task = Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::Closure { captures: changes, params: vec![], locals, body: looped } };
+        let spawn = Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: name, task: Box::new(task), wait: Wait::No, times: hir::HANDS } };
+        let certain = fails.is_empty();
+        let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, size: None, within: None, body: block(StKind::Do(spawn)), fails } };
+        if certain { run } else { Ex { at, ty: unit(), kind: ExKind::Try(Box::new(run)) } }
     }
 
     /// Why a body may not need `n`. A method that a bound names does at most what its interface says.
