@@ -1,0 +1,9 @@
+// E0213 what is matched belongs to the caller, so its parts cannot be taken
+type parcel = enum { empty, full(string) }
+fn eat(s: move string) needs {} { _ = move s }
+fn open(p: parcel) needs {} {
+    match move p {
+        full(s) => { eat(move s) },
+        empty => {},
+    }
+}

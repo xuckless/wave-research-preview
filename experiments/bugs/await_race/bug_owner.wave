@@ -9,7 +9,7 @@ type request = enum { ask(sender[i64]), withdraw(i64) }
 fn bank(rx: receiver[request], start: i64) -> i64 needs { suspend } {
     var balance = start
     while true {
-        match await recv(rx) {
+        match move await recv(rx) {
             some(r) => match move r {
                 ask(reply) => {
                     with slot = await reserve(reply) catch e { continue } { put(move slot, balance) }

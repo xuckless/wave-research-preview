@@ -107,6 +107,11 @@ OWNED = ["string", "rec", "kind", "vec[string]", "vec[i64]", "option[string]", "
 SHOWN = [t for t in COPY + OWNED if not t.startswith(("map", "dyn", "buf"))]
 
 
+# Where a name is only lent.
+LENT = ["match some({kind}) {{ some({x}) => {apart}, none => {{}} }}", "with {x} = {kind} {{ {apart} }}", "for {x} in [{kind}] {{ {apart} }}",
+        "each([{kind}], fn[mut log]({x}: kind) {{ {apart} }})"]
+
+
 class Var:
     def __init__(self, name, ty, mutable, depth, owned=True):
         self.name, self.ty, self.mutable, self.depth, self.owned, self.live = name, ty, mutable, depth, owned, True
@@ -117,6 +122,7 @@ class Gen:
         self.r, self.names, self.out, self.vars = random.Random(seed), 0, [], []
         self.depth, self.loop, self.ends, self.lent = 0, 0, False, 0
         self.fns, self.fuel = [], 0
+        self.rash = self.r.random() < .15
 
     def fresh(self):
         self.names += 1
@@ -298,11 +304,24 @@ class Gen:
                 return
         self.say(f"note(mut log, {self.shown(self.num(1))})")
 
+    def apart(self, kind):
+        a, b, c, d = (self.fresh() for _ in range(4))
+        return (f'match move {kind} {{ empty => {{}}, word({a}) => eat(mut log, move {a}), count({b}, _) => note(mut log, "{{{b}}}"), '
+                f'both({c}, _) => eat(mut log, move {c}), deep({d}) => eat(mut log, move {d}) }}')
+
+    def steal(self):
+        """Takes a value apart that is only lent. The checker refuses that; were it to run, two would free the same."""
+        x = self.fresh()
+        self.say(self.r.choice(LENT).format(x=x, kind=self.own("kind"), apart=self.apart(x)))
+
     def attempt(self):
         r, k = self.r, self.r.randrange(37)
         if k < 5 or self.depth > 3:
             ty = r.choice(COPY + OWNED)
             return self.declare(ty, self.own(ty))
+        if self.rash:
+            self.rash = False
+            return self.steal()
         if k == 5:
             c = self.cond()
             self.say(f"if {c} {{")
@@ -333,11 +352,10 @@ class Gen:
             self.loop = m
             return
         if k == 8 and (v := self.pick("kind")):
-            a, b, c, d = (self.fresh() for _ in range(4))
             if v.depth == self.depth and v.owned and not self.lent and r.random() < .6:
                 v.live = False
-                return self.say(f'match move {v.name} {{ empty => {{}}, word({a}) => eat(mut log, move {a}), count({b}, _) => note(mut log, "{{{b}}}"), '
-                                f'both({c}, _) => eat(mut log, move {c}), deep({d}) => eat(mut log, move {d}) }}')
+                return self.say(self.apart(v.name))
+            a, b, c, d = (self.fresh() for _ in range(4))
             return self.say(f'match {v.name} {{ empty => {{}}, word({a}) => note(mut log, {a}), count({b}, _) => note(mut log, "{{{b}}}"), '
                             f'both({c}, _) => note(mut log, {c}.name), deep(word({d})) | word({d}) => note(mut log, {d}), deep(_) => note(mut log, "deep") }}'.replace(f"deep(word({d})) | word({d})", f"deep(word({d}))"))
         if k == 9 and (v := self.pick("vec[string]", True)):

@@ -1548,13 +1548,7 @@ impl Cx<'_> {
             UnOp::Move => {
                 let e = self.expr(inner, want);
                 match e.kind {
-                    ExKind::Local(i) if matches!(self.locals[i].origin, Origin::Ref { .. }) => {
-                        let name = self.locals[i].name.clone();
-                        let bad = self.bad("E0213", at, format!("`{name}` is only lent here, so it cannot be moved"));
-                        self.owning(i);
-                        bad
-                    }
-                    ExKind::Local(_) => ex(e.ty.clone(), ExKind::Move(Box::new(e))),
+                    ExKind::Local(i) => self.moved(i, e, at),
                     ExKind::Bad => e,
                     ExKind::Field(..) | ExKind::Index(..) => self.bad("E0213", at, "part of a value cannot be moved out; take it apart with `let t(a, b) = move x`, or swap it with `replace`".into()),
                     _ => self.bad("E0213", at, "`move` names a variable; this value is already free to take".into()),
@@ -2376,6 +2370,16 @@ impl Cx<'_> {
 
     // ---- match
 
+    /// `e` is the local `i`, which is moved.
+    fn moved(&mut self, i: usize, e: Ex, at: Span) -> Ex {
+        if !matches!(self.locals[i].origin, Origin::Ref { .. }) {
+            return Ex { at, ty: e.ty.clone(), kind: ExKind::Move(Box::new(e)) };
+        }
+        let bad = self.bad("E0213", at, format!("`{}` is only lent here, so it cannot be moved", self.locals[i].name));
+        self.owning(i);
+        bad
+    }
+
     /// A reference that may be absent has one way in: `with`, which says what happens without it.
     fn present(&mut self, e: &Ex) {
         if e.ty.is("maybe") {
@@ -2390,9 +2394,10 @@ impl Cx<'_> {
             Mode::Read => {}
             Mode::Mut => self.writable(&value),
             Mode::Move => {
-                if let ExKind::Local(_) = value.kind {
+                if let ExKind::Local(i) = value.kind {
                     let (at, ty) = (value.at, value.ty.clone());
-                    value = Ex { at, ty, kind: ExKind::Move(Box::new(value)) };
+                    // Its parts keep their names, so that one mistake is one error.
+                    value = Ex { ty, ..self.moved(i, value, at) };
                 }
                 self.own(&mut value, false);
             }
