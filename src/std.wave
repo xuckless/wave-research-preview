@@ -161,6 +161,9 @@ interface clock {
 interface fs {
     // A path takes an effect. A file that is open is itself the permission to use it.
     fn open(path: str) -> file fails fs_err needs { suspend, io.fs.read }
+    // Opens a file below `root`. A `name` with an empty part, a `.` or a `..` is `denied`, and so is a link on the way and
+    // whatever is no regular file. A link in `root` itself is followed.
+    fn open_under(root: str, name: str) -> file fails fs_err needs { suspend, io.fs.read }
     fn read_all(f: mut file) -> string fails fs_err needs { suspend, alloc }
     fn close(f: move file) needs { suspend }
     fn create_temp(path: str) -> temp_file fails fs_err needs { suspend, io.fs.write }

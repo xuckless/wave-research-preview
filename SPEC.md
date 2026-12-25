@@ -1192,12 +1192,20 @@ const usage: str = r##"usage: raw FILE
 | `term` | `print`, `print_error`, `read_line` |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
-| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
+| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `accept`, `read`, `read_all`, `write`, `close`. `net_err` has `exhausted` for when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
 | `clock` | `now`, `sleep`, `ms`, `sec` |
+
+**Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
+
+- A `name` that is empty or absolute, or that has an empty part, a `.`, a `..` or a zero byte, is `denied` before anything is looked at. So `a//b` and `a/` are.
+- Each part is opened inside the folder that is open already, and no link in `name` is followed: a link is `denied`. A folder that is swapped for a link during the walk gains nothing. Links in `root` itself are followed, since the caller chose it.
+- Only a regular file is opened. A folder, a pipe, a socket and a device are `denied`, and opening one never waits.
+- Every folder on the way must be readable, not only searchable.
+- A file outside that has a second name below `root`, by a hard link or a mount, cannot be told from any other.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 

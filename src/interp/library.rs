@@ -465,6 +465,18 @@ fn kept_at<'a>(files: &'a HashMap<String, Vec<u8>>, path: &str) -> std::io::Resu
     Err(std::io::Error::from_raw_os_error(why))
 }
 
+/// The same for the file `name` below the folder `root`.
+fn kept_under<'a>(files: &'a HashMap<String, Vec<u8>>, root: &str, name: &str) -> std::io::Result<&'a Vec<u8>> {
+    let is_directory = |e: &std::io::Error| e.raw_os_error() == Some(IS_A_DIRECTORY);
+    match kept_at(files, root) {
+        Ok(_) => return Err(std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)),
+        Err(e) if is_directory(&e) => {}
+        Err(e) => return Err(e),
+    }
+    let whole = format!("{}/{name}", root.strip_suffix('/').unwrap_or(root));
+    kept_at(files, &whole).map_err(|e| if is_directory(&e) { std::io::ErrorKind::PermissionDenied.into() } else { e })
+}
+
 /// These use up a file, so nothing calls them back.
 const SHIELDED: &[&str] = &["close", "discard", "persist"];
 
@@ -477,12 +489,15 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
         _ => unreachable!("a file"),
     };
     let done: std::io::Result<Value> = match name {
-        "open" | "create_temp" => {
-            let path = cx.text(&args[0]);
-            let opened = match &cx.files {
+        "open" | "open_under" | "create_temp" => {
+            let (path, below) = (cx.text(&args[0]), (name == "open_under").then(|| cx.text(&args[1])));
+            let opened = match (&cx.files, below) {
                 _ if name == "create_temp" => Ok(Open::Writing(vec![])),
-                Files::Real => std::fs::read(path).map(Open::Reading),
-                Files::Memory(m) => kept_at(m, path).cloned().map(Open::Reading),
+                (_, Some(below)) if !under::goes_down(below) => Err(std::io::ErrorKind::PermissionDenied.into()),
+                (Files::Real, Some(below)) => under::read(path, below).map(Open::Reading),
+                (Files::Real, None) => std::fs::read(path).map(Open::Reading),
+                (Files::Memory(m), Some(below)) => kept_under(m, path, below).cloned().map(Open::Reading),
+                (Files::Memory(m), None) => kept_at(m, path).cloned().map(Open::Reading),
             };
             opened.map(|o| {
                 cx.open.push(o);

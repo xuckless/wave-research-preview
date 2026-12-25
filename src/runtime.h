@@ -863,6 +863,18 @@ static void names_settle(wave_names *names) {
   names->len = kept;
 }
 
+/// Whether each part of `name` names something directly inside the folder it is looked up in.
+static bool goes_down(str name) {
+  if (memchr(name.data, 0, (size_t)name.len)) return false;
+  for (int64_t at = 0; at <= name.len;) {
+    const uint8_t *part = name.data + at, *end = memchr(part, '/', (size_t)(name.len - at));
+    int64_t n = end ? end - part : name.len - at;
+    if (!n || (part[0] == '.' && (n == 1 || (n == 2 && part[1] == '.')))) return false;
+    at += n + 1;
+  }
+  return true;
+}
+
 #ifdef WAVE_TESTS
 typedef struct wave_kept { string path, bytes; struct wave_kept *next; } wave_kept;
 static wave_kept *wave_files;
@@ -887,6 +899,19 @@ static int file_read(str path, string *out) {
   int code = kept_at(path, &f);
   if (!code) *out = string_copy(str_of(f->bytes));
   return code;
+}
+static int file_read_under(str root, str name, string *out) {
+  if (!goes_down(name)) return EPERM;
+  wave_kept *f;
+  int code = kept_at(root, &f);
+  if (code != EISDIR) return code ? code : ENOTDIR;
+  if (root.data[root.len - 1] == '/') root.len--;
+  string whole = string_copy(root);
+  string_c(&whole, "/");
+  string_push(&whole, name);
+  code = file_read(str_of(whole), out);
+  string_drop(&whole);
+  return code == EISDIR ? EPERM : code;
 }
 static int file_size(str path, int64_t *out) {
   wave_kept *f;
@@ -927,11 +952,9 @@ static void wave_forget_files(void) {
 }
 #else
 static void wave_forget_files(void) {}
-static int file_read(str path, string *out) {
-  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
-  string name = string_copy(path), bytes = string_empty;
-  int fd = open((const char *)name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
-  string_drop(&name);
+/// Reads the file to its end, unless `code` says why not, and closes it.
+static int file_drain(int fd, int code, string *out) {
+  string bytes = string_empty;
   char chunk[65536];
   for (ssize_t n = 1; !code && n > 0;) {
     n = read(fd, chunk, sizeof chunk);
@@ -943,6 +966,40 @@ static int file_read(str path, string *out) {
   if (code) string_drop(&bytes);
   else *out = bytes;
   return code;
+}
+static int file_read(str path, string *out) {
+  if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
+  string name = string_copy(path);
+  int fd = open((const char *)name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
+  string_drop(&name);
+  return file_drain(fd, code, out);
+}
+/// Each part is opened inside the folder that is open already, and no link is followed, so whoever renames or replaces
+/// something meanwhile changes what is found below `root` and never leads out of it. `src/interp/under.rs` does the same.
+static int file_read_under(str root, str name, string *out) {
+  if (!goes_down(name)) return EPERM;
+  if (memchr(root.data, 0, (size_t)root.len)) return NO_CODE;
+  string top = string_copy(root), parts = string_copy(name);
+  // O_NONBLOCK: a pipe would wait for its writer. It changes nothing for a regular file.
+  const int flags = O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
+  int fd = open((const char *)top.data, flags | O_DIRECTORY), code = fd < 0 ? errno : 0;
+  for (char *part = (char *)parts.data; part && !code;) {
+    char *end = strchr(part, '/'), to;
+    if (end) *end = 0;
+    int next = openat(fd, part, flags | O_NOFOLLOW | (end ? O_DIRECTORY : 0));
+    code = next < 0 ? errno : 0;
+    // A link, for which systems have different numbers, and what cannot be opened by name, such as a socket.
+    if (code == ELOOP || code == ENXIO || code == EOPNOTSUPP || (code && readlinkat(fd, part, &to, 1) >= 0)) code = EPERM;
+    close(fd);
+    fd = next;
+    part = end ? end + 1 : 0;
+  }
+  struct stat own;
+  if (!code && fstat(fd, &own)) code = errno;
+  if (!code && !S_ISREG(own.st_mode)) code = EPERM;
+  string_drop(&top);
+  string_drop(&parts);
+  return file_drain(fd, code, out);
 }
 static int file_size(str path, int64_t *out) {
   if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;

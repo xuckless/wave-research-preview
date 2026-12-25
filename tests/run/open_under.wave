@@ -1,0 +1,46 @@
+// `fs.open_under` opens what lies below a folder and nothing else. `check` keeps files in memory.
+import fs
+import term
+
+fn save(path: str) needs { suspend, io.fs.write } {
+    var tmp = await fs.create_temp(path) catch e { return }
+    errdefer await fs.discard(move tmp)
+    await fs.write(mut tmp, bytes(path)) catch e { assert false }
+    await fs.persist(move tmp, path) catch e { assert false }
+}
+
+fn read(root: str, name: str) -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open_under(root, name) catch e { return "{e}" }
+    defer await fs.close(move f)
+    await fs.read_all(mut f) catch e { "{e}" }
+}
+
+test "a file below the folder is opened" {
+    await save("www/index.html")
+    await save("www/a/b/..c")
+    await save("/top")
+    assert await read("www", "index.html") == "www/index.html" and await read("www/", "a/b/..c") == "www/a/b/..c"
+    assert await read("www/a", "b/..c") == "www/a/b/..c" and await read("/", "top") == "/top"
+}
+
+test "no other name is looked at" {
+    await save("secret")
+    await save("www/a/b")
+    for name in ["", "/", "/secret", "../secret", "a/../../secret", "a/../a/b", "..", "a/..", ".", "./a/b", "a/./b", "a//b", "a/b/", "//a/b", "a/b\u{0}", "\u{0}", "../www/a/b"] {
+        assert await read("www", name) == "denied"
+        // The name alone decides, whatever `root` is.
+        assert await read("gone", name) == "denied"
+    }
+}
+
+test "the rest fails as opening a path does" {
+    await save("www/a/b")
+    assert await read("www", "gone") == "not_found" and await read("gone", "a") == "not_found" and await read("", "a") == "not_found"
+    assert await read("www", "gone/b") == "not_found" and await read("www", "a/b/c") == "not_a_directory" and await read("www/a/b", "c") == "not_a_directory"
+    // A folder is no regular file.
+    assert await read("www", "a") == "denied"
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    term.print(await read(args[1], args[2]))
+}

@@ -123,6 +123,7 @@ const ROWS: &[Row] = &[
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
     ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "open_under", Any, "int $t = file_read_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),
     ("fs", "close", Any, "string_drop($p0)"),
     ("fs", "create_temp", Any, "(void)$0; $r.ok = string_empty;"),

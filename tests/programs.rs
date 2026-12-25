@@ -598,7 +598,7 @@ fn compiled_programs_print_the_same() {
 
 /// Program, a path inside the folder that `real_directories_are_read_alike` makes, more arguments, what it prints, and its exit code.
 const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
-    ("tests/run/directories", "", &[], "B.txt regular\nempty directory\ninner directory\n  a.txt regular\n  up symlink\nlinked symlink\nlost symlink\nraw regular\nshut directory\n  ! denied\nsocket special\nz é.txt regular\n", 0),
+    ("tests/run/directories", "", &[], "B.txt regular\nempty directory\ninner directory\n  a.txt regular\n  up symlink\nlinked symlink\nlost symlink\npipe special\nraw regular\nshut directory\n  ! denied\nsocket special\nz é.txt regular\n", 0),
     ("tests/run/directories", "/empty/", &[], "", 0),
     ("tests/run/directories", "/inner/up/inner", &[], "a.txt regular\nup symlink\n", 0),
     ("tests/run/directories", "/none", &[], "! not_found\n", 0),
@@ -615,6 +615,37 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/file_sizes", "/inner", &[], "is_a_directory\n", 0),
     ("tests/run/file_sizes", "/inner/up", &[], "is_a_directory\n", 0),
     ("tests/run/file_sizes", "/socket", &[], "io_failed(22)\n", 0),
+    ("tests/run/open_under", "", &["B.txt"], "bbbbbbbbbbbbbbbbbbbb\n", 0),
+    ("tests/run/open_under", "", &["inner/a.txt"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", 0),
+    ("tests/run/open_under", "/inner/up/inner/", &["a.txt"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", 0),
+    ("tests/run/open_under", "", &["raw"], "not_text\n", 0),
+    // Names that could lead out, though each names a file that is there.
+    ("tests/run/open_under", "/inner", &["../B.txt"], "denied\n", 0),
+    ("tests/run/open_under", "", &["inner/../B.txt"], "denied\n", 0),
+    ("tests/run/open_under", "", &["./B.txt"], "denied\n", 0),
+    ("tests/run/open_under", "", &["inner//a.txt"], "denied\n", 0),
+    ("tests/run/open_under", "", &["/B.txt"], "denied\n", 0),
+    ("tests/run/open_under", "", &["/etc/passwd"], "denied\n", 0),
+    ("tests/run/open_under", "", &[""], "denied\n", 0),
+    // Links: as the last part, on the way, and one that leads nowhere.
+    ("tests/run/open_under", "", &["linked"], "denied\n", 0),
+    ("tests/run/open_under", "", &["inner/up/B.txt"], "denied\n", 0),
+    ("tests/run/open_under", "", &["inner/up"], "denied\n", 0),
+    ("tests/run/open_under", "", &["lost"], "denied\n", 0),
+    ("tests/run/open_under", "", &["lost/any"], "denied\n", 0),
+    // Neither waits, and neither is opened as a file.
+    ("tests/run/open_under", "", &["pipe"], "denied\n", 0),
+    ("tests/run/open_under", "", &["socket"], "denied\n", 0),
+    ("tests/run/open_under", "/../../../../../../../../../../dev", &["null"], "denied\n", 0),
+    ("tests/run/open_under", "", &["inner"], "denied\n", 0),
+    ("tests/run/open_under", "", &["shut/any"], "denied\n", 0),
+    ("tests/run/open_under", "", &["pipe/any"], "not_a_directory\n", 0),
+    ("tests/run/open_under", "", &["B.txt/any"], "not_a_directory\n", 0),
+    ("tests/run/open_under", "", &["none"], "not_found\n", 0),
+    ("tests/run/open_under", "", &["none/any"], "not_found\n", 0),
+    ("tests/run/open_under", "/none", &["any"], "not_found\n", 0),
+    ("tests/run/open_under", "/B.txt", &["any"], "not_a_directory\n", 0),
+    ("tests/run/open_under", "/pipe", &["any"], "not_a_directory\n", 0),
     // `shut` cannot be opened, which the exit code tells.
     ("examples/largest", "", &["2"], "40 ROOT/raw\n30 ROOT/inner/a.txt\n", 1),
     ("examples/largest", "/inner", &["9"], "30 ROOT/inner/a.txt\n", 0),
@@ -623,7 +654,7 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
 #[test]
 fn real_directories_are_read_alike() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let built = ["tests/run/directories", "tests/run/file_sizes", "examples/largest"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
+    let built = ["tests/run/directories", "tests/run/file_sizes", "tests/run/open_under", "examples/largest"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
     // A socket's path must be short, so this is not in the folder for the built programs.
     let root = std::env::temp_dir().join(format!("wave-{}", std::process::id()));
     let shut = |mode| std::fs::set_permissions(root.join("shut"), std::fs::Permissions::from_mode(mode)).unwrap();
@@ -636,6 +667,7 @@ fn real_directories_are_read_alike() {
     symlink("..", root.join("inner/up")).unwrap();
     symlink("gone", root.join("lost")).unwrap();
     symlink("B.txt", root.join("linked")).unwrap();
+    assert!(Command::new("mkfifo").arg(root.join("pipe")).status().unwrap().success());
     let socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
     shut(0o000);
     let wrong: Vec<String> = LISTED.iter().flat_map(|(program, inside, more, prints, code)| {

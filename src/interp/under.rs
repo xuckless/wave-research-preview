@@ -1,0 +1,70 @@
+//! Opens a file below a folder, as `file_read_under` in `runtime.h` does, which says why it is done in this way. Rust's own
+//! library opens by whole paths only, so the C functions that open inside an open folder are declared here.
+
+use std::ffi::{CString, c_char, c_int};
+use std::fs::{File, OpenOptions};
+use std::io::{Error, ErrorKind, Read, Result};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::OpenOptionsExt;
+
+unsafe extern "C" {
+    fn openat(dir: c_int, name: *const c_char, flags: c_int, ...) -> c_int;
+    fn readlinkat(dir: c_int, name: *const c_char, to: *mut c_char, size: usize) -> isize;
+}
+
+/// The numbers of `fcntl.h` and `errno.h` that differ between systems.
+struct System {
+    nonblock: c_int,
+    noctty: c_int,
+    cloexec: c_int,
+    directory: c_int,
+    nofollow: c_int,
+    eloop: c_int,
+    eopnotsupp: c_int,
+}
+
+#[cfg(target_os = "macos")]
+const SYSTEM: System = System { nonblock: 0x4, noctty: 0x2_0000, cloexec: 0x100_0000, directory: 0x10_0000, nofollow: 0x100, eloop: 62, eopnotsupp: 102 };
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const SYSTEM: System = System { nonblock: 0o4000, noctty: 0o400, cloexec: 0o200_0000, directory: 0o4_0000, nofollow: 0o10_0000, eloop: 40, eopnotsupp: 95 };
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SYSTEM: System = System { nonblock: 0o4000, noctty: 0o400, cloexec: 0o200_0000, directory: 0o20_0000, nofollow: 0o40_0000, eloop: 40, eopnotsupp: 95 };
+
+const ENXIO: c_int = 6;
+
+/// Whether each part of `name` names something directly inside the folder it is looked up in.
+pub fn goes_down(name: &str) -> bool {
+    !name.contains('\0') && !name.split('/').any(|part| ["", ".", ".."].contains(&part))
+}
+
+/// The file `name`, which `goes_down`, below `root`.
+pub fn read(root: &str, name: &str) -> Result<Vec<u8>> {
+    let flags = SYSTEM.nonblock | SYSTEM.noctty | SYSTEM.cloexec;
+    let mut at = OpenOptions::new().read(true).custom_flags(flags | SYSTEM.directory).open(root)?;
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let directory = if parts.peek().is_some() { SYSTEM.directory } else { 0 };
+        at = inside(&at, part, flags | SYSTEM.nofollow | directory)?;
+    }
+    if !at.metadata()?.is_file() {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let mut bytes = Vec::new();
+    at.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn inside(dir: &File, part: &str, flags: c_int) -> Result<File> {
+    let part = CString::new(part)?;
+    // SAFETY: `dir` is open, `part` ends in a zero, and nobody else has the new descriptor. Only O_CREAT takes a mode.
+    let fd = unsafe { openat(dir.as_raw_fd(), part.as_ptr(), flags) };
+    if fd >= 0 {
+        return Ok(unsafe { File::from_raw_fd(fd) });
+    }
+    let why = Error::last_os_error();
+    let mut to: c_char = 0;
+    // SAFETY: at most one byte is written, and there is room for one.
+    let link = unsafe { readlinkat(dir.as_raw_fd(), part.as_ptr(), &mut to, 1) } >= 0;
+    let refused = link || why.raw_os_error().is_some_and(|n| [SYSTEM.eloop, SYSTEM.eopnotsupp, ENXIO].contains(&n));
+    Err(if refused { ErrorKind::PermissionDenied.into() } else { why })
+}
