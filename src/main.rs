@@ -46,7 +46,7 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
 `fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
 `context` gives what one needs to know to change a definition, which is named as in `check --json`: `calc.eval` in calc.wave.
 `facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
-`build` compiles with Clang; an OUT that ends in `.c` is left as C. `--cpu x86-64-v3,x86-64-v4` puts code for each into one
+`build` compiles with Clang; an OUT that ends in `.c` is left as C, which names what else it has to be linked with. `--cpu x86-64-v3,x86-64-v4` puts code for each into one
 program, which takes the best that the processor under it can run. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
@@ -354,19 +354,23 @@ impl Build {
         if !program.driver {
             return self.linked(&program.c, &[&base, &["-o", &self.out][..]].concat(), cpus, path);
         }
-        let dir = format!("{}.ratev", self.out);
-        let object = format!("{dir}/all.o");
-        let done = driver::unpack(&dir).and_then(|()| {
-            let compiled = self.start(driver::ALL, &[&base, &["-I", &dir, "-c", "-o", &object][..]].concat())?.wait()?.success();
-            Ok(compiled && self.linked(&program.c, &[&base, &["-o", &self.out, "-x", "none", &object][..]].concat(), cpus, path)?)
+        let dir = format!("{}.{}.ratev", self.out, std::process::id());
+        std::fs::create_dir(&dir)?;
+        let done = driver::compile(&dir, &[&base, self.checks()].concat()).and_then(|objects| {
+            let Some(objects) = objects else { return Ok(false) };
+            let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+            self.linked(&program.c, &[&base, &["-o", &self.out, "-x", "none"][..], &objects].concat(), cpus, path)
         });
         std::fs::remove_dir_all(&dir)?;
         done
     }
 
+    fn checks(&self) -> &'static [&'static str] {
+        if self.sanitize { SANITIZE } else { &[] }
+    }
+
     fn start(&self, c: &str, args: &[&str]) -> std::io::Result<Child> {
-        let checks = if self.sanitize { SANITIZE } else { &[] };
-        fed(Command::new("clang").args(CLANG).args(checks).args(args), c)
+        fed(Command::new("clang").args(CLANG).args(self.checks()).args(args), c)
     }
 
     /// `link` says how the last step goes.

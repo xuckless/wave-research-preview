@@ -1,6 +1,8 @@
 //! The driver under sockets: libratev, which `vendor/libratev/ORIGIN` describes. Only a program that waits for something
 //! outside of it has the driver. It stays apart from the program's own C, since both use short names.
 
+use std::process::Command;
+
 /// What a program sees of it.
 pub const HEADER: &str = include_str!("../vendor/libratev/ratev.h");
 
@@ -17,15 +19,13 @@ const FILES: &[(&str, &str)] = &[
     ("uring.c", include_str!("../vendor/libratev/uring.c")),
 ];
 
-/// The parts that this system needs, as one file of C.
-pub const ALL: &str = if cfg!(target_os = "linux") {
-    "#include \"common.c\"\n#include \"socket.c\"\n#include \"posix.c\"\n#include \"version.c\"\n#include \"epoll.c\"\n#include \"uring.c\"\n"
-} else {
-    "#include \"common.c\"\n#include \"socket.c\"\n#include \"posix.c\"\n#include \"version.c\"\n#include \"kqueue.c\"\n"
-};
+/// What this system needs of it. They do not fit into one file of C: two of them use the same names on Linux.
+const PARTS: &[&str] = if cfg!(target_os = "linux") { &["common", "socket", "posix", "version", "epoll", "uring"] } else { &["common", "socket", "posix", "version", "kqueue"] };
 
-/// Writes the sources into the new folder `dir`, where Clang finds them.
-pub fn unpack(dir: &str) -> std::io::Result<()> {
-    std::fs::create_dir(dir)?;
-    FILES.iter().try_for_each(|(name, text)| std::fs::write(format!("{dir}/{name}"), text))
+/// Compiles it in the empty folder `dir`, and gives the objects, or nothing if Clang refused it.
+pub fn compile(dir: &str, flags: &[&str]) -> std::io::Result<Option<Vec<String>>> {
+    FILES.iter().try_for_each(|(name, text)| std::fs::write(format!("{dir}/{name}"), text))?;
+    let sources = PARTS.iter().map(|p| format!("{p}.c"));
+    let done = Command::new("clang").current_dir(dir).args(["-std=gnu11", "-O3", "-w", "-c"]).args(flags).args(sources).status()?;
+    Ok(done.success().then(|| PARTS.iter().map(|p| format!("{dir}/{p}.o")).collect()))
 }

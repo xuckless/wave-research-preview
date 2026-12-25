@@ -26,6 +26,7 @@ fn session(c: move conn) needs { suspend, io.clock, io.term, alloc } {
 fn serve(addr: str) fails net_err needs { suspend, io.net.listen, io.clock, io.term, alloc } {
     var server = try await net.listen(addr)
     defer await net.close(move server)
+    term.print("port {net.port(server)}")
     try await nursery n {
         while true {
             let c = try await net.accept(mut server)
@@ -34,8 +35,10 @@ fn serve(addr: str) fails net_err needs { suspend, io.net.listen, io.clock, io.t
     }
 }
 
-pub fn main() needs { suspend, io.net.listen, io.clock, io.term, alloc } {
-    await serve("127.0.0.1:7000") catch e {
+pub fn main(args: vec[string]) needs { suspend, io.net.listen, io.clock, io.term, alloc } {
+    // Port 0 asks for any that is free.
+    let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
+    await serve(addr) catch e {
         term.print("server failed: {e}")
     }
 }

@@ -754,13 +754,28 @@ fn sockets_end_in_every_way() {
     assert!(ok, "{text}");
 }
 
-/// Both say so in the same words, and at the same place.
+/// What `tests/net/PROGRAM.wave` says when it stops, with a seed or on the real clock. Interpreted and compiled it is the same.
+const NET_STOPS: &[(&str, Option<&str>, &str)] = &[
+    ("serve", Some("1"), "42:23: trap: there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\n"),
+    // This takes the five seconds.
+    ("stuck", None, "16:11: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `net.read` at 6:15\n"),
+];
+
 #[test]
-fn simulated_time_has_no_network() {
-    let program = wave("tests/net/serve");
-    let built = build(&program, "no_net", &["--sanitize"]).unwrap();
-    let runs = [Command::new(env!("CARGO_BIN_EXE_wave")).args(["run", "--seed", "1"]).arg(&program).args(["1", "1"]).output().unwrap(), Command::new(built).env("WAVE_SEED", "1").args(["1", "1"]).output().unwrap()];
-    report(runs.iter().filter(|r| !why(r).ends_with("serve.wave:42:23: trap: there is no network on simulated time yet, so neither a `test` nor a run with a seed can use `net`\n")).map(why).collect());
+fn what_stops_a_program_with_sockets_is_told() {
+    let runs: Vec<_> = NET_STOPS.iter().flat_map(|stop| [(stop, false), (stop, true)]).collect();
+    all_of(&runs, |((name, seed, wanted), compiled)| {
+        let program = wave(&format!("tests/net/{name}"));
+        let mut command = if *compiled { Command::new(build(&program, "stops", &[]).unwrap()) } else { Command::new(env!("CARGO_BIN_EXE_wave")) };
+        match (compiled, seed) {
+            (true, Some(seed)) => command.env("WAVE_SEED", seed),
+            (true, None) => &mut command,
+            (false, Some(seed)) => command.args(["run", "--seed", seed]).arg(&program),
+            (false, None) => command.arg("run").arg(&program),
+        };
+        let out = command.args(["1", "1"]).output().unwrap();
+        (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name}, compiled {compiled}: {}", why(&out)))
+    });
 }
 
 /// The first line of a program that is correct, but not compiled yet, says what is missing.

@@ -4,6 +4,7 @@ From    https://github.com/xuckless/libratev
 Commit  d6cd95d995f0abaa6d252d5fa9f9a4237053a79d (ABI 3.2)
 Licence MIT or Apache-2.0, as you choose: LICENSE-MIT, LICENSE-APACHE with NOTICE
 
-`src/driver.rs` puts these files into `wave`, which compiles them beside each program that needs them. To take a newer
+`src/driver.rs` puts these files into `wave`, which compiles them beside each program that needs them. On Linux those are
+common.c, socket.c, posix.c, version.c, epoll.c and uring.c, and on macOS kqueue.c in place of the last two. To take a newer
 commit, copy the same files over, change the line above, and run `cargo test`. A mistake in them is mended there and
 not here.

@@ -8,7 +8,7 @@ Marks used below: **[proved]** in `proofs/`, **[measured]** or **[tested]** here
 
 The spec's table: nurseries, `spawn`, cancellation, deadlines, channels, `par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`, the simulated runtime for tests. The proof is an HTTP server and a file search on every core. It ships when both lowerings and the interpreter agree and the thread sanitizer is silent.
 
-**Not** in 0.3: isolates, `mutex`, `irq`, `core`, `nursery[4]`, `await spawn`, fixed channels (0.5). So `examples/echo.wave`, which uses an isolate, stays refused.
+**Not** in 0.3: isolates, `mutex`, `irq`, `core`, `nursery[4]`, `await spawn`, fixed channels (0.5). So `examples/echo.wave` has lost its isolate until then.
 
 | # | Step | Adds | Files | Tested by | Size |
 |---|---|---|---|---|---|

@@ -6,6 +6,8 @@
 //
 // The driver copies what is sent when it is told, and hands out what came once it is done. No memory of the program is
 // ever known to the kernel, and an operation that was called back ends only with the driver's own answer.
+//
+// To compile this C by hand, link it with the files that vendor/libratev/ORIGIN names.
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>

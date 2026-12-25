@@ -270,17 +270,17 @@ def program(name):
     return os.path.join(ROOT, "tests", "net", name + ".wave")
 
 
-def clang(args, text=None):
-    out = subprocess.run(["clang", *args], input=text, capture_output=True, text=True, timeout=300)
+def clang(args, text=None, cwd=None):
+    out = subprocess.run(["clang", *args], input=text, cwd=cwd, capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr[:2000]
 
 
 def compiled(folder, how, mistake=None, names=("serve", *ALONE, "random")):
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
-    driver = os.path.join(folder, "driver.o")
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
-    clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, "-x", "c", "-", "-c", "-o", driver], "".join(f'#include "{p}"\n' for p in parts))
+    clang([*FLAGS, SANITIZERS[how], *(os.path.join(DRIVER, p) for p in parts), "-c"], cwd=folder)
+    driver = [os.path.join(folder, p[:-1] + "o") for p in parts]
     stand_in = os.path.join(folder, "stand_in.o")
     clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, os.path.join(ROOT, "tests", "net", "driver.c"), "-c", "-o", stand_in])
     for name in names:
@@ -290,7 +290,7 @@ def compiled(folder, how, mistake=None, names=("serve", *ALONE, "random")):
         if mistake:
             assert text.count(mistake[1]) == 1, f"{mistake[0]}: {text.count(mistake[1])} places are like that"
             text = text.replace(mistake[1], mistake[2])
-        clang([*FLAGS, SANITIZERS[how], "-x", "c", "-", "-x", "none", stand_in if name == "random" else driver, "-lm", "-o", os.path.join(folder, name)], text)
+        clang([*FLAGS, SANITIZERS[how], "-x", "c", "-", "-x", "none", *([stand_in] if name == "random" else driver), "-lm", "-o", os.path.join(folder, name)], text)
     return lambda name: [os.path.join(folder, name)]
 
 

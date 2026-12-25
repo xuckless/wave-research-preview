@@ -1,0 +1,28 @@
+// Cleanup that waits for a peer who never says anything has five seconds, as any other.
+import clock
+import net
+
+fn last_words(c: mut conn) needs { suspend, alloc } {
+    _ = await net.read(mut c, 10) catch _ { vec.new() }
+}
+
+fn wait_for_it() fails net_err needs { suspend, io, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    var near = try await net.connect("127.0.0.1:{net.port(l)}")
+    defer await net.close(move near)
+    let far = try await net.accept(mut l)
+    defer await net.close(move far)
+    await nursery n within ms(10) {
+        spawn(n, fn[mut l] {
+            let c = try await net.accept(mut l)
+            await net.close(move c)
+        })
+        defer await last_words(mut near)
+        await clock.sleep(sec(1))
+    } catch _ { }
+}
+
+fn main() needs { suspend, io, alloc } {
+    await wait_for_it() catch _ { }
+}
