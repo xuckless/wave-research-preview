@@ -157,6 +157,7 @@ const ROWS: &[Row] = &[
     ("math", "round", Any, "round($0)"),
     ("term", "print", Any, "term_print($0)"),
     ("term", "print_error", Any, "term_print_error($0)"),
+    ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t->x)"),

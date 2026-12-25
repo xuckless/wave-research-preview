@@ -155,6 +155,8 @@ interface math {
 interface term {
     fn print(s: str) needs { io.term }
     fn print_error(s: str) needs { io.term }
+    // The bytes as they are, with no line end. False once nobody reads them any more, which may show only at a later call.
+    fn write(data: slice[u8]) -> bool needs { io.term }
     fn read_line() -> option[string] needs { io.term, alloc }
 }
 interface channel {
