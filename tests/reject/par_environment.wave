@@ -1,0 +1,5 @@
+// E0712 what an item finds must not depend on what is outside of the program
+import env
+fn run(names: slice[string], found: atomic[i64]) needs { par, io.env, alloc } {
+    par for n in names { if is_some(env.get(n) catch _ { none }) { _ = add(found, 1) } }
+}

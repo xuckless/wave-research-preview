@@ -9,6 +9,8 @@ const IN_ITEMS: &[(&str, Result<(), &str>)] = &[
     ("par", Ok(())),
     ("io.clock", Ok(())),
     ("io.term", Ok(())),
+    // All the rest of it.
+    ("io", Err("so ask for that before the loop, and let the items use what came")),
     ("suspend", Err("which would hold up a whole core; tasks wait, so start them in a nursery")),
     ("ffi", Err("and C may not be ready for several calls at the same time")),
 ];
