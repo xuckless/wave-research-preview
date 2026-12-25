@@ -36,7 +36,7 @@ memory error in a compiled Wave program comes through C (`heartbleed/bug_ffi_wea
 
 ## What changed
 
-Tasks run in the interpreter since the first run. The deadlocks and the races across `await`, which could only be checked
+Tasks run since the first run. The deadlocks and the races across `await`, which could only be checked
 then, are now run, in a fixed order of tasks.
 
 | Before | Now | What stays |
@@ -147,7 +147,7 @@ open. One is left:
 - The C programs show the pattern, not the real code. Each is reduced to a few lines. `regresshion/bug.c` replaces
   glibc's allocator with a small one and widens its window, because macOS's malloc survived 20,000 re-entrant calls.
   `deadlock/bug.c` is a lock-order deadlock; the Wave versions are a channel cycle and a kept sender.
-- Nurseries, channels and signals run in the interpreter only, so those rows were not compiled. Atomics, mutexes, `par
+- Atomics, mutexes, `par
   for`, interrupts and `net` do not run at all yet.
 - Several "survives" rows are logic bugs that no memory-safe language prevents. They are here to show where the line
   is, not to score against Wave.

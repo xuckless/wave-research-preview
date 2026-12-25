@@ -69,7 +69,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
 | Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
-| Tasks mean the same as state machines and as one thread per task | Tested on one program lowered to C by hand, not on compiler output | `experiments/async/agree.c`: 2,000 seeds and 62,934 events with equal traces, on simulated time. No iterator or closure that waits is in it |
+| Tasks mean the same as state machines and as one thread per task | One thread per task: tested on compiler output, against the interpreter and a model. State machines: tested on one program lowered to C by hand | `tools/fuzz.py` and `tests/tasks/`. `experiments/async/agree.c`: 2,000 seeds and 62,934 events with equal traces, on simulated time. No iterator or closure that waits is in it |
 | Tasks add little to the cost of io | Measured on hand-written C | 1 to 8% on a round trip of up to 4 KB, next to the same by hand on libratev, which is inside the spread; 5 to 6 ns for a wait that another task ends (`experiments/async`, Apple M2 Pro) |
 | Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
 

@@ -60,22 +60,22 @@ dirtycow/fixed.wave                    fixed      runs original 0, own 82       
 await_race/bug.c                       evidence   c thread balance -60                           exit 0
 await_race/bug.wave                    refused    refused E0312                                  E0312
 await_race/bug_spawn_check.wave        refused    refused E0312                                  E0312
-await_race/bug_owner.wave              survives   played runs balance -60                        interpreted exit 0
-await_race/bug_file.wave               survives   played runs took 160 of 200, balance 120       interpreted exit 0
+await_race/bug_owner.wave              survives   runs balance -60                               interpreted exit 0, compiled exit 0
+await_race/bug_file.wave               survives   runs took 160 of 200, balance 120              interpreted exit 0, compiled exit 0
 await_race/bug_atomic.wave             later      later                                          E0001
-await_race/fixed.wave                  fixed      played runs balance 20                         interpreted exit 0
+await_race/fixed.wave                  fixed      runs balance 20                                interpreted exit 0, compiled exit 0
 toctou_symlink/bug.c                   evidence   c none read the secret through a link [1-9]    exit 0
 toctou_symlink/bug.wave                survives   runs read the secret through a link [1-9]      interpreted exit 0, compiled exit 0
 toctou_symlink/bug_folder.wave         survives   runs read the secret through a link [1-9]      interpreted exit 0, compiled exit 0
 toctou_symlink/fixed.wave              fixed      runs read the secret through a link 0 times, a interpreted exit 0, compiled exit 0
 deadlock/bug.c                         evidence   c none deadlocked: still waiting after 2 s     exit 3
-deadlock/bug.wave                      trap       played trap `recv` at 9:29; senders are held b interpreted exit 101
-deadlock/bug_kept_sender.wave          trap       played trap senders are held by the main task  interpreted exit 101
+deadlock/bug.wave                      trap       trap `recv` at 9:29; senders are held by task  interpreted exit 101, compiled exit 101
+deadlock/bug_kept_sender.wave          trap       trap senders are held by the main task         interpreted exit 101, compiled exit 101
 deadlock/bug_lock.wave                 later      later                                          E0001
-deadlock/fixed.wave                    fixed      played runs sum 3                              interpreted exit 0
+deadlock/fixed.wave                    fixed      runs sum 3                                     interpreted exit 0, compiled exit 0
 regresshion/bug.c                      evidence   c none heap corrupted after                    exit 1
 regresshion/bug.wave                   later      later                                          E0001
-regresshion/fixed.wave                 fixed      played runs Timeout before authentication      interpreted exit 0
+regresshion/fixed.wave                 fixed      runs Timeout before authentication             interpreted exit 0, compiled exit 0
 log4shell/bug.wave                     refused    refused E0502                                  E0502
 log4shell/bug_declared.wave            signature  runs [info] // The logger declares             interpreted exit 0, compiled exit 0
 log4shell/bug_net.wave                 later      later                                          E0001
@@ -101,7 +101,7 @@ deep_recursion/bug.wave                trap       trap the stack is full        
 deep_recursion/bug.rs                  evidence   rust has overflowed its stack                  exit -6
 deep_recursion/fixed.wave              fixed      runs deep: none, shallow: some(2)              interpreted exit 0, compiled exit 0
 timing_leak/bug.c                      evidence   c none the time leaks the prefix               exit 0
-timing_leak/bug.wave                   survives   timed leaks                                    4.6x slower when the guess is right longer
+timing_leak/bug.wave                   survives   timed leaks                                    6.0x slower when the guess is right longer
 timing_leak/fixed.wave                 fixed      timed flat                                     1.0x slower when the guess is right longer
 
 rows per class: evidence 21, fixed 21, later 6, refused 21, signature 3, survives 15, trap 17
