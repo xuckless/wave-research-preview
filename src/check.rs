@@ -32,9 +32,6 @@ const NAMESPACES: &[(&str, &[&str])] = &[
 /// These hold types and need no import.
 const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal"];
 
-/// Library functions of later versions, in modules that are here.
-const LATER: &[(&str, &str)] = &[("clock", "now")];
-
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
@@ -1873,7 +1870,6 @@ impl Cx<'_> {
                     }
                     return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
                         Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
-                        None if LATER.contains(&(m, &name.text)) => self.bad("E0001", at, format!("not in 0.2: `{m}.{}`", name.text)),
                         None => {
                             let e = self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text));
                             let d = self.diags.last_mut().unwrap();

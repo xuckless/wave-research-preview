@@ -1,0 +1,26 @@
+// What the clock shows. In a test nothing but waiting takes time, and it begins at zero.
+import clock
+
+fn now() -> i64 needs { io.clock } { clock.now() }
+
+test "time passes only while everyone waits" {
+    assert now() == 0
+    await clock.sleep(ms(10))
+    assert now() == 10_000_000
+    await nursery n {
+        for i in 0..3 {
+            spawn(n, fn[move i] {
+                await clock.sleep(ms(i))
+                assert now() == 10_000_000 + i * 1_000_000
+            })
+        }
+    }
+    assert now() == 12_000_000
+}
+
+fn main() needs { suspend, io.clock } {
+    let start = now()
+    await clock.sleep(ms(5))
+    let took = now() - start
+    assert took >= 5_000_000 and took < 5_000_000_000
+}

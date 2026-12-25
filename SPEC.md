@@ -1197,7 +1197,7 @@ const usage: str = r##"usage: raw FILE
 | `atomic`, `signal` | See Atomics; `new`, `notify`, `wait` |
 | `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
-| `clock` | `now`, `sleep`, `ms`, `sec` |
+| `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 

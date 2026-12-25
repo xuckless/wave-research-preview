@@ -149,6 +149,7 @@ const ROWS: &[Row] = &[
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
     ("clock", "sleep", Any, "wave_wait $t; PAUSE(&$t, wave_sleep(t, &$t, $0, $at)); (void)$r;"),
+    ("clock", "now", Any, "(int64_t)wave_now(t->x)"),
     ("signal", "new", Any, "{0}"),
     ("signal", "notify", Any, "wave_notify($0)"),
     ("signal", "wait", Any, "wave_wait $t; PAUSE(&$t, wave_wait_for(t, &$t, $0, $at)); (void)$r;"),

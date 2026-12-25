@@ -775,6 +775,11 @@ impl<'a> Interp<'a> {
         self.wait(Wait::Sleep, at).map(drop)
     }
 
+    /// Nanoseconds since the program began.
+    pub(super) fn now(&self) -> i128 {
+        self.tasks.time()
+    }
+
     pub(super) fn signal(&mut self) -> Value {
         self.tasks.signals.push(Signal::default());
         Value::Signal(self.tasks.signals.len() - 1)

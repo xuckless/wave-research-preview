@@ -1,3 +1,0 @@
-// E0001 a time has no type yet
-import clock
-fn f() needs {} { _ = clock.now() }

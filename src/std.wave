@@ -159,6 +159,8 @@ interface signal {
 }
 interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
+    // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.
+    fn now() -> i64 needs { io.clock }
 }
 interface fs {
     // A path takes an effect. A file that is open is itself the permission to use it.

@@ -136,6 +136,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.sleep(&own(cx, 0), at)?;
             Value::Unit
         }
+        ("clock", "now") => whole(cx.now()),
         ("signal", "new") => cx.signal(),
         ("signal", "notify" | "wait") => {
             let Value::Signal(s) = own(cx, 0) else { unreachable!("a signal was asked for") };
