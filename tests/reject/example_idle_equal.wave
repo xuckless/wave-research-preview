@@ -1,0 +1,10 @@
+// E0611 to compare two lists takes a step for each element
+fn f(n: i64) -> i64 needs { alloc }
+    example f(9_000_000_000_000) == 1
+{
+    var v = vec.new[i64]()
+    for i in 0..100_000 { push(mut v, i) }
+    let w = copy v
+    for _ in 0..n { let _same = v == w }
+    1
+}

@@ -206,8 +206,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("vec", "append") => {
-            let more = cx.items(&args[1]).to_vec();
-            cx.spend(more.len(), at)?;
+            let Value::List(more) = own(cx, 1) else { unreachable!("a list was asked for") };
             cx.whole_list(&place(0)).extend(more);
             Value::Unit
         }
@@ -238,7 +237,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
                 Value::Pool(vs) => vs.into_iter().filter_map(|s| s.1).collect(),
                 _ => unreachable!("a container was asked for"),
             };
-            cx.shielded(|cx| all.into_iter().try_for_each(|x| cx.apply(&f, vec![x]).map(drop)))?;
+            cx.shielded(|cx| all.into_iter().try_for_each(|x| {
+                cx.spend(1, at)?;
+                cx.apply(&f, vec![x]).map(drop)
+            }))?;
             Value::Unit
         }
         ("clock", "sleep") => {
@@ -302,18 +304,19 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("slice", "split") => {
-            let (p, len, k) = (place(0), cx.items(&args[0]).len(), index_of(&args[1]));
+            let (p, len, k) = (place(0), cx.length(&args[0]), index_of(&args[1]));
             if k < 0 || k > len as i128 {
                 return cx.trap(at, format!("{k} does not split a length of {len}"));
             }
             Value::Two(p.then(Step::Slice(0, k as usize)), p.then(Step::Slice(k as usize, len)))
         }
         ("slice", "chunks") => {
-            let (p, len, k) = (place(0), cx.items(&args[0]).len(), index_of(&args[1]));
+            let (p, len, k) = (place(0), cx.length(&args[0]), index_of(&args[1]));
             if k <= 0 {
                 return cx.trap(at, format!("chunks of {k}"));
             }
             let from = (0..len).step_by(usize::try_from(k).unwrap());
+            cx.pay(from.len());
             Value::List(from.map(|i| Value::Ref(p.then(Step::Slice(i, len.min(i + k as usize))))).collect())
         }
         ("vec" | "buf", "pop") => match cx.whole_list(&place(0)).pop() {
@@ -328,21 +331,24 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             if i < 0 || i > last {
                 return cx.trap(at, format!("index {i} is outside a length of {len}"));
             }
-            match x {
+            let out = match x {
                 Some(x) => {
                     v.insert(i as usize, x);
                     Value::Unit
                 }
                 None => v.remove(i as usize),
-            }
+            };
+            // What moves up or down goes by many at once.
+            cx.pay((len - i as usize) / BYTES);
+            out
         }
         ("vec", "clear") => {
             cx.whole_list(&place(0)).clear();
             Value::Unit
         }
-        ("slice" | "store" | "array" | "buf" | "blob", "len") => whole(cx.items(&args[0]).len() as i128),
+        ("slice" | "store" | "array" | "buf" | "blob", "len") => whole(cx.length(&args[0]) as i128),
         ("slice" | "buf", "swap") => {
-            let len = cx.items(&args[0]).len();
+            let len = cx.length(&args[0]);
             let (i, j) = (index_of(&args[1]), index_of(&args[2]));
             if let Some(bad) = [i, j].into_iter().find(|i| *i < 0 || *i >= len as i128) {
                 return cx.trap(at, format!("index {bad} is outside a length of {len}"));
@@ -370,12 +376,18 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("slice", "count") => whole(cx.items(&args[0]).iter().filter(|v| cx.order(v, &args[1]).is_eq()).count() as i128),
         ("slice", "same_bytes") => {
-            let (a, b) = (cx.items(&args[0]), cx.items(&args[1]));
-            Value::Bool(a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| index_of(x) == index_of(y)))
+            Value::Bool(cx.bytes(&args[0]) == cx.bytes(&args[1]))
         }
         ("slice", "find_bytes") => {
             let (v, what) = (cx.bytes(&args[0]), cx.bytes(&args[1]));
-            let at = if what.is_empty() { Some(0) } else { v.windows(what.len()).position(|w| w == what) };
+            let mut compared = 0;
+            let mut found = |w: &[u8]| {
+                let same = w.iter().zip(&what).take_while(|(a, b)| a == b).count();
+                compared += same;
+                same == what.len()
+            };
+            let at = if what.is_empty() { Some(0) } else { v.windows(what.len()).position(&mut found) };
+            cx.pay(compared / BYTES);
             option(at.map(|i| whole(i as i128)))
         }
         ("slice", "sum") => {
@@ -445,7 +457,9 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             }
             v[i].0 += 1;
             v[i].1 = Some(x);
-            Value::Handle(i, v[i].0)
+            let handle = Value::Handle(i, v[i].0);
+            cx.pay(i / BYTES);
+            handle
         }
         ("pool", "remove") => {
             let p = place(0);
@@ -455,7 +469,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             }
         }
         ("pool", "is_live") => Value::Bool(cx.element(&place(0), &args[1], at)?.is_some()),
-        ("pool", "len") => whole(cx.pool(&place(0)).iter().filter(|s| s.1.is_some()).count() as i128),
+        ("pool", "len") => {
+            let slots = cx.pool(&place(0));
+            let (all, live) = (slots.len(), slots.iter().filter(|s| s.1.is_some()).count());
+            cx.pay(all / BYTES);
+            whole(live as i128)
+        }
         ("str", "len") => whole(cx.text(&args[0]).len() as i128),
         ("str", "bytes") => Value::Ref(place(0).then(Step::Bytes)),
         // Nothing changes a blob, so a copy cannot be told from sharing.
@@ -471,6 +490,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
                     by => s.split(by).collect(),
                 },
             };
+            cx.pay(s.len() / BYTES + pieces.len());
             let start = |w: &str| w.as_ptr() as usize - s.as_ptr() as usize;
             Value::List(pieces.into_iter().map(|w| Value::Ref(p.then(Step::Slice(start(w), start(w) + w.len())))).collect())
         }
@@ -514,21 +534,35 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("str", "trim") => {
             let s = cx.text(&args[0]);
             let start = s.len() - s.trim_ascii_start().len();
-            Value::Ref(place(0).then(Step::Slice(start, start + s.trim_ascii().len())))
+            let rest = s.trim_ascii().len();
+            cx.pay((s.len() - rest) / BYTES);
+            Value::Ref(place(0).then(Step::Slice(start, start + rest)))
         }
-        ("str", "find") => option(cx.text(&args[0]).find(cx.text(&args[1])).map(|i| whole(i as i128))),
-        ("str", "parse_i64") => option(cx.text(&args[0]).parse::<i64>().ok().map(|n| whole(n.into()))),
-        ("str", "contains") => Value::Bool(cx.text(&args[0]).contains(cx.text(&args[1]))),
-        ("str", "starts_with") => Value::Bool(cx.text(&args[0]).starts_with(cx.text(&args[1]))),
-        ("str", "ends_with") => Value::Bool(cx.text(&args[0]).ends_with(cx.text(&args[1]))),
+        ("str", "find" | "contains") => {
+            let (s, what) = (cx.text(&args[0]), cx.text(&args[1]));
+            let found = s.find(what);
+            cx.pay((found.unwrap_or(s.len()) + what.len()) / BYTES);
+            if name == "find" { option(found.map(|i| whole(i as i128))) } else { Value::Bool(found.is_some()) }
+        }
+        ("str", "parse_i64") => {
+            let s = cx.text(&args[0]);
+            cx.pay(s.len() / BYTES);
+            option(s.parse::<i64>().ok().map(|n| whole(n.into())))
+        }
+        ("str", "starts_with" | "ends_with") => {
+            let (s, part) = (cx.text(&args[0]), cx.text(&args[1]));
+            cx.pay(s.len().min(part.len()) / BYTES);
+            Value::Bool(if name == "starts_with" { s.starts_with(part) } else { s.ends_with(part) })
+        }
         ("str", "parse_f64") => {
             let s = cx.text(&args[0]);
+            cx.pay(s.len() / BYTES);
             let number = if is_decimal(s) { s.parse::<f64>().ok().filter(|x| x.is_finite()) } else { None };
             option(number.map(|x| Value::Float(x, false)))
         }
         ("string", "from_code") => option(char::from_u32(index_of(&args[0]) as u32).map(|c| Value::Str(c.to_string()))),
         ("string", "from_bytes") => {
-            let data: Vec<u8> = cx.items(&args[0]).iter().map(|v| index_of(v) as u8).collect();
+            let data = cx.bytes(&args[0]);
             cx.spend(data.len(), at)?;
             option(String::from_utf8(data).ok().map(Value::Str))
         }
@@ -543,7 +577,9 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let Ty::Named(_, parts) = cx.real(&e.ty) else { unreachable!() };
             let Ty::Int(n) = parts[1] else { return cx.exhausted(at, "the interpreter does not know the length of this array: it is part of the type inside a `dyn`".into()) };
             cx.spend(n as usize, at)?;
-            Value::List(vec![own(cx, 0); n as usize])
+            let x = own(cx, 0);
+            cx.pay(weight(&x).saturating_mul(n as usize));
+            Value::List(vec![x; n as usize])
         }
         ("math", _) => {
             let x = |i: usize| match cx.own(args[i].clone()) {
@@ -776,7 +812,13 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
 
 impl Interp<'_> {
     pub(super) fn bytes(&self, v: &Value) -> Vec<u8> {
-        self.items(v).iter().map(|v| index_of(v) as u8).collect()
+        self.pay(self.length(v) / BYTES);
+        let Value::Ref(p) = v else { unreachable!("lists are lent") };
+        match self.look(p) {
+            Look::Bytes(s) => s.to_vec(),
+            Look::List(v) => v.iter().map(|v| index_of(v) as u8).collect(),
+            Look::Value(_) | Look::Text(_) => unreachable!("bytes were asked for"),
+        }
     }
 
     pub(super) fn text(&self, v: &Value) -> &str {
@@ -789,7 +831,9 @@ impl Interp<'_> {
         }
     }
 
+    /// For whoever goes through all of them.
     fn items(&self, v: &Value) -> Cow<'_, [Value]> {
+        self.pay(self.length(v));
         match v {
             Value::Ref(p) => match self.look(p) {
                 Look::List(v) => v.into(),
@@ -797,6 +841,15 @@ impl Interp<'_> {
                 Look::Value(_) | Look::Text(_) => unreachable!("a list was asked for"),
             },
             _ => unreachable!("lists are lent"),
+        }
+    }
+
+    fn length(&self, v: &Value) -> usize {
+        let Value::Ref(p) = v else { unreachable!("lists are lent") };
+        match self.look(p) {
+            Look::List(v) => v.len(),
+            Look::Bytes(s) => s.len(),
+            Look::Value(_) | Look::Text(_) => unreachable!("a list was asked for"),
         }
     }
 

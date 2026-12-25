@@ -1,0 +1,12 @@
+// E0611 a copy takes steps for all that is inside
+type held = struct { v: vec[i64] }
+
+fn f(n: i64) -> i64 needs { alloc }
+    example f(9_000_000_000_000) == 1
+{
+    var v = vec.new[i64]()
+    for i in 0..100_000 { push(mut v, i) }
+    let s = held(v: move v)
+    for _ in 0..n { let _t = copy s }
+    1
+}

@@ -5,6 +5,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::hir::*;
 use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range, width};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -196,7 +197,7 @@ pub struct Interp<'a> {
     olds: HashMap<*const Ex, Value>,
     consts: HashMap<&'a str, Value>,
     contracts: Contracts,
-    steps_left: u64,
+    steps_left: Cell<u64>,
     files: Files,
     open: Vec<Open>,
     /// Where secret numbers come from on simulated time. Otherwise the system has them.
@@ -222,12 +223,12 @@ impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
         let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
-        Interp { fns, steps_left, files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
+        Interp { fns, steps_left: steps_left.into(), files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
     }
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
     }
 
     /// Runs `main` and returns the exit code.
@@ -318,8 +319,13 @@ impl<'a> Interp<'a> {
 
     /// Counts work. Building something big counts for its size, so a limit on steps also limits memory.
     fn spend(&mut self, steps: usize, at: Span) -> Run<()> {
-        self.steps_left = self.steps_left.saturating_sub(steps as u64);
-        if self.steps_left == 0 { self.exhausted(at, "still running after all the steps it was given".into()) } else { Ok(()) }
+        self.pay(steps);
+        if self.steps_left.get() == 0 { self.exhausted(at, "still running after all the steps it was given".into()) } else { Ok(()) }
+    }
+
+    /// For work that grows with a value, where it is done. If nothing is left after it, the next expression stops.
+    fn pay(&self, steps: usize) {
+        self.steps_left.set(self.steps_left.get().saturating_sub(steps as u64));
     }
 
     // ---- places
@@ -414,10 +420,22 @@ impl<'a> Interp<'a> {
         match v {
             Value::Ref(p) => match self.follow(&p) {
                 Look::Value(Value::Ref(p)) => self.own(Value::Ref(p.clone())),
-                Look::Value(v) => v.clone(),
-                Look::Text(s) => Value::Str(s.into()),
-                Look::Bytes(s) => Value::List(byte_values(s)),
-                Look::List(vs) => Value::List(vs.to_vec()),
+                Look::Value(v) => {
+                    self.pay(weight(v));
+                    v.clone()
+                }
+                Look::Text(s) => {
+                    self.pay(s.len() / BYTES);
+                    Value::Str(s.into())
+                }
+                Look::Bytes(s) => {
+                    self.pay(s.len());
+                    Value::List(byte_values(s))
+                }
+                Look::List(vs) => {
+                    self.pay(weights(vs));
+                    Value::List(vs.to_vec())
+                }
             },
             v => v,
         }
@@ -684,9 +702,7 @@ impl<'a> Interp<'a> {
             }
             ExKind::Copy(a) => {
                 let v = self.eval(a)?;
-                let v = self.own(v);
-                self.spend(size(&v), e.at)?;
-                v
+                self.own(v)
             }
             ExKind::Move(a) => match &a.kind {
                 ExKind::Local(i) => {
@@ -1059,10 +1075,22 @@ impl<'a> Interp<'a> {
             None => plain(v),
         };
         match (look(a, &pa), look(b, &pb)) {
-            (Look::Text(x), Look::Text(y)) => x.cmp(y),
-            (Look::Bytes(x), Look::Bytes(y)) => x.cmp(y),
-            (Look::List(x), Look::Bytes(y)) => self.order_all(x, &byte_values(y)),
-            (Look::Bytes(x), Look::List(y)) => self.order_all(&byte_values(x), y),
+            (Look::Text(x), Look::Text(y)) => {
+                self.pay(x.len().min(y.len()) / BYTES);
+                x.cmp(y)
+            }
+            (Look::Bytes(x), Look::Bytes(y)) => {
+                self.pay(x.len().min(y.len()) / BYTES);
+                x.cmp(y)
+            }
+            (Look::List(x), Look::Bytes(y)) => {
+                self.pay(y.len());
+                self.order_all(x, &byte_values(y))
+            }
+            (Look::Bytes(x), Look::List(y)) => {
+                self.pay(x.len());
+                self.order_all(&byte_values(x), y)
+            }
             (Look::List(x), Look::List(y)) => self.order_all(x, y),
             // Errors of different types go by the names of the types.
             (Look::Value(Value::OneOf(m, x)), Look::Value(Value::OneOf(n, y))) => m.cmp(n).then_with(|| self.order(x, y)),
@@ -1084,7 +1112,7 @@ impl<'a> Interp<'a> {
     }
 
     fn order_all(&self, a: &[Value], b: &[Value]) -> Ordering {
-        a.iter().zip(b).map(|(x, y)| self.order(x, y)).find(|o| o.is_ne()).unwrap_or(a.len().cmp(&b.len()))
+        a.iter().zip(b).inspect(|_| self.pay(1)).map(|(x, y)| self.order(x, y)).find(|o| o.is_ne()).unwrap_or(a.len().cmp(&b.len()))
     }
 
     /// What `"{x}"` makes of a value. The program may say so itself, for the value or for a part of it.
@@ -1369,7 +1397,10 @@ impl<'a> Interp<'a> {
             Look::List(vs) => (i, vec![if let Value::Ref(p) = vs.get(i)? { Value::Ref(p.clone()) } else { Value::Ref(p.then(Step::Element(i))) }]),
             Look::Bytes(s) => (i, vec![byte_value(*s.get(i)?)]),
             Look::Value(Value::Map(m)) => {
-                let i = (i..m.entries.len()).find(|i| m.entries[*i].is_some())?;
+                let Some(i) = (i..m.entries.len()).find(|i| m.entries[*i].is_some()) else {
+                    self.pay(m.entries.len() - i);
+                    return None;
+                };
                 (i, vec![Value::Ref(p.then(Step::Key(i))), Value::Ref(p.then(Step::Entry(i)))])
             }
             _ => unreachable!("the checker allows no other loop"),
@@ -1744,13 +1775,24 @@ fn in_clause(l: Leave, clause: Option<(Span, usize)>) -> Leave {
     }
 }
 
-/// How much there is to copy, without looking inside the parts.
-fn size(v: &Value) -> usize {
+/// One step goes through so many bytes of a text, or through one element of anything else.
+const BYTES: usize = 16;
+
+/// The steps of a copy.
+fn weight(v: &Value) -> usize {
     match v {
-        Value::Str(s) => s.len(),
-        Value::List(vs) | Value::Buf(vs, _) => vs.len(),
-        _ => 0,
+        Value::Str(s) => s.len() / BYTES,
+        Value::List(vs) | Value::Buf(vs, _) | Value::Struct(_, vs) | Value::Variant(_, _, vs) | Value::Closure(_, _, vs) => weights(vs),
+        Value::OneOf(_, v) => weight(v),
+        Value::Map(m) => m.entries.len() + m.entries.iter().flatten().map(|(k, v)| weight(k) + weight(v)).sum::<usize>(),
+        Value::Pool(vs) => vs.len() + vs.iter().filter_map(|s| s.1.as_ref()).map(weight).sum::<usize>(),
+        Value::Unit | Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) => 0,
+        Value::Atomic(_) | Value::Numbers(_) | Value::End(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) => 0,
     }
+}
+
+fn weights(vs: &[Value]) -> usize {
+    vs.len() + vs.iter().map(weight).sum::<usize>()
 }
 
 fn trap_only(l: Leave) -> Option<Box<Trap>> {

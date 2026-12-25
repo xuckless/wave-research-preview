@@ -1,0 +1,10 @@
+// E0611 a loop pays for the entries of a map that were removed
+fn f(n: i64) -> i64 needs { alloc }
+    example f(9_000_000_000_000) == 1
+{
+    var m = map.new[i64, i64]()
+    for i in 0..100_000 { insert(mut m, i, i) }
+    for i in 0..100_000 { _ = remove(mut m, i) }
+    for _ in 0..n { for _, _ in m { } }
+    1
+}

@@ -1,0 +1,8 @@
+// E0611 a search in a text takes steps for as far as it goes
+fn f(n: i64) -> i64 needs { alloc }
+    example f(9_000_000_000_000) == 1
+{
+    let s = repeat("a", 1_000_000)
+    for _ in 0..n { let _found = contains(s, "b") }
+    1
+}
