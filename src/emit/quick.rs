@@ -133,7 +133,7 @@ impl<'a> Emit<'a> {
             }
             back += &format!("{place} = {name};\n");
         }
-        let ((), code) = self.nested(|cx| cx.looped(mark(seq.at), &format!("for (int64_t {number} = {i}; {number} < stop; {number}++) "), code));
+        let ((), code) = self.nested(|cx| cx.looped(cx.marked(mark(seq.at)), &format!("for (int64_t {number} = {i}; {number} < stop; {number}++) "), code));
         out += &format!("{code}if (wrapped) break;\n{back}{i} = stop;\n}}\n}}\n");
         Some((out, format!("for (; {i} < {last}; {i}++) ")))
     }

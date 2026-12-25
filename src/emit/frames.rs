@@ -273,35 +273,22 @@ impl<'a> Emit<'a> {
             fields.push_str(&format!("  union {{{callees} }} callee;\n"));
         }
         self.define_frame(name, frame.holds, &s.before, &format!("\n  {}\n{fields}", s.head));
-        self.heads.push_str(&format!("{}static step {name}(task *, void *);\nstatic const wave_code code${name} = {{{name}, sizeof({name}_frame)}};\n", s.inline));
+        self.item(Part::Data, name, format!("static const wave_code code${name} = {{{name}, sizeof({name}_frame)}};\n"));
         if let Root::Measured(_) = self.root {
             // Its size, and in how many states it can be: about to begin, or waiting at one of its places.
-            self.heads.push_str(&format!("const uint64_t {name}{MEASURE}[2] = {{sizeof({name}_frame), {}}};\n", done.places.len() + 1));
+            self.item(Part::Data, name, format!("const uint64_t {name}{MEASURE}[2] = {{sizeof({name}_frame), {}}};\n", done.places.len() + 1));
         }
         let places: String = done.places.iter().map(|k| format!("case {k}: goto resume${k};\n")).collect();
         let places = if places.is_empty() { places } else { format!("switch (frame->at) {{\n{places}}}\n") };
-        self.functions.push_str(&format!("{}static step {name}(task *t, void *frame_) {{\n{name}_frame *frame = frame_;\nstep s;\n{}{places}{}return {};\n}}\n", s.inline, s.top, done.code, s.ends));
+        self.function(name, &format!("{}static step {name}(task *t, void *frame_)", s.inline), &format!("{name}_frame *frame = frame_;\nstep s;\n{}{places}{}return {};\n", s.top, done.code, s.ends));
         self.declared = declared;
     }
 
     /// Defines the frame of what is called `name`, and the room in which one is lent. Pointers to both may come before.
     pub(super) fn define_frame(&mut self, name: &str, holds: Vec<String>, before: &str, fields: &str) {
-        self.forward.push_str(&format!("typedef struct {name}_frame {name}_frame;\ntypedef struct {name}_room {name}_room;\n"));
-        self.frames.push((name.into(), holds, format!("{before}struct {name}_frame {{{fields}}};\nstruct {name}_room {{ wave_box box; {name}_frame frame; }};\n")));
-    }
-
-    /// Every frame, after those that are part of it. The checker keeps a frame from being part of itself.
-    pub(super) fn all_frames(&self) -> String {
-        fn add<'f>(all: &'f [(String, Vec<String>, String)], name: &str, done: &mut HashSet<&'f str>, out: &mut String) {
-            let Some((name, holds, text)) = all.iter().find(|f| f.0 == name) else { return };
-            if done.insert(name) {
-                holds.iter().for_each(|h| add(all, h, done, out));
-                out.push_str(text);
-            }
-        }
-        let (mut done, mut out) = (HashSet::new(), String::new());
-        self.frames.iter().for_each(|f| add(&self.frames, &f.0, &mut done, &mut out));
-        out
+        self.item(Part::Types, name, format!("typedef struct {name}_frame {name}_frame;\ntypedef struct {name}_room {name}_room;\n"));
+        let text = format!("{before}struct {name}_frame {{{fields}}};\nstruct {name}_room {{ wave_box box; {name}_frame frame; }};\n");
+        self.items.push(Item { part: Part::Frames, name: name.into(), text, after: Some(holds) });
     }
 }
 

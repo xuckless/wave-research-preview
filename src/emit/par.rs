@@ -33,7 +33,7 @@ impl<'a> Emit<'a> {
         let env = format!("struct {name}_env");
         let frame = format!("{name}_frame");
         let body = format!("while (hands--) {{\n{frame} *{name}_here = wave_spawn(t, n, {name}, {at});\n{name}_here->at = 0; {name}_here->env = *(const {env} *)env;\n}}\n");
-        self.function(&format!("static void {name}_hire(task *t, nursery *n, const void *env, int hands)"), &body);
+        self.function(name, &format!("static void {name}_hire(task *t, nursery *n, const void *env, int hands)"), &body);
         let here = self.room("shared", &env);
         // It is defined with the frame of the task.
         self.part_of_home(name);
@@ -50,13 +50,13 @@ impl<'a> Emit<'a> {
         if self.state.dead {
             return;
         }
-        let (name, sig) = (self.name("item"), Signature { waits: false, ..Signature::of_type(&f) });
+        let (name, sig) = (self.part_name("item"), Signature { waits: false, ..Signature::of_type(&f) });
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let (list, code, Body { captures: used, .. }) = self.within(&sig, captures, params, body, true, |_| {});
         let env = self.env(&name, used);
         let first = env.as_ref().map_or("(void)env_;\n", |e| &e.1);
-        self.function(&format!("static inline {ret} {name}(void *env_, {}{list})", self.context()), &format!("{first}{ret} ret;\n{code}return ret;\n"));
+        self.function(&name, &format!("static inline {ret} {name}(void *env_, {}{list})", self.context()), &format!("{first}{ret} ret;\n{code}return ret;\n"));
 
         let mut given = String::new();
         for ((mode, ty), place) in f.params.iter().zip(&over.places) {
@@ -86,9 +86,10 @@ impl<'a> Emit<'a> {
         };
         let mut find = over.gap.map_or(String::new(), |g| format!("if ({g}) continue;\n"));
         find.extend(over.piece.map(|(c, v)| format!("{c} piece = {v};\n")));
-        let mark = mark(seq.at);
+        let mark = self.marked(mark(seq.at));
         let from = format!("{} over = *({} *)loop->over;\n", over.c, over.c);
         self.function(
+            &name,
             &format!("static void {name}_run(wave_items *loop, int64_t i, int64_t to)"),
             &format!("{start}{mine}{from}{mark} for (; i < to; i++) {{\n{}{round}\n{mark}\n}}\n", find),
         );
@@ -178,7 +179,7 @@ impl<'a> Emit<'a> {
         }));
         let gap = over.gap.map_or(String::new(), |g| format!("if ({g}) continue;\n"));
         let draw = format!("if (t->scope->cancelled || ({i} = __atomic_fetch_add(&{next}.f_value, 1, __ATOMIC_SEQ_CST)) >= {count}) break;\n");
-        self.looped(mark(seq.at), "for (;;) ", format!("{draw}{gap}{code}"));
+        self.looped(self.marked(mark(seq.at)), "for (;;) ", format!("{draw}{gap}{code}"));
         if let Some((name, owner)) = self.shared.as_ref().and_then(|s| s.loop_of.clone()) {
             let l = self.reach(self.bodies.len() - 1, owner, &name, "wave_across");
             self.line(format!("wave_none_left(t, &{l});"));
