@@ -1761,6 +1761,20 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 - **Memory in the items.** `experiments/par/memory.wave` builds and drops trees of 8,191 boxes: 11 ms on one thread, 4.4 on four and 2.1 on ten. With the `malloc` of macOS it takes 27, 9.5 and 8.5. Lists of eight short texts take 25, 7.5 and 4.8 ms, and with `malloc` 43, 12 and 8.7. A trial too.
 - **Sharing out the items.** `experiments/par/schedule.c` compares one item at a time, runs that grow, an even split, and an even split with stealing. Runs were at or near the best on every load but one: 200 loops over a thousand small items took 11.3 ms on ten threads, and 8.4 with the even split. The even split and stealing took up to seven times as long where the costly items stand at the end.
 
+### A search tool
+
+`examples/search.wave` against `experiments/search/search.c`, which takes the same steps, and `rg` 15.2. Milliseconds on Fedora 44 with an i7-14700F, least of three rounds, 1 / 4 / 8 / 28 threads.
+
+| Search | Wave | C | `rg` |
+|---|---|---|---|
+| 13,990 small files, in memory | 55 / 21 / 17 / 22 | 47 / 18 / 13 / 12 | 41 / 16 / 13 / 12 |
+| The same, contents on disk | 119 / 48 / 37 / 35 | 315 / 100 / 61 / 29 | 303 / 93 / 52 / 24 |
+| One file of 222 MB, in memory | 102 / 48 / 39 / 35 | 154 / 59 / 45 / 39 | 27 / 27 / 27 / 28 |
+
+- **Small files in memory** are the weak spot. Wave takes 17 to 31% longer than C up to 8 threads, and on 28 it gets slower than on 8. Why is not known yet.
+- **From the disk** the first columns are no fair race: the helper threads read up to 64 files at once, however many threads search. With all threads C and `rg` are ahead.
+- **One large file:** `rg` looks for a rare byte with vector code made by hand, and needs one thread.
+
 ## Roadmap
 
 There is one language, built in order. Every version is the same language with more of it switched on, and each one ends with a real program that could not be written before.
