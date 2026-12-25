@@ -25,6 +25,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__GLIBC__) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+#define WAVE_SWITCHES_STACK
+#include <ucontext.h>
+#endif
 
 typedef __int128 big;
 typedef unsigned __int128 ubig;
@@ -1264,12 +1268,21 @@ static int wave_main(const char *file, int count, char **args, int (*run)(int, c
   uint8_t *stack = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
   if (stack == MAP_FAILED || mprotect(stack, GUARD, PROT_NONE)) wave_trap(0, "no room for a stack");
   wave_stack_end = stack + GUARD;
+  wave_start.count = count, wave_start.args = args, wave_start.run = run;
+#ifdef WAVE_SWITCHES_STACK
+  // Once there was a second thread, glibc locks its heap for many calls of `malloc` and `free`, which doubles their time.
+  static ucontext_t here, there;
+  bool failed = getcontext(&there);
+  there.uc_stack = (stack_t){.ss_sp = stack + GUARD, .ss_size = size - GUARD}, there.uc_link = &here;
+  makecontext(&there, (void (*)(void))wave_thread, 1, 0);
+  if (failed || swapcontext(&here, &there)) wave_trap(0, "the program could not start");
+#else
   pthread_t thread;
   pthread_attr_t how;
   pthread_attr_init(&how);
   pthread_attr_setstack(&how, stack + GUARD, size - GUARD);
-  wave_start.count = count, wave_start.args = args, wave_start.run = run;
   if (pthread_create(&thread, &how, wave_thread, 0) || pthread_join(thread, 0)) wave_trap(0, "the program could not start");
+#endif
   wave_forget_files();
   string_drop(&wave_printed);
   fflush(stdout);
