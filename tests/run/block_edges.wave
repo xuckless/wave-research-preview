@@ -1,0 +1,58 @@
+// Sums and differences of whole lists, which run as vector code that looks once per block whether one was too large. `main`
+// has one of them step over the edge of its type, far behind the first block.
+import term
+
+fn add[t: number](c: mut slice[t], a: slice[t], b: slice[t]) needs {} { for i in 0..len(c) { c[i] = a[i] + b[i] } }
+fn take[t: number](c: mut slice[t], a: slice[t], b: slice[t]) needs {} { for i in 0..len(c) { c[i] = a[i] - b[i] } }
+
+fn with_one[t: number](x: t, at: i64) -> vec[t] needs { alloc } {
+    let zero = x - x
+    var v = vec.new[t]()
+    for i in 0..3000 { push(mut v, if i == at { copy x } else { copy zero }) }
+    v
+}
+
+fn both[t: number](op: string, x: t, y: t) -> t needs { alloc } {
+    var c = with_one[t](x, 0)
+    let a = with_one[t](x, 1500)
+    let b = with_one[t](y, 1500)
+    if op == "+" { add[t](mut c, a, b) } else { take[t](mut c, a, b) }
+    copy c[1500]
+}
+
+/// Everything next to the edge that is still inside.
+fn fits[t: number + show](lo: t, hi: t, one: t) -> string needs { alloc } {
+    let zero = lo - lo
+    "{both[t]("+", hi - one, one)} {both[t]("+", lo, hi)} {both[t]("+", lo, zero)} {both[t]("-", lo + one, one)} {both[t]("-", hi, hi)} {both[t]("-", lo, lo)}"
+}
+
+test "up to the edge" {
+    assert fits[i8](i8(-128), 127, 1) == "127 -1 -128 -128 0 0"
+    assert fits[i16](i16(-32768), 32767, 1) == "32767 -1 -32768 -32768 0 0"
+    assert fits[i32](i32(-2147483648), 2147483647, 1) == "2147483647 -1 -2147483648 -2147483648 0 0"
+    assert fits[i64](i64(-9223372036854775808), 9223372036854775807, 1) == "9223372036854775807 -1 -9223372036854775808 -9223372036854775808 0 0"
+    assert fits[u8](u8(0), 255, 1) == "255 255 0 0 0 0"
+    assert fits[u16](u16(0), 65535, 1) == "65535 65535 0 0 0 0"
+    assert fits[u32](u32(0), 4294967295, 1) == "4294967295 4294967295 0 0 0 0"
+    assert fits[u64](u64(0), 18446744073709551615, 1) == "18446744073709551615 18446744073709551615 0 0 0 0"
+}
+
+/// One step too far. The last two are too far only below zero.
+fn step[t: number + show](how: string, lo: t, hi: t, one: t) -> string needs { alloc } {
+    if how == "up" { return "{both[t]("+", hi, one)}" }
+    if how == "down" { return "{both[t]("-", lo, one)}" }
+    if how == "low" { return "{both[t]("+", lo, lo)}" }
+    "{both[t]("-", hi, lo)}"
+}
+
+fn main(args: vec[string]) needs { alloc, io.term } {
+    let how = copy args[2]
+    if args[1] == "i8" { term.print(step[i8](how, i8(-128), 127, 1)) }
+    if args[1] == "i16" { term.print(step[i16](how, i16(-32768), 32767, 1)) }
+    if args[1] == "i32" { term.print(step[i32](how, i32(-2147483648), 2147483647, 1)) }
+    if args[1] == "i64" { term.print(step[i64](how, i64(-9223372036854775808), 9223372036854775807, 1)) }
+    if args[1] == "u8" { term.print(step[u8](how, u8(0), 255, 1)) }
+    if args[1] == "u16" { term.print(step[u16](how, u16(0), 65535, 1)) }
+    if args[1] == "u32" { term.print(step[u32](how, u32(0), 4294967295, 1)) }
+    if args[1] == "u64" { term.print(step[u64](how, u64(0), 18446744073709551615, 1)) }
+}

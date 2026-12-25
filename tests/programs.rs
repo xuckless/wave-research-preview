@@ -782,6 +782,20 @@ fn what_passes_to_c_and_back_is_checked() {
     });
 }
 
+/// A block of vector code finds the one sum or difference that is too large, for each type and on both sides.
+#[test]
+fn a_step_over_the_edge_stops_a_block() {
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("block_edges-shipped");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/run/block_edges")).arg("-o").arg(&program));
+    assert!(ok, "{text}");
+    let runs: Vec<(&str, &str)> = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"].into_iter().flat_map(|of| ["up", "down", "low", "across"].map(|how| (of, how))).collect();
+    all_of(&runs, |(of, how)| {
+        let out = Command::new(&program).args([of, how]).output().unwrap();
+        let fits = of.starts_with('u') && ["low", "across"].contains(how);
+        (out.status.code() != Some(if fits { 0 } else { 101 })).then(|| format!("{of} {how}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    });
+}
+
 /// An interpreter has no C to call, and says so.
 #[test]
 fn only_compiled_programs_call_c() {
