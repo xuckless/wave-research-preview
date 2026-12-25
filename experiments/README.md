@@ -12,6 +12,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `proofs/Hook.lean` | A callback that C keeps never touches freed or shared state |
 | `experiments/` | Benchmarks, two random-program checkers, the Go effect measurement and the Dafny runs; output in `experiments/out/` |
 | `experiments/perf/` | Ten kernels as plain, checked and block-checked C, the same in Rust, and a test that block checks trap when they should |
+| `experiments/backend/` | Five kernels compiled by `wave build`, against the same in C, and the limits of the block sum with each of them set wrong; output in `run.out` |
 | `experiments/ccall/` | Cost of calling C directly and through cgo, and a wrong binding that Clang rejects |
 | `experiments/atomics.c`, `experiments/twolibs/` | Cost of atomics; two Wave libraries in one process |
 | `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |

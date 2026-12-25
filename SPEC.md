@@ -63,8 +63,8 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Isolate transfer and `lock` guards are sound | Argued | No model yet |
 | `needs` on private functions shows effects that public clauses miss | Measured on Go code | 19% to 69% of planted effects, across ten programs, depending on how dynamic calls are resolved (`experiments/effhide`) |
 | A solver discharges most index, range and call obligations | Measured on Dafny | 654 programs with their hints removed: 92.5% of index checks, 97.6% of preconditions, 78.5% of postconditions (`experiments/dafny_rates.py`) |
-| Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorem `block_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
-| Speed close to C is reachable | Measured on hand-written C, not on compiler output | See Performance. `experiments/perf/kernels.c`, Apple M2 Pro |
+| Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorems `block_ok` and `sizes_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
+| Speed close to C is reachable | Measured on compiler output for five kernels, and on hand-written C for ten | See Performance. `experiments/backend/run.out` and `experiments/perf/kernels.c`, Apple M2 Pro |
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
 | Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
@@ -1270,9 +1270,9 @@ The aim is the C++ one: a feature you do not use costs nothing, and one you use 
 Source code names no vector instructions. The compiler shapes loops so that Clang can vectorise them.
 
 - **Blocks.** A loop runs in blocks of up to 1,024 iterations. The stop flag is polled between blocks, and overflow is checked once per block where the delay rule allows it.
-- **Bounds.** One check covers the whole index range before the loop. If it fails, the loop runs with a check on every access, so the trap is the same.
+- **Bounds.** One check covers the whole index range before the loop. If it fails, the loop runs with a check on every access, so the trap is the same. A variable that starts at zero or more and only goes up is known never to be negative, so `while i < len(v)` alone proves `v[i]`.
 - **No aliasing tests.** `restrict` tells Clang that a mutable slice overlaps nothing.
-- **Reported.** `facts` gives each loop's vector width, or the reason it has none, taken from Clang's own remarks. An edit that loses vectorisation is therefore visible.
+- **Reported.** `facts` gives each loop's vector width, or the reason it has none, taken from Clang's own remarks. A sum of `i64` on ARM64 is the exception: the runtime uses an instruction that Clang never picks, and `facts` gives the width of the version for other chips. An edit that loses vectorisation is therefore visible.
 
 | Target | Default | Width |
 |---|---|---|
@@ -1306,7 +1306,7 @@ Each rule maps to one stable family: E01 types and lookup, E02 modes and moves, 
 
 ## Performance
 
-No compiler exists, so these are projections. Each kernel was written by hand in the C the compiler should emit. "Every operation" is the simplest correct output. "Per block" is what the vector rules above aim for.
+These are projections, made before there was a compiler; what it reaches is below. Each kernel was written by hand in the C the compiler should emit. "Every operation" is the simplest correct output. "Per block" is what the vector rules above aim for.
 
 | Kernel, ms | Plain C, no checks | Every operation | Per block | Rust release |
 |---|---|---|---|---|
@@ -1322,6 +1322,19 @@ No compiler exists, so these are projections. Each kernel was written by hand in
 | Build and walk trees | 14.4 | 3.6 | 3.6 | 16.5 |
 
 Best of 11 runs on one Apple M2 Pro. Rust release builds do not check overflow.
+
+What `wave build` makes, against the same algorithm in unchecked C with the same Clang flags, on the same chip (`experiments/backend`, median of nine). "Alone" leaves out making the numbers or the text.
+
+| Kernel | Wave / C | Alone |
+|---|---|---|
+| Sum of 1M `i64`, as a loop or `sum` | 1.01, 0.99 | 1.00, 0.99 |
+| Dot product of 1M `f64`, as a loop | 1.01 | 1.00 |
+| Merge sort of 1M `i64` | 1.02 | 1.01 |
+| Counting 1M words in a map | 0.88 | 0.99 |
+| A calculator: tokens, tree, value | 1.02 | 1.02 |
+
+- **Short sums cost more.** With the numbers in the first cache, C adds as fast as the chip can and the check has nowhere to hide: 1.06× for 10,000 numbers, 1.2× for 1,000 and 1.5× for 300.
+- **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip. x86-64 is not measured.
 
 - **Branching code** should run 10 to 20% slower than unchecked C.
 - **Simple integer loops** should run about 2× slower than unchecked C with block checks, and 5 to 11× slower without them. Block checks are therefore part of the first release backend, not a later optimisation.
