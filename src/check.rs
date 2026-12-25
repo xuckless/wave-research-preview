@@ -243,7 +243,7 @@ fn awaited(e: &Expr) -> (Wait, &Expr) {
 /// The functions of a program with their numbers, by name.
 type Named<'a> = HashMap<&'a str, Vec<(usize, &'a Func)>>;
 
-fn named(p: &Program) -> Named<'_> {
+fn by_name(p: &Program) -> Named<'_> {
     let mut fns = Named::new();
     p.fns.iter().enumerate().for_each(|(i, f)| fns.entry(&f.name).or_default().push((i, f)));
     fns
@@ -282,7 +282,7 @@ fn inside(fns: &Named, e: &Ex, out: &mut Vec<(usize, Span)>) {
 
 /// Calls that would put a function's frame inside itself.
 fn endless_frames(p: &Program) -> Vec<(usize, Span)> {
-    let fns = named(p);
+    let fns = by_name(p);
     let holds: Vec<Vec<(usize, Span)>> = p.fns.iter().map(|f| {
         let (mut parts, mut out) = (Vec::new(), Vec::new());
         f.body.parts(&mut parts);
@@ -323,7 +323,7 @@ fn openings<'a>(fns: &Named, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir:
 
 /// Blocks that wait on top of a chain of open functions that has no end.
 fn endless_openings(p: &Program) -> Vec<(usize, Span)> {
-    let fns = named(p);
+    let fns = by_name(p);
     let all: Vec<_> = p.fns.iter().map(|f| openings(&fns, &f.body)).chain(p.tests.iter().map(|t| openings(&fns, &t.3))).collect();
     let calls: Vec<Vec<(usize, Span)>> = all.iter().take(p.fns.len()).map(|o| o.iter().map(|o| (o.0, o.1)).collect()).collect();
     let endless = |from: usize| {
@@ -497,6 +497,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     p.proc = proc;
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
+    p.keep(|_| true);
     (p, cx.diags)
 }
 

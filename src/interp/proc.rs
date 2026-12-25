@@ -336,7 +336,7 @@ impl Interp<'_> {
                     Value::List(all) | Value::Buf(all, _) => all.into_iter().map(|s| Value::Str(self.text_of(s))).collect(),
                     _ => unreachable!("a list"),
                 };
-                let parts = vec![Value::Str(program), Value::List(all), library::option(None), Value::Bool(false), Value::Map(Map::default()), Value::List(vec![]), pipe(), pipe(), Value::Int(64 << 20, int_kind("i64"))];
+                let parts = vec![Value::Str(program), Value::List(all), library::option(None), Value::Bool(false), Value::Map(Box::default()), Value::List(vec![]), pipe(), pipe(), Value::Int(64 << 20, int_kind("i64"))];
                 Ok(Ok(Value::Struct("proc.command".into(), parts)))
             }
             "pretend" => {

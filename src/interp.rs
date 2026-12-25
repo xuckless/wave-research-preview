@@ -55,12 +55,12 @@ pub enum Value {
     Variant(Rc<str>, usize, Vec<Value>),
     /// An error that does not know the name of its type, such as an id, with that name. Any of several types may be there.
     OneOf(Rc<str>, Box<Value>),
-    Map(Map),
+    Map(Box<Map>),
     Pool(Vec<(u32, Option<Value>)>),
     Range(i128, i128, usize),
     Ref(Place),
     /// Two elements lent at once.
-    Two(Place, Place),
+    Two(Box<(Place, Place)>),
     /// A reference that turned out absent.
     Nothing,
     Fn(String),
@@ -190,7 +190,6 @@ struct Resume {
 pub struct Interp<'a> {
     w: &'a World,
     p: &'a Program,
-    fns: HashMap<(&'a str, &'a str), &'a Func>,
     slots: Stack,
     base: usize,
     calls: Vec<&'a str>,
@@ -226,6 +225,7 @@ pub struct Interp<'a> {
 }
 
 const MAX_CALLS: usize = 10_000;
+const NO_VALUE: &str = "internal error: a byte of a text was asked for as a value";
 /// Enough for any example, and a stop for one that never ends.
 const CHECK_STEPS: u64 = 50_000_000;
 /// The same for memory, in MiB. `check` runs code that nobody asked it to, with inputs that nobody chose.
@@ -235,19 +235,23 @@ const FRAMES: usize = 1 << 30;
 
 impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
-        let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
         let (steps_left, most) = if matches!(files, Files::Real) { (u64::MAX, isize::MAX) } else { (CHECK_STEPS, held() + (memory() << 20)) };
-        Interp { fns, steps_left: steps_left.into(), most, files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
+        Interp { steps_left: steps_left.into(), most, files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
     }
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: HashMap::new(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: HashMap::new(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
+    }
+
+    /// One that the checker saw.
+    fn fun(&self, module: &str, name: &str) -> &'a Func {
+        self.p.find(module, name).expect("internal error: a function that is not there was called")
     }
 
     /// Runs `main` and returns the exit code.
     pub fn main(&mut self, args: Vec<String>) -> Result<u8, Box<Trap>> {
-        let f = self.fns[&("", "main")];
+        let f = self.fun("", "main");
         let args = match f.sig.params.len() {
             0 => vec![],
             _ => vec![Value::List(args.into_iter().map(Value::Str).collect())],
@@ -357,15 +361,24 @@ impl<'a> Interp<'a> {
 
     /// What is there, with text and lists seen as such however they are stored.
     fn look(&self, p: &Place) -> Look<'_> {
-        match self.follow(p) {
-            Look::Value(Value::Ref(p)) => self.look(p),
-            Look::Value(Value::Str(s)) => Look::Text(s),
-            Look::Value(Value::List(v) | Value::Buf(v, _)) => Look::List(v),
-            other => other,
+        self.look_for(p).expect(NO_VALUE)
+    }
+
+    /// The same, or `None` for a byte of a text.
+    fn look_for(&self, p: &Place) -> Option<Look<'_>> {
+        match self.there(p)? {
+            Look::Value(Value::Ref(p)) => self.look_for(p),
+            Look::Value(v) => Some(plain(v)),
+            other => Some(other),
         }
     }
 
     fn follow(&self, p: &Place) -> Look<'_> {
+        self.there(p).expect(NO_VALUE)
+    }
+
+    /// What is at the end of a path, unless that is a byte of a text, which is stored as no value of its own.
+    fn there(&self, p: &Place) -> Option<Look<'_>> {
         let mut now = match &self.slots[p.slot] {
             Some(v) => Look::Value(v),
             None => panic!("internal error: slot {} was moved, and the checker let it be read", p.slot),
@@ -386,10 +399,11 @@ impl<'a> Interp<'a> {
                 (Look::Bytes(s), Step::Slice(a, b)) => Look::Bytes(&s[a..b]),
                 (Look::Value(Value::Map(m)), Step::Key(i)) => Look::Value(&m.entries[i].as_ref().unwrap().0),
                 (Look::Value(Value::Map(m)), Step::Entry(i)) => Look::Value(&m.entries[i].as_ref().unwrap().1),
+                (Look::Value(Value::Str(_)) | Look::Text(_) | Look::Bytes(_), Step::Element(_)) => return None,
                 _ => panic!("internal error: a path that does not fit its value"),
             };
         }
-        now
+        Some(now)
     }
 
     /// Follows a reference kept in a local, so that every path starts at the owner.
@@ -578,16 +592,41 @@ impl<'a> Interp<'a> {
         Ok(self.keep(v))
     }
 
-    fn read(&self, p: Place, ty: &Ty) -> Value {
-        // A character of a string is not stored as a value of its own.
-        if let Some((Step::Element(i), before)) = p.steps.split_last() {
-            match self.look(&Place { slot: p.slot, steps: before.to_vec() }) {
-                Look::Text(s) => return byte_value(s.as_bytes()[*i]),
-                Look::Bytes(s) => return byte_value(s[*i]),
-                Look::Value(_) | Look::List(_) => {}
-            }
+    /// What is in a variable or in fields of one, without a path to it. Most of what runs only looks at a number there.
+    fn glance(&self, e: &Ex) -> Option<Look<'_>> {
+        let v = match &e.kind {
+            ExKind::Local(i) => self.slots[self.base + i].as_ref()?,
+            ExKind::Field(b, i) => match self.glance(b)? {
+                Look::Value(Value::Struct(_, vs) | Value::Variant(_, _, vs)) => &vs[*i],
+                Look::Value(_) | Look::Text(_) | Look::Bytes(_) | Look::List(_) => return None,
+            },
+            _ => return None,
+        };
+        if let Value::Ref(p) = v { self.look_for(p) } else { Some(plain(v)) }
+    }
+
+    /// The same for a number in a list or text, if it has an element there.
+    fn glance_at(&self, base: &Ex, key: &Value) -> Option<Value> {
+        let Value::Int(i, _) = *key else { return None };
+        let i = usize::try_from(i).ok()?;
+        match self.glance(base)? {
+            Look::Text(s) => s.as_bytes().get(i).map(|b| byte_value(*b)),
+            Look::Bytes(s) => s.get(i).map(|b| byte_value(*b)),
+            Look::List(vs) => small(Look::Value(vs.get(i)?)),
+            Look::Value(_) => None,
         }
-        match self.look(&p) {
+    }
+
+    fn read(&self, p: Place, ty: &Ty) -> Value {
+        let Some(there) = self.look_for(&p) else {
+            let Some((Step::Element(i), before)) = p.steps.split_last() else { unreachable!("a byte is an element") };
+            return byte_value(match self.look(&Place { slot: p.slot, steps: before.to_vec() }) {
+                Look::Text(s) => s.as_bytes()[*i],
+                Look::Bytes(s) => s[*i],
+                Look::Value(_) | Look::List(_) => unreachable!("bytes are in a text"),
+            });
+        };
+        match there {
             Look::Value(v @ (Value::Struct(..) | Value::Variant(..) | Value::OneOf(..))) if self.w.class(ty) == Class::Copy => v.clone(),
             Look::Value(Value::Struct(..) | Value::Variant(..) | Value::OneOf(..) | Value::Map(_) | Value::Pool(_) | Value::End(_)) => Value::Ref(p),
             Look::Text(_) | Look::Bytes(_) | Look::List(_) => Value::Ref(p),
@@ -600,7 +639,7 @@ impl<'a> Interp<'a> {
     /// A small value that a call lends is read at once, before anything can change it.
     fn eval(&mut self, e: &Ex) -> Run<Value> {
         let v = self.reach(e)?;
-        let read = matches!(e.kind, ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..)) && self.w.class(&e.ty) == Class::Copy;
+        let read = matches!(v, Value::Ref(_)) && matches!(e.kind, ExKind::Call { .. } | ExKind::Try(_) | ExKind::CatchBlock(..)) && self.w.class(&e.ty) == Class::Copy;
         Ok(if read { self.own(v) } else { v })
     }
 
@@ -624,10 +663,24 @@ impl<'a> Interp<'a> {
                 }
                 Value::Str(out)
             }
-            ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..) => {
-                let p = self.lent(e)?;
-                self.read(p, &e.ty)
+            ExKind::Index(b, k) if self.glance(b).is_some() => {
+                let k = self.eval(k)?;
+                let k = self.own(k);
+                match self.glance_at(b, &k) {
+                    Some(v) => v,
+                    None => {
+                        let p = self.resolve(e, &mut vec![k].into_iter())?;
+                        self.read(p, &e.ty)
+                    }
+                }
             }
+            ExKind::Local(_) | ExKind::Field(..) | ExKind::Index(..) => match self.glance(e).and_then(small) {
+                Some(v) => v,
+                None => {
+                    let p = self.lent(e)?;
+                    self.read(p, &e.ty)
+                }
+            },
             ExKind::Const(name) => self.constant(name)?,
             ExKind::FnName(n) => Value::Fn(n.clone()),
             ExKind::Range(a, b) => match (self.number(a)?, self.number(b)?) {
@@ -905,7 +958,7 @@ impl<'a> Interp<'a> {
         match self.reach(e)? {
             Value::Nothing if has_else => Ok(None),
             Value::Nothing => self.trap(e.at, "`pair` was given the same element twice".into()),
-            Value::Two(a, b) => Ok(Some(vec![a, b])),
+            Value::Two(both) => Ok(Some(vec![both.0, both.1])),
             v => Ok(Some(vec![self.keep(v)])),
         }
     }
@@ -1159,7 +1212,7 @@ impl<'a> Interp<'a> {
         }
         let (Ty::Named(name, args), false) = (ty, self.w.shown(ty).is_empty()) else { return Ok(self.show(&Value::Ref(p))) };
         if self.w.shows_itself(ty) {
-            let f: &'a Func = self.fns[&(impl_module("show", name).as_str(), "show")];
+            let f: &'a Func = self.fun(&impl_module("show", name), "show");
             let types = impl_types(&self.w.interfaces["show"][0], std::slice::from_ref(ty), &f.sig).unwrap_or_default();
             let out = self.keep(Value::Str(String::new()));
             let x = self.read(p, ty);
@@ -1231,7 +1284,7 @@ impl<'a> Interp<'a> {
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
                 Value::OneOf(_, v) => self.show(v),
-                Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+                Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(_)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
@@ -1477,7 +1530,7 @@ impl<'a> Interp<'a> {
         let mut early: Vec<(Vec<Value>, Option<Value>)> = Vec::new();
         for (mode, a) in args {
             let mut keys = vec![];
-            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || !self.copied(&a.ty));
+            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || self.glance(a).and_then(small).is_none() && !self.copied(&a.ty));
             early.push(if waits {
                 self.keys(a, &mut keys)?;
                 (keys, None)
@@ -1493,7 +1546,7 @@ impl<'a> Interp<'a> {
         let mut values = Vec::new();
         for ((keys, v), (mode, a)) in early.into_iter().zip(args) {
             values.push(match v {
-                Some(v @ (Value::Closure(..) | Value::Fn(_) | Value::Ref(_))) => v,
+                Some(v @ (Value::Closure(..) | Value::Fn(_) | Value::Ref(_) | Value::Int(..) | Value::Float(..) | Value::Bool(_))) => v,
                 Some(v) if *mode == Mode::Move => v,
                 Some(v) if self.copied(&a.ty) => v,
                 Some(v) => Value::Ref(self.keep(v)),
@@ -1517,7 +1570,7 @@ impl<'a> Interp<'a> {
         let opens = resume.is_some();
         self.resumes.extend(resume);
         let out = match callee {
-            Callee::Fn(module, name, _) => match self.fns.get(&(module.as_str(), name.as_str())) {
+            Callee::Fn(module, name, _) => match self.p.find(module, name) {
                 Some(f) => self.enter(f, self.given(e), values),
                 None => {
                     let contracts = self.contracts;
@@ -1536,7 +1589,7 @@ impl<'a> Interp<'a> {
                     Some(Ty::Named(own, _)) if own != "dyn" => *own == i.1,
                     _ => self.may_be(&this, &i.1),
                 });
-                let fns: Vec<&'a Func> = owners.map(|i| self.fns[&(impl_module(interface, &i.1).as_str(), name.as_str())]).collect();
+                let fns: Vec<&'a Func> = owners.map(|i| self.fun(&impl_module(interface, &i.1), name)).collect();
                 match fns[..] {
                     // What is inside a `dyn` has forgotten its type.
                     [f] => self.enter(f, impl_types(sig, &given, &f.sig).unwrap_or_default(), values),
@@ -1581,14 +1634,17 @@ impl<'a> Interp<'a> {
             Value::Numbers(_) => name == "rand.repeatable",
             Value::End(end) => end.name() == name,
             Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),
-            Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,
+            Value::Range(..) | Value::Ref(_) | Value::Two(_) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,
         }
     }
 
     /// Calls a function held in a value.
     fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
         let (base, closure, moved) = match f {
-            Value::Fn(name) => return self.enter(self.fns[&apart(&name)], vec![], args),
+            Value::Fn(name) => return {
+                let (module, name) = apart(name);
+                self.enter(self.fun(module, name), vec![], args)
+            },
             Value::Closure(base, closure, moved) => (*base, *closure, moved.clone()),
             _ => unreachable!("only functions are called"),
         };
@@ -1834,7 +1890,7 @@ fn weight(v: &Value) -> usize {
         Value::Map(m) => m.entries.len() + m.entries.iter().flatten().map(|(k, v)| weight(k) + weight(v)).sum::<usize>(),
         Value::Pool(vs) => vs.len() + vs.iter().filter_map(|s| s.1.as_ref()).map(weight).sum::<usize>(),
         Value::Unit | Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) => 0,
-        Value::Atomic(_) | Value::Numbers(_) | Value::End(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) => 0,
+        Value::Atomic(_) | Value::Numbers(_) | Value::End(_) | Value::Range(..) | Value::Ref(_) | Value::Two(_) | Value::Nothing | Value::Fn(_) => 0,
     }
 }
 
@@ -1855,6 +1911,11 @@ fn plain(v: &Value) -> Look<'_> {
         Value::List(v) | Value::Buf(v, _) => Look::List(v),
         v => Look::Value(v),
     }
+}
+
+/// A value that is copied wherever it is read.
+fn small(there: Look) -> Option<Value> {
+    if let Look::Value(v @ (Value::Int(..) | Value::Float(..) | Value::Bool(_))) = there { Some(v.clone()) } else { None }
 }
 
 fn byte_value(b: u8) -> Value {
