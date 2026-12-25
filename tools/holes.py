@@ -7,18 +7,21 @@ The interpreter stops with "internal error" when it meets a reference that the c
 program also watches itself: what is lent to be read is compared with a copy taken when it was bound, each linear value
 is counted in and out, and so is each `access fn` that was opened. A false assertion is therefore a hole in the checker.
 
-Every fourth program has nurseries. Nothing runs those yet, so `tasks.py` plays through the ones that pass every check.
+Every fourth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
+does one more in four, whose tasks say what they do: `turns.py` knows what each seed must print.
 """
 import os, random, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import tasks
+import tasks, turns
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
-JOBS = 4
+JOBS = int(os.environ.get("JOBS", 4))
 # How often a program with tasks is played through.
 RUNS = 200
+# With what seeds a program with tasks runs.
+SEEDS = (0, 1, 2, 3)
 
 LIBRARY = """
 type tok = linear struct { n: i64 }
@@ -493,8 +496,22 @@ STATEMENTS = {
 }
 
 
+def broken(model, path):
+    """What is wrong with a run of a program with tasks, if anything is."""
+    if isinstance(model, tasks.Program) and (wrong := model.broken(RUNS)):
+        return wrong
+    for seed in SEEDS:
+        ran = subprocess.run([WAVE, "run", "--seed", str(seed), path], capture_output=True, text=True, timeout=60)
+        said, trap = ran.stdout.splitlines(), ran.stderr.partition(": trap: ")[2].split("\n")[0]
+        if ran.returncode not in (0, 101) or "internal error" in ran.stderr or "panicked" in ran.stderr:
+            return f"seed {seed}: {ran.stderr}"
+        if isinstance(model, turns.Program) and (said, trap) != (must := turns.Run(model.body, seed).all()):
+            at = next((i for i, (a, b) in enumerate(zip(said, must[0])) if a != b), min(len(said), len(must[0])))
+            return f"seed {seed}: line {at + 1} is {said[at:at + 1]} and must be {must[0][at:at + 1]}, and it ends with {trap!r} and must with {must[1]!r}"
+
+
 def attempt(seed, folder):
-    model = tasks.Program(seed) if seed % 4 == 3 else None
+    model = {3: tasks.Program, 1: turns.Program}.get(seed % 4, lambda _: None)(seed)
     source = model.text if model else Writer(seed).program()
     path = Path(folder) / f"{seed}.wave"
     path.write_text(source)
@@ -502,8 +519,8 @@ def attempt(seed, folder):
     text = out.stdout + out.stderr
     hole = "internal error" in text or "panicked" in text or "assertion is false" in text
     errors = [l.split(": ", 1)[1].split()[0] for l in text.split("\n") if ": E" in l]
-    passed = bool(model) and errors == ["E0001"]
-    if passed and (wrong := model.broken(RUNS)):
+    passed = bool(model) and out.returncode == 0
+    if passed and (wrong := broken(model, path)):
         hole, text = True, wrong
     if not hole:
         path.unlink()
@@ -529,7 +546,7 @@ def main():
                 if hole:
                     holes.append((s, text))
             seed += 200
-    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks accepted and played through; {len(holes)} holes")
+    print(f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks accepted and played through with {len(SEEDS)} seeds; {len(holes)} holes")
     print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
     for s, text in holes[:5]:
         print(f"--- {folder}/{s}.wave\n{text.strip()[:800]}")

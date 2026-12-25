@@ -1,6 +1,6 @@
 """Random programs with nurseries, and a small model of how they run, for `holes.py`.
 
-Nothing runs tasks yet, so this says by itself what may go wrong. It knows the rules of `SPEC.md` for turns, cancellation
+The interpreter notices only what goes wrong in the turns it takes, so this says by itself what may go wrong. It knows the rules of `SPEC.md` for turns, cancellation
 and cleanup, and none of the rules by which the checker refuses a program. It runs a program many times, with other turns
 and cancelled at other places, and stops at the first of these:
 
@@ -16,14 +16,14 @@ type tok = linear struct { n: i64 }
 type bad = enum { bad }
 
 fn eat(x: move string) needs {} { }
-fn look(x: string) needs {} { }
+fn look(x: string) needs {} { _ = len(x) }
 fn hold(x: string) -> string from x needs {} { x }
 fn hold_mut(x: mut string) -> mut string from x needs {} { mut x }
 fn end(t: move tok) needs {} {
     let tok(n) = move t
     _ = n
 }
-fn look_tok(t: tok) needs {} { }
+fn look_tok(t: tok) needs {} { _ = t.n }
 fn poke(t: mut tok) needs {} { t.n += 1 }
 
 """
@@ -97,7 +97,14 @@ class Program:
         self.lines = []
         self.write(self.body, 1)
         written = ", ".join(f"{x}: {mode}{'string' if kind == 'text' else 'tok'}" for x, kind, mode in self.params)
-        self.text = LIBRARY + f"fn go({written}{', ' if written else ''}b: bool) fails bad | timed_out needs {{ suspend, io.clock, alloc }} {{\n" + "\n".join(self.lines) + "\n}\n"
+        self.text = LIBRARY + f"fn go({written}{', ' if written else ''}b: bool) fails bad | timed_out needs {{ suspend, io.clock, alloc }} {{\n" + "\n".join(self.lines) + "\n}\n" + self.main()
+
+    def main(self):
+        """Calls it on both its paths, with values that are fresh."""
+        makes = [f"        var {x} = {MAKES[kind]}" for x, kind, _ in self.params]
+        args = ", ".join([f"{mode}{x}" for x, _, mode in self.params] + ["i == 0"])
+        ends = [f"        end(move {x})" for x, kind, mode in self.params if kind == "tok" and mode == "mut "]
+        return "\n".join(["\nfn main() needs { suspend, io, alloc } {", "    for i in 0..2 {", *makes, f"        await go({args}) catch e {{ }}", *ends, "    }", "}\n"])
 
     def name(self, stem):
         self.count += 1

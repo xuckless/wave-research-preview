@@ -75,7 +75,7 @@ def main():
         here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
         # A helper that passes its caller's line on is not a place of its own.
         sites += [(f"{f}:{i}", f"{f}:{j}", l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
-    with ThreadPoolExecutor(min(4, os.cpu_count())) as pool:
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         results = list(pool.map(noticed, (there for _, there, _ in sites)))
     missed = [(here, line) for (here, _, line), ok in zip(sites, results) if not ok]
     print(f"{len(sites)} places report an error; {len(missed)} can be switched off unnoticed")

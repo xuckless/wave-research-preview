@@ -4,13 +4,13 @@ freed. Both must print the same and stop the same way.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
-import random, subprocess, sys, tempfile, time
+import os, random, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
-JOBS = 3
+JOBS = int(os.environ.get("JOBS", 3))
 INPUTS = ["0", "1", "2", "3", "7"]
 
 HEAD = """import term

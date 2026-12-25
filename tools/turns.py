@@ -1,0 +1,523 @@
+"""Random programs that say what they do and when, and a model of whose turn it is, for `holes.py`.
+
+The model says exactly what `wave run --seed N` must print: it takes turns, wakes, cancels and cleans up by the rules of
+`SPEC.md`. It was written from those and shares nothing with the interpreter but the numbers that a seed stands for.
+"""
+import random
+
+HEAD = """import channel
+import clock
+import signal
+import term
+
+type oops = enum { one, two, three } derives eq, show
+
+fn send(name: str, tx: sender[i64], d: i64, uses: bool) fails closed needs { suspend, io, par, alloc } {
+    with slot = try await reserve(tx) {
+        term.print("{name} has room")
+        if d != 0 { await clock.sleep(ms(d)) }
+        with_slot(move slot, uses)
+        term.print("{name} sent")
+    }
+}
+
+fn with_slot(slot: move channel.slot[i64], uses: bool) needs { par } { if uses { put(move slot, 7) } else { _ = move slot } }
+
+"""
+ERRORS = ["one", "two", "three"]
+TIMES = [-1, 0, 1, 1, 2, 2, 3, 5]
+LEAVES = ("fail", "return", "break", "continue")
+
+
+def inside(s):
+    """The blocks directly inside a statement."""
+    return {"loop": s[2:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4]}.get(s[0], ())
+
+
+def fails(block, name=None):
+    """Whether this may end in a failure, or with `name`, whether it starts a task of that nursery that may."""
+    for s in block:
+        if name is None and (s[0] == "fail" or s[0] == "send" and s[5]): return True
+        if s[0] == "nursery" and name is None:
+            if fails(s[4]) if s[4] is not None else can_fail(s): return True
+        elif s[0] == "spawn":
+            if name == s[1] and fails(s[3]) or name and fails(s[3], name): return True
+        elif any(fails(b, name) for b in inside(s)): return True
+    return False
+
+
+def can_fail(s):
+    _, name, within, body, _ = s
+    return within is not None or fails(body) or fails(body, name)
+
+
+class Program:
+    def __init__(self, seed):
+        self.r, self.count = random.Random(seed), 0
+        self.body = self.channels(self.r.randrange(1, 4))
+        seen = [v for s in self.body for v in ([("tx", s[1]), ("rx", s[2])] if s[0] == "chan" else [s])]
+        rest = self.block(seen, 6, [], {"fail", "return"}, 0)
+        # Most of them get stuck somewhere, which a deadline turns into a cancellation.
+        self.body += [("nursery", self.name("n"), 40, rest, [])] if self.r.random() < 0.7 else rest
+        self.lines = []
+        self.write(self.body, 1)
+        fallible = fails(self.body)
+        ends = "    await go() catch e { term.print(\"failed {e}\") }" if fallible else "    await go()"
+        self.text = HEAD + f"fn go(){' fails oops | closed | timed_out' * fallible} needs {{ suspend, io, par, alloc }} {{\n" + "\n".join(self.lines) + "\n}\n\nfn main() needs { suspend, io, par, alloc } {\n" + ends + "\n    term.print(\"end\")\n}\n"
+
+    def name(self, stem):
+        self.count += 1
+        return f"{stem}{self.count}"
+
+    # ---- making one up
+
+    def channels(self, n):
+        return [self.r.choice([("chan", self.name("tx"), self.name("rx"), self.r.randrange(1, 4)), ("signal", self.name("s"))]) for _ in range(n)]
+
+    def block(self, seen, size, open, ways, depth, deferred=False):
+        """`seen` is what may be used, by kind, `open` the nurseries, and `ways` those in which it may be left early."""
+        seen, out, last, own = list(seen), [], [], []  # `own` is what may be moved from here
+        def any_of(kind, at):
+            found = [v[at] for v in seen if v[0] == kind]
+            return self.r.choice(found) if found else None
+        for _ in range(self.r.randrange(1, size + 2)):
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave"],
+                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways))])[0]
+            tx, rx, sig = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1)
+            small = (size + 1) // 2
+            if kind == "say": out.append(("say", self.name("say ")))
+            elif kind == "sleep":
+                # Now and then one that cleanup has no time for.
+                out.append(("sleep", self.r.choice(TIMES) if self.r.random() < (0.9 if deferred else 0.99) else self.r.choice([4999, 5000, 5001])))
+            elif kind == "chan":
+                s = ("chan", self.name("tx"), self.name("rx"), self.r.randrange(1, 4))
+                out.append(s)
+                seen += [("tx", s[1]), ("rx", s[2])]
+                if self.r.random() < 0.5:
+                    drain = ("drain", self.name("drain "), s[2], self.r.choice([None, 0, 1, 2]))
+                    if deferred or self.r.random() < 0.5: last.append(drain)
+                    else: out.append(("defer", False, [drain]))
+                else: own.append(("rx", s[2]))
+                own.append(("tx", s[1]))
+            elif kind == "signal":
+                out.append(("signal", self.name("s")))
+                seen.append(out[-1])
+            elif kind == "copy" and tx:
+                out.append(("copy", self.name("tx"), tx))
+                own.append(("tx", out[-1][1]))
+                seen.append(own[-1])
+            elif kind == "drop" and own:
+                x = own.pop(self.r.randrange(len(own)))
+                seen.remove(x)
+                out.append(("drop", *x))
+            elif kind == "send" and tx: out.append(("send", self.name("send "), tx, self.r.choice([0, 0, 0, 1, 2]), self.r.random() < 0.85, "fail" in ways and self.r.random() < 0.3))
+            elif kind == "offer" and tx: out.append(("offer", self.name("offer "), tx))
+            elif kind == "recv" and rx: out.append(("recv", self.name("recv "), rx))
+            elif kind == "notify" and sig: out.append(("notify", sig))
+            elif kind == "wait" and sig: out.append(("wait", sig))
+            elif kind == "loop" and depth < 4: out.append(("loop", self.r.randrange(1, 4), self.block(seen, small, open, {*ways, "break", "continue"}, depth + 1, deferred)))
+            elif kind == "spin": out.append(("spin", self.r.choice([3, 30, 64, 70])))
+            elif kind == "defer": out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
+            elif kind == "nursery":
+                n = self.name("n")
+                # Its tasks refer only to what is declared outside of it.
+                body = self.block(seen, small + 2, [*open, (n, list(seen))], {*ways, "fail"}, depth + 1, deferred)
+                for _ in range(self.r.randrange(1, 4)): body.insert(self.r.randrange(len(body) + 1) if self.r.random() < 0.3 else 0, self.spawn(n, seen, seen, small + 1, depth))
+                within = self.r.choice(TIMES) if self.r.random() < 0.3 else None
+                s = ("nursery", n, within, body, None)
+                if can_fail(s) and ("fail" not in ways or self.r.random() < 0.7): s = (*s[:4], self.block(seen, 1, open, ways, depth + 2, deferred))
+                out.append(s)
+            elif kind == "spawn":
+                # A deferred statement may not start one outside.
+                n, theirs = self.r.choice(open[-1:] if deferred else open)
+                gives = [x for x in own if self.r.random() < 0.3]
+                own, seen = [x for x in own if x not in gives], [x for x in seen if x not in gives]
+                out.append(self.spawn(n, [x for x in theirs if x not in gives], seen, small + 1, depth, gives))
+            elif kind == "leave":
+                out.append((self.r.choice(sorted(ways)), self.r.choice(ERRORS)))
+                return out if not last else out[:-1] + last
+        return out + last
+
+    def spawn(self, n, theirs, seen, size, depth, gives=()):
+        """A task, which sometimes gets a sender of its own, and all that its parent `gives` away."""
+        takes = [(self.name("tx"), v[1]) for v in seen if v[0] == "tx" and self.r.random() < 0.2]
+        return ("spawn", n, takes, self.block([*theirs, *(("tx", x) for x, _ in takes), *gives], size, [], {"fail", "return"}, depth + 2), gives)
+
+    # ---- writing it down
+
+    def write(self, block, depth):
+        pad = "    " * depth
+        put = lambda text: self.lines.append(pad + text)
+        def braces(head, body, end="}"):
+            put(head + " {"); self.write(body, depth + 1); put(end)
+        for s in block:
+            kind = s[0]
+            if kind == "say": put(f'term.print("{s[1]}")')
+            elif kind == "sleep": put(f"await clock.sleep(ms({s[1]}))")
+            elif kind == "chan": put(f"let channel({s[1]}, {s[2]}) = channel.new[i64]({s[3]})")
+            elif kind == "signal": put(f"let {s[1]} = signal.new()")
+            elif kind == "copy": put(f"let {s[1]} = copy {s[2]}")
+            elif kind == "drop": put(f"_ = move {s[2]}")
+            elif kind == "send":
+                call = f'await send("{s[1]}", {s[2]}, {s[3]}, {str(s[4]).lower()})'
+                put(f"try {call}" if s[5] else f'{call} catch {self.name("e")} {{ term.print("{s[1]} closed") }}')
+            elif kind == "offer": put(f'term.print("{s[1]} {{offer({s[2]}, 8)}}")')
+            elif kind == "recv": put(f'term.print("{s[1]} {{await recv({s[2]})}}")')
+            elif kind == "notify": put(f"notify({s[1]})")
+            elif kind == "wait": put(f"await wait({s[1]})")
+            elif kind == "drain":
+                pause = "" if s[3] is None else f"await clock.sleep(ms({s[3]}))\n{pad}    "
+                x = self.name("x")
+                put(f"await drain(move {s[2]}, fn({x}: move i64) {{\n{pad}    {pause}term.print(\"{s[1]} {{{x}}}\")\n{pad}}})")
+                put(f'term.print("{s[1]} done")')
+            elif kind == "fail": put(f"fail {s[1]}")
+            elif kind in LEAVES: put(kind)
+            elif kind == "loop": braces(f"for {self.name('_i')} in 0..{s[1]}", s[2])
+            elif kind == "spin": 
+                i = self.name("i")
+                put(f'for {i} in 0..{s[1]} {{'); put("    await clock.sleep(ms(0))"); put(f'    if {i} > 55 {{ term.print("spin {{{i}}}") }}'); put("}")
+            elif kind == "defer": braces("errdefer" if s[1] else "defer", s[2])
+            elif kind == "spawn":
+                for x, of in s[2]: put(f"let {x} = copy {of}")
+                takes = ", ".join([f"move {x}" for x, _ in s[2]] + [f"move {x}" for _, x in s[4]])
+                braces(f"spawn({s[1]}, fn{f'[{takes}]' if takes else ''}()", s[3], "})")
+            elif kind == "nursery":
+                _, name, within, body, handler = s
+                head = f"{'try ' if can_fail(s) and handler is None else ''}await nursery {name}{'' if within is None else f' within ms({within})'}"
+                if handler is None: braces(head, body)
+                else:
+                    e = self.name("e")
+                    braces(head, body, f"}} catch {e} {{")
+                    put(f'    term.print("{name} {{{e}}}")'); self.write(handler, depth + 1); put("}")
+
+
+# ---- the model
+
+class Leave(Exception):
+    """`kind` is one of the ways out, or `cancel`."""
+    def __init__(self, kind, error=None):
+        self.kind, self.error = kind, error
+
+
+class Trap(Exception):
+    pass
+
+
+class Draw:
+    """The numbers of a seed."""
+    def __init__(self, seed): self.state = seed
+
+    def below(self, n):
+        self.state = (self.state * 6364136223846793005 + 1442695040888963407) % 2**64
+        return (self.state >> 33) % n
+
+
+class Task:
+    def __init__(self, nursery, around):
+        # `around` lists the nurseries that may cancel it, and None where a shield begins.
+        self.nursery, self.around, self.line, self.given, self.ended, self.own = nursery, around, None, None, False, len(around)
+
+
+class Nursery:
+    def __init__(self, owner): self.owner, self.live, self.error, self.timed, self.joining = owner, 0, None, False, False
+
+
+class Channel:
+    def __init__(self, room): self.room, self.items, self.senders, self.slots, self.shut, self.gone, self.getting, self.asking, self.draining = room, [], 1, 0, False, False, [], [], None
+
+
+class Run:
+    def __init__(self, body, seed):
+        self.body, self.draw = body, Draw(seed) if seed else None
+        self.said, self.tasks, self.ready, self.clock, self.alarms, self.age, self.turns = [], [], [], 0, [], 0, 0
+
+    def all(self):
+        """What is printed, and how it ends."""
+        first = Task(None, [])
+        def main():
+            try: yield from self.block(self.body, {}, first, [])
+            except Leave as e:
+                if e.kind == "fail": self.said.append(f"failed {e.error}")
+            self.said.append("end")
+        first.steps = main()
+        self.tasks.append(first)
+        self.ready.append(first)
+        try:
+            while True:
+                if self.turns >= 64: self.look()
+                while not self.ready:
+                    if not self.alarms: raise Trap("deadlock: no task can go on, and nothing is left that could wake one")
+                    self.clock = max(self.clock, min(self.alarms, key=lambda a: a[:2])[0])
+                    self.look()
+                task = self.ready.pop(self.draw.below(len(self.ready)) if self.draw and self.ready[1:] else 0)
+                self.turns += 1
+                try: next(task.steps)
+                except StopIteration:
+                    if task is first: return self.said, ""
+        except Trap as e:
+            return self.said, str(e)
+
+    # ---- time, and being called back
+
+    def look(self):
+        self.turns = 0
+        while due := [a for a in self.alarms if a[0] <= self.clock]:
+            alarm = min(due, key=lambda a: a[:2])
+            self.alarms.remove(alarm)
+            alarm[3]()
+
+    def alarm(self, at, of, do):
+        self.age += 1
+        self.alarms.append((at, self.age, of, do))
+
+    def called_back(self, task): return self.reached(task.around)
+
+    def reached(self, around):
+        for n in reversed(around):
+            if n is None: return False
+            if n.error: return True
+        return False
+
+    def in_cleanup(self, task):
+        """Five seconds, for each cancelled nursery outside of the shield in which it waits."""
+        inmost = max((i for i, n in enumerate(task.around) if n is None), default=0)
+        for i, n in reversed(list(enumerate(task.around[:inmost]))):
+            # What was cancelled from further out has no time of its own.
+            if n and n.error and not n.timed and not self.reached(task.around[:i]):
+                n.timed = True
+                def over(): raise Trap("this nursery was cancelled, and its cleanup took more than five seconds")
+                self.alarm(self.clock + 5000.5, n, over)
+
+    def cancel(self, n, error):
+        if n.error: return
+        n.error = error
+        for task in [n.owner, *self.under(n.owner, n.owner.around.index(n))]:
+            if task.line is None: continue
+            self.in_cleanup(task)
+            if task.line != "tasks" and self.called_back(task):
+                if isinstance(task.line, list): task.line.remove(task)
+                self.alarms = [a for a in self.alarms if a[2] is not task]
+                self.wake(task, "cancel")
+
+    def under(self, task, start):
+        """Who stands in the nurseries of a task, each before those in its own, and nobody behind a shield."""
+        for n in list(task.around[start:]):
+            if n is None: return
+            for t in [t for t in self.tasks if t.nursery is n and not t.ended]:
+                yield t
+                yield from self.under(t, t.own)
+
+    def wake(self, task, given=None):
+        task.line, task.given = None, given
+        self.ready.append(task)
+
+    def wait(self, me, line):
+        """`line` is the list in which it stands, if it does in one."""
+        if isinstance(line, list): line.append(me)
+        me.line = line
+        self.in_cleanup(me)
+        yield
+        if me.given == "cancel": raise Leave("cancel")
+        return me.given
+
+    def begins(self, me):
+        if self.called_back(me): raise Leave("cancel")
+
+    def happened(self, me):
+        self.turns += 1
+        if self.turns >= 64:
+            self.look()
+            self.wake(me)
+            yield
+
+    # ---- channels
+
+    def moves(self, c):
+        """Lets whoever can go on, once something changed in a channel."""
+        while True:
+            if c.getting and (c.items or not c.senders):
+                self.wake(c.getting.pop(0), f"some({c.items.pop(0)})" if c.items else "none")
+            elif c.asking and (c.shut or len(c.items) + c.slots < c.room):
+                c.slots += not c.shut
+                self.wake(c.asking.pop(0), "closed" if c.shut else "room")
+            elif c.draining and not c.slots:
+                self.wake(c.draining)
+                c.draining = None
+            else: return
+
+    def lose(self, what, c):
+        if what == "tx": c.senders -= 1
+        else: c.shut, c.gone, c.items = True, True, []
+        self.moves(c)
+
+    # ---- running a program
+
+    def block(self, stmts, env, me, own):
+        """`own` are the senders and channels that end with it, in the order in which they were made."""
+        env, own, later, left = dict(env), list(own), [], None
+        try:
+            for s in stmts: yield from self.stmt(s, env, own, later, me)
+        except Leave as e: left = e
+        for on_error, body in reversed(later):
+            if on_error and (left is None or left.kind not in ("fail", "cancel")): continue
+            me.around.append(None)
+            yield from self.block(body, env, me, [])
+            me.around.pop()
+        for what, x in reversed(own):
+            if env[x] is not None: self.lose(what, env[x])
+        if left: raise left
+
+    def stmt(self, s, env, own, later, me):
+        kind = s[0]
+        if kind == "say": self.said.append(s[1])
+        elif kind == "sleep": yield from self.sleep(s[1], me)
+        elif kind == "spin":
+            for i in range(s[1]):
+                yield from self.sleep(0, me)
+                if i > 55: self.said.append(f"spin {i}")
+        elif kind == "chan":
+            env[s[1]] = env[s[2]] = c = Channel(s[3])
+            own += [("rx", s[2]), ("tx", s[1])]
+        elif kind == "signal": env[s[1]] = {"set": False, "line": []}
+        elif kind == "copy":
+            env[s[1]] = env[s[2]]
+            env[s[1]].senders += 1
+            own.append(("tx", s[1]))
+        elif kind == "drop":
+            c, env[s[2]] = env[s[2]], None
+            self.lose(s[1], c)
+        elif kind == "send":
+            _, name, tx, d, uses, hands_on = s
+            c = env[tx]
+            self.begins(me)
+            if c.shut or len(c.items) + c.slots < c.room:
+                got = "closed" if c.shut else "room"
+                c.slots += not c.shut
+                yield from self.happened(me)
+            else: got = yield from self.wait(me, c.asking)
+            if got == "closed":
+                if hands_on: raise Leave("fail", "closed")
+                self.said.append(f"{name} closed")
+                return
+            self.said.append(f"{name} has room")
+            held = True
+            try:
+                if d: yield from self.sleep(d, me)
+                c.slots, held = c.slots - 1, False
+                if uses and not c.gone: c.items.append(7)
+                self.moves(c)
+                self.said.append(f"{name} sent")
+            finally:
+                if held:
+                    c.slots -= 1
+                    self.moves(c)
+        elif kind == "offer":
+            c = env[s[2]]
+            fits = not c.shut and len(c.items) + c.slots < c.room
+            if fits:
+                c.items.append(8)
+                self.moves(c)
+            self.said.append(f"{s[1]} {str(fits).lower()}")
+        elif kind == "recv":
+            c = env[s[2]]
+            self.begins(me)
+            if c.items or not c.senders:
+                got = f"some({c.items.pop(0)})" if c.items else "none"
+                self.moves(c)
+                yield from self.happened(me)
+            else: got = yield from self.wait(me, c.getting)
+            self.said.append(f"{s[1]} {got}")
+        elif kind == "notify":
+            signal = env[s[1]]
+            if signal["line"]: self.wake(signal["line"].pop(0))
+            else: signal["set"] = True
+        elif kind == "wait":
+            signal = env[s[1]]
+            self.begins(me)
+            if signal["set"]:
+                signal["set"] = False
+                yield from self.happened(me)
+            else: yield from self.wait(me, signal["line"])
+        elif kind == "drain":
+            _, name, rx, d = s
+            c = env[rx]
+            me.around.append(None)
+            c.shut = True
+            self.moves(c)
+            if c.slots:
+                c.draining = me
+                yield from self.wait(me, "drain")
+            else: yield from self.happened(me)
+            while c.items:
+                item = c.items.pop(0)
+                if d is not None: yield from self.sleep(d, me)
+                self.said.append(f"{name} {item}")
+            me.around.pop()
+            self.said.append(f"{name} done")
+        elif kind in LEAVES: raise Leave(*s[:2])
+        elif kind == "loop":
+            for _ in range(s[1]):
+                try: yield from self.block(s[2], env, me, [])
+                except Leave as e:
+                    if e.kind == "break": break
+                    if e.kind != "continue": raise
+        elif kind == "defer": later.append(s[1:])
+        elif kind == "spawn": self.spawn(s, env)
+        elif kind == "nursery": yield from self.nursery(s, env, me)
+
+    def sleep(self, d, me):
+        self.begins(me)
+        if d <= 0: yield from self.happened(me)
+        else:
+            self.alarm(self.clock + d, me, lambda: self.wake(me))
+            yield from self.wait(me, "timer")
+
+    def spawn(self, s, env):
+        _, name, takes, body, gives = s
+        n, outside = env[name], env
+        task, env = Task(n, n.around + [n]), dict(env)
+        for _, x in gives: outside[x] = None
+        for x, of in takes:
+            env[x] = env[of]
+            env[x].senders += 1
+        n.live += 1
+        def life():
+            error = None
+            try: yield from self.block(body, env, task, [("tx", x) for x, _ in takes] + list(gives))
+            except Leave as e: error = e.error if e.kind == "fail" else None
+            if error: self.cancel(n, error)
+            n.live -= 1
+            task.ended = True
+            if not n.live and n.joining: self.wake(n.owner, self.joined(n))
+        task.steps = life()
+        self.tasks.append(task)
+        self.ready.append(task)
+
+    def joined(self, n):
+        """All has ended, and here it is settled how: a failure of its own goes before a cancel from outside."""
+        self.alarms = [a for a in self.alarms if a[2] is not n]
+        n.owner.around.pop()
+        return "cancel" if not n.error and self.called_back(n.owner) else None
+
+    def nursery(self, s, env, me):
+        _, name, within, body, handler = s
+        n, left = Nursery(me), None
+        n.around = list(me.around)
+        if within is not None: self.alarm(self.clock + max(within, 0), n, lambda: self.cancel(n, "timed_out"))
+        me.around.append(n)
+        try: yield from self.block(body, {**env, name: n}, me, [])
+        except Leave as e:
+            left = e
+            if e.kind == "fail":
+                self.cancel(n, e.error)
+                left = None
+        if n.live:
+            n.joining = True
+            yield from self.wait(me, "tasks")
+        elif self.joined(n): raise Leave("cancel")
+        else: yield from self.happened(me)
+        if n.error:
+            if handler is None: raise Leave("fail", n.error)
+            self.said.append(f"{name} {n.error}")
+            yield from self.block(handler, env, me, [])
+        elif left: raise left
