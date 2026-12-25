@@ -6,7 +6,9 @@
 //
 // WAVE_CHECKED counts allocations and fails the program if one is left. WAVE_TESTS keeps files in memory and prints nothing.
 #include <dirent.h>
+#ifdef __APPLE__
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -1168,6 +1170,8 @@ enum { GUARD = 1 << 20 };
 typedef struct { const char *symbol; wave_at at; const char *name; } wave_function;
 static const wave_function *wave_functions;
 
+#ifdef __APPLE__
+// Linux keeps no names of static functions, and hides `dladdr` from C that does not ask for all of GNU.
 static const wave_function *wave_function_at(uintptr_t p) {
   Dl_info info;
   if (!dladdr((void *)p, &info) || !info.dli_sname) return 0;
@@ -1178,6 +1182,7 @@ static const wave_function *wave_function_at(uintptr_t p) {
   }
   return 0;
 }
+#endif
 /// The innermost Wave function at a fault, or null where the system keeps no names or its registers are not known here.
 static const wave_function *wave_culprit(void *context) {
   const wave_function *f = 0;
