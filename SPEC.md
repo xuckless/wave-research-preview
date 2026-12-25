@@ -1328,8 +1328,9 @@ const usage: str = r##"usage: raw FILE
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
+| `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
-**Types of a module.** A type of the library is written with its module, such as `clock.duration` or `rand.repeatable`, so a program may have a type `repeatable` of its own. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. The types of `fs`, `net`, `channel`, `signal` and `atomic`, and what is called `…_err`, have no module in front.
+**Types of a module.** A type of the library is written with its module, such as `clock.duration` or `rand.repeatable`, so a program may have a type `repeatable` of its own. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module. The types of `fs`, `net`, `channel`, `signal` and `atomic`, and what is called `…_err`, have no module in front.
 
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
@@ -1345,6 +1346,35 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 - That there is no such variable is no failure, and gives `none`. So does a name that no variable can have: an empty one, or one with a `=` or a zero byte. A value that is not UTF-8 is `not_text`.
 - Nothing changes the environment of the program itself. C gives no safe way to do that while there are other threads.
 - A `test` begins without any variable, and its block says what there is: `env.pretend("PORT", "9000")`. Only that block can call it (`E0616`), and nothing that it calls. It traps for a variable that no system could have. Under `wave run --seed` the variables are the real ones, as the arguments are.
+
+**Other programs.** `proc` starts them, as children of this one. That needs `io.proc`, whichever program it is.
+
+```lang
+import proc
+
+fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    var c = proc.command("git", ["rev-parse", "HEAD"])
+    c.dir = some("{repository}")
+    let f = try await proc.run(c)
+    if f.ending != exited(0) { return "" }
+    unwrap_or(string.from_bytes(copy f.out), "")
+}
+```
+
+- `proc.command(program, args)` gives a value whose fields can be changed: `dir` is the folder it runs in, `env` is added to our own variables, or to none if `clean`, and `stdin` is what it gets to read. Each of `stdout` and `stderr` is a `pipe` to us, `inherit` for the place where ours go, or `nothing`.
+- **No shell** is asked, so nothing in an argument is a `*`, a `$` or a `;`. That does not stop a value that looks like an option: a path from a stranger may begin with `-`. Put `--` before it if the program knows that, or `./`.
+- `run` starts it, gives it its input, takes both outputs and waits for the end. `f.ending` is `exited` with its code or `killed_by` with the number of a signal. A program that says it went wrong is no failure of `run`. With more than `most` bytes in both outputs together, 64 MiB unless changed, `run` kills it and fails with `too_much`. A negative `most` traps.
+- `start` gives a `proc.child`, which is linear: `wait` or `stop` ends it, so none is forgotten. `read(mut c)` waits for the next piece of an output, `out` or `error`, and gives `none` when the child has ended and all was read. A child that says more than is read has to wait, so `most` means nothing here. `wait` throws away what nobody read. `stop` kills it and waits for its end.
+- `read`, `wait` and `run` all give the child its input and empty its pipes, so neither side waits for the other for ever.
+- **Cancelling** a `run` or a `wait` kills the child and waits for its end, and only then does the task end. A cancelled `read` loses nothing. A trap also ends all children first. That does not hold when something else kills this program, and it does not hold for what the children started themselves.
+- When a child has ended, what it wrote is read, and nobody waits for a program of its own that still has the pipe.
+- A name without a `/` is looked for in our own PATH, whatever `env` says. A part of PATH that is empty or does not begin with `/` is passed over, since it would mean the folder one happens to be in. A name with a `/` counts from our own folder and not from `dir`.
+- A child gets the three streams and nothing else that this program has open, no signal is blocked, and it takes a broken pipe and the end of its own children as any program does. This needs macOS or glibc 2.34, and `build` says so elsewhere.
+- `bad_text` is what no system can pass on: a zero byte, or a variable whose name is empty or has a `=`. Fields can be changed until the start, so nothing is said before.
+- One task at a time uses a child. Items of an `await par for` may start their own on any thread, but not share one from outside (`E0710`). A child goes to another thread as a `conn` does: moved through a channel, while nobody waits for it.
+- `exhausted` says that the system had no room for one more program or for the files it takes: up to seven while it starts and four while it runs, and on Linux one more. The program has not begun, so one can wait and try again. Only on Linux, if another thread takes the last file at that very moment, may it have begun and been killed at once.
+- **In a `test`** no program starts. Its block says what one would do: `proc.pretend(c, sec(5), proc.finished(ending: exited(2), out: …, error: …))`. It goes for a command that is equal in every field. The last one said counts, and any other command is `not_found`. The outputs are there at once and the end comes after that time, which passes only while everybody waits. A seed cuts up what `read` gives. Only the block of a `test` calls it (`E0616`).
+- `wave run --seed` traps when a program is to be started, since nothing could make that do the same again.
 
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 
@@ -1797,6 +1827,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
 | Does a nursery need a way to end its tasks that is no failure? | Count the errors that the HTTP server of 0.3 declares only for that |
 | Should a whole nursery be able to move to a core that has nothing to do? It could help where connections live long and grow busy later. It would have to share nothing with what is outside, and that would have to be checked | Only if a real server, with one isolate for each core and new connections given to the least busy one, still leaves cores idle while others are full |
+| Should a program be able to talk with a child, and not only give it all its input at the start? Two tasks would need two halves of it, as with a `conn`, and a program that writes before it reads can lock up both | Only if a real program needs it, such as one that drives a debugger. A socket does it until then |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### The evaluation that could kill it

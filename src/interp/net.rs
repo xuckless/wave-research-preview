@@ -19,8 +19,8 @@ struct Polled {
     events: c_short,
     revents: c_short,
 }
-const POLLIN: c_short = 1;
-const POLLOUT: c_short = 4;
+pub(super) const POLLIN: c_short = 1;
+pub(super) const POLLOUT: c_short = 4;
 
 #[cfg(target_os = "macos")]
 type Count = std::ffi::c_uint;
@@ -34,8 +34,8 @@ unsafe extern "C" {
 /// As much as is read at once. A program may ask for less.
 const READS: usize = 64 << 10;
 /// Errors that have no kind in Rust and the same number on every system that Wave compiles for.
-const FULL_SYSTEM: i32 = 23;
-const FULL_PROCESS: i32 = 24;
+pub(super) const FULL_SYSTEM: i32 = 23;
+pub(super) const FULL_PROCESS: i32 = 24;
 /// Where the system has no room for a socket's bytes.
 const NO_ROOM: i32 = if cfg!(target_os = "macos") { 55 } else { 105 };
 
@@ -98,6 +98,8 @@ pub enum Doing {
     /// The bytes, and how many of them went out.
     Writing(usize, Vec<u8>, usize),
     Finishing(usize),
+    /// A function of `proc`.
+    Raising(proc::Raising),
 }
 
 pub struct Asked {
@@ -159,7 +161,7 @@ impl Interp<'_> {
                 let port = match &self.open[number(self)] {
                     Open::Listener(l) => l.local_addr().map_or(0, |a| a.port()),
                     Open::Port(port, _) => *port,
-                    Open::Conn(..) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Closed => unreachable!("an open listener"),
+                    Open::Conn(..) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Child(_) | Open::Closed => unreachable!("an open listener"),
                 };
                 return Ok(Ok(Value::Int(port.into(), int_kind("i64"))));
             }
@@ -235,7 +237,7 @@ impl Interp<'_> {
         match &mut self.open[i] {
             Open::Conn(_, sends) => sends,
             Open::End(end) => &mut end.sends,
-            Open::Reading(_) | Open::Writing(_) | Open::Listener(_) | Open::Port(..) | Open::Closed => unreachable!("an open connection"),
+            Open::Reading(_) | Open::Writing(_) | Open::Listener(_) | Open::Port(..) | Open::Child(_) | Open::Closed => unreachable!("an open connection"),
         }
     }
 
@@ -253,31 +255,37 @@ impl Interp<'_> {
 
     /// Lets every operation end that can. Waits for the first as long as `patience` says, or for as long as it takes.
     pub(super) fn poll(&mut self, patience: Option<Duration>) {
-        let mut all: Vec<Polled> = self.tasks.asked.iter().map(|a| {
-            let (fd, events) = self.awaited(&a.doing);
-            Polled { fd, events, revents: 0 }
-        }).collect();
+        let each: Vec<Vec<_>> = self.tasks.asked.iter().map(|a| self.awaited(&a.doing)).collect();
+        let mut all: Vec<Polled> = each.iter().flatten().map(|(fd, events)| Polled { fd: *fd, events: *events, revents: 0 }).collect();
         // Rounded up, so that a timer is due afterwards.
         let time = patience.map_or(-1, |p| p.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as c_int);
         // SAFETY: `all` has as many rows as are named. Its descriptors are open, since `open` and `asked` hold them.
         unsafe { poll(all.as_mut_ptr(), all.len() as Count, time) };
-        for (asked, polled) in std::mem::take(&mut self.tasks.asked).into_iter().zip(all) {
-            let Asked { task, doing } = asked;
-            match if polled.revents == 0 { Err(doing) } else { self.go_on_with(doing) } {
+        let mut all = all.into_iter();
+        for (Asked { task, doing }, its) in std::mem::take(&mut self.tasks.asked).into_iter().zip(each) {
+            let happened = all.by_ref().take(its.len()).filter(|p| p.revents != 0).count() > 0;
+            let went = match doing {
+                doing if !happened => Err(doing),
+                Doing::Raising(r) => self.go_on_raising(r),
+                doing => self.go_on_with(doing).map(|done| done.map_or_else(|why| Given::Failed(net_error(why)), Given::Value)),
+            };
+            match went {
                 Err(doing) => self.tasks.asked.push(Asked { task, doing }),
-                Ok(done) => self.tasks.wake(task, done.map_or_else(|why| Given::Failed(net_error(why)), Given::Value)),
+                Ok(given) => self.tasks.wake(task, given),
             }
         }
     }
 
-    fn awaited(&self, doing: &Doing) -> (RawFd, c_short) {
-        match doing {
+    fn awaited(&self, doing: &Doing) -> Vec<(RawFd, c_short)> {
+        let one = match doing {
+            Doing::Raising(r) => return self.awaited_of(r),
             Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
             Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
             Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
             Doing::Reading(i, _) | Doing::ReadingAll(i, ..) => (self.conn(*i).as_raw_fd(), POLLIN),
             Doing::Writing(i, ..) => (self.conn(*i).as_raw_fd(), POLLOUT),
-        }
+        };
+        vec![one]
     }
 
     /// The result, or what is still to be done.
@@ -285,6 +293,7 @@ impl Interp<'_> {
         let later = |e: &Error| [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind());
         match doing {
             Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
+            Doing::Raising(_) => unreachable!("`poll` knows it"),
             Doing::Opening(_, result) => Ok(result.recv().expect("it sends before it ends").map(|o| self.socket(o))),
             Doing::Accepting(i) => match self.listener(i).accept() {
                 // Whoever wanted to connect has left again. That is no failure of the listener.

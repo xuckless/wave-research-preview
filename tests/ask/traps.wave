@@ -1,3 +1,4 @@
+import proc
 import rand
 
 type slot = id
@@ -60,6 +61,16 @@ fn rand_range(r: mut rand.repeatable, to: i64) -> i64 needs {} { rand.range(mut 
 fn rand_secret_range(to: i64) -> i64 needs { io.rand } { rand.secret_range(0, to) }
 
 fn rand_secret_bytes(n: i64) -> vec[u8] needs { io.rand, alloc } { rand.secret_bytes(n) }
+
+fn proc_run(c: proc.command) -> proc.finished fails proc_err needs { suspend, io.proc, alloc } { try await proc.run(c) }
+
+fn proc_start(c: proc.command) -> proc.child fails proc_err needs { suspend, io.proc, alloc } { try await proc.start(c) }
+
+fn proc_read(c: mut proc.child) -> option[proc.piece] needs { suspend, alloc } { await proc.read(mut c) }
+
+fn proc_wait(c: move proc.child) -> proc.ending needs { suspend } { await proc.wait(move c) }
+
+fn proc_stop(c: move proc.child) needs { suspend } { await proc.stop(move c) }
 
 fn fractions(a: slice[f64], b: slice[f64]) -> f64 needs {} { dot(a, b) }
 

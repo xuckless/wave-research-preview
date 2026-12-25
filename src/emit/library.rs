@@ -30,6 +30,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
         ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
         ("fs", _) => Turns::AtOnce,
+        ("proc", "stop") => Turns::Shielded,
         (_, "drain") => Turns::Shielded,
         _ => Turns::Pauses,
     }
@@ -207,6 +208,20 @@ const ROWS: &[Row] = &[
     ("net", "finish", Any, "$net{wave_net_start(t, &$w, IN_FINISH, *WAVE_OUTGOING($0), WAVE_OUTGOING($0), (str){0}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
     ("net", "port", Any, "wave_net_port(t, *$p0)"),
     ("net", "close", Any, "wave_net_close(t, *(int32_t *)$p0)"),
+    ("proc", "command", Any, "$r.f_program = string_copy($0); $r.f_args.data = $r.f_env.data = $r.f_stdin.data = (void *)wave_nowhere; \
+        wave_append((wave_list *)&$r.f_args, $1.data, $1.len, sizeof(string)); for (int64_t $t = 0; $t < $1.len; $t++) $r.f_args.data[$t] = string_copy(str_of($1.data[$t])); \
+        $r.f_stdout.tag = $r.f_stderr.tag = STREAM_PIPE; $r.f_most = 64 << 20;"),
+    ("proc", "run", Any, "WAVE_COMMAND($t, $0, $at) $net{wave_child_start(t, &$w, IN_RUN, wave_child_new(&$t), $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = PROC_ERR($E, $w.error), .failed = true}; else { WAVE_FINISHED($r.ok, $w.child) } wave_child_free($w.child); }"),
+    ("proc", "start", Any, "WAVE_COMMAND($t, $0, $at) $net{wave_child_start(t, &$w, IN_START, wave_child_new(&$t), $at)} if (!t->gone) { \
+        if ($w.error) $r = ($O){.err = PROC_ERR($E, $w.error), .failed = true}, wave_child_free($w.child); else $r.ok = $w.child; }"),
+    ("proc", "read", Any, "$net{wave_child_start(t, &$w, IN_PIECE, *$0, $at)} if (!t->gone && $w.fd >= 0) { $mark(1); $r.as.v1._0.tag = (uint8_t)$w.fd; \
+        $r.as.v1._0.as.v0._0.data = $w.read.data, $r.as.v1._0.as.v0._0.len = $w.read.len, $r.as.v1._0.as.v0._0.cap = $w.read.cap; }"),
+    ("proc", "wait", Any, "$net{wave_child_start(t, &$w, IN_END, $0, $at)} if (!t->gone) { \
+        $r.tag = $w.child->ending.how, $r.as.v0._0 = $w.child->ending.with; wave_child_free($w.child); }"),
+    ("proc", "stop", Any, "$net{wave_child_start(t, &$w, IN_STOP, $0, $at)} wave_child_free($w.child);"),
+    ("proc", "pretend", Any, "WAVE_COMMAND($t, $0, $at) wave_pretend(&$t, $1, (wave_ending){$2->f_ending.tag, $2->f_ending.as.v0._0}, \
+        (str){$2->f_out.data, $2->f_out.len}, (str){$2->f_error.data, $2->f_error.len});"),
     ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "open_under", Any, "int $t = file_read_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),

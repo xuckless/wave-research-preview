@@ -1,0 +1,5 @@
+// E0712 how many programs run at once is for whoever starts them to say
+import proc
+fn run(names: slice[string]) needs { par, suspend, io.proc, alloc } {
+    par for n in names { _ = await proc.run(proc.command(n, [])) catch _ { proc.finished(ending: exited(1), out: vec.new(), error: vec.new()) } }
+}

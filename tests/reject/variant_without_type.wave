@@ -1,0 +1,6 @@
+// E0101 nothing here says which type is meant, so the variant of a library type is written in full
+import proc
+fn f(_: proc.ending) -> bool needs {} {
+    let e = killed_by(9)
+    e == e
+}

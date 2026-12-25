@@ -1,0 +1,3 @@
+// E0105 `proc.command` is the function, and there is no other way to make one
+import proc
+fn f() -> proc.command needs { alloc } { proc.command(program: "ls", args: vec.new[string](), clean: true) }

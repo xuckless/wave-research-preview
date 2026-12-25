@@ -1,0 +1,6 @@
+// E0214 a child that has been waited for is gone
+import proc
+fn f(c: move proc.child) -> bool needs { suspend } {
+    let a = await proc.wait(move c)
+    a == await proc.wait(move c)
+}

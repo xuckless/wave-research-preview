@@ -95,7 +95,7 @@ impl Interp<'_> {
                 *self.sends(c) = Sends::NoMore;
                 Ended(Ok(Value::Unit))
             }
-            Doing::Opening(..) => unreachable!("only on real time"),
+            Doing::Opening(..) | Doing::Raising(_) => unreachable!("only on real time"),
         }
     }
 
@@ -173,7 +173,7 @@ impl Interp<'_> {
             }
             Open::End(end) if !end.unread.is_empty() => self.cut(end.other),
             Open::End(_) | Open::Listener(_) | Open::Conn(..) => {}
-            Open::Reading(_) | Open::Writing(_) | Open::Closed => unreachable!("an open socket"),
+            Open::Reading(_) | Open::Writing(_) | Open::Child(_) | Open::Closed => unreachable!("an open socket"),
         }
     }
 

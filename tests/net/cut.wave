@@ -1,0 +1,28 @@
+// Holds with the seed 0. Any other cuts up what a made up child says, and the failure of the test shows how.
+import proc
+
+fn pieces(c: proc.command) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    var child = try await proc.start(c)
+    errdefer await proc.stop(move child)
+    var said = ""
+    while true {
+        match move await proc.read(mut child) {
+            some(out(b)) => { said = "{said}{unwrap_or(string.from_bytes(b), "?")}," },
+            some(error(b)) => { said = "{said}{unwrap_or(string.from_bytes(b), "?")};" },
+            none => { break },
+        }
+    }
+    _ = await proc.wait(move child)
+    said
+}
+
+test "it says all of it" {
+    var out: vec[u8] = vec.new()
+    append(mut out, bytes("abcdefghijklmnop"))
+    var error: vec[u8] = vec.new()
+    append(mut error, bytes("ABCDEFGH"))
+    let c = proc.command("alphabet", [])
+    proc.pretend(c, ms(1), proc.finished(ending: exited(0), out: move out, error: move error))
+    let said = await pieces(c) catch e { "{e}" }
+    assert said == "ABCDEFGH;abcdefghijklmnop,"
+}

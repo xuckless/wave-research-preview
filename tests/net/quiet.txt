@@ -1,0 +1,4 @@
+has written: 5, exited(5)
+has closed an output: 0, exited(6)
+wants no input: 0, exited(7)
+by `run`: 5, exited(8)

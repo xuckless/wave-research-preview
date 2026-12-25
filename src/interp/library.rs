@@ -44,7 +44,7 @@ pub fn option(v: Option<Value>) -> Value {
 }
 
 /// Whether a variable of the environment can have this name.
-fn could_be_named(name: &str) -> bool {
+pub(super) fn could_be_named(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0'])
 }
 
@@ -587,6 +587,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("rand", _) => cx.rand_call(name, &args, at)?,
         ("net", _) => return cx.net_call(name, &args, at),
+        ("proc", _) => return cx.proc_call(name, &args, at),
         ("fs", _) => return file_call(cx, name, &args),
         _ => unreachable!("{module}.{name} is declared in std.wave but not written here"),
     }))

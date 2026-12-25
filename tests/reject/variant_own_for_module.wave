@@ -1,0 +1,4 @@
+// E0110 the `exited` of this program is not that of `proc`
+import proc
+type end = enum { exited(i64) } derives eq
+fn f(e: end) -> bool needs {} { e == proc.ending.exited(1) }

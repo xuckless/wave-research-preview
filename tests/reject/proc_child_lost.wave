@@ -1,0 +1,7 @@
+// E0402 a task that is called back while it reads leaves the child behind
+import proc
+fn f() -> proc.ending fails proc_err needs { suspend, io.proc, alloc } {
+    var c = try await proc.start(proc.command("true", []))
+    _ = await proc.read(mut c)
+    await proc.wait(move c)
+}

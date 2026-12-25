@@ -2,7 +2,8 @@
 
   python3 tests/net.py            every row of PEERS and ALONE, run by `wave run` and compiled in each of LOWERINGS, and
                                   tests/net/random.wave on the driver of tests/net/driver.c, which answers at random,
-                                  and those in IN_MEMORY on simulated time, which `wave run --seed` must match
+                                  and those in IN_MEMORY on simulated time, which `wave run --seed` must match,
+                                  and those that start children of the system, or in TESTED make them up
   python3 tests/net.py sanitized  the same, compiled in each of LOWERINGS under each of SANITIZERS
   python3 tests/net.py mistakes   each of MISTAKES put into a copy of the runtime, which some row has to notice in the
                                   lowering that ships
@@ -16,7 +17,7 @@ import os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfi
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
+WAVE = os.path.abspath(os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave")))
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
 PATIENCE = 40
 # How a function that waits is compiled: the way that ships, and the one it is compared with.
@@ -141,18 +142,29 @@ PEERS = [
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "halves": False, "limits": False}
+ALONE = {"ways": False, "waits": True, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
+# What must not stay open, besides the first three files: sockets, and pipes to children.
+LEFT = ("IPv4", "IPv6", "PIPE")
+# Whoever starts such a program may ignore how children end, leave a file open, and have a PATH that means any folder.
+CARELESS = ["sh", "-c", "trap '' CHLD; PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
+# The most seconds of the processor that it may need. Its children say nothing for four, and whoever asks again and again
+# whether they do needs as many.
+MOST_WORK = {"quiet": 0.7}
+# The ways in which tests/net/raise.wave stops while it has children.
+STOPS = ["trap", "calls"]
 # Programs of tests/tasks that have the network of a test.
 IN_MEMORY = ["loopback", "halves", "limits"]
+# Programs whose tests have children that are made up, and what stands in front of what the seeds may change.
+TESTED = {"processes": None, "cut": "the sides are "}
 
 
 class Server:
-    def __init__(self, command, args, files=None):
+    def __init__(self, command, args, files=None, cwd=None):
         def limit():
             if files:
                 resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
         self.errors = tempfile.TemporaryFile()
-        self.p = subprocess.Popen([*command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, preexec_fn=limit, env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1", "MallocScribble": "1"})
+        self.p = subprocess.Popen([*command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, preexec_fn=limit, cwd=cwd, env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1", "MallocScribble": "1"})
         self.lines, self.more = [], threading.Condition()
         self.exhausted = threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
@@ -257,15 +269,44 @@ def meet(command, row):
 def alone(command, name):
     with open(os.path.join(ROOT, "tests", "net", name + ".txt")) as f:
         wanted = f.read().splitlines()
-    server = Server(command, [])
+    folder = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
+    with open(os.path.join(folder, "here"), "w", opener=lambda *a: os.open(*a, 0o755)) as f:
+        f.write("#!/bin/sh\necho here\n")
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    server = Server([*CARELESS, *command], [], cwd=folder)
     try:
         said = server.until("over")
-        left = [kind for _, kind in server.open_files() if kind.startswith("IPv")]
-        assert not left, f"{len(left)} sockets are open in the end"
+        left = [kind for fd, kind in server.open_files() if int(fd) > 2 and kind in LEFT]
+        assert not left, f"{left} are open in the end"
         assert said == wanted, "\n" + "\n".join(f"  {a!r}, not {b!r}" for a, b in zip([*said, None], [*wanted, None]) if a != b)
         server.end()
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        work = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+        assert work < MOST_WORK.get(name, PATIENCE), f"it needs {work:.1f} seconds of the processor"
     finally:
         server.stop()
+        shutil.rmtree(folder)
+
+
+def leaves_nobody(command):
+    """A trap ends all children first."""
+    for how in STOPS:
+        out = subprocess.run([*command, how], input="", capture_output=True, text=True, timeout=PATIENCE)
+        children = [int(line) for line in out.stdout.splitlines()]
+        assert out.returncode == 101 and len(children) == 2, f"{how}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
+        left = [c for c in children if subprocess.run(["ps", "-p", str(c)], capture_output=True).returncode == 0]
+        for c in left:
+            os.kill(c, signal.SIGKILL)
+        assert not left, f"{how}: {len(left)} children go on"
+
+
+def tested(command, name):
+    for seed in map(str, range(4 * SEEDS)):
+        env, mark = {**os.environ, "WAVE_SEED": seed}, TESTED[name]
+        wanted, got = (subprocess.run(c, env=env, input="", capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "check", "--seed", seed, program(name)], command))
+        same = [(out.returncode == 0, (out.stdout + out.stderr).partition(mark or "\0")[2].partition("\n")[0].partition(" (in ")[0]) for out in (wanted, got)]
+        assert same[0] == same[1] and (mark or same[1][0]), f"seed {seed}: {same}, {got.stderr[:1500]}"
+        assert not mark or same[1][0] == (seed == "0"), f"seed {seed} changes nothing"
 
 
 def at_random(command):
@@ -284,7 +325,7 @@ def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY)] if built else [])]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise")))]:
         if not only or name in only:
             try:
                 one()
@@ -295,9 +336,12 @@ def rows(run, built, only=None):
 
 # ---- building
 
+# What `compiled` builds as it ships, besides the server.
+NAMED = ("waits", "ways", "children", "quiet", "raise", "crowd")
+
 
 def program(name):
-    return os.path.join(ROOT, "tests", "tasks" if name in IN_MEMORY else "net", name + ".wave")
+    return os.path.join(ROOT, "tests", "tasks" if name in IN_MEMORY else "run" if name == "processes" else "net", name + ".wave")
 
 
 def clang(args, text=None, cwd=None):
@@ -305,7 +349,7 @@ def clang(args, text=None, cwd=None):
     assert out.returncode == 0, out.stderr[:2000]
 
 
-def compiled(folder, how, lowering, mistake=None, names=("serve", "waits", "ways", "random", *IN_MEMORY)):
+def compiled(folder, how, lowering, mistake=None, names=("serve", *NAMED, "random", *IN_MEMORY, *TESTED)):
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
@@ -315,7 +359,7 @@ def compiled(folder, how, lowering, mistake=None, names=("serve", "waits", "ways
     clang([*FLAGS, SANITIZERS[how], "-I", DRIVER, os.path.join(ROOT, "tests", "net", "driver.c"), "-c", "-o", stand_in])
     for name in names:
         c = os.path.join(folder, name + ".c")
-        subprocess.run([WAVE, "build", program(name), *lowering, "-o", c], check=True, timeout=60)
+        subprocess.run([WAVE, "build", program(name), *lowering, *(["--tests"] if name in TESTED else []), "-o", c], check=True, timeout=60)
         text = open(c).read()
         if mistake:
             assert text.count(mistake[1]) == 1, f"{mistake[0]}: {text.count(mistake[1])} places are like that"
@@ -368,6 +412,28 @@ MISTAKES = [
     ("in memory: a cut write leaves its half open", "  *n->half = n->left.len ? CUT_OFF : n->on;\n  return", "  return", "address,undefined", ["halves in memory"]),
     ("in memory: nobody hears that one has finished", "all[s->other].state == CLOSED || all[s->other].state == ENDS", "all[s->other].state == CLOSED", "address,undefined", ["halves in memory"]),
     ("in memory: one that was cut finishes as if nothing had been", "  if (s->state == CUT) return n->error = WAVE_NET(NET_DISCONNECTED), ENDED;\n  s->state = ENDS", "  s->state = ENDS", "address,undefined", ["halves in memory"]),
+    # On Linux an epoll in another one says by itself when nothing is left, so there this only costs a call.
+    *([("what woke a wait for a child is not asked of the inner kqueue", "static bool wave_child_look(wave_child *c) {\n", "static bool wave_child_look(wave_child *c) {\n  siginfo_t s = {0};\n  if (waitid(P_PID, (id_t)c->pid, &s, WEXITED | WNOHANG | WNOWAIT) || !s.si_pid) return false;\n", "address,undefined", ["quiet"]),
+       ("a child gets what this program has open", "  flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;\n", "", "address,undefined", ["children"])] if sys.platform == "darwin" else
+      [("a child gets what this program has open", "  if (!code) code = posix_spawn_file_actions_addclosefrom_np(&files, 3);\n", "", "address,undefined", ["children"]),
+       # macOS forgets how a child ended only where the program itself has asked for that, and not whoever started it.
+       ("how children end stays ignored", " signal(SIGCHLD, SIG_DFL);", ";", "address,undefined", ["children"])]),
+    ("an output that has ended is still watched", "  if (count <= 0) return wave_child_shut(c, &c->out[which]);", "  if (count <= 0 && !c->ended) return;\n  if (count <= 0) return wave_child_shut(c, &c->out[which]);", "address,undefined", ["quiet"]),
+    ("an input that nobody wants is still watched", "  if (count < 0 && (errno == EAGAIN || errno == EINTR)) return;\n  if (count > 0 &&", "  if (count < 0) return;\n  if (count > 0 &&", "address,undefined", ["quiet"]),
+    ("the input goes in from the start again", "input->data + c->fed", "input->data", "address,undefined", ["children"]),
+    ("a grandchild with the pipe is waited for", "size_t most = c->ended && c->left[which] < READS ? (size_t)c->left[which] : READS;", "size_t most = READS;", "address,undefined", ["children"]),
+    ("a child ignores a broken pipe as we do", "sigaddset(&ours, SIGPIPE), ", "", "address,undefined", ["children"]),
+    ("PATH may mean the folder we are in", "    if (*at != '/') continue;\n", "", "address,undefined", ["children"]),
+    ("the most of a command is one byte less", "c->got[0].len + c->got[1].len <= c->command.most", "c->got[0].len + c->got[1].len < c->command.most", "address,undefined", ["children"]),
+    ("a task that is cancelled lets its child go on", "{ c->off = true; return wave_child_kill(c); }", "{ c->off = true; return; }", "address,undefined", ["children"]),
+    ("to stop a child is to wait for it", "(c->off || kind == IN_STOP)", "c->off", "address,undefined", ["children"]),
+    ("our ends of the pipes stay open", "  for (int i = 0; i < 2; i++) if (c->out[i] >= 0) close(c->out[i]);\n", "", "address,undefined", ["children"]),
+    ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
+    ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),
+    ("made up: variables have an order", "  if (count) qsort(all, (size_t)count, sizeof *all, wave_variable_order);\n", "", "address,undefined", ["processes"]),
+    ("made up: what is not in a pipe is seen", "if (c->command.streams[i] == STREAM_PIPE) c->got", "c->got", "address,undefined", ["processes"]),
+    ("made up: a cancelled wait leaves the child", "  if (n->w.kind != IN_PIECE) wave_child_free(n->child);\n", "", "address,undefined", ["processes"]),
+    ("made up: a seed does not cut up what is read", "wave_some_of(x, c->got[which].len)", "c->got[which].len", "address,undefined", ["cut"]),
     ("in memory: one that has finished is never cut", "if (s->state == OPEN_END || s->state == ENDS) s->state", "if (s->state == OPEN_END) s->state", "address,undefined", ["halves in memory", "loopback in memory"]),
 ]
 
@@ -376,10 +442,10 @@ def as_shipped(folder):
     yield "wave run", lambda name: [WAVE, "run", program(name)], False
     for lowering, flags in LOWERINGS.items():
         own = tempfile.mkdtemp(dir=folder)
-        for name in ["serve", "waits", "ways"]:
+        for name in ["serve", *NAMED]:
             subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
-        random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY])
-        yield lowering, lambda name: random(name) if name in ("random", *IN_MEMORY) else [os.path.join(own, name)], True
+        random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY, *TESTED])
+        yield lowering, lambda name: random(name) if name in ("random", *IN_MEMORY, *TESTED) else [os.path.join(own, name)], True
 
 
 def sanitized(folder):
@@ -405,7 +471,7 @@ def main():
             failed += len(wrong)
             print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "", flush=True)
         for mistake in mistakes:
-            wrong = rows(compiled(folder, mistake[3], [], mistake, {n if n in ("waits", "ways", "random", *IN_MEMORY) else "serve" for n in (n.removesuffix(" in memory") for n in mistake[4])}), True, mistake[4])
+            wrong = rows(compiled(folder, mistake[3], [], mistake, {n if n in (*NAMED, "random", *IN_MEMORY, *TESTED) else "serve" for n in (n.removesuffix(" in memory") for n in mistake[4])}), True, mistake[4])
             failed += not wrong
             print(f"{mistake[0]}: " + (", ".join(f"{n} ({w.strip().splitlines()[0][:110]})" for n, w in wrong.items()) if wrong else "NOT NOTICED"), flush=True)
     finally:

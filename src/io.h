@@ -240,6 +240,9 @@ static void wave_net_found(wave_net *n) {
 
 /// A part of an operation has ended.
 static void wave_net_next(wave_net *n, int result) {
+#ifdef WAVE_PROC
+  if (n->child) return wave_child_next(n, result);
+#endif
   switch (n->w.kind) {
     case IN_CONNECT:
       // The other address may answer, but not to a task that was called back.
@@ -266,6 +269,9 @@ static void wave_net_next(wave_net *n, int result) {
       if (result >= 0) *n->half = FINISHED;
       break;
     case IN_READ: break;
+#ifdef WAVE_PROC
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+#endif
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: case IN_LISTEN:
 #ifdef WAVE_ACROSS
     case IN_PARTS:
@@ -399,6 +405,9 @@ static void wave_net_begin(wave_net *n) {
     case IN_FINISH:
       n->op.len = RATEV_SHUT_WRITE;
       return wave_net_ask(n, RATEV_SHUTDOWN);
+#ifdef WAVE_PROC
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+#endif
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE:
 #ifdef WAVE_ACROSS
     case IN_PARTS:
