@@ -59,6 +59,10 @@ fn seen_pair(v: pair) needs {} { dbg("#pair")
 type pair = struct { a: i64, b: string } derives show
 type bad[t] = enum { bad(t), fine }
 fn wrong[t](v: move t) -> bad[t] needs {} { bad(move v) }
+fn two_fail[p, q, t](x: i64, f: fn() fails p, g: fn() fails q, v: move t) -> t fails p | q needs { f, g } {
+    if x > 0 { try f() } else { try g() }
+    v
+}
 """
 
 # Values of some types, and what tells each from all others when it is shown.
@@ -69,8 +73,8 @@ VALUES = {
     "bool": ("(x > 0)", "true|false"),
     "pair": ('pair(a: x, b: "p{x}")', r"pair\(a: \d+, b: p\d+\)"),
 }
-# How a value of a type that is left open gets out of what makes it. `{a}` may be of another type than `{b}`, which is of
-# type `{t}`, and then the program must be refused.
+# How a value of a type that is left open gets out of what makes it. `{a}` is of the type `{o}` and may be of another one than `{b}`,
+# which is of type `{t}`, and then the program must be refused.
 OUTS = {
     "a return": "called(fn() { if x > 0 { return {a} }\n{b} })",
     "the end": "called(fn() { if x > 0 { return {b} }\n{a} })",
@@ -101,6 +105,7 @@ OUTS = {
     "what changes it": "changed({b}, fn(_{n}: {t}) { {a} })",
     "a field": "{ var {n} = held(f: {b}, n: 1)\n{n}.f = {a}\ncopy {n}.f }",
     "two tasks": "await nursery {n} { spawn({n}, fn() { if x < 9 { fail wrong({b}) } })\nspawn({n}, fn() { if x > 9 { fail wrong({a}) } })\n{b} } catch {n}e { match move {n}e { bad({n}v) => copy {n}v, fine => {b} } }",
+    "two givers": "two_fail[bad[{t}], bad[{o}], {t}](x, fn() { if x < 9 { fail wrong({b}) } }, fn() { if x > 9 { fail wrong({a}) } }, {b}) catch {n}e { match move {n}e { bad({n}v) => copy {n}v, fine => {b} } }",
     "a list": "{ let {n} = [{b}, {a}]\ncopy {n}[1] }",
 }
 
@@ -150,13 +155,13 @@ CONSTANTS = [
 # Where a program may lie. Each lies in one kind of place, so that all are tried equally often.
 LIES = {
     "a deed": 1, "a way": 6, "a pointer": 2, "a let": 2, "a list": 2, "a constant": 2, "what is given back": 3, "a place that is lent": 2,
-    "a place that allows less": 2, "an effect left out": 2, "a failure left out": 1, "a parameter left out": 2, "an await left out": 2,
-    "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a name that two errors have": 1, "a frame that nobody makes room for": 2,
+    "a place that allows less": 2, "an effect left out": 4, "a failure left out": 1, "a parameter left out": 2, "an await left out": 2,
+    "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a name that two errors have": 2, "a generic error of two types": 1, "a frame that nobody makes room for": 2,
     "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "what a type allows": 3,
     "what may not pause": 3, "what is not named": 3, "what may not fail": 3, "what the giver may not do": 3,
 }
 # These are mistakes wherever they stand, so no run is needed to know that the program should have been refused.
-ALWAYS = {"a mark left out", "a name that two errors have", "a frame that nobody makes room for", "a value of another type"}
+ALWAYS = {"a mark left out", "a name that two errors have", "a generic error of two types", "a frame that nobody makes room for", "a value of another type"}
 
 
 def spelled(effects):
@@ -270,7 +275,8 @@ class Program:
         return some if some <= set(within) else some - {"suspend"}
 
     def errors(self, within=frozenset(ERRORS)):
-        return frozenset(e for e in sorted(within) if e in ERRORS and self.r.random() < 0.25)
+        often = 0.8 if self.plan == "a name that two errors have" else 0.25
+        return frozenset(e for e in sorted(within) if e in ERRORS and self.r.random() < often)
 
     # ---- what a run writes down
 
@@ -588,7 +594,7 @@ class Program:
             text = self.method(place, f"dyn[doer](thing{i % len(impls)}(n: 1))", None, go, on, False, 1, True)
             yield from place.before + [text]
             place.before = []
-        for _ in range(3 if self.plan == "a value of another type" else 1):
+        for _ in range(3 if self.plan in ("a value of another type", "a generic error of two types") else 1):
             yield self.out(place, 0)
         for c in self.numbers:
             yield f"_ = {c}"
@@ -707,10 +713,11 @@ class Program:
             return self.use(place, depth)
         place.used.add("alloc")
         type = self.r.choice(list(VALUES))
-        other = self.r.choice([t for t in VALUES if t != type]) if self.lie("a value of another type") else type
-        text = self.r.choice([t for t in OUTS.values() if "suspend" in place.may or "await" not in t])
+        twice = "suspend" in place.may and self.lie("a generic error of two types")
+        other = self.r.choice([t for t in VALUES if t != type]) if twice or self.lie("a value of another type") else type
+        text = OUTS[self.r.choice(["two tasks", "two givers"])] if twice else self.r.choice([t for t in OUTS.values() if "suspend" in place.may or "await" not in t])
         place.used |= {"suspend"} if "await" in text else set()
-        for slot, t in (("{t}", type), ("{a}", VALUES[other][0]), ("{b}", VALUES[type][0])):
+        for slot, t in (("{t}", type), ("{o}", other), ("{a}", VALUES[other][0]), ("{b}", VALUES[type][0])):
             text = text.replace(slot, t)
         # A program with a lie looks at it as either type, since nobody knows which one the checker takes it for.
         text, x, seen = text.replace("{n}", self.name()), self.name("y"), f"seen_{self.r.choice([type, other])}"
