@@ -20,8 +20,9 @@ typedef struct { const char *message, *file; uint32_t line, column; } wave_trapp
 static void (*_Atomic wave_on_trap)(const wave_trapped *);
 
 /// The first trap says why the process ends. Another one on the same thread comes out of the hook, and ends it at once.
-/// Those on other threads wait for the end.
-COLD static void wave_trap(wave_at at, const char *message, ...) {
+/// Those on other threads wait for the end. The hook knows the record by the name in the header, which the sanitizer takes
+/// for another type.
+__attribute__((no_sanitize("function"))) COLD static void wave_trap(wave_at at, const char *message, ...) {
   static char *_Atomic whose;
   char *nobody = NULL;
   if (!atomic_compare_exchange_strong(&whose, &nobody, &wave_me)) {
