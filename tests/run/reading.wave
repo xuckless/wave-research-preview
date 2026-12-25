@@ -1,0 +1,70 @@
+// `fs.read` gives a file piece by piece, whatever its bytes are. `fs.read_all` gives what is left, if it is text.
+import fs
+import term
+
+fn save(path: str, data: slice[u8]) needs { suspend, io.fs.write } {
+    var tmp = await fs.create_temp(path) catch e { return }
+    errdefer await fs.discard(move tmp)
+    await fs.write(mut tmp, data) catch e { assert false }
+    await fs.persist(move tmp, path) catch e { assert false }
+}
+
+// How long each piece is, and then what is wrong with a piece or with the file.
+fn lengths(path: str, most: i64, data: slice[u8]) -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open(path) catch e { return "{e}" }
+    defer await fs.close(move f)
+    var out = ""
+    var at = 0
+    while true {
+        let piece = await fs.read(mut f, most) catch e { return "{out}{e}" }
+        if len(piece) == 0 { break }
+        if piece != data[at..at + len(piece)] { return "{out}another piece at {at}" }
+        at += len(piece)
+        append(mut out, "{len(piece)} ")
+    }
+    if at != len(data) { append(mut out, "{at} bytes") }
+    out
+}
+
+fn rest(path: str, first: i64) -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open(path) catch e { return "{e}" }
+    defer await fs.close(move f)
+    let start = await fs.read(mut f, first) catch e { return "{e}" }
+    let left = await fs.read_all(mut f) catch e { return "{len(start)} and {e}" }
+    let after = await fs.read(mut f, 1) catch e { return "{e}" }
+    "{len(start)} and {len(left)} and {len(after)}"
+}
+
+fn numbers(n: i64) -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    for i in 0..n { push(mut out, u8(i * i % 251)) }
+    out
+}
+
+test "a file comes in pieces" {
+    let data = numbers(10)
+    await save("a", data)
+    assert await lengths("a", 4, data) == "4 4 2 " and await lengths("a", 5, data) == "5 5 " and await lengths("a", 1 << 62, data) == "10 "
+    assert await lengths("gone", 4, data) == "not_found"
+    await save("empty", data[0..0])
+    assert await lengths("empty", 4, data[0..0]) == "" and await rest("empty", 4) == "0 and 0 and 0"
+}
+
+test "what is left has to be text, and the bytes before it need not" {
+    await save("a", [0xff, 'a', 0, 'b'])
+    assert await rest("a", 1) == "1 and 3 and 0"
+    await save("b", bytes("\u{e9}x"))
+    assert await rest("b", 1) == "1 and not_text" and await rest("b", 2) == "2 and 1 and 0"
+}
+
+// Writes a file that is longer than what `open` reads ahead, and reads it again.
+pub fn main(args: vec[string]) needs { suspend, io.fs, io.term, alloc } {
+    let name = args[1]
+    if name == "none" { term.print(await lengths("tests/hello.txt", 0, [])) }
+    let path = "{name}/long"
+    let data = numbers(200_000)
+    await save(path, data)
+    for most in [65_536, 65_535, 65_537, 150_000, 199_999, 200_000, 1 << 62] { term.print(await lengths(path, most, data)) }
+    for first in [1, 65_536, 200_000] { term.print(await rest(path, first)) }
+    term.print(await lengths(name, 9, data))
+}

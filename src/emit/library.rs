@@ -25,7 +25,7 @@ pub enum Turns {
 /// `io` says that the program's tasks wait for what is outside of it.
 pub fn turns(module: &str, name: &str, io: bool) -> Turns {
     match (module, name) {
-        ("fs", "open" | "open_under" | "size" | "list") if io => Turns::Pauses,
+        ("fs", "open" | "open_under" | "read" | "read_all" | "size" | "list") if io => Turns::Pauses,
         ("fs", "persist") if io => Turns::Shielded,
         ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
@@ -207,10 +207,14 @@ const ROWS: &[Row] = &[
     ("net", "finish", Any, "$net{wave_net_start(t, &$w, IN_FINISH, *WAVE_OUTGOING($0), WAVE_OUTGOING($0), (str){0}, 1, $at)} if (!t->gone && $w.error) $r = ($O){.err = NET_ERR($E, $w.error), .failed = true};"),
     ("net", "port", Any, "wave_net_port(t, *$p0)"),
     ("net", "close", Any, "wave_net_close(t, *(int32_t *)$p0)"),
-    ("fs", "open", Any, "int $t = file_read($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "open_under", Any, "int $t = file_read_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "read_all", Any, "if (wave_is_utf8($0->data, $0->len)) $r.ok = *$0; else { string_drop($0); $r = ($O){.err = {.tag = NOT_TEXT}, .failed = true}; } *$0 = string_empty;"),
-    ("fs", "close", Any, "string_drop($p0)"),
+    ("fs", "open", Any, "int $t = file_open($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "open_under", Any, "int $t = file_open_under($0, $1, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "read", Any, "if (UNLIKELY($1 < 1)) wave_trap($at, \"`fs.read` asks for at least one byte, not for %lld\", (long long)$1); \
+        string $t; int $t_code = file_next($0, $1, &$t); \
+        if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $r.ok = ($R){$t.data, $t.len, $t.cap};"),
+    ("fs", "read_all", Any, "int $t = file_next($0, INT64_MAX, &$r.ok); if (!$t && !wave_is_utf8($r.ok.data, $r.ok.len)) string_drop(&$r.ok), $t = BAD_NAME; \
+        if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "close", Any, "file_close($p0)"),
     ("fs", "create_temp", Any, "(void)$0; $r.ok = string_empty;"),
     ("fs", "write", Any, "string_add($0, $1.data, $1.len); (void)$r;"),
     ("fs", "persist", Any, "int $t = file_write($1, str_of($0)); string_drop($p0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
@@ -228,8 +232,14 @@ const WAITS: &[(&str, &str, &str)] = &[("$wait{", "wave_wait", "wait"), ("$net{"
 /// These go before the others where tasks wait for what is outside of the program.
 const IO_ROWS: &[Row] = &[
     ("fs", "open", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_open, &$w, $at))} if (!t->gone) { \
-        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.file; }"),
     ("fs", "open_under", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_open_under, &$w, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.file; }"),
+    ("fs", "read", Any, "if (UNLIKELY($1 < 1)) wave_trap($at, \"`fs.read` asks for at least one byte, not for %lld\", (long long)$1); \
+        $file{($w = (wave_file_call){.from = $0, .size = $1}, wave_file_read(t, &$w, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){$w.text.data, $w.text.len, $w.text.cap}; }"),
+    ("fs", "read_all", Any, "$file{($w = (wave_file_call){.from = $0, .size = INT64_MAX}, wave_file_read(t, &$w, $at))} if (!t->gone) { \
+        if (!$w.code && !wave_is_utf8($w.text.data, $w.text.len)) string_drop(&$w.text), $w.code = BAD_NAME; \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
     ("fs", "persist", Any, "$file{($w = (wave_file_call){.path = $1, .more = str_of($0)}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_persist, &$w, $at))} \
         string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),

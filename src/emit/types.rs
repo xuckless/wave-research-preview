@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// Wave types with a C type of their own name. An open file is the text it holds.
+/// Wave types with a C type of their own name. A `temp_file` is the bytes that it will have.
 const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
-    ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("file", "string"), ("temp_file", "string"), ("reading", "int32_t"), ("writing", "int32_t"), ("listener", "int32_t"),
+    ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("file", "wave_source"), ("temp_file", "string"), ("reading", "int32_t"), ("writing", "int32_t"), ("listener", "int32_t"),
     ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("sender", "wave_tx"), ("receiver", "wave_rx"), ("channel.slot", "wave_slot"),
     ("clock.duration", "int64_t"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),

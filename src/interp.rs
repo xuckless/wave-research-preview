@@ -146,7 +146,8 @@ pub enum Files {
 }
 
 enum Open {
-    Reading(Vec<u8>),
+    /// What was not read yet. Its first bytes were read when it was opened.
+    Reading(Box<dyn std::io::Read + Send>),
     Writing(Vec<u8>),
     Listener(std::net::TcpListener),
     Conn(std::net::TcpStream, net::Sends),

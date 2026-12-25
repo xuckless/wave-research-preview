@@ -1217,13 +1217,17 @@ static void wave_dbg(string shown, wave_at at) {
 
 // ---- files
 
-// An open file is its bytes: read whole by `open`, and written whole by `persist`. These answer with an errno, with
-// NO_CODE for a path that no system call was made for, or with BAD_NAME for a directory that holds a name which is no text.
+// `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
+// `persist` writes. These answer with an errno, with NO_CODE for a path that no system call was made for, or with BAD_NAME
+// for a directory that holds a name which is no text.
 enum { NO_CODE = -1, BAD_NAME = -2 };
 /// The variants of `fs_err` in `std.wave`, in order.
 enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_TEXT, IO_FAILED };
 static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == BAD_NAME ? NOT_TEXT : IO_FAILED; }
 #define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v6._0 = (code) == NO_CODE ? 0 : (code)})
+
+/// A file that is read. `next` was read ahead, and `at` bytes of it were given out. `fd` is open as long as there may be `more`.
+typedef struct { string next; int64_t at; int fd; bool more; } wave_source;
 
 /// The variants of `entry_kind` in `std.wave`, in order.
 enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
@@ -1277,13 +1281,15 @@ static int kept_at(str path, wave_kept **out) {
   }
   return code;
 }
-static int file_read(str path, string *out) {
+static int file_open(str path, wave_source *out) {
   wave_kept *f;
   int code = kept_at(path, &f);
-  if (!code) *out = string_copy(str_of(f->bytes));
+  if (!code) *out = (wave_source){.next = string_copy(str_of(f->bytes))};
   return code;
 }
-static int file_read_under(str root, str name, string *out) {
+static int file_more(wave_source *f, string *out, int64_t most) { return (void)f, (void)out, (void)most, 0; }
+static void file_stop(wave_source *f) { (void)f; }
+static int file_open_under(str root, str name, wave_source *out) {
   if (!goes_down(name)) return EPERM;
   wave_kept *f;
   int code = kept_at(root, &f);
@@ -1292,7 +1298,7 @@ static int file_read_under(str root, str name, string *out) {
   string whole = string_copy(root);
   string_c(&whole, "/");
   string_push(&whole, name);
-  code = file_read(str_of(whole), out);
+  code = file_open(str_of(whole), out);
   string_drop(&whole);
   return code == EISDIR ? EPERM : code;
 }
@@ -1335,31 +1341,55 @@ static void wave_forget_files(void) {
 }
 #else
 static void wave_forget_files(void) {}
-/// Reads the file to its end, unless `code` says why not, and closes it.
-static int file_drain(int fd, int code, string *out) {
-  string bytes = string_empty;
-  char chunk[65536];
-  for (ssize_t n = 1; !code && n > 0;) {
-    n = read(fd, chunk, sizeof chunk);
-    if (n > 0) string_add(&bytes, chunk, n);
-    if (n < 0 && errno == EINTR) n = 1;
-    else if (n < 0) code = errno;
+/// macOS refuses to read more at once than an `int` counts.
+enum { FIRST_BYTES = 1 << 16, ONE_READ = 1 << 30 };
+static void file_stop(wave_source *f) {
+  if (f->more) close(f->fd);
+  f->more = false;
+}
+/// Reads until `out` has `most` bytes or the file ends. There, and when it fails, nothing stays open.
+static int file_more(wave_source *f, string *out, int64_t most) {
+  int code = 0;
+  // What the system says about its length saves copies. It may be wrong by now, and is zero for a pipe.
+  struct stat own;
+  int64_t about = fstat(f->fd, &own) || !S_ISREG(own.st_mode) ? 0 : own.st_size - lseek(f->fd, 0, SEEK_CUR) + 1;
+  while (f->more && out->len < most) {
+    int64_t room = out->cap ? out->cap - 1 - out->len : 0;
+    if (!room) {
+      int64_t least = out->len > FIRST_BYTES ? out->len : FIRST_BYTES;
+      if (about < 1) about = least;
+      room = about < most - out->len ? about : most - out->len;
+      about = 0;
+      int64_t cap = (int64_t)wave_rounded((size_t)(out->len + room + 1));
+      out->data = out->cap ? wave_resize(out->data, out->cap, cap, 1) : wave_alloc(cap, 1);
+      out->cap = cap;
+    }
+    if (room > most - out->len) room = most - out->len;
+    ssize_t n = read(f->fd, out->data + out->len, (size_t)(room < ONE_READ ? room : ONE_READ));
+    if (n > 0) out->len += n;
+    else if (n == 0) file_stop(f);
+    else if (errno != EINTR) code = errno, file_stop(f);
   }
-  if (fd >= 0) close(fd);
-  if (code) string_drop(&bytes);
-  else *out = bytes;
+  if (out->cap) out->data[out->len] = 0;
   return code;
 }
-static int file_read(str path, string *out) {
+/// Takes over `fd`, unless `code` says why there is none.
+static int file_begin(int fd, int code, wave_source *out) {
+  *out = (wave_source){.next = string_empty, .fd = fd, .more = fd >= 0};
+  if (!code) code = file_more(out, &out->next, FIRST_BYTES);
+  if (code) file_stop(out), string_drop(&out->next);
+  return code;
+}
+static int file_open(str path, wave_source *out) {
   if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
   string name = string_copy(path);
   int fd = open((const char *)name.data, O_RDONLY | O_CLOEXEC), code = fd < 0 ? errno : 0;
   string_drop(&name);
-  return file_drain(fd, code, out);
+  return file_begin(fd, code, out);
 }
 /// Each part is opened inside the folder that is open already, and no link is followed, so whoever renames or replaces
 /// something meanwhile changes what is found below `root` and never leads out of it. `src/interp/under.rs` does the same.
-static int file_read_under(str root, str name, string *out) {
+static int file_open_under(str root, str name, wave_source *out) {
   if (!goes_down(name)) return EPERM;
   if (memchr(root.data, 0, (size_t)root.len)) return NO_CODE;
   string top = string_copy(root), parts = string_copy(name);
@@ -1382,7 +1412,7 @@ static int file_read_under(str root, str name, string *out) {
   if (!code && !S_ISREG(own.st_mode)) code = EPERM;
   string_drop(&top);
   string_drop(&parts);
-  return file_drain(fd, code, out);
+  return file_begin(fd, code, out);
 }
 static int file_size(str path, int64_t *out) {
   if (memchr(path.data, 0, (size_t)path.len)) return NO_CODE;
@@ -1441,6 +1471,19 @@ static int file_write(str path, str bytes) {
   return code;
 }
 #endif
+/// Whether what was read ahead is less than `most` bytes, and more may come.
+static bool file_waits(const wave_source *f, int64_t most) { return f->more && f->next.len - f->at < most; }
+/// The next `most` bytes, or fewer where the file ends.
+static int file_next(wave_source *f, int64_t most, string *out) {
+  int64_t left = f->next.len - f->at, n = left < most ? left : most;
+  if (!f->at && n == left) *out = f->next, f->next = string_empty;
+  else *out = string_copy((str){f->next.data + f->at, n}), f->at += n;
+  if (f->at == f->next.len) string_drop(&f->next), f->next = string_empty, f->at = 0;
+  int code = file_waits(f, most - out->len) ? file_more(f, out, most) : 0;
+  if (code) string_drop(out);
+  return code;
+}
+static void file_close(wave_source *f) { file_stop(f), string_drop(&f->next); }
 
 // ---- starting
 
