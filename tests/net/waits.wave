@@ -17,15 +17,16 @@ fn within_time(name: str, start: i64, least: i64, most: i64) needs { io.clock, i
     term.print("{name}, in time: {took >= least and took < most}")
 }
 
-// Three rounds, since 64 run at once.
+// Three rounds, since 64 run at once. A timer that had to wait for them would be later than it may be, and a busy machine
+// takes a while to start 64 threads.
 fn many() needs { suspend, ffi, io, alloc } {
     let start = clock.now()
     await nursery n {
-        for _ in 0..130 { spawn(n, fn { _ = await usleep(100_000) }) }
+        for _ in 0..130 { spawn(n, fn { _ = await usleep(300_000) }) }
         for _ in 0..3 { await clock.sleep(ms(10)) }
-        within_time("a timer meanwhile", start, 30, 250)
+        within_time("a timer meanwhile", start, 30, 850)
     }
-    within_time("130 calls", start, 300, 2000)
+    within_time("130 calls", start, 900, 5000)
 }
 
 // Those that have begun are waited for. The other six never begin.

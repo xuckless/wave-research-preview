@@ -155,9 +155,9 @@ CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # a child of its own whose end it wants to know.
 STARTS = {"children", "quiet", "crowd"}
 IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
-# The most seconds of the processor that it may need. Its children say nothing for four, and whoever asks again and again
-# whether they do needs as many.
-MOST_WORK = {"quiet": 0.7}
+# The most seconds of the processor that it may need. Its children say nothing for a second each, and whoever asks again
+# and again whether one does needs that second. Otherwise it is 0.05.
+MOST_WORK = {"quiet": 0.5}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
 # Programs of tests/tasks that have the network of a test.
@@ -285,11 +285,12 @@ def alone(command, name):
     folder = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
     with open(os.path.join(folder, "here"), "w", opener=lambda *a: os.open(*a, 0o755)) as f:
         f.write("#!/bin/sh\necho here\n")
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     server = Server([*(IGNORES if name in STARTS else []), *CARELESS, *command], [], cwd=folder)
     try:
         said = server.until("over")
         left = [kind for fd, kind in server.open_files() if int(fd) > 2 and kind in LEFT]
+        # What a child has needed counts once it has ended, so this leaves out `lsof` and not the program.
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert not left, f"{left} are open in the end"
         assert said == wanted, "\n" + "\n".join(f"  {a!r}, not {b!r}" for a, b in zip([*said, None], [*wanted, None]) if a != b)
         server.end()
