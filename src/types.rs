@@ -301,6 +301,8 @@ pub enum Meaning {
 #[derive(Default)]
 pub struct World {
     pub types: HashMap<String, TypeInfo>,
+    /// The enums that have a variant of each name, in the order of their names.
+    variants: HashMap<String, Vec<String>>,
     pub source: Rc<Source>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
@@ -712,6 +714,14 @@ impl World {
                 Shape::Id => ShapeTy::Id,
             };
             let name = self.mine(&t.name);
+            if let ShapeTy::Enum(variants) = &shape {
+                for (own, _) in variants {
+                    let enums = self.variants.entry(own.clone()).or_default();
+                    if let Err(i) = enums.binary_search(&name) {
+                        enums.insert(i, name.clone());
+                    }
+                }
+            }
             self.types.get_mut(&name).unwrap().shape = shape;
             for d in t.derives.iter().filter(|d| !DERIVES.contains(&d.text.as_str())) {
                 diags.push(Diag::new("E0101", d.at, format!("`{}` cannot be derived; there are eq, hash, order and show", d.text)));
@@ -763,6 +773,16 @@ impl World {
                 }
             }
         }
+    }
+
+    /// The enums that have a variant `n`, where in each it stands, and what it carries.
+    pub fn owners<'w>(&'w self, n: &'w str) -> impl Iterator<Item = (&'w String, &'w TypeInfo, usize, &'w Vec<Ty>)> {
+        self.variants.get(n).into_iter().flatten().filter_map(move |name| {
+            let info = &self.types[name];
+            let ShapeTy::Enum(vs) = &info.shape else { return None };
+            let i = vs.iter().position(|v| v.0 == n)?;
+            Some((name, info, i, &vs[i].1))
+        })
     }
 
     fn parts(&self, name: &str) -> Vec<Ty> {
