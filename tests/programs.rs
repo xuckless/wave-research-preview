@@ -820,7 +820,6 @@ const OPTIONS: &[(&[&str], &str, bool, &[&str])] = &[
     (&["--seed", "3"], "lost", false, &["E0613"]),
     (&["--mutate"], "unreached", true, &["untested", "untested"]),
     (&["--fuzz"], "unreached", true, &["untested", "untested"]),
-    (&[], "said", true, &["60000", "3", "50000", "1"]),
 ];
 
 #[test]
@@ -832,6 +831,13 @@ fn options_report_what_they_should() {
         (ok != *passes || said != *words).then(|| format!("{options:?} {program}: {text}"))
     });
     report(wrong.collect());
+}
+
+#[test]
+fn what_dbg_says_comes_in_order() {
+    let (ok, text) = check(&wave("tests/options/said"));
+    let said: Vec<&str> = text.lines().filter_map(|l| l.split(' ').nth(1)).collect();
+    assert!(ok && said == ["60000", "3", "50000", "1"], "{text}");
 }
 
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
@@ -940,10 +946,13 @@ fn wave(program: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(program).with_extension("wave")
 }
 
+/// The tests keep their object files to themselves.
+const CACHE: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/cache");
+
 /// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
 fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(path).arg("-o").arg(&out).arg("--sanitize").args(extra));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", CACHE).arg("build").arg(path).arg("-o").arg(&out).arg("--sanitize").args(extra));
     if ok { Ok(out) } else { Err(format!("{}: {text}", path.display())) }
 }
 
@@ -964,11 +973,121 @@ fn programs_print_what_they_should() {
 
 #[test]
 fn compiled_programs_print_the_same() {
+    prints_the_same("whole", &[]);
+}
+
+/// Every function by itself, as only a long program has them. The runtime has its variables once all the same.
+#[test]
+fn programs_in_pieces_print_the_same() {
+    prints_the_same("pieces", &["--pieces"]);
+}
+
+/// The runtime has these inside a function, and no harm comes from one in each piece: how many threads there may be, room that
+/// is written before it is read, and what only the start of a program uses.
+const EACH_ITS_OWN: &[&str] = &["most", "piece", "room", "here", "there"];
+
+/// A piece that had a variable of the runtime for itself would not see what the others do.
+#[test]
+fn pieces_share_what_can_change() {
+    let cache = Path::new(CACHE).with_file_name(format!("shared-{}", std::process::id()));
+    for program in ["tests/tasks/par_across", "tests/tasks/deadlocks", "tests/run/memory", "examples/http", "tests/net/children"] {
+        let out = cache.with_extension("out");
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave(program)).arg("--pieces").arg("-o").arg(out));
+        assert!(ok, "{program}: {text}");
+    }
+    for object in results(&cache) {
+        let (_, text) = output(Command::new("nm").arg(object.join("object")));
+        for l in text.lines() {
+            let [.., kind, name] = l.split(' ').collect::<Vec<_>>()[..] else { continue };
+            let name = name.trim_start_matches('_');
+            // What the program has as data never changes.
+            let own = name.contains('$') || name.rsplit('.').next().is_some_and(|n| EACH_ITS_OWN.contains(&n));
+            assert!(!["b", "d"].contains(&kind) || !name.starts_with("wave_") || own, "a piece has a `{name}` of its own");
+        }
+    }
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+fn prints_the_same(how: &str, extra: &[&str]) {
     let runs: Vec<_> = RUNS.iter().chain(BUILT).enumerate().collect();
-    all_of(&runs, |(i, run)| match build(&wave(run.0), &i.to_string(), &[]) {
+    all_of(&runs, |(i, run)| match build(&wave(run.0), &format!("{how}{i}"), extra) {
         Ok(program) => wrong_output(&mut Command::new(program), run),
         Err(text) => Some(text),
     });
+}
+
+/// What `wave cache` says is there.
+fn kept(cache: &Path) -> usize {
+    let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", cache).arg("cache"));
+    text.lines().last().and_then(|l| l.split(' ').next()).unwrap().parse().unwrap()
+}
+
+/// What is done to a program or to the cache between two builds, and how many of its pieces are compiled again.
+type Step = (&'static str, fn(&Path, &Path), usize);
+const STEPS: &[Step] = &[
+    ("nothing", |_, _| {}, 0),
+    // The first piece has the places of all traps, and the others do not say where they are.
+    ("a line above everything", |program, _| edited(program, "fn ", "// new\nfn "), 1),
+    ("a body", |program, _| edited(program, "r.steps > deepest", "deepest < r.steps"), 1),
+    ("a short body, which another piece has as well", |program, _| edited(program, "code >= 0xd800", "code >= 0xd801"), 2),
+    ("and back", |program, _| edited(program, "code >= 0xd801", "code >= 0xd800"), 0),
+    // Each of these is found out by its checksum, and made again in its place.
+    ("damage", |_, cache| results(cache).iter().for_each(|r| std::fs::write(r.join("object"), "no object").unwrap()), 0),
+    ("half a result", |_, cache| results(cache).iter().for_each(|r| std::fs::remove_file(r.join("sum")).unwrap()), 0),
+];
+
+fn edited(program: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(program).unwrap();
+    assert!(text.contains(from), "{from}");
+    std::fs::write(program, text.replacen(from, to, 1)).unwrap();
+}
+
+fn results(cache: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(cache.join("results")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect()
+}
+
+/// A build finds what did not change, and gives the same bytes whatever it finds.
+#[test]
+fn object_files_are_kept() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{}", std::process::id()));
+    let (cache, none, program) = (dir.join("cache"), dir.join("none"), dir.join("jq.wave"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(wave("examples/jq"), &program).unwrap();
+    let built = |cache: &Path| {
+        let out = dir.join("jq");
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", cache).arg("build").arg(&program).arg("-o").arg(&out));
+        assert!(ok, "{text}");
+        std::fs::read(out).unwrap()
+    };
+    built(&cache);
+    let mut all = kept(&cache);
+    assert!(all > 2, "{all} pieces");
+    for (what, change, new) in STEPS {
+        change(&program, &cache);
+        let bytes = built(&cache);
+        assert_eq!(kept(&cache), all + new, "after {what}");
+        all += new;
+        assert!(output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &none).args(["cache", "clean"])).0);
+        assert!(bytes == built(&none), "after {what} the program is another one than without the cache");
+    }
+    // Two at once make the same results, and none of them is in the way of the other.
+    assert!(output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).args(["cache", "clean"])).0);
+    assert_eq!(kept(&cache), 0);
+    let two = |name: &str| {
+        // The name of a program is part of it on macOS, and its folder is not.
+        let out = dir.join(name).join("jq2");
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(&program).arg("-o").arg(&out));
+        assert!(ok, "{text}");
+        std::fs::read(out).unwrap()
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let other = s.spawn(|| two("a"));
+        (two("b"), other.join().unwrap())
+    });
+    assert!(a == b);
+    assert!(results(&cache).iter().all(|r| !r.file_name().unwrap().to_str().unwrap().starts_with('.')));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Linux alone has a file that is always full.
@@ -1459,7 +1578,7 @@ fn another_clang(purpose: &str, script: &str) -> (PathBuf, String) {
 /// nothing stays behind.
 #[test]
 fn a_driver_that_clang_refuses_ends_the_build() {
-    let (dir, path) = another_clang("refused-driver", "case \"$*\" in\n*socket.c*) sleep 1; echo no socket >&2; exit 1;;\n*posix.c*) echo no posix >&2; exit 1;;\nesac\n");
+    let (dir, path) = another_clang("refused-driver", "case \"$*\" in\n*socket.o*) sleep 1; echo no socket >&2; exit 1;;\n*posix.o*) echo no posix >&2; exit 1;;\nesac\n");
     let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("PATH", path).arg("build").arg(wave("examples/echo")).arg("-o").arg(dir.join("echo")));
     assert!(!ok && text.contains("no socket\n") && !text.contains("no posix"), "{text}");
     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();

@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub const LOCK: &str = "wave.lock";
 /// Copies of the dependencies.
 pub const VENDOR: &str = "vendor";
+/// Those that all projects share, below the folder of the user.
+pub const PACKAGES: &str = "packages";
 const HEAD: &str = "# Written by `wave`. It holds the exact content of each dependency, and is changed with `wave add`, `remove` and `update`.\n";
 
 /// A row of `wave.lock`.
@@ -108,7 +110,7 @@ fn row(s: &Section) -> Option<Locked> {
 fn kept(content: &str) -> Result<Option<PathBuf>, String> {
     // Several programs of one package ask for the same.
     static WHOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let folder = place::cache()?.join("packages").join(content);
+    let folder = place::cache()?.join(PACKAGES).join(content);
     if WHOLE.lock().unwrap().iter().any(|c| c == content) {
         return Ok(Some(folder));
     }
@@ -129,7 +131,7 @@ fn kept(content: &str) -> Result<Option<PathBuf>, String> {
 /// A path in the shared folder that nobody else uses.
 fn aside() -> Result<PathBuf, String> {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
-    let packages = place::cache()?.join("packages");
+    let packages = place::cache()?.join(PACKAGES);
     std::fs::create_dir_all(&packages).map_err(|e| format!("{}: {e}", packages.display()))?;
     Ok(packages.join(format!(".new-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))))
 }
@@ -152,7 +154,7 @@ pub fn keep(files: &Files) -> Result<(String, PathBuf), String> {
     }
     let through = &aside()?;
     content::write(files, through).map_err(|e| format!("{}: {e}", through.display()))?;
-    let folder = place::cache()?.join("packages").join(&content);
+    let folder = place::cache()?.join(PACKAGES).join(&content);
     match std::fs::rename(through, &folder) {
         // Two builds at once bring the same, and the later one throws its own away.
         Err(_) if kept(&content)?.is_some() => std::fs::remove_dir_all(through).map_err(|e| format!("{}: {e}", through.display()))?,
