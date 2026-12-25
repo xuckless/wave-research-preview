@@ -1,0 +1,9 @@
+// E0208 x is gone behind the loop
+fn eat(x: move string) needs {} { }
+fn f(x: move string) needs {} {
+    while true {
+        defer eat(move x)
+        break
+    }
+    eat(move x)
+}

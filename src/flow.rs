@@ -710,7 +710,8 @@ impl<'a> Walk<'a> {
             ExKind::Break | ExKind::Continue => {
                 if let Some(l) = self.bodies.last().unwrap().loops.last() {
                     let (depth, entry) = (l.depth, l.entry.clone());
-                    self.exit(Exit::Normal, depth, &[], e.at);
+                    // What its `defer`s give away is gone in the next round, and behind the loop.
+                    self.unwind(Exit::Normal, depth..self.scopes.len(), &[], e.at);
                     self.same_as_entry(&entry, depth, e.at);
                     if matches!(e.kind, ExKind::Break) && self.state.is_some() {
                         self.bodies.last_mut().unwrap().loops.last_mut().unwrap().left = true;

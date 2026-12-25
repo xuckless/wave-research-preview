@@ -1972,6 +1972,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | The same `import` twice | Nothing. It is listed because it was accepted | `E0902` |
 | `row(v)[clear_all(mut v)]`, where a call lends what an index is taken of, and the index changes what it comes from | Memory was used after it was freed | `E0312` |
 | `while used(move x) { }` | The value was moved, and freed, once for each round | `E0208` |
+| `defer used(move x)` in a loop that is left by `continue` or `break`, where `x` is from outside | The same | `E0208` |
 | A `spawn` in the condition of a `while`, of a task that changes something outside | Several tasks changed it at once | `E0708` |
 | `made().size`, a part of a new linear value | The value was dropped, and nobody ended it | `E0402` |
 | `while more() catch _ { break } { }` inside another loop | Interpreted it left the outer loop, and compiled the inner one, after freeing what the round still used | `E0121` |

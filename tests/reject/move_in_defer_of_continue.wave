@@ -1,0 +1,8 @@
+// E0208 the first round gives x away when `continue` leaves it
+fn eat(x: move string) needs {} { }
+fn f(x: move string) needs {} {
+    for _i in 0..2 {
+        defer eat(move x)
+        continue
+    }
+}
