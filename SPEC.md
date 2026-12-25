@@ -636,7 +636,7 @@ The body may read anything outside it and mutate only its own item. The item seq
 - **Stack.** An item counts its calls from where its loop stands, so "the stack is full" comes at the same depth on every thread.
 - **In a test** and under `run --seed`, items take turns on one thread. A seed may go on with another item at each atomic and at the end of each item; without one they run in order. The other tasks of the thread stand still until the loop ends, compiled as well.
 
-A `par for` whose body waits is written `await par for`, and needs `suspend` as well as `par`.
+A `par for` whose body waits is written `await par for`, and needs `suspend` and `alloc` as well as `par`: like a nursery that grows, it has a frame for each thread that takes part.
 
 ```lang
 fn hits(paths: slice[string], word: str, out: sender[string])
@@ -655,7 +655,12 @@ fn hits(paths: slice[string], word: str, out: sender[string])
 - Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
 - Items begin in order. One that waits for a later one may wait for ever.
 - `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
-- The first failure in a body ends the loop: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. Cancelling the caller of an `await par for` cancels its items in the same way.
+- The first failure in time ends the loop, as in a nursery: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. In a plain `par for` nothing is cancelled, so there it is the first in the list. Cancelling the caller of an `await par for` cancels its items in the same way.
+- Tasks never change threads. Each thread that takes part has its own queue, timers and io. Only channels, signals and the end of the loop reach from one to another.
+- Items leave a channel in the order of their `put`. Takers on several threads may go on in another order than they took in.
+- What was put for a waiting task has arrived, also when the task is cancelled before it goes on. It then drops the item itself, and its next wait sees the cancel.
+- A deadlock is reported when every thread that takes part is idle and no timer, io or call into C is left, and it lists the tasks of all of them. A cleanup of more than five seconds lists those of its own thread.
+- To wake a thread that sleeps takes 2 to 3 µs on an Apple M2 Pro, measured on a busy machine. In Go it is 0.14 µs between goroutines, which then run on one thread, and 17 µs when each is bound to its own. So a channel between threads pays when an item is worth clearly more than that, or when the other side is awake, and not for small messages back and forth.
 
 ### Shared types
 
