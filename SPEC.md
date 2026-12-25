@@ -998,6 +998,9 @@ An `extern fn` without `pub` is the same thing for callbacks: C can call it only
 - C is compiled with `-fno-strict-aliasing`, `-ffp-contract=off` and `-fno-finite-loops`. Without the last one, Clang deleted an endless loop and returned a wrong answer.
 - Any function that can recurse, directly or through a function value or `dyn`, checks a stack limit on entry, on every target. Guard pages are a second line of defence where an OS provides them.
 - The task context is passed as a parameter, not kept in thread-local storage.
+- **Memory.** Whoever frees a block says how large it was made, so nothing stands in front of it. Up to 1 KB there are 24 sizes, cut from slabs of 64 KB that all threads share. A thread keeps at most 8 KB of free blocks of each size for itself, and gives them back when it ends, so it does not matter which thread frees a block. Empty slabs go back to the system, all but as many as are in use, or 4 MB. Larger blocks come from `malloc`. Memory that C allocated or will free is never among these.
+- A program made to be checked takes every block from `malloc`, where the sanitizers see it, and stops when a block is freed with another size than it was made with.
+- An enum of two variants, of which one holds nothing and the other a `box`, has no tag: the box is null for the first. So an `option[box[t]]` is one pointer.
 
 ## Modules, packages and builds
 
@@ -1472,7 +1475,7 @@ What `wave build` makes, against the same algorithm in unchecked C with the same
 | N-body | 1.17 | 1.14 | 1.15 |
 | Integer map, 4M updates | 1.09 | 1.01 | 1.01 |
 | Counting 1M words in a map | 0.98 | 0.73 | 0.98 |
-| Build, walk and free trees of boxes | 1.37 | 1.23 | 1.24 |
+| Build, walk and free trees of boxes | 1.37 | 0.71 | 0.69 |
 | The same trees in a `store` | 1.11 | 1.10 | 1.11 |
 | A text of 100K lines, `append(mut s, "row {i}…")` | 5.07 | 0.75 | 0.73 |
 | The same, one piece at a time | 5.47 | 0.75 | 0.74 |
@@ -1487,7 +1490,8 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 | Count a byte in 1M, as `count` | 1.05 | 1.06 | 1.06 |
 
 - **What changed.** A simple loop over numbers runs without its checks first, one block at a time. Short pieces of text are copied without a call, digits are written in pairs, and a text whose size can be guessed grows once. The pieces of a text that is only appended or printed are written where they belong, which takes 46% off the processor time of a program that only prints lines. A search in a map no longer looks whether an entry is still there. Boxes in boxes are freed where they are found, up to sixteen deep. In a JSON query tool the work on texts and boxes saves 1 to 11%, by query, and `check` of that tool takes 0.34 s of processor time where it took 0.51, because the interpreter no longer copies a text to look at its bytes. Compiling it takes Clang 7% more instructions. An HTTP server takes 9.6 µs of processor time for a request, and the same in C 7.7. Before it was 9.7, which is no difference: nine tenths of it are spent in the system.
-- **Where Wave loses.** The map goes through two tables, one by hash and one in the order of insertion, where the C has a single one that keeps no order. That takes about 1.7 times as many instructions, most of which overlap: about 4% more cycles. Its ratio moves between 1.01 and 1.06 on a busy computer. Heapsort keeps checks that no loop bound covers: its four indexes cost 2 to 5% each, and its sums 5% together. In N-body it is one test of `pair`, that the two indexes differ. It stands before the loads, so Clang cannot take them out of the inner loop; bounds and overflow cost nothing there. A box of the tree takes 24 bytes and in C 16.
+- **Where Wave loses.** The map goes through two tables, one by hash and one in the order of insertion, where the C has a single one that keeps no order. That takes about 1.7 times as many instructions, most of which overlap: about 4% more cycles. Its ratio moves between 1.01 and 1.06 on a busy computer. Heapsort keeps checks that no loop bound covers: its four indexes cost 2 to 5% each, and its sums 5% together. In N-body it is one test of `pair`, that the two indexes differ. It stands before the loads, so Clang cannot take them out of the inner loop; bounds and overflow cost nothing there.
+- **Trees win through the allocator.** C has the `malloc` of the system in every row, and Wave its own for blocks up to 1 KB (see Backend obligations). The same C on Wave's allocator takes 0.63 of its time for the trees, so there Wave would lose, at about 1.2. Real programs gain less than the trees and more than the other kernels: the JSON query tool takes 17 to 21% less processor time on a file of 20 MB and 3 to 9% less memory at its peak, and an HTTP server 5% less for a request. Clang takes about 12% longer to compile them. A program that freed a tree of 64 MB held 6.5 MB after it, and 19 MB with the `malloc` of macOS. Linux is not in these numbers.
 - **One step of Clang is left out.** Apple's Clang 21 computes wrong numbers when it eliminates constraints, so Wave turns that step off (`tests/run/clang_umin.wave`). It would take the calculator to about 1.02. Clang 22 gives the right numbers for that test.
 - **Short sums cost more.** With the numbers in the first cache, C adds as fast as the chip can and the check has nowhere to hide: 1.06× for 10,000 numbers, 1.2× for 1,000 and 1.5× for 300.
 - **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip. x86-64 is not measured.
