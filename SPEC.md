@@ -500,6 +500,7 @@ There are three ways out of a function besides returning. A failure is expected 
 - Every `await` may end the task. That is part of the meaning of `suspend`, so the signature already says it.
 - It is not a failure and cannot be caught. `defer` and `errdefer` run, and the task ends.
 - It is noticed when an operation of the runtime starts or waits. One operation either happens or is cancelled, never both. If it happened, its result is delivered, and the task ends at its next one. A cancelled read returns only when the kernel has released the buffer.
+- What a helper thread does for a file cannot be cut short once it has begun, as a call of C that waits cannot. The task goes on when it returns, and only then does its cleanup run. A pipe or a terminal to which nobody writes may keep an `open` or a `read` for ever, and no `within` ends that.
 - `read_all` and `write` are several operations, so a cancelled one may have done a part. The file is then fit only to be closed or discarded. A connection says by itself what it is still fit for, see Connections.
 - `defer`, `errdefer` and `drain` may await and are shielded from cancellation. So are `close`, `discard` and `persist`, because they consume a linear value. A nursery inside is shielded too, and can still be cancelled by its own `within` or by a task that fails.
 - A cancelled scope has five seconds for what is shielded, counted from the first moment after the cancel when it waits there. Overrunning them traps.

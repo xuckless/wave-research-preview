@@ -1,0 +1,35 @@
+// A task is cancelled while a helper thread reads for it. The task and its file stay until the helper is done.
+// Interpreted, a file is read at once and nothing is cut, so only `tests/par.py` runs this.
+import clock
+import fs
+import term
+
+type seen = struct { late: atomic[i64], whole: atomic[i64], cut: atomic[i64] }
+
+// It never ends, so this read takes as long as the memory does.
+fn read_much(f: mut file, them: seen) fails fs_err needs { suspend, par, alloc } {
+    let got = try await fs.read(mut f, 1 << 25)
+    if len(got) == 1 << 25 and count(got, 0) == len(got) { _ = add(them.whole, 1) }
+}
+
+fn cut(them: seen) fails fs_err needs { suspend, io, par, alloc } {
+    var f = try await fs.open("/dev/zero")
+    defer await fs.close(move f)
+    await nursery n within ms(1) {
+        spawn(n, fn[mut f]() {
+            try await read_much(mut f, them)
+            // What was cancelled while it read ends at its next wait.
+            await clock.sleep(sec(1))
+            _ = add(them.late, 1)
+        })
+    } catch e { if e == timed_out { _ = add(them.cut, 1) } }
+    // The file can still be read, though nobody knows from where.
+    let after = try await fs.read(mut f, 3)
+    if len(after) != 3 { _ = add(them.late, 1) }
+}
+
+fn main() needs { suspend, io, par, alloc } {
+    let them = seen(late: atomic.new(0), whole: atomic.new(0), cut: atomic.new(0))
+    await par for _i in 0..12 { await cut(them) catch e { term.print("{e}") } }
+    term.print("{load(them.cut)} cut, {load(them.late)} late, some read whole: {load(them.whole) > 0}")
+}

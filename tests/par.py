@@ -37,6 +37,7 @@ ROWS = {
     "tasks/par_await": ([], "8064\n", ""),
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
     "tasks/par_files": ([], "7 of 7 have one\n", ""),
+    "tasks/cut_reads": ([], "12 cut, 0 late, some read whole: true\n", ""),
     # Which tasks are where depends on the machine, so only the start is compared.
     "tasks/par_across stuck": (["stuck"], "", "trap: deadlock: no task can go on, and nothing is left that could wake one"),
     "tasks/par_across trap": (["trap"], "", "trap: 7 / 0 divides by zero\n"),
@@ -152,7 +153,8 @@ MISTAKES = [
     ("a thread with tasks keeps the room for boxes that wait", "    wave_tasks_close(&g->x);\n  }\n  wave_thread_over();", "    wave_tasks_close(&g->x);\n  }\n  wave_line_over();", "address,undefined", "tasks/par_across"),
     ("a thread without a driver is counted", "    if (!runs || atomic_load(&g->start) == REFUSED_DRIVER) {", "    if (!runs) {", "fourth driver fails", "tasks/par_across"),
     ("a thread is given work before it is ready", "    while (runs && atomic_load(&g->start) == STARTS) sched_yield();\n", "", "address,undefined", "tasks/par_across"),
-    ("the threads leave no files for the program", "files.rlim_cur != RLIM_INFINITY", "false", "address,undefined", "tasks/par_files"),
+    ("the threads leave no files for the program", "(int)WAVE_LEAST(most, wave_files(FOR_THREADS))", "most", "address,undefined", "tasks/par_files"),
+    ("a cancelled read ends before its helper", "  if (!wave_call_end((wave_call *)w)) return;", "  wave_call_end((wave_call *)w);", "address,undefined", "tasks/cut_reads"),
     ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
     ("channels have no lock", "  for (int tries = 0; atomic_exchange_explicit(l, 1, memory_order_acquire); tries++) {", "  for (int tries = 0; false; tries++) {", "address,undefined", "tasks/par_across"),
     ("a thread sleeps without another look at its inbox", "  bool more = atomic_load(&x->inbox);", "  bool more = false;", "address,undefined", "tasks/par_across"),
