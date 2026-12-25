@@ -511,9 +511,17 @@ fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
 The tasks of a thread share one queue, and each runs until it must wait or ends.
 
 - `spawn` puts the new task at the end of the queue, and the parent goes on. A task whose wait is over goes to the end too.
-- An operation that need not wait goes on at once, and counts as a turn. After 64 turns the runtime looks at io and timers, and a task that is still running goes to the end.
-- Timers fire by due time, and by age when that is the same.
-- In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same.
+- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `notify` and `spawn` are not turns. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
+- Timers fire by due time, and by age when that is the same. All that are due fire before any task goes on. A task that ends at the moment its nursery's `within` fires is too late.
+- Items and room in a channel go to whoever has waited longest. An item put after the receiver is gone is dropped.
+- A signal remembers one `notify`, and each `notify` ends one `wait`.
+- A cancel calls back the nursery's block first, then its tasks in the order of their `spawn`, each before the tasks of its own nurseries.
+- Opening a nursery does not notice a cancel; its end does. How a nursery ended is settled when its last task ends, and its own failure counts for more than a cancel from outside.
+- A `sleep` of zero or less does not wait. A `within` of zero or less fires at the next look at the timers. `ms` and `sec` trap when the time does not fit in an `i64` of nanoseconds, and `channel.new` traps when it is asked for room for less than one item.
+- The locals of a block end after its `defer`s, the last one made first. That decides when the last sender is gone.
+- Cleanup that takes exactly five seconds is in time.
+- When a task traps, no `defer` of any task runs.
+- In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
 - Outside a test the system decides which io ends first.
 
 ### Data parallelism
