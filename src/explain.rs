@@ -103,7 +103,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0212", "reject/copy_silent", "explain/E0212",
         "A value that owns memory changes hands only by `move`, and is doubled only by `copy`. What is merely lent can be copied and not moved.";
     "E0213", "reject/move_borrowed", "explain/E0213",
-        "Only a whole variable that owns its value can be moved. A parameter owns its value when it is declared `move`.";
+        "Only a whole variable that owns its value can be moved. A parameter owns its value when it is declared `move`. What a call makes belongs to nobody yet, so it is taken without the word.";
     "E0214", "reject/move_used", "explain/E0214",
         "A variable that was moved away is gone, until all of it is assigned again.";
     "E0301", "reject/from_missing", "explain/E0301",

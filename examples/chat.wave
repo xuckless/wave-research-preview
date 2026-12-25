@@ -54,7 +54,7 @@ fn pass_on(members: mut vec[member], from: i64, text: str) needs { par, alloc } 
 fn run_hub(events: receiver[event], most: i64) needs { suspend, par, alloc } {
     var members: vec[member] = vec.new()
     while true {
-        match move await recv(events) {
+        match await recv(events) {
             some(came(id, out)) => {
                 if len(members) == most {
                     _ = offer(out, line("the room is full"))
@@ -95,7 +95,7 @@ fn listen_to(r: mut reading, id: i64, hub: sender[event]) -> string fails net_er
                 continue
             }
             if len(now) > 0 and now[len(now) - 1] == '\r' { _ = pop(mut now) }
-            match move string.from_bytes(now) {
+            match string.from_bytes(now) {
                 some(text) => { try await tell(hub, said(id, move text)) },
                 none => { return "that is no text" },
             }
@@ -116,7 +116,7 @@ fn read_side(r: mut reading, id: i64, hub: sender[event], ended: signal) fails n
 // Ends when the hub has let go of this member, and then says so to the other end.
 fn write_side(w: mut writing, lines: receiver[blob]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     while true {
-        match move await recv(lines) {
+        match await recv(lines) {
             some(text) => { try await nursery n within ms(patience) { try await net.write(mut w, bytes(text)) } },
             none => { return try await net.finish(mut w) },
         }
@@ -150,7 +150,7 @@ fn session(c: move conn, id: i64, hub: sender[event]) needs { suspend, par, io.c
 // The next connection. A system that has no room for one more gets some time.
 fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock } {
     while true {
-        match move catch await net.accept(mut l) {
+        match catch await net.accept(mut l) {
             ok(c) => { return move c },
             err(exhausted) => { await clock.sleep(ms(50)) },
             err(e) => { fail e },

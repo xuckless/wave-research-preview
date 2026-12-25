@@ -1,0 +1,10 @@
+// E0402 a match on a fresh value takes it over, and so each arm uses up what is linear
+type token = linear struct { n: i64 }
+fn make(n: i64) -> option[token] needs {} { if n > 0 { some(token(n: n)) } else { none } }
+
+fn size() -> i64 needs {} {
+    match make(1) {
+        some(f) => f.n,
+        none => 0,
+    }
+}

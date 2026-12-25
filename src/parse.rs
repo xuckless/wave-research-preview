@@ -614,7 +614,7 @@ impl Parser<'_> {
         if self.opt("(") {
             let e = self.expr()?;
             self.eat(")")?;
-            return Ok(e);
+            return Ok(Expr { at: self.since(at), ..e });
         }
         let kind = if self.is("{") {
             ExprKind::Block(self.block()?)

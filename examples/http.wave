@@ -269,7 +269,7 @@ fn line_of(data: slice[u8]) -> string fails refusal needs { alloc }
     let end = len(data) - 1
     if end < 0 or data[end] != '\r' { fail rejected(bad_request) }
     for x in data[0..end] { if x < ' ' and x != '\t' or x == 0x7f { fail rejected(bad_request) } }
-    match move string.from_bytes(data[0..end]) {
+    match string.from_bytes(data[0..end]) {
         some(line) => line,
         none => { fail rejected(bad_request) },
     }
@@ -360,7 +360,7 @@ fn session(c: move conn) needs { suspend, io.clock, alloc } {
 // The next connection. A system that has no room for one more gets some time.
 fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock } {
     while true {
-        match move catch await net.accept(mut l) {
+        match catch await net.accept(mut l) {
             ok(c) => { return move c },
             err(exhausted) => { await clock.sleep(ms(50)) },
             err(e) => { fail e },

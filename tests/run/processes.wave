@@ -19,7 +19,7 @@ fn listened(c: proc.command) -> string fails proc_err needs { suspend, io.proc, 
     var all_out = data("")
     var all_error = data("")
     while true {
-        match move await proc.read(mut child) {
+        match await proc.read(mut child) {
             some(out(b)) => { append(mut all_out, b) },
             some(proc.piece.error(b)) => { append(mut all_error, b) },
             none => { break },
@@ -48,7 +48,7 @@ fn kept(c: proc.command) -> string fails proc_err needs { suspend, io.proc, allo
     errdefer await proc.stop(move child)
     var pieces = vec.new[proc.piece]()
     while true {
-        match move await proc.read(mut child) {
+        match await proc.read(mut child) {
             some(p) => { push(mut pieces, move p) },
             none => { break },
         }
@@ -59,7 +59,7 @@ fn kept(c: proc.command) -> string fails proc_err needs { suspend, io.proc, allo
 
 // The same by `run`.
 fn went(c: proc.command) -> string needs { suspend, io.proc, alloc } {
-    match move catch await proc.run(c) {
+    match catch await proc.run(c) {
         ok(f) => "{unwrap_or(string.from_bytes(copy f.out), "")}|{unwrap_or(string.from_bytes(copy f.error), "")}|{f.ending}",
         err(e) => "{e}",
     }

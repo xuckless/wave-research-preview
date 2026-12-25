@@ -9,7 +9,7 @@ fn sh(script: str) -> proc.command needs { alloc } { proc.command("sh", ["-c", "
 
 // How a command goes, in one line.
 fn told(c: proc.command) -> string needs { suspend, io.proc, alloc } {
-    match move catch await proc.run(c) {
+    match catch await proc.run(c) {
         ok(f) => "{f.ending}, out {len(f.out)}, error {len(f.error)}: {trim(text(f.out))}|{trim(text(f.error))}",
         err(e) => "{e}",
     }
@@ -97,7 +97,7 @@ fn pieces(script: str) -> string fails proc_err needs { suspend, io.proc, alloc 
     errdefer await proc.stop(move c)
     var said = ""
     while true {
-        match move await proc.read(mut c) {
+        match await proc.read(mut c) {
             some(out(b)) => { said = "{said}[{text(b)}]" },
             some(error(b)) => { said = "{said}<{text(b)}>" },
             none => { break },
@@ -125,7 +125,7 @@ fn by_hand() fails proc_err needs { suspend, io.proc, io.clock, io.term, alloc }
     let e = try await proc.start(sh("head -c 1000000 /dev/zero; exit 7"))
     let unread = await proc.wait(move e)
     term.print("nobody reads: {unread}")
-    match move catch await proc.start(proc.command("no-such-program-here", [])) {
+    match catch await proc.start(proc.command("no-such-program-here", [])) {
         ok(f) => { await proc.stop(move f) },
         err(why) => { term.print("start: {why}") },
     }
@@ -143,7 +143,7 @@ fn called_back() fails proc_err needs { suspend, io.proc, io.clock, io.term, all
     var c = try await proc.start(sh("sleep 0.3; printf late"))
     errdefer await proc.stop(move c)
     await nursery n within ms(100) { _ = await proc.read(mut c) } catch e { term.print("read: {e}") }
-    match move await proc.read(mut c) {
+    match await proc.read(mut c) {
         some(out(b)) => { term.print("then {text(b)}") },
         some(error(_)) => { term.print("wrong") },
         none => { term.print("lost") },

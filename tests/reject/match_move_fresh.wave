@@ -1,0 +1,6 @@
+// E0213 nobody else has what a call makes, so a match on it takes no `move`
+fn make(n: i64) -> option[string] needs { alloc } { if n > 0 { some("{n}") } else { none } }
+
+fn f() -> string needs { alloc } {
+    match move make(1) { some(x) => x, none => "" }
+}

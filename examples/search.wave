@@ -224,12 +224,12 @@ fn search_all(w: wish, paths: slice[string], say: mut fn(slice[u8]) -> bool, com
     while len(todo) > 0 {
         let from = max(len(todo) - at_once, 0)
         await par for mut e in todo[from..len(todo)] {
-            match move await advanced(w, e) { some(next) => { e = move next }, none => { } }
+            match await advanced(w, e) { some(next) => { e = move next }, none => { } }
         }
         var next = vec.new[entry]()
         while len(todo) > from { push(mut next, pop(mut todo)) }
         while len(next) > 0 {
-            match move pop(mut next) {
+            match pop(mut next) {
                 inside(those) => {
                     var more = move those
                     while len(more) > 0 { push(mut todo, pop(mut more)) }

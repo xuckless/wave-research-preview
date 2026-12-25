@@ -35,7 +35,7 @@ fn waits(how: str) fails net_err needs { suspend, io, alloc } {
     if how == "limit" { _ = try await net.read_all(mut p.near, 0 - 1) }
     await nursery n {
         spawn(n, fn[mut l] {
-            match move catch await net.accept(mut l) {
+            match catch await net.accept(mut l) {
                 ok(c) => { await net.close(move c) },
                 err(_) => { },
             }

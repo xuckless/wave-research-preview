@@ -71,7 +71,7 @@ fn files() needs { suspend, io, alloc } {
             })
         }
     }
-    match move catch await fs.open("/dev/null") {
+    match catch await fs.open("/dev/null") {
         ok(f) => {
             var file = move f
             defer await fs.close(move file)

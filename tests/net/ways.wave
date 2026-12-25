@@ -4,7 +4,7 @@ import net
 import term
 
 fn wrong(addr: str) needs { suspend, io.net, io.term, alloc } {
-    match move catch await net.connect(addr) {
+    match catch await net.connect(addr) {
         ok(c) => {
             await net.close(move c)
             term.print("{addr}: connected")
@@ -14,7 +14,7 @@ fn wrong(addr: str) needs { suspend, io.net, io.term, alloc } {
 }
 
 fn wrong_listen(addr: str) needs { suspend, io.net, io.term, alloc } {
-    match move catch await net.listen(addr) {
+    match catch await net.listen(addr) {
         ok(l) => {
             await net.close(move l)
             term.print("{addr}: listens")
@@ -28,7 +28,7 @@ fn taken() -> string fails net_err needs { suspend, io.net, io.term, alloc } {
     let l = try await net.listen("127.0.0.1:0")
     defer await net.close(move l)
     let addr = "127.0.0.1:{net.port(l)}"
-    match move catch await net.listen(addr) {
+    match catch await net.listen(addr) {
         ok(two) => {
             await net.close(move two)
             term.print("twice")
@@ -48,7 +48,7 @@ fn addresses() fails net_err needs { suspend, io.net, io.term, alloc } {
     await wrong_listen("[::1]:0")
     await wrong_listen("localhost:0")
     let addr = try await taken()
-    match move catch await reach(addr) {
+    match catch await reach(addr) {
         ok(c) => {
             await net.close(move c)
             term.print("connected to nobody")
@@ -60,7 +60,7 @@ fn addresses() fails net_err needs { suspend, io.net, io.term, alloc } {
 // While macOS takes no connections from anybody, one of this computer is `unreachable`.
 fn reach(addr: str) -> conn fails net_err needs { suspend, io.net, alloc } {
     while true {
-        match move catch await net.connect(addr) {
+        match catch await net.connect(addr) {
             ok(c) => { return move c },
             err(unreachable) => { },
             err(e) => { fail e },
@@ -86,7 +86,7 @@ fn parted(p: move pair) needs { suspend } {
 // The time runs out in each kind of wait, and what was waited on still works afterwards.
 fn called_back(l: mut listener) fails net_err needs { suspend, io, alloc } {
     await nursery n within ms(20) {
-        match move catch await net.accept(mut l) {
+        match catch await net.accept(mut l) {
             ok(c) => { await net.close(move c) },
             err(e) => { term.print("{e}") },
         }
@@ -169,7 +169,7 @@ fn no_text(l: mut listener) fails net_err needs { suspend, io, alloc } {
     await said(move near, bad) catch e {
         term.print("{e}")
     }
-    match move catch await net.read_all(mut theirs, 2) {
+    match catch await net.read_all(mut theirs, 2) {
         ok(text) => { term.print("{text}") },
         err(e) => { term.print("{e}") },
     }
@@ -183,7 +183,7 @@ fn on_time(l: mut listener) needs { suspend, io, alloc } {
             for _ in 0..3 { await clock.sleep(ms(10)) }
             term.print("three times")
         })
-        match move catch await net.accept(mut l) {
+        match catch await net.accept(mut l) {
             ok(c) => { await net.close(move c) },
             err(e) => { term.print("{e}") },
         }

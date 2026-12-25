@@ -50,7 +50,7 @@ fn serve(l: mut listener, cores: i64) fails net_err | closed needs { suspend, io
         await par for _core in 0..cores {
             await nursery visitors {
                 while true {
-                    match move await recv(rx) {
+                    match await recv(rx) {
                         some(c) => { spawn(visitors, fn[move c] { await session(move c) }) },
                         none => { break },
                     }

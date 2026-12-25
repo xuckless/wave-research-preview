@@ -7,7 +7,7 @@ type request = enum { withdraw(i64, sender[bool]) }
 fn bank(rx: receiver[request], start: i64) -> i64 needs { suspend } {
     var balance = start
     while true {
-        match move await recv(rx) {
+        match await recv(rx) {
             some(r) => match move r {
                 withdraw(amount, reply) => {
                     let done = balance >= amount

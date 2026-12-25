@@ -47,7 +47,7 @@ fn both_ways(a: mut conn, b: mut conn) fails net_err needs { suspend, io.term, a
 fn said(name: str, r: result[unit, net_err]) needs { io.term, alloc } { term.print("{name}: {r}") }
 
 fn told(name: str, r: mut reading) needs { suspend, io.term, alloc } {
-    match move catch await net.read(mut r, 100) {
+    match catch await net.read(mut r, 100) {
         ok(data) => { term.print("{name}: {unwrap_or(string.from_bytes(data), "?")}") },
         err(e) => { term.print("{name}: {e}") },
     }
