@@ -1,0 +1,14 @@
+Left out. A trial on an Apple M2 Pro of 10 cores that others used at the same time; `look.py` measures it.
+Looking for 2 or 5 us makes messages back and forth without any work up to 18 times as fast. With work of about 10 us
+between them a round takes 16 % and 58 % longer. With work of about 1 us, 2 us of looking costs 16 % and 5 us wins 74 %:
+the gain holds only while the answer comes within the time that is looked. The relay gains 3 to 20 % with work, and the
+processor time grows by 2 to 9 %. Loops worth running on several threads have work, and those without any are what SPEC.md
+advises against.
+
+load 5.1, least of 6 rounds
+steps of work           0             1,000            10,000       processor time
+            there and back  relay   the same two      the same two      of it all
+look 0 us       6448 ns   888 ns   8988 ns  1647 ns  24919 ns  12548 ns     1480 ms
+look 1 us       6125 ns   854 ns  11196 ns  1426 ns  25872 ns  12216 ns     1590 ms
+look 2 us        359 ns   719 ns  10471 ns  1322 ns  28863 ns  11991 ns     1517 ms
+look 5 us        509 ns   463 ns   2324 ns  1332 ns  39336 ns  11268 ns     1614 ms
