@@ -1,5 +1,7 @@
 import Signs
-/-! Judges programs of the core of `proofs/Signs.lean`, one to a line, for `core.py`. The answer to each is a line with 0 or 1 for
+import Tasks
+/-! Judges programs of the cores of `proofs/Signs.lean` and `proofs/Tasks.lean`, one to a line that starts with `signs` or
+`tasks`, for `core.py`. The answer to each is a line with 0 or 1 for
 all rules, then the same for each rule switched off alone in the order of `off`, and what a run does. -/
 open Signs
 
@@ -107,11 +109,76 @@ def judge (P : Prog) : String :=
   let end_ := match r.out with | .ok _ => "ends" | .err _ => "fails" | .ret _ => "returns" | .stuck => "stuck" | .more => "goes on"
   " ".intercalate [bit (P.ok real), String.join (off.map fun r => bit (P.ok r)), if lies P r.tr then "lies" else end_]
 
+namespace Tasked
+open Tasks (Item St)
+
+def item : Tree → Read Item
+  | .node [.leaf "one", a] => .one <$> nat a
+  | .node [.leaf "par", i, w] => .par <$> nat i <*> flag w
+  | t => bad "item" t
+partial def ty : Tree → Read Tasks.Ty
+  | .leaf "int" => .ok .int
+  | .node [.leaf "fn", r, fs, ns] => return .fn (← ty r) (← list item ns) (← list item fs)
+  | t => bad "type" t
+partial def expr : Tree → Read Tasks.E
+  | .node (.leaf k :: l) => match k, l with
+    | "num", [] => return .num
+    | "name", [f] => .name <$> nat f
+    | "var", [x] => .var <$> nat x
+    | "act", [a] => .act <$> nat a
+    | "clos", [r, b] => .clos <$> ty r <*> expr b
+    | "bind", [t, e, b] => .bind <$> maybe ty t <*> expr e <*> expr b
+    | "new", [t, e, b] => .new <$> maybe ty t <*> expr e <*> expr b
+    | "get", [x] => .get <$> expr x
+    | "set", [x, e] => .set <$> expr x <*> expr e
+    | "ite", [a, b] => .ite <$> expr a <*> expr b
+    | "call", [f, a, b] => .call <$> nat f <*> expr a <*> expr b
+    | "app", [f] => .app <$> expr f
+    | "fail", [n] => (.fail · []) <$> nat n
+    | "ret", [e] => .ret <$> expr e
+    | "catch", [e, n, a, b] => .catch <$> expr e <*> nat n <*> expr a <*> expr b
+    | "defer", [c, a, b] => .defer <$> flag c <*> expr a <*> expr b
+    | "nurs", [d, b] => .nurs <$> flag d <*> expr b
+    | "spawn", [j, c] => .spawn <$> nat j <*> expr c
+    | _, _ => .error s!"expression: {k}"
+  | t => bad "expression" t
+def param : Tree → Read Tasks.Param
+  | .node [t, o] => return { ty := ← ty t, open_ := ← flag o }
+  | t => bad "parameter" t
+def fn : Tree → Read Tasks.Fn
+  | .node [p, q, r, fs, ns, b] => return { p := ← param p, q := ← param q, ret := ← ty r, fails := ← list item fs, needs := ← list item ns, body := ← expr b }
+  | t => bad "function" t
+
+def off : List Tasks.Rules :=
+  [{ tasks := false }, { fails := false }, { named := false }, { timeout := false }, { holds := false }, { block := false }, { cleanup := false },
+   { deferred := false }, { sets := false }, { waits := false }, { hands := false }, { outside := false }, { returns := false }]
+
+/-- Tries the runs, each a little further in turn, and says whether one of the first `n` states is wrong. -/
+def search (P : Tasks.Prog) : Nat → List (St × Tasks.E) → List (St × Tasks.E) → String
+  | 0, _, _ => "goes on"
+  | _, [], [] => "ends"
+  | n + 1, [], later => search P n later.reverse []
+  | n + 1, (s, e) :: l, later =>
+    let steps := Tasks.next P s e
+    if steps.any (Tasks.lies P ·.1) then "lies"
+    else if steps.isEmpty && !e.over then "stuck"
+    else search P n l (steps.foldl (fun l x => x.2 :: l) later)
+
+def judge (P : Tasks.Prog) : String :=
+  let ok := Tasks.accepted {} P
+  " ".intercalate [bit ok, String.join (off.map fun r => bit (Tasks.accepted r P)), if ok then "is right" else search P 3000 [({}, Tasks.start)] []]
+end Tasked
+
 partial def loop (input output : IO.FS.Stream) : IO Unit := do
   let line ← input.getLine
   if line.isEmpty then return
-  output.putStrLn <| match Tree.read ((line.trimAscii.toString.splitOn " ").filter (!·.isEmpty)) [[]] >>= prog with
-    | .ok P => judge P
+  let words := (line.trimAscii.toString.splitOn " ").filter (!·.isEmpty)
+  let judged := match words with
+    | "signs" :: ws => return judge (← prog (← Tree.read ws [[]]))
+    | "tasks" :: ws => return Tasked.judge (← list Tasked.fn (← Tree.read ws [[]]))
+    | _ => Except.error "which core?"
+  output.putStrLn <| match judged with
+    | .ok s => s
     | .error e => s!"error {e}"
   output.flush
   loop input output

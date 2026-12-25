@@ -25,7 +25,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `tools/signs.py` | Programs for `holes.py` that hand functions on in many ways, and some try to hide an effect, a failure or a pause. What each run does is compared with the signatures |
-| `tools/core.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean` and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
+| `tools/core.py`, `tools/core_tasks.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean`, or with `--tasks` in `proofs/Tasks.lean`, and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
 | `proofs/` | Lean proofs of the core rules |
 | `experiments/`, `EVIDENCE.md` | Measurements behind the design |
 
@@ -49,7 +49,7 @@ python3 tests/net.py sanitized       # sockets, files and C that waits, under th
 python3 tests/par.py                 # loops on every core under the thread sanitizer and the others, about a minute; `mistakes` plants errors
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tests/http.py                # attacks examples/http.wave over real sockets, under the sanitizers
-python3 tools/core.py 60             # a minute of the proved rules against the checker; needs Lean, as `lean` or in LEAN, and says if it is not there
+python3 tools/core.py 60             # a minute of the proved rules against the checker, and with `--tasks` of those for nurseries; needs Lean, as `lean` or in LEAN, and says if it is not there
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
 ```
 

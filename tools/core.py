@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Has the same small programs judged by the rules that are proved and by the checker, and shows where the two differ.
 
-Usage: core.py [SECONDS] [SEED] [--blunt]     (needs `cargo build` first)
+Usage: core.py [SECONDS] [SEED] [--tasks] [--blunt]     (needs `cargo build` first)
 
 A program is of the core of `proofs/Signs.lean`. It is made to be right, and then one thing in it is changed: a clause, a type, a
 bound, a pattern, a `return` or a function that is given. `judge.lean` says what the proved rules make of it, with all of
 them and with each of the 15 left out, and `wave check` says what the checker makes of the same program written as Wave. Where
 the checker accepts what the rules refuse there may be a hole, and the other way round it is stricter than it has to be.
-A difference that is known and harmless has a row in STRICTER or LOOSER. With `--blunt` the places in the checker that report an
+A difference that is known and harmless has a row in STRICTER or LOOSER. With `--tasks` the programs are of the core of
+`proofs/Tasks.lean` instead, with nurseries, and `core_tasks.py` makes them. With `--blunt` the places in the checker that report an
 error are then switched off in turn, to see that this shows here.
 
 It needs Lean 4.37.1, as `lean` or by its path in the variable LEAN. Without it nothing is tried, and it says so.
@@ -15,9 +16,12 @@ It needs Lean 4.37.1, as `lean` or by its path in the variable LEAN. Without it 
 import collections, copy, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
+import core_tasks
+
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target" / "debug" / "wave"
 BUILT = ROOT / "target" / "lean"
+NAME = "signs"
 # In the order of `off` in judge.lean.
 RULES = ["handed", "written", "boxed", "moved", "branch", "exact", "early", "handedM", "oneName", "decided", "noDyn", "oneTag", "openTag", "allTags", "asked"]
 # The checker says where a mark is missing, and the core has no marks. So they are put where it wants them.
@@ -158,7 +162,7 @@ class Lean:
 class Wave:
     """The program as Wave. `marks` holds which calls have a `try` and an `await`, by their number."""
 
-    def __init__(self, p, marks):
+    def __init__(self, p, marks, head):
         self.p, self.marks, self.calls, self.pairs = p, marks, 0, {}
         impls = {g: key for key, g in p["impls"].items()}
         text = [self.fn(f, f"f{i}") for i, f in enumerate(p["fns"]) if i not in impls]
@@ -170,7 +174,7 @@ class Wave:
             text.append(f"impl if{i} for {on} {{\n{self.fn(p['fns'][g], 'm' + str(p['ifs'][i]['name']))}}}\n")
         made = [f"type duo{i} = copy struct {{ l: {a}, r: {b} }}\n" for (a, b), i in self.pairs.items()]
         self.text, self.places = "", {}
-        for piece in re.split("(\x01\\d+\x02)", HEAD + "".join(made + text)):
+        for piece in re.split("(\x01\\d+\x02)", head + "".join(made + text)):
             if piece[:1] == "\x01":
                 self.places[self.text.count("\n") + 1, len(self.text) - self.text.rfind("\n")] = int(piece[1:-1])
             else:
@@ -970,11 +974,11 @@ def shrunk(p, same):
 FOUND = re.compile(r"^\S+?:(\d+):(\d+): (E\d+) (.*)$", re.M)
 
 
-def checked(p, folder, wave=WAVE, mute=""):
+def checked(core, p, folder, wave=WAVE, mute=""):
     """What the checker says: each error with its text. The marks are put in as it asks for them."""
     marks = {}
     for _ in range(20):
-        w = Wave(p, marks)
+        w = core.Wave(p, marks, HEAD)
         path = Path(tempfile.mkstemp(".wave", dir=folder)[1])
         path.write_text(w.text)
         r = subprocess.run([wave, "check", path], capture_output=True, text=True, timeout=20, env={**os.environ, "MUTE": mute})
@@ -996,22 +1000,24 @@ def checked(p, folder, wave=WAVE, mute=""):
 class Judge:
     """Lean, started once. It answers a line for a line."""
 
-    def __init__(self, lean):
+    def __init__(self, core, lean):
+        self.core = core
         BUILT.mkdir(parents=True, exist_ok=True)
-        proof, built = ROOT / "proofs" / "Signs.lean", BUILT / "Signs.olean"
-        if not built.exists() or built.stat().st_mtime < proof.stat().st_mtime:
-            subprocess.run([lean, "-M", "2000", "-o", built, proof], check=True, stdout=subprocess.DEVNULL, timeout=600)
+        for name in ("Signs", "Tasks"):
+            proof, built = ROOT / "proofs" / f"{name}.lean", BUILT / f"{name}.olean"
+            if not built.exists() or built.stat().st_mtime < proof.stat().st_mtime:
+                subprocess.run([lean, "-M", "2000", "-o", built, proof], check=True, stdout=subprocess.DEVNULL, timeout=600)
         self.lean = subprocess.Popen([lean, "-M", "2000", "--run", ROOT / "tools" / "judge.lean"], text=True, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, env={**os.environ, "LEAN_PATH": str(BUILT)})
 
     def __call__(self, p):
         """Whether all rules accept it, which rule alone refuses it, and what a run of it does."""
-        self.lean.stdin.write(Lean(p).text + "\n")
+        self.lean.stdin.write(f"{self.core.NAME} {self.core.Lean(p).text}\n")
         self.lean.stdin.flush()
         line = self.lean.stdout.readline().strip()
         assert line and not line.startswith("error"), line or "Lean stopped"
         real, off, end = line.split(" ", 2)
-        return real == "1", [r for r, b in zip(RULES, off) if b == "1" and real == "0"], end
+        return real == "1", [r for r, b in zip(self.core.RULES, off) if b == "1" and real == "0"], end
 
 
 # ---- the differences that are known
@@ -1091,35 +1097,36 @@ def table(head, counts, all=()):
         print(f"  {counts[k]:6} {k}")
 
 
-def blunt(refused, folder):
+def blunt(core, refused, folder):
     """Which places in the checker, switched off, make it accept what the core refuses."""
     import mutate
     wave = mutate.build()
     print("switched off in the checker:")
-    for code in BLUNT:
+    for code in core.BLUNT:
         sites = [f"{f}:{i}" for f in mutate.FILES for i, l in enumerate((mutate.COPY / "src" / f).read_text().split("\n"), 1) if f'"{code}"' in l]
         mine = refused.get(code, [])[:40]
-        shown = [s for s in sites if any(not checked(p, folder, wave, s)[1] for p in mine)]
+        shown = [s for s in sites if any(not checked(core, p, folder, wave, s)[1] for p in mine)]
         print(f"  {code}: {len(shown)} of {len(sites)} places give a difference, tried on {len(mine)} programs")
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--blunt"]
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    core = core_tasks if "--tasks" in sys.argv else sys.modules[__name__]
     seconds, seed = float(args[0]) if args else 60, int(args[1]) if len(args) > 1 else random.randrange(10**8)
     lean = shutil.which(os.environ.get("LEAN", "lean"))
     if not lean:
         print("SKIPPED: Lean is not here, so nothing was compared. Put `lean` on the path, or its path into LEAN.")
         return
     folder = tempfile.mkdtemp()
-    judge, both = Judge(lean), collections.Counter()
+    judge, both = Judge(core, lean), collections.Counter()
     rules, kinds, places, differ, refused, found = (collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter(),
         collections.defaultdict(list), [])
 
     def judged(p):
-        q = settle(copy.deepcopy(p))
+        q = core.settle(copy.deepcopy(p))
         ok, off, end = judge(q)
-        text, errors = checked(q, folder)
-        rows = known(q, judge, not ok, off, end, errors) if ok != (not errors) else set()
+        text, errors = checked(core, q, folder)
+        rows = core.known(q, judge, not ok, off, end, errors) if ok != (not errors) else set()
         return ok, not errors, off, end, text, errors, rows
 
     def new(p, was):
@@ -1133,39 +1140,39 @@ def main():
     alike = lambda got: (got[0], got[1], got[2], {c for c, _ in got[5]})
     end_at, count = time.time() + seconds, 0
     while time.time() < end_at:
-        base, r = Program(seed + count).made, random.Random(seed + count)
+        base, r = core.Program(seed + count).made, random.Random(seed + count)
         count += 1
         sound = False
         for i in range(5):
-            p, what = (base, set()) if i == 0 else changed(base, r)
+            p, what = (base, set()) if i == 0 else core.changed(base, r)
             got = ok, accepted, off, end, text, errors, rows = judged(p)
             sound = sound or i == 0 and ok and accepted
             both["accepted by both" if ok and accepted else "refused by both" if not ok and not accepted else "refused by the core only" if accepted else "refused by the checker only"] += 1
             if not ok and not accepted:
                 rules.update(off)
                 if sound:
-                    kinds.update(what & {*KINDS})
-                    places.update(what - {*KINDS, "function"})
+                    kinds.update(what & {*core.KINDS})
+                    places.update(what - {*core.KINDS, "function"})
                 if len({c for c, _ in errors}) == 1:
-                    refused[errors[0][0]].append(settle(copy.deepcopy(p)))
+                    refused[errors[0][0]].append(core.settle(copy.deepcopy(p)))
             differ.update(rows)
             if ok != accepted and not rows:
                 found.append((p, alike(got)))
     print(f"from seed {seed}: {count} programs and {sum(both.values()) - count} with one change")
     table("judged:", both)
-    table("changes that made a right program wrong for both, by the kind of the expression changed and the one around it:", kinds, KINDS)
+    table("changes that made a right program wrong for both, by the kind of the expression changed and the one around it:", kinds, core.KINDS)
     table("the same, by the place that is no expression:", places)
-    table("refused by both, and accepted with this rule alone switched off in the core, which is then a difference:", rules, RULES)
+    table("refused by both, and accepted with this rule alone switched off in the core, which is then a difference:", rules, core.RULES)
     table("differences that are known:", differ)
     for p, was in found[:5]:
         _, accepted, off, end, text, errors, _ = judged(shrunk(p, lambda q: new(q, was)))
         print(f"\nNOT KNOWN: {'the core' if accepted else 'the checker'} alone refuses this. " + (f"Rules that decide: {off or 'more than one'}. Its run {end}." if accepted else str(errors)))
         lines = re.findall(r"^\S.*?^\}\n", text[len(HEAD):], re.S | re.M)
-        idle = re.compile(r"fn (f\d+)\(p: i64, q: i64\) -> i64 needs \{\} \{\n\d\n\}\n")
+        idle = re.compile(r"fn (f\d+)\(p: i64, q: i64\) -> i64 needs \{( alloc )?\} \{\n\d\n\}\n")
         print("".join(l for l in lines if not (m := idle.fullmatch(l)) or len(re.findall(rf"\b{m[1]}\b", text)) > 1))
     print(f"{len(found)} differences that no row explains")
     if "--blunt" in sys.argv:
-        blunt(refused, folder)
+        blunt(core, refused, folder)
     shutil.rmtree(folder)
     judge.lean.stdin.close()
     sys.exit(bool(found))
