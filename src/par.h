@@ -3,6 +3,9 @@
 // A loop lies on the stack of the thread that runs into it, which is one of its hands. Idle threads join it as more
 // hands. Each hand takes the next items from one counter, so runs of neighbours begin in order. Nobody leaves the loop
 // before every hand has let go of it. experiments/par/ has what other ways to share out the items cost.
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <time.h>
 
 /// A hand takes twice as many items at once while they take less than SHORT nanoseconds, and half as many after LONG. With
@@ -79,14 +82,26 @@ static void *wave_hand(void *unused) {
   }
 }
 
+/// The cores that this program may use.
+static long wave_cores(void) {
+#ifdef WAVE_CORES
+  return WAVE_CORES;
+#else
+#ifdef __linux__
+  // `taskset` or a container may leave it fewer than there are. The wrapper in glibc wants _GNU_SOURCE around everything.
+  unsigned long mine[128];
+  long bytes = syscall(SYS_sched_getaffinity, 0, sizeof mine, mine), cores = 0;
+  for (long i = 0; i < bytes / (long)sizeof *mine; i++) cores += __builtin_popcountl(mine[i]);
+  if (cores > 0) return cores;
+#endif
+  return sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
+
 /// Starts helpers for `count` items, as many as there are other cores. Fewer do as well when the system has no more.
 static void wave_hire(int64_t count) {
   if (!wave_hands.most) {
-#ifdef WAVE_CORES
-    long cores = WAVE_CORES;
-#else
-    long cores = sysconf(_SC_NPROCESSORS_ONLN);
-#endif
+    long cores = wave_cores();
     wave_hands.most = cores < 1 ? 1 : cores > MOST_HELPERS ? MOST_HELPERS + 1 : (int)cores;
   }
   while (wave_hands.started < wave_hands.most - 1 && wave_hands.started < count - 1) {
