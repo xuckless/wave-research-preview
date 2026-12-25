@@ -884,6 +884,13 @@ fn tasks_take_turns_as_the_model_says() {
     assert!(ok, "{text}");
 }
 
+/// What tasks on two threads do to each other, in every order: a model, and mistakes that it notices.
+#[test]
+fn threads_meet_in_every_order() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/across.py")));
+    assert!(ok, "{text}");
+}
+
 /// Sockets, files and C that waits: programs in both ways, against peers in Python and a driver that answers at random.
 #[test]
 fn sockets_end_in_every_way() {

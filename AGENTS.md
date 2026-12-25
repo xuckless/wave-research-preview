@@ -48,6 +48,7 @@ python3 tools/mutate.py              # switches off each check in turn; every on
 python3 tests/net.py sanitized       # sockets, files and C that waits, under the sanitizers; `mistakes` plants errors
 python3 tests/par.py                 # loops on every core under the thread sanitizer and the others, about a minute; `mistakes` plants errors
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
+python3 tests/c/across.py            # a model of what tasks on two threads do to each other, in every order, and with mistakes put in
 python3 tests/http.py                # attacks examples/http.wave over real sockets, under the sanitizers
 python3 tools/core.py 60             # a minute of the proved rules against the checker, and with `--tasks` of those for nurseries; needs Lean, as `lean` or in LEAN, and says if it is not there
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
