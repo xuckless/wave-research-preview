@@ -1,7 +1,7 @@
 // How to hand out the items of a `par for`: five ways behind one pool of helpers, on six loads.
 //   cc -O2 -pthread schedule.c -o schedule && ./schedule [THREADS] [HOGS] [ROUNDS]
 // one    each hand takes the next item from a shared counter
-// runs   the same counter, but a hand takes as many neighbours as it does in 10 to 40 microseconds, and never more than
+// runs   the same counter, but a hand takes as many neighbours as it does in 100 to 400 microseconds, and never more than
 //        its share of a quarter of what is left
 // even   every hand gets one piece, decided at the start
 // steal  even, and who is done takes half of what the fullest hand has left; hands take runs of their own piece
@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-enum { MOST = 64, SHORT = 10000, LONG = 40000, WIDEST = 1 << 14 };
+enum { MOST = 64, SHORT = 100000, LONG = 400000, WIDEST = 1 << 14 };
 enum way { ONE, RUNS, EVEN, STEAL, ALONE, WAYS };
 static const char *NAMES[] = {"one", "runs", "even", "steal", "alone"};
 typedef void body(void *env, int64_t from, int64_t to);

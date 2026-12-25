@@ -5,8 +5,10 @@
 // before every hand has let go of it. experiments/par/ has what other ways to share out the items cost.
 #include <time.h>
 
-/// A hand takes twice as many items at once while they take less than SHORT nanoseconds, and half as many after LONG.
-enum { SHORT = 10000, LONG = 40000, WIDEST = 1 << 14 };
+/// A hand takes twice as many items at once while they take less than SHORT nanoseconds, and half as many after LONG. With
+/// a tenth of these, rows of a matrix that lie side by side went to different cores, and their product took up to 1.7 times
+/// as long.
+enum { SHORT = 100000, LONG = 400000, WIDEST = 1 << 14 };
 #define NONE_FAILED INT64_MAX
 
 typedef struct wave_items {
