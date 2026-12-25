@@ -224,6 +224,22 @@ test "text from bytes" {
 
 test "secrets are compared whole" {
     // Eight bytes are compared at a time, and the rest one by one.
+test "bytes are found in bytes" {
+    let data: array[u8, 8] = [0, 0xff, 7, 0xff, 7, 7, 8, 0]
+    assert find_bytes(data, [0xff, 7, 7]) == some(3) and find_bytes(data, [7]) == some(2) and find_bytes(data, [0]) == some(0)
+    assert find_bytes(data, []) == some(0) and find_bytes(data, [7, 8, 0, 0]) == none and find_bytes(data[1..7], [0]) == none
+    assert find_bytes(data[0..0], []) == some(0) and find_bytes(data[0..0], [0]) == none
+    // Wherever it stands, however long both are, and also where a part of it stands before.
+    for n in 0..70 {
+        for size in [1, 2, 3, 9, 40] {
+            let what = "{repeat("a", size - 1)}b"
+            let text = "{repeat("a", n)}{what}{repeat("ab", n)}"
+            assert find_bytes(bytes(text), bytes(what)) == some(n) and find(text, what) == some(n)
+            assert find_bytes(bytes(text)[0..n + size - 1], bytes(what)) == none
+        }
+    }
+}
+
     for n in 0..20 {
         let a = repeat("s", n)
         assert same_bytes(bytes(a), bytes(repeat("s", n))) and not same_bytes(bytes(a), bytes(repeat("s", n + 1)))
