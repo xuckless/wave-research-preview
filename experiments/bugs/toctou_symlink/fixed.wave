@@ -1,15 +1,27 @@
-// There is no real fix with the 0.2 library: it can open only by path, follows links when it opens, and cannot ask an
-// open file what it is. The fix in C opens with O_NOFOLLOW, or under a folder handle, and checks the open file with
-// fstat. The nearest here is not to read from a folder that someone else can write, and to say so in the type: a
-// function given an open `file` reads that file and nothing else.
+// `fs.open_under` opens each part inside the folder that is open already, follows no link, and looks at the kind of the
+// file that it has open. So there is no moment between a check and a use. Both races of the bug programs run meanwhile.
 import fs
 import term
 
-fn read_open(f: mut file) -> string fails fs_err needs { suspend, alloc } { try await fs.read_all(mut f) }
+fn read_below(name: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open_under("box", name)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
 
 fn main() needs { suspend, io.fs.read, io.term, alloc } {
-    var f = await fs.open("secret.txt") catch e { return }
-    defer await fs.close(move f)
-    let text = await read_open(mut f) catch e { return }
-    term.print("read {len(text)} bytes from our own file")
+    var leaked = 0
+    for name in ["upload", "sub/note.txt"] {
+        var read = 0
+        var refused = 0
+        for round in 0..4000 {
+            match catch await read_below(name) {
+                ok(text) => { if starts_with(text, "pw=") { leaked += 1 } else { read += 1 } },
+                err(e) => { if e == denied { refused += 1 } },
+            }
+        }
+        // The race did happen: both were found there.
+        assert read > 0 and refused > 0
+    }
+    term.print("read the secret through a link {leaked} times, and the files between the swaps")
 }

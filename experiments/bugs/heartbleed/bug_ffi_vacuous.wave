@@ -1,6 +1,5 @@
-// Past E0802 of bug_ffi.wave: the clause names `from`, and says nothing about it. The checker accepts it, and the
-// compiled program reads past the record, which AddressSanitizer reports. Linked C, and what a binding claims, are
-// trusted; the SPEC says a wrong length is not detected.
+// Past the first E0802, which bug_ffi.wave meets: the clause names `from`, and asks for nothing. The checker accepted it,
+// and the compiled program read past the record, which AddressSanitizer reported. A clause must now ask for length.
 import term
 
 type text = extern struct {}

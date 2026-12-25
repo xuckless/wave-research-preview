@@ -1,5 +1,5 @@
 // Heartbleed again, with the copy done by C's memcpy, as OpenSSL did. The binding states the length of the target and
-// forgets the source. The checker accepts it, and the compiled program reads past the record. Linked C is trusted.
+// forgets the source, which the checker refuses.
 import term
 
 type text = extern struct {}

@@ -3,7 +3,8 @@ heartbleed/bug.c                       evidence   c address heap-buffer-overflow
 heartbleed/bug.wave                    trap       trap 3..1003 is outside a length of 7          interpreted exit 101, compiled exit 101
 heartbleed/bug_reused.wave             survives   runs reply: hi=hunter2!!                       interpreted exit 0, compiled exit 0
 heartbleed/bug_ffi.wave                refused    refused E0802                                  E0802
-heartbleed/bug_ffi_vacuous.wave        survives   compiled AddressSanitizer: stack-buffer-overfl compiled: exit -6
+heartbleed/bug_ffi_vacuous.wave        refused    refused E0802                                  E0802
+heartbleed/bug_ffi_weak.wave           survives   compiled AddressSanitizer: stack-buffer-overfl compiled: exit -6
 heartbleed/fixed.wave                  fixed      runs lying: false, honest: 5 bytes             interpreted exit 0, compiled exit 0
 baron_samedit/bug.c                    evidence   c address heap-buffer-overflow                 exit -6
 baron_samedit/bug.wave                 trap       trap index 3 is outside a length of 3          interpreted exit 101, compiled exit 101
@@ -65,7 +66,8 @@ await_race/bug_atomic.wave             later      later                         
 await_race/fixed.wave                  fixed      unbuilt                                        E0001 after every other check
 toctou_symlink/bug.c                   evidence   c none read the secret through a link [1-9]    exit 0
 toctou_symlink/bug.wave                survives   runs read the secret through a link [1-9]      interpreted exit 0, compiled exit 0
-toctou_symlink/fixed.wave              fixed      runs read 11 bytes from our own file           interpreted exit 0, compiled exit 0
+toctou_symlink/bug_folder.wave         survives   runs read the secret through a link [1-9]      interpreted exit 0, compiled exit 0
+toctou_symlink/fixed.wave              fixed      runs read the secret through a link 0 times, a interpreted exit 0, compiled exit 0
 deadlock/bug.c                         evidence   c none deadlocked: still waiting after 2 s     exit 3
 deadlock/bug.wave                      later      unbuilt                                        E0001 after every other check
 deadlock/bug_kept_sender.wave          later      unbuilt                                        E0001 after every other check
@@ -81,12 +83,13 @@ log4shell/fixed.wave                   fixed      runs [info] ${file:bug.wave}  
 path_traversal/bug.c                   evidence   c none served: pw=hunter2                      exit 0
 path_traversal/bug.wave                survives   runs served: pw=hunter2                        interpreted exit 0, compiled exit 0
 path_traversal/bug_command.wave        later      later                                          E0001
-path_traversal/fixed.wave              fixed      runs served: refused, welcome                  interpreted exit 0, compiled exit 0
+path_traversal/fixed.wave              fixed      runs served: denied, denied, welcome           interpreted exit 0, compiled exit 0
 goto_fail/bug.c                        evidence   c none forged signature: accepted              exit 0
 goto_fail/bug.wave                     refused    refused E0123                                  E0123
 goto_fail/bug_ignored.wave             refused    refused E0115                                  E0115
 goto_fail/bug_discarded.wave           survives   runs forged signature accepted: true           interpreted exit 0, compiled exit 0
-goto_fail/bug_swallowed.wave           survives   runs forged signature accepted: true           interpreted exit 0, compiled exit 0
+goto_fail/bug_swallowed.wave           refused    refused E0115                                  E0115
+goto_fail/bug_ignored_failure.wave     survives   runs forged signature accepted: true           interpreted exit 0, compiled exit 0
 goto_fail/fixed.wave                   fixed      runs forged signature: err(bad_signature)      interpreted exit 0, compiled exit 0
 xz_backdoor/bug.c                      evidence   c none attacker key accepted                   exit 0
 xz_backdoor/bug.wave                   refused    refused E0502                                  E0502
@@ -98,8 +101,8 @@ deep_recursion/bug.wave                trap       trap the stack is full        
 deep_recursion/bug.rs                  evidence   rust has overflowed its stack                  exit -6
 deep_recursion/fixed.wave              fixed      runs deep: none, shallow: some(2)              interpreted exit 0, compiled exit 0
 timing_leak/bug.c                      evidence   c none the time leaks the prefix               exit 0
-timing_leak/bug.wave                   survives   timed leaks                                    5.9x slower when the guess is right longer
-timing_leak/fixed.wave                 fixed      timed flat                                     1.0x slower when the guess is right longer
+timing_leak/bug.wave                   survives   timed leaks                                    6.3x slower when the guess is right longer
+timing_leak/fixed.wave                 fixed      timed flat                                     0.9x slower when the guess is right longer
 
-rows per class: evidence 21, fixed 21, later 8, refused 19, signature 3, survives 14, trap 15
-101 of 101 as expected
+rows per class: evidence 21, fixed 21, later 8, refused 21, signature 3, survives 15, trap 15
+104 of 104 as expected

@@ -1,0 +1,21 @@
+// A clause that asks for length, and for too little: `memcpy` reads `n` bytes, and one is asked for. The checker cannot
+// know what C reads, so it accepts this, and AddressSanitizer reports the read past the record. Linked C is trusted.
+import term
+
+type text = extern struct {}
+
+extern "c" fn memcpy(to: mut slice[u8], from: slice[u8], n: c_ulong) -> cptr[text] needs { ffi }
+    requires i64(n) <= len(to) and len(from) >= 1
+
+fn heartbeat(record: slice[u8]) -> vec[u8] needs { alloc, ffi } {
+    let claimed = i64(record[1]) * 256 + i64(record[2])
+    var reply = vec.new[u8]()
+    for i in 0..claimed { push(mut reply, 0) }
+    _ = memcpy(mut reply, record[3..len(record)], c_ulong(claimed))
+    reply
+}
+
+fn main() needs { alloc, ffi, io.term } {
+    let record: array[u8, 7] = [1, 3, 232, 104, 105, 33, 33]
+    term.print("sent back {len(heartbeat(record))} bytes")
+}

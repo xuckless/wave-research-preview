@@ -1,6 +1,6 @@
 // TOCTOU through a symbolic link, as in Docker CVE-2018-15664: the program checks that `box/upload` is a regular file,
 // not a link, and then opens it by name. run.py swaps a link to `secret.txt` in and out meanwhile, in a temporary folder.
-// The library offers only paths, so the check and the open cannot be tied to one file.
+// `fs.list` and `fs.open` each look the path up again, so the check and the open are not tied to one file.
 import fs
 import term
 

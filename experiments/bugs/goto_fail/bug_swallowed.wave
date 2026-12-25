@@ -1,5 +1,5 @@
-// What gets past the compiler: the failure is caught and dropped. Each line is something a hurried edit produces; the
-// empty `catch` is visible in review, and nothing else marks it.
+// The failure is caught and dropped, which is something a hurried edit produces. It passed in silence at first; an empty
+// `catch` that ignores its error is now refused.
 import term
 
 type tls_err = enum { bad_signature } derives eq, show

@@ -33,7 +33,8 @@ ROWS = [
     ("heartbleed", "bug.wave", "trap 3..1003 is outside a length of 7", "trap"),
     ("heartbleed", "bug_reused.wave", "runs reply: hi=hunter2!!", "survives"),
     ("heartbleed", "bug_ffi.wave", "refused E0802", "refused"),
-    ("heartbleed", "bug_ffi_vacuous.wave", "compiled AddressSanitizer: stack-buffer-overflow", "survives"),
+    ("heartbleed", "bug_ffi_vacuous.wave", "refused E0802", "refused"),
+    ("heartbleed", "bug_ffi_weak.wave", "compiled AddressSanitizer: stack-buffer-overflow", "survives"),
     ("heartbleed", "fixed.wave", "runs lying: false, honest: 5 bytes", "fixed"),
     ("baron_samedit", "bug.c", "c address heap-buffer-overflow", "evidence"),
     ("baron_samedit", "bug.wave", "trap index 3 is outside a length of 3", "trap"),
@@ -95,7 +96,8 @@ ROWS = [
     ("await_race", "fixed.wave", "unbuilt", "fixed"),
     ("toctou_symlink", "bug.c", "c none read the secret through a link [1-9]", "evidence"),
     ("toctou_symlink", "bug.wave", "runs read the secret through a link [1-9]", "survives"),
-    ("toctou_symlink", "fixed.wave", "runs read 11 bytes from our own file", "fixed"),
+    ("toctou_symlink", "bug_folder.wave", "runs read the secret through a link [1-9]", "survives"),
+    ("toctou_symlink", "fixed.wave", "runs read the secret through a link 0 times, and the files", "fixed"),
     ("deadlock", "bug.c", "c none deadlocked: still waiting after 2 s", "evidence"),
     ("deadlock", "bug.wave", "unbuilt", "later"),
     ("deadlock", "bug_kept_sender.wave", "unbuilt", "later"),
@@ -111,12 +113,13 @@ ROWS = [
     ("path_traversal", "bug.c", "c none served: pw=hunter2", "evidence"),
     ("path_traversal", "bug.wave", "runs served: pw=hunter2", "survives"),
     ("path_traversal", "bug_command.wave", "later", "later"),
-    ("path_traversal", "fixed.wave", "runs served: refused, welcome", "fixed"),
+    ("path_traversal", "fixed.wave", "runs served: denied, denied, welcome", "fixed"),
     ("goto_fail", "bug.c", "c none forged signature: accepted", "evidence"),
     ("goto_fail", "bug.wave", "refused E0123", "refused"),
     ("goto_fail", "bug_ignored.wave", "refused E0115", "refused"),
     ("goto_fail", "bug_discarded.wave", "runs forged signature accepted: true", "survives"),
-    ("goto_fail", "bug_swallowed.wave", "runs forged signature accepted: true", "survives"),
+    ("goto_fail", "bug_swallowed.wave", "refused E0115", "refused"),
+    ("goto_fail", "bug_ignored_failure.wave", "runs forged signature accepted: true", "survives"),
     ("goto_fail", "fixed.wave", "runs forged signature: err(bad_signature)", "fixed"),
     ("xz_backdoor", "bug.c", "c none attacker key accepted", "evidence"),
     ("xz_backdoor", "bug.wave", "refused E0502", "refused"),
@@ -133,7 +136,7 @@ ROWS = [
 ]
 
 # Started beside a program, for as long as it runs.
-HELPERS = {("toctou_symlink", "bug.wave"): "swap"}
+HELPERS = {("toctou_symlink", file): "swap" for file in ("bug.wave", "bug_folder.wave", "fixed.wave")}
 SANITIZERS = {"address": ["-fsanitize=address"], "thread": ["-fsanitize=thread"], "none": []}
 
 

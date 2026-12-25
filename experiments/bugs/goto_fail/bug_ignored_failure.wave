@@ -1,0 +1,16 @@
+// The deliberate spelling of bug_swallowed.wave: `catch _ { }` says that the failure does not matter. The compiler takes
+// the author's word; a reviewer sees the `_`.
+import term
+
+type tls_err = enum { bad_signature } derives eq, show
+
+fn verify_signature(forged: bool) fails tls_err needs {} { if forged { fail bad_signature } }
+
+fn verify_server_key(forged: bool) fails tls_err needs {} {
+    verify_signature(forged) catch _ { }
+}
+
+fn main() needs { io.term, alloc } {
+    let accepted = match catch verify_server_key(true) { ok(_) => true, err(_) => false }
+    term.print("forged signature accepted: {accepted}")
+}

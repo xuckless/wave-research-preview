@@ -1,4 +1,5 @@
-// The fix that E0115 offers for bug_ignored.wave, taken without thought: `_ =` makes the forgotten check compile.
+// `_ =` makes the forgotten check of bug_ignored.wave compile. E0115 offered it as a fix at first. It now says to test
+// the value, offers no edit, and names `_ =` last, but whoever writes it still drops the check.
 import term
 
 fn verify_signature(forged: bool) -> bool needs {} { not forged }

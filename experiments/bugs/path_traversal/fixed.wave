@@ -1,23 +1,16 @@
-// A name from outside is checked: one plain name, no separators, no dots in front.
+// `fs.open_under` opens what lies below the public folder and nothing else: `..`, an absolute name and a link are denied.
 import fs
 import term
 
-fn plain_name(s: str) -> bool needs {}
-    example plain_name("index.txt") == true
-    example plain_name("../secret.txt") == false
-{
-    len(s) > 0 and not contains(s, "/") and not contains(s, "\\") and not starts_with(s, ".")
-}
-
 fn serve(requested: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
-    if not plain_name(requested) { fail not_found }
-    var f = try await fs.open("public/{requested}")
+    var f = try await fs.open_under("public", requested)
     defer await fs.close(move f)
     try await fs.read_all(mut f)
 }
 
 fn main() needs { suspend, io.fs.read, io.term, alloc } {
-    let bad = await serve("../secret.txt") catch e { "refused" }
-    let good = await serve("index.txt") catch e { "refused" }
-    term.print("served: {bad}, {good}")
+    let up = await serve("../secret.txt") catch e { "{e}" }
+    let inside = await serve("sub/../../secret.txt") catch e { "{e}" }
+    let good = await serve("index.txt") catch e { "{e}" }
+    term.print("served: {up}, {inside}, {good}")
 }

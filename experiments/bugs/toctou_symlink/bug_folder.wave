@@ -1,0 +1,32 @@
+// The same race one step earlier: the program sees that `box/sub` is a folder and no link, and that `box/sub/note.txt` is
+// a regular file, and opens it. run.py swaps a link to `vault` in for the folder meanwhile. Refusing a link as the last
+// part of a path would not help.
+import fs
+import term
+
+fn has(folder: str, name: str, kind: entry_kind) -> bool needs { suspend, io.fs.read, alloc } {
+    let entries = await fs.list(folder) catch e { return false }
+    for entry in entries {
+        if entry.name == name and entry.kind == kind { return true }
+    }
+    false
+}
+
+fn read_note() -> option[string] needs { suspend, io.fs.read, alloc } {
+    if not await has("box", "sub", directory) or not await has("box/sub", "note.txt", regular) { return none }
+    var f = await fs.open("box/sub/note.txt") catch e { return none }
+    defer await fs.close(move f)
+    let text = await fs.read_all(mut f) catch e { return none }
+    some(move text)
+}
+
+fn main() needs { suspend, io.fs.read, io.term, alloc } {
+    var leaked = 0
+    for round in 0..4000 {
+        match await read_note() {
+            some(text) => { if starts_with(text, "pw=") { leaked += 1 } },
+            none => { },
+        }
+    }
+    term.print("read the secret through a link {leaked} times")
+}
