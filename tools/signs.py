@@ -434,6 +434,8 @@ class Program:
         """Handles a failure, and tells from its variant whose it is where that is known."""
         if fails <= set(ERRORS) and self.r.random() < 0.6:
             clash = len(fails) == 2 and self.lie("a name that two errors have")
+            if clash and self.r.random() < 0.5:
+                return ' catch e { match e { both => dbg("~e1"), _ => dbg("~e2") } }'
             arms = [f'{"both" if clash else f"{e}.both"} | {self.r.choice(ERRORS[e][:2])} => dbg("~{e}")' for e in sorted(fails)]
             return f" catch e {{ match e {{ {', '.join(arms)} }} }}"
         return ' catch _ { dbg("~") }'
@@ -716,6 +718,8 @@ class Program:
         twice = "suspend" in place.may and self.lie("a generic error of two types")
         other = self.r.choice([t for t in VALUES if t != type]) if twice or self.lie("a value of another type") else type
         text = OUTS[self.r.choice(["two tasks", "two givers"])] if twice else self.r.choice([t for t in OUTS.values() if "suspend" in place.may or "await" not in t])
+        if twice and self.r.random() < 0.5:
+            text = text.split(" catch ")[0] + " catch _ { {b} }"
         place.used |= {"suspend"} if "await" in text else set()
         for slot, t in (("{t}", type), ("{o}", other), ("{a}", VALUES[other][0]), ("{b}", VALUES[type][0])):
             text = text.replace(slot, t)
@@ -787,7 +791,7 @@ class Program:
         clause = f"\n    {self.r.choice(['requires', 'audit requires'])} {self.clause}(x) > -9\n" if self.r.random() < 0.3 else ""
         body = f"{clause}{{\n{self.entered(id)}{body}\n}}\n"
         # A number with the name of effects is still a number.
-        x = self.r.choice(sorted({"io"} | {n for n in needs if n in ATOMS and n not in ("par", "suspend") and "." not in n})) if self.r.random() < 0.3 else "x"
+        x = self.r.choice(sorted({"io"} | {n for n in needs if n in ATOMS and n not in ("par", "suspend") and "." not in n})) if self.r.random() < (0.8 if self.plan == "an effect left out" else 0.3) else "x"
         return f"fn {name}({x}: i64) {said} {re.sub(r'\bx\b', x, body)}"
 
     def counter(self):
