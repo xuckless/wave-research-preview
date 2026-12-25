@@ -1,0 +1,4 @@
+[c]
+library = "sqlite3"
+headers = ["sqlite3.h"]
+system = true

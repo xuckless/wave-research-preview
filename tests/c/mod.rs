@@ -1,6 +1,7 @@
 //! What `wave build` does with C that is not ours: `wave.toml`, headers and libraries.
 
 use super::*;
+use std::io::Write;
 
 /// The files of `dir` with that ending.
 pub fn listed(dir: &str, end: &str) -> Vec<PathBuf> {
@@ -81,11 +82,11 @@ fn settings_are_read_by_every_command() {
     }
 }
 
-/// Each has C of its own beside it, which `wave.toml` lists. That of `layout` compares each field with what the program
+/// Most have C of their own beside them, which `wave.toml` lists. That of `layout` compares each field with what the program
 /// passed.
 #[test]
 fn real_c_finds_what_it_expects() {
-    all_of(&["absent", "layout", "owned", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
+    all_of(&["absent", "layout", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", how.len()));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("tests/c/{name}/{name}"))).arg("-o").arg(&out).args(*how));
         if !ok {
@@ -93,5 +94,32 @@ fn real_c_finds_what_it_expects() {
         }
         let done = Command::new(&out).output().unwrap();
         (done.status.code() != Some(0)).then(|| format!("{name} {how:?}: {done:?}"))
+    });
+}
+
+/// The example finds in the system all that it calls, and has no C of its own.
+#[test]
+fn sqlite_counts_words() {
+    let tried = Command::new("sh").args(["-c", "echo '#include <sqlite3.h>\nint main(void) { return !sqlite3_libversion_number(); }' | clang -x c - -lsqlite3 -o \"$0\""]).arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join("has-sqlite")).output().unwrap();
+    if !tried.status.success() {
+        // Past what the test harness keeps to itself.
+        return writeln!(std::io::stderr(), "skipped: examples/sqlite, because there is no SQLite to compile with").unwrap();
+    }
+    all_of(&[&["--sanitize"][..], &[]], |how| {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sqlite-{}", how.len()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("examples/sqlite/sqlite")).arg("-o").arg(folder.join("sqlite")).args(*how));
+        if !ok {
+            return Some(text);
+        }
+        let run = |file: &str| {
+            let done = Command::new(folder.join("sqlite")).arg(folder.join(file)).stdin(std::fs::File::open(HELLO).unwrap()).output().unwrap();
+            (done.status.code(), String::from_utf8(done.stdout).unwrap() + &String::from_utf8_lossy(&done.stderr))
+        };
+        let (first, second, nowhere) = (run("words.db"), run("words.db"), run("no/such/words.db"));
+        let right = first == (Some(0), "the: 2\nand: 1\ncat: 1\ndog: 1\n".into()) && second == (Some(0), "the: 4\nand: 2\ncat: 2\ndog: 2\n".into())
+            && nowhere.0 == Some(1) && nowhere.1.starts_with("no_file(");
+        (!right).then(|| format!("{how:?}: {first:?} {second:?} {nowhere:?}"))
     });
 }

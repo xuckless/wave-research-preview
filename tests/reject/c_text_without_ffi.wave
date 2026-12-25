@@ -1,3 +1,3 @@
-// E0501 whether there is text behind a pointer is a matter of trust
+// E0502 whether there is text behind a pointer is a matter of trust
 type words = extern struct {}
 fn text(at: cptr[words]) -> option[string] needs { alloc } { string.from_c(at, 100) }

@@ -1,0 +1,5 @@
+[c]
+library = "sqlite3"
+headers = ["glue.h"]
+sources = ["glue.c"]
+system = true

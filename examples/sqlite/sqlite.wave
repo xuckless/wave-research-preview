@@ -1,0 +1,127 @@
+// Counts the words that arrive on the input in an SQLite database, and prints the most frequent ones.
+//     wave build examples/sqlite/sqlite.wave && ./sqlite FILE.db < TEXT
+import term
+
+// ---- the part of sqlite3.h that is used here; `wave build` compares it with the header
+
+// Both have to be ended once, which `check` sees to.
+type sqlite3 = linear extern struct {}
+type sqlite3_stmt = linear extern struct {}
+// Text that stays with SQLite, and two things of which this program only ever gives null.
+type column_text = extern struct {}
+type destructor = extern struct {}
+type tail = extern struct {}
+
+const SQLITE_OK: c_int = 0
+const SQLITE_ROW: c_int = 100
+const SQLITE_DONE: c_int = 101
+
+extern "c" fn sqlite3_open(path: cstr, out: mut option[cptr[sqlite3]]) -> c_int needs { ffi }
+// Unlike `sqlite3_close`, it ends the connection whatever is still open.
+extern "c" fn sqlite3_close_v2(db: move option[cptr[sqlite3]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_prepare_v2(db: cptr[sqlite3], sql: cstr, bytes: c_int, out: mut option[cptr[sqlite3_stmt]], rest: option[cptr[tail]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_finalize(q: move option[cptr[sqlite3_stmt]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_step(q: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+extern "c" fn sqlite3_reset(q: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+extern "c" fn sqlite3_clear_bindings(q: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+// Without a destructor SQLite keeps the pointer to `text`, until something else is bound there.
+extern "c" fn sqlite3_bind_text(q: cptr[sqlite3_stmt], at: c_int, text: slice[u8], bytes: c_int, free: option[cptr[destructor]]) -> c_int needs { ffi }
+    requires i64(bytes) <= len(text)
+extern "c" fn sqlite3_column_text(q: cptr[sqlite3_stmt], column: c_int) -> option[cptr[column_text]] needs { ffi }
+extern "c" fn sqlite3_column_int64(q: cptr[sqlite3_stmt], column: c_int) -> c_longlong needs { ffi }
+extern "c" fn sqlite3_errmsg(db: cptr[sqlite3]) -> cptr[column_text] needs { ffi }
+
+type db_err = enum { no_file(string), refused(string), failed(i64) } derives show
+
+fn open(path: string) -> cptr[sqlite3] fails db_err needs { ffi, alloc } {
+    var out: option[cptr[sqlite3]] = none
+    let code = sqlite3_open(path, mut out)
+    if code != SQLITE_OK {
+        // There is a connection all the same, to ask for the reason.
+        _ = sqlite3_close_v2(move out)
+        fail no_file(copy path)
+    }
+    match move out {
+        some(db) => db,
+        none => { fail no_file(copy path) },
+    }
+}
+
+fn prepare(db: cptr[sqlite3], sql: string) -> cptr[sqlite3_stmt] fails db_err needs { ffi, alloc } {
+    var out: option[cptr[sqlite3_stmt]] = none
+    _ = sqlite3_prepare_v2(db, sql, -1, mut out, none)
+    match move out {
+        some(q) => q,
+        none => { fail refused(unwrap_or(string.from_c(sqlite3_errmsg(db), 1000), "no text")) },
+    }
+}
+
+/// Whether there is a row.
+fn step(q: cptr[sqlite3_stmt]) -> bool fails db_err needs { ffi } {
+    let code = sqlite3_step(q)
+    if code != SQLITE_ROW and code != SQLITE_DONE { fail failed(i64(code)) }
+    code == SQLITE_ROW
+}
+
+fn run(db: cptr[sqlite3], sql: string) fails db_err needs { ffi, alloc } {
+    let q = try prepare(db, sql)
+    defer { _ = sqlite3_finalize(some(move q)) }
+    _ = try step(q)
+}
+
+/// Runs `q` with `word` in it, which SQLite has forgotten again when this returns.
+fn run_with(q: cptr[sqlite3_stmt], word: str) fails db_err needs { ffi } {
+    defer {
+        _ = sqlite3_reset(q)
+        _ = sqlite3_clear_bindings(q)
+    }
+    let code = sqlite3_bind_text(q, 1, bytes(word), c_int(len(word)), none)
+    if code != SQLITE_OK { fail failed(i64(code)) }
+    _ = try step(q)
+}
+
+fn count(db: cptr[sqlite3]) fails db_err needs { ffi, alloc, io.term } {
+    try run(db, "create table if not exists words (word text primary key, n integer not null)")
+    try run(db, "begin")
+    let add = try prepare(db, "insert into words values (lower(?), 1) on conflict (word) do update set n = n + 1")
+    defer { _ = sqlite3_finalize(some(move add)) }
+    while true {
+        let line = match term.read_line() {
+            some(line) => move line,
+            none => { break },
+        }
+        for word in words(line) { try run_with(add, word) }
+    }
+    try run(db, "commit")
+}
+
+fn show_most(db: cptr[sqlite3]) fails db_err needs { ffi, alloc, io.term } {
+    let most = try prepare(db, "select word, n from words order by n desc, word limit 5")
+    defer { _ = sqlite3_finalize(some(move most)) }
+    while try step(most) {
+        let word = match sqlite3_column_text(most, 0) {
+            some(at) => unwrap_or(string.from_c(at, 1000), "not text"),
+            none => "",
+        }
+        term.print("{word}: {i64(sqlite3_column_int64(most, 1))}")
+    }
+}
+
+fn work(path: string) fails db_err needs { ffi, alloc, io.term } {
+    let db = try open(path)
+    defer { _ = sqlite3_close_v2(some(move db)) }
+    try count(db)
+    try show_most(db)
+}
+
+pub fn main(args: vec[string]) -> u8 needs { ffi, alloc, io.term } {
+    if len(args) != 2 {
+        term.print_error("usage: sqlite FILE.db < TEXT")
+        return 2
+    }
+    work(args[1]) catch e {
+        term.print_error("{e}")
+        return 1
+    }
+    0
+}

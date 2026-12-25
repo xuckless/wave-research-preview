@@ -40,6 +40,11 @@ fn is_later(p: &Path) -> bool {
     p.parent().unwrap().ends_with("examples") && LATER.contains(&p.file_stem().unwrap().to_str().unwrap())
 }
 
+/// Whether it is linked with a library of its own, which this system may not have. `tests/c/mod.rs` builds those.
+fn has_library(p: &Path) -> bool {
+    p.with_file_name("wave.toml").exists()
+}
+
 #[test]
 fn later_examples_are_refused_as_later() {
     let wrong = programs("examples").into_iter().filter(|p| is_later(p)).map(|p| (check(&p), p)).filter(|((ok, text), _)| *ok || text.lines().any(|l| !l.starts_with(' ') && !l.contains(": E0001 ")));
@@ -130,7 +135,7 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    let all = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/headers", "tests/c", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
 }
 
@@ -290,14 +295,14 @@ fn copy(of: &Path, purpose: &str) -> PathBuf {
     to
 }
 
-/// Every file of a program.
+/// Every file of a program that is Wave.
 fn files(program: &Path) -> Vec<PathBuf> {
     let mut all = vec![program.to_path_buf()];
     let mut folders = if several(program) { vec![program.parent().unwrap().to_path_buf()] } else { vec![] };
     while let Some(folder) = folders.pop() {
         let (inner, found): (Vec<_>, Vec<_>) = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).partition(|p| p.is_dir());
         folders.extend(inner);
-        all.extend(found.into_iter().filter(|p| p != program));
+        all.extend(found.into_iter().filter(|p| p != program && p.extension().is_some_and(|e| e == "wave")));
     }
     all
 }
@@ -617,7 +622,7 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/reject", "tests/unbuilt", "tests/headers", "tests/c", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(&p)));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -1078,7 +1083,7 @@ fn files_are_found_whose_names_are_no_text() {
 /// `check` has run them already, so a failure here is the compiler's.
 #[test]
 fn examples_and_tests_hold_when_compiled() {
-    let all: Vec<PathBuf> = ["tests/run", "tests/tasks", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
+    let all: Vec<PathBuf> = ["tests/run", "tests/tasks", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p) && !has_library(p)).collect();
     let threads = programs("tests/tasks").into_iter().filter(|p| !is_later(p)).map(|p| (p, LOWERINGS[1]));
     let all: Vec<_> = all.into_iter().map(|p| (p, LOWERINGS[0])).chain(threads).collect();
     all_of(&all, |(p, (purpose, how))| match build(p, &format!("tests-{purpose}"), &[&["--tests"], *how].concat()) {
@@ -1091,7 +1096,7 @@ fn examples_and_tests_hold_when_compiled() {
 /// right without such a function is right with one.
 #[test]
 fn programs_hold_with_a_task_in_them() {
-    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
+    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p) && !has_library(p)).collect();
     all_of(&all, |p| {
         let source = std::fs::read_to_string(p).unwrap();
         let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
