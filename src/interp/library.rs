@@ -566,6 +566,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.spend(data.len(), at)?;
             option(String::from_utf8(data).ok().map(Value::Str))
         }
+        ("string", "from_c") => unreachable!("only C makes a pointer, and nothing here runs C"),
         ("string", "append") => {
             let more = cx.text(&args[1]).to_string();
             cx.spend(more.len(), at)?;

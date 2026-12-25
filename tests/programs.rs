@@ -774,6 +774,7 @@ const C_TRAPS: &[(&str, &str)] = &[
     ("length", "this `requires` of `memcmp` is false"),
     ("optional text", "C would take the zero in this text for its end"),
     ("optional struct", "`timespec_get` left a `option[timespec]` that breaks this invariant"),
+    ("limit", "`string.from_c` with a limit of -1"),
     ("over", "`posix_memalign` would put another pointer over a `cptr[block]` that nobody ended"),
     ("result", "this `ensures` of `labs` is false: the sides are 10 and 10"),
     ("requires", "this `requires` of `memset` is false: the sides are 9 and 8"),

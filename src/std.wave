@@ -147,6 +147,8 @@ interface string {
     fn append(s: mut string, more: str) needs { alloc }
     fn from_code(code: u32) -> option[string] needs { alloc }
     fn from_bytes(data: slice[u8]) -> option[string] needs { alloc }
+    // A copy of the text of C that ends at a zero. Nothing where that is no UTF-8, or longer than `limit` bytes.
+    fn from_c[t: any](at: cptr[t], limit: i64) -> option[string] needs { alloc, ffi }
 }
 interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}

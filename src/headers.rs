@@ -6,7 +6,7 @@
 
 use crate::ast::{FnDef, ItemKind, Kind, Mode, Span, TypeDef};
 use crate::diag::{Class, Diag, Edit};
-use crate::hir::Program;
+use crate::hir::{Callee, Ex, ExKind, Program};
 use crate::interp::{Files, Interp, Value};
 use crate::json::Json;
 use crate::lex::KEYWORDS;
@@ -153,6 +153,13 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
         // Where two files declare it, only the first question about it finds the macro.
         let first = names.iter().position(|n| *n == names[i]).unwrap();
         second.function(i, names[i], sig, f, &real[first]);
+    }
+    let mut all: Vec<&Ex> = p.fns.iter().map(|f| &f.body).chain(p.tests.iter().map(|t| &t.3)).flat_map(|body| body.exprs()).collect();
+    p.fns.iter().flat_map(|f| f.clauses()).for_each(|c| c.walk(&mut |e| all.push(e)));
+    for e in all {
+        if let ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } = &e.kind && (module.as_str(), name.as_str()) == ("string", "from_c") {
+            second.text(&types[0], e.at);
+        }
     }
     let Second { asked, questions, mut diags, .. } = second;
     let (code, differ) = clang(&asked.text, &["-S", "-emit-llvm", "-o", "-", "-Xclang", "-disable-llvm-passes"], c)?;
@@ -446,6 +453,19 @@ impl Second<'_> {
         let list = if called.is_empty() { "void".into() } else { called.join(", ") };
         self.ask(format!("SAID(SAME(__typeof__({name}), {h}({list})));"), Diag::new("E0811", at, format!("`{name}` is `{text}` in C, and is called in another way than functions are from here")));
         self.asked.line(format!("const void *const wave_symbol_{i} = (const void *)&{name};"));
+    }
+
+    /// Asks whether a pointer to `to` leads to text, as `string.from_c` reads it.
+    fn text(&mut self, to: &Ty, at: Span) {
+        if let Ty::Param(t) = to {
+            let mut d = Diag::new("E0811", at, format!("nothing says here whether a `cptr[{t}]` leads to text in C"));
+            d.hint("write the type that it points to, and no type parameter");
+            return self.diags.push(d);
+        }
+        let name = to.to_string();
+        // What no function of C uses has no pointer either.
+        let Some(theirs) = self.known.get(name.as_str()).cloned().flatten().or_else(|| self.uses.get(&name).map(|u| u.0.clone())) else { return };
+        self.ask(format!("SAID(SAME({theirs}, char) || SAME({theirs}, unsigned char));"), Diag::new("E0811", at, format!("a `cptr[{name}]` does not lead to a `char` in C, so there is no text to read")));
     }
 
     fn structure(&mut self, i: usize, name: &str, t: &TypeDef) {

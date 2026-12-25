@@ -35,6 +35,21 @@ int book_free(book *b) {
 
 int book_length(const book *b) { return b->length; }
 
+const char *shelf_says(const shelf *s, int what) {
+    static const char *const all[] = {"", "caf\303\251", "\377", 0};
+    return s ? all[what] : 0;
+}
+
+char *shelf_writes(const shelf *s) {
+    there++;
+    return strdup(s->books ? "books" : "empty");
+}
+
+void text_free(char *text) {
+    there--;
+    free(text);
+}
+
 shelf *book_shelf(book *b) { return b->on; }
 
 // As `sqlite3_open` does, it may give something back although it failed.

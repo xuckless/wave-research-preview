@@ -577,6 +577,13 @@ static bool wave_is_utf8(const uint8_t *s, int64_t n) {
   for (int64_t i = 0; i < n; i += size) if (!(size = wave_character(s + i, n - i))) return false;
   return true;
 }
+/// Copies the text at `s`, which only C vouches for. Reads no byte behind its end, and at most one more than `limit`.
+static bool string_from_c(const char *s, int64_t limit, string *out) {
+  int64_t n = (int64_t)strnlen(s, (size_t)limit + 1);
+  if (n > limit || !wave_is_utf8((const uint8_t *)s, n)) return false;
+  *out = string_copy((str){(uint8_t *)s, n});
+  return true;
+}
 static inline bool wave_space(uint8_t c) { return c == ' ' || (c >= '\t' && c <= '\r' && c != '\v'); }
 static str str_trim(str s) {
   while (s.len && wave_space(s.data[0])) s.data++, s.len--;

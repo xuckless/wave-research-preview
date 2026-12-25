@@ -1,0 +1,6 @@
+// E0811 what C calls an `int *` is no text
+type numbers = extern struct {}
+type handle_of_c = extern struct {}
+extern "c" fn number_of(h: cptr[handle_of_c]) -> cptr[numbers] needs { ffi }
+fn name(h: cptr[handle_of_c]) -> option[string] needs { alloc, ffi } { string.from_c(number_of(h), 100) }
+fn main() needs {} { }

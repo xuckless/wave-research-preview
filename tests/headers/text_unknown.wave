@@ -1,0 +1,4 @@
+// E0811 nobody knows what the pointer leads to
+type words = extern struct {}
+fn text[t: any](at: cptr[t]) -> option[string] needs { alloc, ffi } { string.from_c(at, 100) }
+fn main() needs {} { }

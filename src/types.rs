@@ -1019,7 +1019,7 @@ impl World {
                 }
                 if let ("cptr", [to]) = (name.as_str(), &args[..]) {
                     let ty = self.written(to, generics, diags);
-                    if ty != Ty::Never && !self.opaque(&ty) {
+                    if ty != Ty::Never && !self.opaque(&ty) && !matches!(ty, Ty::Param(_)) {
                         diags.push(Diag::new("E0801", to.at, format!("`{ty}` is no `extern struct {{}}`, and a `cptr` points only to those")));
                     }
                     return Ty::of("cptr", ty);

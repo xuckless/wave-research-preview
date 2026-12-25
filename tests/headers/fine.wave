@@ -56,4 +56,11 @@ extern "c" fn bytes_of(h: cptr[handle_of_c]) -> option[cptr[words]] needs { ffi 
 extern "c" fn letters_of(h: cptr[handle_of_c]) -> option[cptr[words]] needs { ffi }
 extern "c" fn give_back(p: option[cptr[words]]) needs { ffi }
 
+fn name(h: cptr[handle_of_c]) -> option[string] needs { alloc, ffi } {
+    match bytes_of(h) {
+        some(at) => string.from_c(at, 100),
+        none => none,
+    }
+}
+
 fn main() needs {} { }

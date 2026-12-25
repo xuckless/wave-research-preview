@@ -35,6 +35,12 @@ fn main(args: vec[string]) needs { ffi, alloc } {
         var now = some(timespec(tv_sec: 0, tv_nsec: 0))
         _ = timespec_get(mut now, 1)
     }
+    if name == "limit" {
+        match setlocale(0, none) {
+            some(at) => { _ = string.from_c(at, i64(len(args)) - 3) },
+            none => { },
+        }
+    }
     if name == "over" {
         var at: option[cptr[block]] = none
         _ = posix_memalign(mut at, 16, 64)
