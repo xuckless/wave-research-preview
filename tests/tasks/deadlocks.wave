@@ -88,7 +88,7 @@ fn main(args: vec[string]) needs { suspend, io, alloc } {
                 await clock.sleep(ms(2001))
             }
             await clock.sleep(sec(1))
-        } catch e { }
+        } catch _ { }
     }
     if how == "trap" {
         let t = tok(n: 1)
@@ -109,15 +109,15 @@ fn main(args: vec[string]) needs { suspend, io, alloc } {
     }
     if how == "room" {
         let channel(tx, _rx) = channel.new[i64](len(args) - 2)
-        await send(tx) catch e { }
+        await send(tx) catch _ { }
     }
     if how == "time" { await clock.sleep(sec(len(args) * 9000000000)) }
     if how == "many" {
         await nursery n { for _i in 0..5000 { spawn(n, fn() { await clock.sleep(ms(1)) }) } }
     }
     if how == "sender" { await sender_kept() }
-    if how == "cycle" { await cycle() catch e { } }
-    if how == "full" { await full() catch e { } }
+    if how == "cycle" { await cycle() catch _ { } }
+    if how == "full" { await full() catch _ { } }
     if how == "signal" { await never_notified() }
-    if how == "slot" { await drained_inside() catch e { } }
+    if how == "slot" { await drained_inside() catch _ { } }
 }

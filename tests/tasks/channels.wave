@@ -39,7 +39,7 @@ test "full, and in the order of put" {
                 none => { break },
             }
         }
-    } catch e { }
+    } catch _ { }
     assert (await told(move log, move seen)) == "p0 p1 r0 r1 p2 p3 p4 r2 r3 r4 "
 }
 
@@ -59,7 +59,7 @@ test "a slot keeps its room, and gives it back" {
             say(log, "free ")
             put(move slot, 2)
         }
-    } catch e { }
+    } catch _ { }
     assert not offer(tx, 3)
     say(log, "{await recv(rx)} ")
     assert offer(tx, 3)
@@ -190,7 +190,7 @@ test "several take from one" {
             })
         }
         spawn(n, fn[move tx]() { for x in 0..4 { with slot = try await reserve(tx) { put(move slot, x) } } })
-    } catch e { }
+    } catch _ { }
     assert (await told(move log, move seen)) == "00 03 11 22 "
 }
 

@@ -54,7 +54,7 @@ fn tell() needs { suspend, par, alloc } {
 
 // A clause may look at one, and a test may use it.
 fn several(them: vec[signal]) needs {}
-    requires len(them) >= 0
+    requires len(them) > 0
 { }
 
 test "a signal" {

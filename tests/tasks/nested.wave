@@ -163,7 +163,7 @@ test "who is called back first" {
             })
         }
         await clock.sleep(sec(1))
-    } catch e { }
+    } catch _ { }
     assert (await told(move log, move seen)) == "owner 0 00 01 1 10 11 "
 }
 
