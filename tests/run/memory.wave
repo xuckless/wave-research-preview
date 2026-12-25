@@ -103,7 +103,11 @@ fn lists() -> i64 needs { alloc } {
         let again = copy shared
         sum += len(again)
     }
-    sum
+    // As many numbers as are sorted by their digits.
+    var many = vec.new[i64]()
+    for i in 0..500 { push(mut many, i * 7919 % 1009) }
+    sort(mut many)
+    sum + many[499]
 }
 
 fn tables() -> i64 needs { alloc } {
