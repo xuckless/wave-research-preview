@@ -14,7 +14,7 @@ NAME = "tasks"
 # In the order of `Tasked.off` in judge.lean.
 RULES = "tasks fails named timeout holds block cleanup deferred sets waits hands outside returns".split()
 KINDS = "num name var act clos call app ite fail ret catch bind new set defer nurs spawn".split()
-BLUNT = ("E0107", "E0108", "E0110", "E0119", "E0701", "E0502", "E0503", "E0705")
+BLUNT = ("E0110", "E0122", "E0502", "E0503", "E0705")
 INT, ATOMS, ERRORS = ("int",), {0: "suspend", 2: "io.term", 3: "io.clock"}, {0: "timed_out", 1: "err20", 2: "err21", 3: "err22"}
 SUSPEND, CLOCK, TIMED_OUT = ("one", 0), ("one", 3), ("one", 0)
 
