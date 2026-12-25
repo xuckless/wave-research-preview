@@ -18,12 +18,15 @@ use types::*;
 mod expr;
 mod frames;
 mod library;
+mod par;
 mod quick;
 mod text;
 mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
 const ALLOC: &str = include_str!("alloc.h");
+/// Only a program with a `par for` has this.
+const PAR: &str = include_str!("par.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
 /// Only one whose tasks wait for what is outside of it has these. A `test` never does, so it has the first alone, and no
@@ -207,12 +210,15 @@ struct Body {
     around: Option<Around>,
     /// Set for a function that waits.
     frame: Option<Frame>,
+    /// Set for the items of a `par for`, which begin with their own copy of what numbers, text and lists they read.
+    /// Nobody changes those meanwhile, but C could not tell.
+    copies: bool,
 }
 
 impl Body {
     fn new(sig: Signature, depth: &'static str, base: usize) -> Body {
         let frame = sig.waits.then(Frame::default);
-        Body { sig, depth, base, loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around: None, frame }
+        Body { sig, depth, base, loops: vec![], vars: HashMap::new(), captures: vec![], ahead: String::new(), around: None, frame, copies: false }
     }
 }
 
@@ -426,11 +432,13 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
     };
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
+    let base = [RUNTIME, if p.par { PAR } else { "" }].concat();
+    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
-        (false, _) => fitted(RUNTIME, &[]),
-        (true, false) if p.io => fitted(&[RUNTIME, TASKS, NET].concat(), &["WAVE_NET"]),
-        (true, false) => fitted(&[RUNTIME, TASKS].concat(), &[]),
-        (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS, NET].concat(), &["WAVE_NET", "WAVE_IO"]), IO].concat(),
+        (false, _) => fitted(&base, &parts(&[])),
+        (true, false) if p.io => fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET"])),
+        (true, false) => fitted(&[&base, TASKS].concat(), &parts(&[])),
+        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET", "WAVE_IO"])), IO].concat(),
     };
     let runtime = runtime.replacen("#include \"alloc.h\"\n", ALLOC, 1);
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
@@ -439,8 +447,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
 }
 
 /// The parts of the runtime that `#ifdef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
-/// program. WAVE_NET: they do, or are tested as if they did.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET"];
+/// program. WAVE_NET: they do, or are tested as if they did. WAVE_PAR: items of a `par for` run on several threads.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PAR"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {
@@ -1207,6 +1215,20 @@ impl<'a> Emit<'a> {
             Origin::Owned { .. } => (format!("(*env->{field})"), format!("{} *{field};", self.c(&ty)), format!("&{outer}")),
             Origin::Ref { mutable } => (format!("env->{field}"), format!("{} {field};", self.variable_type(&ty, How::Lend(mutable))), outer),
         };
+        let small = !self.by_pointer(&ty, false) || ty.is("vec") || ty.is("string");
+        let seen = if self.bodies[b].copies && small {
+            // `value` leads to it, unless it is what a small thing lent is.
+            let c = self.c(&ty);
+            let (from, points) = match self.locals[i].origin {
+                Origin::Owned { .. } => (seen, false),
+                Origin::Ref { mutable } if self.by_pointer(&ty, mutable) => (format!("*{seen}"), true),
+                Origin::Ref { .. } => (seen, false),
+            };
+            self.bodies[b].ahead.push_str(&format!("{c} {field}$own = {from};\n"));
+            if points { format!("(&{field}$own)") } else { format!("{field}$own") }
+        } else {
+            seen
+        };
         self.bodies[b].captures.push((declared, value));
         self.bodies[b].vars.insert(i, seen.clone());
         seen
@@ -1480,6 +1502,7 @@ impl<'a> Emit<'a> {
             StKind::Yield(e) => self.lend(e),
             StKind::Assert(e) => self.demand(e, s.at, "this assertion is false"),
             StKind::For { binds, seq, body } => self.each(binds, seq, body),
+            StKind::Par { seq, item } => self.par(seq, item),
             StKind::While(cond, body) => {
                 let ((), code) = self.nested(|cx| {
                     cx.scoped(Kind::Statement, |cx| {
@@ -1626,7 +1649,7 @@ fn naturals(body: &Block) -> HashSet<usize> {
                 writes.push((*i, e));
             }
             StKind::Assign(None | Some(BinOp::Add), Ex { kind: ExKind::Local(i), .. }, e) => writes.push((*i, e)),
-            StKind::Assign(_, e, _) | StKind::For { seq: e, .. } => lent.push(e),
+            StKind::Assign(_, e, _) | StKind::For { seq: e, .. } | StKind::Par { seq: e, .. } => lent.push(e),
             StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => {}
         }
     }
@@ -1677,7 +1700,7 @@ fn leaves(body: &Block) -> bool {
     }
     body.stmts.iter().any(|s| match &s.kind {
         // A loop inside keeps its own breaks.
-        StKind::For { seq: e, .. } | StKind::While(e, _) => within(e),
+        StKind::For { seq: e, .. } | StKind::While(e, _) | StKind::Par { seq: e, .. } => within(e),
         StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => within(e),
         StKind::Assign(_, a, b) => within(a) || within(b),
         StKind::Defer { .. } => false,

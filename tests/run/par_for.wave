@@ -1,0 +1,228 @@
+// Every kind of list that a `par for` takes apart, and what its items may do. All of it is the same in any order.
+import term
+
+type bad = enum { odd(i64), low } derives eq
+
+interface shape { fn area(s: self) -> i64 needs {} }
+type square = struct { side: i64 }
+type tile = struct { wide: i64, high: i64 }
+impl shape for square { fn area(s: square) -> i64 needs {} { s.side * s.side } }
+impl shape for tile { fn area(s: tile) -> i64 needs {} { s.wide * s.high } }
+
+fn scale(v: mut slice[f32], k: f32) needs { par } {
+    par for mut part in chunks(mut v, 7) {
+        for mut x in part { x *= k }
+    }
+}
+
+// Each item has a place of its own, and what they found is added up after the loop, always in one order.
+fn total(v: slice[f64]) -> f64 needs { par, alloc } {
+    var jobs = vec.new[job]()
+    for i in 0..(len(v) + 99) / 100 { push(mut jobs, job(from: i * 100, sum: 0.0)) }
+    par for mut j in jobs {
+        for i in j.from..min(j.from + 100, len(v)) { j.sum += v[i] }
+    }
+    var all_of_them = 0.0
+    for j in jobs { all_of_them += j.sum }
+    all_of_them
+}
+type job = struct { from: i64, sum: f64 }
+
+fn areas[s: shape](v: slice[s]) -> i64 needs { par, s.area } {
+    let sum = atomic.new(0)
+    par for x in v { _ = add(sum, area(x)) }
+    load(sum)
+}
+
+// The type says what the function may do, so an item may call it.
+fn apply(v: mut slice[i64], f: fn(i64) -> i64 needs {}) needs { par } {
+    par for mut x in v { x = f(x) }
+}
+
+fn checked(v: slice[i64], seen: atomic[i64]) fails bad needs { par } {
+    par for x in v {
+        if x < 0 { fail low }
+        if x % 2 == 0 { continue }
+        try odd_one(x)
+        _ = add(seen, 1)
+    }
+}
+fn odd_one(x: i64) fails bad needs {} { if x > 100 { fail odd(x) } }
+
+// The calls inside an item go as deep as they would outside of it.
+fn depth(n: i64) -> i64 needs { par } {
+    let deepest = atomic.new(0)
+    par for i in 0..2 { if n > 0 { _ = max(deepest, depth(n - 1) + 1) } }
+    load(deepest)
+}
+
+fn numbers(n: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for i in 0..n { push(mut out, i) }
+    out
+}
+
+test "pieces of a slice" {
+    for n in 0..30 {
+        var v = vec.new[f32]()
+        for i in 0..n { push(mut v, 1.5) }
+        scale(mut v, 2.0)
+        for x in v { assert x == 3.0 }
+        assert len(v) == n
+    }
+}
+
+test "a part of a list" {
+    var v = numbers(20)
+    par for mut x in v[5..15] { x = 0 - x }
+    for i in 0..20 { assert v[i] == if i < 5 or i >= 15 { i } else { 0 - i } }
+}
+
+test "ranges" {
+    let sum = atomic.new(0)
+    par for i in 0..1000 { _ = add(sum, i) }
+    assert load(sum) == 499500
+    par for i in 10..10 { _ = add(sum, i) }
+    par for i in 10..3 { _ = add(sum, i) }
+    assert load(sum) == 499500
+    var bytes = 0
+    let all_bytes = atomic.new(0)
+    for b in u8(250)..255 { bytes += i64(b) }
+    par for b in u8(250)..255 { _ = add(all_bytes, i64(b)) }
+    assert load(all_bytes) == bytes
+}
+
+test "floats are added in one order" {
+    var v = vec.new[f64]()
+    for i in 0..5000 { push(mut v, 1.0 / f64(i + 1)) }
+    let once = total(v)
+    for i in 0..5 { assert total(v) == once }
+}
+
+test "maps" {
+    var m = map.new[string, i64]()
+    for i in 0..100 { insert(mut m, "k{i}", i) }
+    for i in 0..50 { _ = remove(mut m, "k{i * 2}") }
+    let extra = 1000
+    par for k, mut n in m { n += extra + len(k) }
+    let sum = atomic.new(0)
+    par for _, n in m { _ = add(sum, n) }
+    assert load(sum) == 50 * 1000 + 2500 + 5 * 2 + 45 * 3
+}
+
+test "methods and functions" {
+    assert areas([square(side: 2), square(side: 3)]) == 13
+    assert areas([tile(wide: 2, high: 5)]) == 10
+    var v = numbers(50)
+    let k = 3
+    apply(mut v, fn(x: i64) { x * k + 3 })
+    assert v[7] == 24
+    let shapes = [dyn[shape](square(side: 4)), dyn[shape](tile(wide: 1, high: 2))]
+    let sum = atomic.new(0)
+    par for s in shapes { _ = add(sum, area(s)) }
+    assert load(sum) == 18
+}
+
+test "items own what they make" {
+    var names = vec.new[string]()
+    for i in 0..200 { push(mut names, "n{i}") }
+    let shared = blob.new(bytes("a text that all of them share"))
+    var kept = vec.new[blob]()
+    for i in 0..200 { push(mut kept, blob.new(bytes("x"))) }
+    par for mut n in names {
+        var twice = copy n
+        append(mut twice, n)
+        n = move twice
+    }
+    par for mut b in kept { b = copy shared }
+    for i in 0..200 { assert names[i] == "n{i}n{i}" and len(kept[i]) == 29 }
+}
+
+test "loops in loops" {
+    var grid = numbers(600)
+    par for mut row in chunks(mut grid, 20) {
+        par for mut x in row { x *= 2 }
+        let sum = atomic.new(0)
+        par for x in row { _ = add(sum, x) }
+        row[0] = load(sum)
+    }
+    for r in 0..30 { assert grid[r * 20] == 2 * (20 * r * 20 + 190) }
+    assert depth(6) == 6
+}
+
+// Every item from the 900th on fails, each with a text of its own.
+fn marked(v: mut slice[i64]) fails string needs { par, alloc } {
+    par for mut x in v {
+        if x >= 900 { fail "{x}" }
+        x = -x
+    }
+}
+
+// How often the first failure was another one, or an item before it was left out.
+fn wrong_failures(times: i64) -> i64 needs { par, alloc } {
+    var wrong = 0
+    for i in 0..times {
+        var v = numbers(1000)
+        marked(mut v) catch e { if e != "900" { wrong += 1 } }
+        for j in 0..900 { if v[j] != -j { wrong += 1 } }
+    }
+    wrong
+}
+
+type chain = struct { value: i64, next: option[box[chain]] }
+
+// Items share one text and drop what lies boxes deep.
+fn dropped(times: i64) -> i64 needs { par, alloc } {
+    let shared = blob.new(bytes("a text that all of them share"))
+    let sum = atomic.new(0)
+    par for i in 0..times {
+        let mine = copy shared
+        var c = chain(value: 0, next: none)
+        for j in 1..100 { c = chain(value: j, next: some(box (move c))) }
+        _ = add(sum, len(mine) + c.value)
+    }
+    load(sum)
+}
+
+fn failure(v: slice[i64], seen: atomic[i64]) -> option[bad] needs { par } {
+    checked(v, seen) catch e { return some(move e) }
+    none
+}
+
+test "the first failure" {
+    let seen = atomic.new(0)
+    assert failure([1, 2, 3], seen) == none
+    assert load(seen) == 2
+    // Whatever begins first, all before the failure are done.
+    for i in 0..20 { assert failure([1, 5, 101, 7, -1, 103], seen) == some(odd(101)) }
+    assert failure([2, -1, 101], seen) == some(low)
+}
+
+test "deferred" {
+    let left = atomic.new(0)
+    par for i in 0..50 {
+        defer _ = add(left, 1)
+        if i % 3 == 0 { continue }
+        defer _ = add(left, 1)
+    }
+    assert load(left) == 17 + 66
+}
+
+fn main() needs { par, alloc, io.term } {
+    term.print("{wrong_failures(20)} {dropped(2000)}")
+    var v = numbers(8)
+    let k = 10
+    par for mut x in v { x += k }
+    term.print("{v[0]} {v[7]}")
+    let hits = atomic.new(0)
+    par for i in 0..3000 {
+        for j in 0..i % 7 { _ = add(hits, j) }
+    }
+    term.print("{load(hits)}")
+    checked([3, 9, 201, -5], hits) catch e {
+        match e {
+            odd(n) => term.print("odd {n}"),
+            low => term.print("low"),
+        }
+    }
+}

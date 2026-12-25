@@ -1,0 +1,4 @@
+// E0712 this may call C, or change something outside of the program
+fn run(v: slice[i64], f: fn(i64)) needs { par, f } {
+    par for x in v { f(x) }
+}

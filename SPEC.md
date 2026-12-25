@@ -70,6 +70,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
 | Calling Wave from C costs nothing extra, and other languages can use the header | Prototype, with the emitted C written by hand | 0.87 ns against 0.88 ns for a plain C function. The same small library passed its checks from C, C++, Rust, Swift, Go and Python (`experiments/export`) |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
+| No data race between the items of a `par for` | Argued, and tested | The body is checked as a function that takes nothing along and changes nothing outside. `tests/reject/par_*.wave` are the ways around that were tried, and `tests/par.py` runs random programs under ThreadSanitizer. `Freeze.lean` covers the same rule for tasks |
 | Tasks mean the same as state machines and as one thread per task | Tested on compiler output: both against the interpreter, on random programs and several orders, and against a model for part of them. Not proved | `tools/fuzz.py` and `tests/tasks/`, on simulated time. Iterators, `dyn` and function values that wait are only in the second. Real io is not compared |
 | Tasks add little to the cost of io | Measured on hand-written C | 1 to 8% on a round trip of up to 4 KB, next to the same by hand on libratev, which is inside the spread; 5 to 6 ns for a wait that another task ends (`experiments/async`, Apple M2 Pro) |
 | Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
@@ -623,6 +624,17 @@ fn scale(v: mut slice[f32], k: f32) needs { par } {
 
 The body may read anything outside it and mutate only its own item. The item sequence must come from a runtime iterator that lends disjoint pieces. While it waits, the caller runs only items of its own loop, and finishes them itself if no worker is free, so a `par for` under a lock cannot deadlock.
 
+- **What it goes over.** A range, `vec`, `slice`, `array`, `buf`, `map`, or `chunks`. What gives one item after the other, such as `words` or an `iter fn`, is collected first.
+- **What the body may need.** `alloc`, `par`, `io.term` and `io.clock`, and the methods and functions whose types say that they need no more. Not `suspend`, `ffi` or an effect that a caller brings in. It takes nothing along, so it cannot move a value from outside either.
+- **What it shares.** `atomic`, `signal.notify`, `offer`, and copies of a `sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
+- **Order.** Items begin in order, in runs of neighbours. A thread takes the next run when it has done its last one, and a run gets longer while its items are short. So item 9 may begin before item 2 has, on another thread. Nothing in a plain body can wait for another item.
+- **Failures.** When several items fail, the function fails with the error of the first of them in the list. All items before that one have run, so it is the same error every time. Some after it may have run too.
+- **Traps.** The first trap in time ends the program, and nothing of a second one is printed. Which it is, when several items trap or when one fails and one traps, may change from run to run.
+- **Order of results.** Nothing is added up behind the program's back. A sum of fractions over parts is written as a loop over the parts, and gives the same bits on any number of cores.
+- **Threads.** The first `par for` starts one helper for each other core, at most 64, and no more than it has items to give away. A helper without work sleeps. The loop allocates nothing: helpers and their stacks belong to the runtime, as those for files do. If the system gives no thread, the caller does the items.
+- **Stack.** An item counts its calls from where its loop stands, so "the stack is full" comes at the same depth on every thread.
+- **In a test** and under `run --seed`, items take turns on one thread. A seed may go on with another item at each atomic and at the end of each item; without one they run in order. The other tasks of the thread stand still until the loop ends, compiled as well.
+
 A `par for` whose body waits is written `await par for`, and needs `suspend` as well as `par`.
 
 ```lang
@@ -641,7 +653,7 @@ fn hits(paths: slice[string], word: str, out: sender[string])
 
 - Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
 - Items begin in order. One that waits for a later one may wait for ever.
-- `break` and `return` out of the body of either form are errors. `continue` ends the item.
+- `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
 - The first failure in a body ends the loop: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. Cancelling the caller of an `await par for` cancels its items in the same way.
 
 ### Shared types
@@ -667,7 +679,7 @@ Only these can change through a read reference.
 
 - **One memory order.** Every atomic operation is sequentially consistent. There is no `relaxed` or `acquire` to choose. Ordinary data cannot race, so every real run matches some interleaving of whole steps, and the simulated runtime can switch between the items of a `par for` at each atomic to search for bad ones. Weaker orders would break that, so only the runtime uses them. The price is an uncontended add at 3.8 ns where a relaxed one takes 2.0 ns; loads and stores measured the same.
 - **Only what the chip can do.** An atomic the target cannot perform without a hidden lock is a compile error. Small microcontrollers have no `cas`.
-- **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. It is a struct with one field: `padded(value: atomic.new(0))`, and `add(hits.value, 1)`. `facts` warns about an array of unpadded atomics used from `par`.
+- **Padding is explicit.** `padded[atomic[u64]]` keeps two counters off one cache line. It is a struct with one field: `padded(value: atomic.new(0))`, and `add(hits.value, 1)`. `facts` warns about a list of unpadded atomics that the body of a `par for` uses.
 - **No spinning.** Wait with a `signal` or a channel. A `while` that only re-reads an atomic is an error, since it can hang its thread. So is one that repeats a `store`, `swap`, `max`, `bit_or`, `bit_and` or `cas` with the same values, which is a lock made by hand. A `cas` that tries again with what it has just read is fine, and so is a loop that counts its rounds.
 
 | Apple M2 Pro | Cost of one add |

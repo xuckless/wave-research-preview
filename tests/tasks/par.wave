@@ -1,0 +1,51 @@
+// Items of a `par for` that use what tasks share: they notify, offer, copy senders and drop them, and make channels of
+// their own. Tasks of the same thread stand still meanwhile.
+import channel
+import signal
+import term
+
+type note = struct { from: i64, reply: sender[i64] }
+
+fn work(n: i64, out: sender[i64], full: atomic[i64], done: signal) needs { par, alloc } {
+    par for i in 0..n {
+        let mine = copy out
+        if not offer(mine, i) { _ = add(full, 1) }
+        if i % 10 == 0 { signal.notify(done) }
+        let channel(tx, rx) = channel.new[note](2)
+        assert offer(tx, note(from: i, reply: copy mine))
+        assert offer(tx, note(from: i, reply: move mine))
+    }
+}
+
+fn spread(n: i64) -> i64 needs { par, alloc, suspend } {
+    let done = signal.new()
+    let full = atomic.new(0)
+    let sum = atomic.new(0)
+    let channel(tx, rx) = channel.new[i64](n)
+    let out = move tx
+    await nursery t {
+        spawn(t, fn() {
+            await signal.wait(done)
+            _ = add(sum, 1000000)
+        })
+        spawn(t, fn[move out]() { work(n, out, full, done) })
+        spawn(t, fn() {
+            while true {
+                match await recv(rx) {
+                    some(i) => { _ = add(sum, i) },
+                    none => { break },
+                }
+            }
+        })
+    }
+    assert load(full) == 0
+    load(sum)
+}
+
+test "all arrive" {
+    for i in 0..5 { assert await spread(200) == 1000000 + 19900 }
+}
+
+fn main() needs { par, alloc, suspend, io.term } {
+    term.print("{await spread(500)}")
+}

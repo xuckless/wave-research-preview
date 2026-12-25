@@ -1,0 +1,155 @@
+"""Loops that run on every core, under the sanitizers: random programs of `tools/cores.py`, whose model knows what they
+print, and those of ROWS.
+
+  python3 tests/par.py [SEED]     ROWS and a minute of random programs, under each of SANITIZERS
+  python3 tests/par.py mistakes   each of MISTAKES put into a copy of the C, which some row has to notice
+
+A thread may stop for a moment before it takes items, and before and after it runs them, or most mistakes would show once in a thousand runs.
+There are eight threads whatever the machine has. JOBS says how many programs are built and run at once, 2 if it does not.
+`cargo build` comes first.
+"""
+import os, random, shutil, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import cores
+
+WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
+JOBS = int(os.environ.get("JOBS", 2))
+SECONDS = 60
+FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-DWAVE_CHECKED", "-DWAVE_CORES=8", "-fno-sanitize-recover=all"]
+SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-fsanitize=thread"}
+# The sanitizers have an answer of their own to a full stack, and need more of it for each call than there is.
+CHECKS = {**SANITIZERS, "none": "-fstack-clash-protection"}
+ONLY = {"run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
+# What each program is given, prints and says when it stops.
+ROWS = {
+    "run/par_for": ([], "0 256000\n10 17\n14984\nodd 201\n", ""),
+    "tasks/par": ([], "1124750\n", ""),
+    "run/par_traps one": (["one"], "begun\n", "trap: 7 / 0 divides by zero\n"),
+    "run/par_traps all": (["all"], "begun\n", "trap: 1 / 0 divides by zero\n"),
+    "run/par_large_frames": ([], "", FULL),
+    "run/par_traps deep": (["deep"], "begun\n", "trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+}
+RUN = "l->run(l, from, l->count - from < run ? l->count : from + run);"
+TAKE = "int64_t from = atomic_fetch_add(&l->next, run);"
+PAUSE = "if ((wave_clock() >> 5) % 16 == 0) usleep(wave_clock() % 200);"
+
+
+def built(folder, name, how, mistake=None):
+    """Compiles `name.wave` of `folder` with the pauses in it, and perhaps with one place changed."""
+    out = os.path.join(folder, name)
+    text = subprocess.run([WAVE, "build", out + ".wave", "-o", out + ".c"], capture_output=True, text=True, timeout=120)
+    assert text.returncode == 0, text.stdout[:500] + text.stderr[:500]
+    text = open(out + ".c").read()
+    for what, old, new in [("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
+        assert text.count(old) >= 1, f"{what}: there is no {old}"
+        text = text.replace(old, new)
+    clang = subprocess.run(["clang", *FLAGS, CHECKS[how], "-x", "c", "-", "-lm", "-o", out], input=text, capture_output=True, text=True, timeout=300)
+    assert clang.returncode == 0, clang.stderr[:2000]
+    return out
+
+
+def ran(program, args):
+    p = subprocess.run([program, *args], capture_output=True, text=True, timeout=60, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1"})
+    return p.returncode, p.stdout, p.stderr
+
+
+def row(folder, name, how, times, mistake=None):
+    """What is wrong with a row, or None."""
+    args, prints, says = ROWS[name]
+    here = tempfile.mkdtemp(dir=folder)
+    shutil.copy(os.path.join(ROOT, "tests", name.split()[0] + ".wave"), os.path.join(here, "row.wave"))
+    program = built(here, "row", how, mistake)
+    for _ in range(times):
+        try:
+            code, out, err = ran(program, args)
+        except subprocess.TimeoutExpired:
+            return "it did not end"
+        if (code, out) != (101 if says else 0, prints) or says != (err.partition(".wave:")[2].partition(": ")[2] if says else err):
+            return f"{code} {out[:100]!r} {err[:600]}"
+
+
+def at_random(folder, seed, how, times, mistake=None):
+    model = cores.Program(seed)
+    here = tempfile.mkdtemp(dir=folder)
+    with open(os.path.join(here, "random.wave"), "w") as f:
+        f.write(model.text)
+    program = built(here, "random", how, mistake)
+    for _ in range(times):
+        try:
+            got = ran(program, [])
+        except subprocess.TimeoutExpired:
+            return "it did not end"
+        if not model.fits(*got):
+            return f"seed {seed}: {got[0]} {got[1][-200:]!r} {got[2][:600]}"
+    shutil.rmtree(here)
+
+
+SHARED = "#define WAVE_SHARED __attribute__((cleanup(wave_unshare), unused)) int shared = wave_share()"
+# What is wrong, what is there, what stands there instead, the checks it is built with and the row that is run.
+MISTAKES = [
+    ("the caller does not wait for the others", "  while (l->inside) pthread_cond_wait(&wave_hands.fewer, &wave_hands.lock);\n", "", "address,undefined", "random"),
+    ("the caller leaves when an item has failed", "  while (l->inside) pthread_cond_wait", "  while (l->inside && l->failed == NONE_FAILED) pthread_cond_wait", "address,undefined", "random"),
+    ("a helper counts itself in too late", "    l->inside++;\n", "    pthread_mutex_unlock(&wave_hands.lock);\n    usleep(100);\n    pthread_mutex_lock(&wave_hands.lock);\n    l->inside++;\n", "address,undefined", "random"),
+    ("two hands take the same items", TAKE, "int64_t from = l->next;\n    l->next = from + run;", "address,undefined", "random"),
+    ("the last item of a run is skipped", "l->count : from + run);", "l->count : from + run - (run > 4));", "address,undefined", "random"),
+    ("an item after the last one is run", "l->count - from < run ? l->count : from + run", "from + run + (from + run == l->count)", "address,undefined", "run/par_for"),
+    ("the last failure wins", "  return i < l->failed;", "  return true;", "address,undefined", "random"),
+    ("an earlier item does not run once a later one failed", "if (loop->failed < i) return;", "if (loop->failed != NONE_FAILED) return;", "address,undefined", "run/par_for"),
+    ("the error of a later item is not freed", "} else { drop$string(&ret.err); }", "}", "address,undefined", "run/par_for"),
+    ("the error that makes room for an earlier one is not freed", "{ drop$string(&(*(string *)loop->error)); }", "{ }", "address,undefined", "run/par_for"),
+    ("nobody is told when a helper is done", "if (!--l->inside) pthread_cond_broadcast(&wave_hands.fewer);", "--l->inside;", "address,undefined", "random"),
+    ("tasks share without a lock", SHARED, "#define WAVE_SHARED ((void)0)", "thread", "tasks/par"),
+    ("the copies of a blob are counted without care", "((void)__atomic_fetch_add(n, 1, __ATOMIC_RELAXED))", "((void)++*(n))", "thread", "run/par_for"),
+    ("allocations are counted without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", "random"),
+    ("boxes that are dropped share one list", "#define WAVE_OWN _Thread_local", "#define WAVE_OWN", "thread", "run/par_for"),
+    ("items put their lines together in one place", "static WAVE_OWN string wave_printed", "static string wave_printed", "thread", "random"),
+    ("a helper keeps the room for its lines", "    wave_line_over();\n    pthread_mutex_lock", "    pthread_mutex_lock", "address,undefined", "random"),
+    ("two traps are told", "if (atomic_flag_test_and_set(&said)) while (true) pause();", "", "address,undefined", "run/par_traps all"),
+    ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
+    ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack ? stack + GUARD : 0;", "", "none", "run/par_large_frames"),
+    ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
+]
+
+
+def everything(folder, first):
+    end, wrong, count = time.time() + SECONDS, [], 0
+    with ThreadPoolExecutor(JOBS) as pool:
+        rows = [(name, how) for name in ROWS for how in ONLY.get(name, SANITIZERS)]
+        for (name, how), why in zip(rows, pool.map(lambda r: row(folder, *r, 5), rows)):
+            wrong += [f"{name}, {how}: {why}"] if why else []
+        seed = first
+        while time.time() < end and len(wrong) < 5:
+            some = [(s, how) for s in range(seed, seed + 2 * JOBS) for how in SANITIZERS]
+            wrong += filter(None, pool.map(lambda s: at_random(folder, *s, 3), some))
+            seed, count = seed + 2 * JOBS, count + len(some)
+    print(f"{len(rows)} rows and {count} random programs from seed {first}, {len(wrong)} wrong", *wrong, sep="\n")
+    return wrong
+
+
+def mistakes(folder):
+    missed = []
+    for mistake in MISTAKES:
+        what, old, _, how, name = mistake
+        why = None
+        for seed in range(200):
+            if name != "random":
+                why = row(folder, name, how, 10, mistake)
+                break
+            why = at_random(folder, seed, how, 5, mistake)
+            if why:
+                break
+        print(f"{what}: {' '.join(why.split())[:200] if why else 'NOT NOTICED'}", flush=True)
+        missed += [] if why else [what]
+    return missed
+
+
+if __name__ == "__main__":
+    folder = tempfile.mkdtemp(prefix="wave_par_", dir=os.environ.get("TMPDIR"))
+    try:
+        sys.exit(bool(mistakes(folder) if sys.argv[1:] == ["mistakes"] else everything(folder, int(sys.argv[1]) if sys.argv[1:] else random.randrange(10**9))))
+    finally:
+        shutil.rmtree(folder)

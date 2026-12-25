@@ -1,0 +1,4 @@
+// E0710 two items could take out the same value
+fn f(o: mut option[i64], n: i64) needs { par } {
+    par for i in 0..n { if i == 3 { _ = replace(mut o, none) } }
+}

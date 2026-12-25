@@ -1,0 +1,19 @@
+// The first item that fails ends the loop. One that has nothing to do goes on with the next.
+type bad = enum { negative(i64) } derives eq
+
+fn check(v: slice[i64]) fails bad needs { par } {
+    par for x in v {
+        if x == 0 { continue }
+        if x < 0 { fail negative(x) }
+    }
+}
+
+fn first_bad(v: slice[i64]) -> i64 needs { par } {
+    check(v) catch e { match e { negative(x) => return x } }
+    0
+}
+
+test "both" {
+    assert first_bad([3, 0, -2, 5, -7]) == -2
+    assert first_bad([1]) == 0
+}

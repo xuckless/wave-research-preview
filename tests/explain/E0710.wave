@@ -1,0 +1,26 @@
+// Each part has a sum of its own, and the last loop adds them in one order.
+type part = struct { from: i64, sum: i64 }
+
+fn total(v: slice[i64], size: i64) -> i64 needs { par, alloc } {
+    var parts = vec.new[part]()
+    for i in 0..(len(v) + size - 1) / size { push(mut parts, part(from: i * size, sum: 0)) }
+    par for mut p in parts {
+        for i in p.from..min(p.from + size, len(v)) { p.sum += v[i] }
+    }
+    var sum = 0
+    for p in parts { sum += p.sum }
+    sum
+}
+
+fn odd(v: slice[i64]) -> i64 needs { par } {
+    let count = atomic.new(0)
+    par for x in v {
+        if x % 2 != 0 { _ = add(count, 1) }
+    }
+    load(count)
+}
+
+test "both" {
+    assert total([1, 2, 3, 4, 5], 2) == 15
+    assert odd([1, 2, 3, 4, 5]) == 3
+}

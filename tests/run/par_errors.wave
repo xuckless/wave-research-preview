@@ -1,0 +1,33 @@
+// Items that fail with one of several errors, or with that of a given function. The first in the list counts.
+import term
+
+type low = enum { small(string) } derives eq, show
+type high = enum { big(i64), worst } derives eq, show
+
+fn risky[t: show](x: t, n: i64) fails low needs { alloc } { if n == 40 { fail small("{x}") } }
+
+fn both(v: slice[i64], h: i64) fails low | high needs { par, alloc } {
+    par for x in v {
+        if x == h { fail big(x) }
+        try risky(x, x)
+    }
+}
+
+fn given(v: slice[i64], f: fn(i64) needs {}) fails f needs { par } {
+    par for x in v { try f(x) }
+}
+
+fn main() needs { par, alloc, io.term } {
+    var v = vec.new[i64]()
+    for i in 0..500 { push(mut v, i) }
+    for h in [30, 50, 600] {
+        both(v, h) catch e {
+            match e {
+                big(n) => term.print("big {n}"),
+                worst => term.print("worst"),
+                small(s) => term.print("small {s}"),
+            }
+        }
+    }
+    given(v, fn(x: i64) { if x > 77 { fail big(x) } }) catch e { term.print("{e}") }
+}

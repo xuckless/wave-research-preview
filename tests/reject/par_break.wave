@@ -1,0 +1,4 @@
+// E0713 other items may be running
+fn first(v: slice[i64]) needs { par } {
+    par for x in v { if x > 0 { break } }
+}

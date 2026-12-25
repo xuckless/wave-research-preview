@@ -1,0 +1,6 @@
+// E0710 two items may read the same sum, and one of them is lost
+fn total(v: slice[i64]) -> i64 needs { par } {
+    var sum = 0
+    par for x in v { sum += x }
+    sum
+}

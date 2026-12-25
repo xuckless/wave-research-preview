@@ -13,6 +13,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/tasks.h` | What compiled tasks stand on: turns, nurseries, channels, how a task pauses. Only programs with tasks hold it. `tests/c/tasks.py` tests it alone |
 | `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
+| `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
 | `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
@@ -20,6 +21,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/tasks.py`, `tools/turns.py` | Programs with tasks for `holes.py` and `fuzz.py`: one plays through every order, the other knows what each seed must print |
 | `tools/frames.py` | Programs for `fuzz.py` that give functions that wait to each other. A checked build stops when a frame comes from the heap and no signature says `alloc` |
 | `tools/loops.py` | Loops over numbers for `fuzz.py`, which go wrong about where a block of `src/emit/quick.rs` ends |
+| `tools/cores.py` | Programs with `par for` and atomics for `fuzz.py` and `tests/par.py`, and a model that knows what they print |
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `tools/signs.py` | Programs for `holes.py` that hand functions on in many ways, and some try to hide an effect, a failure or a pause. What each run does is compared with the signatures |
@@ -44,6 +46,7 @@ cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keep
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 tools/mutate.py              # switches off each check in turn; every one must be noticed
 python3 tests/net.py sanitized       # sockets, files and C that waits, under the sanitizers; `mistakes` plants errors
+python3 tests/par.py                 # loops on every core under the thread sanitizer and the others, about a minute; `mistakes` plants errors
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tests/http.py                # attacks examples/http.wave over real sockets, under the sanitizers
 python3 tools/core.py 60             # a minute of the proved rules against the checker; needs Lean, as `lean` or in LEAN, and says if it is not there

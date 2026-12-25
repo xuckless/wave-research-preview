@@ -223,7 +223,7 @@ impl<'a> Emit<'a> {
                     self.line(format!("{place} = {v};"));
                 }
                 StKind::Do(e) => self.quick_choice(e, q)?,
-                StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => return None,
+                StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => return None,
             }
         }
         b.value.as_ref().map_or(Some(()), |e| self.quick_choice(e, q))

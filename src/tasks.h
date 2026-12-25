@@ -9,6 +9,9 @@
 // Like everything in runtime.h, a value of all zero bytes is one that has not begun and owns nothing.
 #include <stddef.h>
 #include <time.h>
+#ifndef WAVE_SHARED
+#define WAVE_SHARED ((void)0)
+#endif
 
 /// CALLS: another frame of the same task goes on first. GONE: the task was cancelled. The caller runs its `defer`s and
 /// hands GONE on.
@@ -408,7 +411,10 @@ static step wave_sleep(task *t, wave_wait *w, int64_t time, wave_at at) {
 /// Remembers one `notify` that came when nobody waited.
 typedef struct { wave_queue waiting; bool notified; } wave_signal;
 
-static void wave_notify(wave_signal *s) { if (!wave_serve(&s->waiting, HAPPENED)) s->notified = true; }
+static void wave_notify(wave_signal *s) {
+  WAVE_SHARED;
+  if (!wave_serve(&s->waiting, HAPPENED)) s->notified = true;
+}
 static step wave_wait_for(task *t, wave_wait *w, wave_signal *s, wave_at at) {
   if (!wave_begins(t, w, IN_SIGNAL, at)) return GONE;
   if (s->notified) return s->notified = false, wave_at_once(w, HAPPENED);
@@ -602,6 +608,7 @@ typedef wave_channel *wave_rx;
 typedef struct { wave_channel *in; } wave_slot;
 
 static wave_sender *wave_sender_new(wave_channel *c) {
+  WAVE_SHARED;
   wave_sender *s = wave_alloc(1, sizeof *s);
   *s = (wave_sender){.to = c, .prev = c->last, .holder = c->x->runs->id};
   if (c->last) c->last->next = s; else c->first = s;
@@ -617,12 +624,13 @@ static wave_channel *wave_channel_new(task *t, int64_t cap, size_t size, void (*
   return c;
 }
 static wave_sender *wave_sender_copy(const wave_sender *of) { return wave_sender_new(of->to); }
-static void wave_sender_hold(wave_sender *s, uint64_t holder) { if (s) s->holder = holder; }
+static void wave_sender_hold(wave_sender *s, uint64_t holder) { WAVE_SHARED; if (s) s->holder = holder; }
 /// The task whose captures begin at `frame`, as the holder of what moved there.
 static uint64_t wave_task_of(const void *frame) { return ((const task *)frame - 1)->id; }
 
 static void wave_channel_ends(wave_channel *c) { if (!c->first && c->state == SHUT) wave_free(c, 1, sizeof *c + (size_t)c->cap * c->size); }
 static void wave_sender_drop(wave_sender *s) {
+  WAVE_SHARED;
   if (!s) return;
   wave_channel *c = s->to;
   if (s->prev) s->prev->next = s->next; else c->first = s->next;
@@ -674,6 +682,7 @@ static void wave_put(wave_slot *s, void *item) {
 }
 /// Never waits. The item is dropped if there is no room or no receiver.
 static bool wave_offer(const wave_sender *s, void *item) {
+  WAVE_SHARED;
   wave_channel *c = s->to;
   if (c->state != TAKES || c->len + c->reserved == c->cap) return c->drop(item), false;
   c->reserved++;
@@ -714,6 +723,7 @@ static step wave_drain(task *t, wave_wait *w, wave_channel *c, wave_at at) {
   return wave_pause(w);
 }
 static void wave_receiver_drop(wave_channel *c) {
+  WAVE_SHARED;
   if (!c) return;
   wave_channel_close(c);
   // An item may hold a sender of this same channel, so it lasts until all are gone.
@@ -824,6 +834,7 @@ static void *wave_baton_main(void *p) {
       t = NULL;
     }
   }
+  wave_line_over();
   return NULL;
 }
 static wave_baton *wave_baton_new(wave_at at) {

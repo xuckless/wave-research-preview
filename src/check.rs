@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod atomics;
+mod par;
 
 /// Where `f(x)` is looked up, by the type of `x`. The file's own functions and `core` come on top.
 const NAMESPACES: &[(&str, &[&str])] = &[
@@ -145,6 +146,8 @@ enum Returns {
     Deferred,
     /// Nothing: a clause or a constant ends in its value.
     Clause,
+    /// Nothing: an item of a `par for` ends alone, with `continue`.
+    Item,
 }
 
 /// What a function or closure may do, and what it has done so far.
@@ -439,6 +442,8 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         };
     }
     p.tasks = has_tasks(w, &p);
+    let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. })));
+    p.par = par;
     p.io = p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     (p, cx.diags)
 }
@@ -918,6 +923,7 @@ impl Cx<'_> {
                     Returns::Value(ret) => Ok(Some(ret)),
                     Returns::Undecided => Ok(None),
                     Returns::Deferred => Err(STAYS),
+                    Returns::Item => return St { at: s.at, kind: StKind::Do(self.leaves_items("return", s.at)) },
                     Returns::Clause => Err("a clause or a constant ends in its value, and has nothing to return from"),
                 };
                 let ret = match why {
@@ -959,6 +965,8 @@ impl Cx<'_> {
                 match (f.loops.last_mut(), &f.ret) {
                     (Some(left), _) => *left |= breaks,
                     (None, Returns::Deferred) => drop(self.say("E0114", s.at, STAYS.into())),
+                    (None, Returns::Item) if breaks => return St { at: s.at, kind: StKind::Do(self.leaves_items("break", s.at)) },
+                    (None, Returns::Item) => return St { at: s.at, kind: leave(ExKind::Return(None)) },
                     (None, Returns::Value(_) | Returns::Undecided | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
                 }
                 leave(if breaks { ExKind::Break } else { ExKind::Continue })
@@ -980,28 +988,11 @@ impl Cx<'_> {
                 leave(ExKind::Fail(Box::new(e)))
             }
             StmtKind::Assert(e) => StKind::Assert(self.expr_as(e, &Ty::named("bool"))),
-            StmtKind::For { binds, seq, body, .. } => {
-                let seq = self.opening(seq, FnKind::Iter);
-                let mutable = binds.iter().any(|b| b.mutable);
-                let types = match peel(&seq.ty) {
-                    Ty::Named(n, args) => match n.as_str() {
-                        "range" | "vec" | "slice" | "array" | "buf" | "items" => vec![args[0].clone()],
-                        "map" => args.clone(),
-                        _ => vec![],
-                    },
-                    _ => vec![],
-                };
-                if types.len() != binds.len() && seq.ty != Ty::Never {
-                    let what = if types.is_empty() { format!("a `{}` cannot be looped over", seq.ty) } else { format!("looping over a `{}` binds {} names", seq.ty, types.len()) };
-                    self.say("E0114", seq.at, what);
-                }
-                if mutable {
-                    self.writable(&seq);
-                }
+            StmtKind::For { across: Across::Par | Across::AwaitPar, binds, seq, body } => self.par(binds, seq, body, s.at),
+            StmtKind::For { across: Across::Turn, binds, seq, body } => {
+                let (seq, items) = self.sequence(binds, seq);
                 self.scopes.push(Vec::new());
-                let types = types.into_iter().chain(std::iter::repeat(Ty::Never));
-                let origin = |b: &Bind| if seq.ty.is("range") { Origin::Owned { mutable: false } } else { Origin::Ref { mutable: b.mutable } };
-                let binds = binds.iter().zip(types).map(|(b, ty)| self.declare(&b.name, ty, origin(b))).collect();
+                let binds = items.into_iter().map(|(name, ty, origin)| self.declare(name, ty, origin)).collect();
                 let body = self.loop_body(body);
                 self.scopes.pop();
                 StKind::For { binds, seq, body }
@@ -1031,7 +1022,7 @@ impl Cx<'_> {
 
     fn yielded(&mut self, mutable: bool, e: &Expr, at: Span) -> StKind {
         let (Some(ty), lends) = (self.frame().yields.clone(), self.frame().lends) else {
-            return StKind::Do(self.bad("E0124", at, "`yield` belongs in the body of an `access fn` or an `iter fn`, outside its closures, nurseries and `defer`s".into()));
+            return StKind::Do(self.bad("E0124", at, "`yield` belongs in the body of an `access fn` or an `iter fn`, outside its closures, nurseries, `defer`s and `par for`s".into()));
         };
         if !self.nurseries.is_empty() {
             self.say("E0124", at, "`yield` lends to a block of the caller, which would then run inside this nursery".into()).hint("`yield` before the nursery is opened or after it has ended");
@@ -1072,6 +1063,36 @@ impl Cx<'_> {
             }
         }
         value
+    }
+
+    /// What a loop goes over, and the name, type and origin of each part of an item.
+    fn sequence<'n>(&mut self, binds: &'n [Bind], seq: &Expr) -> (Ex, Vec<(&'n Name, Ty, Origin)>) {
+        let seq = self.opening(seq, FnKind::Iter);
+        let types = match peel(&seq.ty) {
+            Ty::Named(n, args) => match n.as_str() {
+                "range" | "vec" | "slice" | "array" | "buf" | "items" => vec![args[0].clone()],
+                "map" => args.clone(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        if types.len() != binds.len() && seq.ty != Ty::Never {
+            let what = if types.is_empty() { format!("a `{}` cannot be looped over", seq.ty) } else { format!("looping over a `{}` binds {} names", seq.ty, types.len()) };
+            self.say("E0114", seq.at, what);
+        }
+        if binds.iter().any(|b| b.mutable) {
+            self.writable(&seq);
+        }
+        let origin = |b: &Bind| if seq.ty.is("range") { Origin::Owned { mutable: false } } else { Origin::Ref { mutable: b.mutable } };
+        let types = types.into_iter().chain(std::iter::repeat(Ty::Never));
+        let items = binds.iter().zip(types).map(|(b, ty)| (&b.name, ty, origin(b))).collect();
+        (seq, items)
+    }
+
+    fn leaves_items(&mut self, word: &str, at: Span) -> Ex {
+        let bad = self.bad("E0713", at, format!("`{word}` would leave the other items of this `par for`, which may be running"));
+        self.diags.last_mut().unwrap().hint("`continue` ends this item; `fail` ends the loop once the items under way are done");
+        bad
     }
 
     fn loop_body(&mut self, body: &ast::Block) -> hir::Block {

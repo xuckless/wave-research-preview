@@ -80,8 +80,18 @@ struct Loop {
     left: bool,
 }
 
+/// What runs a body, and so what it may do to locals from outside.
+#[derive(Clone, Copy, PartialEq)]
+enum Runs {
+    /// Whoever calls it. It changes what it lists.
+    Called,
+    /// The items of a `par for`, several at the same time.
+    Items,
+}
+
 /// A function body, or a closure inside one.
 struct Body {
+    runs: Runs,
     /// Scopes outside it.
     depth: usize,
     /// Locals below this belong to the function around a closure.
@@ -204,7 +214,7 @@ impl<'a> Walk<'a> {
             pinned: vec![false; locals.len()],
             holds: Vec::new(),
             scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0, nursery: None }],
-            bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
+            bodies: vec![Body { runs: Runs::Called, depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             ends: Ends::Task,
             shield: 0,
             pending: Vec::new(),
@@ -385,7 +395,10 @@ impl<'a> Walk<'a> {
         if p.local < body.first {
             body.used.push(p.local);
             let listed = body.captures.iter().any(|(m, i)| *i == p.local && *m == Mode::Mut);
-            if access == Access::Move || (access == Access::Change && !listed) {
+            if body.runs == Runs::Items && access != Access::Read {
+                let what = if access == Access::Move { "moves" } else { "changes" };
+                self.say("E0710", at, format!("this {what} `{name}` from outside the `par for`, while other items may use it"), vec![], Some("change only the item itself, which `mut` lends; count with an `atomic`; or give each item a place of its own in a list and add those up after the loop"));
+            } else if access == Access::Move || (access == Access::Change && !listed) {
                 let fix = format!("list it: `fn[mut {name}](…)`");
                 let (what, fix) = if access == Access::Move { ("moves", None) } else { ("changes", Some(fix.as_str())) };
                 self.say("E0206", at, format!("this closure {what} `{name}`, which belongs to the function around it"), vec![], fix);
@@ -666,42 +679,7 @@ impl<'a> Walk<'a> {
                 self.holds.truncate(mark);
                 roots
             }
-            ExKind::Closure { captures, params, locals: (first, _), body } => {
-                let before = self.state.clone();
-                let ends = if self.cancellable() { Ends::Task } else { self.ends };
-                let outer = (std::mem::replace(&mut self.ends, ends), std::mem::replace(&mut self.shield, self.scopes.len()));
-                // Leaving the closure loses nothing that waits outside it.
-                let pending = std::mem::take(&mut self.pending);
-                self.bodies.push(Body { depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
-                self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len(), nursery: None });
-                params.iter().for_each(|p| self.live(*p));
-                self.block(body, false);
-                self.close(body.end, &[]);
-                let done = self.bodies.pop().unwrap();
-                self.pending = pending;
-                (self.ends, self.shield) = outer;
-                self.state = before;
-                let mut used = done.used;
-                used.extend(captures.iter().filter(|c| c.0 != Mode::Move).map(|c| c.1));
-                used.sort();
-                used.dedup();
-                // A closure within a closure uses what is outside both.
-                let around = self.bodies.last_mut().unwrap();
-                around.used.extend(used.iter().filter(|i| **i < around.first));
-                for (_, local) in captures.iter().filter(|c| c.0 == Mode::Move) {
-                    self.touch(&Place { local: *local, steps: vec![] }, Access::Move, e.at);
-                }
-                used.into_iter().map(|local| {
-                    let mutable = captures.contains(&(Mode::Mut, local));
-                    let place = Place { local, steps: vec![] };
-                    let before = self.diags.len();
-                    self.touch(&place, if mutable { Access::Change } else { Access::Read }, e.at);
-                    if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0312") {
-                        d.hint("a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own");
-                    }
-                    Root::Place(place, mutable)
-                }).collect()
-            }
+            ExKind::Closure { .. } => self.closure(e, Runs::Called),
             ExKind::Return(v) => {
                 let lends = self.lends();
                 let roots = v.as_ref().map_or_else(Vec::new, |v| self.value(v, lends));
@@ -731,6 +709,45 @@ impl<'a> Walk<'a> {
                 vec![]
             }
         }
+    }
+
+    /// Walks a closure once, where it stands, and gives back what it holds from outside.
+    fn closure(&mut self, e: &Ex, runs: Runs) -> Vec<Root> {
+        let ExKind::Closure { captures, params, locals: (first, _), body } = &e.kind else { unreachable!("only a closure") };
+        let before = self.state.clone();
+        let ends = if self.cancellable() { Ends::Task } else { self.ends };
+        let outer = (std::mem::replace(&mut self.ends, ends), std::mem::replace(&mut self.shield, self.scopes.len()));
+        // Leaving the closure loses nothing that waits outside it.
+        let pending = std::mem::take(&mut self.pending);
+        self.bodies.push(Body { runs, depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
+        self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len(), nursery: None });
+        params.iter().for_each(|p| self.live(*p));
+        self.block(body, false);
+        self.close(body.end, &[]);
+        let done = self.bodies.pop().unwrap();
+        self.pending = pending;
+        (self.ends, self.shield) = outer;
+        self.state = before;
+        let mut used = done.used;
+        used.extend(captures.iter().filter(|c| c.0 != Mode::Move).map(|c| c.1));
+        used.sort();
+        used.dedup();
+        // A closure within a closure uses what is outside both.
+        let around = self.bodies.last_mut().unwrap();
+        around.used.extend(used.iter().filter(|i| **i < around.first));
+        for (_, local) in captures.iter().filter(|c| c.0 == Mode::Move) {
+            self.touch(&Place { local: *local, steps: vec![] }, Access::Move, e.at);
+        }
+        used.into_iter().map(|local| {
+            let mutable = captures.contains(&(Mode::Mut, local));
+            let place = Place { local, steps: vec![] };
+            let before = self.diags.len();
+            self.touch(&place, if mutable { Access::Change } else { Access::Read }, e.at);
+            if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0312") {
+                d.hint("a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own");
+            }
+            Root::Place(place, mutable)
+        }).collect()
     }
 
     /// Evaluates what stands behind `try` or `catch`, and returns how things stand if it fails.
@@ -943,6 +960,15 @@ impl<'a> Walk<'a> {
                 let made = seq.opens().filter(|s| s.from.is_empty()).map(|_| Root::Temporary(seq.at));
                 self.spawned_in(body.exprs());
                 self.repeat(mark, binds, &roots.into_iter().chain(made).collect::<Vec<_>>(), body);
+                self.holds.truncate(mark);
+            }
+            StKind::Par { seq, item } => {
+                let mark = self.holds.len();
+                let ExKind::Closure { params, .. } = &item.kind else { unreachable!("the checker made one") };
+                let mutable = params.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
+                let roots = if seq.ty.is("range") { self.value(seq, false) } else { self.lent(seq, mutable) };
+                self.hold(&roots, seq.at);
+                self.closure(item, Runs::Items);
                 self.holds.truncate(mark);
             }
             StKind::While(cond, body) => {

@@ -243,6 +243,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Atomic(cx.atomics.len() - 1)
         }
         ("atomic", _) => {
+            cx.between()?;
             let Value::Atomic(i) = own(cx, 0) else { unreachable!("an atomic was asked for") };
             let given: Vec<Value> = (1..args.len()).map(|k| own(cx, k)).collect();
             let found = cx.atomics[i].clone();

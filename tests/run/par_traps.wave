@@ -1,0 +1,35 @@
+// Ways for the items of a `par for` to stop the program. Only one of them does, or all say the same,
+// so it is the same on any thread.
+import term
+
+fn half(n: i64) -> i64 needs {}
+    requires n % 2 == 0
+{ n / 2 }
+
+fn deeper(n: i64, seen: atomic[i64]) needs { par } {
+    par for i in 0..2 { if i == 1 { deeper(n + 1, seen) } }
+    _ = add(seen, 1)
+}
+
+fn main(args: vec[string]) needs { par, alloc, io.term } {
+    term.print("begun")
+    let name = args[1]
+    let seen = atomic.new(0)
+    var v = vec.new[i64]()
+    for i in 0..5000 { push(mut v, i) }
+    if name == "one" { par for x in v { _ = add(seen, 7 / (x - 4321)) } }
+    if name == "clause" { par for x in v { _ = add(seen, half(x * 2 + x / 4999)) } }
+    if name == "index" { par for i in 0..5001 { _ = add(seen, v[i]) } }
+    if name == "assert" { par for x in v { assert x != 77 } }
+    if name == "nested" {
+        par for mut part in chunks(mut v, 100) { par for mut x in part { x = 1 / (x - 2550) } }
+    }
+    if name == "deep" { deeper(0, seen) }
+    if name == "pieces" { par for part in chunks(mut v, len(name) - 6) { _ = add(seen, len(part)) } }
+    if name == "all" { par for x in v { _ = add(seen, 1 / (x / 5000)) } }
+    if name == "sum" {
+        let small = atomic.new[i8](0)
+        par for x in v { if x < 128 { _ = add(small, 1) } }
+    }
+    term.print("done")
+}

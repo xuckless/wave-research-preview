@@ -1,0 +1,4 @@
+// E0710 the indexes differ here, but nothing shows that they always do
+fn double(from: slice[i64], to: mut slice[i64]) needs { par } {
+    par for i in 0..len(from) { to[i] = from[i] * 2 }
+}

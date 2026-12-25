@@ -1,0 +1,4 @@
+// E0712 sending waits for room, which only a task can make
+fn run(v: slice[i64], out: sender[i64]) fails closed needs { par, suspend } {
+    par for x in v { with slot = try await reserve(out) { put(move slot, x) } }
+}

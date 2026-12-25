@@ -1,0 +1,7 @@
+// E0710 the closure changes it, and each item would run the closure
+fn each(v: slice[i64], f: mut fn(i64) needs {}) needs {} { for x in v { f(x) } }
+fn total(v: slice[i64]) -> i64 needs { par } {
+    var sum = 0
+    par for x in v { each([x], fn[mut sum](y: i64) { sum += y }) }
+    sum
+}

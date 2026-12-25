@@ -102,7 +102,7 @@ impl Site {
                 // Without this, a variable that was moved away would stay empty.
                 StKind::Assign(None, place, _) => !matches!(place.kind, ExKind::Local(_)),
                 StKind::Let(..) | StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. }
-                | StKind::While(..) | StKind::Yield(_) => false,
+                | StKind::Par { .. } | StKind::While(..) | StKind::Yield(_) => false,
             };
             if removable && self.here(b.stmts[i].at, || "this statement is gone".into()) {
                 b.stmts.remove(i);
@@ -134,6 +134,10 @@ impl Site {
             StKind::For { seq, body, .. } => {
                 self.ex(seq);
                 self.block(body);
+            }
+            StKind::Par { seq, item } => {
+                self.ex(seq);
+                self.ex(item);
             }
             StKind::While(cond, body) => {
                 self.ex(cond);

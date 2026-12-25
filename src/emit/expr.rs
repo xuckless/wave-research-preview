@@ -1065,7 +1065,7 @@ impl<'a> Emit<'a> {
         let (name, sig) = (self.name("closure"), Signature::of_type(f));
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
-        let (list, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, |_| {});
+        let (list, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, false, |_| {});
         if let Some(frame) = frame {
             return self.waiting_closure(&name, &sig, &ret, code, used, frame, want);
         }
@@ -1110,8 +1110,8 @@ impl<'a> Emit<'a> {
         format!("(({c}){{{code}, {env}{room}}})")
     }
 
-    /// Writes the body of a closure: its parameters, its code with what `last` adds after its end, and what it uses.
-    fn within(&mut self, sig: &Signature, captures: &'a [(Mode, usize)], params: &'a [usize], body: &'a Block, last: impl FnOnce(&mut Self)) -> (String, String, Body) {
+    /// Writes the body of a closure, which `copies` what it reads if it may: its parameters, its code with what `last` adds after its end, and what it uses.
+    pub(super) fn within(&mut self, sig: &Signature, captures: &'a [(Mode, usize)], params: &'a [usize], body: &'a Block, copies: bool, last: impl FnOnce(&mut Self)) -> (String, String, Body) {
         // It runs later, in its own time: outside any clause, though contracts rest in it, and leaving what is known here.
         let (before, clause, bare) = (self.state.clone(), std::mem::take(&mut self.clause), self.bare);
         self.bare |= clause;
@@ -1119,6 +1119,7 @@ impl<'a> Emit<'a> {
         let moved: Vec<(usize, String)> = captures.iter().filter(|c| c.0 == Mode::Move).map(|c| (c.1, self.local(c.1))).collect();
         let (given, inner) = params.split_at(sig.params.len());
         let mut code = self.body(sig.clone(), "depth", |cx| {
+            cx.bodies.last_mut().unwrap().copies = copies;
             list = cx.receive(&sig.params, given);
             for ((_, from), to) in moved.iter().zip(inner) {
                 let (ty, field) = (cx.local_type(*to), format!("{}_{to}", cx.locals[*to].name));
@@ -1147,7 +1148,7 @@ impl<'a> Emit<'a> {
     }
 
     /// The type of the `env` of the function `name`, the first line of that function, and what the `env` holds.
-    fn env(&mut self, name: &str, captures: Vec<(String, String)>) -> Option<(String, String, String)> {
+    pub(super) fn env(&mut self, name: &str, captures: Vec<(String, String)>) -> Option<(String, String, String)> {
         if captures.is_empty() {
             return None;
         }
@@ -1298,7 +1299,7 @@ impl<'a> Emit<'a> {
         let sig = Signature { waits: self.machine, ..Signature::of_type(&f) };
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
-        let (_, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, |cx| {
+        let (_, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, false, |cx| {
             if sig.err == Ty::Never {
                 return;
             }

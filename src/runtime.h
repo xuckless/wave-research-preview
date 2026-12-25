@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -68,7 +69,25 @@ static const char *wave_file;
 
 enum { TRAPPED = 101, LEAKED = 99, MAX_CALLS = 10000 };
 
+#ifdef WAVE_PAR
+/// Items on two threads may stop the program at the same time. Only the first gets to say why.
+static void wave_last_words(void) {
+  static atomic_flag said = ATOMIC_FLAG_INIT;
+  if (atomic_flag_test_and_set(&said)) while (true) pause();
+}
+/// One for each thread, and a count that goes up and down on several.
+#define WAVE_OWN _Thread_local
+#define COUNT_UP(n) ((void)__atomic_fetch_add(n, 1, __ATOMIC_RELAXED))
+#define COUNT_DOWN(n) __atomic_sub_fetch(n, 1, __ATOMIC_ACQ_REL)
+#else
+#define wave_last_words() ((void)0)
+#define WAVE_OWN
+#define COUNT_UP(n) ((void)++*(n))
+#define COUNT_DOWN(n) (--*(n))
+#endif
+
 COLD static void wave_trap(wave_at at, const char *message, ...) {
+  wave_last_words();
   fflush(stdout);
   if (at) fprintf(stderr, "%s:%u:%u: trap: ", wave_file, (unsigned)(at >> 32), (unsigned)at);
   else fprintf(stderr, "%s: trap: ", wave_file);
@@ -159,7 +178,7 @@ static void wave_nothing(void *p) { (void)p; }
 /// wait here, so that a long chain is freed by a loop.
 enum { NEAR = 16 };
 typedef struct { void *p; void (*drop)(void *); size_t size; } wave_dropped;
-static struct { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
+static WAVE_OWN struct { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
 
 __attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *), size_t size) {
   if (wave_drops.len == wave_drops.cap) {
@@ -186,6 +205,8 @@ __attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(
   }
   wave_drops.depth--;
 }
+
+#define WAVE_LEAST(a, b) ((a) < (b) ? (a) : (b))
 
 // ---- atomics
 
@@ -1037,29 +1058,42 @@ typedef struct { uint32_t hash, entry; } wave_place;
 
 // ---- terminal
 
+#ifndef WAVE_TESTS
+static void wave_say(FILE *to, str s) {
+#ifdef WAVE_PAR
+  // The lines of two items do not mix.
+  flockfile(to);
+#endif
+  fwrite(s.data, 1, (size_t)s.len, to);
+  fputc('\n', to);
+#ifdef WAVE_PAR
+  funlockfile(to);
+#endif
+}
+#endif
 static void term_print(str s) {
 #ifndef WAVE_TESTS
-  fwrite(s.data, 1, (size_t)s.len, stdout);
-  fputc('\n', stdout);
+  wave_say(stdout, s);
 #endif
 }
 /// A line is put together here from its pieces, with nothing else running from the first to the last, so that it takes no
 /// memory of its own. The room is kept for the next line, unless this one was long.
-static string wave_printed = {wave_nowhere, 0, 0};
+static WAVE_OWN string wave_printed = {wave_nowhere, 0, 0};
 enum { LONG_LINE = 1 << 16 };
+/// Frees that room, which each thread has for itself when several print.
+static void wave_line_over(void) { string_drop(&wave_printed), wave_printed = string_empty; }
 static void term_print_line(void) {
 #ifndef WAVE_TESTS
   string_add(&wave_printed, "\n", 1);
   fwrite(wave_printed.data, 1, (size_t)wave_printed.len, stdout);
 #endif
   wave_printed.len = 0;
-  if (wave_printed.cap > LONG_LINE) string_drop(&wave_printed), wave_printed = string_empty;
+  if (wave_printed.cap > LONG_LINE) wave_line_over();
 }
 static void term_print_error(str s) {
 #ifndef WAVE_TESTS
   fflush(stdout);
-  fwrite(s.data, 1, (size_t)s.len, stderr);
-  fputc('\n', stderr);
+  wave_say(stderr, s);
 #endif
 }
 static bool term_read_line(string *out) {
@@ -1314,6 +1348,28 @@ static int file_write(str path, str bytes) {
 /// A guard page under the stack. It is the second line of defence, after counting calls.
 static uint8_t *wave_stack_end;
 enum { GUARD = 1 << 20 };
+/// Large enough for MAX_CALLS ordinary calls. Untouched pages cost nothing.
+#define WAVE_STACK ((size_t)4 << 30)
+/// Null when there is no room.
+static uint8_t *wave_stack_new(void) {
+  uint8_t *stack = mmap(0, WAVE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  return stack == MAP_FAILED || mprotect(stack, GUARD, PROT_NONE) ? 0 : stack;
+}
+#ifdef WAVE_PAR
+enum { MOST_HELPERS = 64 };
+static uint8_t *wave_helper_ends[MOST_HELPERS];
+#endif
+/// The end of the stack that was full if `p` was touched, or null.
+static uint8_t *wave_full_at(const uint8_t *p) {
+  if (p >= wave_stack_end - GUARD && p < wave_stack_end + GUARD) return wave_stack_end;
+#ifdef WAVE_PAR
+  for (int i = 0; i < MOST_HELPERS; i++) {
+    uint8_t *end = wave_helper_ends[i];
+    if (end && p >= end - GUARD && p < end + GUARD) return end;
+  }
+#endif
+  return 0;
+}
 
 /// Each Wave function: its C name, where it starts, and its name. Found by name after the fault, because a table of
 /// addresses would keep Clang from inlining them all.
@@ -1334,7 +1390,7 @@ static const wave_function *wave_function_at(uintptr_t p) {
 }
 #endif
 /// The innermost Wave function at a fault, or null where the system keeps no names or its registers are not known here.
-static const wave_function *wave_culprit(void *context) {
+static const wave_function *wave_culprit(void *context, const uint8_t *end) {
   const wave_function *f = 0;
 #ifdef __APPLE__
   _STRUCT_MCONTEXT *at = ((ucontext_t *)context)->uc_mcontext;
@@ -1346,19 +1402,20 @@ static const wave_function *wave_culprit(void *context) {
   uintptr_t pc = at->__ss.__rip, frame = at->__ss.__rbp;
   f = wave_function_at(pc);
 #endif
-  for (int i = 0; !f && i < 64 && frame > (uintptr_t)wave_stack_end; i++) {
+  for (int i = 0; !f && i < 64 && frame > (uintptr_t)end; i++) {
     f = wave_function_at(((uintptr_t *)frame)[1]);
     frame = *(uintptr_t *)frame;
   }
 #endif
-  (void)context;
+  (void)context, (void)end;
   return f;
 }
 
 static void wave_fault(int which, siginfo_t *info, void *context) {
-  uint8_t *p = info->si_addr;
-  if (p >= wave_stack_end - GUARD && p < wave_stack_end + GUARD) {
-    const wave_function *f = wave_culprit(context);
+  const uint8_t *end = wave_full_at(info->si_addr);
+  if (end) {
+    wave_last_words();
+    const wave_function *f = wave_culprit(context, end);
     char text[1024];
     int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", wave_file, (unsigned)(f->at >> 32), (unsigned)f->at, f->name)
               : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
@@ -1380,18 +1437,18 @@ static void *wave_thread(void *unused) {
   sigaction(SIGBUS, &act, 0);
 #endif
   wave_start.code = wave_start.run(wave_start.count, wave_start.args);
+  wave_line_over();
   return 0;
 }
-/// Runs the program on a stack that is large enough for MAX_CALLS ordinary calls. Untouched pages cost nothing.
+/// Runs the program on a stack of its own.
 static int wave_main(const char *file, int count, char **args, int (*run)(int, char **)) {
   wave_file = file;
   signal(SIGPIPE, SIG_IGN);
   int fd = open("/dev/urandom", O_RDONLY);
   if (fd < 0 || read(fd, &wave_seed, sizeof wave_seed) != sizeof wave_seed) wave_trap(0, "no random seed");
   close(fd);
-  size_t size = (size_t)4 << 30;
-  uint8_t *stack = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-  if (stack == MAP_FAILED || mprotect(stack, GUARD, PROT_NONE)) wave_trap(0, "no room for a stack");
+  uint8_t *stack = wave_stack_new();
+  if (!stack) wave_trap(0, "no room for a stack");
   wave_stack_end = stack + GUARD;
   wave_start.count = count, wave_start.args = args, wave_start.run = run;
 #ifdef WAVE_SWITCHES_STACK
@@ -1400,18 +1457,17 @@ static int wave_main(const char *file, int count, char **args, int (*run)(int, c
   mallopt(M_TOP_PAD, 64 << 20);
   static ucontext_t here, there;
   bool failed = getcontext(&there);
-  there.uc_stack = (stack_t){.ss_sp = stack + GUARD, .ss_size = size - GUARD}, there.uc_link = &here;
+  there.uc_stack = (stack_t){.ss_sp = stack + GUARD, .ss_size = WAVE_STACK - GUARD}, there.uc_link = &here;
   makecontext(&there, (void (*)(void))wave_thread, 1, 0);
   if (failed || swapcontext(&here, &there)) wave_trap(0, "the program could not start");
 #else
   pthread_t thread;
   pthread_attr_t how;
   pthread_attr_init(&how);
-  pthread_attr_setstack(&how, stack + GUARD, size - GUARD);
+  pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
   if (pthread_create(&thread, &how, wave_thread, 0) || pthread_join(thread, 0)) wave_trap(0, "the program could not start");
 #endif
   wave_forget_files();
-  string_drop(&wave_printed);
   fflush(stdout);
 #ifdef WAVE_CHECKED
   if (wave_live) return fprintf(stderr, "%s: %lld allocations were never freed\n", wave_file, (long long)wave_live), LEAKED;
@@ -1431,7 +1487,7 @@ static int wave_try(const wave_case *cases, int count) {
     if (!child) {
       bool held = cases[i].run(1);
       wave_forget_files();
-      string_drop(&wave_printed);
+      wave_line_over();
       if (wave_live) fprintf(stderr, "%lld allocations were never freed\n", (long long)wave_live);
       _Exit(wave_live ? LEAKED : held ? 0 : 1);
     }

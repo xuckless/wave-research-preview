@@ -1,0 +1,147 @@
+// `par for`, copied below runtime.h into programs that have any.
+//
+// A loop lies on the stack of the thread that runs into it, which is one of its hands. Idle threads join it as more
+// hands. Each hand takes the next items from one counter, so runs of neighbours begin in order. Nobody leaves the loop
+// before every hand has let go of it. experiments/par/ has what other ways to share out the items cost.
+#include <time.h>
+
+/// A hand takes twice as many items at once while they take less than SHORT nanoseconds, and half as many after LONG.
+enum { SHORT = 10000, LONG = 40000, WIDEST = 1 << 14 };
+#define NONE_FAILED INT64_MAX
+
+typedef struct wave_items {
+  void (*run)(struct wave_items *, int64_t from, int64_t to);
+  int64_t count;
+  const void *over; // what the items are parts of
+  void *env, *error, *task;
+  int64_t depth;
+  _Atomic int64_t failed; // the place of the first item that did
+  int inside;             // helpers that have not let go
+  struct wave_items *older;
+  _Alignas(PADDED) _Atomic int64_t next;
+} wave_items;
+
+static struct {
+  pthread_mutex_t lock;
+  pthread_cond_t more, fewer; // there is something to help with, and somebody let go
+  wave_items *newest;
+  int most, started; // hands that a loop can have, zero before the first loop; helpers so far
+} wave_hands = {.lock = PTHREAD_MUTEX_INITIALIZER, .more = PTHREAD_COND_INITIALIZER, .fewer = PTHREAD_COND_INITIALIZER};
+
+static int64_t wave_clock(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+/// Once an item failed, none that comes after it begins. All before it do, so it is the same one every time.
+static bool wave_items_left(wave_items *l) { return l->next < l->count && l->failed == NONE_FAILED; }
+
+static void wave_items_work(wave_items *l, int hands) {
+  int64_t run = 1, at = wave_clock();
+  while (wave_items_left(l)) {
+    // Never more than a hand's share of a quarter of what is left, or one would have the last items to itself.
+    int64_t fair = (l->count - l->next) / (4 * hands) + 1;
+    if (run > fair) run = fair;
+    int64_t from = atomic_fetch_add(&l->next, run);
+    if (from >= l->count) return;
+    l->run(l, from, l->count - from < run ? l->count : from + run);
+    int64_t now = wave_clock();
+    if (now - at < SHORT && run < WIDEST) run *= 2;
+    else if (now - at > LONG && run > 1) run /= 2;
+    at = now;
+  }
+}
+
+static void *wave_hand(void *unused) {
+#if !__has_feature(address_sanitizer)
+  void *room = malloc(1 << 16);
+  if (room) sigaltstack(&(stack_t){.ss_sp = room, .ss_size = 1 << 16}, 0);
+#endif
+  (void)unused;
+  pthread_mutex_lock(&wave_hands.lock);
+  while (true) {
+    wave_items *l = 0;
+    for (wave_items *it = wave_hands.newest; it; it = it->older) if (wave_items_left(it)) l = it;
+    if (!l) {
+      pthread_cond_wait(&wave_hands.more, &wave_hands.lock);
+      continue;
+    }
+    l->inside++;
+    // Each wakes the next, so a short loop wakes few.
+    pthread_cond_signal(&wave_hands.more);
+    pthread_mutex_unlock(&wave_hands.lock);
+    wave_items_work(l, wave_hands.most);
+    wave_line_over();
+    pthread_mutex_lock(&wave_hands.lock);
+    if (!--l->inside) pthread_cond_broadcast(&wave_hands.fewer);
+  }
+}
+
+/// Starts helpers for `count` items, as many as there are other cores. Fewer do as well when the system has no more.
+static void wave_hire(int64_t count) {
+  if (!wave_hands.most) {
+#ifdef WAVE_CORES
+    long cores = WAVE_CORES;
+#else
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    wave_hands.most = cores < 1 ? 1 : cores > MOST_HELPERS ? MOST_HELPERS + 1 : (int)cores;
+  }
+  while (wave_hands.started < wave_hands.most - 1 && wave_hands.started < count - 1) {
+    uint8_t *stack = wave_stack_new();
+    pthread_t thread;
+    pthread_attr_t how;
+    pthread_attr_init(&how);
+    pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
+    pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
+    wave_helper_ends[wave_hands.started] = stack ? stack + GUARD : 0;
+    // The system is not asked again when it has no more.
+    if (stack && !pthread_create(&thread, &how, wave_hand, 0)) wave_hands.started++;
+    else wave_hands.most = wave_hands.started + 1;
+    pthread_attr_destroy(&how);
+  }
+}
+
+static void wave_par(wave_items *l) {
+  if (l->count <= 0) return;
+  pthread_mutex_lock(&wave_hands.lock);
+  wave_hire(l->count);
+  int hands = wave_hands.most;
+  if (hands == 1 || l->count == 1) {
+    pthread_mutex_unlock(&wave_hands.lock);
+    return l->run(l, 0, l->count);
+  }
+  l->older = wave_hands.newest;
+  wave_hands.newest = l;
+  pthread_cond_signal(&wave_hands.more);
+  pthread_mutex_unlock(&wave_hands.lock);
+  wave_items_work(l, hands);
+  pthread_mutex_lock(&wave_hands.lock);
+  wave_items **at = &wave_hands.newest;
+  while (*at != l) at = &(*at)->older;
+  *at = l->older;
+  while (l->inside) pthread_cond_wait(&wave_hands.fewer, &wave_hands.lock);
+  pthread_mutex_unlock(&wave_hands.lock);
+}
+
+/// Whether item `i` is the first that failed, so far. Then its error takes the place of any that is there. Nobody else
+/// looks at it until `wave_failed_done`.
+static bool wave_failed_first(wave_items *l, int64_t i) {
+  pthread_mutex_lock(&wave_hands.lock);
+  return i < l->failed;
+}
+static void wave_failed_done(void) { pthread_mutex_unlock(&wave_hands.lock); }
+
+/// What tasks share is used by one item at a time. Dropping an item of a channel may lead back here.
+static pthread_mutex_t wave_shared = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local int wave_shared_deep;
+static int wave_share(void) {
+  if (!wave_shared_deep++) pthread_mutex_lock(&wave_shared);
+  return 0;
+}
+static void wave_unshare(int *unused) {
+  (void)unused;
+  if (!--wave_shared_deep) pthread_mutex_unlock(&wave_shared);
+}
+/// At the start of a function, up to its end.
+#define WAVE_SHARED __attribute__((cleanup(wave_unshare), unused)) int shared = wave_share()

@@ -189,16 +189,17 @@ fn checks(src: &str, defs: &[Def], def: &Def, sites: &[Site]) -> Json {
 }
 
 fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) -> Json {
-    let mut loops: Vec<(Span, Span, Option<String>)> = Vec::new();
+    let mut loops: Vec<(Span, Span, Option<String>, Vec<(&str, Json)>)> = Vec::new();
     for s in f.body.statements() {
         match &s.kind {
-            StKind::For { seq, .. } => loops.push((s.at, seq.at, seq.opens().map(|o| o.name.clone()))),
-            StKind::While(cond, _) => loops.push((s.at, cond.at, None)),
+            StKind::For { seq, .. } => loops.push((s.at, seq.at, seq.opens().map(|o| o.name.clone()), vec![])),
+            StKind::Par { seq, item } => loops.push((s.at, seq.at, None, on_cores(item))),
+            StKind::While(cond, _) => loops.push((s.at, cond.at, None, vec![])),
             StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Yield(_) => {}
         }
     }
     loops.sort_by_key(|l| l.0.start);
-    list(loops.into_iter().map(|(at, over, opened)| {
+    list(loops.into_iter().map(|(at, over, opened, more)| {
         let (quoted, nth) = anchor(src, Some(def), at);
         let width = match (measured, opened) {
             (_, Some(name)) => Err(format!("`{name}` runs it, in loops of its own")),
@@ -206,8 +207,16 @@ fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) ->
             (Ok(m), None) => m.width(over),
         };
         let width = width.map_or_else(|why| ("why", text(why)), |n| ("width", Json::Int(n)));
-        map([("text", text(quoted)), ("nth", Json::Int(nth as i64)), width])
+        Json::Map([("text", text(quoted)), ("nth", Json::Int(nth as i64)), width].into_iter().chain(more).map(|(k, v)| (k.to_string(), v)).collect())
     }))
+}
+
+/// What there is to say of a loop whose items run on every core.
+fn on_cores(item: &Ex) -> Vec<(&'static str, Json)> {
+    let mut near = false;
+    item.walk(&mut |x| near |= matches!(peel(&x.ty), Ty::Named(n, of) if ["vec", "slice", "array", "buf"].contains(&n.as_str()) && of[0].is("atomic")));
+    let warning = near.then(|| ("warning", text("these atomics lie side by side, so cores that use neighbours wait for each other: make it a list of `padded[atomic[…]]`")));
+    [("cores", Json::Bool(true))].into_iter().chain(warning).collect()
 }
 
 // ---- what a call may reach
@@ -237,6 +246,9 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
             let s = &mut steps[i];
             s.unknown.push(format!("the C function `{}`", s.f.name));
             s.uses.extend(s.f.sig.needs.iter().map(|n| (n.clone(), None)));
+        }
+        if steps[i].f.body.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. })) {
+            steps[i].uses.push(("par".into(), None));
         }
         for (x, locals) in exprs(p, steps[i].f) {
             let s = &mut steps[i];
@@ -372,7 +384,7 @@ fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
         let trap = match &s.kind {
             StKind::Assign(Some(op), place, _) => arithmetic(*op, &place.ty),
             StKind::Assert(_) => Some("assertion"),
-            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(None, ..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => None,
+            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(None, ..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => None,
         };
         out.extend(trap.map(|trap| Site { trap, at: s.at }));
     }

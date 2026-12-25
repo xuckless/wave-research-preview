@@ -1,0 +1,4 @@
+// E0710 what a `with` lends is one place for all
+fn f(v: mut slice[i64]) needs { par } {
+    with mut x = v[0] { par for i in 0..9 { x += i } }
+}

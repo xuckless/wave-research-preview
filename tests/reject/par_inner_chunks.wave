@@ -1,0 +1,4 @@
+// E0710 the pieces of one item are those of the next
+fn f(v: mut slice[i64], n: i64) needs { par } {
+    par for i in 0..n { for mut p in chunks(mut v, 2) { p[0] += i } }
+}

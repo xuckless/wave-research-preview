@@ -1,0 +1,4 @@
+// E0713 out of the loop inside is fine, out of the item is not
+fn f(v: slice[i64]) needs { par } {
+    par for x in v { for y in v { if x == y { return } } }
+}

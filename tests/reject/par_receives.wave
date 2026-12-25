@@ -1,0 +1,4 @@
+// E0712 whether an item is there depends on what tasks do, and they stand still
+fn run(v: slice[i64], jobs: receiver[i64], out: atomic[i64]) needs { par, suspend } {
+    par for x in v { _ = add(out, x + unwrap_or(await recv(jobs), 0)) }
+}

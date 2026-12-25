@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Writes random programs and runs each interpreted, and compiled with sanitizers that also count what is never freed. All
 must print the same and stop the same way. Those without tasks are compiled as people get them too, since then the runtime
-allocates for itself (src/alloc.h) and Clang has a freer hand. Five in eight have tasks: those are compiled twice, as state machines and, with the
-hidden option `--threads`, with a thread for each task. They run on simulated time in several orders, and for those of
-turns.py a model says as well what must come out. Those of frames.py show whether each signature is true that says no
-`alloc`, those of texts.py how texts are built. An eighth is loops over numbers, of loops.py.
+allocates for itself (src/alloc.h) and Clang has a freer hand. Two thirds have tasks, or may: those are compiled twice, as
+state machines and, with the hidden option `--threads`, with a thread for each task. They run on simulated time in several
+orders, and for those of turns.py a model says as well what must come out. Those of frames.py show whether each signature is
+true that says no `alloc`, those of texts.py how texts are built. A ninth is loops over numbers, of loops.py, and a ninth
+loops on every core, of cores.py, whose model knows what they print.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import frames, loops, tasks, texts, turns
+import cores, frames, loops, tasks, texts, turns
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -526,8 +527,8 @@ def run(command, seed=None):
 def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
     source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize"]}
-    model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 6: texts.Program, 7: frames.Program}.get(seed % 8, lambda _: None)(seed)
-    source.write_text(model.text if model else loops.Program(seed).text if seed % 8 == 2 else Gen(seed).program())
+    model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 6: texts.Program, 7: frames.Program, 8: cores.Program}.get(seed % 9, lambda _: None)(seed)
+    source.write_text(model.text if model else loops.Program(seed).text if seed % 9 == 2 else Gen(seed).program())
     if model:
         binaries[folder / f"{seed}-threads"] = ["--sanitize", "--threads"]
     else:
@@ -545,9 +546,11 @@ def one(seed, folder):
             continue
         if isinstance(model, turns.Program) and (a[1].splitlines(), a[2].partition(": trap: ")[2].split("\n")[0]) != turns.Run(model.body, int(n)).all():
             return f"{source} {n}: runs otherwise than the model says"
+        if isinstance(model, cores.Program) and not model.fits(*a):
+            return f"{source} {n}: runs otherwise than the model says"
         for binary, how in binaries.items():
             b = run([binary], n) if model else run([binary, n])
-            if a != b:
+            if a != b and not (isinstance(model, cores.Program) and a[::2] == b[::2] and model.fits(*b)):
                 return f"{source} {n}:\n  run   {str(a)[-600:]}\n  build {how} {str(b)[-600:]}"
     for file in [source, *binaries]:
         file.unlink()

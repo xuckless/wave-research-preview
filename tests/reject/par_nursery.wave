@@ -1,0 +1,8 @@
+// E0712 a nursery waits for its tasks, and an item does not wait
+fn f() needs { par, suspend, alloc } {
+    await nursery n {
+        par for i in 0..3 {
+            await nursery m { spawn(m, fn[move i]() { _ = i }) }
+        }
+    }
+}

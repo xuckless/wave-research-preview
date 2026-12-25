@@ -1,0 +1,4 @@
+// E0710 a `mut` parameter is outside too
+fn count(v: slice[i64], n: mut i64) needs { par } {
+    par for x in v { if x > 0 { n += 1 } }
+}

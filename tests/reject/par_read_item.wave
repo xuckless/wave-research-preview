@@ -1,0 +1,4 @@
+// E0205 the item is only lent to be read
+fn f(v: slice[i64]) needs { par } {
+    par for x in v { x += 1 }
+}

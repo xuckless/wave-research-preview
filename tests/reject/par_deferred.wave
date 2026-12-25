@@ -1,0 +1,6 @@
+// E0710 what is put off is still done by the item
+fn f(n: i64) -> i64 needs { par } {
+    var done = 0
+    par for i in 0..n { defer done += i }
+    done
+}

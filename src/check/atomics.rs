@@ -19,7 +19,7 @@ impl<'a> Round<'a> {
         let own = body.statements().iter().flat_map(|s| match &s.kind {
             StKind::Let(i, _) | StKind::Assign(_, Ex { kind: ExKind::Local(i), .. }, _) => vec![*i],
             StKind::Destructure(all, _) | StKind::For { binds: all, .. } => all.clone(),
-            StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => vec![],
+            StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => vec![],
         }).collect();
         Round { p, own, open, looks: false }
     }
@@ -36,7 +36,7 @@ impl<'a> Round<'a> {
         // `seen = load(a)` is a look, and `n += 1` or `n = n + 1` gets somewhere.
         let still = body.statements().iter().all(|s| match &s.kind {
             StKind::Assign(op, place, value) => op.is_none() && matches!(place.kind, ExKind::Local(_)) && self.same(value),
-            StKind::Let(..) | StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => true,
+            StKind::Let(..) | StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => true,
         });
         let mut all = body.exprs();
         cond.iter().for_each(|c| c.walk(&mut |x| all.push(x)));

@@ -1,0 +1,20 @@
+// As in large_frames.wave, on a thread that helps: the first item, which the caller takes, is not done before the second
+// has filled its stack.
+fn pick(a: array[i64, 100000], i: i64) -> i64 needs {} { a[i % 100000] }
+
+fn deep(n: i64) -> i64 needs {} {
+    var a = array.filled[i64, 100000](n)
+    a[n % 7] = deep(n + 1)
+    pick(a, n)
+}
+
+fn main() needs { par } {
+    let sum = atomic.new(0)
+    par for i in 0..2 {
+        if i == 0 {
+            for j in 0..2000000000 { _ = max(sum, j) }
+        } else {
+            store(sum, deep(0))
+        }
+    }
+}

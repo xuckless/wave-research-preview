@@ -371,6 +371,11 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // The frame of a function that is given from a variable comes from the heap.
     ("bells", &["facts", "bells.kept"], &[r#"{"effect": "alloc", "path": ["bells.kept"]}"#, r#"{"trap": "memory", "path": ["bells.kept"]}"#]),
     ("shop", &["facts", "shop.half"], &[r#""task": null"#]),
+    // Items on every core, and atomics that keep those cores waiting for each other.
+    ("cores", &["facts", "cores.scale"], &[r#"{"effect": "par", "path": ["cores.scale"]}"#, r#""cores": true}"#, r#"{"text": "for mut x in part { x *= k }", "nth": 1, "width": "#, r#""stack": {"bytes": "#]),
+    ("cores", &["facts", "cores.near"], &[r#""cores": true, "warning": "these atomics lie side by side"#, r#"{"trap": "index", "path": ["cores.near"]}"#, r#"{"effect": "par", "path": ["cores.near"]}"#]),
+    ("cores", &["facts", "cores.apart"], &[r#""cores": true}"#]),
+    ("cores", &["facts", "cores.whole"], &[r#"{"effect": "par", "path": ["cores.whole", "cores.scale"]}"#, r#"{"trap": "memory", "path": ["cores.whole", "vec.new"]}"#]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
     // What there is no room for is named.
@@ -504,6 +509,9 @@ const OPTIONS: &[(&[&str], &str, bool, &[&str])] = &[
     (&[], "order", true, &[]),
     (&["--seed", "0"], "order", true, &[]),
     (&["--seed", "3"], "order", false, &["E0613"]),
+    // Two items that read and store in separate steps.
+    (&[], "lost", true, &[]),
+    (&["--seed", "3"], "lost", false, &["E0613"]),
     (&["--mutate"], "unreached", true, &["untested", "untested"]),
     (&["--fuzz"], "unreached", true, &["untested", "untested"]),
 ];
@@ -527,6 +535,9 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/par_errors", &[], "big 30\nsmall 40\nsmall 40\nbig(78)\n", 0),
+    ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
+    ("tests/tasks/par", &[], "1124750\n", 0),
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
     ("examples/calc", &["2 + 3 * (4 - 1)"], "11\n", 0),
     ("examples/calc", &["-(8 / 2) - -1"], "-3\n", 0),
@@ -755,13 +766,17 @@ fn text_is_made_only_where_it_must_be() {
     report(wrong.map(String::from).collect());
 }
 
-/// `tests/run/traps.wave` stops in every way there is. Interpreted and compiled, it says the same and exits alike.
+/// These stop in every way there is, also where several threads run them. Interpreted and compiled, each says the same.
 #[test]
 fn compiled_programs_trap_like_interpreted_ones() {
-    let path = wave("tests/run/traps");
+    ["tests/run/traps", "tests/run/par_traps"].into_iter().for_each(traps_alike);
+}
+
+fn traps_alike(program: &str) {
+    let path = wave(program);
     let src = std::fs::read_to_string(&path).unwrap();
     let names: Vec<&str> = src.split("name == \"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
-    let program = build(&path, "traps", &[]).unwrap();
+    let program = build(&path, "stops", &[]).unwrap();
     all_of(&names, |name| {
         let said = |command: &mut Command| {
             let out = command.arg(name).output().unwrap();
@@ -959,7 +974,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {
@@ -1029,13 +1044,15 @@ fn a_seed_always_gives_the_same_run() {
 /// this one goes without, and only macOS keeps the names that the fault is looked up by.
 #[test]
 fn a_full_stack_names_a_function() {
-    let (path, out) = (wave("tests/run/large_frames"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("large_frames"));
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
-    assert!(ok, "{text}");
-    let ran = Command::new(&out).output().unwrap();
-    let place = if cfg!(target_os = "macos") { (":6:4", ", in `deep`") } else { ("", "") };
-    let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
-    assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), want));
+    for (name, line) in [("large_frames", 6), ("par_large_frames", 5)] {
+        let (path, out) = (wave(&format!("tests/run/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
+        assert!(ok, "{text}");
+        let ran = Command::new(&out).output().unwrap();
+        let place = if cfg!(target_os = "macos") { (format!(":{line}:4"), ", in `deep`") } else { (String::new(), "") };
+        let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
+        assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), want));
+    }
 }
 
 /// Each list of processors, and the widest vectors in its code.

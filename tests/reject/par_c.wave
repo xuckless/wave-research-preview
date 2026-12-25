@@ -1,0 +1,5 @@
+// E0712 C may keep something of its own between calls
+extern "c" fn labs(x: i64) -> i64 needs { ffi }
+fn run(v: slice[i64], out: atomic[i64]) needs { par, ffi } {
+    par for x in v { _ = add(out, labs(x)) }
+}

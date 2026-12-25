@@ -1,0 +1,11 @@
+// E0711 it makes the next one from the one before
+iter fn halves(n: i64) -> i64 needs {} {
+    var left = n
+    while left > 0 {
+        yield left
+        left /= 2
+    }
+}
+fn f(out: atomic[i64]) needs { par } {
+    par for x in halves(100) { _ = add(out, x) }
+}

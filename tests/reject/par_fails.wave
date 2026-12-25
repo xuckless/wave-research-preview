@@ -1,0 +1,5 @@
+// E0122 the loop fails with what an item does
+type bad = enum { odd }
+fn f(v: slice[i64]) needs { par } {
+    par for x in v { if x > 1 { fail odd } }
+}

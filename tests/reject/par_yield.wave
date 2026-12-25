@@ -1,0 +1,4 @@
+// E0124 the caller's block would run on another thread
+iter fn f(v: slice[i64]) -> i64 needs { par } {
+    par for x in v { yield x }
+}

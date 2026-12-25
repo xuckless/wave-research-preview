@@ -14,6 +14,7 @@ mod library;
 mod loopback;
 mod net;
 mod stack;
+mod par;
 pub mod tasks;
 mod under;
 
@@ -1164,7 +1165,7 @@ impl<'a> Interp<'a> {
             b.stmts.iter().for_each(|s| match &s.kind {
                 StKind::Let(i, _) => names.push(i),
                 StKind::Destructure(more, _) => names.extend(more),
-                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Yield(_) => {}
+                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::Yield(_) => {}
             });
         }
         self.gone(names, out)
@@ -1292,6 +1293,7 @@ impl<'a> Interp<'a> {
                     self.each(binds, seq, body)?;
                 }
             }
+            StKind::Par { seq, item } => self.par(seq, item)?,
             StKind::While(cond, body) => {
                 while self.truth(cond)? {
                     if self.round(body)? {
@@ -1314,9 +1316,10 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
+    /// What a loop binds for each element of anything but a range.
+    fn elements(&mut self, seq: &Ex) -> Run<Vec<Vec<Value>>> {
         let p = self.lent(seq)?;
-        let rounds: Vec<Vec<Value>> = match self.look(&p) {
+        Ok(match self.look(&p) {
             Look::List(vs) => vs.iter().enumerate().map(|(i, v)| vec![if let Value::Ref(p) = v { Value::Ref(p.clone()) } else { Value::Ref(p.then(Step::Element(i))) }]).collect(),
             Look::Bytes(s) => s.iter().map(|b| vec![byte_value(*b)]).collect(),
             Look::Value(Value::Map(m)) => {
@@ -1324,7 +1327,11 @@ impl<'a> Interp<'a> {
                 live.map(|i| vec![Value::Ref(p.then(Step::Key(i))), Value::Ref(p.then(Step::Entry(i)))]).collect()
             }
             _ => unreachable!("the checker allows no other loop"),
-        };
+        })
+    }
+
+    fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
+        let rounds = self.elements(seq)?;
         let mark = self.slots.len();
         for round in rounds {
             for (b, v) in binds.iter().zip(round) {

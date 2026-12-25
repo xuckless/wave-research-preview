@@ -1,0 +1,6 @@
+// E0705 the nursery belongs to the block around the loop
+fn f() needs { par, suspend, alloc } {
+    await nursery n {
+        par for i in 0..3 { spawn(n, fn() { _ = i }) }
+    }
+}

@@ -1,0 +1,4 @@
+// E0502 what the body needs, the function does
+fn f(v: mut slice[vec[i64]]) needs { par } {
+    par for mut x in v { push(mut x, 1) }
+}

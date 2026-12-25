@@ -1,0 +1,6 @@
+// E0710 the item of the loop around it belongs to all items of this one
+fn f(grid: mut slice[i64]) needs { par } {
+    par for mut row in chunks(mut grid, 8) {
+        par for i in 0..8 { row[i] = i }
+    }
+}

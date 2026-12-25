@@ -80,6 +80,8 @@ pub enum StKind {
     Assert(Ex),
     For { binds: Vec<usize>, seq: Ex, body: Block },
     While(Ex, Block),
+    /// `par for`: calls the closure `item`, which captures nothing, for each item of `seq`, on any thread and in any order.
+    Par { seq: Ex, item: Ex },
     /// Lends a place, or hands over a value, to the block of the `with` or `for` that called this function.
     Yield(Ex),
 }
@@ -186,6 +188,8 @@ pub struct Program {
     pub invariants: Vec<(String, Vec<Local>, Ex)>,
     /// Whether anything in it needs the runtime of tasks: a nursery, a channel, a signal or a timer.
     pub tasks: bool,
+    /// Whether several threads may run it at the same time, in the items of a `par for`.
+    pub par: bool,
     /// Whether its tasks may wait for what is outside of it: a socket, a file, or C that waits.
     pub io: bool,
 }
@@ -385,7 +389,7 @@ impl Block {
 
     /// Whether a loop runs anywhere inside.
     pub fn loops(&self) -> bool {
-        self.statements().iter().any(|s| matches!(s.kind, StKind::For { .. } | StKind::While(..)))
+        self.statements().iter().any(|s| matches!(s.kind, StKind::For { .. } | StKind::While(..) | StKind::Par { .. }))
     }
 
     /// Whether anything in it may pause, outside its closures.
@@ -432,6 +436,7 @@ impl St {
                 out.push(e);
                 body.parts(out);
             }
+            StKind::Par { seq, item } => out.extend([seq, item]),
         }
     }
 }

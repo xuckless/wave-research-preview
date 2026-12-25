@@ -1,0 +1,5 @@
+// E0712 an item that waits would keep its whole core waiting
+import clock
+fn run(v: slice[i64]) needs { par, suspend, io.clock } {
+    par for x in v { await clock.sleep(ms(x)) }
+}

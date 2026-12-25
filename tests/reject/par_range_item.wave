@@ -1,0 +1,4 @@
+// E0205 the number of an item is no place
+fn f(n: i64) needs { par } {
+    par for i in 0..n { i += 1 }
+}

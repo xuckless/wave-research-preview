@@ -1,0 +1,46 @@
+// What a socket brings is worked on by every core, while timers and other connections wait.
+import clock
+import net
+import term
+
+fn hash(text: slice[u8]) -> i64 needs { par } {
+    let sum = atomic.new(0)
+    par for i in 0..len(text) { _ = add(sum, i64(text[i]) * i64(text[i])) }
+    load(sum)
+}
+
+fn serve(l: mut listener, sum: atomic[i64]) fails net_err needs { suspend, io.net, par, alloc } {
+    var c = try await net.accept(mut l)
+    defer await net.close(move c)
+    while true {
+        let got = try await net.read(mut c, 64)
+        if len(got) == 0 { break }
+        _ = add(sum, hash(got))
+    }
+}
+
+fn exchange() -> i64 fails net_err needs { suspend, io, alloc, par } {
+    var l = try await net.listen("localhost:0")
+    let addr = "localhost:{net.port(l)}"
+    let sum = atomic.new(0)
+    defer await net.close(move l)
+    try await nursery n {
+        spawn(n, fn[mut l]() { try await serve(mut l, sum) })
+        spawn(n, fn() { await clock.sleep(ms(1)) })
+        var c = try await net.connect(addr)
+        defer await net.close(move c)
+        try await net.write(mut c, bytes("the quick brown fox jumps over the lazy dog, twice and more often"))
+        try await net.finish(mut c)
+    }
+    load(sum)
+}
+
+test "all is hashed" { assert (await exchange() catch _ { 0 }) == hash(bytes("the quick brown fox jumps over the lazy dog, twice and more often")) }
+
+fn main() needs { par, alloc, suspend, io } {
+    let sum = await exchange() catch e {
+        term.print("{e}")
+        return
+    }
+    term.print("{sum}")
+}

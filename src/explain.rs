@@ -71,7 +71,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0123", "reject/unreachable", "explain/E0123",
         "No statement follows one that always leaves.";
     "E0124", "reject/yield_plain", "explain/E0124",
-        "`yield` lends to the caller's block, so only an `access fn` or an `iter fn` has it, outside its closures and deferred statements.";
+        "`yield` lends to the caller's block, so only an `access fn` or an `iter fn` has it, outside its closures, deferred statements and the body of a `par for`.";
     "E0125", "reject/dyn_gives_self", "explain/E0125",
         "A `dyn` hides which type is inside. So each method of its interface takes `self` first, names it nowhere else, and has no type parameters. `eq`, `hash`, `order` and `show` have no method to call, so there is no `dyn` of them.";
     "E0126", "reject/types_ever_larger", "explain/E0126",
@@ -188,6 +188,14 @@ pub const ENTRIES: &[Entry] = entries! {
         "The tasks of all rounds run at the same time, so none of them may change a variable from outside the loop. They send what they find through a channel, or one task does the whole loop.";
     "E0709", "reject/atomic_spin", "explain/E0709",
         "A `while` that only looks at an atomic until somebody changes it keeps its thread, and may hang for ever. So does one that tries the same `cas` or `swap` again and again. Wait with a `signal` or a channel.";
+    "E0710", "reject/par_sum", "explain/E0710",
+        "The items of a `par for` run on several cores at once. So its body reads what is outside, and changes only its own item. Give each item a place of its own and put them together after the loop, or count in an `atomic`.";
+    "E0711", "reject/par_words", "explain/E0711",
+        "A `par for` goes over what lies there all at once: a range, a list, a map or the pieces of `chunks`. What is found one after the other, such as `words`, is collected into a list first.";
+    "E0712", "reject/par_waits", "explain/E0712",
+        "The body of a `par for` may need `alloc`, `par`, `io.term` and `io.clock`. It neither waits nor calls C, and what a caller passes in says what it needs.";
+    "E0713", "reject/par_break", "explain/E0713",
+        "`break` and `return` cannot leave a `par for`, since other items run at the same time. `continue` ends the item, and `fail` ends the loop.";
     "E0801", "reject/c_struct", "explain/E0801",
         "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option[cptr[db]]`.";
     "E0802", "reject/c_no_length", "explain/E0802",

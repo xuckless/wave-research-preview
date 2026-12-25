@@ -1,0 +1,4 @@
+// E0710 a `mut fn` changes what it captured, so it runs once at a time
+fn run(v: slice[i64], f: mut fn(i64) needs {}) needs { par } {
+    par for x in v { f(x) }
+}

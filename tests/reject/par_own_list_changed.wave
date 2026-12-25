@@ -1,0 +1,4 @@
+// E0710 the list may move while others read it
+fn grow(v: mut vec[i64]) needs { par, alloc } {
+    par for x in v { push(mut v, x) }
+}

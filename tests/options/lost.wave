@@ -1,0 +1,9 @@
+// Reads, adds and stores in three steps, so what another item stored between them is lost. Items that run one after the
+// other never notice, and a seed does.
+fn count(n: i64) -> i64 needs { par } {
+    let sum = atomic.new(0)
+    par for _ in 0..n { store(sum, load(sum) + 1) }
+    load(sum)
+}
+
+test "all are counted" { assert count(20) == 20 }

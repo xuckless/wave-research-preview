@@ -1,0 +1,5 @@
+// E0710 only one item could have it
+fn take(v: move vec[i64]) needs {} { }
+fn f(n: i64, v: move vec[i64]) needs { par } {
+    par for i in 0..n { take(move v) }
+}

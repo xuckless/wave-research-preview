@@ -1,0 +1,4 @@
+// E0710 what is in a box is one place, however many see the box
+fn note(v: slice[i64], b: mut box[i64]) needs { par, alloc } {
+    par for x in v { b = box (x) }
+}

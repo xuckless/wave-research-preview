@@ -1,0 +1,5 @@
+// E0710 a field of something outside is outside
+type stats = struct { seen: i64, sum: i64 }
+fn note(v: slice[i64], s: mut stats) needs { par } {
+    par for x in v { s.sum += x }
+}

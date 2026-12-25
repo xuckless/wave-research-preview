@@ -1,0 +1,8 @@
+// The words are collected before the loop begins.
+fn longest(s: str) -> i64 needs { par, alloc } {
+    let most = atomic.new(0)
+    par for w in collect(words(s)) { _ = max(most, len(w)) }
+    load(most)
+}
+
+test "longest" { assert longest("one three two") == 5 }

@@ -1,0 +1,5 @@
+// E0712 the method may call C, says its interface
+interface shape { fn area(s: self) -> i64 needs { ffi } }
+fn run[s: shape](v: slice[s], out: atomic[i64]) needs { par, s.area } {
+    par for x in v { _ = add(out, area(x)) }
+}

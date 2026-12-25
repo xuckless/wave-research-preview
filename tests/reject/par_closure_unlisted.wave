@@ -1,0 +1,7 @@
+// E0206 the same without a word about it
+fn each(v: slice[i64], f: fn(i64) needs {}) needs {} { for x in v { f(x) } }
+fn total(v: slice[i64]) -> i64 needs { par } {
+    var sum = 0
+    par for x in v { each([x], fn(y: i64) { sum += y }) }
+    sum
+}

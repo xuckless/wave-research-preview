@@ -1,0 +1,29 @@
+// What `facts` says of loops whose items run on every core.
+fn scale(v: mut slice[f32], k: f32) needs { par } {
+    par for mut part in chunks(mut v, 4096) {
+        for mut x in part { x *= k }
+    }
+}
+
+fn near(v: slice[i64], hits: slice[atomic[i64]]) needs { par } {
+    par for x in v { _ = add(hits[x], 1) }
+}
+
+fn apart(v: slice[i64], hits: slice[padded[atomic[i64]]]) needs { par } {
+    par for x in v { _ = add(hits[x].value, 1) }
+}
+
+fn whole() needs { par, alloc } {
+    var v = vec.new[f32]()
+    push(mut v, 1.0)
+    scale(mut v, 2.0)
+}
+
+test "all" {
+    whole()
+    let hits = [atomic.new(0), atomic.new(0)]
+    near([0, 1, 1], hits)
+    let more = [padded(value: atomic.new(0))]
+    apart([0, 0], more)
+    assert load(hits[1]) == 2 and load(more[0].value) == 2
+}

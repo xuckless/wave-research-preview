@@ -1,0 +1,5 @@
+// E0710 a method that changes its value changes it for all items
+interface counter { fn bump(c: mut self) needs {} }
+fn run(v: slice[i64], c: mut dyn[counter]) needs { par } {
+    par for x in v { if x > 0 { bump(mut c) } }
+}

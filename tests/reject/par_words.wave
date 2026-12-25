@@ -1,0 +1,4 @@
+// E0711 where a word starts is known when the one before was read
+fn f(s: str, out: atomic[i64]) needs { par } {
+    par for w in words(s) { _ = add(out, len(w)) }
+}

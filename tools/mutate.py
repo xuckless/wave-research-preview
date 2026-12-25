@@ -9,28 +9,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "flow.rs", "types.rs"]
+FILES = ["check.rs", "check/par.rs", "flow.rs", "types.rs"]
 REPORTERS = "say|bad|leak|outlives"
 # types.rs has no `say`: it names the code where it makes the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
-MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", file!().rsplit(\'/\').next().unwrap(), line))')
+MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rsplit(\'/\').next().unwrap(), place.1))')
 # Syntax has a second parser to compare with; the endless example would only cost time.
 SKIP_CODES = {"E0002", "nothing"}
 SKIP = {"example_endless"}
 
 
 def instrument(text):
-    text = re.sub(rf"\b(self|cx)\.({REPORTERS})\(", r"\1.\2(line!(), ", text)
-    text = re.sub(NAMED, lambda m: f'Diag::new({{ let line = line!(); if {MUTED} {{ "MUTED" }} else {{ {m[1]} }} }}', text)
-    text = re.sub(rf"fn ({REPORTERS})\(&mut self, ", r"fn \1(&mut self, line: u32, ", text)
+    text = re.sub(rf"\b(self|cx)\.({REPORTERS})\(", r"\1.\2(PLACE, ", text)
+    text = re.sub(NAMED, lambda m: f'Diag::new({{ let place = PLACE; if {MUTED} {{ "MUTED" }} else {{ {m[1]} }} }}', text)
+    text = re.sub(rf"fn ({REPORTERS})\(&mut self, ", r"fn \1(&mut self, place: (&str, u32), ", text)
     lines, forwards = [], False
     for l in text.split("\n"):
         forwards = bool(FORWARDERS.search(l)) or (forwards and l != "    }")
-        lines.append(l.replace(".say(line!(), ", ".say(line, ") if forwards else l)
-    head = r"(fn say\(&mut self, line: u32, code: &'static str[^\n]*\n)"
-    return re.sub(head, lambda m: m[1] + f'        let code = if {MUTED} {{ "MUTED" }} else {{ code }};\n', "\n".join(lines))
+        lines.append(l.replace(".say(PLACE, ", ".say(place, ") if forwards else l)
+    head = r"(fn say\(&mut self, place: \(&str, u32\), code: &'static str[^\n]*\n)"
+    return re.sub(head, lambda m: m[1] + f'        let code = if {MUTED} {{ "MUTED" }} else {{ code }};\n', "\n".join(lines)).replace("PLACE", "(file!(), line!())")
 
 
 def build():
@@ -69,12 +69,12 @@ def main():
 
     assert not noticed("nothing"), "the copy must behave like the checker"
     # The added lines shift the copy: a place is silenced by its line there, and shown by its line here.
-    report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let line")
+    report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let place")
     sites = []
     for f in FILES:
         here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
         # A helper that passes its caller's line on is not a place of its own.
-        sites += [(f"{f}:{i}", f"{f}:{j}", l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
+        sites += [(f"{f}:{i}", f"{Path(f).name}:{j}", l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         results = list(pool.map(noticed, (there for _, there, _ in sites)))
     missed = [(here, line) for (here, _, line), ok in zip(sites, results) if not ok]

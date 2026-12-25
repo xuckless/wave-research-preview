@@ -462,7 +462,7 @@ impl<'a> Emit<'a> {
     fn drop_body(&mut self, ty: &Ty) -> String {
         match self.shape(ty) {
             Shape::Text => "string_drop(x);".into(),
-            Shape::List(_, Kept::Shared) => "if (x->copies && !--*x->copies) wave_free(x->copies, 8 + x->len, 1);".into(),
+            Shape::List(_, Kept::Shared) => "if (x->copies && !COUNT_DOWN(x->copies)) wave_free(x->copies, 8 + x->len, 1);".into(),
             Shape::List(elem, _) => {
                 let each = self.drop_of(&elem, "x->data[i]");
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
@@ -504,7 +504,7 @@ impl<'a> Emit<'a> {
     fn copy_body(&mut self, ty: &Ty, c: &str) -> String {
         let parts = match self.shape(ty) {
             Shape::Text => return "return string_copy(str_of(*x));".into(),
-            Shape::List(_, Kept::Shared) => "if (x->copies) ++*x->copies;".into(),
+            Shape::List(_, Kept::Shared) => "if (x->copies) COUNT_UP(x->copies);".into(),
             Shape::List(elem, kept) => {
                 let each = self.copy_of(&elem, "&x->data[i]");
                 let (elem, room) = (self.c(&elem), if kept == Kept::Fixed { "cap" } else { "len" });

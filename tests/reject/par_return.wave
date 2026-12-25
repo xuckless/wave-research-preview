@@ -1,0 +1,5 @@
+// E0713 which of them would it return?
+fn any_above(v: slice[i64]) -> bool needs { par } {
+    par for x in v { if x > 0 { return true } }
+    false
+}

@@ -1,0 +1,6 @@
+// E0710 two pushes at once would both move the list
+fn collect(v: slice[i64]) -> vec[i64] needs { par, alloc } {
+    var out = vec.new[i64]()
+    par for x in v { push(mut out, x) }
+    out
+}

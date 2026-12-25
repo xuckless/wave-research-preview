@@ -1,0 +1,6 @@
+// E0502 a constant is worked out by one thread, before the program runs
+fn f(n: i64) -> i64 needs { par } {
+    par for i in 0..n { _ = i }
+    n
+}
+const c: i64 = f(4)

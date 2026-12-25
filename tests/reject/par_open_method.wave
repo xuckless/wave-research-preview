@@ -1,0 +1,5 @@
+// E0712 the interface lets it wait
+interface shape { fn draw(s: self) needs { suspend } }
+fn run[s: shape](v: slice[s]) needs { par, suspend } {
+    par for x in v { await draw(x) }
+}

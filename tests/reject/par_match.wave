@@ -1,0 +1,9 @@
+// E0710 the part that `match` lends is outside
+fn f(o: mut option[i64], n: i64) needs { par } {
+    par for i in 0..n {
+        match mut o {
+            some(x) => { x += i },
+            none => { },
+        }
+    }
+}

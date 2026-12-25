@@ -6,6 +6,7 @@
 
 use super::loopback::Ports;
 use super::net::Asked;
+use super::par::Loop;
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -21,6 +22,10 @@ const CLEANUP: i128 = 5_000_000_000;
 const THREADS: usize = 500;
 /// How many calls deep all waiting tasks may be together, since their stacks take memory at the same time.
 const DEPTH: usize = 3 * MAX_CALLS;
+/// How many hands work on a `par for`, and how many may wait for their turn at once.
+const HANDS: usize = 4;
+/// One step on an atomic in so many gives way to another hand.
+const OFTEN: usize = 3;
 
 /// Hands the interpreter to another thread.
 struct Baton<'a>(Interp<'a>);
@@ -116,6 +121,8 @@ impl Wait {
 enum State {
     /// Its body, which is a part of the program.
     New(*const Block),
+    /// A hand of the `par for` with this number, before it took anything.
+    Hand(usize),
     Runs,
     /// The span is that of the operation.
     Waits(Wait, Span),
@@ -308,6 +315,9 @@ pub struct Tasks<'a> {
     idle: Vec<Sender<Baton<'a>>>,
     /// How many calls deep the waiting tasks are together.
     depth: usize,
+    pub(super) loops: Vec<Loop>,
+    /// The hands of `par for`s that can go on. While there are any, nobody else does.
+    hands: Vec<usize>,
     /// Everything ends, one task after the other.
     stopped: Option<Box<Trap>>,
 }
@@ -528,7 +538,7 @@ impl<'a> Interp<'a> {
         match std::mem::replace(&mut self.tasks.all[me].state, State::Runs) {
             State::Ready(Given::Cancelled) => Err(Leave::Cancel),
             State::Ready(given) => Ok(given),
-            State::New(_) | State::Runs | State::Waits(..) | State::Over => unreachable!("only a task that is ready goes on"),
+            State::New(_) | State::Hand(_) | State::Runs | State::Waits(..) | State::Over => unreachable!("only a task that is ready goes on"),
         }
     }
 
@@ -558,7 +568,7 @@ impl<'a> Interp<'a> {
     /// Whether `next` can have a thread, and what waits enough memory.
     fn room_for(&self, next: usize) -> Result<(), Box<Trap>> {
         let full = |what| Err(self.trap_at(self.tasks.all[next].at, what, true));
-        let begins = matches!(self.tasks.all[next].state, State::New(_));
+        let begins = matches!(self.tasks.all[next].state, State::New(_) | State::Hand(_));
         if begins && self.tasks.idle.is_empty() && self.tasks.threads == THREADS {
             return full(format!("too many tasks wait at once: the interpreter has threads for {THREADS}"));
         }
@@ -598,6 +608,10 @@ impl<'a> Interp<'a> {
         if self.tasks.stopped.is_some() {
             // The first task comes last, and with it the end of all that they share.
             return Ok(self.tasks.all.iter().rposition(|t| t.thread.is_some()).unwrap_or(0));
+        }
+        if !self.tasks.hands.is_empty() {
+            let at = self.tasks.draw(self.tasks.hands.len());
+            return Ok(self.tasks.hands.swap_remove(at));
         }
         if self.tasks.turns >= TURNS {
             self.check_timers()?;
@@ -675,7 +689,7 @@ impl<'a> Interp<'a> {
             let task = &self.tasks.all[t];
             let spawned = if t == 0 { String::new() } else { format!(", spawned at {}:{}", task.at.line, task.at.col) };
             let does = match task.state {
-                State::New(_) | State::Runs | State::Ready(_) => "can go on".to_string(),
+                State::New(_) | State::Hand(_) | State::Runs | State::Ready(_) => "can go on".to_string(),
                 State::Waits(wait, at) => {
                     let holders = if let Wait::Recv(c) = wait { self.senders(c).into_iter().map(name).collect() } else { vec![] };
                     let holders = if holders.is_empty() { String::new() } else { format!("; senders are held by {}", holders.join(", ")) };
@@ -756,7 +770,11 @@ impl<'a> Interp<'a> {
     /// Runs the task whose turn it is from its beginning to its end.
     fn live(&mut self) {
         let me = self.tasks.me;
-        let State::New(body) = std::mem::replace(&mut self.tasks.all[me].state, State::Runs) else { unreachable!("it has begun") };
+        let body = match std::mem::replace(&mut self.tasks.all[me].state, State::Runs) {
+            State::New(body) => body,
+            State::Hand(l) => return self.lend_hand(l),
+            State::Runs | State::Waits(..) | State::Ready(_) | State::Over => unreachable!("it has begun"),
+        };
         let first = self.base;
         // SAFETY: as in `apply`.
         let out = self.block(unsafe { &*body });
@@ -786,6 +804,53 @@ impl<'a> Interp<'a> {
             let given = self.tasks.over(n);
             self.tasks.wake(owner, given);
         }
+    }
+
+    // ---- hands of a `par for`
+
+    /// Whether a seed decides who goes on, and there is room for more hands.
+    pub(super) fn has_hands(&self) -> bool {
+        self.tasks.seed.is_some() && self.tasks.hands.len() < HANDS
+    }
+
+    pub(super) fn some_hands(&mut self) -> usize {
+        self.tasks.draw(HANDS)
+    }
+
+    /// Another hand for loop `l`, which stands where this one does.
+    pub(super) fn hire(&mut self, l: usize) {
+        let id = self.tasks.all.len();
+        let first = self.slots.add(id, vec![]);
+        let kept = Kept { base: first, calls: self.calls.clone(), types: vec![], resumes: vec![], contracts: self.contracts };
+        let Task { at, ref scopes, .. } = self.tasks.all[self.tasks.me];
+        let scopes = scopes.clone();
+        self.tasks.all.push(Task { at, nursery: None, given: scopes.len(), scopes, state: State::Hand(l), kept: Some(kept), thread: None });
+        self.tasks.hands.push(id);
+    }
+
+    /// The whole life of a hand.
+    fn lend_hand(&mut self, l: usize) {
+        if let Err(Leave::Trap(t)) = self.work_on(l) {
+            self.tasks.stopped.get_or_insert(t);
+        }
+        self.tasks.loops[l].hands -= 1;
+        self.tasks.all[self.tasks.me].state = State::Over;
+    }
+
+    /// Any hand may go on here, this one too.
+    pub(super) fn any_hand(&mut self) -> Run<()> {
+        if self.tasks.hands.is_empty() {
+            return Ok(());
+        }
+        let me = self.tasks.me;
+        self.tasks.all[me].state = State::Ready(Given::Value(Value::Unit));
+        self.tasks.hands.push(me);
+        self.pass().map(drop)
+    }
+
+    /// Before each step on an atomic: what other hands do may come in between, now and then.
+    pub(super) fn between(&mut self) -> Run<()> {
+        if self.tasks.hands.is_empty() || self.tasks.draw(OFTEN) > 0 { Ok(()) } else { self.any_hand() }
     }
 
     /// After a trap in the first task the others end too, so that their threads do.
@@ -944,7 +1009,7 @@ fn work(baton: Baton) {
                 cx.next()
             }).unwrap_or_else(|_| unreachable!("the others end now"))
         });
-        if matches!(cx.tasks.all[next].state, State::New(_)) {
+        if matches!(cx.tasks.all[next].state, State::New(_) | State::Hand(_)) {
             cx.load(next);
             continue;
         }

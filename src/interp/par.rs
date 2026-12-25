@@ -1,0 +1,80 @@
+//! The items of a `par for`, one at a time. In order they run on the stack of whoever has the loop. A seed gives the loop
+//! several hands, which take runs of neighbours, and changes from one to another between items and at each atomic. So it can
+//! do whatever cores can do that see one order of all atomics, as they do.
+
+use super::*;
+
+/// The most neighbours that a hand takes at once.
+const RUN: usize = 8;
+
+pub(super) struct Loop {
+    next: i128,
+    count: i128,
+    /// What an item is given.
+    item: Rc<dyn Fn(i128) -> Vec<Value>>,
+    body: Value,
+    /// The first item that failed, by its place, and what with. All before it still run, so it is the same in any order.
+    failed: Option<(i128, Value)>,
+    /// How many there are besides the one whose loop it is.
+    pub(super) hands: usize,
+}
+
+impl Interp<'_> {
+    pub(super) fn par(&mut self, seq: &Ex, item: &Ex) -> Run<()> {
+        let (count, given): (i128, Rc<dyn Fn(i128) -> Vec<Value>>) = if seq.ty.is("range") {
+            let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!("a range") };
+            ((b - a).max(0), Rc::new(move |i| vec![Value::Int(a + i, k)]))
+        } else {
+            let all = self.elements(seq)?;
+            (all.len() as i128, Rc::new(move |i| all[i as usize].clone()))
+        };
+        let l = self.tasks.loops.len();
+        let body = Value::Closure(self.base, item, vec![]);
+        self.tasks.loops.push(Loop { next: 0, count, item: given, body, failed: None, hands: 0 });
+        if count > 1 && self.has_hands() {
+            for _ in 0..self.some_hands() {
+                self.tasks.loops[l].hands += 1;
+                self.hire(l);
+            }
+        }
+        self.work_on(l)?;
+        while self.tasks.loops[l].hands > 0 {
+            self.any_hand()?;
+        }
+        let done = &mut self.tasks.loops[l];
+        done.item = Rc::new(|_| vec![]);
+        match done.failed.take() {
+            Some((_, error)) => Err(Leave::Fail(error)),
+            None => Ok(()),
+        }
+    }
+
+    /// Does items of loop `l` until none is left to begin.
+    pub(super) fn work_on(&mut self, l: usize) -> Run<()> {
+        loop {
+            self.any_hand()?;
+            let run = self.tasks.some_of(RUN) as i128;
+            let all = &mut self.tasks.loops[l];
+            if all.next >= all.count || all.failed.is_some() {
+                return Ok(());
+            }
+            let first = all.next;
+            all.next += run;
+            for i in first..all.next.min(all.count) {
+                let all = &self.tasks.loops[l];
+                if all.failed.as_ref().is_some_and(|f| f.0 < i) {
+                    break;
+                }
+                let (body, given) = (all.body.clone(), (all.item)(i));
+                let mark = self.slots.len();
+                let out = self.apply(&body, given)?;
+                self.slots.truncate(mark);
+                let failed = &mut self.tasks.loops[l].failed;
+                if let (Err(error), true) = (out, failed.as_ref().is_none_or(|f| f.0 > i)) {
+                    *failed = Some((i, error));
+                }
+                self.between()?;
+            }
+        }
+    }
+}
