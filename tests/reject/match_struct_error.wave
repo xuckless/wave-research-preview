@@ -1,0 +1,10 @@
+// E0111 a struct among the errors has no variants, and no arm is there for it
+type disk = enum { full }
+type at = struct { line: i64 }
+fn read(n: i64) -> i64 fails disk | at needs {} {
+    if n == 0 { fail full }
+    fail at(line: n)
+}
+fn told(n: i64) -> i64 needs {} {
+    read(n) catch e { match e { full => 0 } }
+}

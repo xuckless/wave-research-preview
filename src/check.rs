@@ -2819,8 +2819,8 @@ impl Cx<'_> {
             let all = self.w.variants(ty);
             let clash = |n: &str| all.iter().filter(|v| v.2 == n).count() > 1;
             let named = |o: &str, n: &str| if clash(n) { format!("{o}.{n}") } else { n.to_string() };
-            // What a type parameter stands for has no case here, so only `_` covers it.
-            let open = ty.stands_open().map(|p| (Pat::Variant(p.into(), 0, vec![]), "_".into(), vec![]));
+            // A type parameter, a struct or a number in a union has no case here, so only `_` covers it.
+            let open = (ty.is("one_of") && self.w.caseless(ty)).then(|| (Pat::Variant(String::new(), 0, vec![]), "_".into(), vec![]));
             all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).chain(open).collect()
         };
         let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));

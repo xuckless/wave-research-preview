@@ -937,6 +937,14 @@ impl World {
         }
     }
 
+    /// Whether some value of the type, or of a type in the union, is none of its variants.
+    pub fn caseless(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(n, all) if n == "one_of" => all.iter().any(|t| self.caseless(t)),
+            _ => self.variants(ty).is_empty(),
+        }
+    }
+
     pub fn fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
         let Ty::Named(name, args) = ty else { return None };
         let TypeInfo { generics, shape: ShapeTy::Struct(fs), .. } = self.types.get(name)? else { return None };

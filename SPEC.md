@@ -449,7 +449,7 @@ There are three ways out of a function besides returning. A failure is expected 
 
 ### Failure
 
-- `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`.
+- `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`. So it is for a struct or a number in a union, since no pattern names one there.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
@@ -1555,6 +1555,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A function that does more than `fn(i64) needs {}`, given to a parameter `f` of that type, in a function that says `needs { f }` | `f` went on to a function with `needs {}`, which then did io | `E0503` |
 | A pattern `bad.bad(n)` on the failure `e \| bad[i64]`, where `e` is a type parameter | `e` stood for `bad[string]`, and the text was used as a number | `E0107` |
 | A `match` on the failure `e \| disk` that names only what `disk` has | No arm was there for `e`, and the interpreter stopped | `E0111` |
+| The same on the failure `at \| disk`, where `at` is a struct | The same | `E0111` |
 | `interface eq`, or `hash`, `order`, `show`, `int` or `number`, with methods of its own | `derives eq` counted as an `impl` of it. A call of such a method stopped the interpreter with an internal error, and callers did not see its effects | `E0102` |
 | The same `needs { s.draw }` or `fails s.draw` in a function above the two interfaces | The rule of `E0118` did not see them, so the effect was hidden after all | `E0118` |
 | `impl shape for square { }` above `interface shape` | Its methods were not asked for, and the interpreter stopped with an internal error when one was called. One with its methods was refused | `E0108`, and the order says nothing |
