@@ -6,6 +6,8 @@
 
 int64_t back(int64_t n);
 int64_t back(int64_t n) { return busy_there(n); }
+bool is_somewhere(const uint8_t *p, int64_t n);
+bool is_somewhere(const uint8_t *p, int64_t n) { return (void)n, p != NULL; }
 
 static void nested(void) { CHECK(busy_there(200) == 200); }
 static void *without_end(void *with) { return busy_there(INT64_MAX), with; }
@@ -111,6 +113,13 @@ static void *forks(void *with) {
   return with;
 }
 static void forked(void) { on_threads(3, 0, forks); }
+/// Where a loop has two threads, one in a child has them too, though those of its parent are gone.
+static void meets(void) { CHECK(busy_meet(5000)); }
+static void helpers_of_child(void) {
+  if (busy_meet(5000)) in_child(meets);
+}
+
+static void nothing_handed_on(void) { CHECK(busy_hand_on(NULL, 0) && busy_hand_on((const uint8_t *)"a", 1)); }
 
 /// Lines of several threads are whole.
 static void *says(void *with) {
@@ -133,6 +142,6 @@ static void come_and_go(void) {
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
   CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
-  CASE(signals_stay), CASE(forked), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
+  CASE(signals_stay), CASE(forked), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

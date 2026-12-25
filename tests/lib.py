@@ -36,7 +36,7 @@ PAUSED = ("return begin(), atomic_store", "return usleep(2000), begin(), usleep(
 # The sanitizers have locks of their own, which may be locked for ever in a child, and memory of their own. That of threads
 # has room for a few calls only, and waits for whoever holds a file when it ends.
 OTHERS = [way for way in WAYS if way not in ("thread", SLOW)]
-ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
+ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "helpers_of_child": PLAIN, "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
 FULL = "the stack is full, in "
 REQUIRES = "71:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"
 RECORD = "this `requires` of `half` is false: the sides are 1 and 0|71|14\n"
@@ -59,7 +59,7 @@ SAYS = {
     "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "busy trap_deep_item": ("", f"23:4: trap: {FULL}`deeper`\n"), "busy said_before_trap": ("part 1 ", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "parts trap_elsewhere": ("shapes.wave:28:14: this `requires` of `half` is false: the sides are 1 and 0\n", "28:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"),
-    "parts trap_here": ("parts.wave:9:15: `area` was called by C with a null pointer for `s`\n", by_c(9, "area", "a null pointer for `s`")),
+    "parts trap_here": ("parts.wave:11:15: `area` was called by C with a null pointer for `s`\n", by_c(11, "area", "a null pointer for `s`")),
     "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
 }
 # What the header says of a function, above it.
@@ -127,6 +127,7 @@ MISTAKES = [
     ("a fork does not wait for the slabs", "if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go))", "if (false)", "static", "kit forked"),
     ("a fork does not wait for the hands", "if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget))", "if (false)", "static", "busy forked"),
     ("a child counts on helpers that it does not have", "  wave_helpers.waiting = wave_helpers.threads = wave_helpers.idle = 0;\n", "", "static", "busy forked"),
+    ("a child counts on hands that it does not have", "wave_hands.newest = NULL, wave_hands.started = 0;", "wave_hands.newest = NULL;", "static", "busy helpers_of_child"),
     ("a lock is taken twice where a child began again", "if (wave_fork_begins(&wave_slabs_fork)) ", "", SLOW, "kit forked"),
     ("only the calls are counted, and not the stack", " || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))", ")", "static", "kit trap_deep_small"),
     ("any stack is that of the thread", "- wave_stack.low >= wave_stack.size) return 0;", "- wave_stack.low >= wave_stack.size) {}", "static", "kit other_stack"),
@@ -142,7 +143,9 @@ MISTAKES = [
     ("the caller's signals are held back", "  pthread_sigmask(SIG_SETMASK, &before, NULL);\n", "", "static", "busy quiet_signals"),
     ("a lookup comes back to tasks that are gone", "  if (last) free(x->io.home);\n", "  free(x->io.home);\n", "address,undefined", "busy given_up"),
     ("a driver stays open", "  ratev_driver_close(x->io.driver);\n", "", "static", "busy files_come_back"),
+    ("a trap names the first file", "{text, WAVE_PATH(at), ", "{text, wave_file, ", "static", "parts trap_elsewhere"),
     ("a negative length is taken", "p0_len < 0", "false", "static", "kit trap_negative"),
+    ("a null pointer is handed on", "if (!p0) p0 = (void *)wave_nowhere;", "", "static", "busy nothing_handed_on"),
     ("a null pointer is taken", "!p0 && p0_len", "false", "static", "kit trap_null_list"),
 ]
 

@@ -97,3 +97,21 @@ pub extern fn say_long(n: i64) needs { alloc, io.term } {
 }
 
 pub extern fn part_of_line(n: i64) needs { alloc, io.term } { _ = term.write(bytes("part {n} ")) }
+
+/// Two items that wait for each other, so it takes two threads. After a while nobody waits any more.
+pub extern fn meet(millis: i64) -> bool needs { par, io.clock } {
+    let here = atomic.new(0)
+    let until = clock.now() + millis * 1000000
+    par for _ in 0..2 {
+        _ = add(here, 1)
+        while load(here) < 2 and clock.now() < until { }
+        if clock.now() >= until { _ = add(here, -2) }
+    }
+    load(here) == 2
+}
+
+extern "c" fn is_somewhere(p: slice[u8], n: i64) -> bool needs { ffi }
+    requires n <= len(p)
+
+/// C is never given null, whatever C gave.
+pub extern fn hand_on(p: slice[u8]) -> bool needs { ffi } { is_somewhere(p, len(p)) }
