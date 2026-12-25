@@ -119,12 +119,16 @@ async fn wait(rounds: u64, at_a_time: u64) -> u64 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [mode, cores] = &args[..] else { usage() };
-    let runtime = match cores.as_str() {
-        "one" => Builder::new_current_thread().enable_io().build(),
-        "all" => Builder::new_multi_thread().enable_io().build(),
+    let mut runtime = match cores.as_str() {
+        "one" => Builder::new_current_thread(),
+        "all" => Builder::new_multi_thread(),
         _ => usage(),
+    };
+    // With it Tokio asks the system for news after every 61 tasks, also where nothing uses a socket.
+    if matches!(mode.as_str(), "echo" | "http") {
+        runtime.enable_io();
     }
-    .expect("runtime");
+    let runtime = runtime.build().expect("runtime");
     match mode.as_str() {
         "echo" => runtime.block_on(serve(echo)),
         "http" => runtime.block_on(serve(http)),

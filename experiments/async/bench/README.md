@@ -56,6 +56,9 @@ each core. Read the two apart. Wave can only be set against `one`.
 - **Latency is closed loop.** A slow server is asked less often, so its p99 looks better than under a fixed rate.
 - **The tasks tests are tiny.** A task there does nothing, and Go and Tokio do not do the same thing: Tokio gives each
   task a handle to wait on, Go counts them down.
+- **Tokio's rows of the tasks tests in `run.out` are too slow.** Its runtime was built with io then, and so asked the
+  system for news after every 61 tasks, which none of the others does without a socket. That took two thirds of the
+  time. The program has it only for the servers now, and `wave/tasks.out` was measured after that.
 - **Linux and Windows** are not covered.
 
 ## Is the generator the limit?
