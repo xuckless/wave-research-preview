@@ -30,7 +30,6 @@ IN_THE_ALLOCATOR = [
     ("a full shelf keeps what it has", "  if (!mine->room) wave_shelf_clear(mine, c, false), wave_shelf_grow(mine, c);\n", "", "plain"),
     ("empty slabs are never given back", "wave_slabs.spare > SPARE &&", "wave_slabs.spare < SPARE &&", "plain"),
     ("nobody looks whether the system had memory", "if (got == MAP_FAILED) return false;", "", "plain"),
-    ("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"),
     ("a large block comes from a slab when it is freed", "if (UNLIKELY(bytes > SMALL)) return free(p);", "if (UNLIKELY(bytes > SMALL + 8)) return free(p);", "address"),
 ]
 # Only macOS takes `wave_mine` from a thread that ends before the shelves.
@@ -39,6 +38,9 @@ if sys.platform == "darwin":
         ("a shelf is filled though it is not empty", "  if (mine->free) return wave_shelf_take(mine);\n", "", "plain"),
         ("shelves are begun twice", "  if (wave_mine) return;\n", "", "plain"),
     ]
+# Only elsewhere does a large block have to start on a cache line.
+else:
+    IN_THE_ALLOCATOR.append(("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"))
 # The same for the C of tests/c/lines.wave, where C has memory of its own.
 IN_A_PROGRAM = [
     ("a line that C allocated is kept as a text", "if (ok) *out = string_copy((str){(uint8_t *)line, n});\n  free(line);", "if (ok) *out = (string){(uint8_t *)line, n, n + 1}; else free(line);"),

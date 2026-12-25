@@ -4,7 +4,7 @@
 // few classes, and lies in a slab full of blocks of that class. A thread has a shelf of free blocks for each class. An
 // empty shelf is filled with a handful from the slabs, and a full one gives a handful back. So it does not matter which
 // thread frees a block, and only a handful of blocks for each class is ever kept from the others. What is not SMALL comes
-// from the system's heap, at the start of a cache line.
+// from the system's heap, on Linux at the start of a cache line.
 //
 // A program made to be checked has every block from `malloc`, where the sanitizers see it, and checks each size.
 
@@ -222,14 +222,16 @@ __attribute__((noinline)) static void wave_shelf_full(void *p, int c) {
 // ---- blocks
 
 /// glibc puts a large block 16 bytes behind a multiple of 32, where every other vector of 32 bytes lies in two lines.
-enum { LINE = 64 };
-static void *wave_get_large(size_t bytes) {
+/// macOS mostly starts them on a line, and no kernel there was faster for being sure of it.
 #ifdef __APPLE__
-  return malloc(bytes); // macOS starts them on a line by itself
+enum { LINE = 16 };
 #else
+enum { LINE = 64 };
+#endif
+static void *wave_get_large(size_t bytes) {
+  if (LINE == 16) return malloc(bytes);
   void *p;
   return posix_memalign(&p, LINE, bytes) ? NULL : p;
-#endif
 }
 
 /// Null when there is no memory left.
