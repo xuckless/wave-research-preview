@@ -9,3 +9,4 @@ a server with one item for each of 64 connections      66,000/s  72,000/s  72,00
 
 An item stays with the thread that began it, so with many hands a thread may sit on work that others have time for: with
 64 the uneven items take longer again than with 16. With 4 hands only 40 of the 64 connections were served at all.
+So 16 on real time. In simulated time it is 4, which is what SPEC.md promises.
