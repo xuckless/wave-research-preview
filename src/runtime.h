@@ -389,23 +389,45 @@ static inline int str_order(str a, str b) {
   int by_bytes = memcmp(a.data, b.data, (size_t)(a.len < b.len ? a.len : b.len));
   return by_bytes ? (by_bytes > 0) - (by_bytes < 0) : (a.len > b.len) - (a.len < b.len);
 }
+/// Room for `more` bytes and the zero after them.
+__attribute__((noinline)) static void string_grow(string *s, int64_t more) {
+  int64_t cap = s->cap ? s->cap : 16;
+  while (cap <= s->len + more) cap *= 2;
+  uint8_t *data = s->cap ? wave_check(realloc(s->data, (size_t)cap)) : wave_alloc(cap, 1);
+  if (!s->cap) memcpy(data, s->data, (size_t)s->len);
+  s->data = data;
+  s->cap = cap;
+}
+/// Most pieces of a text are short. Two loads that may overlap copy them without a call.
+static inline void copy_bytes(uint8_t *to, const uint8_t *from, int64_t n) {
+  if (n > 16) memcpy(to, from, (size_t)n);
+  else if (n >= 8) {
+    uint64_t a = load_8(from), b = load_8(from + n - 8);
+    memcpy(to, &a, 8), memcpy(to + n - 8, &b, 8);
+  } else if (n >= 4) {
+    uint32_t a = load_4(from), b = load_4(from + n - 4);
+    memcpy(to, &a, 4), memcpy(to + n - 4, &b, 4);
+  } else for (int64_t i = 0; i < n; i++) to[i] = from[i];
+}
+/// For a text whose pieces are about to be added, so that it grows once.
+static inline void string_room(string *s, int64_t about) { if (!s->cap) string_grow(s, about); }
 static void string_add(string *s, const void *more, int64_t len) {
   if (len == 0) return;
-  if (s->len + len >= s->cap) {
-    int64_t cap = s->cap;
-    while (cap <= s->len + len) cap = cap ? cap * 2 : 16;
-    uint8_t *data = s->cap ? wave_check(realloc(s->data, (size_t)cap)) : wave_alloc(cap, 1);
-    if (!s->cap) memcpy(data, s->data, (size_t)s->len);
-    s->data = data;
-    s->cap = cap;
-  }
-  memcpy(s->data + s->len, more, (size_t)len);
+  if (UNLIKELY(s->len + len >= s->cap)) string_grow(s, len);
+  copy_bytes(s->data + s->len, more, len);
   s->len += len;
   s->data[s->len] = 0;
 }
 static const string string_empty = {wave_nowhere, 0, 0};
 static inline void string_push(string *s, str more) { string_add(s, more.data, more.len); }
-static string string_copy(str s) { string out = string_empty; string_push(&out, s); return out; }
+static string string_copy(str s) {
+  string out = string_empty;
+  if (!s.len) return out;
+  string_grow(&out, s.len);
+  copy_bytes(out.data, s.data, s.len);
+  out.data[out.len = s.len] = 0;
+  return out;
+}
 static inline void string_drop(string *s) { if (s->cap) wave_free(s->data); }
 static void string_c(string *s, const char *text) { string_add(s, text, (int64_t)strlen(text)); }
 
@@ -590,11 +612,17 @@ static bool string_from_code(uint32_t c, string *out) {
 // ---- show
 
 static void show_big(string *out, big n) { string_c(out, DECIMAL(n)); }
+/// The numbers below 100 with two digits each, since a division takes longer than all else here.
+static const char wave_pairs[] =
+  "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
+  "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
 static void show_int(string *out, int64_t n) {
   char text[20]; // the 19 digits and the sign
   int i = sizeof text;
   uint64_t left = n < 0 ? -(uint64_t)n : (uint64_t)n;
-  do text[--i] = (char)('0' + left % 10); while (left /= 10);
+  for (; left >= 100; left /= 100) memcpy(text + (i -= 2), &wave_pairs[2 * (left % 100)], 2);
+  if (left >= 10) memcpy(text + (i -= 2), &wave_pairs[2 * left], 2);
+  else text[--i] = (char)('0' + left);
   if (n < 0) text[--i] = '-';
   string_add(out, text + i, (int64_t)sizeof text - i);
 }

@@ -519,13 +519,21 @@ impl<'a> Emit<'a> {
             ExKind::Str(s) => Got { c: format!("((string){{{}}})", text(s)), ty, form: Form::Owned },
             ExKind::Join(parts) => {
                 let out = self.owned(ty, "string_empty");
+                // A guess: what is written out, and a few bytes for each value. It is made where the first piece that cannot
+                // be empty is added, since that one allocates in any case.
+                let about: usize = parts.iter().map(|p| if let ExKind::Str(s) = &p.kind { s.len() } else { 8 }).sum();
+                let mut room = Some(format!("string_room(&{}, {about});", out.c));
                 for p in parts {
                     if let ExKind::Str(s) = &p.kind {
+                        let room = room.take_if(|_| !s.is_empty());
+                        self.line(room.unwrap_or_default());
                         self.line(format!("string_add(&{}, {}, {});", out.c, quoted(s), s.len()));
                         continue;
                     }
                     let ty = self.real(&p.ty);
                     let v = self.value(p, &ty, How::Lend(false));
+                    let room = room.take_if(|_| int_range(&ty).is_some());
+                    self.line(room.unwrap_or_default());
                     self.show(&out.c, &v, &ty);
                 }
                 out
