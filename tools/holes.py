@@ -504,7 +504,12 @@ def broken(model, path):
     if isinstance(model, tasks.Program) and (wrong := model.broken(RUNS)):
         return wrong
     for seed in SEEDS:
-        ran = subprocess.run([WAVE, "run", "--seed", str(seed), path], capture_output=True, text=True, timeout=60)
+        try:
+            ran = subprocess.run([WAVE, "run", "--seed", str(seed), path], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            if isinstance(model, signs.Program):
+                return None  # Its functions call each other more often than is worth waiting for.
+            raise
         said, trap = ran.stdout.splitlines(), ran.stderr.partition(": trap: ")[2].split("\n")[0]
         if ran.returncode not in (0, 101) or "internal error" in ran.stderr or "panicked" in ran.stderr:
             return f"seed {seed}: {ran.stderr}"

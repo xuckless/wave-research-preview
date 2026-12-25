@@ -236,9 +236,6 @@ class Program:
             text.append(self.r.choices([self.function, self.maker, self.opener, self.changer], [8, 2, 2, 1])[0]())
         text.append(self.function(main=True))
         self.text = HEAD + "".join(text)
-        # The call that was to get it may have been given up.
-        if self.lied == "a frame that nobody makes room for" and len(re.findall(rf"\b{self.roomless}\b", self.text)) == 1:
-            self.lied = None
 
     def plain(self):
         return [f for f in self.fns if f.plain()]
@@ -343,7 +340,7 @@ class Program:
         if not (type.open or type.mode or type.inner) and pauses(type.needs) and "alloc" not in type.needs:
             waits = [f.name for f in self.plain() if f.needs <= type.needs and f.fails <= type.fails and pauses(f.needs)]
             if waits and self.lie("a frame that nobody makes room for"):
-                self.roomless = g = self.name("g")
+                g = self.name("g")
                 place.before.append(f"let {g} = {self.r.choice(waits)}")
                 return g, type.needs, type.fails, False
         # More than is allowed: something is done, or it fails.
@@ -442,13 +439,13 @@ class Program:
 
     def call_var(self, place, v, catch=False, depth=0):
         """Calls what has a name here."""
+        # What it is given may lead back to it.
+        if v.type.inner and pauses(v.needs) and "alloc" not in place.may:
+            return "_ = x"
         args = "x"
         if v.type.inner:
             args += ", " + self.given(Type(v.type.inner.needs, v.type.inner.fails, inner=v.type.inner.inner), place, depth)[0]
         asks = f'dbg("={v.name}")\n' if v.type.mode == "move" else ""
-        # What it is given may lead back to it.
-        if v.type.inner and pauses(v.needs) and "alloc" not in place.may:
-            return "_ = x"
         place.used |= {"alloc"} if v.type.inner and pauses(v.needs) else set()
         return asks + self.marked(place, f"{v.name}({args})", v.needs, v.fails, v.type.pointer, catch)
 
@@ -693,9 +690,11 @@ class Program:
         if not near:
             return self.use(place, depth)
         f, kind = self.r.choice(near)
+        lied = self.lied
         call, needs, fails = self.call(place, f, depth=depth, catch=True)
         # Nothing was opened when it fails, and then the block has to be left: `try` does.
         if fails and not fails <= place.may_fail:
+            self.lied = lied
             return "_ = x"
         place.used |= needs & place.may
         place.failed |= fails
