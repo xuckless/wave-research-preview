@@ -116,6 +116,23 @@ fn placed(xs: slice[i64]) needs { suspend } {
     await nursery[4] n { for x in xs { await spawn(n, fn() { _ = len(xs) }) } }
 }
 
+// What was lent before the nursery may be lent on to its tasks.
+fn lent(v: mut vec[string]) needs { suspend, alloc } {
+    for mut s in v { await nursery n { spawn(n, fn[mut s]() { append(mut s, "x") }) } }
+    with mut a, mut b = pair(mut v, 0, 1) {
+        await nursery n {
+            spawn(n, fn[mut a]() { append(mut a, "x") })
+            spawn(n, fn[mut b]() { append(mut b, "x") })
+        }
+    } else { }
+}
+
+// A nursery that has ended is no hindrance to a `yield`.
+access fn grown(v: mut vec[i64]) -> mut i64 from v needs { suspend, alloc } {
+    await nursery n { spawn(n, fn[mut v]() { push(mut v, 1) }) }
+    yield mut v[0]
+}
+
 test "both" { assert (await both(1, 2) catch e { 0 }) == 6 }
 
 // A nursery that never gets to its end has no value of its own.
