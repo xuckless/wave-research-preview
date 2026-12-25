@@ -442,7 +442,8 @@ static void wave_io_work(wave_tasks *x) {
   for (wave_wait *w; (w = x->io.asked.first);) wave_dequeue(w), wave_net_tell(x, (wave_net *)w);
   struct ratev_done done[TURNS];
   int got = ratev_driver_poll(x->io.driver, done, TURNS, 1, 0, x->first ? 0 : x->io.patience);
-  if (UNLIKELY(got < 0)) wave_trap(0, "the driver of `net` failed: %d", -got);
+  // A signal ends a wait early, such as the one that lets a stopped program go on.
+  if (UNLIKELY(got < 0 && got != -RATEV_EINTR)) wave_trap(0, "the driver of `net` failed: %d", -got);
   for (int i = 0; i < got; i++) wave_net_land(x, &done[i]);
   pthread_mutex_lock(&wave_helpers.lock);
   wave_line over = wave_helpers.homes[WAVE_NUMBER(x)].over;

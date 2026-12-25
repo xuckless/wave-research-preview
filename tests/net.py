@@ -138,7 +138,11 @@ PEERS = [
     ("is_silent", is_silent, 100, 20, 20, None, "timed_out"),
     ("never_reads", never_reads, 700, 3, 3, None, "timed_out"),
     ("too_many", drips, 20_000, 40, 40, 24, "ended"),
+    ("is_stopped", drips, 20_000, 8, 8, None, "ended"),
 ]
+
+# How often a server is stopped and goes on, as by Ctrl-Z and `fg`, while its peers are there.
+PAUSES = {"is_stopped": 10}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
@@ -249,6 +253,10 @@ def meet(command, row):
             threads[-1].start()
             # Gently: many at once disturb the network of the whole computer.
             time.sleep(0.002)
+        for _ in range(PAUSES.get(name, 0)):
+            for what in (signal.SIGSTOP, signal.SIGCONT):
+                server.p.send_signal(what)
+                time.sleep(0.01)
         for t in threads:
             t.join(2 * PATIENCE)
         # First, since a server that nobody reached waits for ever.
@@ -415,7 +423,8 @@ MISTAKES = [
     # On Linux an epoll in another one says by itself when nothing is left, so there this only costs a call.
     *([("what woke a wait for a child is not asked of the inner kqueue", "static bool wave_child_look(wave_child *c) {\n", "static bool wave_child_look(wave_child *c) {\n  siginfo_t s = {0};\n  if (waitid(P_PID, (id_t)c->pid, &s, WEXITED | WNOHANG | WNOWAIT) || !s.si_pid) return false;\n", "address,undefined", ["quiet"]),
        ("a child gets what this program has open", "  flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;\n", "", "address,undefined", ["children"])] if sys.platform == "darwin" else
-      [("a child gets what this program has open", "  if (!code) code = posix_spawn_file_actions_addclosefrom_np(&files, 3);\n", "", "address,undefined", ["children"]),
+      [("a signal ends the program that waits", "got < 0 && got != -RATEV_EINTR", "got < 0", "address,undefined", ["is_stopped"]),
+       ("a child gets what this program has open", "  if (!code) code = posix_spawn_file_actions_addclosefrom_np(&files, 3);\n", "", "address,undefined", ["children"]),
        # macOS forgets how a child ended only where the program itself has asked for that, and not whoever started it.
        ("how children end stays ignored", " signal(SIGCHLD, SIG_DFL);", ";", "address,undefined", ["children"])]),
     ("an output that has ended is still watched", "  if (count <= 0) return wave_child_shut(c, &c->out[which]);", "  if (count <= 0 && !c->ended) return;\n  if (count <= 0) return wave_child_shut(c, &c->out[which]);", "address,undefined", ["quiet"]),
