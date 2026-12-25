@@ -17,7 +17,7 @@ impl World {
     pub fn around(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command.env("HOME", self.0.join("home")).env("XDG_CONFIG_HOME", self.0.join("home")).env("WAVE_CACHE", self.0.join("cache"));
-        command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", self.0.join("home/settings")).env("GIT_CEILING_DIRECTORIES", &self.0);
+        command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", self.0.join("home/.gitconfig")).env("GIT_CEILING_DIRECTORIES", &self.0);
         for who in ["GIT_AUTHOR", "GIT_COMMITTER"] {
             command.env(format!("{who}_NAME"), "test").env(format!("{who}_EMAIL"), "test@example.com");
         }
@@ -330,7 +330,7 @@ fn nothing_of_a_repository_is_run() {
     world.git("app", &["init", "-q"]);
     world.git("app", &["config", "url./nowhere/.insteadOf", "/"]);
     // Settings of whoever runs `wave`, which could lead elsewhere.
-    world.write("home/settings", &format!("[filter \"odd\"]\n\tsmudge = {touch}\n\tclean = {touch}\n[core]\n\tfsmonitor = {touch}\n\thooksPath = {}\n[url \"/nowhere/\"]\n\tinsteadOf = /\n", world.address("odd/.git/hooks")));
+    world.write("home/.gitconfig", &format!("[filter \"odd\"]\n\tsmudge = {touch}\n\tclean = {touch}\n[core]\n\tfsmonitor = {touch}\n\thooksPath = {}\n[url \"/nowhere/\"]\n\tinsteadOf = /\n", world.address("odd/.git/hooks")));
     holds(&world.wave("app", &["update", "--accept"]), true, &["+ odd@1 1.0.0"]);
     holds(&world.wave("app", &["update", "odd"]), true, &["`odd` 1.0.0 is the newest version"]);
     holds(&world.wave("app", &["vendor"]), true, &[]);
