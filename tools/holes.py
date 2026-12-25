@@ -484,7 +484,7 @@ class Writer:
             changed = [f"            {self.r.choice(CHANGES[p.ty]).replace('{x}', a.split()[-1]).replace('{{', '{').replace('}}', '}').replace('{n}', '{round}')}" for p, a in zip(params, args) if p.name not in lenders]
             test += [f"        with got = {call}{' catch e { continue }' if self.fallible else ''} {{", "            let was = copy got", *changed, "            assert got == was", "        }"]
         else:
-            test += [f"        {call} catch e {{ }}" if self.fallible else f"        {call}"]
+            test += [f"        {call} catch _ {{ }}" if self.fallible else f"        {call}"]
         test += ["        assert live == 0", "        assert open == 0", "    }", "}"]
         return "\n".join([LIBRARY, start] + self.lines + ["}"] + test) + "\n"
 

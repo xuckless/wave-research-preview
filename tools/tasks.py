@@ -215,7 +215,7 @@ class Program:
                 self.write(body, depth + 1)
                 if handler is None: put("}")
                 else:
-                    put(f"}} catch {self.name('e')} {{"); self.write(handler, depth + 1); put("}")
+                    put(f"}} catch {self.name('e') if handler else '_'} {{"); self.write(handler, depth + 1); put("}")
 
     def broken(self, runs):
         """What goes wrong in one of so many runs, if anything does."""
