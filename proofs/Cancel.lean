@@ -12,6 +12,11 @@
 
   A block `{ a; defer c; b }` is written `seq a (defer c b)`: the second part is what the `defer` covers.
   A call is written with its body in place.
+
+  Left out: values on their way into a call, linear parts of other values, `replace`, loops over
+  iterators, `with`, locks, channels, `par for`, the slots of a `nursery[4]`, which error a nursery
+  fails with, traps and the five seconds. A task that is cancelled may notice it late or never.
+  Names are not scoped: what a block leaves behind is refused at the end of the task, not of the block.
 -/
 namespace Cancel
 
