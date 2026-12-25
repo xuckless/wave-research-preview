@@ -68,3 +68,16 @@ test "and so it is where only the caller knows them" {
     assert (picked(true, plain, odd) catch _ { 9 }) == 4
     assert (picked(false, plain, odd) catch _ { 9 }) == 9
 }
+
+fn never_unfit(x: i64) -> i64 fails unfit needs {} {
+    if x < 0 { fail unfit }
+    x + 1
+}
+fn put_odd(f: mut fnptr(i64) -> i64 fails unfit needs {}) needs {} { f = odd }
+
+test "whoever gets a function as mut can put another one there" {
+    var f: fnptr(i64) -> i64 fails unfit needs {} = never_unfit
+    assert (f(1) catch _ { 9 }) == 2
+    put_odd(mut f)
+    assert (f(1) catch _ { 9 }) == 9
+}

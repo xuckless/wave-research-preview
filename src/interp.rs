@@ -1262,7 +1262,8 @@ impl<'a> Interp<'a> {
                     let p = self.resolve(a, &mut keys.into_iter())?;
                     match self.look(&p) {
                         // Functions are called where they were made, so they are passed on as they are.
-                        Look::Value(v @ (Value::Closure(..) | Value::Fn(_))) => v.clone(),
+                        Look::Value(v @ Value::Closure(..)) => v.clone(),
+                        Look::Value(v @ Value::Fn(_)) if *mode != Mode::Mut => v.clone(),
                         _ if *mode == Mode::Mut => Value::Ref(p),
                         _ => self.read(p, &a.ty),
                     }
