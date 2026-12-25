@@ -446,6 +446,25 @@ class Writer:
             self.put(f"{word} {{ {text} }}")
             self.later_used.add(v.name)
 
+    def clean_up(self, _):
+        """An `errdefer` that uses something up. It may be gone before that, or go afterwards and get a new value."""
+        v = self.pick(None, change=True, owned=True) if self.fallible else None
+        if not v:
+            return
+        use = f"end(move {v.name}, mut live)" if v.ty == "tok" else f"eat(move {v.name})"
+        before = self.r.random() < 2 * self.rash
+        after = not before and self.r.random() < 0.6
+        for line in [use] * before + [f"errdefer {use}"] + [use] * after:
+            self.put(line)
+        if before or after:
+            home = next(s for s in self.scopes if v in s)
+            home.remove(v)
+            self.attempt(None)
+            if v.mutable and v.ty in MAKERS and self.r.random() < 0.6:
+                self.put(f"{v.name} = {self.r.choice(MAKERS[v.ty])}")
+                home.append(v)
+        self.attempt(None)
+
     def match_new(self, size):
         """What nobody has is consumed, and what `wrapped` lends only looks like that."""
         x, lent = self.name("r"), self.r.random() < 0.5
@@ -626,7 +645,7 @@ class Writer:
 STATEMENTS = {
     "make": (Writer.make, 7), "change": (Writer.change, 8), "read": (Writer.read, 3), "move": (Writer.move, 3), "put_back": (Writer.put_back, 1),
     "lend": (Writer.lend, 12), "halves": (Writer.halves, 2), "loop": (Writer.loop, 6), "branch": (Writer.branch, 4), "scope": (Writer.scope, 2),
-    "later": (Writer.later, 4), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
+    "later": (Writer.later, 4), "clean_up": (Writer.clean_up, 3), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
     "cores": (Writer.cores, 5),
 }
 
