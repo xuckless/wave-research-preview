@@ -1,0 +1,413 @@
+// Finds the lines that contain a text, in every file below some folders and on every core.
+import fs
+import term
+
+type shown = enum { lines, names, counts } derives eq
+type wish = struct { what: vec[u8], any_case: bool, shown: shown, numbered: bool, hidden: bool }
+
+// A file or folder that is still to be shown. `out` is what a file adds to the output, and `wrong` why it was not read.
+type entry = enum { start(string), folder(string), file(string), large(string), inside(vec[entry]), done(report) }
+type report = struct { path: string, hits: i64, out: vec[u8], wrong: string }
+
+const newline: u8 = '\n'
+// A longer file is read piece by piece, and is searched by all cores together when its turn has come.
+const kept: i64 = 1 << 19
+const piece: i64 = 1 << 23
+const part_of_piece: i64 = 1 << 18
+// How many files and folders are looked at before what they gave is shown.
+const at_once: i64 = 2048
+
+// ---- Searching bytes
+
+// The end of the line that `at` is in, which is where its line break stands.
+fn line_end(data: slice[u8], at: i64) -> i64 needs {}
+    requires at >= 0 and at <= len(data)
+    example line_end([1, 10, 2], 0) == 1
+    example line_end([1, 10, 2], 2) == 3
+{
+    match find_bytes(data[at..len(data)], [newline]) { some(i) => at + i, none => len(data) }
+}
+
+// Where the last line begins of `data[from..to]`, which is `from` where no line ends in between.
+fn line_start(data: slice[u8], from: i64, to: i64) -> i64 needs {}
+    requires from >= 0 and from <= to and to <= len(data)
+    example line_start([10, 1, 2], 0, 2) == 1
+    example line_start([10, 1, 2], 1, 3) == 1
+    example line_start([10], 0, 1) == 1
+{
+    var at = to
+    while at > from {
+        if data[at - 1] == newline { break }
+        at -= 1
+    }
+    at
+}
+
+// Only the 26 letters of ASCII change.
+fn lower(data: slice[u8]) -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    append(mut out, data)
+    for mut c in out { if c >= 'A' and c <= 'Z' { c += 32 } }
+    out
+}
+
+// Adds what is to be seen of `data` to `out`, and gives how many of its lines have what is looked for. `first` is the
+// number of its first line. Where only names are shown, one hit is enough.
+fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> i64 needs { alloc } {
+    let folded = if w.any_case { lower(data) } else { vec.new[u8]() }
+    let text = if w.any_case { folded[0..len(folded)] } else { data }
+    var hits = 0
+    var line = first
+    var counted = 0
+    var at = 0
+    while at < len(data) {
+        let hit = match find_bytes(text[at..len(text)], w.what) { some(i) => at + i, none => { break } }
+        hits += 1
+        if w.shown == names { break }
+        let end = line_end(data, hit)
+        if w.shown == lines {
+            let start = line_start(data, at, hit)
+            append(mut out, bytes(path))
+            append(mut out, bytes(":"))
+            if w.numbered {
+                line += count(data[counted..start], newline)
+                counted = start
+                append(mut out, bytes("{line}:"))
+            }
+            append(mut out, data[start..end])
+            push(mut out, newline)
+        }
+        at = end + 1
+    }
+    hits
+}
+
+fn is_binary(data: slice[u8]) -> bool needs {} { is_some(find_bytes(data[0..min(len(data), 1 << 16)], [0])) }
+
+// ---- Files
+
+fn no_report(path: str, wrong: move string) -> report needs { alloc } {
+    report(path: copy path, hits: 0, out: vec.new[u8](), wrong: move wrong)
+}
+
+// What the whole file adds to the output, or that it is too long to be kept.
+fn look_into(w: wish, path: str) -> entry fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let data = try await fs.read(mut f, kept)
+    if len(data) == kept { return large(copy path) }
+    var found = no_report(path, "")
+    if not is_binary(data) { found.hits = search(w, path, data, 1, mut found.out) }
+    done(move found)
+}
+
+type part = struct { from: i64, to: i64, first: i64, hits: i64, out: vec[u8] }
+
+// Cuts whole lines into parts of whole lines.
+fn parts(data: slice[u8]) -> vec[part] needs { alloc } {
+    var cut = vec.new[part]()
+    var from = 0
+    while from < len(data) {
+        let to = min(line_end(data, min(from + part_of_piece, len(data))) + 1, len(data))
+        push(mut cut, part(from: from, to: to, first: 0, hits: 0, out: vec.new[u8]()))
+        from = to
+    }
+    cut
+}
+
+// Searches whole lines on every core. `line` is the number of the first one, and then of the one behind the last.
+fn search_parts(w: wish, path: str, data: slice[u8], line: mut i64, say: mut fn(slice[u8]) -> bool) -> option[i64] needs { alloc, par, say } {
+    var cut = parts(data)
+    if w.numbered and w.shown == lines {
+        par for mut p in cut { p.first = count(data[p.from..p.to], newline) }
+        for mut p in cut { line += replace(mut p.first, line) }
+    }
+    par for mut p in cut { p.hits = search(w, path, data[p.from..p.to], p.first, mut p.out) }
+    var hits = 0
+    for p in cut {
+        hits += p.hits
+        if not say(p.out) { return none }
+    }
+    some(hits)
+}
+
+// Shows what a file of any length has, as it is read, and gives the number of its hits. Nothing when nobody reads the output any more.
+fn search_large(w: wish, path: str, say: mut fn(slice[u8]) -> bool) -> option[i64] fails fs_err needs { suspend, io.fs.read, par, alloc, say } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var line = 1
+    var hits = 0
+    // The start of a line whose end was not read yet.
+    var open = vec.new[u8]()
+    var is_first = true
+    while true {
+        let data = try await fs.read(mut f, piece)
+        if is_first and is_binary(data) { return some(0) }
+        is_first = false
+        let from = if len(data) == 0 { 0 } else { min(line_end(data, 0) + 1, len(data)) }
+        append(mut open, data[0..from])
+        if len(data) > 0 and data[from - 1] != newline { continue }
+        match search_parts(w, path, open, mut line, mut say) { some(n) => { hits += n }, none => { return none } }
+        clear(mut open)
+        let to = line_start(data, from, len(data))
+        match search_parts(w, path, data[from..to], mut line, mut say) { some(n) => { hits += n }, none => { return none } }
+        append(mut open, data[to..len(data)])
+        if len(data) == 0 or w.shown == names and hits > 0 { return some(hits) }
+    }
+}
+
+fn is_seen(w: wish, name: str) -> bool needs {} { w.hidden or not starts_with(name, ".") }
+
+// What is in a folder. Links are not followed, so a circle of them does not matter.
+fn entries(w: wish, path: str) -> entry fails fs_err needs { suspend, io.fs.read, alloc } {
+    let names = try await fs.list(if path == "" { "." } else { path })
+    let before = if path == "" or ends_with(path, "/") { copy path } else { "{path}/" }
+    var out = vec.new[entry]()
+    for one in names {
+        if not is_seen(w, one.name) { continue }
+        match one.kind {
+            directory => push(mut out, folder("{before}{one.name}")),
+            regular => push(mut out, file("{before}{one.name}")),
+            symlink | special => { },
+        }
+    }
+    inside(move out)
+}
+
+// One step on: a folder becomes what is in it, and a file what it adds to the output.
+fn advanced(w: wish, e: entry) -> option[entry] needs { suspend, io.fs.read, alloc } {
+    match e {
+        start(path) | folder(path) => {
+            some(await entries(w, path) catch why {
+                if why == not_a_directory { file(copy path) } else { done(no_report(path, "{why}")) }
+            })
+        },
+        file(path) => { some(await look_into(w, path) catch why { done(no_report(path, "{why}")) }) },
+        large(_) | inside(_) | done(_) => none,
+    }
+}
+
+// ---- All of it
+
+type outcome = struct { hits: i64, missed: i64 } derives eq, show
+
+// Shows one file, and says whether anybody still reads.
+fn show_file(w: wish, r: report, sum: mut outcome, say: mut fn(slice[u8]) -> bool, complain: mut fn(str)) -> bool needs { alloc, say, complain } {
+    sum.hits += r.hits
+    if r.wrong != "" {
+        sum.missed += 1
+        complain("{r.path}: {r.wrong}")
+    }
+    match w.shown {
+        lines => len(r.out) == 0 or say(r.out),
+        names => r.hits == 0 or say(bytes("{r.path}\n")),
+        counts => r.hits == 0 or say(bytes("{r.path}:{r.hits}\n")),
+    }
+}
+
+// Shows everything in the order of the names. `todo` has what comes next at its end. The first of them are taken a step
+// further, all at once, until the very first can be shown.
+fn search_all(w: wish, paths: slice[string], say: mut fn(slice[u8]) -> bool, complain: mut fn(str)) -> outcome
+    needs { suspend, io.fs.read, par, alloc, say, complain }
+{
+    var sum = outcome(hits: 0, missed: 0)
+    var todo = vec.new[entry]()
+    for i in 0..len(paths) { push(mut todo, start(copy paths[len(paths) - 1 - i])) }
+    while len(todo) > 0 {
+        let from = max(len(todo) - at_once, 0)
+        await par for mut e in todo[from..len(todo)] {
+            match move await advanced(w, e) { some(next) => { e = move next }, none => { } }
+        }
+        var next = vec.new[entry]()
+        while len(todo) > from { push(mut next, pop(mut todo)) }
+        while len(next) > 0 {
+            match move pop(mut next) {
+                inside(those) => {
+                    var more = move those
+                    while len(more) > 0 { push(mut todo, pop(mut more)) }
+                },
+                e => push(mut todo, move e),
+            }
+        }
+        while len(todo) > 0 {
+            let shown = match todo[len(todo) - 1] {
+                start(_) | folder(_) | file(_) | inside(_) => { break },
+                done(r) => show_file(w, r, mut sum, mut say, mut complain),
+                large(path) => {
+                    let hits = await search_large(w, path, mut say) catch why {
+                        sum.missed += 1
+                        complain("{path}: {why}")
+                        some(0)
+                    }
+                    match hits {
+                        some(n) => show_file(w, report(path: copy path, hits: n, out: vec.new[u8](), wrong: ""), mut sum, mut say, mut complain),
+                        none => false,
+                    }
+                },
+            }
+            if not shown { return sum }
+            _ = pop(mut todo)
+        }
+    }
+    sum
+}
+
+// ---- What is asked for
+
+const help: string = r#"usage: search [-i] [-l | -c] [-N] [-.] [--] TEXT [PATH...]
+
+Prints each line that contains TEXT as `path:line:text`, for all files under each PATH, or under this folder.
+
+  -i  the 26 letters of ASCII match in either case
+  -l  print only the names of the files that have such a line
+  -c  print how many such lines each file has, if it has any
+  -N  leave out the numbers of the lines
+  -.  look into files and folders whose names begin with a dot, too
+  --  what follows is no option
+
+TEXT is plain text, and no pattern. A file with a zero byte in its first 64 KB is taken for a binary one and left out.
+Links inside a folder are not followed. No `.gitignore` is read, so what it names is searched as well.
+It ends with 0 if anything was found, with 1 if not, and with 2 if it was asked wrongly or a file could not be read."#
+
+type mistake = enum { mistake(string), asks_help } derives eq, show
+
+fn is_option(arg: str) -> bool needs {} { len(arg) > 1 and arg[0] == '-' }
+
+fn understand(args: slice[string], paths: mut vec[string]) -> wish fails mistake needs { alloc } {
+    var w = wish(what: vec.new[u8](), any_case: false, shown: lines, numbered: true, hidden: false)
+    var options = true
+    var has_text = false
+    for arg in args {
+        if options and arg == "--" {
+            options = false
+        } else if options and arg == "--help" {
+            fail asks_help
+        } else if options and is_option(arg) {
+            for c in bytes(arg)[1..len(arg)] {
+                match c {
+                    'i' => { w.any_case = true },
+                    'l' => { w.shown = names },
+                    'c' => { w.shown = counts },
+                    'N' => { w.numbered = false },
+                    '.' => { w.hidden = true },
+                    'h' => fail asks_help,
+                    _ => fail mistake("there is no option `{arg}`"),
+                }
+            }
+        } else if not has_text {
+            has_text = true
+            append(mut w.what, bytes(arg))
+        } else if arg == "" {
+            fail mistake("a path is empty")
+        } else {
+            push(mut paths, copy arg)
+        }
+    }
+    if not has_text { fail mistake("there is no text to look for") }
+    if is_some(find_bytes(w.what, [newline])) { fail mistake("no line contains a line break") }
+    if w.any_case { w.what = lower(w.what) }
+    if len(paths) == 0 { push(mut paths, "") }
+    w
+}
+
+fn run(args: slice[string], say: mut fn(slice[u8]) -> bool, complain: mut fn(str)) -> u8 needs { suspend, io.fs.read, par, alloc, say, complain } {
+    var paths = vec.new[string]()
+    let w = understand(args, mut paths) catch why {
+        match why {
+            asks_help => {
+                _ = say(bytes("{help}\n"))
+                return 0
+            },
+            mistake(what) => complain("{what}; `search --help` says how to ask"),
+        }
+        return 2
+    }
+    let sum = await search_all(w, paths, mut say, mut complain)
+    if sum.missed > 0 { 2 } else if sum.hits > 0 { 0 } else { 1 }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, par, alloc } {
+    await run(args[1..len(args)], fn(b: slice[u8]) { term.write(b) }, fn(s: str) { term.print_error("search: {s}") })
+}
+
+// ---- Tests
+
+fn save(path: str, data: slice[u8]) needs { suspend, io.fs.write } {
+    var tmp = await fs.create_temp(path) catch e { return }
+    errdefer await fs.discard(move tmp)
+    await fs.write(mut tmp, data) catch e { assert false }
+    await fs.persist(move tmp, path) catch e { assert false }
+}
+
+// Everything that is printed, the complaints with a `!`, and then the exit code.
+fn asked(line: str) -> string needs { suspend, io.fs.read, par, alloc } {
+    var out = vec.new[u8]()
+    var wrong = ""
+    let code = await run(collect(split(line, " ")), fn[mut out](b: slice[u8]) {
+        append(mut out, b)
+        true
+    }, fn[mut wrong](s: str) { append(mut wrong, "!{s}\n") })
+    "{unwrap_or(string.from_bytes(out), "no text\n")}{wrong}{code}"
+}
+
+fn some_files() needs { suspend, io.fs.write, alloc } {
+    await save("a/b.txt", bytes("One two\nthree\n\ntwo two\nend two"))
+    await save("a/b/c.txt", bytes("two\r\n"))
+    await save("a/z", bytes("nothing\n"))
+    await save("a/.hidden/x", bytes("two\n"))
+    await save("a/binary", bytes("two\n\u{0}"))
+    await save("a/empty", bytes(""))
+    await save("a/lines", bytes("\n\n"))
+}
+
+test "lines, in the order of the names" {
+    await some_files()
+    assert await asked("two a") == "a/b/c.txt:1:two\r\na/b.txt:1:One two\na/b.txt:4:two two\na/b.txt:5:end two\n0"
+    assert await asked("two a/b.txt a/b/") == "a/b.txt:1:One two\na/b.txt:4:two two\na/b.txt:5:end two\na/b/c.txt:1:two\r\n0"
+    assert await asked("one a") == "1" and await asked("-iN ONE a") == "a/b.txt:One two\n0"
+    assert await asked("-- -i a") == "1" and await asked("two a/empty a/binary") == "1"
+}
+
+test "an empty text is in every line" {
+    await some_files()
+    assert await asked(" a/lines a/empty a/b/c.txt") == "a/lines:1:\na/lines:2:\na/b/c.txt:1:two\r\n0"
+}
+
+test "names and counts" {
+    await some_files()
+    assert await asked("-l two a") == "a/b/c.txt\na/b.txt\n0" and await asked("-c two a") == "a/b/c.txt:1\na/b.txt:3\n0"
+    assert await asked("-.l two a") == "a/.hidden/x\na/b/c.txt\na/b.txt\n0"
+}
+
+test "bytes that are no text" {
+    await save("raw", [0xff, 'a', 0xc3, '\n', 'a'])
+    assert await asked("a raw") == "no text\n0" and await asked("-c a raw") == "raw:2\n0"
+}
+
+test "what cannot be read is told, and the rest is searched" {
+    await some_files()
+    assert await asked("two gone a/b/c.txt a/z/none") == "a/b/c.txt:1:two\r\n!gone: not_found\n!a/z/none: not_a_directory\n2"
+}
+
+test "mistakes" {
+    for line in ["-x two", "-i", "two\nthree a", "two "] {
+        let said = await asked(line)
+        assert starts_with(said, "!") and ends_with(said, "\n2")
+    }
+    assert starts_with(await asked("--help"), "usage:") and starts_with(await asked("two a -lh"), "usage:")
+}
+
+test "a long file is searched in parts" {
+    var data = vec.new[u8]()
+    var expected = ""
+    for i in 1..kept / 32 + 1 {
+        let hit = i % 1777 == 0
+        let line = if hit { "a needle in the {i}th line" } else { "nothing at all in the {i}th line" }
+        if hit { append(mut expected, "long:{i}:{line}\n") }
+        append(mut data, bytes(line))
+        push(mut data, newline)
+    }
+    assert len(data) > kept
+    await save("long", data)
+    assert await asked("needle long") == "{expected}0"
+}
