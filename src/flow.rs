@@ -599,12 +599,15 @@ impl<'a> Walk<'a> {
             }
             ExKind::Closure { captures, params, locals: (first, _), body } => {
                 let before = self.state.clone();
+                // Leaving the closure loses nothing that waits outside it.
+                let pending = std::mem::take(&mut self.pending);
                 self.bodies.push(Body { depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
                 self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len() });
                 params.iter().for_each(|p| self.live(*p));
                 self.block(body, false);
                 self.close(body.end, &[]);
                 let done = self.bodies.pop().unwrap();
+                self.pending = pending;
                 self.state = before;
                 let mut used = done.used;
                 used.extend(captures.iter().filter(|c| c.0 != Mode::Move).map(|c| c.1));

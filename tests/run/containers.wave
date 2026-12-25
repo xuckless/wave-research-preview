@@ -173,3 +173,10 @@ fn close_two() fails fs_err needs { suspend, io.fs, alloc } {
 }
 
 test "recursion that may pause" { await close_two() catch e { assert false } }
+
+fn close_some(files: move vec[file], limit: i64) needs { suspend, alloc } {
+    await drain(move files, fn(f: move file) {
+        await fs.close(move f)
+        if limit == 0 { return }
+    })
+}
