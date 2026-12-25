@@ -1684,16 +1684,19 @@ impl Cx<'_> {
     /// The type a failing call fails with. Reports a call that cannot fail.
     fn error_of(&mut self, call: &Ex) -> Ty {
         match &call.kind {
-            ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if fails.len() == 1 => fails[0].clone(),
             ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty() => {
+                // Two type parameters may stand for one error.
+                let mut all: Vec<Ty> = vec![];
+                fails.iter().for_each(|f| if !all.contains(f) { all.push(f.clone()) });
                 // Its variants are known by the name of the enum.
-                let twice = fails.iter().enumerate().find_map(|(i, a)| match a {
-                    Ty::Named(n, _) => fails[..i].iter().find(|b| b.is(n)).map(|b| (b, a, n)),
+                let twice = all.iter().enumerate().find_map(|(i, a)| match a {
+                    Ty::Named(n, _) => all[..i].iter().find(|b| b.is(n)).map(|b| (b, a, n)),
                     _ => None,
                 });
                 match twice {
                     Some((a, b, n)) => self.bad("E0107", call.at, format!("this can fail with `{a}` and with `{b}`, and a `{n}` would be either")).ty,
-                    None => Ty::Named("one_of".into(), fails.clone()),
+                    None if all.len() == 1 => all.remove(0),
+                    None => Ty::Named("one_of".into(), all),
                 }
             }
             ExKind::Bad => Ty::Never,

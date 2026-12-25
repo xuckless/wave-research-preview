@@ -85,3 +85,18 @@ test "errors of the library share names" {
         }
     }
 }
+
+fn first_of[p, q](n: i64, f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
+    if n == 0 { try f() }
+    try g()
+}
+
+test "two type parameters may stand for one error" {
+    for n in 0..2 {
+        let r = catch first_of[side[i64], side[i64]](n, fn() { fail side.left(5) }, fn() { fail side.left(6) })
+        match r {
+            err(left(m)) => { assert m == n + 5 },
+            _ => { assert false },
+        }
+    }
+}

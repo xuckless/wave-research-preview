@@ -1,0 +1,11 @@
+// E0107 two type parameters bring one generic error in at two types
+type wrong[t] = enum { bad(t), other }
+fn first_of[p, q](n: i64, f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
+    if n == 0 { try f() }
+    try g()
+}
+fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn text() -> wrong[string] needs { alloc } { bad("seven") }
+fn go(n: i64) needs { alloc } {
+    first_of[wrong[i64], wrong[string]](n, fn() { fail number(7) }, fn() { fail text() }) catch _ { }
+}
