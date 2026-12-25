@@ -1,0 +1,2 @@
+// E0114 the name would be gone at once
+fn f() needs {} { defer let x = 1 }

@@ -34,6 +34,9 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 /// Library functions of later versions, in modules that are here.
 const LATER: &[(&str, &str)] = &[("clock", "now")];
 
+/// A `defer` runs while its block is already being left.
+const STAYS: &str = "a deferred statement cannot leave, declare or defer";
+
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
@@ -120,10 +123,20 @@ struct Nursery {
     fails: Vec<Ty>,
 }
 
+/// What a `return` here does.
+#[derive(Clone)]
+enum Returns {
+    /// Gives a value of this type.
+    Value(Ty),
+    /// Nothing: a deferred statement runs while the function is already leaving.
+    Deferred,
+    /// Nothing: a clause or a constant ends in its value.
+    Clause,
+}
+
 /// What a function or closure may do, and what it has done so far.
 struct Frame {
-    /// `None` in a clause or a constant, where there is nothing to return from.
-    ret: Option<Ty>,
+    ret: Returns,
     /// The result is a reference, so its final value is not moved out.
     lends: Option<(bool, bool)>,
     fails: Vec<Ty>,
@@ -315,7 +328,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 for inv in &t.invariants {
                     let this = Ty::Named(t.name.text.clone(), t.generics.iter().map(|g| Ty::Param(g.name.text.clone())).collect());
                     let fields = w.fields(&this).unwrap_or_default();
-                    cx.open(&t.name.text, &t.generics, None, None, vec![], vec!["alloc".into()]);
+                    cx.open(&t.name.text, &t.generics, Returns::Clause, None, vec![], vec!["alloc".into()]);
                     // Fields are written bare, so each one stands for a place in local 0.
                     cx.locals.push(Local { name: String::new(), at: t.name.at, ty: this, origin: Origin::Ref { mutable: false } });
                     for (n, ty) in &fields {
@@ -326,7 +339,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 }
             }
             ItemKind::Const(name, _, value) => {
-                cx.open(&name.text, &[], None, None, vec![], vec![]);
+                cx.open(&name.text, &[], Returns::Clause, None, vec![], vec![]);
                 let value = cx.owned_as(value, &w.consts[&name.text]);
                 if w.holds_shared(&w.consts[&name.text]) {
                     cx.say("E0707", name.at, format!("`{}` could change while everyone can see it, and there are no global variables", name.text)).hint("make it in `main`, and pass it on");
@@ -352,7 +365,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Test(name, body) => {
                 // A test may do anything; it runs on the simulated runtime.
                 let all = ["alloc", "suspend", "par", "io", "ffi"].map(String::from).to_vec();
-                cx.open(&format!("test \"{name}\""), &[], Some(unit()), None, vec![], all);
+                cx.open(&format!("test \"{name}\""), &[], Returns::Value(unit()), None, vec![], all);
                 let body = cx.block(body, Some(&unit()));
                 p.tests.push((name.clone(), item.at, cx.close(), body));
             }
@@ -403,7 +416,7 @@ fn clause_at(file: &File, at: Span) -> Option<Span> {
 impl Cx<'_> {
     // ---- bookkeeping
 
-    fn open(&mut self, def: &str, generics: &[Generic], ret: Option<Ty>, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
+    fn open(&mut self, def: &str, generics: &[Generic], ret: Returns, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
         self.def = def.into();
         self.head = None;
         self.fails_like = Vec::new();
@@ -477,7 +490,7 @@ impl Cx<'_> {
     /// Converting shows how large a number of C is here, which only code that may call C sees. That goes for the clauses
     /// of such a function too, though they call nothing.
     fn sized(&mut self, at: Span) {
-        let clause = self.frame().ret.is_none();
+        let clause = matches!(self.frame().ret, Returns::Clause);
         let may = self.head.as_ref().is_some_and(|(_, h)| h.needs.iter().any(|e| covers(&e.path.text(), "ffi")));
         if !(clause && may) {
             self.need("ffi", at, "converting a number of C");
@@ -489,7 +502,8 @@ impl Cx<'_> {
         if *ty == Ty::Never || f.fails.contains(ty) {
             return;
         }
-        if f.gathers != Gathers::Nothing {
+        // `defer` reports what its statement fails with.
+        if f.gathers != Gathers::Nothing || matches!(f.ret, Returns::Deferred) {
             f.fails.push(ty.clone());
             if self.w.class_in(ty, &self.generics) >= Class::Linear {
                 self.say("E0401", at, format!("`{ty}` cannot be an error, because an error may be dropped"));
@@ -512,7 +526,7 @@ impl Cx<'_> {
         let failures = sig.fails.iter().cloned().chain(sig.fails_like.iter().map(|n| Ty::Param(n.clone()))).collect();
         let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", sig.ret.clone()) } else { sig.ret.clone() };
         let yields = sig.kind.opens();
-        self.open(&f.head.name.text, &sig.generics, Some(if yields { unit() } else { ret.clone() }), sig.lends, failures, sig.needs.clone());
+        self.open(&f.head.name.text, &sig.generics, Returns::Value(if yields { unit() } else { ret.clone() }), sig.lends, failures, sig.needs.clone());
         self.frame().yields = yields.then(|| ret.clone());
         self.head = Some((public, f.head.clone()));
         for (p, (_, mode, ty)) in f.head.params.iter().zip(&sig.params) {
@@ -526,7 +540,7 @@ impl Cx<'_> {
         self.params = self.locals.len();
         // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
         let origins: Vec<Origin> = self.locals.iter_mut().map(|l| std::mem::replace(&mut l.origin, Origin::Ref { mutable: false })).collect();
-        let clause = Frame { ret: None, lends: None, fails: vec![], needs: vec!["alloc".into()], gathers: Gathers::Nothing, loops: vec![], yields: None };
+        let clause = Frame { ret: Returns::Clause, lends: None, fails: vec![], needs: vec!["alloc".into()], gathers: Gathers::Nothing, loops: vec![], yields: None };
         let mine = std::mem::replace(self.frame(), clause);
         let bool = Ty::named("bool");
         let (mut requires, mut ensures, mut examples, mut changes) = (Vec::new(), Vec::new(), Vec::new(), None);
@@ -784,9 +798,10 @@ impl Cx<'_> {
                 StKind::Assign(*op, place, value)
             }
             StmtKind::Defer { on_error, stmt } => {
-                let yields = self.frame().yields.take();
-                if matches!(stmt.kind, StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Fail(_) | StmtKind::Let { .. } | StmtKind::Defer { .. }) {
-                    self.say("E0114", stmt.at, "a deferred statement cannot leave, declare or defer".into());
+                let f = self.frame();
+                let (yields, loops, ret) = (f.yields.take(), std::mem::take(&mut f.loops), std::mem::replace(&mut f.ret, Returns::Deferred));
+                if matches!(stmt.kind, StmtKind::Let { .. } | StmtKind::Defer { .. }) {
+                    self.say("E0114", stmt.at, STAYS.into());
                 }
                 // What it may fail with is hidden while it is checked, so a `try` inside is refused.
                 let fails = std::mem::take(&mut self.frame().fails);
@@ -795,9 +810,8 @@ impl Cx<'_> {
                 let stmt = Box::new(self.stmt(stmt));
                 self.nurseries = nurseries;
                 let f = self.frame();
-                f.yields = yields;
+                (f.yields, f.loops, f.ret) = (yields, loops, ret);
                 let own = std::mem::replace(&mut f.fails, fails);
-                // A function has said so already; a closure only collects.
                 for ty in own {
                     self.say("E0122", at, format!("this can fail with `{ty}`, and a deferred statement may not fail")).hint("handle it with `catch e { … }`");
                 }
@@ -811,9 +825,14 @@ impl Cx<'_> {
                     return St { at: s.at, kind: StKind::Do(bad) };
                 }
                 let lends = self.returns_lent();
-                let Some(ret) = self.frame().ret.clone() else {
-                    let bad = self.bad("E0114", s.at, "a clause or a constant ends in its value, and has nothing to return from".into());
-                    return St { at: s.at, kind: StKind::Do(bad) };
+                let why = match self.frame().ret.clone() {
+                    Returns::Value(ret) => Ok(ret),
+                    Returns::Deferred => Err(STAYS),
+                    Returns::Clause => Err("a clause or a constant ends in its value, and has nothing to return from"),
+                };
+                let ret = match why {
+                    Ok(ret) => ret,
+                    Err(why) => return St { at: s.at, kind: StKind::Do(self.bad("E0114", s.at, why.into())) },
                 };
                 let maybe = self.frame().yields.clone().filter(|t| t.is("maybe"));
                 let value = match value {
@@ -840,9 +859,11 @@ impl Cx<'_> {
             }
             StmtKind::Break | StmtKind::Continue => {
                 let breaks = matches!(s.kind, StmtKind::Break);
-                match self.frame().loops.last_mut() {
-                    Some(left) => *left |= breaks,
-                    None => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
+                let f = self.frame();
+                match (f.loops.last_mut(), &f.ret) {
+                    (Some(left), _) => *left |= breaks,
+                    (None, Returns::Deferred) => drop(self.say("E0114", s.at, STAYS.into())),
+                    (None, Returns::Value(_) | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
                 }
                 leave(if breaks { ExKind::Break } else { ExKind::Continue })
             }
@@ -2169,7 +2190,7 @@ impl Cx<'_> {
             self.diags.push(Diag::unbuilt(at, &format!("`{name}`")));
         }
         // A clause that is checked or left out must not make a difference.
-        if self.frames[0].ret.is_none() && matches!(make, Make::Fn(_) | Make::Method(_)) {
+        if matches!(self.frames[0].ret, Returns::Clause) && matches!(make, Make::Fn(_) | Make::Method(_)) {
             if let Some((_, e)) = out.iter().find(|a| self.w.holds_shared(&a.1.ty)) {
                 let (at, ty) = (e.at, e.ty.clone());
                 self.say("E0707", at, format!("`{name}` could change this `{ty}`, and a clause or a constant changes nothing")).hint("write a `test` for it");
@@ -2284,7 +2305,7 @@ impl Cx<'_> {
             }
         }
         let ret = if unsolved(&f.ret) { Ty::Never } else { f.ret.clone() };
-        self.frames.push(Frame { ret: Some(ret.clone()), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        self.frames.push(Frame { ret: Returns::Value(ret.clone()), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
         let mut locals = Vec::new();

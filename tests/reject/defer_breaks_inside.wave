@@ -1,0 +1,4 @@
+// E0114 the loop is around the deferred statement, not in it
+fn f(b: bool) needs {} {
+    for i in 0..3 { defer { if b { break } } }
+}

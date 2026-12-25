@@ -4,9 +4,14 @@ import clock
 fn f(p: str) needs { suspend, io, alloc } {
     defer {
         _ = await nursery n within ms(5) {
-            let a = await fs.open(p) catch e { return }
-            await clock.sleep(ms(50))
-            await fs.close(move a)
+            let opened = catch await fs.open(p)
+            match move opened {
+                ok(a) => {
+                    await clock.sleep(ms(50))
+                    await fs.close(move a)
+                },
+                err(_) => { },
+            }
         } catch e { }
     }
 }

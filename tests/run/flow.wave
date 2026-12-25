@@ -126,3 +126,25 @@ fn or_else(s: str, other: str) -> str from s, other needs {} {
 test "a literal outlives everything" {
     assert or_else("", "") == "none"
 }
+
+fn run_once(f: mut fn(i64)) needs { f } { f(1) }
+fn leaves_inside(seen: mut i64) needs {} {
+    defer {
+        // A loop and a closure of its own may be left.
+        for i in 0..5 {
+            if i == 3 { break }
+            seen += 1
+        }
+        run_once(fn[mut seen](k: i64) {
+            if k == 1 { return }
+            seen += 100
+        })
+    }
+    seen += 10
+}
+
+test "a deferred statement leaves what is inside it" {
+    var seen = 0
+    leaves_inside(mut seen)
+    assert seen == 13
+}
