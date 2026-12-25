@@ -492,6 +492,11 @@ static void wave_io_open(wave_tasks *x) {
   if (x->number && x->io.driver < 0) return;
 #endif
   if (x->io.driver < 0) wave_no_driver((int)-x->io.driver);
+#ifdef __linux__
+  // The table of open files has room for 64. When it grows, every thread that opens one stands still until all cores have
+  // seen the new one, which is many milliseconds. Before there is a second thread it costs nothing.
+  if (!WAVE_NUMBER(x)) close(fcntl(0, F_DUPFD_CLOEXEC, (int)WAVE_LEAST(1023, wave_files(1) - 1)));
+#endif
   pthread_mutex_lock(&wave_helpers.lock);
   wave_helpers.homes[WAVE_NUMBER(x)].driver = x->io.driver;
   pthread_mutex_unlock(&wave_helpers.lock);
