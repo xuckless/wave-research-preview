@@ -653,7 +653,7 @@ fn hits(paths: slice[string], word: str, out: sender[string])
 ```
 
 - Each item stays on the thread that began it, and that thread finishes it before it begins another. The caller's task helps with items here too, while other tasks of its thread go on.
-- Items begin in order, four at a time on each thread that takes part. One that waits for an item that has not begun may wait for ever.
+- Items begin in order. At least four of them are under way at once, or all if there are fewer, however few cores there are. How many more depends on the machine, and a program must not count on it: an item that waits for one that has not begun may wait for ever. A test runs four at a time, so it shows that.
 - The body may need `suspend` and io besides what that of a plain loop may, but not `ffi`.
 - `break` and `return` out of the body of either form are errors, `E0713`. `continue` ends the item.
 - The first failure in time ends the loop, as in a nursery: no further item begins, items that wait are cancelled, and once those under way have ended the function fails with it. In a plain `par for` nothing is cancelled, so there it is the first in the list. Cancelling the caller of an `await par for` cancels its items in the same way.
@@ -1717,7 +1717,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
 | Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
 | Standard library names and signatures | Draft |
-| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. `await par for` runs its items as tasks of one thread so far, never on two; how threads meet is played through in `tests/c/across.py`. The count of 64 turns and the five seconds are neither proved nor tried |
+| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. The count of 64 turns and the five seconds are neither proved nor tried |
 | Isolates, locks, interrupts and exports | Designed and reviewed, with no proof. Exports have a prototype. Each waits for its version |
 | `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
 | The questions under Open | Undecided |

@@ -1456,13 +1456,19 @@ static uint8_t *wave_stack_new(void) {
 }
 #ifdef WAVE_PAR
 enum { MOST_HELPERS = 64 };
-static uint8_t *wave_helper_ends[MOST_HELPERS];
+#ifdef WAVE_ACROSS
+/// Those of threads that have tasks come behind the others.
+enum { HELPER_STACKS = 2 * MOST_HELPERS };
+#else
+enum { HELPER_STACKS = MOST_HELPERS };
+#endif
+static uint8_t *wave_helper_ends[HELPER_STACKS];
 #endif
 /// The end of the stack that was full if `p` was touched, or null.
 static uint8_t *wave_full_at(const uint8_t *p) {
   if (p >= wave_stack_end - GUARD && p < wave_stack_end + GUARD) return wave_stack_end;
 #ifdef WAVE_PAR
-  for (int i = 0; i < MOST_HELPERS; i++) {
+  for (int i = 0; i < HELPER_STACKS; i++) {
     uint8_t *end = wave_helper_ends[i];
     if (end && p >= end - GUARD && p < end + GUARD) return end;
   }

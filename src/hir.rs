@@ -195,6 +195,8 @@ pub struct Program {
     pub tasks: bool,
     /// Whether several threads may run it at the same time, in the items of a `par for`.
     pub par: bool,
+    /// Whether several threads may have tasks, in an `await par for`.
+    pub across: bool,
     /// Whether its tasks may wait for what is outside of it: a socket, a file, or C that waits.
     pub io: bool,
 }
@@ -414,14 +416,15 @@ impl Block {
 pub const HANDS: usize = 4;
 
 impl St {
-    /// The loop that the tasks of an `await par for` share: where its locals start, what it binds, and its body.
-    pub fn shared(run: &Ex) -> (usize, &[usize], &Block) {
+    /// The loop that the tasks of an `await par for` share: where its locals start, what it binds, what it goes over, and
+    /// its body.
+    pub fn shared(run: &Ex) -> (usize, &[usize], &Ex, &Block) {
         let nursery = if let ExKind::Try(n) = &run.kind { n } else { run };
         let ExKind::Nursery { body, .. } = &nursery.kind else { unreachable!("the checker made one") };
         let StKind::Do(Ex { kind: ExKind::Spawn { task, .. }, .. }) = &body.stmts[0].kind else { unreachable!("the checker made one") };
         let ExKind::Closure { locals: (first, _), body, .. } = &task.kind else { unreachable!("the checker made one") };
-        let StKind::For { binds, body, .. } = &body.stmts[0].kind else { unreachable!("the checker made one") };
-        (*first, binds, body)
+        let StKind::For { binds, seq, body, .. } = &body.stmts[0].kind else { unreachable!("the checker made one") };
+        (*first, binds, seq, body)
     }
 
     /// What this moves, its own locals included. An `errdefer` is switched off once one of them is gone.

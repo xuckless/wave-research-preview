@@ -337,7 +337,7 @@ MISTAKES = [
     ("what was read before a cancel is not freed", "    string_drop(&n->read);\n    n->fd = -1", "    n->fd = -1", "address,undefined", ["ways", "random"]),
     ("a lookup is freed while a thread has it", "l->of = NULL, n->lookup = NULL;", "l->of = NULL;", "address,undefined", ["random"]),
     ("a call into C is not waited for", "if (!wave_call_end((wave_call *)w)) return;", "wave_call_end((wave_call *)w);", "address,undefined", ["waits"]),
-    ("a call that is over tells nobody", "    ratev_driver_notify(wave_helpers.driver);\n", "", "address,undefined", ["waits"]),
+    ("a call that is over tells nobody", "    ratev_driver_notify(wave_helpers.homes[home].driver);\n", "", "address,undefined", ["waits"]),
     ("more than 64 calls run at once", "HELPERS = 64", "HELPERS = 200", "address,undefined", ["waits"]),
     ("timers wait for sockets", "patience = due <= now ? 0 :", "patience = 1 ? -1 :", "address,undefined", ["is_silent"]),
     ("a socket in flight is no reason to wait", "if (!x->timers.len && !x->io.out) wave_deadlock(x);", "if (!x->timers.len) wave_deadlock(x);", "address,undefined", ["ways"]),

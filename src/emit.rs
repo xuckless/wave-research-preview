@@ -33,6 +33,8 @@ const TASKS: &str = include_str!("tasks.h");
 /// driver to be linked with.
 const NET: &str = include_str!("net.h");
 const IO: &str = include_str!("io.h");
+/// The threads of an `await par for`.
+const ACROSS: &str = include_str!("across.h");
 /// A type argument made of more types than this comes from a function that calls itself with ever larger ones. All are
 /// counted, not how deep they nest, since two inside each other double at every step.
 pub const MAX_TYPES: usize = 64;
@@ -240,6 +242,10 @@ pub struct Emit<'a> {
     calls_c: bool,
     /// Whether the functions that wait are state machines.
     machine: bool,
+    /// Whether several threads have tasks.
+    across: bool,
+    /// The `await par for` that is being written.
+    shared: Option<par::Shared>,
     copies: Vec<String>,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
     // Names given out so far, by what they stand for.
@@ -375,6 +381,9 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
         io: p.io && !matches!(root, Root::Tests),
         calls_c: false,
         machine: p.tasks && lowering == Lowering::Machines,
+        // A test is on simulated time, where one thread does all items. So do tasks that are threads.
+        across: p.across && !matches!(root, Root::Tests) && lowering == Lowering::Machines,
+        shared: None,
         copies: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
         types: HashMap::new(),
@@ -433,12 +442,12 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
     let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
     let base = [RUNTIME, if p.par { PAR } else { "" }].concat();
-    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, more].concat();
+    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
         (true, false) if p.io => fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET"])),
         (true, false) => fitted(&[&base, TASKS].concat(), &parts(&[])),
-        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET", "WAVE_IO"])), IO].concat(),
+        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET].concat(), &parts(&["WAVE_NET", "WAVE_IO"])), &fitted(IO, &parts(&[])), if cx.across { ACROSS } else { "" }].concat(),
     };
     let runtime = runtime.replacen("#include \"alloc.h\"\n", ALLOC, 1);
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
@@ -448,7 +457,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
 
 /// The parts of the runtime that `#ifdef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
 /// program. WAVE_NET: they do, or are tested as if they did. WAVE_PAR: items of a `par for` run on several threads.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PAR"];
+/// WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PAR", "WAVE_ACROSS"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {
