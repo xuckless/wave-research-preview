@@ -941,6 +941,24 @@ fn what_stops_a_program_with_sockets_is_told() {
     });
 }
 
+/// Two files of the driver are refused, and the one that comes first in the list is refused last. It alone is told, and
+/// nothing stays behind.
+#[test]
+fn a_driver_that_clang_refuses_ends_the_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("refused-driver");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let clang = dir.join("clang");
+    std::fs::write(&clang, "#!/bin/sh\ncase \"$*\" in\n*socket.c*) sleep 1; echo no socket >&2; exit 1;;\n*posix.c*) echo no posix >&2; exit 1;;\nesac\n").unwrap();
+    std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("PATH", path).arg("build").arg(wave("examples/echo")).arg("-o").arg(dir.join("echo")));
+    assert!(!ok && text.contains("no socket\n") && !text.contains("no posix"), "{text}");
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(left, ["clang"]);
+}
+
 /// The first line of a program that is correct, but not compiled yet, says what is missing.
 #[test]
 fn what_is_not_compiled_yet_is_named() {
