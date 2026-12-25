@@ -1,0 +1,9 @@
+# E0810 nothing is locked
+[package]
+name = "folder"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+
+[deps]
+other = { git = "https://example.com/other", version = "1.0", needs = [] }

@@ -27,13 +27,13 @@ struct Entry {
 }
 
 /// A definition, and what its code speaks of.
-struct Node<'a> {
-    def: &'a Def,
+pub struct Node<'a> {
+    pub def: &'a Def,
     /// What a call that may run it names: itself, and for a method of an `impl` that of the interface.
     called: Vec<String>,
     /// Each with where it is first used.
-    uses: Vec<(String, Span)>,
-    types: Vec<(String, Span)>,
+    pub uses: Vec<(String, Span)>,
+    pub types: Vec<(String, Span)>,
 }
 
 /// An `example` of a function, or a test.
@@ -49,7 +49,7 @@ struct Trial<'a> {
 /// none for a program that is refused.
 pub fn context(w: &World, p: &Program, defs: &[Def], name: &str, budget: usize, passed: Option<&dyn Fn(Span) -> bool>) -> Result<Json, String> {
     let (def, src) = (defs::named(defs, name)?, &w.source.text);
-    let nodes: Vec<Node> = defs.iter().map(|d| node(w, p, defs, d)).collect();
+    let nodes = nodes(w, p, defs);
     let own = nodes.iter().find(|n| n.def.name == name).unwrap();
     let mut entries = Vec::new();
     let add = |entries: &mut Vec<Entry>, part, name: &str, source: &str| {
@@ -89,6 +89,11 @@ pub fn context(w: &World, p: &Program, defs: &[Def], name: &str, budget: usize, 
         ("source", text(def.source(src))),
     ];
     Ok(fitted(head, entries, budget * BYTES))
+}
+
+/// Every definition with what it speaks of.
+pub fn nodes<'a>(w: &World, p: &Program, defs: &'a [Def]) -> Vec<Node<'a>> {
+    defs.iter().map(|d| node(w, p, defs, d)).collect()
 }
 
 /// Puts in one entry after the other while there is room.
@@ -182,7 +187,7 @@ fn once(all: &mut Vec<(String, Span)>, name: String, at: Span) {
 }
 
 /// The function, method or constant that this expression names.
-fn used(w: &World, p: &Program, defs: &[Def], x: &Ex) -> Option<String> {
+pub fn used(w: &World, p: &Program, defs: &[Def], x: &Ex) -> Option<String> {
     match &x.kind {
         // One that is refused is not in the program, and has its name all the same.
         ExKind::Call { callee: Callee::Fn(of, name, _), .. } => Some(uses_of(p, defs, of, name).unwrap_or_else(|| match of.as_str() {

@@ -1,9 +1,10 @@
 //! The packages that a program is made of: its own first, and then every one that it uses, itself or through another.
 
-use crate::ast::Span;
 use crate::diag::Diag;
+use crate::git::Address;
 use crate::package::{About, Dep, MAIN, Manifest, Version, file_of, joined};
 use crate::settings::{C, FILE, Refused};
+use crate::store::{LOCK, Store, VENDOR};
 use crate::types::covers;
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,6 @@ use std::path::{Path, PathBuf};
 pub const EXAMPLES: &str = "examples";
 /// What was built.
 pub const OUT: &str = "out";
-/// Copies of the dependencies.
-const VENDOR: &str = "vendor";
 
 /// The most that a package may do, as one of the `wave.toml` says it.
 #[derive(Clone)]
@@ -23,6 +22,7 @@ pub struct Ceiling {
     pub needs: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Package {
     /// What the names of its modules begin with: `png@1`, or "" for the package of the program.
     pub label: String,
@@ -40,6 +40,7 @@ pub struct Package {
     pub c: Option<C>,
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub packages: Vec<Package>,
 }
@@ -79,6 +80,11 @@ impl Package {
         Some(known.strip_prefix(&self.name)?.strip_prefix('.').unwrap_or(&self.name))
     }
 
+    /// What it says itself that it may do.
+    pub fn own_ceiling(&self) -> Vec<String> {
+        self.ceilings.iter().filter(|c| c.by == c.of).flat_map(|c| c.needs.clone()).collect()
+    }
+
     /// The first ceiling that does not allow `effect`.
     pub fn above(&self, effect: &str) -> Option<&Ceiling> {
         self.ceilings.iter().find(|c| !c.needs.iter().any(|have| covers(have, effect)))
@@ -87,6 +93,11 @@ impl Package {
     /// Its name and version.
     pub fn title(&self) -> String {
         format!("{} {}", self.name, self.version.map_or(String::new(), |v| v.to_string())).trim_end().into()
+    }
+
+    /// The modules that others can import.
+    pub fn modules(&self) -> &[String] {
+        &self.public
     }
 
     /// What others see of it, for a message.
@@ -100,15 +111,92 @@ impl Package {
     }
 }
 
+/// How a package came here.
+#[derive(Clone, PartialEq)]
+pub enum Came {
+    /// The package that `wave` was asked about.
+    Asked,
+    /// By its folder.
+    Beside,
+    Fetched(Address),
+}
+
 /// A package while its dependencies are being read.
-struct Found {
-    manifest: Manifest,
-    folder: PathBuf,
+pub struct Found {
+    pub manifest: Manifest,
+    pub folder: PathBuf,
+    pub came: Came,
+    /// Its name in `wave.lock`.
+    label: Option<String>,
     uses: Vec<usize>,
 }
 
+/// Where a dependency is.
+pub enum Whence {
+    Folder(PathBuf),
+    Git(Address, Version),
+}
+
+/// The packages that the program takes from a folder in the place of an address, by that and their version.
+pub type Instead = Vec<(Address, Version, PathBuf)>;
+
 impl Found {
-    fn about(&self) -> &About {
+    pub fn new(folder: PathBuf, manifest: Manifest, came: Came) -> Found {
+        Found { manifest, folder, came, label: None, uses: vec![] }
+    }
+
+    /// Reads the packages that this, which is the program's own, has beside it while their address is known too.
+    pub fn instead(&self) -> Result<Instead, Refused> {
+        let mut all = Vec::new();
+        for dep in &self.manifest.deps {
+            if let (Some(git), Some(_)) = (&dep.git, &dep.path) {
+                let folder = self.beside(dep);
+                let manifest = self.package(dep, &folder)?;
+                all.push((git.clone(), manifest.about.unwrap().version, folder));
+            }
+        }
+        Ok(all)
+    }
+
+    /// The folder that the `path` of a row leads to.
+    fn beside(&self, dep: &Dep) -> PathBuf {
+        let path = &dep.path.as_ref().expect("it has one").0;
+        let folder = joined(&self.folder, path);
+        if real(&folder) == real(&self.folder.join(path)) { folder } else { self.folder.join(path) }
+    }
+
+    /// Where the package of a row of `[deps]` comes from. A `path` counts only while the package that has it is the
+    /// program's own, or where there is nothing else.
+    pub fn whence(&self, dep: &Dep, instead: &Instead) -> Result<Whence, Refused> {
+        let refused = |why: String, how: &str| Err(self.refused(dep, why, how));
+        let counts = match self.came {
+            Came::Asked => dep.path.is_some(),
+            Came::Beside => dep.path.is_some() && dep.git.is_none(),
+            Came::Fetched(_) => false,
+        };
+        if counts {
+            return Ok(Whence::Folder(self.beside(dep)));
+        }
+        let (Some(git), Some(version)) = (&dep.git, dep.version) else {
+            return refused(format!("`{}` has only a `path`, which leads nowhere for a package that was fetched", dep.name), "its author has to name an address with `git`");
+        };
+        if git.local() && matches!(&self.came, Came::Fetched(from) if !from.local()) {
+            return refused(format!("`{}` would be a folder of this machine, and a package from elsewhere cannot know any", dep.name), "its author has to name an address that others can reach");
+        }
+        let Some((_, there, folder)) = instead.iter().find(|i| i.0 == *git && i.1.line() == version.line()) else { return Ok(Whence::Git(git.clone(), version)) };
+        if *there < version {
+            return refused(format!("this wants version {version} of `{}`, and the `path` of the program has {there}", dep.name), "bring that folder up to date");
+        }
+        Ok(Whence::Folder(folder.clone()))
+    }
+
+    pub fn refused(&self, dep: &Dep, why: String, how: &str) -> Refused {
+        let mut d = Diag::new("E0810", dep.at, why);
+        d.hint(how);
+        self.manifest.refused(d)
+    }
+
+    pub fn about(&self) -> &About {
         self.manifest.about.as_ref().expect("it was read as a package")
     }
 }
@@ -121,40 +209,64 @@ impl Project {
             let c = Manifest::beside(&beside)?.and_then(|m| m.c);
             return Ok(Project { packages: vec![Package { c, ..Package::plain(beside) }] });
         };
-        let own = Project::of(folder.clone(), manifest)?;
-        let in_examples = real(&beside).zip(real(&folder.join(EXAMPLES))).is_some_and(|(at, examples)| at.starts_with(examples));
-        Ok(if in_examples { own.from_outside(beside) } else { own })
+        Ok(Project::of(folder, manifest)?.of_program(file))
+    }
+
+    /// The same for the program that starts in a file of the package: one in `examples/` uses it as others do.
+    pub fn of_program(self, file: &Path) -> Project {
+        let beside = file.parent().map_or_else(PathBuf::new, PathBuf::from);
+        let in_examples = real(&beside).zip(real(&self.packages[0].folder.join(EXAMPLES))).is_some_and(|(at, examples)| at.starts_with(examples));
+        if in_examples { self.from_outside(beside) } else { self }
     }
 
     /// The same, seen by a program in `folder` that uses the package as others do, and may use whatever it uses.
-    fn from_outside(mut self, folder: PathBuf) -> Project {
+    fn from_outside(self, folder: PathBuf) -> Project {
+        let own = &self.packages[0];
+        let front = own.folder.join(file_of(&own.name)).is_file();
+        let uses = own.uses.iter().cloned().chain(front.then(|| (own.name.clone(), 0))).collect();
+        self.used_by(folder, uses)
+    }
+
+    /// The same, seen by a program that uses only the package with that number, which gets the next one.
+    pub fn seen(&self, package: usize) -> Project {
+        self.clone().used_by(PathBuf::new(), vec![(self.packages[package].name.clone(), package)])
+    }
+
+    /// The same with a program in front that is in no package and uses these.
+    fn used_by(mut self, folder: PathBuf, uses: Vec<(String, usize)>) -> Project {
         let later = |i: usize| i + 1;
         for p in &mut self.packages {
             p.uses.iter_mut().for_each(|u| u.1 = later(u.1));
             p.ceilings.iter_mut().for_each(|c| (c.by, c.of) = (later(c.by), later(c.of)));
         }
         let own = &mut self.packages[0];
-        let front = own.folder.join(file_of(&own.name)).is_file();
         own.label = label(&own.name, own.version.expect("a package has one"));
-        let uses = own.uses.iter().cloned().chain(front.then(|| (own.name.clone(), 1))).collect();
+        let uses = uses.into_iter().map(|(name, i)| (name, later(i))).collect();
         self.packages.insert(0, Package { uses, ..Package::plain(folder) });
         self
     }
 
     /// The package in `folder` with all that it uses.
     pub fn of(folder: PathBuf, manifest: Manifest) -> Result<Project, Refused> {
-        let mut all = vec![Found { manifest, folder, uses: vec![] }];
+        let store = Store::beside(&folder)?;
+        Project::with(Found::new(folder, manifest, Came::Asked), &store)
+    }
+
+    /// The project of a package with what `store` has locked.
+    pub fn with(root: Found, store: &Store) -> Result<Project, Refused> {
+        let mut all = vec![root];
+        let instead = all[0].instead()?;
         let mut next = 0;
         while next < all.len() {
             let from = &all[next];
             let mut uses = Vec::new();
             let mut new: Vec<Found> = Vec::new();
             for dep in &from.manifest.deps {
-                let (folder, manifest) = read(from, dep)?;
-                                let known = all.iter().chain(&new).position(|f| real(&f.folder) == real(&folder));
+                let found = from.locked(dep, &instead, store)?;
+                let known = all.iter().chain(&new).position(|f| real(&f.folder) == real(&found.folder));
                 uses.push(known.unwrap_or(all.len() + new.len()));
                 if known.is_none() {
-                    new.push(Found { manifest, folder, uses: vec![] });
+                    new.push(found);
                 }
             }
             all[next].uses = uses;
@@ -243,7 +355,7 @@ pub fn files(folder: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 /// The nearest package that has `folder` in it. What stands in the folder itself decides before all further up.
-fn package_around(folder: &Path) -> Result<Option<(PathBuf, Manifest)>, Refused> {
+pub fn package_around(folder: &Path) -> Result<Option<(PathBuf, Manifest)>, Refused> {
     let mut at = folder.to_path_buf();
     loop {
         let Some(place) = real(&at) else { return Ok(None) };
@@ -264,32 +376,43 @@ fn package_around(folder: &Path) -> Result<Option<(PathBuf, Manifest)>, Refused>
     }
 }
 
-/// The package that a row of `[deps]` means.
-fn read(from: &Found, dep: &Dep) -> Result<(PathBuf, Manifest), Refused> {
-    let refused = |at: Span, why: String, how: &str| {
-        let mut d = Diag::new("E0810", at, why);
-        d.hint(how);
-        Err(from.manifest.refused(d))
-    };
-    let (path, at) = dep.path.as_ref().expect("there is nothing else yet");
-    let folder = joined(&from.folder, path);
-    let folder = if real(&folder) == real(&from.folder.join(path)) { folder } else { from.folder.join(path) };
-    let Some(manifest) = Manifest::beside(&folder)? else {
-        return refused(*at, format!("there is no package `{}`: `{}` is not there", dep.name, folder.join(FILE).display()), "the path starts in the folder of this `wave.toml`");
-    };
-    let Some(about) = &manifest.about else {
-        return refused(*at, format!("`{}` has no `[package]`", folder.join(FILE).display()), "what others use says its name, its version and the most that it may do");
-    };
-    if about.name != dep.name {
-        return refused(dep.at, format!("the package in `{path}` is called `{}`", about.name), "a dependency has the name that its package has");
+impl Found {
+    /// The package in `folder`, if it is the one that a row of `[deps]` means.
+    pub fn package(&self, dep: &Dep, folder: &Path) -> Result<Manifest, Refused> {
+        let refused = |why: String, how: &str| Err(self.refused(dep, why, how));
+        let place = folder.join(FILE);
+        let Some(manifest) = Manifest::beside(folder)? else {
+            return refused(format!("there is no package `{}`: `{}` is not there", dep.name, place.display()), "a `path` starts in the folder of this `wave.toml`");
+        };
+        let Some(about) = &manifest.about else {
+            return refused(format!("`{}` has no `[package]`", place.display()), "what others use says its name, its version and the most that it may do");
+        };
+        if about.name != dep.name {
+            return refused(format!("the package there is called `{}`, and not `{}`", about.name, dep.name), "a dependency has the name that its package has");
+        }
+        if !folder.join(file_of(&about.name)).is_file() {
+            return refused(format!("`{0}` has no `{0}.wave`, so there is nothing to import", dep.name), &format!("a package with only `{MAIN}.wave` is a program"));
+        }
+        if let Some(wants) = dep.version.filter(|v| about.version < *v || about.version.line() != v.line()) {
+            return refused(format!("the package `{}` is there in version {}, and this wants {wants} or a later one of the same line", dep.name, about.version), "versions of one line begin with the same number, and before 1.0 with the same two");
+        }
+        Ok(manifest)
     }
-    if !folder.join(file_of(&about.name)).is_file() {
-        return refused(dep.at, format!("`{0}` has no `{0}.wave`, so there is nothing to import", dep.name), &format!("a package with only `{MAIN}.wave` is a program"));
+
+    /// The same by what the project has locked, with its name there.
+    fn locked(&self, dep: &Dep, instead: &Instead, store: &Store) -> Result<Found, Refused> {
+        let (folder, came, label) = match self.whence(dep, instead)? {
+            Whence::Folder(folder) => (folder, Came::Beside, None),
+            Whence::Git(git, version) => {
+                let Some(row) = store.find(&git, version) else {
+                    return Err(self.refused(dep, format!("`{LOCK}` has no version {version} of `{}`, or a later one that would do", dep.name), &format!("`wave update` shows what would bring `{LOCK}` up to date")));
+                };
+                let folder = store.folder(row).map_err(|why| self.refused(dep, why, "nothing was changed"))?;
+                (folder, Came::Fetched(git), Some(row.label.clone()))
+            }
+        };
+        Ok(Found { label, ..Found::new(folder.clone(), self.package(dep, &folder)?, came) })
     }
-    if let Some(wants) = dep.version.filter(|v| about.version < *v || about.version.line() != v.line()) {
-        return refused(dep.at, format!("the package in `{path}` is version {}, and this wants {wants} or a later one of the same line", about.version), "versions of one line begin with the same number, and before 1.0 with the same two");
-    }
-    Ok((folder, manifest))
 }
 
 /// Why nothing can be built where packages use each other in a circle.
@@ -315,17 +438,20 @@ fn circle(all: &[Found], at: usize, open: &mut Vec<usize>, done: &mut Vec<usize>
     None
 }
 
-fn label(name: &str, version: Version) -> String {
+pub fn label(name: &str, version: Version) -> String {
     format!("{name}@{}", version.line_name())
+}
+
+/// `label`, or with a number behind it if there is one already: two authors may call their packages alike.
+pub fn apart(label: String, taken: &[String]) -> String {
+    (1..).map(|n| if n == 1 { label.clone() } else { format!("{label}-{n}") }).find(|l| !taken.contains(l)).unwrap()
 }
 
 fn packages(all: Vec<Found>) -> Vec<Package> {
     let mut labels: Vec<String> = vec![String::new()];
     for f in &all[1..] {
-        let label = label(&f.about().name, f.about().version);
-        // Two authors may call their packages alike.
-        let same = labels.iter().filter(|l| **l == label || l.starts_with(&format!("{label}-"))).count();
-        labels.push(if same == 0 { label } else { format!("{label}-{}", same + 1) });
+        let wanted = f.label.clone().unwrap_or_else(|| label(&f.about().name, f.about().version));
+        labels.push(apart(wanted, &labels));
     }
     let mut ceilings: Vec<Vec<Ceiling>> = all.iter().enumerate().map(|(i, f)| vec![Ceiling { by: i, of: i, needs: f.about().needs.clone() }]).collect();
     // What a package is allowed holds for all that it brings along too. Its own ceiling does not: it calls what needs more in

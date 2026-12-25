@@ -1242,10 +1242,25 @@ png/
 - **Each says where it is and what it may do:** `bytes = { path = "../bytes", version = "1.4", needs = ["alloc"] }`. The name is that of the package. `version` is the lowest that will do.
 - **A dependency is not changed from here.** `--fix` and `edit` leave it as it is, its remarks are not shown, and its examples and tests are not run: its author did that. An error in it is shown, since nothing can be built with it.
 - **Packages do not use each other in a circle** (`E0901`).
-- **`wave add` shows, then asks.** It fetches the package, and shows its version, its size, what it brings along and the effects of each. Accepting writes the ceiling into `wave.toml`. This is an `authority` change, so an agent can prepare it and not accept it.
-- **There is no install step.** `wave check` and `wave build` fetch what `wave.lock` names and nothing else, compare the content hash, and keep it once per machine. After that they need no network. They never change `wave.lock`: where it does not fit `wave.toml`, they stop and say which command brings it up to date.
+- **`wave add ADDRESS [VERSION]` shows, then asks.** It fetches the package, by default in its newest version, and shows its version, its size, what it brings along and the effects of each. Nothing has changed by then. `--accept --allow alloc,io.fs.read` accepts it, with every effect named, and writes the ceiling into `wave.toml`. This is an `authority` change, so an agent can prepare it and is not meant to accept it.
+- **Accepting is a step and no lock.** Whoever can run `wave` can also write `--accept`, or change `wave.toml` with an editor. The step keeps an effect from slipping in unseen, and the change shows in `wave.toml` and `wave.lock` when somebody reviews it. It does not stop an agent that ignores the rule: the signature by a key out of its reach, see The spec lock, is not built yet.
+- **`wave remove NAME`** asks nobody, since it takes something away. `wave update` without a name brings `wave.lock` up to date after `wave.toml` was changed by hand, and `--accept` writes it.
+- **Which versions.** `version = "1.4"` means 1.4.0 or a later one of the same line. Of each package and line the highest version that anybody asks for is taken, also when it is asked for by a version that is not taken itself. So no order matters, and nothing newer comes than what somebody asked for.
+- **There is no install step.** `wave check` and `wave build` fetch what `wave.lock` names and nothing else, compare the content hash, and keep it once per machine. After that they need no network. They have no option that changes `wave.lock`: where it does not fit `wave.toml`, they stop and say which command brings it up to date.
 - **Two packages side by side.** A dependency may have a `path` next to its `git`. The path counts while the package is built itself, and is ignored where it is somebody's dependency. One with only a `path` is for packages that lie side by side, and nobody can fetch such a package. No further file describes a group of packages.
 - **Major versions are different packages.** 1 and 2 of one package may be in a program together, and their types do not mix: messages call them `png@1.image` and `png@2.image`. Before 1.0 the second number begins a new line, as the major one does later, so 0.3 and 0.4 are two packages. Both come in through different dependencies, since one `wave.toml` has each name once. This does not hold for a C library, of which a program has one.
+
+### Addresses and content
+
+An address belongs to somebody who may have bad intentions, and its content is data.
+
+- **An address** is `https://…`, `ssh://…`, or a path on this machine that begins with `/`. It has only letters, digits and `/ . - _ ~ : @ +`, no password, and no part that begins with `-`. Any other way to a repository, `http` and `host:path` among them, is `E0810`. A package from elsewhere cannot name a path of this machine.
+- **A version is the tag `v1.4.2`.** The package under it has to say the same version, and the name that `[deps]` calls it by.
+- **`git` only carries.** `wave` has it fetch that one tag into an empty repository of its own and reads the files out of it one by one. Nothing is checked out, so hooks, filters, line ends, submodules and LFS have no part in it. The settings of git for the user and the machine do not count, and git asks nobody anything: a private package needs `ssh` with a key that an agent program holds. What it says is shown without control characters.
+- **A package has only files and folders.** A link or a submodule is an error, not left out. So is a name that some system cannot have: a path has at most 200 characters of printable ASCII without `\ : * ? " < > |`, no part of it is empty, `.`, `..`, `.git`, or a name that Windows keeps for itself such as `nul`, and none begins or ends with a space or ends with a dot. Two paths that differ only in large and small letters are an error as well, also where that is in a folder.
+- **It has limits:** 10,000 files, 16 MiB a file and 64 MiB in all. A fetch stops after 5 minutes or 256 MiB.
+- **The content hash** is the SHA-256 of a text. Its first line is `wave content 1`. Each file has one more, with the SHA-256 of its bytes, their number and its path from the folder of the package with `/` between the parts: `2c8b08da… 4 a/c.wave`. One space stands between them, `\n` ends every line, hashes are in small hexadecimal digits, and the lines are in the order of the bytes of their paths. Every file of the commit counts, with the bytes that git has. That a file can be run does not count, and `wave` writes none that can be. Nor does an empty folder, which git does not have either.
+- **A tag that moved is an error** and no update: the content is not what `wave.lock` names. The first fetch believes what the address gives, as nobody has seen that content before.
 
 ### Where things live
 
@@ -1254,7 +1269,7 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 | What | Where |
 |---|---|
 | The folder | `~/Library/Caches/wave` on macOS, `~/.cache/wave` or `$XDG_CACHE_HOME/wave` on Linux, `%LocalAppData%\wave` on Windows. `WAVE_CACHE` names another |
-| Dependencies | `packages/<content hash>/` in it, unpacked once and shared by all projects |
+| Dependencies | `packages/<content hash>/` in it, unpacked once and shared by all projects. The hash is compared again each time `wave` uses one |
 | Results of the compiler | `results/<key>` in it: checked bodies, tests that passed, and object files, also shared |
 | What was built | `out/<target>/` in the project, which `wave new` tells git to ignore |
 
@@ -1263,7 +1278,7 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 - **The key of a result is everything it depends on:** the input, the settings, the target and the versions of `wave` and Clang. So a result is never out of date, only unused. Going back to an earlier branch finds the earlier results.
 - **The folder can be deleted at any time.** A build then takes longer, and gives the same bytes. Each entry has a checksum. One that does not fit is thrown away and made again.
 - **It stays small by itself.** Results that nobody used for 30 days go, and the oldest go first above 5 GB. Both numbers are first guesses. `wave cache` shows what is there, and `wave cache clean` empties it.
-- **`wave vendor`** copies the dependencies into `vendor/` in the project, for a build that must work when their servers are gone. If the folder is there, it is used, and its hashes must fit `wave.lock`.
+- **`wave vendor`** copies the dependencies into `vendor/` in the project, for a build that must work when their servers are gone. If the folder is there, it is used for all of them, and its hashes must fit `wave.lock`.
 - **On a build server** the folder is kept between runs. Only results that a trusted branch made should be given to others, since a checksum shows damage and not intent.
 
 ### Upgrading

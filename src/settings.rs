@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "wave.toml";
 
+/// How long a file of settings may be. It can come from anybody.
+const LONGEST: u64 = 1 << 20;
+
 /// Sections of a later version.
 const LATER: &[&str] = &["target"];
 
@@ -60,6 +63,7 @@ impl Value {
 }
 
 /// The C that a program is built with.
+#[derive(Clone)]
 pub struct C {
     /// Where the section begins.
     pub at: Span,
@@ -105,15 +109,24 @@ pub struct Read {
 impl Read {
     /// The file `path`, if it is there.
     pub fn file(path: &Path) -> Result<Option<Read>, Refused> {
-        let refused = |text: &str, d| Refused { path: path.display().to_string(), text: text.into(), diags: vec![d] };
-        let unread = |e: std::io::Error| refused("", Diag::new("E0810", Span { line: 1, col: 1, start: 0, end: 0 }, format!("this cannot be read: {e}")));
+        let refused = |why: String| Refused { path: path.display().to_string(), text: String::new(), diags: vec![Diag::new("E0810", Span { line: 1, col: 1, start: 0, end: 0 }, why)] };
+        let unread = |e: std::io::Error| refused(format!("this cannot be read: {e}"));
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > LONGEST) {
+            return Err(refused(format!("no settings have more than {LONGEST} bytes")));
+        }
         let text = match std::fs::read_to_string(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             text => text.map_err(unread)?,
         };
         let folder = path.canonicalize().map_err(unread)?.parent().unwrap().to_path_buf();
-        let sections = Reader::new(&text).file().map_err(|d| refused(&text, d))?;
-        Ok(Some(Read { path: path.display().to_string(), text, folder, sections }))
+        Read::text(path.display().to_string(), &folder, text).map(Some)
+    }
+
+    pub fn text(path: String, folder: &Path, text: String) -> Result<Read, Refused> {
+        match Reader::new(&text).file() {
+            Ok(sections) => Ok(Read { path, text, folder: folder.into(), sections }),
+            Err(d) => Err(Refused { path, text, diags: vec![d] }),
+        }
     }
 
     pub fn section(&self, name: &str) -> Option<&Section> {
@@ -158,6 +171,15 @@ type Setting = (String, Span, Value, Span);
 impl Section {
     pub fn text(&self, key: &str) -> Option<(&str, Span)> {
         self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::Text(text) = &s.2 { Some((text.as_str(), s.3)) } else { None })
+    }
+
+    pub fn len(&self) -> usize {
+        self.settings.len()
+    }
+
+    /// From where to where a setting stands, with its name.
+    pub fn whole(&self, key: &str) -> Option<(usize, usize)> {
+        self.settings.iter().find(|s| s.0 == key).map(|s| (s.1.start, s.3.end))
     }
 
     pub fn list(&self, key: &str) -> Option<&[(String, Span)]> {
@@ -357,7 +379,8 @@ impl<'a> Reader<'a> {
         if self.opt('"') { Ok((text, self.since(start))) } else { self.wants("`\"`, since a text here has no escapes and ends on its line") }
     }
 
-    fn value(&mut self) -> Parsed<(Value, Span)> {
+    /// A table holds no table.
+    fn value(&mut self, inner: bool) -> Parsed<(Value, Span)> {
         let start = self.at;
         if self.rest().starts_with('"') {
             return self.text().map(|(text, at)| (Value::Text(text), at));
@@ -376,7 +399,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if self.opt('{') {
+        if !inner && self.opt('{') {
             let mut settings = Vec::new();
             loop {
                 self.skip(false);
@@ -384,7 +407,7 @@ impl<'a> Reader<'a> {
                     let at = self.since(start);
                     return Ok((Value::Table(Section { name: "dep".into(), at, settings }), at));
                 }
-                self.setting(&mut settings, "a setting or `}`")?;
+                self.setting(&mut settings, "a setting or `}`", true)?;
                 self.skip(false);
                 if !self.opt(',') && !self.rest().starts_with('}') {
                     return self.wants("`,` or `}`");
@@ -397,7 +420,7 @@ impl<'a> Reader<'a> {
                 return Ok((Value::Flag(flag), self.since(start)));
             }
         }
-        self.wants("a text in quotes, a list of them, a table, `true` or `false`")
+        self.wants(if inner { "a text in quotes, a list of them, `true` or `false`" } else { "a text in quotes, a list of them, a table, `true` or `false`" })
     }
 
     fn ends(&mut self) -> Parsed<()> {
@@ -406,14 +429,14 @@ impl<'a> Reader<'a> {
     }
 
     /// `key = value`, once for each key.
-    fn setting(&mut self, settings: &mut Vec<Setting>, what: &str) -> Parsed<()> {
+    fn setting(&mut self, settings: &mut Vec<Setting>, what: &str, inner: bool) -> Parsed<()> {
         let (key, at) = self.word(what)?;
         self.skip(false);
         if !self.opt('=') {
             return self.wants("`=`");
         }
         self.skip(false);
-        let (value, on) = self.value()?;
+        let (value, on) = self.value(inner)?;
         if settings.iter().any(|s| s.0 == key) {
             return Err(Diag::new("E0810", at, format!("`{key}` is there twice")));
         }
@@ -448,7 +471,7 @@ impl<'a> Reader<'a> {
                 let (key, at) = self.word("a setting or a section")?;
                 return Err(Diag::new("E0810", at, format!("`{key}` stands in no section; begin with `[package]` or `[c]`")));
             };
-            self.setting(&mut section.settings, "a setting or a section")?;
+            self.setting(&mut section.settings, "a setting or a section", false)?;
             self.ends()?;
         }
     }

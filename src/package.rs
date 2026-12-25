@@ -3,6 +3,7 @@
 
 use crate::ast::Span;
 use crate::diag::Diag;
+use crate::git::Address;
 use crate::lex::KEYWORDS;
 use crate::settings::{C, FILE, Read, Refused, Section};
 use crate::types::{Has, has, library_modules};
@@ -51,6 +52,8 @@ pub struct About {
     pub needs: Vec<String>,
     /// What others can import, as they write it. The front is among them.
     pub public: Vec<String>,
+    /// Versions that nobody should use any more.
+    pub withdrawn: Vec<Version>,
 }
 
 /// A row of `[deps]`.
@@ -58,6 +61,7 @@ pub struct Dep {
     pub name: String,
     pub at: Span,
     pub path: Option<(String, Span)>,
+    pub git: Option<Address>,
     /// The lowest version that will do.
     pub version: Option<Version>,
     /// The most that it may do.
@@ -66,7 +70,8 @@ pub struct Dep {
 
 /// A `wave.toml` that is right.
 pub struct Manifest {
-    file: (String, String),
+    /// Its path and its text.
+    pub file: (String, String),
     pub about: Option<About>,
     pub deps: Vec<Dep>,
     pub c: Option<C>,
@@ -75,7 +80,10 @@ pub struct Manifest {
 impl Manifest {
     /// Reads `folder/wave.toml`, if there is one.
     pub fn beside(folder: &Path) -> Result<Option<Manifest>, Refused> {
-        let Some(read) = Read::file(&folder.join(FILE))? else { return Ok(None) };
+        Read::file(&folder.join(FILE))?.map(Manifest::of).transpose()
+    }
+
+    fn of(read: Read) -> Result<Manifest, Refused> {
         let mut diags = Vec::new();
         read.known(&mut diags);
         if !diags.is_empty() {
@@ -100,7 +108,12 @@ impl Manifest {
         if !diags.is_empty() {
             return Err(read.refused(diags));
         }
-        Ok(Some(Manifest { file: (read.path, read.text), about, deps, c }))
+        Ok(Manifest { file: (read.path, read.text), about, deps, c })
+    }
+
+    /// The same file with another text, which is not on the disk.
+    pub fn with(&self, folder: &Path, text: String) -> Result<Manifest, Refused> {
+        Manifest::of(Read::text(self.file.0.clone(), folder, text)?)
     }
 
     pub fn refused(&self, d: Diag) -> Refused {
@@ -160,12 +173,14 @@ fn about(s: &Section, folder: &Path, diags: &mut Vec<Diag>) -> Option<About> {
             Some(_) => {}
         }
     }
+    let mut withdrawn = Vec::new();
     for (text, at) in s.list("withdrawn").unwrap_or_default() {
         if Version::read(text).is_none_or(|v| v.to_string() != *text || Some(v) == read) {
             diags.push(Diag::new("E0810", *at, format!("`{text}` is no other version of this package, such as \"1.4.2\"")));
         }
+        withdrawn.extend(Version::read(text));
     }
-    (diags.len() == before).then(|| About { name: name.unwrap().0.into(), version: read.unwrap(), needs, public })
+    (diags.len() == before).then(|| About { name: name.unwrap().0.into(), version: read.unwrap(), needs, public, withdrawn })
 }
 
 /// The effects that `needs` lists, where it has to be.
@@ -208,15 +223,19 @@ fn dep(name: &str, at: Span, s: &Section, diags: &mut Vec<Diag>) -> Option<Dep> 
         version
     });
     let path = s.text("path").map(|(path, at)| (path.to_string(), at));
-    if let Some((_, at)) = s.text("git") {
-        diags.push(Diag::new("E0001", at, "not in 0.3: a dependency by its address".into()));
-    } else if path.is_none() {
+    let git = s.text("git").and_then(|(text, at)| Address::read(text).map_err(|why| diags.push(Diag::new("E0810", at, why))).ok());
+    if s.text("git").is_some() && s.text("version").is_none() {
+        let mut d = Diag::new("E0810", at, format!("nothing says which `version` of `{name}` will do"));
+        d.hint("write the lowest one, as in `version = \"1.4\"`");
+        diags.push(d);
+    }
+    if s.text("git").is_none() && path.is_none() {
         let mut d = Diag::new("E0810", at, format!("nothing says where `{name}` is"));
-        d.hint("write its folder, as in `path = \"../bytes\"`");
+        d.hint("write its address or its folder, as in `git = \"https://example.com/bytes\"` or `path = \"../bytes\"`");
         diags.push(d);
     }
     let needs = ceiling(s, &format!("`{name}`"), diags);
-    (diags.len() == before).then(|| Dep { name: name.into(), at, path, version, needs })
+    (diags.len() == before).then(|| Dep { name: name.into(), at, path, git, version, needs })
 }
 
 /// Where `path` leads from `folder`, without a detour.

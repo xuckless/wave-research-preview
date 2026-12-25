@@ -1,0 +1,9 @@
+# E0810 this is no address
+[package]
+name = "folder"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+
+[deps]
+other = { git = "http://example.com/other", version = "1.0", needs = [] }

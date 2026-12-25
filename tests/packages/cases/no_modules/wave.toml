@@ -1,0 +1,6 @@
+# E0810 there is nothing in it
+[package]
+name = "lonely"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []

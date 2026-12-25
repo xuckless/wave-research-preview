@@ -2,9 +2,11 @@ mod ast;
 mod ceiling;
 mod check;
 mod clause;
+mod content;
 mod context;
 mod cpu;
 mod defs;
+mod deps;
 mod diag;
 mod driver;
 mod edit;
@@ -14,6 +16,7 @@ mod export;
 mod facts;
 mod flow;
 mod format;
+mod git;
 mod growth;
 mod headers;
 mod hir;
@@ -26,11 +29,14 @@ mod native;
 mod new;
 mod package;
 mod parse;
+mod place;
 mod project;
 mod report;
 mod scope;
 mod settings;
+mod sha256;
 mod source;
+mod store;
 mod trial;
 mod types;
 
@@ -51,6 +57,10 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
        wave build --lib [FILE] [-o NAME] [--cpu NAME] [--sanitize]
        wave new NAME [--lib]
        wave new NAME --from PACKAGE [--example EXAMPLE]
+       wave add ADDRESS [VERSION] [--accept --allow EFFECTS]
+       wave remove NAME
+       wave update [--accept]
+       wave vendor
        wave explain CODE
        wave fmt FILE
        wave edit FILE
@@ -60,6 +70,9 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
 Without FILE it is the package around this folder: `check` looks at all of its files and at `examples/`, `run` and `build`
 start in `main.wave`, `build --lib` takes the file with the package's name, and what is built goes to `out/`.
 `new` makes the folder NAME with a program, with a package for others, or with an example of the package in a folder.
+`add` shows a package, what it brings along and what all of them may do, and changes nothing until the owner of the program
+accepts and names each effect. `update` brings `wave.lock` up to date with `wave.toml`.
+`vendor` copies what is locked into `vendor/`.
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
 `--seed` chooses the inputs of `--fuzz`, and which of the tasks that are ready goes on in a `test`; 0 keeps them in order.
 `run --seed` does so for the whole program, and time passes only while every task waits.
@@ -96,7 +109,10 @@ fn command() -> ExitCode {
         return explained(code);
     }
     if let ["new", rest @ ..] = &words[..] && let Some(wanted) = new::New::read(rest) {
-        return told(new::new(&wanted));
+        return told(new::new(&wanted).map_err(deps::Not::Said));
+    }
+    if let Some(done) = depends(&words) {
+        return told(done);
     }
     let Some((todo, path)) = Todo::read(&words) else {
         eprintln!("{USAGE}");
@@ -113,16 +129,32 @@ fn command() -> ExitCode {
 }
 
 /// Says what a command did, or why it did nothing.
-fn told(done: Result<String, String>) -> ExitCode {
+fn told(done: Result<String, deps::Not>) -> ExitCode {
     match done {
         Ok(what) => {
             println!("{what}");
             ExitCode::SUCCESS
         }
-        Err(why) => {
+        Err(deps::Not::Said(why)) => {
             eprintln!("{why}");
             ExitCode::FAILURE
         }
+        Err(deps::Not::Settings(refused)) => unsettled(refused, false),
+    }
+}
+
+/// The commands that change dependencies.
+fn depends(words: &[&str]) -> Option<Result<String, deps::Not>> {
+    let (command, rest) = words.split_first()?;
+    let (names, consent) = deps::Consent::read(rest)?;
+    match (*command, &names[..]) {
+        (_, names) if names.iter().any(|n| n.starts_with('-')) => None,
+        ("add", [address]) => Some(deps::add(address, None, &consent)),
+        ("add", [address, version]) => Some(deps::add(address, Some(version), &consent)),
+        ("remove", [name]) if !consent.given => Some(deps::remove(name)),
+        ("update", []) => Some(deps::relock(&consent)),
+        ("vendor", []) if !consent.given => Some(deps::vendor()),
+        _ => None,
     }
 }
 

@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod fetched;
+
 const HERE: &str = "tests/packages";
 
 fn here(of: &str) -> PathBuf {

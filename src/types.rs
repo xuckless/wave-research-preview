@@ -221,6 +221,15 @@ impl TypeInfo {
             ShapeTy::Id => Vec::new(),
         }
     }
+
+    /// Whether another module cannot make one from its fields.
+    pub fn closed(&self) -> bool {
+        !self.private.is_empty()
+    }
+
+    pub fn shows(&self, field: &str) -> bool {
+        !self.private.iter().any(|f| f == field)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -536,7 +545,7 @@ impl World {
 
     /// Whether other modules can use this field of the type `name`.
     pub fn open_field(&self, name: &str, field: &str) -> bool {
-        self.types.get(name).is_some_and(|t| !t.private.iter().any(|f| f == field))
+        self.types.get(name).is_some_and(|t| t.shows(field))
     }
 
     /// Why a field of the type `name` cannot be used at `at`, if it cannot.
