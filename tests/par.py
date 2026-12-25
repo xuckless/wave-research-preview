@@ -45,7 +45,7 @@ ROWS = {
 RUN = "l->run(l, from, l->count - from < run ? l->count : from + run);"
 TAKE = "int64_t from = atomic_fetch_add(&l->next, run);"
 # Where threads that have tasks meet.
-MEET = ["static void wave_take_lock(wave_lock *l) {", "static void wave_let_go(wave_lock *l) {", "  int asleep = atomic_load(&to->asleep);", "  atomic_store(&x->asleep, rests ? RESTS : SLEEPS);", "  int offer = OFFER;"]
+MEET = ["static void wave_take_lock(wave_lock *l) {", "static void wave_let_go(wave_lock *l) {", "  int asleep = atomic_load(&to->asleep);", "  atomic_store(&x->asleep, rests ? RESTS : SLEEPS);", "  wave_offered offer = OFFER;"]
 PAUSE = "if ((wave_clock() >> 5) % 16 == 0) usleep(wave_clock() % 200);"
 
 
