@@ -229,7 +229,12 @@ fn clang(args: &[&str], input: &str) -> Result<(String, String), String> {
     };
     let out = run().map_err(|e: std::io::Error| format!("clang: {e}"))?;
     let said = |bytes| String::from_utf8_lossy(bytes).into_owned();
-    if out.status.success() { Ok((said(&out.stdout), said(&out.stderr))) } else { Err("clang refused the C, which is a mistake in `wave`".into()) }
+    if out.status.success() {
+        return Ok((said(&out.stdout), said(&out.stderr)));
+    }
+    // It may as well have been stopped from outside, or have found no room on the disk. Only its own words tell.
+    eprintln!("clang ended with {}:\n{}", out.status, said(&out.stderr));
+    Err("clang refused the C, which is a mistake in `wave`".into())
 }
 
 /// Starts `command` with `input` to read.
