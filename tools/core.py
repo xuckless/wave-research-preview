@@ -450,6 +450,10 @@ class Program:
             return ["bind", x, None, ["ite", self.number(at), ["fail", ["tag", e[1], self.number(at)]], ["num", 2]], self.body(at.with_(x, INT), type, size - 1)]
         if roll < 0.6 and at.ret:
             return ["bind", x, None, ["ite", self.number(at), ["ret", self.value(at, at.ret)], ["num", 2]], self.body(at.with_(x, INT), type, size - 1)]
+        given = [v for v in at.vars if v[0] in ("p", "q") and v[1][0] == "fn" and not v[4]]
+        if roll < 0.68 and given and r.random() < 0.5:
+            v = r.choice(given)
+            return ["bind", x, None, ["var", v[0]], self.body(at.with_(x, *v[1:4]), type, size - 1)]
         lends = [i for i, f in self.fns.items() if f["p"]["lent"] and at.allows(f["needs"]) and set(f["fails"]) <= at.fails]
         if roll < 0.68 and lends:
             i = r.choice(lends)
