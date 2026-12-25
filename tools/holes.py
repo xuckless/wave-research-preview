@@ -7,6 +7,9 @@ The interpreter stops with "internal error" when it meets a reference that the c
 program also watches itself: what is lent to be read is compared with a copy taken when it was bound, each linear value
 is counted in and out, and so is each `access fn` that was opened. A false assertion is therefore a hole in the checker.
 
+Some loops run their items on every core. When one of them fails the function ends, and whatever is linear and open around
+it must be used up then too.
+
 Every fourth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
 does one more in four, whose tasks say what they do: `turns.py` knows what each seed must print.
 
@@ -163,6 +166,26 @@ LOOPS = [
     ("string", "str", "words({x})", False),
     ("buf[string]", "string", "{x}", None),
     (None, "string", "made(2, mut open)", False),
+]
+# What an item of a `par for` may do to itself, and how it may fail. What it reads outside is a number.
+ITEMS = {"string": ['append(mut {x}, "p")', '{x} = "item {n}"', "eat(copy {x})"], "vec": ['{x}[0] = "part"', "swap(mut {x}, 0, len({x}) - 1)"]}
+FAILS = ["if n % 2 == 0 {{ fail bad }}", "_ = try may_fail(n + len({x}))", "if len({x}) > 1 {{ fail bad }}"]
+# Functions that have something open when an item fails: a place that is lent, and a function that has to be called. The
+# loop stands at one of the marks.
+AROUND = [
+    ("""access fn late(v: vec[string], n: i64, open: mut i64) -> string from v fails bad needs { alloc, par } {
+    if len(v) == 0 { fail bad }
+    @
+    open += 1
+    yield v[0]
+    @
+    open -= 1
+}""", "with s = late(new_vec(round), round, mut open) catch _ { continue } { assert len(s) > 0 }"),
+    ("""fn handed(f: move fn(i64), v: vec[string], n: i64) fails bad needs { f, alloc, par } {
+    @
+    f(1)
+}""", """let held = new_tok(mut live)
+        handed(fn[move held, mut live](_k: i64) { end(move held, mut live) }, new_vec(round), round) catch _ { }"""),
 ]
 # Changes to a place of a type.
 CHANGES = {
@@ -344,6 +367,40 @@ class Writer:
         self.loops -= 1
         self.put("}")
 
+    def cores(self, _):
+        mutable = self.r.random() < 0.5
+        if v := self.pick(self.r.choice(["vec[string]", "buf[string]"]), change=mutable):
+            pieces = mutable and v.ty == "vec[string]" and self.r.random() < 0.3
+            return self.par(self.name("r"), "vec" if pieces else "string", f"chunks(mut {v.name}, 2)" if pieces else v.name, mutable)
+        self.par(self.name("r"), "i64", "0..n", False)
+
+    def par(self, x, ty, over, mutable):
+        """A loop whose items run on every core. One that leaves something open is refused, so it fails a little less often then."""
+        does = self.r.choices(ITEMS[ty] if mutable else ["_ = {x}" if ty == "i64" else "_ = len({x})"], k=self.r.randrange(1, 3))
+        open_ = any(v.ty == "tok" and v.owned for s in self.scopes for v in s)
+        if self.fallible and self.r.random() < (0.4 if open_ else 0.5):
+            does.insert(self.r.randrange(len(does) + 1), self.r.choice(FAILS[:1] if ty == "i64" else FAILS))
+        if self.r.random() < self.rash:
+            does.append("n += 1")
+        self.put(f"par for {'mut ' if mutable else ''}{x} in {over} {{")
+        for text in does:
+            self.put("    " + text.replace("{x}", x).replace("{{", "{").replace("}}", "}"))
+        self.put("}")
+
+    def around(self):
+        """A function with a loop in it that may fail while something is open, and a call of it."""
+        text, call = self.r.choice(AROUND)
+        marks = text.count("@")
+        chosen = self.r.randrange(marks)
+        fails = self.r.random() < (0.5 if chosen < marks - 1 else 0.2)
+        parts = text.split("    @\n")
+        self.lines, self.scopes, self.fallible, lines = [], [[]], fails, self.lines
+        self.par("s", "string", "v", False)
+        if fails and not any("bad" in l or "try" in l for l in self.lines):
+            self.lines[1:1] = ["        " + self.r.choice(FAILS).replace("{x}", "s").replace("{{", "{").replace("}}", "}")]
+        loop, self.lines = "\n".join(self.lines) + "\n", lines
+        return parts[0] + "".join((loop if i == chosen else "") + p for i, p in enumerate(parts[1:])), call
+
     def branch(self, size):
         self.put(f"if n % 2 == {self.r.randrange(2)} {{")
         before = [list(s) for s in self.scopes]
@@ -479,7 +536,7 @@ class Writer:
             lenders = lenders[:1]
         self.scopes = [params]
         self.scopes.append([])
-        start = f"fn go({', '.join(written + ['start: i64', 'live: mut i64', 'open: mut i64'])}){' -> str from ' + ', '.join(lenders) if self.lends else ''}{' fails bad' * self.fallible} needs {{ alloc }} {{"
+        start = f"fn go({', '.join(written + ['start: i64', 'live: mut i64', 'open: mut i64'])}){' -> str from ' + ', '.join(lenders) if self.lends else ''}{' fails bad' * self.fallible} needs {{ alloc, par }} {{"
         self.put("var n = start")
         if not self.body(self.r.randrange(5, 25)) and self.lends:
             self.put(self.result())
@@ -491,14 +548,19 @@ class Writer:
             test += [f"        with got = {call}{' catch e { continue }' if self.fallible else ''} {{", "            let was = copy got", *changed, "            assert got == was", "        }"]
         else:
             test += [f"        {call} catch _ {{ }}" if self.fallible else f"        {call}"]
+        around = ""
+        if self.r.random() < 0.2:
+            around, call = self.around()
+            test += [f"        {call}"]
         test += ["        assert live == 0", "        assert open == 0", "    }", "}"]
-        return "\n".join([LIBRARY, start] + self.lines + ["}"] + test) + "\n"
+        return "\n".join([LIBRARY, around, start] + self.lines + ["}"] + test) + "\n"
 
 
 STATEMENTS = {
     "make": (Writer.make, 7), "change": (Writer.change, 8), "read": (Writer.read, 3), "move": (Writer.move, 3), "put_back": (Writer.put_back, 1),
     "lend": (Writer.lend, 12), "halves": (Writer.halves, 2), "loop": (Writer.loop, 6), "branch": (Writer.branch, 4), "scope": (Writer.scope, 2),
     "later": (Writer.later, 4), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
+    "cores": (Writer.cores, 5),
 }
 
 
