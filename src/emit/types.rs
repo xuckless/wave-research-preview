@@ -133,7 +133,7 @@ impl<'a> Emit<'a> {
                     return Shape::Struct(fields.into_iter().map(|(n, t)| (n, self.real(&t))).collect());
                 }
                 let variants = self.w.variants(ty);
-                if variants.is_empty() { Shape::Scalar } else { Shape::Enum(variants.into_iter().map(|v| (v.2, v.3)).collect()) }
+                if variants.is_empty() { Shape::Scalar } else { Shape::Enum(variants.into_iter().map(|v| (v.2, v.3.iter().map(|t| self.real(t)).collect())).collect()) }
             }
         }
     }
