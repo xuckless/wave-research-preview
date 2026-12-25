@@ -163,11 +163,8 @@ __attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void
   }
   wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop};
 }
-#ifdef WAVE_MEASURED
-/// `wave facts` counts what is under it on its own.
-__attribute__((noinline, used))
-#endif
-static void wave_drop_box(void *p, void (*drop)(void *)) {
+/// `used`, or Clang makes a copy of it for each `drop`, and `wave facts` could not tell how deep they go.
+__attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(void *)) {
   if (!p) return;
   if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop);
   wave_drops.depth++;
@@ -421,7 +418,11 @@ static inline void copy_bytes(uint8_t *to, const uint8_t *from, int64_t n) {
   } else if (n >= 4) {
     uint32_t a = load_4(from), b = load_4(from + n - 4);
     memcpy(to, &a, 4), memcpy(to + n - 4, &b, 4);
-  } else for (int64_t i = 0; i < n; i++) to[i] = from[i];
+  } else if (n >= 2) {
+    uint16_t a, b;
+    memcpy(&a, from, 2), memcpy(&b, from + n - 2, 2);
+    memcpy(to, &a, 2), memcpy(to + n - 2, &b, 2);
+  } else if (n) *to = *from;
 }
 /// For a text whose pieces are about to be added, so that it grows once.
 static inline void string_room(string *s, int64_t about) { if (!s->cap) string_grow(s, about); }
