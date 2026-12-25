@@ -248,6 +248,39 @@ impl Ex {
         }
     }
 
+    /// The value of this leaves the function. Where it comes from one of several arms, each of them returns its own, so
+    /// that no path meets another and each drops what it still has.
+    pub fn leaves_by_arms(&mut self) {
+        fn end(b: &mut Block) {
+            b.value.iter_mut().for_each(|v| v.returns());
+        }
+        // A function that gives nothing only ends here.
+        if self.ty.is("unit") {
+            return;
+        }
+        match &mut self.kind {
+            ExKind::Block(b) => return b.value.iter_mut().for_each(|v| v.leaves_by_arms()),
+            // What the call gives still comes from here.
+            ExKind::CatchBlock(_, _, body) => return end(body),
+            ExKind::If(_, then, Some(other)) => {
+                end(then);
+                other.returns();
+            }
+            ExKind::With { body, other, .. } => [body].into_iter().chain(other).for_each(end),
+            ExKind::Match { arms, .. } => arms.iter_mut().for_each(|a| a.body.returns()),
+            _ => return,
+        }
+        self.ty = Ty::Never;
+    }
+
+    fn returns(&mut self) {
+        self.leaves_by_arms();
+        if self.ty != Ty::Never {
+            let value = std::mem::replace(self, Ex { at: self.at, ty: Ty::Never, kind: ExKind::Bad });
+            self.kind = ExKind::Return(Some(Box::new(value)));
+        }
+    }
+
     /// The expressions this one may take its value from: the ends of its branches, or itself.
     pub fn tails(&self) -> Vec<&Ex> {
         fn end(b: &Block) -> Vec<&Ex> {

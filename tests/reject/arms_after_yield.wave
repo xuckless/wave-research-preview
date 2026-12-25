@@ -1,0 +1,8 @@
+// E0207 An `access fn` gives no value where it ends, so these arms meet.
+fn eat(s: move string) needs {} { }
+access fn lent(v: mut vec[i64], c: bool, s: move string) -> mut i64 from v needs {}
+    requires len(v) > 0
+{
+    yield mut v[0]
+    if c { eat(move s) } else { }
+}

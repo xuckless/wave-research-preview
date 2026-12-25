@@ -701,6 +701,7 @@ impl Cx<'_> {
             Some((true, _)) => body.value.iter().for_each(|v| self.lent_mut(v)),
             Some((false, _)) => {}
         }
+        body.value.iter_mut().for_each(|v| v.leaves_by_arms());
         Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, audit_requires, audit_ensures, result, examples, changes, body }
     }
 
@@ -965,6 +966,7 @@ impl Cx<'_> {
                             Some((false, _)) => {}
                         }
                         self.stays(&e);
+                        e.leaves_by_arms();
                         Some(Box::new(e))
                     }
                 };
@@ -2726,6 +2728,7 @@ impl Cx<'_> {
         }
         body.value.iter().for_each(|e| self.only(e, &ret));
         self.own_block(&mut body);
+        body.value.iter_mut().for_each(|v| v.leaves_by_arms());
         self.scopes.pop();
         let frame = self.frames.pop().unwrap();
         let captures = |mode| listed.iter().any(|c| c.0 == mode);

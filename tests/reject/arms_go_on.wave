@@ -1,0 +1,6 @@
+// E0207 This value stays in the function, so its arms meet.
+fn length(s: move string) -> i64 needs {} { len(s) }
+fn either(c: bool, a: move string) -> i64 needs {} {
+    let n = if c { length(move a) } else { 0 }
+    n + 1
+}

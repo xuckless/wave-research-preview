@@ -1,0 +1,6 @@
+// E0214 The deferred statement runs last, and one arm has given away what it uses.
+import term
+fn either(c: bool, a: move string) -> string needs { io.term, alloc } {
+    defer term.print(a)
+    if c { a } else { "none" }
+}

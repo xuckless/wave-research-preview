@@ -306,6 +306,22 @@ theorem function_ok {c : Cmd} {m' : St} {o : Out} (ok : Ok (fun _ => 0) [] (.sco
     cases ok with | sc _ _ h =>
     intro x; have := (p.2.live x); have := h x rfl; simp_all
 
+/-- Where the value of an `if` leaves the function, each arm returns by itself. All that the checker asks is that each has
+    used up what is live, however different the two states are: nothing meets behind them. What is not linear is dropped by
+    the arm that did not move it, and is not modelled. `function_ok` covers the rest. -/
+theorem arms_leave {m ma mb : St} {s sa sb : Stack} {a b : Cmd}
+    (ha : Ok m ([] :: s) a ma sa) (hb : Ok m ([] :: s) b mb sb)
+    (la : ∀ x, ma x ≠ 1 ∧ ma x ≠ 3) (lb : ∀ x, mb x ≠ 1 ∧ mb x ≠ 3) :
+    Ok m s (.choice (.seq a .ret) (.seq b .ret)) (close [] (fun _ => 0)) s :=
+  .ch (.sc (.seq ha (.ret la)) (by simp) (by simp [close])) (.sc (.seq hb (.ret lb)) (by simp) (by simp [close]))
+
+/-- One arm uses up the value and the other defers that, and the two could not meet: 0 and 2 are different states. -/
+example : ∃ m', Ok (fun _ => 0) [] (.scope (.seq (.acquire 0)
+    (.choice (.seq (.consume 0) .ret) (.seq (.defer 0) .ret)))) m' [] :=
+  ⟨_, .sc (.seq (.acq rfl) (arms_leave (.con (.inl (by simp [upd]))) (.dfr (by simp) (by simp [upd]))
+    (by intro x; by_cases h : x = 0 <;> simp [upd, h]) (by intro x; by_cases h : x = 0 <;> simp [upd, h])))
+    (by simp) (by intro x _; simp [close])⟩
+
 /-- `save` from the spec: create, errdefer discard, write (may exit), persist consumes. -/
 example : ∃ m', Ok (fun _ => 0) [] (.scope (.seq .mayAbort (.seq (.acquire 0) (.seq (.errdefer 0)
     (.seq .mayAbort (.consume 0)))))) m' [] :=
@@ -315,4 +331,5 @@ example : ∃ m', Ok (fun _ => 0) [] (.scope (.seq .mayAbort (.seq (.acquire 0) 
 
 #print axioms sound
 #print axioms function_ok
+#print axioms arms_leave
 end Linear
