@@ -1,0 +1,5 @@
+// E0811 C puts another kind of pointer there
+type handle_of_c = extern struct {}
+type point = extern struct { x: f64, y: f64 }
+extern "c" fn puts_letters(out: mut option[cptr[handle_of_c]]) needs { ffi }
+fn main() needs {} { }

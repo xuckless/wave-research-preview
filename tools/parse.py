@@ -141,7 +141,7 @@ class Parser:
             return ("test", self.adv()[1], self.block())
         return self.fndef()
     def typedef(self):
-        n = self.name(); g = self.generics(); self.eat("="); q = self.opt("copy", "linear", "extern")
+        n = self.name(); g = self.generics(); self.eat("="); q = self.opt("copy", "linear", "extern"); q == "linear" and self.opt("extern")
         if self.opt("struct"):
             self.eat("{")
             def field(): self.opt("pub"); f = self.name(); self.eat(":"); return f, self.type()

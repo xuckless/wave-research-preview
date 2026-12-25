@@ -115,7 +115,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("c_ulong", 0, Builtin::Is(Class::Copy)),
     ("c_longlong", 0, Builtin::Is(Class::Copy)),
     ("c_ulonglong", 0, Builtin::Is(Class::Copy)),
-    ("cptr", 1, Builtin::Is(Class::Copy)),
+    ("cptr", 1, Builtin::Holds(Class::Copy)),
     ("cstr", 0, Builtin::Is(Class::View)),
 ];
 
@@ -170,6 +170,8 @@ pub enum Meets {
     /// Given to C, to look at or to change.
     Read,
     Mut,
+    /// Given to C for good, which ends it.
+    Move,
     /// What C gives back.
     Result,
     /// In a slice.
@@ -185,8 +187,8 @@ const IN_C: &[(&str, &[Meets])] = &[
     ("slice", &[Meets::Read, Meets::Mut]),
     ("array", &[Meets::Field]),
     ("cstr", &[Meets::Read]),
-    ("cptr", &[Meets::Read, Meets::Result]),
-    ("option", &[Meets::Read, Meets::Result, Meets::Field]),
+    ("cptr", &[Meets::Read, Meets::Move, Meets::Result]),
+    ("option", &[Meets::Read, Meets::Mut, Meets::Move, Meets::Result, Meets::Field]),
     ("unit", &[Meets::Result]),
 ];
 
@@ -684,11 +686,21 @@ impl World {
                 diags.push(Diag::new("E0101", d.at, format!("`{}` cannot be derived; there are eq, hash, order and show", d.text)));
             }
         }
-        for t in defs.iter().filter(|t| t.kind == Kind::Extern) {
+        for t in defs.iter().filter(|t| matches!(t.kind, Kind::Extern { .. })) {
             let Shape::Struct(fields) = &t.shape else {
                 diags.push(Diag::new("E0801", t.name.at, "only a `struct` is laid out as in C; pass a number for an enum of C".into()));
                 continue;
             };
+            if t.kind == (Kind::Extern { linear: true }) && !fields.is_empty() {
+                let mut d = Diag::new("E0801", t.name.at, format!("a `linear extern struct` is for what C makes and ends behind a pointer, so nothing here can know what is in `{}`", t.name.text));
+                d.hint("leave the fields out, or put it into a `linear struct` of your own");
+                diags.push(d);
+            }
+            for (_, field) in self.parts(&self.mine(&t.name)).iter().zip(fields).filter(|(ty, _)| self.class(ty) == Class::Linear) {
+                let mut d = Diag::new("E0801", field.ty.at, "C may change a field at any time, so nobody could make sure that this pointer is used up".into());
+                d.hint("declare a second `extern struct {}` without `linear`, for pointers that are only lent");
+                diags.push(d);
+            }
             for (ty, field) in self.parts(&self.mine(&t.name)).iter().zip(fields).filter(|(ty, _)| !self.in_c(ty, Meets::Field)) {
                 let mut d = Diag::new("E0801", field.ty.at, format!("a `{ty}` in an `extern struct` has no layout in C"));
                 if ty.is("cptr") {
@@ -704,7 +716,7 @@ impl World {
             diags.push(Diag::new("E0104", t.name.at, format!("`{}` contains itself, so it has no size; put a `box` or an id in between", t.name.text)));
         }
         // Callers must use up a linear value, so that is written on the type and never follows silently from a field.
-        for t in defs.iter().filter(|t| t.kind != Kind::Linear && endless.is_empty()) {
+        for t in defs.iter().filter(|t| !matches!(t.kind, Kind::Linear | Kind::Extern { .. }) && endless.is_empty()) {
             if let Some(part) = self.parts(&self.mine(&t.name)).into_iter().find(|p| self.class(p) == Class::Linear) {
                 let mut d = Diag::new("E0406", t.name.at, format!("`{}` holds a `{part}`, which must be used up, so it must itself be declared `linear`", t.name.text));
                 d.hint(format!("`type {} = linear …`", t.name.text));
@@ -856,8 +868,10 @@ impl World {
         open.push(name.clone());
         let least = match (info.kind, &info.shape) {
             (_, ShapeTy::Id) | (Kind::Copy, _) => Class::Copy,
-            (Kind::Linear, _) => Class::Linear,
-            (Kind::Plain | Kind::Extern, _) => Class::Owned,
+            (Kind::Linear | Kind::Extern { linear: true }, _) => Class::Linear,
+            // Of an opaque one there are only pointers, and those are numbers.
+            (Kind::Extern { linear: false }, ShapeTy::Struct(fields)) if fields.is_empty() => Class::Copy,
+            (Kind::Plain | Kind::Extern { linear: false }, _) => Class::Owned,
         };
         let inner = self.parts(name).iter().map(|p| self.class_within(p, open)).max().unwrap_or(Class::Copy);
         open.pop();
@@ -867,7 +881,7 @@ impl World {
 
     /// Whether `ty` is an `extern struct {}`: C knows what is in it, and nobody here does.
     pub fn opaque(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Named(n, _) if matches!(self.types.get(n), Some(TypeInfo { kind: Kind::Extern, shape: ShapeTy::Struct(fields), .. }) if fields.is_empty()))
+        matches!(ty, Ty::Named(n, _) if matches!(self.types.get(n), Some(TypeInfo { kind: Kind::Extern { .. }, shape: ShapeTy::Struct(fields), .. }) if fields.is_empty()))
     }
 
     /// The module that alone can make and take apart a `ty`.
@@ -880,7 +894,7 @@ impl World {
         let Ty::Named(name, args) = ty else { return *ty == Ty::Never };
         let row = match self.types.get(name) {
             _ if is_number(ty) || name == "bool" => "a number",
-            Some(TypeInfo { kind: Kind::Extern, .. }) if !self.opaque(ty) => "an extern struct",
+            Some(TypeInfo { kind: Kind::Extern { .. }, .. }) if !self.opaque(ty) => "an extern struct",
             _ => name,
         };
         let inside = match row {
@@ -898,19 +912,25 @@ impl World {
         let h = &f.head;
         for ((_, mode, ty), p) in sig.params.iter().zip(&h.params) {
             let meets = match mode {
-                Mode::Read => Some(Meets::Read),
-                Mode::Mut => Some(Meets::Mut),
-                Mode::Move => None,
+                Mode::Read => Meets::Read,
+                Mode::Mut => Meets::Mut,
+                Mode::Move => Meets::Move,
             };
             if let Ty::Fn(_) = ty {
                 diags.push(Diag::new("E0001", p.ty.at, "not in 0.3: a function passed to C".into()));
-            } else if !meets.is_some_and(|m| self.in_c(ty, m)) {
+            } else if !self.in_c(ty, meets) {
                 let word = match mode { Mode::Read => "", Mode::Mut => "mut ", Mode::Move => "move " };
                 let mut d = Diag::new("E0801", p.ty.at, format!("C has no type for a `{word}{ty}` that it is given"));
                 if ty.is("string") && *mode == Mode::Read {
                     d.fix(Fixer::Semantic, "write `cstr`, which any `string` passes as", vec![Edit::Replace(p.ty.at, "cstr".into())]);
                 }
                 diags.push(d);
+            } else if *mode == Mode::Move && self.class(ty) != Class::Linear {
+                let mut d = Diag::new("E0801", p.ty.at, format!("a `{ty}` may be used again after C had it, so `move` would say nothing"));
+                d.hint("leave the `move` out, or write `linear extern struct {}` for what has to be ended once");
+                diags.push(d);
+            } else if *mode == Mode::Move && sig.needs.iter().any(|n| n == "suspend") {
+                diags.push(Diag::new("E0803", p.ty.at, format!("`{}` waits for a thread, and may be called off before it has one. Then nobody would end this", sig.name)));
             }
         }
         if let Some(r) = h.ret.as_ref().filter(|_| !self.in_c(&sig.ret, Meets::Result)) {

@@ -47,6 +47,7 @@ extern "c" fn row_of(r: row) needs { ffi }
 // A name that a header has is that type, `thing` is what it is first used for, and `void *` takes any of them.
 extern "c" fn start() -> option[cptr[handle_of_c]] needs { ffi }
 extern "c" fn stop(h: cptr[handle_of_c]) needs { ffi }
+extern "c" fn sets(out: mut option[cptr[handle_of_c]]) needs { ffi }
 extern "c" fn look(h: cptr[handle_of_c]) needs { ffi }
 extern "c" fn other() -> cptr[thing] needs { ffi }
 extern "c" fn other_done(o: cptr[thing]) needs { ffi }

@@ -152,7 +152,8 @@ pub enum Kind {
     Plain,
     Copy,
     Linear,
-    Extern,
+    /// Laid out as in C. Of a `linear` one only C knows what is in it, and a pointer to it has to be used up.
+    Extern { linear: bool },
 }
 
 #[derive(Debug)]

@@ -1,0 +1,6 @@
+// E0406 a struct that holds one has to be used up too
+type stmt = linear extern struct {}
+extern "c" fn prepare() -> option[cptr[stmt]] needs { ffi }
+extern "c" fn step(s: cptr[stmt]) -> c_int needs { ffi }
+extern "c" fn finalize(s: move cptr[stmt]) -> c_int needs { ffi }
+type query = struct { of: cptr[stmt] }

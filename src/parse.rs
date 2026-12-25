@@ -255,7 +255,10 @@ impl Parser<'_> {
         let name = self.path().map(|p| Name { at: p.at, text: p.text() })?;
         let generics = self.generics()?;
         self.eat("=")?;
-        let kind = self.pick(&[("copy", Kind::Copy), ("linear", Kind::Linear), ("extern", Kind::Extern)]).unwrap_or(Kind::Plain);
+        let kind = match self.pick(&[("copy", Kind::Copy), ("linear", Kind::Linear), ("extern", Kind::Extern { linear: false })]) {
+            Some(Kind::Linear) if self.opt("extern") => Kind::Extern { linear: true },
+            kind => kind.unwrap_or(Kind::Plain),
+        };
         let shape = if self.opt("struct") {
             self.eat("{")?;
             Shape::Struct(self.list("}", |p| {

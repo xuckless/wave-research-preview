@@ -1,0 +1,4 @@
+// E0811 C takes the pointer, and not a place for one
+type handle_of_c = extern struct {}
+extern "c" fn stop(h: mut option[cptr[handle_of_c]]) needs { ffi }
+fn main() needs {} { }

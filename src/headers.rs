@@ -102,7 +102,7 @@ fn in_c(name: &str) -> &str {
 pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
     let items = || w.source.parts.iter().flat_map(|p| &p.file.items);
     let externs: Vec<(&Sig, &FnDef)> = items().filter_map(|i| if let ItemKind::ExternC(_, f) = &i.kind { Some((&*w.fns[&w.function_key(&f.head.name)], f)) } else { None }).collect();
-    let types: Vec<(String, &TypeDef)> = items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), t)) } else { None }).filter(|(_, t)| t.kind == Kind::Extern).collect();
+    let types: Vec<(String, &TypeDef)> = items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), t)) } else { None }).filter(|(_, t)| matches!(t.kind, Kind::Extern { .. })).collect();
     if externs.is_empty() && types.is_empty() {
         return Ok(Ok(HashMap::new()));
     }
@@ -368,6 +368,12 @@ impl Second<'_> {
         }
         if in_number(ty).is_some() {
             return self.number(h, ty, diag);
+        }
+        if name == "option" && mode == Mode::Mut {
+            // C puts a pointer there.
+            let place = self.name(&format!("*({h})0"), diag);
+            self.ask(format!("SAID(!CONST({h}));"), diag.clone());
+            return self.passed(&place, Mode::Read, ty, by, diag);
         }
         let ty = if name == "option" { &args[0] } else { ty };
         let Ty::Named(name, args) = ty else { return };

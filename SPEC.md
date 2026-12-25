@@ -956,6 +956,8 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `string` as `cstr`, a type that only a parameter of an `extern "c"` has | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
 | `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
 | `option[cptr[db]]`, also as a field of an `extern struct` | A pointer that may be null |
+| `cptr[stmt]`, where `type stmt = linear extern struct {}` | A pointer to something that has to be ended once, by a function that takes it by `move` |
+| `mut option[cptr[db]]` | `db **`, a place where C puts a pointer |
 
 - **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
   - A number has the kind, the size and the sign that it has in C, so an enum is the number that Clang takes for it. `c_char` alone is a `char`, since its sign depends on the target, and `i8` is a `signed char`. In a slice, a `u8` is any byte.
@@ -972,6 +974,23 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
   - On the other side stands a constant above zero, or something that grows with what C is given: a whole-number parameter, such a field of a struct, or the length of another slice that is itself measured. `+` and `*`, division by a constant, taking away a constant, `min`, `max` and `abs` keep that. Nothing else does, and no parameter is taken away: `n - m` asks for nothing when `n <= m`.
   - The comparison is a whole plain clause or a part of an `and`. One under `or`, `not` or `if` need not hold, and an `audit` does not run in a release.
   - This shows that a length is asked for, not that it is the right one. `i64(n) / 1000 <= len(p)` passes.
+- **What C makes has to be ended.** `type stmt = linear extern struct {}` makes `cptr[stmt]` linear, and with it all that holds one. So a statement that is not finalized, finalized twice or used afterwards is an error of `check`. Which function ends it is a claim of the binding, since no header says it:
+
+```lang
+type sqlite3 = linear extern struct {}
+type sqlite3_stmt = linear extern struct {}
+
+extern "c" fn sqlite3_open(path: cstr, out: mut option[cptr[sqlite3]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_step(s: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+extern "c" fn sqlite3_finalize(s: move option[cptr[sqlite3_stmt]]) -> c_int needs { ffi }
+```
+
+  - Every other function borrows it. `move` is for linear pointers alone, and a `linear extern struct` has no fields.
+  - **A function that ends it only sometimes** cannot be written this way. `sqlite3_close` refuses while statements are open, and then the connection is still there. Bind another function that always ends it, such as `sqlite3_close_v2`, or put a small C function around it that does.
+  - **A pointer that is only lent** as a result, such as the connection that `sqlite3_db_handle` finds for a statement, must not be ended. It gets a type of its own, `type lent_db = extern struct {}`, which a function that ends the other one does not take. How long it may be used, nobody checks.
+  - What a pointer needs to stay alive is not checked either: a statement may be used after its connection was closed.
+  - An extern that takes one by `move` may not need `suspend`. A task can be called off before the call begins, and then nobody would have ended it.
+- **A place for a pointer.** C gets the address of a `mut option[cptr[db]]`, and what it leaves there is `none` if it is null. If `db` is linear, the place must be `none` before the call. Otherwise the program stops, because the pointer in it would be lost. Many functions of C put something there although they fail, so look at the place and not only at the result.
 - **C integer sizes** differ between targets. Converting to or from `c_ulong` and the like therefore needs `ffi`. A clause may do it when its function needs `ffi`.
 - **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.
 - **Null is never hidden.** If C gives back null where the result is no `option`, the program stops. Text from C is not a `string`: it may be null, may not be UTF-8, and belongs to C.
@@ -1368,7 +1387,7 @@ The parser is recursive descent with two tokens of lookahead and no backtracking
 file     = { import | [ "pub" ] item }
 import   = "import" name { "." name }
 item     = type_def | const_def | iface | impl | fn_def | extern | test
-type_def = "type" name [ generics ] "=" [ "copy" | "linear" | "extern" ] ( struct | enum | "id" )
+type_def = "type" name [ generics ] "=" [ "copy" | "linear" [ "extern" ] | "extern" ] ( struct | enum | "id" )
            [ "derives" name { "," name } ] { "invariant" expr }
 struct   = "struct" "{" [ field { "," field } ] "}"
 field    = [ "pub" ] name ":" type

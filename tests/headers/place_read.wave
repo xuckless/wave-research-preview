@@ -1,0 +1,4 @@
+// E0811 C only looks at the pointers
+type handle_of_c = extern struct {}
+extern "c" fn only_looks(places: mut option[cptr[handle_of_c]]) needs { ffi }
+fn main() needs {} { }

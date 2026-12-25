@@ -1,0 +1,57 @@
+// What C makes is used up once: `check` sees to it.
+type shelf = linear extern struct {}
+type book = linear extern struct {}
+// The same shelf, where C only lends it.
+type its_shelf = extern struct {}
+
+extern "c" fn shelf_new() -> option[cptr[shelf]] needs { ffi }
+extern "c" fn shelf_free(s: move option[cptr[shelf]]) needs { ffi }
+extern "c" fn book_new(on: cptr[shelf], name: cstr) -> option[cptr[book]] needs { ffi }
+extern "c" fn book_free(b: move cptr[book]) -> c_int needs { ffi }
+extern "c" fn book_length(b: cptr[book]) -> c_int needs { ffi }
+extern "c" fn book_shelf(b: cptr[book]) -> cptr[its_shelf] needs { ffi }
+extern "c" fn shelf_open(fails_: c_int, out: mut option[cptr[shelf]]) -> c_int needs { ffi }
+extern "c" fn still_there() -> c_int needs { ffi }
+
+type open_err = enum { no_shelf, no_book }
+
+fn length(on: cptr[shelf], name: string) -> i64 fails open_err needs { ffi } {
+    match book_new(on, name) {
+        some(b) => {
+            defer { _ = book_free(move b) }
+            _ = book_shelf(b)
+            i64(book_length(b))
+        },
+        none => { fail no_book },
+    }
+}
+
+fn both(a: string, b: string) -> i64 fails open_err needs { ffi } {
+    match shelf_new() {
+        some(s) => {
+            defer { shelf_free(some(move s)) }
+            try length(s, a) + try length(s, b)
+        },
+        none => { fail no_shelf },
+    }
+}
+
+fn main() -> i64 needs { ffi } {
+    let good = both("one", "three") catch _ { return 1 }
+    if good != 8 { return 2 }
+    let bad = both("one", "") catch _ { -1 }
+    if bad != -1 { return 3 }
+    shelf_free(none)
+    // It gives one back although it fails, or none.
+    for how in 0..3 {
+        var opened: option[cptr[shelf]] = none
+        let went = shelf_open(c_int(how), mut opened)
+        let is_there = match opened {
+            some(_) => true,
+            none => false,
+        }
+        shelf_free(move opened)
+        if i64(went) != how or is_there == (how == 2) { return 4 }
+    }
+    i64(still_there())
+}

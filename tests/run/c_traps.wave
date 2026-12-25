@@ -1,5 +1,6 @@
 // Each argument is a call of C that stops the program.
 type text = extern struct {}
+type block = linear extern struct {}
 type div_t = extern struct { quot: c_int, rem: c_int }
     invariant quot >= 0
 
@@ -11,6 +12,8 @@ extern "c" fn memcmp(a: slice[u8], b: slice[u8], n: c_ulong) -> c_int needs { ff
     requires i64(n) <= len(a) and i64(n) <= len(b)
 extern "c" fn labs(n: c_long) -> c_long needs { ffi }
     ensures result < 10
+extern "c" fn posix_memalign(at: mut option[cptr[block]], to: c_ulong, n: c_ulong) -> c_int needs { ffi }
+extern "c" fn free(at: move option[cptr[block]]) needs { ffi }
 
 fn main(args: vec[string]) needs { ffi, alloc } {
     let name = copy args[1]
@@ -20,6 +23,12 @@ fn main(args: vec[string]) needs { ffi, alloc } {
     if name == "text by pointer" { _ = measure("\u{0}") }
     if name == "null" { _ = strstr("ab", name) }
     if name == "length" { _ = memcmp(bytes("ab"), bytes("a"), 2) }
+    if name == "over" {
+        var at: option[cptr[block]] = none
+        _ = posix_memalign(mut at, 16, 64)
+        _ = posix_memalign(mut at, 16, 64)
+        free(move at)
+    }
     if name == "result" { _ = labs(-10) }
     if name == "requires" { _ = memset(mut p, 0, 9) }
     if name == "invariant" { _ = memset(mut p, 255, 8) }

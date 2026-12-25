@@ -71,6 +71,9 @@ char *letters_of(handle_of_c *h);
 void give_back(void *p);
 int *number_of(handle_of_c *h);
 
+void puts_letters(char **out);
+void sets(handle_of_c **out);
+void only_looks(handle_of_c *const *all);
 int any_number(const char *format, ...);
 int old_style();
 __attribute__((preserve_most)) int called_oddly(int n);

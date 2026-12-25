@@ -1,0 +1,4 @@
+[c]
+library = "owned"
+headers = ["owned.h"]
+sources = ["owned.c"]

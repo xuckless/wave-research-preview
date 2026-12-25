@@ -1706,11 +1706,20 @@ impl<'a> Emit<'a> {
         let (mut types, mut args) = (vec![], vec![]);
         for (i, (mode, ty)) in sig.params.iter().enumerate() {
             let v = self.bodies[0].vars[&i].clone();
+            // A pointer that has to be used up is lent as a reference to it, and C gets the pointer itself.
+            let place = if *mode != Mode::Move && self.by_pointer(ty, *mode == Mode::Mut) { format!("(*{v})") } else { v.clone() };
             let pointer = |c: String| if *mode == Mode::Mut { format!("{c} *") } else { format!("const {c} *") };
             let (c, arg) = match ty {
                 Ty::Named(n, of) if n == "slice" => (pointer(self.c(&of[0])), format!("{v}.data")),
                 Ty::Named(n, _) if n == "cstr" => (pointer("char".into()), format!("(const char *){v}.data")),
-                Ty::Named(n, of) if n == "option" => (self.c(&of[0]), format!("{v}.as.v1._0")),
+                Ty::Named(n, _) if n == "cptr" => (self.c(ty), place),
+                Ty::Named(n, of) if n == "option" && *mode == Mode::Mut => {
+                    if self.w.class(ty) == Class::Linear {
+                        self.line(format!("if (UNLIKELY({place}.as.v1._0)) wave_trap({}, \"`%s` would put another pointer over a `%s` that nobody ended\", {}, {});", self.at(f.at), quoted(&f.name), quoted(&of[0].to_string())));
+                    }
+                    (format!("{} *", self.c(&of[0])), format!("&{place}.as.v1._0"))
+                }
+                Ty::Named(n, of) if n == "option" => (self.c(&of[0]), format!("{place}.as.v1._0")),
                 _ if self.by_pointer(ty, *mode == Mode::Mut) => (pointer(self.c(ty)), v),
                 _ => (self.c(ty), v),
             };

@@ -424,7 +424,7 @@ fn exprs<'a>(w: &World, p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local]
 fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
     let mut out: Vec<Site> = clauses(w, p, f).into_iter().map(|c| Site { trap: "contract", at: c.0.at }).collect();
     // C may give back null where the signature says that it does not.
-    out.extend((f.sig.kind == FnKind::C && f.sig.ret.is("cptr")).then_some(Site { trap: "contract", at: f.at }));
+    out.extend((f.sig.kind == FnKind::C && (f.sig.ret.is("cptr") || f.sig.params.iter().any(|p| p.1 == Mode::Mut && p.2.is("option") && w.class(&p.2) == Class::Linear))).then_some(Site { trap: "contract", at: f.at }));
     let all: Vec<&Ex> = exprs(w, p, f).into_iter().map(|x| x.0).collect();
     // `with x = p[h] else { … }` asks first.
     let asked: Vec<&Ex> = all.iter().filter_map(|x| match &x.kind {

@@ -1,0 +1,8 @@
+// E0402 the pointer that C gave back would be lost
+type stmt = linear extern struct {}
+extern "c" fn prepare() -> option[cptr[stmt]] needs { ffi }
+extern "c" fn step(s: cptr[stmt]) -> c_int needs { ffi }
+extern "c" fn finalize(s: move cptr[stmt]) -> c_int needs { ffi }
+fn main() needs { ffi } {
+    _ = prepare()
+}

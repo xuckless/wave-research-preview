@@ -1,0 +1,4 @@
+// E0801 what is not linear can still be used after C had it
+type db = extern struct {}
+extern "c" fn db_close(d: move cptr[db]) needs { ffi }
+fn main() needs {} { }

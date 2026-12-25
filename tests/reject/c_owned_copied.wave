@@ -1,0 +1,10 @@
+// E0204 of what is ended once there is no second one
+type stmt = linear extern struct {}
+extern "c" fn prepare() -> option[cptr[stmt]] needs { ffi }
+extern "c" fn step(s: cptr[stmt]) -> c_int needs { ffi }
+extern "c" fn finalize(s: move cptr[stmt]) -> c_int needs { ffi }
+fn whole(s: move cptr[stmt]) needs { ffi } {
+    let t = copy s
+    _ = finalize(move s)
+    _ = finalize(move t)
+}

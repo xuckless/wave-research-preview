@@ -45,7 +45,7 @@ fn all<'f>(file: &'f File) -> impl Iterator<Item = &'f FnDef> {
 /// The types of the program that some export of the file gives in a `box`, each once. C keeps those as pointers and knows nothing else.
 pub fn objects(w: &World, file: &File) -> Vec<Ty> {
     // A number needs no box.
-    let own = |ty: &Ty| matches!(ty, Ty::Named(n, _) if w.home(n).is_some() && error(w, n).is_none() && w.types.get(n).is_some_and(|t| t.generics.is_empty() && t.kind != Kind::Extern && !matches!(t.shape, ShapeTy::Id)));
+    let own = |ty: &Ty| matches!(ty, Ty::Named(n, _) if w.home(n).is_some() && error(w, n).is_none() && w.types.get(n).is_some_and(|t| t.generics.is_empty() && !matches!(t.kind, Kind::Extern { .. }) && !matches!(t.shape, ShapeTy::Id)));
     let mut found: Vec<Ty> = Vec::new();
     for f in all(file) {
         match &w.fns[&w.function_key(&f.head.name)].ret {

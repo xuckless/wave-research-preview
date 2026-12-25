@@ -177,7 +177,10 @@ pub fn check(w: &World, p: &Program) -> Vec<Diag> {
     let guarded = &guarded(p);
     for f in &p.fns {
         let mut walk = Walk { changes: f.changes.as_deref(), ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) };
-        walk.body(&f.body);
+        // C ends what it was given by `move`.
+        if f.sig.kind != FnKind::C {
+            walk.body(&f.body);
+        }
         if f.public && f.changes.is_none() {
             walk.unsaid(f);
         }

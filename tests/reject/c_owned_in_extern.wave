@@ -1,0 +1,4 @@
+// E0801 C may change the field at any time
+type db = linear extern struct {}
+type shelf = extern struct { first: option[cptr[db]] }
+fn main() needs {} { }

@@ -1,0 +1,4 @@
+// E0803 a task that is called off before the call begins would end nothing
+type db = linear extern struct {}
+extern "c" fn db_close(d: move cptr[db]) needs { suspend, ffi }
+fn main() needs {} { }
