@@ -1,0 +1,2 @@
+pub extern "c" fn write(to: c_int, data: slice[u8], n: c_ulong) -> c_long needs { ffi }
+    requires i64(n) <= len(data)

@@ -1,0 +1,6 @@
+// E0813 one of them says that the call waits, and the other would stall a task
+import clock_c
+
+extern "c" fn usleep(micros: c_uint) -> c_int needs { ffi }
+
+fn nap() -> bool needs { ffi } { usleep(10) == 0 }

@@ -1,0 +1,4 @@
+// E0812 a function of an imported file that no header has
+import geo.points
+
+fn main() needs { ffi } { _ = far(points.spot(x: 1, y: 2)) }

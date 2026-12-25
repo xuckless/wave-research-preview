@@ -1,0 +1,5 @@
+pub type spot = extern struct { pub x: i64, pub y: i32 }
+
+extern "c" fn spot_far(at: spot) -> i64 needs { ffi }
+
+pub fn far(at: spot) -> i64 needs { ffi } { spot_far(at) }

@@ -1,0 +1,4 @@
+# Only that of the folder which holds the root is read, so nothing says that this is wrong.
+[c]
+library = "nowhere"
+headers = ["nowhere.h"]

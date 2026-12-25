@@ -3,6 +3,7 @@
 use crate::ast::*;
 use crate::diag::{Class as Fixer, Diag, Edit, distance};
 use crate::export;
+use crate::headers;
 use crate::source::{Source, apart, short, whole};
 use std::collections::HashMap;
 use std::ffi;
@@ -461,6 +462,7 @@ pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
     let objects: Vec<_> = files.iter().map(|f| export::objects(&w, f)).collect();
     // One that is imported may be a library of its own, so its exports have to be right there.
     diags.extend(files.iter().zip(&objects).flat_map(|(f, objects)| export::check(&w, f, objects)));
+    diags.extend(headers::differing(&w));
     w.objects = objects.into_iter().next().unwrap_or_default();
     (w, diags)
 }

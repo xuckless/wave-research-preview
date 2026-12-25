@@ -1,0 +1,4 @@
+[c]
+library = "spots"
+headers = ["spots.h"]
+sources = ["spots.c"]

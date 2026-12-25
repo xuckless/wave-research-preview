@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
 FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs"]
 # What is wrong here shows with one of these, and with nothing else.
-BUILT = {"settings.rs": "settings", "native.rs": "settings", "headers.rs": "headers settings"}
+BUILT = {"settings.rs": "settings", "native.rs": "settings", "headers.rs": "checked headers settings"}
 REPORTERS = "say|bad|leak|outlives|ask|count|put"
 # Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
@@ -91,7 +91,7 @@ def main():
     checked = [(["check", p], code) for p, code in programs if code not in SKIP_CODES]
     tomls = [(p, p.read_text(errors="replace").split()[1]) for p in sorted((ROOT / "tests" / "settings").glob("*.toml"))]
     settings = [(["build", beside(p), "-o", COPY / "settings" / p.stem / "main"], code) for p, code in tomls if code not in SKIP_CODES]
-    externs = [(p, p.read_text().split()[1]) for p in sorted((ROOT / "tests" / "headers").glob("*.wave"))]
+    externs = [(p, p.read_text().split()[1]) for p in roots(ROOT / "tests" / "headers")]
     headers = [(["build", p, "-o", COPY / "header.c"], code) for p, code in externs if code not in SKIP_CODES]
     programs = {"checked": checked, "settings": settings, "headers": headers}
 

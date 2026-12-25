@@ -17,7 +17,7 @@ fn code(path: &Path) -> String {
 
 /// The codes that a program shows only when it is built.
 pub fn codes() -> Vec<String> {
-    [listed("tests/settings", "toml"), listed("tests/headers", "wave")].concat().iter().map(|p| code(p)).collect()
+    [listed("tests/settings", "toml"), programs("tests/headers")].concat().iter().map(|p| code(p)).collect()
 }
 
 /// Builds a program that does nothing beside `toml`, with an extern so that its headers are read, and beside `lib` with C files that are fine and others that are not.
@@ -55,15 +55,20 @@ fn wrong_settings_are_refused_with_their_code() {
 /// The code is that of the first thing said, or `nothing`. Only what C knows is asked for here, so nothing is linked.
 #[test]
 fn every_extern_is_compared_with_its_header() {
-    all_of(&listed("tests/headers", "wave"), |p| {
+    all_of(&programs("tests/headers"), |p| {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("header-{}.c", p.file_stem().unwrap().to_str().unwrap()));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(p).arg("-o").arg(out));
         let want = code(p);
-        let right = if want == "nothing" { ok && text.is_empty() } else { !ok && text.lines().next().is_some_and(|l| l.contains(&format!(": {want} "))) };
+        // In a program of several files it is the imported one that is wrong.
+        let file = if several(p) { "geo/points.wave:" } else { "" };
+        // Where the name is wrong, nothing else is said of the function.
+        let of_name = p.file_stem().unwrap().to_str().unwrap().starts_with("name_");
+        let findings = text.lines().filter(|l| !l.starts_with(' ')).collect::<Vec<_>>();
+        let right = if want == "nothing" { ok && text.is_empty() } else { !ok && findings[0].contains(&format!(": {want} ")) && findings[0].contains(file) && (findings.len() == 1 || !of_name) };
         (!right).then(|| format!("{}: wanted {want}, got: {text}", p.display()))
     });
-    for fine in ["E0811", "E0812"] {
-        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("header-{fine}.c"));
+    for fine in ["E0811", "E0812", "E0813/E0813"] {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("header-{}.c", &fine[..5]));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["build"]).arg(wave(&format!("tests/explain/{fine}"))).arg("--tests").arg("-o").arg(out));
         assert!(ok, "{fine}: {text}");
     }
@@ -86,7 +91,7 @@ fn settings_are_read_by_every_command() {
 /// passed.
 #[test]
 fn real_c_finds_what_it_expects() {
-    all_of(&["absent", "layout", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
+    all_of(&["absent", "layout", "modules", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", how.len()));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("tests/c/{name}/{name}"))).arg("-o").arg(&out).args(*how));
         if !ok {

@@ -1,0 +1,4 @@
+// E0811 what an imported file says is compared as well
+import geo.points
+
+fn main() needs { ffi } { _ = far(points.spot(x: 1, y: 2)) }

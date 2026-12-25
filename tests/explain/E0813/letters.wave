@@ -1,0 +1,3 @@
+pub type text = extern struct {}
+
+pub extern "c" fn atol(s: cptr[text]) -> c_long needs { ffi }

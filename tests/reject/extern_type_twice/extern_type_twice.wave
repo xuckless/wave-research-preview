@@ -1,0 +1,6 @@
+// E0813 a file is closed in one of them, and may be lost in the other
+import files
+
+type stream = extern struct {}
+
+fn same(at: cptr[stream]) -> cptr[stream] needs {} { at }

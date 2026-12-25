@@ -1,0 +1,1 @@
+pub extern "c" fn usleep(micros: c_uint) -> c_int needs { suspend, ffi }

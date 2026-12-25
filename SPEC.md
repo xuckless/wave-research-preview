@@ -969,7 +969,11 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
   - A result has to be declared, even if nobody needs it. It may say that something failed, or have to be freed.
   - A constant of a `c_` type whose name is a number in the headers is that number.
   - A function that is only a macro, `static`, variadic, declared as `f()`, or called in a way of its own is refused, and so is one that takes or gives a struct by value. So are unions, fields of a few bits, and arrays without a length. A small C file in `sources` can stand in between for each of them.
+  - An `extern struct` that only exports pass on is the program's own. It stands in the header that `--lib` writes, and is not looked for in any other.
   - A wrong length, a wrong pointer and a wrong idea of who frees something are not seen. No header says these.
+- **In a program of several files** each file may declare C, and all of it is compared with the same headers: those that the `wave.toml` in the folder of the root lists. A difference is shown in the file that it is in.
+  - C knows no modules. `points.spot` is the `spot` of C, and `points.spot_far` is its `spot_far`. A binding is therefore best one file with everything `pub`, which others import.
+  - Two files that declare the same function have to use the same words for it, but for the modules in front of types. Types that stand for the same name in C are `linear` in all files or in none. Anything else is `E0813`, also in `check`, because no header would show which one is right about what waits, what ends something and which lengths are needed.
 - **Lengths must be stated.** An extern that takes a slice needs a `requires` that asks for length, such as `len(fds) >= 2` for `pipe`. Without one it is an error. Naming the length is not enough:
   - `len(p)` stands alone on the side of `>=`, `>` or `==` that must be larger, or in a conversion such as `c_ulong(len(p))`.
   - On the other side stands a constant above zero, or something that grows with what C is given: a whole-number parameter, such a field of a struct, an item or the length of another slice that is itself measured. So `i64(n[0]) <= len(to)` and `len(n) >= 1` measure the buffer of a function that takes its size through a pointer. `+` and `*`, division by a constant, taking away a constant, `min`, `max` and `abs` keep that. Nothing else does, and no parameter is taken away: `n - m` asks for nothing when `n <= m`.
@@ -1308,7 +1312,7 @@ A package brings in a C library in one of three ways:
 | Prebuilt, not built yet | One file and content hash per target | Only a binary is available |
 | System | `system = true` | The operating system must supply it. The build then depends on that machine, and reports say so |
 
-- **What `[c]` says.** `library` and `headers` have to be there, and either `sources` or `system = true`. With both, the files are linked with a library of the system, which is how a small C file stands between a program and SQLite. The file of settings is that in the folder of the program. Nothing in it is passed over: what `wave` does not know is `E0810`.
+- **What `[c]` says.** `library` and `headers` have to be there, and either `sources` or `system = true`. With both, the files are linked with a library of the system, which is how a small C file stands between a program and SQLite. The file of settings is that in the folder of the root, and one beside an imported file is not read. Nothing in it is passed over: what `wave` does not know is `E0810`.
 - **Paths** start at the folder of `wave.toml` and stay below it, links included, and so does what a C file includes. One `*` may stand in the name of a file in `sources`. A header is looked for in the folder. If it is not there and `system = true`, it is the system's.
 - **No options for Clang.** A library that wants a `-D` gets a small C file or header that defines it. `system = true` finds only what Clang finds by itself: no `pkg-config` is asked, and no framework of macOS can be named yet.
 - A `[c]` section needs `ffi` in the package's ceiling.

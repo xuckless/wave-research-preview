@@ -1,0 +1,6 @@
+import letters
+
+// The same words, though `letters` stands in front of the type here.
+extern "c" fn atol(s: cptr[letters.text]) -> c_long needs { ffi }
+
+fn number(s: cptr[letters.text]) -> c_long needs { ffi } { atol(s) }

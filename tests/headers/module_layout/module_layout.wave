@@ -1,0 +1,4 @@
+// E0811 a type of an imported file has the layout that C knows
+import geo.points
+
+fn main() needs { ffi } { _ = far(points.spot(x: 1, y: 2)) }

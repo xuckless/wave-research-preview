@@ -1,0 +1,19 @@
+// The C of an imported file is that of the `wave.toml` beside this one. What both files declare is one function, and C knows
+// nothing of the module in front of a type.
+import geo.points
+
+type spot = extern struct { x: i64, y: i64 }
+
+extern "c" fn spot_far(at: points.spot) -> i64 needs { ffi }
+extern "c" fn spot_sum(at: spot) -> i64 needs { ffi }
+extern "c" fn spot_flip(at: mut spot) needs { ffi }
+
+fn main() -> i64 needs { ffi } {
+    var here = spot(x: 1, y: 2)
+    let there = points.spot(x: 30, y: 40)
+    spot_flip(mut here)
+    if here.x != 2 or spot_sum(here) != 3 { return 1 }
+    if spot_far(there) != 70 or far(there) != 70 { return 2 }
+    if points.spot_most != 100 { return 3 }
+    0
+}

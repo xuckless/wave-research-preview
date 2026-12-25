@@ -4,17 +4,17 @@
 //! The second time it is given one question a line, made of those types, and each line it refuses is a difference. So no
 //! rule of C is known here a second time.
 
-use crate::ast::{FnDef, ItemKind, Kind, Mode, Span, TypeDef};
+use crate::ast::{FnDef, FnKind, ItemKind, Kind, Mode, Span, TypeDef};
 use crate::diag::{Class, Diag, Edit};
 use crate::hir::{Callee, Ex, ExKind, Program};
 use crate::interp::{Files, Interp, Value};
 use crate::json::Json;
 use crate::native;
-use crate::lex::KEYWORDS;
+use crate::lex::{KEYWORDS, Tok};
 use crate::settings::C;
-use crate::source::apart;
+use crate::source::{Part, apart};
 use crate::types::{Sig, Ty, World, varies};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
 
 /// What a program can count on where its C library is that of the system: C11 and POSIX. A name that comes with another
@@ -98,12 +98,56 @@ fn in_c(name: &str) -> &str {
     name.strip_suffix('_').filter(|n| KEYWORDS.contains(n) || crate::types::is_builtin(n)).unwrap_or(name)
 }
 
+/// Where two files declare the same function or type of C and say different things of it. Most of it no header says, such as
+/// which function ends something, so each would be right by itself.
+pub fn differing(w: &World) -> Vec<Diag> {
+    let mut diags = Vec::new();
+    let mut seen: HashMap<(bool, &str), (Vec<&str>, Span)> = HashMap::new();
+    for part in &w.source.parts {
+        for item in &part.file.items {
+            let (is_type, name, said) = match &item.kind {
+                ItemKind::ExternC(_, f) => (false, &f.head.name, words(w, part, f.at)),
+                ItemKind::Type(t) if let Kind::Extern { linear } = t.kind => (true, &t.name, if linear { vec!["linear"] } else { vec![] }),
+                _ => continue,
+            };
+            let Some((first, at)) = seen.get(&(is_type, in_c(&name.text))) else {
+                seen.insert((is_type, in_c(&name.text)), (said, name.at));
+                continue;
+            };
+            if *first != said {
+                let why = if is_type { "only one of them is `linear`, so only there it has to be ended" } else { "the two have to be the same word for word, but for the modules in front of types" };
+                let mut d = Diag::new("E0813", name.at, format!("`{}` of C is declared in another file too, and {why}", in_c(&name.text)));
+                d.because.push((*at, "the other declaration".into()));
+                d.hint("declare it in one file with `pub`, and import that one");
+                diags.push(d);
+            }
+        }
+    }
+    diags
+}
+
+/// What stands there, without comments, ends of lines, and modules in front of names.
+fn words<'a>(w: &'a World, part: &Part, at: Span) -> Vec<&'a str> {
+    let toks: Vec<_> = part.toks.iter().filter(|t| (at.start..at.end).contains(&t.at.start) && t.tok != Tok::Newline).collect();
+    let text = |i: usize| toks.get(i).map_or("", |t| &w.source.text[t.at.start..t.at.end]);
+    let in_front = |i: usize| part.names.contains_key(text(i)) && text(i + 1) == ".";
+    (0..toks.len()).filter(|i| !in_front(*i) && !(*i > 0 && in_front(i - 1))).map(text).collect()
+}
+
 /// Compares every extern, every extern struct and every constant with a number of C. Gives what the linker calls each
 /// function.
 pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
     let items = || w.source.parts.iter().flat_map(|p| &p.file.items);
     let externs: Vec<(&Sig, &FnDef)> = items().filter_map(|i| if let ItemKind::ExternC(_, f) = &i.kind { Some((&*w.fns[&w.function_key(&f.head.name)], f)) } else { None }).collect();
-    let types: Vec<(String, &TypeDef)> = items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), t)) } else { None }).filter(|(_, t)| matches!(t.kind, Kind::Extern { .. })).collect();
+    let reached = |kind: FnKind| -> HashSet<String> {
+        let sigs = w.fns.values().filter(|sig| sig.kind == kind);
+        sigs.flat_map(|sig| sig.params.iter().map(|p| &p.2).chain([&sig.ret])).flat_map(|ty| w.inside(ty)).collect()
+    };
+    // One that only exports pass on is ours, and stands in the header of the library that is made here.
+    let (theirs, ours) = (reached(FnKind::C), reached(FnKind::Extern));
+    let known_there = |name: &String| theirs.contains(name) || !ours.contains(name);
+    let types: Vec<(String, &TypeDef)> = items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), t)) } else { None })
+        .filter(|(name, t)| matches!(t.kind, Kind::Extern { .. }) && known_there(name)).collect();
     if externs.is_empty() && types.is_empty() {
         return Ok(Ok(HashMap::new()));
     }
