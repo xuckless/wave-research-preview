@@ -1,0 +1,3 @@
+// E0811 a `float` and a `double` have other bits
+extern "c" fn single(f: f64) -> f32 needs { ffi }
+fn main() needs {} { }

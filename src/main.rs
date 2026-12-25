@@ -14,6 +14,7 @@ mod facts;
 mod flow;
 mod format;
 mod growth;
+mod headers;
 mod hir;
 mod interp;
 mod json;
@@ -135,7 +136,7 @@ fn command() -> ExitCode {
     } else if checked.is_none() || matches!(todo, Todo::Check(_)) {
         diags.iter().for_each(|d| report::people(&source, d));
     }
-    let Some((world, program)) = checked else { return ExitCode::FAILURE };
+    let Some((world, mut program)) = checked else { return ExitCode::FAILURE };
     if matches!(todo, Todo::Check(_)) {
         return ExitCode::SUCCESS;
     }
@@ -145,6 +146,15 @@ fn command() -> ExitCode {
         return ExitCode::from(2);
     }
     if let Todo::Build(build) = todo {
+        match headers::compare(&world, &program, c.as_ref()) {
+            Ok(Ok(symbols)) => program.symbols = symbols,
+            Ok(Err(headers::Wrong::Program(diags))) => {
+                diags.iter().for_each(|d| report::people(&source, d));
+                return ExitCode::FAILURE;
+            }
+            Ok(Err(headers::Wrong::Settings(d))) => return unsettled(c.unwrap().refused(d), false),
+            Err(e) => return written(Err(e), "clang"),
+        }
         return build.compile(&world, &program, path, c.as_ref());
     }
     // The program's own name comes first, as everywhere.

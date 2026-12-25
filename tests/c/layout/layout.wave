@@ -1,28 +1,37 @@
 // `layout.c` holds the same structs, and says whether what it was given lies where a C compiler put it.
 type inner = extern struct { a: u8, b: i16 }
+type words = extern struct {}
 type mixed = extern struct {
-    a: i8, b: f64, c: u16, d: c_long, e: bool, f: f32, g: array[u8, 3], h: inner, i: array[inner, 2], j: c_char, k: c_uint, l: u64,
+    a: i8, b: f64, c: u16, d: c_long, e: bool, f: f32, g: array[u8, 3], h: inner, i: array[inner, 2], j: c_char, k: c_uint, l: u64, m: option[cptr[words]],
 }
 
 extern "c" fn reads(m: mixed) -> bool needs { ffi }
 extern "c" fn rewrite(m: mut mixed) needs { ffi }
 extern "c" fn adds_up(ms: slice[inner], n: c_int) -> c_long needs { ffi }
     requires i64(n) <= len(ms)
+extern "c" fn type_(n: c_int) -> c_int needs { ffi }
+extern "c" fn renamed(n: c_int) -> c_int needs { ffi }
 extern "c" fn doubles(ms: mut slice[inner], n: c_int) needs { ffi }
     requires i64(n) <= len(ms)
 
 fn main() -> i64 needs { ffi } {
     var m = mixed(
         a: -1, b: 2.5, c: 3, d: -4, e: true, f: 0.5, g: [7, 8, 9], h: inner(a: 10, b: -11),
-        i: [inner(a: 12, b: 13), inner(a: 14, b: 15)], j: 16, k: 17, l: 18,
+        i: [inner(a: 12, b: 13), inner(a: 14, b: 15)], j: 16, k: 17, l: 18, m: none,
     )
     if not reads(m) { return 1 }
     rewrite(mut m)
     if m.a != -2 or m.b != 5.0 or m.c != 6 or m.d != -8 or m.e or m.f != 1.0 or m.g != [14, 16, 18] { return 2 }
     if m.h.a != 20 or m.h.b != -22 or m.i[1].a != 28 or m.i[1].b != 30 or m.j != 32 or m.k != 34 or m.l != 36 { return 3 }
+    match m.m {
+        some(_) => { },
+        none => { return 6 },
+    }
+    if reads(m) { return 7 }
     var several = [inner(a: 1, b: 100), inner(a: 2, b: 200), inner(a: 3, b: 300)]
     if adds_up(several, 3) != 606 { return 4 }
     doubles(mut several[1..3], 2)
     if several[0].b != 100 or several[2].a != 6 or several[2].b != 600 { return 5 }
+    if type_(1) != 2 or renamed(1) != 3 { return 8 }
     0
 }

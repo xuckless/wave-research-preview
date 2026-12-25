@@ -1,0 +1,3 @@
+// E0811 a whole number is passed in another register than a fraction
+extern "c" fn labs(x: f64) -> c_long needs { ffi }
+fn main() needs {} { }

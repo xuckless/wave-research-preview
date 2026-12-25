@@ -1,0 +1,4 @@
+// E0811 the headers have a type of this name, and this is another
+type handle_of_c = extern struct {}
+extern "c" fn other() -> cptr[handle_of_c] needs { ffi }
+fn main() needs {} { }

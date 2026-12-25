@@ -1,0 +1,3 @@
+// E0811 another way to call passes things elsewhere
+extern "c" fn called_oddly(n: c_int) -> c_int needs { ffi }
+fn main() needs {} { }

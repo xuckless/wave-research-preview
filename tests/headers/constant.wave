@@ -1,0 +1,4 @@
+// E0811 the number that a header gives to this name is another
+const LIMIT: c_int = 101
+extern "c" fn nothing() needs { ffi }
+fn main() needs {} { }

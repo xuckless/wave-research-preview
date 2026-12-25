@@ -1,0 +1,5 @@
+type div_t = extern struct { quot: c_int, rem: c_int }
+extern "c" fn labs(x: c_long) -> c_long needs { ffi }
+extern "c" fn memset(to: mut div_t, byte: c_int, n: c_ulong) -> cptr[anything] needs { ffi }
+    requires n <= 8
+type anything = extern struct {}

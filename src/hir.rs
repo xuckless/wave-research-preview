@@ -3,6 +3,7 @@
 use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::source::apart;
 use crate::types::{Sig, Ty, World};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +213,8 @@ pub struct Program {
     pub io: bool,
     /// Whether it calls anything of `proc`.
     pub proc: bool,
+    /// How the C that is written names each C function for the linker, which may know it by another name than its header.
+    pub symbols: HashMap<String, String>,
 }
 
 impl Pat {

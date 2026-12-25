@@ -2,22 +2,24 @@
 // program runs.
 import term
 
-type calendar = extern struct {
-    second: c_int, minute: c_int, hour: c_int, day: c_int, month: c_int, year: c_int, weekday: c_int, yearday: c_int, summer: c_int,
-    offset: c_long,
-    // A pointer to the name of the zone, which only C looks at.
-    zone: c_ulong,
+// The names of C, which a build compares with its headers.
+type tm = extern struct {
+    tm_sec: c_int, tm_min: c_int, tm_hour: c_int, tm_mday: c_int, tm_mon: c_int, tm_year: c_int, tm_wday: c_int, tm_yday: c_int, tm_isdst: c_int,
+    tm_gmtoff: c_long, tm_zone: option[cptr[zone]],
 }
-type time = extern struct { seconds: c_long }
+type zone = extern struct {}
 type moment = extern struct {}
 
-extern "c" fn gmtime_r(at: time, to: mut calendar) -> option[cptr[moment]] needs { ffi }
-extern "c" fn strftime(to: mut slice[u8], size: c_ulong, format: cstr, at: calendar) -> c_ulong needs { ffi }
+extern "c" fn gmtime_r(at: slice[c_long], to: mut tm) -> option[cptr[moment]] needs { ffi }
+    requires len(at) >= 1
+extern "c" fn strftime(to: mut slice[u8], size: c_ulong, format: cstr, at: tm) -> c_ulong needs { ffi }
     requires i64(size) <= len(to)
 
 fn written(seconds: i64, format: string) -> option[string] needs { ffi, alloc } {
-    var at = calendar(second: 0, minute: 0, hour: 0, day: 1, month: 0, year: 70, weekday: 4, yearday: 0, summer: 0, offset: 0, zone: 0)
-    match gmtime_r(time(seconds: c_long(seconds)), mut at) {
+    var at = tm(
+        tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 1, tm_mon: 0, tm_year: 70, tm_wday: 4, tm_yday: 0, tm_isdst: 0, tm_gmtoff: 0, tm_zone: none,
+    )
+    match gmtime_r([c_long(seconds)], mut at) {
         some(_) => { },
         none => { return none },
     }

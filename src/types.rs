@@ -649,7 +649,7 @@ impl World {
     fn declare(&mut self, files: &[&File], diags: &mut Vec<Diag>) {
         let defs: Vec<&TypeDef> = files.iter().flat_map(|f| types_of(f)).collect();
         // The library is declared first, so what is there already is its own.
-        for t in defs.iter().filter(|t| BUILTIN.iter().any(|b| b.0 == t.name.text) || self.types.contains_key(&t.name.text)) {
+        for t in defs.iter().filter(|t| is_builtin(&t.name.text) || self.types.contains_key(&t.name.text)) {
             let name = &t.name.text;
             let whose = match self.module_of(name) {
                 Some(module) => format!("the library's module `{module}`"),
@@ -1433,6 +1433,11 @@ pub const INTS: &[(&str, i128, i128)] = &[
 /// Whether this is a number whose size is up to the target's C.
 pub fn varies(ty: &Ty) -> bool {
     int_range(ty).is_some() && matches!(ty, Ty::Named(n, _) if n.starts_with("c_"))
+}
+
+/// Whether `name` is a type of the language or the library.
+pub fn is_builtin(name: &str) -> bool {
+    BUILTIN.iter().any(|b| b.0 == name)
 }
 
 /// How many bits a range of whole numbers takes.

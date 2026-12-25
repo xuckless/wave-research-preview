@@ -1,0 +1,4 @@
+// E0811 what C may change is `mut`
+extern "c" fn fills(p: slice[c_int], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+fn main() needs {} { }

@@ -1,0 +1,3 @@
+// E0811 the same bytes mean something else
+type pair = extern struct { a: i32, b: f64 }
+fn main() needs {} { }

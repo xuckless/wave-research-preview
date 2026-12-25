@@ -1,0 +1,5 @@
+// E0811 a name that no header has stands for one type
+type thing = extern struct {}
+extern "c" fn start() -> cptr[thing] needs { ffi }
+extern "c" fn other_done(o: cptr[thing]) needs { ffi }
+fn main() needs {} { }

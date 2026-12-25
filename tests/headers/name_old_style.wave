@@ -1,0 +1,3 @@
+// E0811 `f()` in a header says nothing about what it takes
+extern "c" fn old_style() -> c_int needs { ffi }
+fn main() needs {} { }

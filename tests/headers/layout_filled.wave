@@ -1,0 +1,3 @@
+// E0811 a field that lies where there would be a gap
+type filled = extern struct { x: f64, a: i32 }
+fn main() needs {} { }

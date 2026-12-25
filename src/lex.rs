@@ -25,7 +25,7 @@ pub struct Token {
     pub at: Span,
 }
 
-const KEYWORDS: &[&str] = &[
+pub const KEYWORDS: &[&str] = &[
     "import", "pub", "type", "const", "interface", "impl", "for", "test", "struct", "enum", "copy", "linear",
     "derives", "invariant", "fn", "access", "iter", "interrupt", "extern", "needs", "fails", "requires", "ensures",
     "changes", "audit", "example", "traps", "let", "var", "defer", "errdefer", "return", "break", "continue", "yield",

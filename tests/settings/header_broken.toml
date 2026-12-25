@@ -1,0 +1,5 @@
+# E0810 a header that Clang cannot read
+[c]
+library = "one"
+headers = ["lib/one.h", "lib/broken.h"]
+sources = ["lib/one.c"]

@@ -1,0 +1,3 @@
+// E0811 the array is longer in C, and the next field makes up for it
+type sized = extern struct { a: array[u8, 3], b: i32 }
+fn main() needs {} { }

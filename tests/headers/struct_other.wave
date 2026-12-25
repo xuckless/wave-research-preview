@@ -1,0 +1,4 @@
+// E0811 another struct
+type point = extern struct { x: f64, y: f64 }
+extern "c" fn stop(h: mut point) needs { ffi }
+fn main() needs {} { }

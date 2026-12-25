@@ -1,0 +1,4 @@
+// E0811 an `extern struct` passes as a pointer
+type point = extern struct { x: f64, y: f64 }
+extern "c" fn by_value(p: point) needs { ffi }
+fn main() needs {} { }

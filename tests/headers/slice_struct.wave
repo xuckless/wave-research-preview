@@ -1,0 +1,5 @@
+// E0811 another struct behind the pointer
+type point = extern struct { x: f64, y: f64 }
+extern "c" fn reads_pairs(p: slice[point], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+fn main() needs {} { }

@@ -1,0 +1,4 @@
+// E0811 a number is no pointer
+type anything = extern struct {}
+extern "c" fn whole(n: cptr[anything]) -> c_int needs { ffi }
+fn main() needs {} { }

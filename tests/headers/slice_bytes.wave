@@ -1,0 +1,4 @@
+// E0811 a `u8` is any byte, and a number has several
+extern "c" fn reads_numbers(p: slice[u8], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+fn main() needs {} { }

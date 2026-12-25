@@ -1,0 +1,5 @@
+// E0811 another struct inside
+type point = extern struct { x: f64, y: f64 }
+type pair_of_f64 = extern struct { a: f64, b: f64 }
+type holds_point = extern struct { p: pair_of_f64 }
+fn main() needs {} { }

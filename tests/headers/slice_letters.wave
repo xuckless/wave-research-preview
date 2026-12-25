@@ -1,0 +1,4 @@
+// E0811 `char` and `signed char` are two types
+extern "c" fn reads_letters(p: slice[i8], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+fn main() needs {} { }

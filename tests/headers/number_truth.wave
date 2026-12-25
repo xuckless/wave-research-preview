@@ -1,0 +1,3 @@
+// E0811 a `bool` has two values, and a number of C has more
+extern "c" fn truth(b: u8) -> bool needs { ffi }
+fn main() needs {} { }

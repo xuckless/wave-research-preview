@@ -1,0 +1,4 @@
+// E0811 a value of an enum has a name too
+const LAST: c_int = 7
+extern "c" fn nothing() needs { ffi }
+fn main() needs {} { }

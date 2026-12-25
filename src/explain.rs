@@ -238,6 +238,10 @@ pub const ENTRIES: &[Entry] = entries! {
         "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `ok` and a `_free` for each type that C gets in a `box`.";
     "E0810", "settings/source_leaves" toml, "explain/E0810" toml,
         "In `wave.toml` stands `[c]` with the C library that a program calls: its `library`, its `headers`, and either its `sources` or `system = true`. Every path stays below the folder of the file. A word that has no meaning there is an error, and so is C that would run before `main`.";
+    "E0811", "headers/number_kind", "explain/E0811",
+        "A build compares each `extern \"c\"`, each `extern struct` and each constant of a `c_` type with the headers of C, which are those that `wave.toml` lists and those of C and POSIX. Numbers are alike in kind, size and sign, a read parameter is `const` in C and a `mut` one is not, and a struct has the name, the fields and the layout that it has there. What C gives back is declared even if nobody needs it.";
+    "E0812", "headers/name_missing", "explain/E0812",
+        "Nothing can be said of a C function or struct that no header in reach has. Where a library is not that of C or POSIX, `wave.toml` lists its headers.";
     "E0901", "reject/module_circle" "module_circle" "land" "geo/units", "explain/E0901" "E0901" "land" "units",
         "Files do not import each other in a circle. What both need goes into a third.";
     "E0902", "reject/module_same_last_part" "module_same_last_part" "geo/units" "sea/units", "explain/E0902" "E0902" "geo/land" "geo/sea",

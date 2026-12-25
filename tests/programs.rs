@@ -774,7 +774,7 @@ const C_TRAPS: &[(&str, &str)] = &[
     ("length", "this `requires` of `memcmp` is false"),
     ("result", "this `ensures` of `labs` is false: the sides are 10 and 10"),
     ("requires", "this `requires` of `memset` is false: the sides are 9 and 8"),
-    ("invariant", "`memset` left a `pair` that breaks this invariant"),
+    ("invariant", "`memset` left a `div_t` that breaks this invariant"),
 ];
 
 fn wrong_output(command: &mut Command, (program, args, prints, code): &(&str, &[&str], &str, i32)) -> Option<String> {

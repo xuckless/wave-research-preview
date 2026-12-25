@@ -1,0 +1,4 @@
+// E0811 what C may change is `mut`
+type point = extern struct { x: f64, y: f64 }
+extern "c" fn alters(p: point) needs { ffi }
+fn main() needs {} { }

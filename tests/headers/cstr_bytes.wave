@@ -1,0 +1,3 @@
+// E0811 a `cstr` is made of `char`
+extern "c" fn bytes(text: cstr) needs { ffi }
+fn main() needs {} { }

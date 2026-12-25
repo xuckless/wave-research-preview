@@ -1,0 +1,3 @@
+// E0811 C would write past the end
+type point = extern struct { x: f64 }
+fn main() needs {} { }

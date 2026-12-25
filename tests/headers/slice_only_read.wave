@@ -1,0 +1,4 @@
+// E0811 what C does not change needs no `mut`
+extern "c" fn reads_numbers(p: mut slice[c_int], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+fn main() needs {} { }

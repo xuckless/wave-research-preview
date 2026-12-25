@@ -1,0 +1,4 @@
+// E0811 other numbers behind the pointer
+extern "c" fn reads_numbers(p: slice[c_long], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+fn main() needs {} { }

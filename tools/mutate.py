@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Switches off each place that reports an error, one at a time, and lists those no program in tests/reject or tests/remark would miss.
-Those that only `wave build` reports are looked for with the files of tests/settings.
+Those that only `wave build` reports are looked for with the files of tests/settings and tests/headers.
 
 One build serves every mutant: a copy of the checker under target/ takes the place to silence from an environment variable.
 """
@@ -10,14 +10,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs"]
+FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs"]
 # What is wrong here shows with one of these, and with nothing else.
-BUILT = {"settings.rs": "settings", "native.rs": "settings"}
-REPORTERS = "say|bad|leak|outlives"
+BUILT = {"settings.rs": "settings", "native.rs": "settings", "headers.rs": "headers settings"}
+REPORTERS = "say|bad|leak|outlives|ask|count|put"
 # Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
-FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
+FORWARDERS = re.compile(r"fn (bad|leak|outlives|ask|count)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rsplit(\'/\').next().unwrap(), place.1))')
 # The endless ones would only cost time.
 SKIP_CODES = {"nothing"}
@@ -31,9 +31,11 @@ def instrument(text):
     lines, forwards = [], False
     for l in text.split("\n"):
         forwards = bool(FORWARDERS.search(l)) or (forwards and l != "    }")
-        lines.append(l.replace(".say(PLACE, ", ".say(place, ") if forwards else l)
+        lines.append(re.sub(r"\.(say|put)\(PLACE, ", r".\1(place, ", l) if forwards else l)
+    # A question of `headers.rs` is not asked, and in other files the code is another one.
+    text = re.sub(r"(fn put\(&mut self, [^\n]*\n)", lambda m: m[1] + f"        if {MUTED} {{ return }}\n", "\n".join(lines))
     head = r"(fn say\(&mut self, place: \(&str, u32\), code: &'static str[^\n]*\n)"
-    return re.sub(head, lambda m: m[1] + f'        let code = if {MUTED} {{ "MUTED" }} else {{ code }};\n', "\n".join(lines)).replace("PLACE", "(file!(), line!())")
+    return re.sub(head, lambda m: m[1] + f'        let code = if {MUTED} {{ "MUTED" }} else {{ code }};\n', text).replace("PLACE", "(file!(), line!())")
 
 
 def build():
@@ -54,6 +56,11 @@ def build():
     main = main.replace(reads, '        let diags: Vec<Diag> = diags.into_iter().filter(|d| d.code != "MUTED").collect();\n' + reads)
     main = main.replace(last, last + drop).replace(first, first.replace("diags", "mut diags") + drop)
     (COPY / "src" / "main.rs").write_text(main)
+    headers = (COPY / "src" / "headers.rs").read_text()
+    for last in ("    // There is no code as long as anything is wrong.\n", "    diags.sort_by_key(|d| d.at.start);\n"):
+        assert last in headers, "headers.rs changed: say where all diagnostics are together"
+        headers = headers.replace(last, drop + last)
+    (COPY / "src" / "headers.rs").write_text(headers)
     subprocess.run(["cargo", "build", "-q"], cwd=COPY, check=True, env={**os.environ, "RUSTFLAGS": "-Awarnings"})
     return COPY / "target" / "debug" / "wave"
 
@@ -73,7 +80,8 @@ def beside(toml):
     (folder.parent / "outside.c").write_text("int outside(void) { return 1; }\n")
     (folder / "lib" / "linked.c").symlink_to("../../outside.c")
     shutil.copy(toml, folder / "wave.toml")
-    (folder / "main.wave").write_text("fn main() needs {} { }\n")
+    (folder / "main.wave").write_text('extern "c" fn abs(n: c_int) -> c_int needs { ffi }\n'
+                                       "fn main() needs {} { }\n")
     return folder / "main.wave"
 
 
@@ -83,10 +91,12 @@ def main():
     checked = [(["check", p], code) for p, code in programs if code not in SKIP_CODES]
     tomls = [(p, p.read_text(errors="replace").split()[1]) for p in sorted((ROOT / "tests" / "settings").glob("*.toml"))]
     settings = [(["build", beside(p), "-o", COPY / "settings" / p.stem / "main"], code) for p, code in tomls if code not in SKIP_CODES]
-    programs = {"checked": checked, "settings": settings}
+    externs = [(p, p.read_text().split()[1]) for p in sorted((ROOT / "tests" / "headers").glob("*.wave"))]
+    headers = [(["build", p, "-o", COPY / "header.c"], code) for p, code in externs if code not in SKIP_CODES]
+    programs = {"checked": checked, "settings": settings, "headers": headers}
 
     def noticed(site, of):
-        for words, code in programs[of]:
+        for words, code in sum(map(programs.get, of.split()), []):
             try:
                 r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, timeout=60 if of != "checked" else 10)
             except subprocess.TimeoutExpired:
@@ -99,7 +109,8 @@ def main():
     # The added lines shift the copy: a place is silenced by its line there, and shown by its line here.
     report = re.compile(rf"\b(self|cx)\.({REPORTERS})\(|{NAMED}|Diag::new\(\{{ let place")
     sites = []
-    for f in FILES:
+    # Such as `tools/mutate.py headers.rs`.
+    for f in sys.argv[1:] or FILES:
         here, there = ([(i, l.strip()) for i, l in enumerate((d / "src" / f).read_text().split("\n"), 1) if report.search(l)] for d in (ROOT, COPY))
         # A helper that passes its caller's line on is not a place of its own.
         sites += [(f"{f}:{i}", (f"{Path(f).name}:{j}", BUILT.get(f, "checked")), l) for (i, l), (j, k) in zip(here, there, strict=True) if "line!()" in k]

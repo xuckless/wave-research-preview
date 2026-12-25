@@ -1,0 +1,3 @@
+// E0811 the fields of a union lie on top of each other
+type either = extern struct { i: c_int, f: f32 }
+fn main() needs {} { }

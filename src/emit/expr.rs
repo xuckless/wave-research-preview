@@ -1721,7 +1721,9 @@ impl<'a> Emit<'a> {
         let (name, c) = (self.name(&f.name), if given.is("unit") { "void".into() } else { self.c(given) });
         let list = if types.is_empty() { "void".into() } else { types.join(", ") };
         self.calls_c = true;
-        self.heads.push_str(&format!("extern {c} {name}({list}) C_NAME({});\n", quoted(&f.name)));
+        // `facts` measures a function without asking any header.
+        let symbol = self.p.symbols.get(&f.name).cloned().unwrap_or_else(|| format!("C_NAME({})", quoted(&f.name)));
+        self.heads.push_str(&format!("extern {c} {name}({list}) {};\n", symbol));
         let out = if self.io && f.sig.needs.iter().any(|n| n == "suspend") {
             self.on_helper(f, given, &name, &types, &args)
         } else {

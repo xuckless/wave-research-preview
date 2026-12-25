@@ -1,0 +1,57 @@
+// nothing here is wrong
+const LIMIT: c_int = 100
+const LAST: c_int = -7
+const OURS: c_int = 5
+
+type point = extern struct { x: f64, y: f64 }
+type pair = extern struct { a: i32, b: i64 }
+type words = extern struct {}
+type row = extern struct { name: array[u8, 8], at: array[pair, 2], text: option[cptr[words]], next: option[cptr[place]], type_: c_int }
+type place = extern struct {}
+type handle_of_c = extern struct {}
+type thing = extern struct {}
+
+extern "c" fn whole(n: c_int) -> i32 needs { ffi }
+extern "c" fn also_a_macro(n: c_int) -> c_int needs { ffi }
+extern "c" fn long_one(n: c_long) -> c_long needs { ffi }
+extern "c" fn unsigned_one(n: c_uint) -> u32 needs { ffi }
+extern "c" fn letter(c: c_char) -> c_char needs { ffi }
+extern "c" fn small(c: i8) -> i8 needs { ffi }
+extern "c" fn byte(c: u8) -> u8 needs { ffi }
+extern "c" fn truth(b: bool) -> bool needs { ffi }
+extern "c" fn single(f: f32) -> f32 needs { ffi }
+extern "c" fn twice(f: f64) -> f64 needs { ffi }
+extern "c" fn mixed_up(c: c_int, s: c_uint) -> c_int needs { ffi }
+extern "c" fn counted(n: c_ulong, m: c_long) -> c_ulong needs { ffi }
+extern "c" fn nothing() needs { ffi }
+extern "c" fn type_(n: c_int) -> c_int needs { ffi }
+extern "c" fn renamed(n: c_int) -> c_int needs { ffi }
+
+extern "c" fn reads(p: point) needs { ffi }
+extern "c" fn alters(p: mut point) needs { ffi }
+extern "c" fn reads_pairs(p: slice[pair], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+extern "c" fn reads_numbers(p: slice[c_int], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+extern "c" fn fills(p: mut slice[i32], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+extern "c" fn reads_letters(p: slice[u8], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(p)
+extern "c" fn reads_any(p: slice[f64], n: c_ulong) needs { ffi }
+    requires i64(n) / 8 <= len(p)
+extern "c" fn fills_any(p: mut point, n: c_ulong) needs { ffi }
+    requires n <= 16
+extern "c" fn says(text: cstr) needs { ffi }
+extern "c" fn row_of(r: row) needs { ffi }
+
+// A name that a header has is that type, `thing` is what it is first used for, and `void *` takes any of them.
+extern "c" fn start() -> option[cptr[handle_of_c]] needs { ffi }
+extern "c" fn stop(h: cptr[handle_of_c]) needs { ffi }
+extern "c" fn look(h: cptr[handle_of_c]) needs { ffi }
+extern "c" fn other() -> cptr[thing] needs { ffi }
+extern "c" fn other_done(o: cptr[thing]) needs { ffi }
+extern "c" fn bytes_of(h: cptr[handle_of_c]) -> option[cptr[words]] needs { ffi }
+extern "c" fn letters_of(h: cptr[handle_of_c]) -> option[cptr[words]] needs { ffi }
+extern "c" fn give_back(p: option[cptr[words]]) needs { ffi }
+
+fn main() needs {} { }

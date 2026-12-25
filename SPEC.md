@@ -957,7 +957,16 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
 | `option[cptr[db]]`, also as a field of an `extern struct` | A pointer that may be null |
 
-- **Headers are checked.** A build compares every declaration and struct layout with the real header. A wrong type or layout is an error. A wrong length is not, because C headers do not state lengths. **This comes with 0.4.** Until then nothing compares them: an `extern` with a wrong type is accepted, and what the call does is undefined.
+- **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
+  - A number has the kind, the size and the sign that it has in C, so an enum is the number that Clang takes for it. `c_char` alone is a `char`, since its sign depends on the target, and `i8` is a `signed char`. In a slice, a `u8` is any byte.
+  - What is read has to be `const` in C, and what is `mut` must not be. `volatile` is refused.
+  - An `extern struct` has the name that it has in C, or that of its `typedef`, and so have its fields. All fields are there. A pointer among them is an `option[cptr[t]]`, because C may leave null in it.
+  - A `_` at the end is dropped where a word of Wave is in the way: the field `type` of C is `type_` here.
+  - `cptr[t]` points to the type that the headers call `t`. If they have none, `t` is a name of your own, and stands for whatever it is used for first, and for nothing else. A `void *` takes and gives any pointer. **`const` is not compared here**, so C may be given a pointer to change that it only lent to be read.
+  - A result has to be declared, even if nobody needs it. It may say that something failed, or have to be freed.
+  - A constant of a `c_` type whose name is a number in the headers is that number.
+  - A function that is only a macro, `static`, variadic, declared as `f()`, or called in a way of its own is refused, and so is one that takes or gives a struct by value. So are unions, fields of a few bits, and arrays without a length. A small C file in `sources` can stand in between for each of them.
+  - A wrong length, a wrong pointer and a wrong idea of who frees something are not seen. No header says these.
 - **Lengths must be stated.** An extern that takes a slice needs a `requires` that asks for length, such as `len(fds) >= 2` for `pipe`. Without one it is an error. Naming the length is not enough:
   - `len(p)` stands alone on the side of `>=`, `>` or `==` that must be larger, or in a conversion such as `c_ulong(len(p))`.
   - On the other side stands a constant above zero, or something that grows with what C is given: a whole-number parameter, such a field of a struct, or the length of another slice that is itself measured. `+` and `*`, division by a constant, taking away a constant, `min`, `max` and `abs` keep that. Nothing else does, and no parameter is taken away: `n - m` asks for nothing when `n <= m`.
@@ -969,7 +978,6 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 - **What an extern may not say.** It has no type parameters, `fails`, `from` or `changes`, since nothing could check them.
 - **C that waits.** An extern that needs `suspend` is called with `await` and runs on a helper thread, so it cannot stall other tasks. There are at most 64 of those, and further calls queue for one. A call that has begun cannot be cancelled: the task waits until it returns, and what it lent to C stays in place. The `core` profile has no spare thread, so such an extern is an error there.
 - **C that keeps a pointer** after the call breaks the rules. Nothing can detect that, so it is the binding author's duty.
-- Macros and variadic functions need a small C file in the package.
 
 ### Callbacks that C keeps
 

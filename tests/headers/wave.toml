@@ -1,0 +1,4 @@
+[c]
+library = "real"
+headers = ["real.h"]
+sources = ["real.c"]

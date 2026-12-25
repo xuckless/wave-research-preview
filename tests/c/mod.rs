@@ -14,12 +14,12 @@ fn code(path: &Path) -> String {
     String::from_utf8_lossy(&std::fs::read(path).unwrap()).split_whitespace().nth(1).unwrap().to_string()
 }
 
-/// The codes that a program shows only when it is built, from the first lines of what is under `tests/settings`.
+/// The codes that a program shows only when it is built.
 pub fn codes() -> Vec<String> {
-    listed("tests/settings", "toml").iter().map(|p| code(p)).collect()
+    [listed("tests/settings", "toml"), listed("tests/headers", "wave")].concat().iter().map(|p| code(p)).collect()
 }
 
-/// Builds a program that does nothing beside `toml`, and beside `lib` with C files that are fine and others that are not.
+/// Builds a program that does nothing beside `toml`, with an extern so that its headers are read, and beside `lib` with C files that are fine and others that are not.
 fn beside(toml: &Path) -> (bool, String) {
     let around = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings").join(toml.file_stem().unwrap());
     let _ = std::fs::remove_dir_all(&around);
@@ -32,7 +32,7 @@ fn beside(toml: &Path) -> (bool, String) {
     std::fs::write(around.join("outside.c"), "int outside(void) { return 1; }\n").unwrap();
     std::os::unix::fs::symlink("../../outside.c", folder.join("lib/linked.c")).unwrap();
     std::fs::copy(toml, folder.join("wave.toml")).unwrap();
-    std::fs::write(folder.join("main.wave"), "fn main() needs {} { }\n").unwrap();
+    std::fs::write(folder.join("main.wave"), "extern \"c\" fn abs(n: c_int) -> c_int needs { ffi }\nfn main() needs {} { }\n").unwrap();
     let done = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(folder.join("main.wave")).arg("-o").arg(folder.join("main")));
     let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f.contains(".parts")).collect();
     assert!(left.is_empty(), "{left:?} stayed behind");
@@ -49,6 +49,23 @@ fn wrong_settings_are_refused_with_their_code() {
     });
     let (ok, text) = beside(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/explain/E0810.toml"));
     assert!(ok, "{text}");
+}
+
+/// The code is that of the first thing said, or `nothing`. Only what C knows is asked for here, so nothing is linked.
+#[test]
+fn every_extern_is_compared_with_its_header() {
+    all_of(&listed("tests/headers", "wave"), |p| {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("header-{}.c", p.file_stem().unwrap().to_str().unwrap()));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(p).arg("-o").arg(out));
+        let want = code(p);
+        let right = if want == "nothing" { ok && text.is_empty() } else { !ok && text.lines().next().is_some_and(|l| l.contains(&format!(": {want} "))) };
+        (!right).then(|| format!("{}: wanted {want}, got: {text}", p.display()))
+    });
+    for fine in ["E0811", "E0812"] {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("header-{fine}.c"));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["build"]).arg(wave(&format!("tests/explain/{fine}"))).arg("--tests").arg("-o").arg(out));
+        assert!(ok, "{fine}: {text}");
+    }
 }
 
 /// `check` and `run` read it too, and a record for agents says which file is meant.

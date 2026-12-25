@@ -1,0 +1,5 @@
+// E0811 the pointer leads to something else
+type point = extern struct { x: f64, y: f64 }
+type handle_of_c = extern struct {}
+type linked = extern struct { next: option[cptr[handle_of_c]] }
+fn main() needs {} { }
