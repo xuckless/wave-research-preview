@@ -21,10 +21,12 @@ PROGRAMS = [
 BINARIES = {"load": BUILD / "load", "c": BUILD / "server-c", "go": BUILD / "server-go", "tokio": BUILD / "rust/release/server"}
 # server, setting. `one`: one thread runs everything, as Wave's tasks do. `all`: the default on every core.
 SERVERS = [("c", "one"), ("go", "one"), ("tokio", "one"), ("wave", "one"), ("c", "all"), ("go", "all"), ("tokio", "all")]
-TASKS = [("spawn", "spawn and join 1,000,000 tasks, 10,000 at a time"),
-         ("channel", "1,000,000 numbers through a channel of 128, from one task to another")]
+# mode, what it does, how many of what the time is for, and the sum it must say
+TASKS = [("spawn", "spawn and join 1,000,000 tasks, 10,000 at a time", 1_000_000, "task", 1_000_000 * 999_999 // 2),
+         ("channel", "1,000,000 numbers through a channel of 128, from one task to another", 1_000_000, "number", 1_000_000 * 999_999 // 2),
+         ("wait", "100,000 tasks that each wait once, 400 at a time", 100_000, "task", 100_000),
+         ("crowd", "100,000 tasks that each wait once, all at the same time", 100_000, "task", 100_000)]
 WITH_TASKS = ("go", "tokio", "wave")
-TASK_SUM = 1_000_000 * 999_999 // 2
 FORMS = {  # runs, warm up ms, measured ms, connections, sizes in bytes
     False: (3, 50, 150, [1, 64, 256], [64, 4096, 65536]),
     True: (7, 500, 2000, [1, 64, 256, 1000], [64, 4096, 65536]),
@@ -91,7 +93,7 @@ def exchange(binary, serve, setting, load, size, connections, threads, warm, mea
             generator.wait()
 
 
-def task(binary, mode):
+def task(binary, mode, count, sum):
     started = time.monotonic()
     process = subprocess.Popen([binary, mode, "one"], stdout=subprocess.PIPE, text=True)
     usage = None
@@ -101,9 +103,9 @@ def task(binary, mode):
         seconds = seconds or [time.monotonic() - started]
         _, status, usage = os.wait4(process.pid, 0)
         process.returncode = status
-        if status or int(total) != TASK_SUM:
+        if status or int(total) != sum:
             raise RuntimeError(f"wrong sum {total}")
-        return {"ns": float(seconds[0]) * 1e3, "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1e3, "peak_mib": usage.ru_maxrss / 2**20}
+        return {"ns": float(seconds[0]) * 1e9 / count, "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1e3, "peak_mib": usage.ru_maxrss / 2**20}
     finally:
         if usage is None and process.returncode is None:
             stop(process)
@@ -179,7 +181,7 @@ def spread(results, key):
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--full", action="store_true", help="more runs, longer windows, and 1,000 connections")
-    options.add_argument("--tasks", action="store_true", help="only the two tests without io, which leave the network alone")
+    options.add_argument("--tasks", action="store_true", help="only the tests without io, which leave the network alone")
     options.add_argument("--wave", metavar="BINARY", help="Wave's program, run as the others are")
     options = options.parse_args()
     runs, warm, window, connections, sizes = FORMS[options.full]
@@ -254,10 +256,10 @@ def main():
                          f"{median(got, 'server_cores'):.2f}"])
         table(["server", "cores", "bytes", "threads", "requests/s", "busiest thread", "server cores"], rows)
 
-    for mode, what in TASKS:
+    for mode, what, count, unit, total in TASKS:
         print(f"\n{what}, one core")
         names = [name for name in WITH_TASKS if name in ready]
-        results = measure(names, runs, lambda name: task(ready[name], mode))
+        results = measure(names, runs, lambda name: task(ready[name], mode, count, total))
         rows = []
         for name in names:
             got = results[name]
@@ -267,7 +269,7 @@ def main():
             else:
                 rows.append([name, "one", f"{median(got, 'ns'):.0f}", spread(got, "ns"), f"{median(got, 'cpu_ms'):.0f}",
                              f"{median(got, 'peak_mib'):.1f}"])
-        table(["program", "cores", f"ns per {'task' if mode == 'spawn' else 'number'}", "spread", "CPU ms", "peak MiB"], rows)
+        table(["program", "cores", f"ns per {unit}", "spread", "CPU ms", "peak MiB"], rows)
 
     after = os.getloadavg()
     print(f"\nconnections opened a second time: {retries}. failed cells: {len(failed)}.")

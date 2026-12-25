@@ -1,5 +1,5 @@
 // The Go rival. `server echo|http one|all` listens on a free loopback port and prints it: one goroutine per
-// connection, net/http for HTTP. `server spawn|channel one` times tasks without io and prints seconds and a check sum.
+// connection, net/http for HTTP. `server spawn|channel|wait|crowd one` times tasks without io and prints seconds and a check sum.
 package main
 
 import (
@@ -25,6 +25,8 @@ var modes = map[string]func(){
 	"http":    func() { serveHTTP(listen()) },
 	"spawn":   func() { timed(spawn) },
 	"channel": func() { timed(channel) },
+	"wait":    func() { timed(func() uint64 { return wait(250, 400) }) },
+	"crowd":   func() { timed(func() uint64 { return wait(1, 100_000) }) },
 }
 
 func listen() net.Listener {
@@ -110,9 +112,33 @@ func channel() uint64 {
 	return <-result
 }
 
+// Each waits once: every one is woken by the one before it, and then wakes the next.
+func wait(rounds, atATime int) (sum uint64) {
+	signal := make(chan struct{}, 1)
+	for range rounds {
+		var all sync.WaitGroup
+		all.Add(atATime + 1)
+		for range atATime {
+			go func() {
+				<-signal
+				signal <- struct{}{}
+				all.Done()
+			}()
+		}
+		go func() {
+			signal <- struct{}{}
+			all.Done()
+		}()
+		all.Wait()
+		<-signal
+		sum += uint64(atATime)
+	}
+	return
+}
+
 func main() {
 	if len(os.Args) != 3 || modes[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: server echo|http|spawn|channel one|all")
+		fmt.Fprintln(os.Stderr, "usage: server echo|http|spawn|channel|wait|crowd one|all")
 		os.Exit(2)
 	}
 	if os.Args[2] == "one" {

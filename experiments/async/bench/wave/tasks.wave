@@ -1,4 +1,4 @@
-// The echo server and the two tests without io of the table in ../README.md.
+// The echo server and the tests without io of the table in ../README.md.
 import channel
 import clock
 import net
@@ -29,13 +29,13 @@ fn spawned() -> i64 needs { suspend, par, alloc } {
     sum
 }
 
-// Not in the table: 100,000 tasks that each wait once, 400 at a time, since a task that waits has a thread of its own.
-fn waited() -> i64 needs { suspend, alloc } {
+// Tasks that each wait once: every one is woken by the one before it, and then wakes the next.
+fn waited(rounds: i64, at_a_time: i64) -> i64 needs { suspend, alloc } {
     let s = signal.new()
     var sum = 0
-    for _ in 0..250 {
+    for _ in 0..rounds {
         await nursery n {
-            for _ in 0..400 {
+            for _ in 0..at_a_time {
                 spawn(n, fn() {
                     await wait(s)
                     notify(s)
@@ -43,7 +43,7 @@ fn waited() -> i64 needs { suspend, alloc } {
             }
             spawn(n, fn() { notify(s) })
         }
-        sum += 400
+        sum += at_a_time
     }
     sum
 }
@@ -103,12 +103,14 @@ pub fn main(args: vec[string]) needs { suspend, par, io, alloc } {
     } else if mode == "channel" {
         told(start, await sent() catch _ { 0 })
     } else if mode == "wait" {
-        told(start, await waited())
+        told(start, await waited(250, 400))
+    } else if mode == "crowd" {
+        told(start, await waited(1, 100_000))
     } else if mode == "echo" {
         await echo() catch e {
             term.print("{e}")
         }
     } else {
-        term.print("usage: tasks echo|spawn|channel|wait one")
+        term.print("usage: tasks echo|spawn|channel|wait|crowd one")
     }
 }

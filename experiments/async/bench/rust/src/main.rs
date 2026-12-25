@@ -1,8 +1,9 @@
 //! The Rust rival, on Tokio. `server echo|http one|all` listens on a free loopback port and prints it: one task per
-//! connection, hyper for HTTP. `server spawn|channel one` times tasks without io and prints seconds and a check sum.
+//! connection, hyper for HTTP. `server spawn|channel|wait|crowd one` times tasks without io and prints seconds and a check sum.
 
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Instant;
 
 use http_body_util::Full;
@@ -14,6 +15,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Builder;
+use tokio::sync::Notify;
 
 const BUFFER: usize = 16384; // the same in all three servers
 const TASKS: u64 = 1_000_000;
@@ -89,6 +91,31 @@ async fn channel() -> u64 {
     receiver.await.expect("task")
 }
 
+/// Each waits once: every one is woken by the one before it, and then wakes the next.
+async fn wait(rounds: u64, at_a_time: u64) -> u64 {
+    let signal = Arc::new(Notify::new());
+    let mut sum = 0;
+    let mut handles = Vec::with_capacity(at_a_time as usize + 1);
+    for _ in 0..rounds {
+        for _ in 0..at_a_time {
+            let signal = signal.clone();
+            handles.push(tokio::spawn(async move {
+                signal.notified().await;
+                signal.notify_one();
+            }));
+        }
+        let first = signal.clone();
+        handles.push(tokio::spawn(async move { first.notify_one() }));
+        for handle in handles.drain(..) {
+            handle.await.expect("task");
+        }
+        // The last one woke nobody.
+        signal.notified().await;
+        sum += at_a_time;
+    }
+    sum
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [mode, cores] = &args[..] else { usage() };
@@ -103,11 +130,13 @@ fn main() {
         "http" => runtime.block_on(serve(http)),
         "spawn" => runtime.block_on(timed(spawn())),
         "channel" => runtime.block_on(timed(channel())),
+        "wait" => runtime.block_on(timed(wait(250, 400))),
+        "crowd" => runtime.block_on(timed(wait(1, 100_000))),
         _ => usage(),
     }
 }
 
 fn usage() -> ! {
-    eprintln!("usage: server echo|http|spawn|channel one|all");
+    eprintln!("usage: server echo|http|spawn|channel|wait|crowd one|all");
     std::process::exit(2)
 }
