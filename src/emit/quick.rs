@@ -12,7 +12,8 @@
 //!   they cannot overflow in it.
 //! - **Other sums** wrap, and one flag says for the whole block whether any did. Then the block runs again. That finds
 //!   what the first run found, because the variables are written back only after a good block, and a loop with such sums
-//!   writes to no list it also reads. A wrapped value never chooses a branch or an address.
+//!   writes to no list it also reads: `mut` overlaps nothing, so lists of two names are two lists. A wrapped value never
+//!   chooses an address, nor a branch, as SPEC.md has it; no test can tell the latter, since the block runs again.
 
 use super::expr::{fraction, literal};
 use super::*;

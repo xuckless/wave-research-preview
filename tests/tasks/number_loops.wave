@@ -1,0 +1,38 @@
+// Loops over numbers that are tried without checks first, in functions that pause before and after them.
+import clock
+
+fn listed(n: i64) -> vec[i32] needs { alloc } {
+    var v = vec.new[i32]()
+    for i in 0..n { push(mut v, i32(i % 100)) }
+    move v
+}
+
+// `seen`, `from` and the lists outlive the pauses, so they are in the frame.
+fn work(v: mut vec[i32], seen: mut i64) needs { suspend, io.clock, alloc } {
+    let by = listed(len(v))
+    var from = 0
+    while from < len(v) {
+        await clock.sleep(ms(1))
+        for i in from..min(len(v), from + 1500) {
+            v[i] = by[i] + 1
+            if by[i] == 7 { seen += 1 }
+        }
+        from += 1500
+        await clock.sleep(ms(1))
+        for x in v { if x == 100 { seen += 1000 } }
+    }
+}
+
+test "what a loop leaves is there after a pause" {
+    var a = listed(4000)
+    var b = listed(10)
+    var seen = 0
+    var other = 0
+    await nursery both {
+        spawn(both, fn[mut a, mut seen]() { await work(mut a, mut seen) })
+        spawn(both, fn[mut b, mut other]() { await work(mut b, mut other) })
+    }
+    for i in 0..4000 { assert i64(a[i]) == i % 100 + 1 }
+    assert seen == 40 + 1000 * (15 + 30 + 40)
+    assert other == 1
+}
