@@ -29,6 +29,20 @@
   and `access fn`, constants, the rule on frames that makes a call need `alloc`, a parameter that is
   named like an effect, `needs { s }`, and patterns that are not written with their enum. A function
   value that is looked at counts as one of any function type.
+
+  `tools/core.py` has random programs judged by `Prog.ok real` and by `wave check`. These differences are known.
+  The checker refuses, and the core does not:
+  - a `fnptr` where another `fnptr` type is wanted, also when the value does less;
+  - a struct with two interfaces that both have a method of the name that is called;
+  - `bad[i64]` and `bad[string]` in one union, also when no pattern names `bad`;
+  - the call of a function that is still in a `box`, and a type parameter that nobody declared.
+  The core refuses, and the checker does not:
+  - a clause that names a `mut` parameter, which adds nothing to what its type says;
+  - `fails q` in an `impl` whose interface does not say it, since nobody then gives it a `q` that fails;
+  - a pattern of an enum without type parameters beside an error `e` that is a type parameter;
+  - a `fnptr` as a parameter that leaves its `needs` open. The checker takes one, and refuses to store it;
+  - a struct or a number as an error. `core.py` hands it to the core as an enum that no pattern names;
+  - what the two sides of an `if` do, where it is written in another order or twice.
 -/
 namespace Signs
 
@@ -460,7 +474,7 @@ def ownOf (r : Rules) (P : Prog) (F : Fn) (i : Nat) (I : Iface) (ts : List Ty) (
   match t.peel with
   | .tv s => if (F.bound s).contains i then
       let n := Need.meth s I.name (P.methWaits (F.bound s) I.name)
-      some (if F.needs.contains n then [n] else ownNs I.needs,
+      some (if F.needs.any (·.covers n) then [n] else ownNs I.needs,
         if F.fails.contains (.lm s I.name) then
           .lm s I.name :: (if r.decided then (I.fails.filter fun t => t.stored && !t.closed).flatMap fun t => (t.sub ts).errs else [])
         else all)
