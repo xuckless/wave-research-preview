@@ -1,0 +1,17 @@
+// Clang 21 from Apple took `min(x, 2)` for `x` here, and gave a number near the smallest there is.
+iter fn before(n: i64) -> i64 needs {} { for i in 0..n { yield i - 1 } }
+
+fn last_and_left() -> i64 needs { alloc } {
+    var v = vec.new[i64]()
+    for i in 0..4 { push(mut v, (i * 7) % 4) }
+    var left = 0
+    var last = 1
+    left += (len(v) + last)
+    for i in before(3) {
+        match mut left { to => { to = to - 1 } }
+        last = i
+    }
+    left +% 6 +% last *% 5
+}
+
+test "the last number of a loop" { assert last_and_left() == 13 }

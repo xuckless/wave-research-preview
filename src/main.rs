@@ -45,7 +45,9 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz [--se
 program, which takes the best that the processor under it can run. `--sanitize` adds Clang's checks and counts what is
 never freed. `--tests` builds a program that runs the examples and tests.";
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
-pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm"];
+/// Clang 21 from Apple computes wrong numbers when it eliminates constraints (`tests/run/clang_umin.wave`); Clang 22 does not.
+/// Without that step no kernel in experiments/backend takes over 3% longer.
+pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm", "-mllvm", "-enable-constraint-elimination=false"];
 const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
 const TRAPPED: u8 = 101;
