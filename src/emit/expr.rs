@@ -387,10 +387,11 @@ impl<'a> Emit<'a> {
                 let name = self.w.fields(&ty).unwrap().swap_remove(*k).0;
                 (format!("{base}.f_{name}"), real)
             }
-            ExKind::Index(b, _) => {
+            ExKind::Index(b, k) => {
                 let (base, ty) = self.opened(b, keys);
                 let key = keys.next().unwrap();
-                (self.element(&base, &ty, key, &real, e.at), real)
+                let check = if self.clause { "index_wide" } else if natural(k, &self.naturals) { "index_natural" } else { "index_in" };
+                (self.element(&base, &ty, key, check, &real, e.at), real)
             }
             _ => match keys.next() {
                 Some(Key::Base(place)) => (place, real),
@@ -410,7 +411,7 @@ impl<'a> Emit<'a> {
         (place, ty)
     }
 
-    fn element(&mut self, base: &str, ty: &Ty, key: Key, result: &Ty, span: Span) -> String {
+    fn element(&mut self, base: &str, ty: &Ty, key: Key, check: &str, result: &Ty, span: Span) -> String {
         let at = self.at(span);
         let Ty::Named(kind, args) = ty else { unreachable!("something with elements") };
         let (data, len) = if kind == "array" { (format!("{base}.at"), args[1].to_string()) } else { (format!("{base}.data"), format!("{base}.len")) };
@@ -425,7 +426,7 @@ impl<'a> Emit<'a> {
                 format!("{data}[{k}]")
             }
             (_, Key::One(k)) => {
-                self.line(format!("{}({k}, {len}, {at});", if self.clause { "index_wide" } else { "index_in" }));
+                self.line(format!("{check}({k}, {len}, {at});"));
                 format!("{data}[{}{k}]", if self.clause { "(int64_t)" } else { "" })
             }
             ("string" | "str", Key::Span(a, b)) => {

@@ -336,6 +336,15 @@ static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
 // ---- indexes
 
 static inline void index_in(int64_t i, int64_t len, wave_at at) { if (UNLIKELY((uint64_t)i >= (uint64_t)len)) trap_index("index ", i, "a length", len, at); }
+/// For an index that `naturals` in emit.rs has shown to be zero or more: after `i < len`, Clang then drops the check. A
+/// tested build looks.
+static inline void index_natural(int64_t i, int64_t len, wave_at at) {
+#ifdef WAVE_CHECKED
+  if (i < 0) wave_trap(at, "a mistake in `wave`: this index was taken to be zero or more");
+#endif
+  __builtin_assume(i >= 0);
+  index_in(i, len, at);
+}
 static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
 static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
 static inline void range_in(big a, big b, int64_t len, wave_at at) { if (UNLIKELY(a < 0 || a > b || b > len)) trap_range(a, b, len, at); }

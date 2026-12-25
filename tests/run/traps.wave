@@ -70,6 +70,9 @@ fn added(v: slice[i64], from: i64) -> i64 needs {} {
     total
 }
 
+fn lower(n: mut i64) needs {} { n -= 2 }
+access fn opened(n: mut i64) -> mut i64 from n needs {} { yield mut n }
+fn call(f: mut fn()) needs { f } { f() }
 fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(f(x)) }
 
 fn check_all(name: str, n: i64) -> i64 needs { alloc } {
@@ -108,6 +111,55 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     if name == "chunks" { for mut c in chunks(mut v, none_left) { return len(c) } }
     if name == "index" { return v[n + 1] }
     if name == "index_down" { return v[none_left - 1] }
+    // An index that only goes up from zero is known to be no less. Any other way to change it must be seen.
+    if name == "index_up" {
+        var at = 0
+        while at < 3 {
+            v[at] = 0
+            at += 1
+        }
+    }
+    if name == "index_less" {
+        var at = 1
+        at -= n + 1
+        return v[at]
+    }
+    if name == "index_lent" {
+        var at = 1
+        lower(mut at)
+        return v[at]
+    }
+    if name == "index_opened" {
+        var at = 1
+        with mut to = opened(mut at) { to = -1 }
+        return v[at]
+    }
+    if name == "index_matched" {
+        var at = 1
+        match mut at { to => { to = -1 } }
+        return v[at]
+    }
+    if name == "index_closure" {
+        var at = 1
+        call(fn[mut at]() { at = at - 2 })
+        return v[at]
+    }
+    if name == "index_deferred" {
+        var at = 1
+        for _i in 0..2 {
+            defer at = -1
+            _ = v[at]
+        }
+    }
+    if name == "index_follows" {
+        var first = 1
+        var second = 0
+        for _i in 0..3 {
+            _ = v[second]
+            second = first
+            first = none_left - 1
+        }
+    }
     if name == "set" { v[2] = 5 }
     if name == "range" { return len(v[n..n + 2]) }
     if name == "range_back" { return len(v[n + 1..n]) }

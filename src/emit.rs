@@ -176,6 +176,8 @@ pub struct Emit<'a> {
     // The function being written.
     map: HashMap<String, Ty>,
     locals: &'a [Local],
+    /// Those that are never below zero.
+    naturals: HashSet<usize>,
     /// The parameters' types, where a function type knows what it can really fail with.
     param_types: Vec<Ty>,
     /// The copy that each `old` of a clause names, its type and its C type.
@@ -275,6 +277,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>) -> Res
         names: String::new(),
         map: HashMap::new(),
         locals: &[],
+        naturals: HashSet::new(),
         param_types: vec![],
         olds: HashMap::new(),
         bodies: vec![],
@@ -643,6 +646,7 @@ impl<'a> Emit<'a> {
     fn enter(&mut self, map: HashMap<String, Ty>, locals: &'a [Local], param_types: Vec<Ty>) {
         self.map = map;
         self.locals = locals;
+        self.naturals.clear();
         self.param_types = param_types;
         self.olds.clear();
         self.state = State { dead: false, live: vec![false; locals.len()] };
@@ -686,6 +690,7 @@ impl<'a> Emit<'a> {
             return;
         }
         self.enter(map, &f.locals, sig.params.iter().map(|p| p.1.clone()).collect());
+        self.naturals = naturals(&f.body);
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let mut list = String::new();
@@ -1277,6 +1282,55 @@ impl<'a> Emit<'a> {
 /// Whether the invariants of what `f` hands back or had `mut` access to are checked when it is done.
 pub fn checks_types(f: &Func) -> bool {
     f.public || f.sig.kind != FnKind::Plain
+}
+
+/// Whether `e` cannot be below zero when none of `known` is. A sum that does not fit traps, so it never wraps to there.
+fn natural(e: &Ex, known: &HashSet<usize>) -> bool {
+    match &e.kind {
+        ExKind::Int(n) => *n >= 0,
+        ExKind::Local(i) => known.contains(i),
+        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None).is_some(),
+        ExKind::Binary(BinOp::Add | BinOp::Mul | BinOp::Div, a, b) => natural(a, known) && natural(b, known),
+        _ => false,
+    }
+}
+
+/// The locals of a body that are never below zero. An index that is one needs no check after `i < len(v)`.
+///
+/// Why it holds: take the first moment at which one of them is below zero. Something wrote it just then. It was no `mut`
+/// loan, since a local that is lent so is left out, so it was a `let`, `=` or `+=` of a value that `natural` accepts.
+/// That value was made of others that were not yet below zero, and so it is not either.
+fn naturals(body: &Block) -> HashSet<usize> {
+    let (mut all, mut writes, mut lent) = (HashSet::new(), Vec::new(), Vec::<&Ex>::new());
+    for s in body.statements() {
+        match &s.kind {
+            StKind::Let(i, e) => {
+                all.insert(*i);
+                writes.push((*i, e));
+            }
+            StKind::Assign(None | Some(BinOp::Add), Ex { kind: ExKind::Local(i), .. }, e) => writes.push((*i, e)),
+            StKind::Assign(_, e, _) | StKind::For { seq: e, .. } => lent.push(e),
+            StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => {}
+        }
+    }
+    for e in body.exprs() {
+        match &e.kind {
+            ExKind::Call { args, .. } => lent.extend(args.iter().filter(|a| a.0 == Mode::Mut).map(|a| &a.1)),
+            ExKind::MutRef(e) | ExKind::SomeRef(e) | ExKind::With { value: e, .. } | ExKind::Match { value: e, .. } => lent.push(e),
+            // These read their parts, or hold statements, which are looked at above.
+            ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
+            | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Index(..) | ExKind::Range(..) | ExKind::Struct(_) | ExKind::Variant(..)
+            | ExKind::NoRef | ExKind::Array(_) | ExKind::Neg(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Binary(..) | ExKind::Convert(_)
+            | ExKind::Truncate(_) | ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::Try(_)
+            | ExKind::CatchResult(_) | ExKind::CatchBlock(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::Quant { .. } | ExKind::Return(_)
+            | ExKind::Fail(_) | ExKind::Closure { .. } | ExKind::Break | ExKind::Continue => {}
+        }
+    }
+    all.retain(|i| !lent.iter().any(|e| matches!(e.kind, ExKind::Local(l) if l == *i)));
+    while let Some((i, _)) = writes.iter().find(|(i, e)| all.contains(i) && !natural(e, &all)) {
+        all.remove(i);
+    }
+    all
 }
 
 fn compares(op: BinOp) -> bool {
