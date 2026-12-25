@@ -388,6 +388,15 @@ static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
   return t;
 }
 
+// ---- match
+
+/// What the last arm of a `match` asks. The checker made sure that it holds. A tested build looks.
+#ifdef WAVE_CHECKED
+#define last_arm(...) do { if (!(__VA_ARGS__)) wave_trap(0, "a mistake in `wave`: no arm of this `match` fits"); } while (0)
+#else
+#define last_arm(...) ((void)0)
+#endif
+
 // ---- indexes
 
 static inline void index_in(int64_t i, int64_t len, wave_at at) { if (UNLIKELY((uint64_t)i >= (uint64_t)len)) trap_index("index ", i, "a length", len, at); }

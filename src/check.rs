@@ -2717,7 +2717,14 @@ impl Cx<'_> {
                 }
             }
             if let Some(case) = self.missing(&rows, std::slice::from_ref(&ty), None) {
-                self.say("E0111", at, format!("this match does not cover `{}`", case[0]));
+                let ends = |t: &&Ty| case[0].trim_end_matches(')').rsplit('(').next() == Some(&t.to_string());
+                let inside = if let Ty::Named(_, all) = &ty { &all[..] } else { &[] };
+                let why = std::iter::once(&ty).chain(inside).filter_map(|t| self.w.caseless(t)).find(ends).map(|t| match t {
+                    Ty::Param(p) => format!("`{p}` may stand for any error, so only an arm `_` covers it"),
+                    _ => format!("no pattern names the error `{t}`, which has no variants, so only an arm `_` covers it"),
+                });
+                let d = self.say("E0111", at, format!("this match does not cover `{}`", case[0]));
+                why.map(|w| d.hint(w));
             }
         }
         let ty = out.iter().map(|a| &a.body.ty).find(|t| **t != Ty::Never).cloned().unwrap_or(Ty::Never);
@@ -2820,7 +2827,7 @@ impl Cx<'_> {
             let clash = |n: &str| all.iter().filter(|v| v.2 == n).count() > 1;
             let named = |o: &str, n: &str| if clash(n) { format!("{o}.{n}") } else { n.to_string() };
             // A type parameter, a struct or a number in a union has no case here, so only `_` covers it.
-            let open = (ty.is("one_of") && self.w.caseless(ty)).then(|| (Pat::Variant(String::new(), 0, vec![]), "_".into(), vec![]));
+            let open = self.w.caseless(ty).map(|t| (Pat::Variant(String::new(), 0, vec![]), t.to_string(), vec![]));
             all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).chain(open).collect()
         };
         let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));

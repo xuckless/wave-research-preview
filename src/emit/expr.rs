@@ -907,7 +907,7 @@ impl<'a> Emit<'a> {
         self.arrived(result, want, how)
     }
 
-    /// Tries the arms in turn. The checker made sure that one matches, so the last needs no test.
+    /// Tries the arms in turn. The checker made sure that one matches, so only a tested build asks the last.
     #[allow(clippy::too_many_arguments)]
     fn arms(&mut self, arms: &'a [Arm], mode: Mode, place: &str, ty: &Ty, want: &Ty, how: How, result: &str) {
         let Some((arm, rest)) = arms.split_first() else { return };
@@ -921,7 +921,10 @@ impl<'a> Emit<'a> {
                 let cond = tests.join(" || ");
                 self.either(&cond, hit, |cx| cx.arms(rest, mode, place, ty, want, how, result));
             }
-            _ => {
+            last => {
+                if let Some(tests) = last {
+                    self.line(format!("last_arm({});", tests.join(" || ")));
+                }
                 let ((), code) = self.nested(hit);
                 self.braces("", code);
             }

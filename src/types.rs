@@ -937,12 +937,10 @@ impl World {
         }
     }
 
-    /// Whether some value of the type, or of a type in the union, is none of its variants.
-    pub fn caseless(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Named(n, all) if n == "one_of" => all.iter().any(|t| self.caseless(t)),
-            _ => self.variants(ty).is_empty(),
-        }
+    /// An error of the union that has no variants, so that no pattern names it.
+    pub fn caseless<'t>(&self, ty: &'t Ty) -> Option<&'t Ty> {
+        let Ty::Named(_, all) = ty else { return None };
+        all.iter().filter(|_| ty.is("one_of")).find_map(|t| if t.is("one_of") { self.caseless(t) } else { self.variants(t).is_empty().then_some(t) })
     }
 
     pub fn fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
