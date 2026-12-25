@@ -11,7 +11,7 @@ use crate::size::Sizes;
 use crate::source::apart;
 use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::rc::Rc;
+use std::sync::Arc;
 pub use library::traps as library_traps;
 pub use types::{named, quoted};
 use frames::*;
@@ -749,7 +749,7 @@ impl<'a> Emit<'a> {
                 let params = f.params.iter().map(|(m, t)| (*m, self.plain(t))).collect();
                 // Only whether it may pause counts, and `await f` says that it does where `f` does.
                 let waits = self.machine && f.needs.iter().flatten().any(|n| pauses(n) && (n == "suspend" || self.map.contains_key(n)));
-                Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: Mode::Read, params, ret: self.plain(&f.ret), fails, needs: waits.then(|| vec!["suspend".into()]) }))
+                Ty::Fn(Arc::new(FnTy { pointer: f.pointer, mode: Mode::Read, params, ret: self.plain(&f.ret), fails, needs: waits.then(|| vec!["suspend".into()]) }))
             }
             Ty::Param(_) | Ty::Int(_) | Ty::Never => ty.clone(),
         }
@@ -875,12 +875,12 @@ impl<'a> Emit<'a> {
             let ty = match self.real(ty) {
                 Ty::Fn(t) if sig.fails_like.contains(name) => {
                     let fails = t.fails.iter().cloned().chain([self.map[name].clone()]).collect();
-                    self.plain(&Ty::Fn(Rc::new(FnTy { fails, ..(*t).clone() })))
+                    self.plain(&Ty::Fn(Arc::new(FnTy { fails, ..(*t).clone() })))
                 }
                 ty => ty,
             };
             let ty = match ty {
-                Ty::Fn(t) if self.map.contains_key(&format!("{WAITS}{name}")) => Ty::Fn(Rc::new(FnTy { needs: Some(vec!["suspend".into()]), ..(*t).clone() })),
+                Ty::Fn(t) if self.map.contains_key(&format!("{WAITS}{name}")) => Ty::Fn(Arc::new(FnTy { needs: Some(vec!["suspend".into()]), ..(*t).clone() })),
                 ty => ty,
             };
             (*mode, ty)

@@ -12,7 +12,7 @@ use crate::sha256::sha256;
 use crate::source::Source;
 use crate::types::{ShapeTy, Sig, Ty, World};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What a line of a promise says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -154,12 +154,12 @@ pub fn read(text: &str) -> Option<Promises> {
 /// What the package with that number promises, or the first thing that is wrong with it.
 pub fn of(project: &Project, package: usize) -> Result<Promises, String> {
     let (outside, name) = (project.seen(package), project.packages[package].name.clone());
-    let project = Rc::new(outside);
+    let project = Arc::new(outside);
     let mut all = Promises::new();
     for module in project.packages[1 + package].modules() {
         // A program that only imports it, since what nobody calls counts as well.
         let known = HashMap::from([(String::new(), format!("import {module}\n"))]);
-        let source = Rc::new(Source::load(&name, &known, project.clone()));
+        let source = Arc::new(Source::load(&name, &known, project.clone()));
         let (w, p, _) = crate::check(source.clone()).map_err(|r| crate::first_error(&source, &r.diags))?;
         let part = source.parts.iter().find(|p| p.package == 1 + package && source.import_of(p, Span::default()).as_deref() == Some(module.as_str())).expect("it was imported");
         let defs = source.defs();

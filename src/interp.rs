@@ -3,6 +3,7 @@
 
 use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
+use crate::crew::Turn;
 use crate::hir::*;
 use crate::types::{Class, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
 use crate::memory::held;
@@ -222,6 +223,8 @@ pub struct Interp<'a> {
     shares: bool,
     /// Why the first of what was printed did not arrive.
     lost: Option<std::io::Error>,
+    /// Of the example or test that runs, when others run beside it.
+    turn: Option<Turn>,
 }
 
 const MAX_CALLS: usize = 10_000;
@@ -236,12 +239,12 @@ const FRAMES: usize = 1 << 30;
 impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let (steps_left, most) = if matches!(files, Files::Real) { (u64::MAX, isize::MAX) } else { (CHECK_STEPS, held() + (memory() << 20)) };
-        Interp { steps_left: steps_left.into(), most, files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
+        Interp { steps_left: steps_left.into(), most, files, tasks: Tasks::new(), turn: Turn::mine(), ..Interp::hollow(w, p) }
     }
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: HashMap::new(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: HashMap::new(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
     }
 
     /// One that the checker saw.

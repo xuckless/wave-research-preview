@@ -86,7 +86,7 @@ pub fn played<T>(w: &World, p: &Program, files: Files, order: Order, run: impl f
 }
 
 /// A panic is a mistake in `wave`, and has been printed. The threads that wait may not unwind beside this one.
-fn alone_or_out<T>(run: impl FnOnce() -> T) -> T {
+pub fn alone_or_out<T>(run: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| std::process::exit(2))
 }
 

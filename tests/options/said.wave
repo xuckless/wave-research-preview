@@ -1,0 +1,15 @@
+// Examples and tests run at the same time, and what they say comes in the order they stand in all the same. The first
+// takes the longest, so it would be the last to speak.
+fn summed(n: i64) -> i64 needs {}
+    example summed(60_000) == 1_799_970_000
+    example summed(3) == 3
+{
+    var sum = 0
+    for i in 0..n { sum += i }
+    dbg(n)
+    sum
+}
+
+test "long" { assert summed(50_000) > 0 }
+
+test "short" { assert summed(1) == 0 }

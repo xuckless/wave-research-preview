@@ -1831,7 +1831,7 @@ Each function body is an independent unit of work.
 1. **Parse** each file into a flat tree in a `store`.
 2. **Collect** types, signatures, contracts and interfaces in import order.
 3. **Check** each body alone and in parallel: types, modes and holds, initialisation, linear exits at every `try`, `await` and `yield`, effects, contract cost and vacuity. The result is a typed tree with every name resolved.
-4. **Interpret** examples and tests on that tree.
+4. **Interpret** examples and tests on that tree, several at the same time. Each has files, tasks and time of its own, and what `dbg` prints comes in their order.
 5. **Find what is alive** across each pause, from 0.3 on. State machines keep it in their frames. The other lowering, one thread per task passing a baton, does not need this step.
 6. **Emit** C11 in units of about 250 functions, straight from the tree. Drops, defers, checks and pauses are written out in that walk, and there is no other IR. Clang compiles them, with `-O0` for development and `-O3` for release.
 

@@ -11,7 +11,7 @@ use crate::settings::{C, Refused};
 use crate::types::library_modules;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct Part {
     /// `geo.shapes`, or "" for the file that `wave` was given, and `png@1.chunk` for a file of another package.
@@ -39,7 +39,7 @@ pub struct Source {
     pub slips: Vec<Diag>,
     /// What is wrong with the imports.
     pub refused: Vec<Diag>,
-    pub project: Rc<Project>,
+    pub project: Arc<Project>,
 }
 
 /// Files that were read already, by module. They need not be what is on the disk.
@@ -73,7 +73,7 @@ pub fn whole(module: &str, own: &str) -> String {
 
 impl Source {
     /// Reads and parses `path` and every file it reaches, each once. What `known` holds is not read again.
-    pub fn load(path: &str, known: &Texts, project: Rc<Project>) -> Source {
+    pub fn load(path: &str, known: &Texts, project: Arc<Project>) -> Source {
         let mut l = Loader { source: Source { project, ..Source::default() }, known, found: HashMap::new(), open: Vec::new() };
         l.found.extend(std::path::Path::new(path).canonicalize().ok().map(|real| (real, String::new())));
         let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);

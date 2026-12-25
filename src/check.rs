@@ -9,7 +9,7 @@ use crate::size::{MOST_TYPES, count};
 use crate::source::{apart, short, whole};
 use crate::types::*;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 mod atomics;
 mod par;
@@ -678,7 +678,7 @@ impl Cx<'_> {
 
     // ---- functions
 
-    fn func(&mut self, public: bool, module: String, sig: Rc<Sig>, f: &FnDef) -> Func {
+    fn func(&mut self, public: bool, module: String, sig: Arc<Sig>, f: &FnDef) -> Func {
         let failures = sig.fails.iter().cloned().chain(sig.fails_like.iter().map(|n| Ty::Param(n.clone()))).collect();
         let ret = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", sig.ret.clone()) } else { sig.ret.clone() };
         let yields = sig.kind.opens();
@@ -1633,7 +1633,7 @@ impl Cx<'_> {
             *state = (Mode::Read, Ty::of("hook.id", state.1.clone()));
         }
         let ty = FnTy { pointer: true, mode: Mode::Read, params, ret: sig.ret.clone(), fails: sig.fails.clone(), needs: Some(sig.needs.clone()) };
-        Some(Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::FnName(whole(module, n)) })
+        Some(Ex { at, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::FnName(whole(module, n)) })
     }
 
     /// `limit` or `twice` in `b.limit` and `b.twice`, where `b` is a module of the program.
@@ -2183,7 +2183,7 @@ impl Cx<'_> {
             self.say("E0105", task.at, "nobody gives a task any arguments".into()).hint("list what it takes along: `fn[move x]() { … }`");
         }
         // Its own `fails` and `needs` are taken over below.
-        let ty = Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: vec![], needs: None }));
+        let ty = Ty::Fn(Arc::new(FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: vec![], needs: None }));
         let task = self.expr(task, Some(&ty));
         self.room_for_each([&task]);
         if let Ty::Fn(f) = &task.ty {
@@ -2214,7 +2214,7 @@ impl Cx<'_> {
         let interface = of[0].to_string();
         let gone = HashMap::from([("self".to_string(), Ty::Never)]);
         let mentions = |t: &Ty| t.with(&gone) != *t;
-        let fixed = |s: &Rc<Sig>| s.generics.len() == 1 && s.params.first().is_some_and(|p| p.2 == Ty::Param("self".into())) && !s.params[1..].iter().any(|p| mentions(&p.2)) && !mentions(&s.ret);
+        let fixed = |s: &Arc<Sig>| s.generics.len() == 1 && s.params.first().is_some_and(|p| p.2 == Ty::Param("self".into())) && !s.params[1..].iter().any(|p| mentions(&p.2)) && !mentions(&s.ret);
         if let Some(open) = self.w.interfaces.get(&interface).and_then(|sigs| sigs.iter().find(|s| !fixed(s))).cloned() {
             self.say("E0125", at, format!("`{interface}` cannot be a `dyn`: `{}` must take `self` first, mention it nowhere else, and have no type parameters", open.name));
         }
@@ -2377,7 +2377,7 @@ impl Cx<'_> {
             let own = of.filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
             self.expr(&a.value, own.as_ref())
         });
-        let mut found: Vec<(Rc<Sig>, Make)> = Vec::new();
+        let mut found: Vec<(Arc<Sig>, Make)> = Vec::new();
         let mut private = None;
         for m in [here.as_str(), "core"] {
             found.extend(self.w.fns.get(&(m.into(), n.clone())).map(|s| (s.clone(), Make::Fn(m.into()))));
@@ -2597,7 +2597,7 @@ impl Cx<'_> {
         for (name, ty) in asked {
             // Only an `fnptr` can be a type argument.
             if let Ty::Fn(f) = ty {
-                solved.entry(name).or_insert_with(|| Ty::Fn(Rc::new(FnTy { pointer: true, mode: Mode::Read, ..(*f).clone() })));
+                solved.entry(name).or_insert_with(|| Ty::Fn(Arc::new(FnTy { pointer: true, mode: Mode::Read, ..(*f).clone() })));
             }
         }
         for g in &sig.generics {
@@ -2744,8 +2744,8 @@ impl Cx<'_> {
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
-            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
-            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Rc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
+            Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Arc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
+            Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Arc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
         };
         let call = Ex { at, ty, kind };
         if matches!(solved.get("$self"), Some(t) if t.is("dyn")) {
@@ -2843,7 +2843,7 @@ impl Cx<'_> {
             let pointer = all.iter().all(|f| f.pointer);
             let mode = [Mode::Move, Mode::Mut].into_iter().find(|m| all.iter().any(|f| f.mode == *m)).unwrap_or(Mode::Read);
             let needs = Some(widest(needs)).filter(|n| !n.iter().any(|n| n == OPEN));
-            e.ty = Ty::Fn(Rc::new(FnTy { pointer, mode, fails, needs, ..(**f).clone() }));
+            e.ty = Ty::Fn(Arc::new(FnTy { pointer, mode, fails, needs, ..(**f).clone() }));
         }
         e
     }
@@ -3013,7 +3013,7 @@ impl Cx<'_> {
             fails: frame.fails,
             needs: Some(frame.needs),
         };
-        Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::Closure { captures: listed, params: locals, locals: (first, self.locals.len()), body } }
+        Ex { at, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: listed, params: locals, locals: (first, self.locals.len()), body } }
     }
 
     // ---- match
@@ -3332,7 +3332,7 @@ fn widest(needs: Vec<String>) -> Vec<String> {
 /// together, whichever is written first, and `chosen` says what the whole is then.
 fn beside(ty: &Ty) -> Ty {
     match ty {
-        Ty::Fn(f) => Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Move, ..(**f).clone() })),
+        Ty::Fn(f) => Ty::Fn(Arc::new(FnTy { pointer: false, mode: Mode::Move, ..(**f).clone() })),
         Ty::Named(..) | Ty::Param(_) | Ty::Int(_) | Ty::Never => ty.clone(),
     }
 }
@@ -3369,7 +3369,7 @@ fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
             if let (Ty::Fn(had), Ty::Fn(got)) = (&*entry, got) && (&had.params, &had.ret) == (&got.params, &got.ret) {
                 let needs = had.needs.as_ref().zip(got.needs.as_ref()).map(|(a, b)| widest(a.iter().chain(b.iter().filter(|n| !a.contains(n))).cloned().collect()));
                 let fails = had.fails.iter().chain(got.fails.iter().filter(|f| !had.fails.contains(f))).cloned().collect();
-                *entry = Ty::Fn(Rc::new(FnTy { fails, needs, ..(**had).clone() }));
+                *entry = Ty::Fn(Arc::new(FnTy { fails, needs, ..(**had).clone() }));
             }
         }
         (Ty::Named(p, a), _) if p == "map.view" => solve(&a[0], got, map),
