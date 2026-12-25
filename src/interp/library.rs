@@ -596,6 +596,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("rand", _) => cx.rand_call(name, &args, at)?,
         ("net", _) => return cx.net_call(name, &args, at),
+        ("fs", "name_bytes") => option(under::bytes(cx.text(&args[0])).map(|b| Value::List(byte_values(&b)))),
         ("fs", _) => return file_call(cx, name, &args, at),
         _ => unreachable!("{module}.{name} is declared in std.wave but not written here"),
     }))
@@ -605,6 +606,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
 fn kept_at<'a>(files: &'a HashMap<String, Vec<u8>>, path: &str) -> std::io::Result<&'a Vec<u8>> {
     let under = |path: &str, dir: &str| path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
     let bare = path.strip_suffix('/').unwrap_or(path);
+    under::path(path)?;
     let missing = Err(std::io::ErrorKind::NotFound.into());
     let why = match files.get(bare) {
         _ if path.is_empty() => return missing,
@@ -657,9 +659,9 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             let (path, below) = (cx.text(&args[0]), (name == "open_under").then(|| cx.text(&args[1])));
             let opened = match (&cx.files, below) {
                 _ if name == "create_temp" => Ok(Open::Writing(vec![])),
-                (_, Some(below)) if !under::goes_down(below) => Err(std::io::ErrorKind::PermissionDenied.into()),
-                (Files::Real, Some(below)) => under::open(path, below).and_then(reading),
-                (Files::Real, None) => std::fs::File::open(path).and_then(reading),
+                (_, Some(below)) if under::bytes(below).is_none_or(|b| !under::goes_down(&b)) => Err(std::io::ErrorKind::PermissionDenied.into()),
+                (Files::Real, Some(below)) => under::path(path).and_then(|root| under::open(&root, &under::bytes(below).unwrap())).and_then(reading),
+                (Files::Real, None) => under::path(path).and_then(std::fs::File::open).and_then(reading),
                 (Files::Memory(m), Some(below)) => kept_under(m, path, below).map(|bytes| in_memory(bytes.clone())),
                 (Files::Memory(m), None) => kept_at(m, path).map(|bytes| in_memory(bytes.clone())),
             };
@@ -692,17 +694,18 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
         "persist" => {
             let (i, path) = (number(cx), cx.text(&args[1]).to_string());
             let Open::Writing(bytes) = std::mem::replace(&mut cx.open[i], Open::Closed) else { unreachable!("an open file") };
-            match &mut cx.files {
+            match (under::path(&path), &mut cx.files) {
+                (Err(why), _) => Err(why),
                 // Written beside the target and renamed, so nobody ever sees half a file.
-                Files::Real => {
-                    let beside = format!("{path}.wave-tmp");
+                (Ok(path), Files::Real) => {
+                    let beside = path.with_added_extension("wave-tmp");
                     let done = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, &path));
                     if done.is_err() {
                         let _ = std::fs::remove_file(&beside);
                     }
                     done.map(|()| Value::Unit)
                 }
-                Files::Memory(m) => {
+                (Ok(_), Files::Memory(m)) => {
                     m.insert(path, bytes);
                     Ok(Value::Unit)
                 }
@@ -716,7 +719,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
         "size" => {
             let path = cx.text(&args[0]);
             let size = match &cx.files {
-                Files::Real => std::fs::metadata(path).and_then(|m| {
+                Files::Real => under::path(path).and_then(std::fs::metadata).and_then(|m| {
                     let why = if m.is_dir() { IS_A_DIRECTORY } else { INVALID };
                     if m.is_file() { Ok(m.len() as i128) } else { Err(std::io::Error::from_raw_os_error(why)) }
                 }),
@@ -727,7 +730,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
         "list" => {
             let path = cx.text(&args[0]);
             let found: std::io::Result<Vec<(String, usize)>> = match &cx.files {
-                Files::Real => std::fs::read_dir(path).and_then(|all| {
+                Files::Real => under::path(path).and_then(std::fs::read_dir).and_then(|all| {
                     let mut found = Vec::new();
                     for one in all {
                         let one = one?;
@@ -736,7 +739,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                             kind => kind?,
                         };
-                        let name = one.file_name().into_string().map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+                        let name = under::shown(one.file_name().as_encoded_bytes());
                         found.push((name, [kind.is_file(), kind.is_dir(), kind.is_symlink(), true].iter().position(|k| *k).unwrap()));
                     }
                     Ok(found)

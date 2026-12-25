@@ -1,11 +1,13 @@
 //! Opens a file below a folder, as `file_read_under` in `runtime.h` does, which says why it is done in this way. Rust's own
 //! library opens by whole paths only, so the C functions that open inside an open folder are declared here.
 
-use std::ffi::{CString, c_char, c_int};
+use std::ffi::{CString, OsString, c_char, c_int};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 unsafe extern "C" {
     fn openat(dir: c_int, name: *const c_char, flags: c_int, ...) -> c_int;
@@ -33,15 +35,35 @@ const SYSTEM: System = System { nonblock: 0o4000, noctty: 0o400, cloexec: 0o200_
 const ENXIO: c_int = 6;
 
 /// Whether each part of `name` names something directly inside the folder it is looked up in.
-pub fn goes_down(name: &str) -> bool {
-    !name.contains('\0') && !name.split('/').any(|part| ["", ".", ".."].contains(&part))
+pub fn goes_down(name: &[u8]) -> bool {
+    !name.split(|b| *b == b'/').any(|part| [&b""[..], b".", b".."].contains(&part))
+}
+
+/// The name that a program sees, as `name_shown` in `runtime.h` writes it.
+pub fn shown(bytes: &[u8]) -> String {
+    bytes.utf8_chunks().map(|c| c.valid().to_string() + &c.invalid().iter().map(|b| format!("\0{b:02x}")).collect::<String>()).collect()
+}
+
+/// The bytes of a path that a program gives, if `shown` writes them in the same way.
+pub fn bytes(path: &str) -> Option<Vec<u8>> {
+    let mut parts = path.split('\0');
+    let mut out = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        out.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        out.extend_from_slice(&part.as_bytes()[2..]);
+    }
+    (shown(&out) == path).then_some(out)
+}
+
+pub fn path(path: &str) -> Result<PathBuf> {
+    Ok(PathBuf::from(OsString::from_vec(bytes(path).ok_or(ErrorKind::InvalidInput)?)))
 }
 
 /// The file `name`, which `goes_down`, below `root`.
-pub fn open(root: &str, name: &str) -> Result<File> {
+pub fn open(root: &Path, name: &[u8]) -> Result<File> {
     let flags = SYSTEM.nonblock | SYSTEM.noctty | SYSTEM.cloexec;
     let mut at = OpenOptions::new().read(true).custom_flags(flags | SYSTEM.directory).open(root)?;
-    let mut parts = name.split('/').peekable();
+    let mut parts = name.split(|b| *b == b'/').peekable();
     while let Some(part) = parts.next() {
         let directory = if parts.peek().is_some() { SYSTEM.directory } else { 0 };
         at = inside(&at, part, flags | SYSTEM.nofollow | directory)?;
@@ -52,7 +74,7 @@ pub fn open(root: &str, name: &str) -> Result<File> {
     Ok(at)
 }
 
-fn inside(dir: &File, part: &str, flags: c_int) -> Result<File> {
+fn inside(dir: &File, part: &[u8], flags: c_int) -> Result<File> {
     let part = CString::new(part)?;
     // SAFETY: `dir` is open, `part` ends in a zero, and nobody else has the new descriptor. Only O_CREAT takes a mode.
     let fd = unsafe { openat(dir.as_raw_fd(), part.as_ptr(), flags) };

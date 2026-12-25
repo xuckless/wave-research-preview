@@ -250,6 +250,9 @@ interface fs {
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
     // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }
-    // Sorted by the bytes of the names, each once, without `.` and `..`. A symbolic link is named as one, not followed.
+    // Sorted by the bytes of each `name`, each once, without `.` and `..`. A symbolic link is named as one, not followed.
+    // A byte that is no text is written in a `name` as a zero byte and two digits, which every function here understands.
     fn list(path: str) -> vec[dir_entry] fails fs_err needs { suspend, io.fs.read, alloc }
+    // The bytes that a path has in the system. Nothing if no path is written like this.
+    fn name_bytes(path: str) -> option[vec[u8]] needs { alloc }
 }
