@@ -1,0 +1,7 @@
+// E0107 a struct has the method by two interfaces
+interface left { fn get(x: self) -> i64 needs {} }
+interface right { fn get(x: self) -> i64 needs {} }
+type point = copy struct { n: i64 }
+impl left for point { fn get(x: point) -> i64 needs {} { x.n } }
+impl right for point { fn get(x: point) -> i64 needs {} { 0 - x.n } }
+fn go(p: point) -> i64 needs {} { get(p) }

@@ -1,0 +1,13 @@
+// A function that knows one of two interfaces says which `get` is meant.
+interface left { fn get(x: self) -> i64 needs {} }
+interface right { fn get(x: self) -> i64 needs {} }
+type point = copy struct { n: i64 }
+impl left for point { fn get(x: point) -> i64 needs {} { x.n } }
+impl right for point { fn get(x: point) -> i64 needs {} { 0 - x.n } }
+fn get_left[s: left](x: s) -> i64 needs { s.get } { get(x) }
+fn get_right[s: right](x: s) -> i64 needs { s.get } { get(x) }
+
+test "each by its bound" {
+    assert get_left(point(n: 3)) == 3
+    assert get_right(point(n: 3)) == -3
+}

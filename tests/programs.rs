@@ -77,6 +77,7 @@ fn errors_show_the_line_and_its_repair() {
         ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and that of `bad` is written `bad.refused`"]),
         ("variant_of_union", &["    > fn go() fails disk | line needs {} { fail disk.denied }", "    > fn go() fails disk | line needs {} { fail line.denied }"]),
         ("variant_of_uncovered", &["variant_of_uncovered.wave:6:28: E0111 this match does not cover `line.denied` (in `told`)"]),
+        ("name_of_two_interfaces", &["name_of_two_interfaces.wave:7:35: E0107 `left` and `right` each have a `get` for this argument, and the call does not say which (in `go`)"]),
         ("match_struct_error", &["match_struct_error.wave:9:23: E0111 this match does not cover `at` (in `told`)", "    fix: no pattern names the error `at`, which has no variants, so only an arm `_` covers it"]),
         ("match_open_error", &["    fix: `e` may stand for any error, so only an arm `_` covers it"]),
         ("effect_method_unknown", &["effect_method_unknown.wave:4:31: E0101 no bound of `s` has a method `drow`", "    > fn go[s: shape](x: s) needs { s.draw } { draw(x) }"]),

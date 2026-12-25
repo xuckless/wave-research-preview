@@ -2160,7 +2160,14 @@ impl Cx<'_> {
             _ => {}
         }
         if found.len() > 1 {
-            return self.bad("E0107", head.at, format!("`{n}` is both a function here and one of the argument's type; rename yours"));
+            let homes: Vec<&str> = found.iter().filter_map(|(_, m)| if let Make::Fn(home) | Make::Method(home) = m { Some(home.split(" for ").next().unwrap()) } else { None }).collect();
+            if homes.contains(&"") {
+                return self.bad("E0107", head.at, format!("`{n}` is both a function here and one of the argument's type; rename yours"));
+            }
+            let bad = self.bad("E0107", head.at, format!("`{}` each have a `{n}` for this argument, and the call does not say which", homes.join("` and `")));
+            let one = homes.iter().find(|h| self.w.interfaces.contains_key(**h));
+            one.map(|i| self.diags.last_mut().unwrap().hint(format!("rename one of them, or call it in a function of its own that knows only one: `fn {n}_of[s: {i}](x: s)`")));
+            return bad;
         }
         match found.pop() {
             Some((sig, make)) => self.through(&sig, make, types, args, first, want, at, marks),

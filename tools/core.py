@@ -1019,7 +1019,7 @@ class Judge:
 # What only the checker refuses, by its code and text.
 STRICTER = [
     ("E0110", r"expected `(box\[)?fnptr.*, found `(box\[)?fnptr", "an `fnptr` stands only where that very type is wanted, also when it does less"),
-    ("E0107", r"is both a function here and one of the argument's type", "a struct has two interfaces with a method of one name, and the call does not say which"),
+    ("E0107", r"each have a `m\d+` for this argument", "a struct has two interfaces with a method of one name, and the call does not say which"),
     ("E0105", r"is a `box.*, not a function", "a function in a `box` is not called there"),
     ("E0107", r"would be either", "one enum with two types meets itself in a union, and no pattern names it"),
     ("E0115", r"", "a value that nothing uses"),
