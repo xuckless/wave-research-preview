@@ -23,15 +23,16 @@ DEEDS = [
     ({"par", "alloc"}, "{ let channel(tx{n}, rx{n}) = channel.new[i64](1)\n_ = offer(tx{n}, x) }"),
 ]
 ATOMS = ["io.term", "io.clock", "alloc", "suspend", "io.fs.read", "par"]
-ERRORS = {"e1": "no1", "e2": "no2"}
+# How each error is made. Both have a variant `both`, so that one is never written without its enum.
+ERRORS = {"e1": ["no1", "e1.no1", "e1.both"], "e2": ["no2", "e2.no2", "e2.both"]}
 ALL, NONE = frozenset(ATOMS), frozenset()
 IO = frozenset(a for a in ATOMS if a.startswith("io."))
 
 HEAD = """import clock
 import fs
 import term
-type e1 = enum { no1 }
-type e2 = enum { no2 }
+type e1 = enum { no1, both }
+type e2 = enum { no2, both }
 type held[t] = struct { f: t, n: i64 }
 fn same[t](x: move t) -> t needs {} { move x }
 fn called[t](f: fn() -> t) -> t needs { f } { f() }
@@ -56,6 +57,8 @@ fn seen_bool(v: bool) needs {} { dbg("#bool")
 fn seen_pair(v: pair) needs {} { dbg("#pair")
     dbg(v) }
 type pair = struct { a: i64, b: string } derives show
+type bad[t] = enum { bad(t), fine }
+fn wrong[t](v: move t) -> bad[t] needs {} { bad(move v) }
 """
 
 # Values of some types, and what tells each from all others when it is shown.
@@ -97,6 +100,7 @@ OUTS = {
     "what is changed": "changed({a}, fn({n}: {t}) { copy {n} })",
     "what changes it": "changed({b}, fn(_{n}: {t}) { {a} })",
     "a field": "{ var {n} = held(f: {b}, n: 1)\n{n}.f = {a}\ncopy {n}.f }",
+    "two tasks": "await nursery {n} { spawn({n}, fn() { if x < 9 { fail wrong({b}) } })\nspawn({n}, fn() { if x > 9 { fail wrong({a}) } })\n{b} } catch {n}e { match move {n}e { bad({n}v) => copy {n}v, fine => {b} } }",
     "a list": "{ let {n} = [{b}, {a}]\ncopy {n}[1] }",
 }
 
@@ -133,16 +137,26 @@ WAYS = {
 }
 
 
+# A constant with a function in it: its type, its value, and how the function is got out of it.
+CONSTANTS = [
+    ("{t}", "{v}", "{c}"),
+    ("{t}", "same({v})", "{c}"),
+    ("{t}", "called(fn() {{ {v} }})", "{c}"),
+    ("held[{t}]", "held(f: {v}, n: 1)", "{c}.f"),
+    ("array[{t}, 2]", "[{w}, {v}]", "{c}[1]"),
+    ("option[{t}]", "some({v})", "(match {c} {{ some(g_) => g_, none => {w} }})"),
+]
+
 # Where a program may lie. Each lies in one kind of place, so that all are tried equally often.
 LIES = {
     "a deed": 1, "a way": 6, "a pointer": 2, "a let": 2, "a list": 2, "a constant": 2, "what is given back": 3, "a place that is lent": 2,
     "a place that allows less": 2, "an effect left out": 2, "a failure left out": 1, "a parameter left out": 2, "an await left out": 2,
-    "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a frame that nobody makes room for": 2,
+    "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a name that two errors have": 1, "a frame that nobody makes room for": 2,
     "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "what a type allows": 3,
     "what may not pause": 3, "what is not named": 3, "what may not fail": 3, "what the giver may not do": 3,
 }
 # These are mistakes wherever they stand, so no run is needed to know that the program should have been refused.
-ALWAYS = {"a mark left out", "a frame that nobody makes room for", "a value of another type"}
+ALWAYS = {"a mark left out", "a name that two errors have", "a frame that nobody makes room for", "a value of another type"}
 
 
 def spelled(effects):
@@ -217,6 +231,9 @@ class Program:
             text.append(self.r.choices([self.function, self.maker, self.opener, self.changer], [8, 2, 2, 1])[0]())
         text.append(self.function(main=True))
         self.text = HEAD + "".join(text)
+        # The call that was to get it may have been given up.
+        if self.lied == "a frame that nobody makes room for" and len(re.findall(rf"\b{self.roomless}\b", self.text)) == 1:
+            self.lied = None
 
     def plain(self):
         return [f for f in self.fns if f.plain()]
@@ -269,7 +286,7 @@ class Program:
         if errors and self.r.random() < 0.25:
             e = self.r.choice(errors)
             place.failed.add(e)
-            return f'if x > {self.r.randrange(3)} {{ dbg("^{e}")\nfail {ERRORS[e]} }}'
+            return f'if x > {self.r.randrange(3)} {{ dbg("^{e}")\nfail {self.r.choice(ERRORS[e])} }}'
         if not may:
             return "_ = x"
         needs, _ = self.r.choice(may)
@@ -279,7 +296,7 @@ class Program:
     def done(self, needs, error=None):
         """These things and no others, or this failure."""
         if error:
-            return f'if x > 0 {{ dbg("^{error}")\nfail {ERRORS[error]} }}'
+            return f'if x > 0 {{ dbg("^{error}")\nfail {self.r.choice(ERRORS[error])} }}'
         text = next((t for n, t in DEEDS if n == needs), "")
         return "".join(f'dbg("!{n}")\n' for n in sorted(needs)) + text.replace("{n}", self.name())
 
@@ -320,7 +337,8 @@ class Program:
         if not (type.open or type.mode or type.inner) and pauses(type.needs) and "alloc" not in type.needs:
             waits = [f.name for f in self.plain() if f.needs <= type.needs and f.fails <= type.fails and pauses(f.needs)]
             if waits and self.lie("a frame that nobody makes room for"):
-                place.before.append(f"let {(g := self.name('g'))} = {self.r.choice(waits)}")
+                self.roomless = g = self.name("g")
+                place.before.append(f"let {g} = {self.r.choice(waits)}")
                 return g, type.needs, type.fails, False
         # More than is allowed: something is done, or it fails.
         does, error = NONE, None
@@ -404,7 +422,15 @@ class Program:
         if not catch and fails <= place.may_fail and self.r.random() < 0.6:
             place.failed |= fails
             return "try " * (not self.lie("a mark left out")) + text
-        return text + ' catch _ { dbg("~") }'
+        return text + self.caught(fails)
+
+    def caught(self, fails):
+        """Handles a failure, and tells from its variant whose it is where that is known."""
+        if fails <= set(ERRORS) and self.r.random() < 0.6:
+            clash = len(fails) == 2 and self.lie("a name that two errors have")
+            arms = [f'{"both" if clash else f"{e}.both"} | {self.r.choice(ERRORS[e][:2])} => dbg("~{e}")' for e in sorted(fails)]
+            return f" catch e {{ match e {{ {', '.join(arms)} }} }}"
+        return ' catch _ { dbg("~") }'
 
     def call_var(self, place, v, catch=False, depth=0):
         """Calls what has a name here."""
@@ -667,7 +693,7 @@ class Program:
         place.failed |= fails
         call = ("try " if fails else "") + ("await " if pauses(needs) else "") + call
         x = self.name("y")
-        inner = Place(place.may, place.may_fail, self.shared(place))
+        inner = Place(place.may, place.may_fail, self.shared(place), opens=place.opens)
         body = self.block(inner, 1, depth + 1)
         place.used |= inner.used
         place.failed |= inner.failed
@@ -682,7 +708,8 @@ class Program:
         place.used.add("alloc")
         type = self.r.choice(list(VALUES))
         other = self.r.choice([t for t in VALUES if t != type]) if self.lie("a value of another type") else type
-        text = self.r.choice(list(OUTS.values()))
+        text = self.r.choice([t for t in OUTS.values() if "suspend" in place.may or "await" not in t])
+        place.used |= {"suspend"} if "await" in text else set()
         for slot, t in (("{t}", type), ("{a}", VALUES[other][0]), ("{b}", VALUES[type][0])):
             text = text.replace(slot, t)
         # A program with a lie looks at it as either type, since nobody knows which one the checker takes it for.
@@ -702,7 +729,7 @@ class Program:
         f = self.r.choice(self.plain())
         type = Type(f.needs, f.fails, True)
         g = self.name("g")
-        inner = Place(place.may, place.may_fail, self.shared(place) + [Var(g, type, type.needs, type.fails)])
+        inner = Place(place.may, place.may_fail, self.shared(place) + [Var(g, type, type.needs, type.fails)], opens=place.opens)
         text = f"for {g} in [{self.pointer(type, place)}, {self.rash(type, 'a list') or self.pointer(type, place)}] {{\n{self.block(inner, 1, depth + 1)}}}"
         place.used |= inner.used
         place.failed |= inner.failed
@@ -772,11 +799,14 @@ class Program:
         return text
 
     def constant(self):
+        """A constant that holds a function, or holds something with one in it."""
         f = self.r.choice(self.fns)
         type = Type(f.needs, f.fails, True)
-        name, text = self.name("const"), self.rash(type, "a constant") or f.name
-        self.consts.append((name, type))
-        return f"const {name}: {type} = {text}\n"
+        known = [f.name] + [c for c, t in self.consts if (t.needs, t.fails) == (type.needs, type.fails)]
+        name, text = self.name("const"), self.rash(type, "a constant") or self.r.choice(known)
+        whole, value, part = self.r.choice(CONSTANTS)
+        self.consts.append((part.format(c=name, w=f.name), type))
+        return f"const {name}: {whole.format(t=type)} = {value.format(v=text, w=f.name)}\n"
 
     def params(self, place, most=3):
         """Parameters that are functions. For each open one it is settled here whether it may pause and fail."""
@@ -1010,6 +1040,8 @@ class Program:
             elif sign == "~":
                 if not failures:
                     return "something was caught and nothing had failed"
+                if what not in ("", failures[-1][0]):
+                    return f"`{failures[-1][0]}` failed and was taken for `{what}`"
                 failures.pop()
             elif sign == "%" and (not active or active[-1][0] != int(what)):
                 # An opener that had stopped at its `yield` was not active.
