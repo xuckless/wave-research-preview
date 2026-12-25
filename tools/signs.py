@@ -1001,6 +1001,9 @@ class Program:
                     place.may_fail |= likes
                     given = {"f": (waits, may_fail)}
                 body = self.block(place, 2, 2, self.done(extra, error))
+                # What the interface says of `f`, each `impl` has to say as well.
+                if takes and waits:
+                    place.used |= {"await f"} | ({"alloc"} if self.paired else set())
                 did, errs, called, said = self.signature(id, None, place, given)
                 probes = self.asked(id, "f", "f(-1)") if "f" in self.signs[id][2] else ""
                 made.append((id, m.name, said, probes, body, Fn(m.name, m.params, did, errs, {"f": (waits, may_fail, "f" in called)} if takes else {})))
