@@ -73,6 +73,7 @@ fn errors_show_the_line_and_its_repair() {
         ("raw_never_closed_in_value", &["raw_never_closed_in_value.wave:2:47: E0002 this raw text is never closed; it ends at the first `\"#`"]),
         ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
         ("unused_result", &["    fix: discard it with `_ = …`", "    >     _ = g()"]),
+        ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and `bad` has one too: give yours a name of its own"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {

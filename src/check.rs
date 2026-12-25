@@ -1406,7 +1406,11 @@ impl Cx<'_> {
         }
         match self.constructor(n, want, at) {
             Ok(Some((sig, make))) if sig.params.is_empty() => return self.through(&sig, make, vec![], &[], None, want, at, Marks { handled: false, wait: Wait::No, front: at }),
-            Ok(Some((sig, _))) => return self.bad("E0105", at, format!("`{n}` carries {} values: `{n}(…)`", sig.params.len())),
+            Ok(Some((sig, _))) => {
+                let bad = self.bad("E0105", at, format!("`{n}` carries {} values: `{n}(…)`", sig.params.len()));
+                self.namesake(n, &sig.ret);
+                return bad;
+            }
             Err(bad) => return bad,
             Ok(None) => {}
         }
@@ -2100,6 +2104,17 @@ impl Cx<'_> {
         call
     }
 
+    /// Tells in the last finding whose variant `n` was taken for, when another type has one of that name.
+    fn namesake(&mut self, n: &str, taken: &Ty) {
+        let Ty::Named(taken, _) = taken else { return };
+        let has = |t: &TypeInfo| matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == n));
+        let other = self.w.types.iter().filter(|(name, t)| *name != taken && has(t)).map(|(name, _)| name).min();
+        if let Some(other) = other {
+            let note = format!("this `{n}` is the one of `{taken}`, and `{other}` has one too: give yours a name of its own");
+            self.diags.last_mut().unwrap().hint(note);
+        }
+    }
+
     /// Checks a call against a signature, working out its type parameters on the way.
     #[allow(clippy::too_many_arguments)]
     fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
@@ -2121,6 +2136,9 @@ impl Cx<'_> {
             let bad = self.bad("E0105", at, format!("`{name}({})` takes {} arguments, and here are {}", params.join(", "), sig.params.len(), args.len()));
             if matches!(&make, Make::Fn(m) if !m.is_empty()) {
                 self.diags.last_mut().unwrap().habit(&format!("{name}/{}", args.len()));
+            }
+            if matches!(make, Make::Variant(_)) {
+                self.namesake(name, &sig.ret);
             }
             return bad;
         }
@@ -2650,6 +2668,7 @@ impl Cx<'_> {
                 if let Some((owner, i, _, tys)) = self.w.variants(ty).into_iter().find(|v| v.2 == *n) {
                     if !tys.is_empty() {
                         self.say("E0105", p.at, format!("`{n}` carries {} values: `{n}({})`", tys.len(), vec!["_"; tys.len()].join(", ")));
+                        self.namesake(n, &Ty::named(&owner));
                     }
                     return Pat::Variant(owner, i, tys.iter().map(|_| Pat::Any).collect());
                 }
@@ -2676,6 +2695,7 @@ impl Cx<'_> {
                 };
                 if tys.len() != parts.len() {
                     self.say("E0105", p.at, format!("`{n}` carries {} values, and here are {}", tys.len(), parts.len()));
+                    self.namesake(&n, &Ty::named(&owner));
                 }
                 let tys = tys.into_iter().chain(std::iter::repeat(Ty::Never));
                 Pat::Variant(owner, i, parts.iter().zip(tys).map(|(p, t)| self.pattern(p, &t, origin, again)).collect())
