@@ -1,0 +1,41 @@
+// A name that several patterns of one arm bind outlasts a wait, as any other does.
+import clock
+
+type item = enum { small(string), large(string), other }
+
+// The task that began last would leave its name to the others.
+fn read(i: item, out: mut string) needs { suspend, io.clock, alloc } {
+    match i {
+        small(name) | large(name) => {
+            await clock.sleep(ms(1))
+            append(mut out, name)
+        },
+        other => { },
+    }
+}
+
+fn taken(i: move item, out: mut string) needs { suspend, io.clock, alloc } {
+    match move i {
+        large(name) | small(name) => {
+            await clock.sleep(ms(1))
+            out = move name
+        },
+        other => { },
+    }
+}
+
+test "names of alternatives" {
+    var a = ""
+    var b = ""
+    var c = ""
+    var d = ""
+    await nursery n {
+        spawn(n, fn[mut a]() { await read(small("one"), mut a) })
+        spawn(n, fn[mut b]() { await read(large("two"), mut b) })
+        spawn(n, fn[mut c]() { await taken(small("three"), mut c) })
+        spawn(n, fn[mut d]() { await taken(large("four"), mut d) })
+    }
+    assert "{a} {b} {c} {d}" == "one two three four"
+}
+
+fn main() needs { suspend, io, par, alloc } { }
