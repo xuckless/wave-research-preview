@@ -177,7 +177,7 @@ static void *wave_guest_thread(void *p) {
   atomic_store(&g->ready, true);
   wave_drive(t);
   wave_tasks_close(&g->x);
-  wave_line_over();
+  wave_thread_over();
 #if !__has_feature(address_sanitizer)
   sigaltstack(&(stack_t){.ss_flags = SS_DISABLE}, 0);
   free(room);
