@@ -3,7 +3,7 @@
 
 use std::ffi::{CString, c_char, c_int};
 use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind, Read, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -38,7 +38,7 @@ pub fn goes_down(name: &str) -> bool {
 }
 
 /// The file `name`, which `goes_down`, below `root`.
-pub fn read(root: &str, name: &str) -> Result<Vec<u8>> {
+pub fn open(root: &str, name: &str) -> Result<File> {
     let flags = SYSTEM.nonblock | SYSTEM.noctty | SYSTEM.cloexec;
     let mut at = OpenOptions::new().read(true).custom_flags(flags | SYSTEM.directory).open(root)?;
     let mut parts = name.split('/').peekable();
@@ -49,9 +49,7 @@ pub fn read(root: &str, name: &str) -> Result<Vec<u8>> {
     if !at.metadata()?.is_file() {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    let mut bytes = Vec::new();
-    at.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Ok(at)
 }
 
 fn inside(dir: &File, part: &str, flags: c_int) -> Result<File> {

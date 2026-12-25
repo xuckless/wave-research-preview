@@ -2,7 +2,7 @@
 
 use super::*;
 use std::borrow::Cow;
-use std::io::Write;
+use std::io::{Read, Write};
 
 /// These are the same on every system that Wave compiles for.
 const NOT_A_DIRECTORY: i32 = 20;
@@ -587,7 +587,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("rand", _) => cx.rand_call(name, &args, at)?,
         ("net", _) => return cx.net_call(name, &args, at),
-        ("fs", _) => return file_call(cx, name, &args),
+        ("fs", _) => return file_call(cx, name, &args, at),
         _ => unreachable!("{module}.{name} is declared in std.wave but not written here"),
     }))
 }
@@ -623,7 +623,19 @@ fn kept_under<'a>(files: &'a HashMap<String, Vec<u8>>, root: &str, name: &str) -
 /// These use up a file, so nothing calls them back.
 const SHIELDED: &[&str] = &["close", "discard", "persist"];
 
-fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, Value>> {
+fn in_memory(bytes: Vec<u8>) -> Open {
+    Open::Reading(Box::new(std::io::Cursor::new(bytes)))
+}
+
+/// Reads the first bytes of a file, so that a folder fails here. A short file does not stay open.
+fn reading(mut file: std::fs::File) -> std::io::Result<Open> {
+    const FIRST: u64 = 1 << 16;
+    let mut first = Vec::new();
+    let n = (&mut file).take(FIRST).read_to_end(&mut first)?;
+    Ok(if (n as u64) < FIRST { in_memory(first) } else { Open::Reading(Box::new(std::io::Cursor::new(first).chain(file))) })
+}
+
+fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Result<Value, Value>> {
     if !SHIELDED.contains(&name) {
         cx.start()?;
     }
@@ -637,20 +649,29 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value]) -> Run<Result<Value, V
             let opened = match (&cx.files, below) {
                 _ if name == "create_temp" => Ok(Open::Writing(vec![])),
                 (_, Some(below)) if !under::goes_down(below) => Err(std::io::ErrorKind::PermissionDenied.into()),
-                (Files::Real, Some(below)) => under::read(path, below).map(Open::Reading),
-                (Files::Real, None) => std::fs::read(path).map(Open::Reading),
-                (Files::Memory(m), Some(below)) => kept_under(m, path, below).cloned().map(Open::Reading),
-                (Files::Memory(m), None) => kept_at(m, path).cloned().map(Open::Reading),
+                (Files::Real, Some(below)) => under::open(path, below).and_then(reading),
+                (Files::Real, None) => std::fs::File::open(path).and_then(reading),
+                (Files::Memory(m), Some(below)) => kept_under(m, path, below).map(|bytes| in_memory(bytes.clone())),
+                (Files::Memory(m), None) => kept_at(m, path).map(|bytes| in_memory(bytes.clone())),
             };
             opened.map(|o| {
                 cx.open.push(o);
                 Value::File(cx.open.len() - 1)
             })
         }
-        "read_all" => {
-            let i = number(cx);
-            let Open::Reading(bytes) = &mut cx.open[i] else { unreachable!("an open file") };
-            String::from_utf8(std::mem::take(bytes)).map(Value::Str).map_err(|_| std::io::ErrorKind::InvalidData.into())
+        "read" | "read_all" => {
+            let (i, most) = (number(cx), args.get(1).map(|v| index_of(&cx.own(v.clone()))));
+            if let Some(most @ ..1) = most {
+                return cx.trap(at, format!("`fs.read` asks for at least one byte, not for {most}"));
+            }
+            let Open::Reading(file) = &mut cx.open[i] else { unreachable!("an open file") };
+            let mut bytes = Vec::new();
+            let read = file.take(most.map_or(u64::MAX, |n| n as u64)).read_to_end(&mut bytes);
+            cx.spend(bytes.len(), at)?;
+            read.and_then(|_| match most {
+                Some(_) => Ok(Value::List(byte_values(&bytes))),
+                None => String::from_utf8(bytes).map(Value::Str).map_err(|_| std::io::ErrorKind::InvalidData.into()),
+            })
         }
         "write" => {
             let more = cx.bytes(&args[1]);

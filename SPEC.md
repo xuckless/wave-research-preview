@@ -611,7 +611,7 @@ The tasks of a thread share one queue, and each runs until it must wait or ends.
 - Cleanup that takes exactly five seconds is in time.
 - When a task traps, no `defer` of any task runs.
 - In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
-- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
+- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path, a `read` of more than was read ahead and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
 
 ### Data parallelism
 
@@ -1319,7 +1319,7 @@ const usage: str = r##"usage: raw FILE
 | `term` | `print`, `print_error`, `read_line` |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
-| `fs` | `open`, `create_temp`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
+| `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
@@ -1345,6 +1345,12 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 - That there is no such variable is no failure, and gives `none`. So does a name that no variable can have: an empty one, or one with a `=` or a zero byte. A value that is not UTF-8 is `not_text`.
 - Nothing changes the environment of the program itself. C gives no safe way to do that while there are other threads.
 - A `test` begins without any variable, and its block says what there is: `env.pretend("PORT", "9000")`. Only that block can call it (`E0616`), and nothing that it calls. It traps for a variable that no system could have. Under `wave run --seed` the variables are the real ones, as the arguments are.
+
+**Reading a file.** What `open` gives stands at the first byte, and each read goes on where the last one ended.
+
+- `read(mut f, most)` gives the next bytes as a `vec[u8]`, whatever they are. There are `most` of them unless the file ends before, and none once it has ended. So the pieces are the same on every system. Asking for less than one byte traps.
+- `read_all(mut f)` gives all that is left as a `string`, and is `not_text` if that is no UTF-8.
+- A file is read as it is asked for, and not kept in memory. Whoever changes it meanwhile may be seen. `open` reads the first 64 KB ahead, so a shorter file is not open in the system any more when `open` has ended.
 
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 

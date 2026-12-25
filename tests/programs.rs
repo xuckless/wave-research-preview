@@ -710,12 +710,14 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     // `shut` cannot be opened, which the exit code tells.
     ("examples/largest", "", &["2"], "40 ROOT/raw\n30 ROOT/inner/a.txt\n", 1),
     ("examples/largest", "/inner", &["9"], "30 ROOT/inner/a.txt\n", 0),
+    // The last, since it writes a file into the folder.
+    ("tests/run/reading", "", &[], "65536 65536 65536 3392 \n65535 65535 65535 3395 \n65537 65537 65537 3389 \n150000 50000 \n199999 1 \n200000 \n200000 \n1 and not_text\n65536 and not_text\n200000 and 0 and 0\nis_a_directory\n", 0),
 ];
 
 #[test]
 fn real_directories_are_read_alike() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let built = ["tests/run/directories", "tests/run/file_sizes", "tests/run/open_under", "examples/largest"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
+    let built = ["tests/run/directories", "tests/run/file_sizes", "tests/run/open_under", "tests/run/reading", "examples/largest"].map(|program| (program, build(&wave(program), "listed", &[]).unwrap()));
     // A socket's path must be short, so this is not in the folder for the built programs.
     let root = std::env::temp_dir().join(format!("wave-{}", std::process::id()));
     let shut = |mode| std::fs::set_permissions(root.join("shut"), std::fs::Permissions::from_mode(mode)).unwrap();
@@ -777,7 +779,7 @@ fn text_is_made_only_where_it_must_be() {
 /// These stop in every way there is, also where several threads run them. Interpreted and compiled, each says the same.
 #[test]
 fn compiled_programs_trap_like_interpreted_ones() {
-    ["tests/run/traps", "tests/run/par_traps"].into_iter().for_each(traps_alike);
+    ["tests/run/traps", "tests/run/par_traps", "tests/run/reading"].into_iter().for_each(traps_alike);
 }
 
 fn traps_alike(program: &str) {

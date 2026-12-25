@@ -142,9 +142,17 @@ static void wave_call_leaves(wave_wait *w) {
 
 // ---- files
 
-typedef struct { wave_call call; str path, more; string text; int64_t size; wave_names names; int code; } wave_file_call;
-static void wave_file_open(void *p) { wave_file_call *f = p; f->code = file_read(f->path, &f->text); }
-static void wave_file_open_under(void *p) { wave_file_call *f = p; f->code = file_read_under(f->path, f->more, &f->text); }
+typedef struct { wave_call call; str path, more; wave_source file, *from; string text; int64_t size; wave_names names; int code; } wave_file_call;
+static void wave_file_open(void *p) { wave_file_call *f = p; f->code = file_open(f->path, &f->file); }
+static void wave_file_open_under(void *p) { wave_file_call *f = p; f->code = file_open_under(f->path, f->more, &f->file); }
+/// `size` is how much is wanted here.
+static void wave_file_next(void *p) { wave_file_call *f = p; f->code = file_next(f->from, f->size, &f->text); }
+/// What was read ahead is given at once.
+static step wave_file_read(task *t, wave_file_call *f, wave_at at) {
+  if (file_waits(f->from, f->size)) return wave_on_helper(t, &f->call, IN_FILE, wave_file_next, f, at);
+  if (!wave_begins(t, &f->call.w, IN_FILE, at)) return GONE;
+  return wave_file_next(f), wave_at_once(&f->call.w, HAPPENED);
+}
 static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size(f->path, &f->size); }
 static void wave_file_persist(void *p) { wave_file_call *f = p; f->code = file_write(f->path, f->more); }
 static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_names){(void *)wave_nowhere, 0, 0}, f->code = dir_read(f->path, &f->names); }
