@@ -1,0 +1,105 @@
+program                                class      expected                                       what happened
+heartbleed/bug.c                       evidence   c address heap-buffer-overflow                 exit -6
+heartbleed/bug.wave                    trap       trap 3..1003 is outside a length of 7          interpreted exit 101, compiled exit 101
+heartbleed/bug_reused.wave             survives   runs reply: hi=hunter2!!                       interpreted exit 0, compiled exit 0
+heartbleed/bug_ffi.wave                refused    refused E0802                                  E0802
+heartbleed/bug_ffi_vacuous.wave        survives   compiled AddressSanitizer: stack-buffer-overfl compiled: exit -6
+heartbleed/fixed.wave                  fixed      runs lying: false, honest: 5 bytes             interpreted exit 0, compiled exit 0
+baron_samedit/bug.c                    evidence   c address heap-buffer-overflow                 exit -6
+baron_samedit/bug.wave                 trap       trap index 3 is outside a length of 3          interpreted exit 101, compiled exit 101
+baron_samedit/bug_buf.wave             trap       trap `push` on a full `buf` of 2               interpreted exit 101, compiled exit 101
+baron_samedit/fixed.wave               fixed      runs ab\                                       interpreted exit 0, compiled exit 0
+libwebp/bug.c                          evidence   c address heap-buffer-overflow                 exit -6
+libwebp/bug.wave                       trap       trap index 256 is outside a length of 256      interpreted exit 101, compiled exit 101
+libwebp/bug_vec.wave                   survives   runs table of 384 entries; the code 1xxxxxxx d interpreted exit 0, compiled exit 0
+libwebp/fixed.wave                     fixed      runs bad: none, good: some(256)                interpreted exit 0, compiled exit 0
+binder_uaf/bug.c                       evidence   c address heap-use-after-free                  exit -6
+binder_uaf/bug.wave                    trap       trap this handle is stale                      interpreted exit 101, compiled exit 101
+binder_uaf/bug_reused.wave             trap       trap this handle is stale                      interpreted exit 101, compiled exit 101
+binder_uaf/bug_ref.wave                refused    refused E0201                                  E0201
+binder_uaf/bug_held.wave               refused    refused E0312                                  E0312
+binder_uaf/fixed.wave                  fixed      runs cleaned up, 0 threads left                interpreted exit 0, compiled exit 0
+double_free/bug.c                      evidence   c address attempting double-free               exit -6
+double_free/bug.wave                   refused    refused E0214                                  E0214
+double_free/bug_close.wave             refused    refused E0214                                  E0214
+double_free/bug_pool.wave              trap       trap this handle is stale                      interpreted exit 101, compiled exit 101
+double_free/fixed.wave                 fixed      runs raster of 4                               interpreted exit 0, compiled exit 0
+realloc_iterator/bug.c                 evidence   c address heap-use-after-free                  exit -6
+realloc_iterator/bug.wave              refused    refused E0312                                  E0312
+realloc_iterator/bug_for.wave          refused    refused E0312                                  E0312
+realloc_iterator/bug_entry.wave        refused    refused E0312                                  E0312
+realloc_iterator/bug_index.wave        survives   runs charged cat                               interpreted exit 0, compiled exit 0
+realloc_iterator/fixed.wave            fixed      runs 42                                        interpreted exit 0, compiled exit 0
+stale_handle/bug.c                     evidence   c none length of the text: 2147483647          exit 0
+stale_handle/bug.wave                  trap       trap this handle is stale                      interpreted exit 101, compiled exit 101
+stale_handle/bug_wrong_pool.wave       survives   runs guest is admin: true                      interpreted exit 0, compiled exit 0
+stale_handle/bug_store.wave            survives   runs z                                         interpreted exit 0, compiled exit 0
+stale_handle/bug_store_types.wave      refused    refused E0110                                  E0110
+stale_handle/fixed.wave                fixed      runs the text is gone                          interpreted exit 0, compiled exit 0
+stagefright/bug.c                      evidence   c address heap-buffer-overflow                 exit -6
+stagefright/bug.wave                   trap       trap 357913942 * 12 does not fit in `u32`      interpreted exit 101, compiled exit 101
+stagefright/bug_wrap.wave              trap       trap `push` on a full `buf` of 0               interpreted exit 101, compiled exit 101
+stagefright/bug_trunc.wave             trap       trap `push` on a full `buf` of 1               interpreted exit 101, compiled exit 101
+stagefright/bug_signed.wave            trap       trap a `buf` cannot hold -56 values            interpreted exit 101, compiled exit 101
+stagefright/fixed.wave                 fixed      runs none and some(120)                        interpreted exit 0, compiled exit 0
+uninit_leak/bug.c                      evidence   c none hunter2                                 exit 0
+uninit_leak/bug.wave                   refused    refused E0105                                  E0105
+uninit_leak/bug_var.wave               refused    refused E0002                                  E0002
+uninit_leak/bug_buf.wave               trap       trap index 2 is outside a length of 2          interpreted exit 101, compiled exit 101
+uninit_leak/bug_reused.wave            survives   runs to guest: ok pw=hunter2                   interpreted exit 0, compiled exit 0
+uninit_leak/fixed.wave                 fixed      runs to guest: ok                              interpreted exit 0, compiled exit 0
+null_deref/bug.c                       evidence   c address SEGV on unknown address              exit -6
+null_deref/bug.wave                    refused    refused E0110                                  E0110
+null_deref/bug_c.wave                  trap       compiled `getenv` gave back null, and its resu compiled: exit 101
+null_deref/fixed.wave                  fixed      runs none some(host)                           interpreted exit 0, compiled exit 0
+dirtycow/bug.c                         evidence   c thread data race                             exit -6
+dirtycow/bug.wave                      refused    refused E0312                                  E0312
+dirtycow/bug_par.wave                  later      later                                          E0001
+dirtycow/fixed.wave                    fixed      runs original 0, own 82                        interpreted exit 0, compiled exit 0
+await_race/bug.c                       evidence   c thread balance -60                           exit 0
+await_race/bug.wave                    refused    refused E0312                                  E0312
+await_race/bug_spawn_check.wave        refused    refused E0312                                  E0312
+await_race/bug_owner.wave              survives   unbuilt                                        E0001 after every other check
+await_race/bug_file.wave               survives   unbuilt                                        E0001 after every other check
+await_race/bug_atomic.wave             later      later                                          E0001
+await_race/fixed.wave                  fixed      unbuilt                                        E0001 after every other check
+toctou_symlink/bug.c                   evidence   c none read the secret through a link [1-9]    exit 0
+toctou_symlink/bug.wave                survives   runs read the secret through a link [1-9]      interpreted exit 0, compiled exit 0
+toctou_symlink/fixed.wave              fixed      runs read 11 bytes from our own file           interpreted exit 0, compiled exit 0
+deadlock/bug.c                         evidence   c none deadlocked: still waiting after 2 s     exit 3
+deadlock/bug.wave                      later      unbuilt                                        E0001 after every other check
+deadlock/bug_kept_sender.wave          later      unbuilt                                        E0001 after every other check
+deadlock/bug_lock.wave                 later      later                                          E0001
+deadlock/fixed.wave                    fixed      unbuilt                                        E0001 after every other check
+regresshion/bug.c                      evidence   c none heap corrupted after                    exit 1
+regresshion/bug.wave                   later      later                                          E0001
+regresshion/fixed.wave                 fixed      unbuilt                                        E0001 after every other check
+log4shell/bug.wave                     refused    refused E0502                                  E0502
+log4shell/bug_declared.wave            signature  runs [info] // The logger declares             interpreted exit 0, compiled exit 0
+log4shell/bug_net.wave                 later      later                                          E0001
+log4shell/fixed.wave                   fixed      runs [info] ${file:bug.wave}                   interpreted exit 0, compiled exit 0
+path_traversal/bug.c                   evidence   c none served: pw=hunter2                      exit 0
+path_traversal/bug.wave                survives   runs served: pw=hunter2                        interpreted exit 0, compiled exit 0
+path_traversal/bug_command.wave        later      later                                          E0001
+path_traversal/fixed.wave              fixed      runs served: refused, welcome                  interpreted exit 0, compiled exit 0
+goto_fail/bug.c                        evidence   c none forged signature: accepted              exit 0
+goto_fail/bug.wave                     refused    refused E0123                                  E0123
+goto_fail/bug_ignored.wave             refused    refused E0115                                  E0115
+goto_fail/bug_discarded.wave           survives   runs forged signature accepted: true           interpreted exit 0, compiled exit 0
+goto_fail/bug_swallowed.wave           survives   runs forged signature accepted: true           interpreted exit 0, compiled exit 0
+goto_fail/fixed.wave                   fixed      runs forged signature: err(bad_signature)      interpreted exit 0, compiled exit 0
+xz_backdoor/bug.c                      evidence   c none attacker key accepted                   exit 0
+xz_backdoor/bug.wave                   refused    refused E0502                                  E0502
+xz_backdoor/bug_declared.wave          signature  checks                                         accepted
+xz_backdoor/bug_ffi.wave               signature  checks                                         accepted
+xz_backdoor/fixed.wave                 fixed      runs 4 bytes                                   interpreted exit 0, compiled exit 0
+deep_recursion/bug.c                   evidence   c address stack-overflow                       exit -6
+deep_recursion/bug.wave                trap       trap the stack is full                         interpreted exit 101, compiled exit 101
+deep_recursion/bug.rs                  evidence   rust has overflowed its stack                  exit -6
+deep_recursion/fixed.wave              fixed      runs deep: none, shallow: some(2)              interpreted exit 0, compiled exit 0
+timing_leak/bug.c                      evidence   c none the time leaks the prefix               exit 0
+timing_leak/bug.wave                   survives   timed leaks                                    5.9x slower when the guess is right longer
+timing_leak/fixed.wave                 fixed      timed flat                                     1.0x slower when the guess is right longer
+
+rows per class: evidence 21, fixed 21, later 8, refused 19, signature 3, survives 14, trap 15
+101 of 101 as expected

@@ -1,0 +1,141 @@
+# Real bugs, written again in Wave
+
+Each folder holds one documented bug: `bug.c` shows the pattern going wrong in C, `bug.wave` is the same mistake as a
+programmer would write it in Wave, `bug_*.wave` are other ways to make it, and `fixed.wave` is the correct version.
+`python3 run.py` runs all 101 programs and checks each against its expected outcome. `run.out` is its output, taken
+with Wave 0.2 at commit 68562bf on an Apple M2 Pro with Apple Clang 21.
+
+## Summary
+
+Each bug is counted once, by what happens to its natural Wave version, `bug.wave`.
+
+| Class | Bugs | Which |
+|---|---|---|
+| Refused by the compiler | 6 | double free, pointer kept across a reallocation, uninitialised memory, null dereference, Dirty COW, goto fail |
+| Stops at run time (trap) | 7 | Heartbleed, Baron Samedit, libwebp, Binder, stale handle, Stagefright, deep recursion |
+| Visible in the signature only | 2 | Log4Shell, xz backdoor |
+| Survives | 4 | logic race across `await`, symlink TOCTOU, path traversal, timing leak |
+| Cannot be tested yet | 2 | deadlock (0.3, mutexes 0.5), regreSSHion (interrupts 0.5) |
+
+By variant, the 80 Wave programs split into 19 refused, 15 traps, 3 visible in a signature, 14 that survive, 8
+refused only because their feature comes in a later version, and 21 fixed versions that are accepted.
+
+A trap is not prevention. It turns a memory-corruption bug into a crash, which is still a denial of service. In 0.2 a
+trap ends the whole process. Isolates, which would limit a trap to one request, come in 0.5.
+
+No hole was found: no accepted program written only in Wave broke memory safety under `--sanitize`, the compiler did
+not crash, and the interpreted and compiled runs stopped the same way and printed the same in every case. The one
+memory error in a compiled Wave program comes through C (`heartbleed/bug_ffi_vacuous.wave`, below).
+
+## Table
+
+"Rust" is safe Rust: "tried" means I compiled and ran it, and "sure" means I did not run it but the result is not in
+doubt.
+
+| Bug | CVE, year | The real mistake | What Wave does | What stays possible | Rust |
+|---|---|---|---|---|---|
+| [Heartbleed](https://openssl-library.org/news/secadv/20140407.txt) | CVE-2014-0160, 2014, exploited (CISA KEV) | Heartbeat length taken from the record, `memcpy` reads past it (CWE-125) | Trap: `3..1003 is outside a length of 7` | A reused buffer sends the last user's bytes; a C binding with a hollow `requires` overflows in C | Panics (tried) |
+| [Baron Samedit](https://www.qualys.com/2021/01/26/cve-2021-3156/baron-samedit-heap-based-overflow-sudo.txt) | CVE-2021-3156, 2021, exploited (KEV) | A final backslash skips the terminator, the copy runs past a heap buffer | Trap: index, or `push` on a full `buf` | Nothing found | Panics (sure) |
+| [libwebp](https://blog.isosceles.com/the-webp-0day/) | CVE-2023-4863, 2023, exploited (KEV) | Invalid Huffman code lengths fill past a table sized for valid ones (CWE-787) | Trap: index 256 of 256 | With a growing table: no trap, a wrong table and wrong output | Panics (sure) |
+| [Binder](https://projectzero.google/2019/11/bad-binder-android-in-wild-exploit.html) | CVE-2019-2215, 2019, exploited (KEV) | Thread freed while epoll still points into it (CWE-416) | Trap: stale handle; a stored reference or a removal under a `with` is refused (E0201, E0312) | Nothing found | Not compared |
+| [WhatsApp GIF](https://awakened1712.github.io/hacking/hacking-whatsapp-gif-rce/) | CVE-2019-11932, 2019, no evidence of exploitation | `reallocarray(p, 0)` frees, the old pointer is freed again (CWE-415) | Refused: E0214 moved twice; a file closed twice also E0214 | Removing one pool handle twice traps | E0382 (tried) |
+| [Firefox SMIL](https://www.mozilla.org/en-US/security/advisories/mfsa2016-92/) | CVE-2016-9079, 2016, exploited (KEV) | Element pointer kept while the array reallocates (CWE-416) | Refused: E0312, also for `for` and `entry` | An index kept across `remove_at` names another element | E0502 (tried) |
+| [Stale handle type confusion](https://github.com/NVIDIA/product-security/tree/main/2026/5861) | CVE-2026-47569, 2026, no evidence; root cause not published | A recycled handle read as the old type (CWE-843) | Trap: stale handle, also after the slot is reused | A handle used with the wrong pool, or an id with the wrong store of the same id type, reads another element | Not compared |
+| [Stagefright](https://android.googlesource.com/platform/frameworks/av/+/2434839bbd168469f80dd9a22f1328bc81046398), [OpenSSH](https://www.openssh.org/txt/preauth.adv) | CVE-2015-1538, 2015; CVE-2002-0639, 2002; no confirmed exploitation | Count times size wraps, small allocation, full loop (CWE-190) | Trap: overflow; with `*%`, `trunc` or a negative size, `push` on a full `buf` traps | Nothing found | Release build wraps silently (tried); a `Vec` grows, so no memory error (sure) |
+| [Yahoobleed](https://scarybeastsecurity.blogspot.com/2017/05/bleed-continues-18-byte-file-14k-bounty.html) | CVE-2017-9098, 2017, no evidence | Image canvas never initialised, old heap bytes returned (CWE-908) | Refused: E0105 missing field, E0002 `var` without a value; reading past what a `buf` holds traps | A reply kept between requests sends the last user's field | Refused (sure) |
+| [OpenSSL renegotiation](https://openssl-library.org/news/secadv/20210325.txt) | CVE-2021-3449, 2021, no evidence | NULL pointer dereferenced (CWE-476) | Refused: E0110, an `option` is not a number | C returning null where the binding says it cannot: the program stops | `Option`, the same (sure) |
+| [Dirty COW](https://github.com/dirtycow/dirtycow.github.io/wiki/VulnerabilityDetails) | CVE-2016-5195, 2016, exploited (KEV) | Race between the copy-on-write retry and `madvise` (CWE-362) | Refused: E0312, two tasks may not change one value | `par for` is 0.3 | Refused by `Send`/`Sync` (sure) |
+| Logic race across `await` | CWE-367 pattern | Check, pause, act, on state another request changes | Shared memory refused (E0312); through an owner task and a channel, or through a file, accepted | Both survive every check; they run from 0.3 | Survives (tried, balance -60) |
+| [Docker cp](https://www.openwall.com/lists/oss-security/2019/05/28/1) | CVE-2018-15664, 2018, no evidence | Path checked, then a symlink swapped in before use (CWE-362) | Survives, shown running: the secret was read through the link | No real fix in 0.2's library | Not compared |
+| Deadlock | Pattern | Two waits on each other | Channel cycle and kept sender pass every check; mutexes are 0.5 | Cannot run until 0.3; the SPEC says the executor traps | Not compared |
+| [regreSSHion](https://www.qualys.com/2024/07/01/cve-2024-6387/regresshion.txt) | CVE-2024-6387, 2024, no confirmed exploitation | `syslog()` from a SIGALRM handler (CWE-364) | No signal handlers exist. `interrupt fn` is 0.5 and may need only `par` and `ffi` | Cannot be tested yet | Not compared |
+| [Log4Shell](https://logging.apache.org/security.html) | CVE-2021-44228, 2021, exploited (KEV) | User text expanded as lookups that reach out (CWE-917) | An undeclared file read is refused (E0502). Declared, it runs, and `io.fs.read` stands on `log` and every caller | `net` is 0.3. Effects say which kind of access, not which file | Not compared |
+| Path traversal; [Shellshock](https://www.openwall.com/lists/oss-security/2014/09/24/11) | CWE-22; CVE-2014-6271, 2014, exploited (KEV) | `../` in a name; text reaching a shell | Survives, shown running. `io.proc` is not in 0.2 | Grants that narrow paths are planned for 0.4 | Not compared |
+| [goto fail](https://www.imperialviolet.org/2014/02/22/applebug.html) | CVE-2014-1266, 2014, no evidence | A duplicated jump skips the signature check (CWE-295) | Refused: E0123 nothing reaches this; an unused `bool` is E0115 | `_ = check()`, which E0115 itself offers, and an empty `catch e { }` both pass | Not compared |
+| [xz backdoor](https://www.openwall.com/lists/oss-security/2024/03/29/4) | CVE-2024-3094, 2024, no evidence of use | Planted code changes the host's authentication (CWE-506) | No globals to change. Reaching out is refused (E0502) unless declared, and then `io.fs.write` stands on a decompressor | With `ffi`, the signature says only `ffi`; what C does is not checked | Not compared |
+| [protobuf](https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-735f-pc8j-v9w8) | CVE-2024-7254, 2024, no evidence | Recursion per nesting level, no limit (CWE-400) | Trap: `the stack is full: 10000 calls deep` | The denial of service | Aborts on its guard page (tried) |
+| [Rack](https://github.com/rack/rack/commit/0cd7e9aa397f8ebb3b8481d67dbac8b4863a7f07) | CVE-2013-0263, 2013, no evidence | HMAC compared with `==`, which stops early | Survives: 6 to 7 times slower for a guess right up to the last byte | Everything | Not compared |
+
+"Exploited" means listed in CISA's Known Exploited Vulnerabilities catalog, checked on 2026-12-24, unless a vendor
+statement is named on the linked page. "No evidence" means not in the catalog, which does not prove it was never used.
+
+## Survivors
+
+**Logic races across `await`** (`await_race/bug_owner.wave`, `bug_file.wave`). Tasks of one nursery take turns on one
+thread, and no two may change one variable, so memory races are refused. A race in the logic is not. In
+`bug_owner.wave` the balance has one owner task, as the rules want, and each client asks for the balance and then
+withdraws in a second message. Both clients see 100 and both take 80. In `bug_file.wave` the balance is in a file. The
+checker passes both and stops only at `E0001`, because nurseries do not run in 0.2. The C and Rust versions, with a
+lock around every access, end at -60, and ThreadSanitizer is silent. The SPEC says this itself ("Race conditions are not
+ruled out").
+
+**TOCTOU through a symlink** (`toctou_symlink/bug.wave`). `fs.list` says `box/upload` is a regular file; `fs.open`
+then opens it by name and follows the link that `run.py` swapped in. It read the secret many times in 4,000
+rounds, interpreted and compiled. The 0.2 library has only paths, follows links when it opens, and cannot ask an open
+file what it is, so there is no correct version to write; `fixed.wave` only avoids the shared folder.
+
+**Path traversal** (`path_traversal/bug.wave`). `"public/{name}"` with `../secret.txt` reads the secret. The effect
+`io.fs.read` says the code reads files, not which. Grants are 0.4.
+
+**Timing leak** (`timing_leak/bug.wave`). Nothing in the language knows that a value is secret.
+
+**Variants that survive** where the main bug is caught:
+- Data from an earlier user, sent again: a reused buffer (`heartbleed/bug_reused.wave`) or a reply struct kept between
+  requests (`uninit_leak/bug_reused.wave`). Everything is initialised, and the bytes are still someone else's. This is
+  Heartbleed's effect without its memory error.
+- A place kept as a number: an index across `remove_at` (`realloc_iterator/bug_index.wave`), a handle with the wrong
+  pool (`stale_handle/bug_wrong_pool.wave`) and an id with the wrong store of the same id type
+  (`stale_handle/bug_store.wave`). Each reads another element without a trap. The SPEC lists these as accepted costs.
+- Wrong but in bounds: libwebp's table built in a growing `vec` (`libwebp/bug_vec.wave`) decodes wrongly.
+- A check that is discarded: `_ = verify_signature(forged)` (`goto_fail/bug_discarded.wave`), which is the fix that
+  E0115 offers for the forgotten result, and `verify_signature(forged) catch e { }` (`bug_swallowed.wave`).
+- Through C: `heartbleed/bug_ffi_vacuous.wave` binds `memcpy` with `requires i64(n) <= len(to) and len(from) >= 0`.
+  `E0802` refuses a binding that says nothing about `from` (`bug_ffi.wave`); this clause names `from` and is always
+  true, so it passes. The compiled program reads past the record, and AddressSanitizer reports a
+  stack-buffer-overflow. The SPEC trusts linked C and says a wrong length is not detected, so this is not a hole by its
+  own terms. It is the one memory error found in a compiled Wave program.
+- `xz_backdoor/bug_ffi.wave`: a decompressor with `needs { ffi }` may call `system`. Only checked, never run.
+
+## Proposals
+
+These are proposals, not changes. Each is small.
+
+1. Refuse an extern `requires` part that is true for every value of its types, such as `len(x) >= 0`. That closes the
+   way around E0802 above. The vacuity check already rejects constant clauses by shape.
+2. Offer no `_ =` fix for a discarded `bool`, or any result of a function whose name begins with `verify`, `check` or
+   `is`. A forgotten check is the usual reason for one.
+3. Report a `catch e { }` whose block is empty and does not use `e`, the way an unused result is reported. Today it
+   passes silently (`goto_fail/bug_swallowed.wave`).
+4. Give `fs` a way to open without following a link, and to ask an open `file` its kind and size. Without them the
+   symlink TOCTOU has no fix in the language.
+5. A constant-time `same_bytes(a, b)` in the library, so the correct comparison is the easy one.
+6. In `--sanitize` builds, put a pool's identity in the unused bits of its handles, or check it on the side, so a
+   handle used with the wrong pool traps in tests.
+
+## What the claims rest on
+
+- **Bounds, overflow and stale-handle traps** are checks emitted as C by the backend and checked in the runtime
+  (`src/runtime.h`, for example `P_remove` and `index_in`). Both are trusted, and Clang compiles them. The interpreter
+  makes the same checks independently, and every run here agreed between the two.
+- **Refusals** are the checker's. The hold and linear rules have proofs for core calculi (`proofs/`); the checker's own
+  code is tested, not proved. The bypasses tried here were each refused, which is evidence, not proof.
+- **Linked C** is outside every guarantee. `null_deref/bug_c.wave` shows the one check at the border (a null result
+  where the binding promises none stops the program); `heartbleed/bug_ffi_vacuous.wave` shows what passes.
+- **Effects** are checked inside Wave code only. An extern's effects are its author's claim.
+
+## Limits
+
+- The C programs show the pattern, not the real code. Each is reduced to a few lines. `regresshion/bug.c` replaces
+  glibc's allocator with a small one and widens its window, because macOS's malloc survived 20,000 re-entrant calls.
+  `deadlock/bug.c` is a lock-order deadlock; the Wave versions are a channel cycle and a kept sender.
+- Nurseries, channels, atomics, mutexes, `par for`, interrupts and `net` do not run in 0.2. For those the claim is only
+  about what the checker accepts or refuses. The SPEC's promise that the executor traps on a deadlock is untested.
+- Several "survives" rows are logic bugs that no memory-safe language prevents. They are here to show where the line
+  is, not to score against Wave.
+- Hash flooding and ReDoS were not tried. Wave's maps are seeded, and the SPEC lists a stronger hash as open.
+- The timing rows measure the compiled program from Python, best of three runs. A busy machine could blur them.
+- Exploitation status comes from the CISA catalog and the linked pages, read on 2026-12-24. The Stagefright,
+  regreSSHion and NVIDIA rows rest on thinner sources: NVIDIA published one sentence about its bug.
+- The SPEC says an effect added to a public function is refused with `E0550` and needs `accept`. The checker reports
+  `E0502` with a fix of class `authority`, which `--fix` does not apply. `accept` is a 0.4 feature, so this may be by
+  design; it was not looked into further.
