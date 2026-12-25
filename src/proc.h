@@ -151,12 +151,17 @@ static void wave_child_piece(wave_net *n, wave_child *c, int which, int64_t coun
 #include <spawn.h>
 extern char **environ;
 
-/// All that run, for a trap to end. Whoever starts one or waits for its end holds the lock, so a number in here is always
-/// that of a child of ours.
-static struct { pthread_mutex_t lock; wave_child *first; } wave_children = {.lock = PTHREAD_MUTEX_INITIALIZER};
-/// A trap is the last thing that happens, so nothing may start after it: the lock is kept.
+/// All that run, for a trap to end. Whoever waits for the end of one holds the lock, so a number in here is always that of a
+/// child of ours. The system takes a while to start one, so that is only counted here, and several start at once.
+static struct { pthread_mutex_t lock; pthread_cond_t none_starts; wave_child *first; int starting; bool over; } wave_children = {.lock = PTHREAD_MUTEX_INITIALIZER, .none_starts = PTHREAD_COND_INITIALIZER, .starting = 0};
+/// A trap is the last thing that happens, so nothing may start after it: the lock is kept. What starts already is ended as
+/// well, unless the system takes over a second for it, as it may for a program on a disk that does not answer.
 static void wave_children_end(void) {
   pthread_mutex_lock(&wave_children.lock);
+  wave_children.over = true;
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until), until.tv_sec++;
+  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));
   for (wave_child *c = wave_children.first; c; c = c->next) kill(c->pid, SIGKILL);
   for (wave_child *c = wave_children.first; c; c = c->next) while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR);
 }
@@ -257,7 +262,12 @@ static int wave_child_spawn_with(wave_child *c, const char *path, const char *fo
   // The system forgets how a child ended whose end is ignored.
   struct sigaction now;
   if (!sigaction(SIGCHLD, NULL, &now) && (now.sa_handler == SIG_IGN || now.sa_flags & SA_NOCLDWAIT)) signal(SIGCHLD, SIG_DFL);
+  while (wave_children.over) pthread_cond_wait(&wave_children.none_starts, &wave_children.lock);
+  wave_children.starting++;
+  pthread_mutex_unlock(&wave_children.lock);
   if (!code) code = posix_spawn(&c->pid, path, &files, &how, args, vars);
+  pthread_mutex_lock(&wave_children.lock);
+  if (!--wave_children.starting) pthread_cond_broadcast(&wave_children.none_starts);
   if (!code) c->next = wave_children.first, wave_children.first = c;
   pthread_mutex_unlock(&wave_children.lock);
   posix_spawn_file_actions_destroy(&files);

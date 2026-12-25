@@ -13,7 +13,7 @@ macOS takes no new ones for some seconds, whoever asks: other copies of this fil
 whoever connects here asks again when the system has given up.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
-import os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -312,6 +312,15 @@ def leaves_nobody(command):
         for c in left:
             os.kill(c, signal.SIGKILL)
         assert not left, f"{how}: {len(left)} children go on"
+    # Which children there are only their command says, so the time that they sleep is one that nobody else has.
+    for _ in range(5):
+        time_each = f"30.{random.randrange(10**9):09}"
+        out = subprocess.run([*command, "starts", time_each], input="", capture_output=True, text=True, timeout=PATIENCE)
+        there = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True).stdout.splitlines()
+        left = [int(line.split()[0]) for line in there if line.endswith(f"sleep {time_each}")]
+        for c in left:
+            os.kill(c, signal.SIGKILL)
+        assert out.returncode == 101 and "div" in out.stderr and not left, f"starts: code {out.returncode}, {len(left)} children go on, {out.stderr[:1500]}"
 
 
 def tested(command, name):
@@ -444,6 +453,7 @@ MISTAKES = [
     ("to stop a child is to wait for it", "(c->off || kind == IN_STOP)", "c->off", "address,undefined", ["children"]),
     ("our ends of the pipes stay open", "  for (int i = 0; i < 2; i++) if (c->out[i] >= 0) close(c->out[i]);\n", "", "address,undefined", ["children"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
+    ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),
     ("made up: variables have an order", "  if (count) qsort(all, (size_t)count, sizeof *all, wave_variable_order);\n", "", "address,undefined", ["processes"]),
     ("made up: what is not in a pipe is seen", "if (c->command.streams[i] == STREAM_PIPE) c->got", "c->got", "address,undefined", ["processes"]),
