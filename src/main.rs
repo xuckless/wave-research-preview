@@ -146,7 +146,8 @@ fn command() -> ExitCode {
         return ExitCode::from(2);
     }
     if let Todo::Build(build) = todo {
-        match headers::compare(&world, &program, c.as_ref()) {
+        let shown = build.library_name().map_or(Vec::new(), |name| export::seen(&world, &program, name));
+        match headers::compare(&world, &program, &shown, c.as_ref()) {
             Ok(Ok(symbols)) => program.symbols = symbols,
             Ok(Err(headers::Wrong::Program(diags))) => {
                 diags.iter().for_each(|d| report::people(&source, d));
@@ -398,8 +399,13 @@ impl Build {
         (build.kind != Made::Library || build.lowering == emit::Lowering::Machines).then_some(build)
     }
 
+    /// What every name in a library begins with, if this makes one and it can have that name.
+    fn library_name(&self) -> Option<&str> {
+        library::name(self.out.strip_suffix(".c").unwrap_or(&self.out)).filter(|_| self.kind == Made::Library)
+    }
+
     /// Writes the header, and beside it the libraries, or the C of them.
-    fn library(&self, world: &types::World, program: &hir::Program, path: &str) -> Result<(), ExitCode> {
+    fn library(&self, world: &types::World, program: &hir::Program, path: &str, lib: Option<&settings::C>) -> Result<(), ExitCode> {
         let said = |why: String| {
             eprintln!("{path}: {why}");
             ExitCode::from(2)
@@ -409,7 +415,7 @@ impl Build {
             ExitCode::from(2)
         };
         let out = self.out.strip_suffix(".c").unwrap_or(&self.out);
-        let name = library::name(out).ok_or_else(|| said(format!("`{out}` is no name for a library: every name in its header begins with it, so it has only small letters, digits and `_`; `-o` gives another")))?;
+        let name = self.library_name().ok_or_else(|| said(format!("`{out}` is no name for a library: every name in its header begins with it, so it has only small letters, digits and `_`; `-o` gives another")))?;
         if export::exports(program).next().is_none() {
             return Err(said("it has no `pub extern fn`, so there is nothing to call".into()));
         }
@@ -429,19 +435,50 @@ impl Build {
             return Err(at(f.at, format!("E0805 the export `{}` is called `{called}` in C, and the runtime has something of that name; `-o` gives the library another", f.name)));
         }
         let failed = |e| said(format!("{out}: {e}"));
-        std::fs::write(format!("{out}.h"), export::header(world, program, name, &std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy())).map_err(failed)?;
+        let seen = export::seen(world, program, name);
+        let system = lib.and_then(settings::C::linked);
+        let from = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+        let header = || std::fs::write(format!("{out}.h"), export::header(world, program, name, &from, system.as_deref()));
         if out != self.out {
-            return std::fs::write(&self.out, c.c).map_err(failed);
+            return header().and_then(|()| std::fs::write(&self.out, by_hand(lib) + &c.c)).map_err(failed);
         }
         let cpu = cpus.first().map_or(vec![], |cpu| [cpu::ARCH, cpu.flags].concat());
-        let own = |args: &[&str]| Ok(self.start(&c.c, &[&cpu, args].concat())?.wait()?.success());
-        let flags = [&cpu, self.checks()].concat();
-        if library::build(&c, out, name, &flags, own).map_err(failed)? { Ok(()) } else { Err(said("Clang refused the library".into())) }
+        let base = [&cpu, library::HIDDEN].concat();
+        let built = with_folder(out, |dir| {
+            let mut objects = match self.parts(&c, dir, &base, lib)? {
+                Ok(objects) => objects,
+                Err(not) => return Ok(Ok(not)),
+            };
+            for object in &objects {
+                let theirs = native::shown(&std::fs::read(object)?).ok_or_else(|| std::io::Error::other("an object that Clang made cannot be read"))?;
+                if let Some((called, place)) = seen.iter().find(|s| theirs.contains(&s.0)) {
+                    return Ok(Err(at(*place, format!("E0805 the library would show `{called}`, and its own C has something of that name; `-o` gives the library another"))));
+                }
+            }
+            let own = format!("{dir}/own.o");
+            if !self.start(&c.c, &[&base[..], &["-c", "-o", &own]].concat())?.wait()?.success() {
+                return Ok(Ok(Built::No));
+            }
+            objects.push(own);
+            let linked: Vec<&str> = system.as_deref().into_iter().collect();
+            let names: Vec<String> = seen.iter().map(|s| s.0.clone()).collect();
+            let parts = library::Parts { objects: &objects, seen: &names, system: &linked };
+            let flags = [&cpu, self.checks()].concat();
+            Ok(Ok(if library::build(&parts, dir, out, name, &flags, self.sanitize)? { Built::Yes } else { Built::No }))
+        });
+        let code = ended(built.map_err(failed)??, program, path);
+        if code != ExitCode::SUCCESS {
+            return Err(code);
+        }
+        if let Some(also) = &system {
+            println!("a program with lib{name}.a is linked with {also} as well");
+        }
+        header().map_err(failed)
     }
 
     fn compile(&self, world: &types::World, program: &hir::Program, path: &str, c: Option<&settings::C>) -> ExitCode {
         if self.kind == Made::Library {
-            return self.library(world, program, path).err().unwrap_or(ExitCode::SUCCESS);
+            return self.library(world, program, path, c).err().unwrap_or(ExitCode::SUCCESS);
         }
         let to_c = self.out.ends_with(".c");
         let cpus = match &self.cpu {
@@ -464,19 +501,10 @@ impl Build {
             }
         };
         if to_c {
-            return written(std::fs::write(&self.out, done.c), &self.out);
+            return written(std::fs::write(&self.out, by_hand(c) + &done.c), &self.out);
         }
         match self.clang(&done, &cpus, path, c) {
-            Ok(Built::Yes) => ExitCode::SUCCESS,
-            Ok(Built::No) if program.fns.iter().any(|f| f.sig.kind == ast::FnKind::C) => {
-                eprintln!("{path} was not built. Where Clang names a C function above that it did not find, neither the C library nor `{}` has it", settings::FILE);
-                ExitCode::FAILURE
-            }
-            Ok(Built::No) => {
-                eprintln!("clang refused the C for {path}, which is a mistake in `wave`");
-                ExitCode::from(2)
-            }
-            Ok(Built::Refused(why)) => unsettled(why, false),
+            Ok(built) => ended(built, program, path),
             Err(e) => written(Err(e), "clang"),
         }
     }
@@ -487,21 +515,17 @@ impl Build {
         let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
         let link = [&base, &["-o", &self.out][..]].concat();
         // It stands behind all that uses it, for linkers that read once from left to right.
-        let library = c.filter(|c| c.system).map(|c| format!("-l{}", c.library));
+        let library = c.and_then(settings::C::linked);
         if !program.driver && c.is_none_or(|c| c.sources.is_empty()) {
             return self.linked(&program.c, &link, library, cpus, path);
         }
-        let dir = format!("{}.{}.parts", self.out, std::process::id());
-        std::fs::create_dir(&dir)?;
-        let done = self.parts(program, &dir, &base, c).and_then(|parts| match parts {
+        with_folder(&self.out, |dir| match self.parts(program, dir, &base, c)? {
             Ok(objects) => {
                 let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
                 self.linked(&program.c, &[&link, &["-x", "none"][..], &objects].concat(), library, cpus, path)
             }
             Err(not) => Ok(not),
-        });
-        std::fs::remove_dir_all(&dir)?;
-        done
+        })
     }
 
     /// The objects that the program is linked with, made in the empty folder `dir`.
@@ -550,6 +574,38 @@ impl Build {
             let _ = std::fs::remove_file(object);
         }
         linked
+    }
+}
+
+/// Gives `make` an empty folder beside `out`, which is gone when it is done.
+fn with_folder<T>(out: &str, make: impl FnOnce(&str) -> std::io::Result<T>) -> std::io::Result<T> {
+    let dir = format!("{out}.{}.parts", std::process::id());
+    std::fs::create_dir(&dir)?;
+    let done = make(&dir);
+    std::fs::remove_dir_all(&dir)?;
+    done
+}
+
+/// What stands above C that somebody else is to compile, if it needs more than itself.
+fn by_hand(c: Option<&settings::C>) -> String {
+    let Some(c) = c else { return String::new() };
+    let all: Vec<String> = c.sources.iter().map(|s| s.0.clone()).chain(c.linked()).collect();
+    format!("// To compile this C by hand, link it with these of `{}`: {}\n", settings::FILE, all.join(" "))
+}
+
+/// Tells how a build of `path` ended.
+fn ended(built: Built, program: &hir::Program, path: &str) -> ExitCode {
+    match built {
+        Built::Yes => ExitCode::SUCCESS,
+        Built::No if program.fns.iter().any(|f| f.sig.kind == ast::FnKind::C) => {
+            eprintln!("{path} was not built. Where Clang names a C function above that it did not find, neither the C library nor `{}` has it", settings::FILE);
+            ExitCode::FAILURE
+        }
+        Built::No => {
+            eprintln!("clang refused the C for {path}, which is a mistake in `wave`");
+            ExitCode::from(2)
+        }
+        Built::Refused(why) => unsettled(why, false),
     }
 }
 

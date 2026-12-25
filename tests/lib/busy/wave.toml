@@ -1,0 +1,5 @@
+[c]
+library = "m"
+headers = ["own.h", "math.h"]
+sources = ["*.c"]
+system = true

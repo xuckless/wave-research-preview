@@ -4,10 +4,21 @@
 #include <fcntl.h>
 #include <time.h>
 
+// The library has C of its own with these names, and neither takes the other for it.
+#ifndef BOTH_IN_ONE
 int64_t back(int64_t n);
-int64_t back(int64_t n) { return busy_there(n); }
+int64_t back(int64_t n) { return (void)n, -1; }
 bool is_somewhere(const uint8_t *p, int64_t n);
-bool is_somewhere(const uint8_t *p, int64_t n) { return (void)n, p != NULL; }
+bool is_somewhere(const uint8_t *p, int64_t n) { return (void)p, (void)n, false; }
+int count = 7;
+#else
+static int count = 7;
+#endif
+
+static void own_c(void) {
+  CHECK(busy_there(3) == 3 && busy_count() == 1 && busy_count() == 2 && count == 7);
+  CHECK(busy_arch(0, sizeof(int64_t)) == 8);
+}
 
 static void nested(void) { CHECK(busy_there(200) == 200); }
 static void *without_end(void *with) { return busy_there(INT64_MAX), with; }
@@ -141,7 +152,7 @@ static void come_and_go(void) {
 
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
-  CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
+  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
   CASE(signals_stay), CASE(forked), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
 FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs"]
 # What is wrong here shows with one of these, and with nothing else.
-BUILT = {"settings.rs": "settings", "native.rs": "settings", "headers.rs": "checked headers settings"}
+BUILT = {"settings.rs": "settings", "native.rs": "settings", "headers.rs": "checked headers settings libraries"}
 REPORTERS = "say|bad|leak|outlives|ask|count|put"
 # Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
@@ -93,7 +93,11 @@ def main():
     settings = [(["build", beside(p), "-o", COPY / "settings" / p.stem / "main"], code) for p, code in tomls if code not in SKIP_CODES]
     externs = [(p, p.read_text().split()[1]) for p in roots(ROOT / "tests" / "headers")]
     headers = [(["build", p, "-o", COPY / "header.c"], code) for p, code in externs if code not in SKIP_CODES]
-    programs = {"checked": checked, "settings": settings, "headers": headers}
+    # What `tests/lib.py` has refused with a code.
+    refused = [(p, p.read_text().split()[1]) for p in roots(ROOT / "tests" / "lib" / "refused")]
+    (COPY / "refused").mkdir(exist_ok=True)
+    libraries = [(["build", "--lib", p, "-o", COPY / "refused" / p.stem], code) for p, code in refused if code.startswith("E")]
+    programs = {"checked": checked, "settings": settings, "headers": headers, "libraries": libraries}
 
     def noticed(site, of):
         for words, code in sum(map(programs.get, of.split()), []):
@@ -101,7 +105,7 @@ def main():
                 r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, timeout=60 if of != "checked" else 10)
             except subprocess.TimeoutExpired:
                 return True
-            if f": {code} " not in r.stdout:
+            if f": {code} " not in r.stdout + r.stderr:
                 return True
         return False
 

@@ -1,4 +1,4 @@
-// What needs threads, tasks or C of its caller. `busy.c` calls it.
+// What needs threads, tasks or C of its own, which `wave.toml` lists. `busy.c` calls it.
 import channel
 import clock
 import fs
@@ -112,6 +112,16 @@ pub extern fn meet(millis: i64) -> bool needs { par, io.clock } {
 
 extern "c" fn is_somewhere(p: slice[u8], n: i64) -> bool needs { ffi }
     requires n <= len(p)
+
+/// Its count is one for the whole process, and nobody else sees that it has one.
+extern "c" fn counted() -> c_long needs { ffi }
+
+pub extern fn count() -> c_long needs { ffi } { counted() }
+
+/// Of a library of the system, which a program with the static library is linked with.
+extern "c" fn cosh(x: f64) -> f64 needs { ffi }
+
+pub extern fn arch(x: f64, size: c_size) -> f64 needs { ffi } { cosh(x) * f64(i64(size)) }
 
 /// C is never given null, whatever C gave.
 pub extern fn hand_on(p: slice[u8]) -> bool needs { ffi } { is_somewhere(p, len(p)) }

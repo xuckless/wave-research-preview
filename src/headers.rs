@@ -135,20 +135,20 @@ fn words<'a>(w: &'a World, part: &Part, at: Span) -> Vec<&'a str> {
 }
 
 /// Compares every extern, every extern struct and every constant with a number of C. Gives what the linker calls each
-/// function.
-pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
+/// function. No header may have one of the names in `shown`, which are those of a library that is made here.
+pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], c: Option<&C>) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
     let items = || w.source.parts.iter().flat_map(|p| &p.file.items);
     let externs: Vec<(&Sig, &FnDef)> = items().filter_map(|i| if let ItemKind::ExternC(_, f) = &i.kind { Some((&*w.fns[&w.function_key(&f.head.name)], f)) } else { None }).collect();
     let reached = |kind: FnKind| -> HashSet<String> {
         let sigs = w.fns.values().filter(|sig| sig.kind == kind);
         sigs.flat_map(|sig| sig.params.iter().map(|p| &p.2).chain([&sig.ret])).flat_map(|ty| w.inside(ty)).collect()
     };
-    // One that only exports pass on is ours, and stands in the header of the library that is made here.
+    // One that only exports pass on is the program's own, and stands in the header of the library that is made here.
     let (theirs, ours) = (reached(FnKind::C), reached(FnKind::Extern));
     let known_there = |name: &String| theirs.contains(name) || !ours.contains(name);
     let types: Vec<(String, &TypeDef)> = items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), t)) } else { None })
         .filter(|(name, t)| matches!(t.kind, Kind::Extern { .. }) && known_there(name)).collect();
-    if externs.is_empty() && types.is_empty() {
+    if externs.is_empty() && types.is_empty() && (shown.is_empty() || c.is_none()) {
         return Ok(Ok(HashMap::new()));
     }
     let mut asked = Asked::default();
@@ -159,6 +159,7 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
     let before = asked.lines;
     let names: Vec<&str> = externs.iter().map(|(_, f)| in_c(&f.head.name.text)).collect();
     let mut again = asked.clone();
+    let free: Vec<usize> = shown.iter().enumerate().map(|(i, (n, _))| asked.line(format!("#ifndef {n}\nextern __typeof__({n}) wave_free_{i};\n#endif")) - 1).collect();
     for (i, n) in names.iter().enumerate() {
         asked.line(format!("#ifdef {n}\nextern int wave_macro_{i};\n#undef {n}\n#endif"));
         again.line(format!("#undef {n}"));
@@ -191,9 +192,11 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
         [_, false, false] => None,
     };
     let known: HashMap<&str, Option<String>> = types.iter().zip(&kinds).map(|((name, _), k)| (name.as_str(), known(k, in_c(name)))).collect();
+    // Nor is one that nobody passes on something of C, unless a header has it.
+    let meant: HashSet<&str> = types.iter().map(|t| t.0.as_str()).filter(|n| theirs.contains(*n) || known[n].is_some()).collect();
     let mut second = Second { w, asked: again, questions: Vec::new(), diags: Vec::new(), known, uses: HashMap::new(), count: 0, has_own: c.is_some() };
     second.asked.line(RULES);
-    types.iter().enumerate().filter(|(_, t)| !w.opaque(&Ty::named(&t.0))).for_each(|(i, (name, t))| second.structure(i, name, t));
+    types.iter().enumerate().filter(|(_, t)| !w.opaque(&Ty::named(&t.0)) && meant.contains(t.0.as_str())).for_each(|(i, (name, t))| second.structure(i, name, t));
     for (i, (sig, f)) in externs.iter().enumerate() {
         // Where two files declare it, only the first question about it finds the macro.
         let first = names.iter().position(|n| *n == names[i]).unwrap();
@@ -218,6 +221,11 @@ pub fn compare(w: &World, p: &Program, c: Option<&C>) -> std::io::Result<Result<
             q.diag.message.push_str(&format!(": {theirs} in C, and {ours} here"));
         }
         diags.push(q.diag);
+    }
+    for ((name, at), _) in shown.iter().zip(free).filter(|(_, line)| !refused.contains_key(line)) {
+        let mut d = Diag::new("E0805", *at, format!("the library would show `{name}`, and a header of C has something of that name"));
+        d.hint("`-o` gives the library another name, which every name in it begins with");
+        diags.push(d);
     }
     for (line, name, at) in constants {
         if let Some(why) = refused.get(&line).filter(|why| ["static assertion failed", "static_assert failed"].iter().any(|s| why.starts_with(s))) {

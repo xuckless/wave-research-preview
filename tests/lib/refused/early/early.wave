@@ -1,0 +1,4 @@
+// E0810 nothing in a library runs before an export is called
+extern "c" fn ready() -> c_int needs { ffi }
+
+pub extern fn is_ready() -> bool needs { ffi } { ready() != 0 }

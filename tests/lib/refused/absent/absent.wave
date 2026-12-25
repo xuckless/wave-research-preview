@@ -1,0 +1,4 @@
+// no code for this
+extern "c" fn half(n: c_int) -> c_int needs { ffi }
+
+pub extern fn mean(n: c_int) -> c_int needs { ffi } { half(n) }

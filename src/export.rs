@@ -173,6 +173,14 @@ pub fn free_of(w: &World, library: &str, ty: &Ty) -> String {
     type_name(w, library, ty) + "_free"
 }
 
+/// Every name of a function that the header of `library` has, and the first export that asks for it.
+pub fn seen(w: &World, p: &Program, library: &str) -> Vec<(String, Span)> {
+    let first = exports(p).next().map_or(Span::default(), |f| f.at);
+    let made = |ty: &Ty| exports(p).find(|f| matches!(&f.sig.ret, Ty::Named(n, of) if n == "box" && of[0] == *ty)).map_or(first, |f| f.at);
+    let own = exports(p).map(|f| (c_name(library, &f.name), f.at));
+    own.chain(w.objects.iter().map(|ty| (free_of(w, library, ty), made(ty)))).chain([(c_name(library, ON_TRAP), first)]).collect()
+}
+
 fn error_of(sig: &Sig) -> Option<&Ty> {
     sig.fails.first()
 }
@@ -250,7 +258,7 @@ pub fn clashes(w: &World, p: &Program, library: &str) -> Vec<Diag> {
 const NUMBERS: &[(&str, &str)] = &[
     ("bool", "bool"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"), ("u16", "uint16_t"), ("u32", "uint32_t"),
     ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("c_char", "char"), ("c_short", "short"), ("c_ushort", "unsigned short"), ("c_int", "int"),
-    ("c_uint", "unsigned int"), ("c_long", "long"), ("c_ulong", "unsigned long"), ("c_longlong", "long long"), ("c_ulonglong", "unsigned long long"),
+    ("c_uint", "unsigned int"), ("c_long", "long"), ("c_ulong", "unsigned long"), ("c_longlong", "long long"), ("c_ulonglong", "unsigned long long"), ("c_size", "size_t"),
 ];
 
 /// Names that a parameter or field of Wave may have, and that mean something in C or C++ or in the headers that most include.
@@ -360,16 +368,18 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
     format!("{note}{}{}({list});\n", if fails.is_some() { "int32_t " } else { &gives }, c_name(library, &f.name))
 }
 
-/// What C and C++ include to call the library. `from` is the file it was built from.
-pub fn header(w: &World, p: &Program, library: &str, from: &str) -> String {
+/// What C and C++ include to call the library. `from` is the file it was built from, and `also` what a linker needs with the
+/// static one.
+pub fn header(w: &World, p: &Program, library: &str, from: &str, also: Option<&str>) -> String {
     let guard = format!("WAVE_{}_H", library.to_uppercase());
     let types: String = types(w, p).iter().filter(|ty| !NUMBERS.iter().any(|n| ty.is(n.0))).map(|ty| type_of(w, library, ty)).collect();
     let ok = if exports(p).any(|f| error_of(&f.sig).is_some()) { format!("enum {{ {} = 0 }};\n", c_name(library, OK)) } else { String::new() };
     let functions: String = exports(p).map(|f| function(w, p, library, f)).collect();
     let frees: String = w.objects.iter().map(|ty| format!("{}void {}({} *it);\n", if w.nests(ty) { "/* May trap, if it nests too deep for the stack. */\n" } else { "" }, free_of(w, library, ty), written(w, library, ty))).collect();
+    let also = also.map_or(String::new(), |l| format!("/* A program with lib{library}.a is linked with {l} as well. */\n"));
     let (trap, on_trap) = (c_name(library, TRAP), c_name(library, ON_TRAP));
     format!(
-        "/* Written by `wave build --lib` from {from}. Do not edit. */\n#ifndef {guard}\n#define {guard}\n#include <stdbool.h>\n#include <stdint.h>\n\
+        "/* Written by `wave build --lib` from {from}. Do not edit. */\n{also}#ifndef {guard}\n#define {guard}\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{ok}{types}\n{functions}{frees}\n\
          /* A trap ends the process, with the exit code {TRAPPED}. Before that it calls `hook`, if there is one, on the thread that trapped. */\n\
          typedef struct {{ const char *message, *file; uint32_t line, column; }} {trap};\nvoid {on_trap}(void (*hook)(const {trap} *trap));\n\n\

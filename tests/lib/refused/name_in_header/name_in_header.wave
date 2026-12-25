@@ -1,0 +1,2 @@
+// E0805 a header of the C has this name, though nothing here calls it
+pub extern fn mean() -> i64 needs {} { 1 }

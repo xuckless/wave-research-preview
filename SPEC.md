@@ -969,7 +969,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
   - A result has to be declared, even if nobody needs it. It may say that something failed, or have to be freed.
   - A constant of a `c_` type whose name is a number in the headers is that number.
   - A function that is only a macro, `static`, variadic, declared as `f()`, or called in a way of its own is refused, and so is one that takes or gives a struct by value. So are unions, fields of a few bits, and arrays without a length. A small C file in `sources` can stand in between for each of them.
-  - An `extern struct` that only exports pass on is the program's own. It stands in the header that `--lib` writes, and is not looked for in any other.
+  - An `extern struct` that only exports pass on is the program's own. It stands in the header that `--lib` writes, and is not looked for in any other. One that nobody passes on is compared if a header has the name.
   - A wrong length, a wrong pointer and a wrong idea of who frees something are not seen. No header says these.
 - **In a program of several files** each file may declare C, and all of it is compared with the same headers: those that the `wave.toml` in the folder of the root lists. A difference is shown in the file that it is in.
   - C knows no modules. `points.spot` is the `spot` of C, and `points.spot_far` is its `spot_far`. A binding is therefore best one file with everything `pub`, which others import.
@@ -1085,7 +1085,7 @@ void stats_counter_free(stats_counter *c);
 
 | Wave | In the header |
 |---|---|
-| Scalars, `extern struct` | As in Calling C |
+| Scalars, `c_size` as `size_t`, `extern struct` | As in Calling C |
 | `slice[t]` | A pointer and a length. A negative length, or a null pointer with a length above zero, traps |
 | `fails e`, where `e` is a `copy enum` whose variants carry no data | The function returns an error code, with 0 for success. The result goes through a last `out` pointer |
 | `box[t]` | As a result: an opaque pointer that Wave owns, with a generated `_free` function, which does nothing with a null pointer. As a `move` parameter: Wave takes it back |
@@ -1106,6 +1106,10 @@ A null pointer where a struct, an object or the place of the result should be tr
 - **Cost.** The call is an ordinary C call. The task context that Wave functions normally receive is a small value on the export's own stack, so two C threads never share one. An export that does not use it pays nothing.
 - **No setup.** The library has no start function and installs no signal handlers. The allocator and the hash seed start on first use.
 - **Names.** Every symbol starts with the library's name. Until there are packages, that is the name of the file, or that which `-o` gives: `-o DIR/NAME` writes `libNAME.a`, `libNAME.so` or `libNAME.dylib`, and `NAME.h`. It has only small letters, digits and `_`, and begins with a letter. An export `stats_mean` of the library `stats` is not called `stats_stats_mean`. Two things that would have one name in C are refused with `E0805`, among them `trap`, `on_trap` and `ok`, which every library has. A parameter or field whose name means something in C or C++ gets a `_` at its end in the header. Each library is linked into one object with its other symbols made local, including the runtime and bundled C, so two Wave libraries can share a process. Hiding alone was not enough: in a test, two plain archives shared one runtime's state (`experiments/twolibs`).
+- **C of its own.** The C files that `wave.toml` lists go into both libraries, and nothing of them is seen from outside, even if they ask for it. So a program may have a function of the same name, and neither takes the other for it. They may not run code before `main`, as in a program.
+  - A library of the system is linked into the shared library. Whoever links the static one has to name it again: `wave build` says so, and so does the header, such as `-lsqlite3`.
+  - The shared library has to find all that it calls, in its own C, in that of the system or in what `wave.toml` names. A function that the program around it should supply is missed there, and the build fails.
+  - No name that the library shows may be one of its own C, or of a header that the build reads: a `sqlite3_open` of our own would take the place of the real one in the whole process. That is `E0805`, and `-o` gives the library another name.
 - **Processors.** `--lib` builds for the oldest processor of its target by default, since there is no startup check. A library built for several chooses on the first call; 0.3 refuses that with `E0001`, and `--cpu` takes one.
 - **Stable.** The numbers of an error are those of its variants in order, from 1 on. Exported signatures, struct layouts and error numbers are in `spec.lock`, once there is one, so a change that breaks C callers needs `accept`.
 - **Waiting.** An export that needs `suspend` blocks the calling thread until it is done, as `main` does. Several threads may do so at once, each with tasks of its own, and 1,024 is the most of those that wait for something outside. What C keeps holds no signal, no end of a channel and, if the program has tasks, no `dyn`, since those belong to the tasks of one call.

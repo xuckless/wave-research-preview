@@ -1,0 +1,4 @@
+// E0805 no header says that the C has this name
+extern "c" fn half(n: c_int) -> c_int needs { ffi }
+
+pub extern fn mean(n: c_int) -> c_int needs { ffi } { half(n) }

@@ -1,0 +1,2 @@
+// E0805 every library shows this one
+pub extern fn one() -> i64 needs {} { 1 }

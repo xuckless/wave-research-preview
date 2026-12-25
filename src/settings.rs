@@ -41,6 +41,11 @@ pub struct C {
 }
 
 impl C {
+    /// What a linker is told of it, if the system has it.
+    pub fn linked(&self) -> Option<String> {
+        self.system.then(|| format!("-l{}", self.library))
+    }
+
     /// This is wrong for a reason that only Clang could find.
     pub fn refused(&self, d: Diag) -> Refused {
         Refused { path: self.file.0.clone(), text: self.file.1.clone(), diags: vec![d] }

@@ -1,3 +1,4 @@
 // E0812 no header has it
 type nowhere = extern struct { a: c_int }
+extern "c" fn fills_any(p: mut nowhere, n: c_ulong) needs { ffi }
 fn main() needs {} { }

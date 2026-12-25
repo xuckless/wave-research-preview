@@ -3,26 +3,26 @@
 //! All of it becomes one object first, in which only the exports are still seen, so that two libraries written in Wave can
 //! be in one process, each with a runtime of its own.
 
-use crate::driver;
-use crate::emit::Emitted;
 use std::io::{Error, Result};
 use std::path::Path;
 use std::process::Command;
 
 /// Code for any place, which shows nothing that does not ask for it. A variable that is `common` is seen in spite of it.
-const HIDDEN: &[&str] = &["-fPIC", "-fvisibility=hidden", "-fno-common"];
+pub const HIDDEN: &[&str] = &["-fPIC", "-fvisibility=hidden", "-fno-common"];
 
 /// The tools that can do each step, of which the first that is there does it.
 const ARCHIVERS: &[&str] = if cfg!(target_os = "macos") { &["ar"] } else { &["llvm-ar", "ar"] };
-/// Apple's linker does it by itself when it makes one object of several.
+/// Apple's linker does it when it makes one object of several.
 const LOCALIZERS: &[&str] = if cfg!(target_os = "macos") { &[] } else { &["llvm-objcopy", "objcopy"] };
 
-/// How the shared library ends, and what its linker is told: what others call it, that it may take from the program what
-/// it does not have, and that it stays for good. It has threads, and has to be told when one of the program ends.
+/// How the shared library ends, and what its linker is told: what others call it, that it has to find all it calls, and that
+/// it stays for good. It has threads, and has to be told when one of the program ends. The sanitizers of Linux are in the
+/// program alone, so with them it cannot find all.
 const SHARED: &str = if cfg!(target_os = "macos") { "dylib" } else { "so" };
-fn linking(file: &str) -> Vec<String> {
-    let args: &[&str] = if cfg!(target_os = "macos") { &["-dynamiclib", "-install_name", "@rpath/$", "-Wl,-undefined,dynamic_lookup"] } else { &["-shared", "-Wl,-soname,$", "-Wl,-z,nodelete", "-lm"] };
-    args.iter().map(|a| a.replace('$', file)).collect()
+fn linking(file: &str, sanitized: bool) -> Vec<String> {
+    let args: &[&str] = if cfg!(target_os = "macos") { &["-dynamiclib", "-install_name", "@rpath/$"] } else { &["-shared", "-Wl,-soname,$", "-Wl,-z,nodelete", "-lm"] };
+    let whole = (cfg!(target_os = "linux") && !sanitized).then_some("-Wl,-z,defs");
+    args.iter().copied().chain(whole).map(|a| a.replace('$', file)).collect()
 }
 
 /// The name that `out` gives the library, if every name in C can begin with it.
@@ -44,36 +44,35 @@ fn first_of(tools: &[&str], args: &[&str]) -> Result<bool> {
     Err(Error::other(format!("there is no {} on this system, which a library needs", tools.join(" and no "))))
 }
 
-/// Writes `libNAME.a` and the shared library beside each other. `compile` is given what Clang needs to make an object of
-/// the program's own C, and `flags` are those for all code.
-pub fn build(program: &Emitted, out: &str, name: &str, flags: &[&str], compile: impl Fn(&[&str]) -> Result<bool>) -> Result<bool> {
-    let dir = format!("{out}.{}.lib", std::process::id());
-    std::fs::create_dir(&dir)?;
-    let done = in_folder(&dir, program, out, name, flags, compile);
-    std::fs::remove_dir_all(&dir)?;
-    done
+/// What goes into a library.
+pub struct Parts<'a> {
+    /// The object of the program's own C, and all others.
+    pub objects: &'a [String],
+    /// What C is to see of it. All else that has a name is only for the inside.
+    pub seen: &'a [String],
+    /// What the linker is told of a library of the system.
+    pub system: &'a [&'a str],
 }
 
-fn in_folder(dir: &str, program: &Emitted, out: &str, name: &str, flags: &[&str], compile: impl Fn(&[&str]) -> Result<bool>) -> Result<bool> {
-    let (own, whole) = (format!("{dir}/own.o"), format!("{dir}/{name}.o"));
-    if !compile(&[HIDDEN, &["-c", "-o", &own]].concat())? {
-        return Ok(false);
-    }
-    let parts = if program.driver { driver::compile(dir, &[flags, HIDDEN].concat())? } else { Some(vec![]) };
-    let Some(parts) = parts else { return Ok(false) };
-    let all: Vec<&str> = [own.as_str()].into_iter().chain(parts.iter().map(String::as_str)).collect();
+/// Writes `libNAME.a` and the shared library beside each other, through the folder `dir`. `flags` are those for all code.
+pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sanitized: bool) -> Result<bool> {
+    let (whole, list) = (format!("{dir}/{name}.o"), format!("{dir}/seen"));
+    let mac = cfg!(target_os = "macos");
+    std::fs::write(&list, parts.seen.iter().map(|n| format!("{}{n}\n", if mac { "_" } else { "" })).collect::<String>())?;
+    let only = format!("-Wl,-exported_symbols_list,{list}");
+    let all: Vec<&str> = parts.objects.iter().map(String::as_str).chain(mac.then_some(only.as_str())).collect();
     // Without the flags, or Clang would put the sanitizers themselves inside.
     if !first_of(&["clang"], &[&["-r", "-nostdlib", "-o", &whole], &all[..]].concat())? {
         return Ok(false);
     }
-    if !LOCALIZERS.is_empty() && !first_of(LOCALIZERS, &["--localize-hidden", &whole])? {
+    if !LOCALIZERS.is_empty() && !first_of(LOCALIZERS, &[&format!("--keep-global-symbols={list}"), &whole])? {
         return Ok(false);
     }
     let (archive, file) = (format!("lib{name}.a"), format!("lib{name}.{SHARED}"));
     let (made, shared) = (format!("{dir}/{archive}"), format!("{dir}/{file}"));
-    let link = linking(&file);
+    let link = linking(&file, sanitized);
     let link: Vec<&str> = link.iter().map(String::as_str).collect();
-    if !first_of(ARCHIVERS, &["rcs", &made, &whole])? || !first_of(&["clang"], &[flags, &["-o", &shared, &whole], &link].concat())? {
+    if !first_of(ARCHIVERS, &["rcs", &made, &whole])? || !first_of(&["clang"], &[flags, &["-o", &shared, &whole], parts.system, &link].concat())? {
         return Ok(false);
     }
     // Whoever has the old ones open keeps them.

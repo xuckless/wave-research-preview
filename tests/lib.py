@@ -21,7 +21,7 @@ OPEN = ["-D_DARWIN_C_SOURCE"] if MAC else ["-D_GNU_SOURCE"]
 CALLER = ["-std=c11", *OPEN, *STRICT, "-O1", "-g", "-I", HERE]
 FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fbracket-depth=65536", "-fno-sanitize-recover=all"]
 # The name of each library and the program it is made of.
-LIBRARIES = {"kit": "kit", "twin": "kit", "busy": "busy", "parts": "parts/parts", "shapes": "parts/shapes"}
+LIBRARIES = {"kit": "kit", "twin": "kit", "busy": "busy/busy", "parts": "parts/parts", "shapes": "parts/shapes"}
 NEEDS = {"kit": ["kit", "twin"], "busy": ["busy"], "parts": ["parts", "shapes"]}
 # How the library is made and linked: by `wave` itself, or here from its C with what the sanitizer needs.
 WAYS = {
@@ -70,6 +70,7 @@ NOTES = {
 }
 # What `wave build` does not make, and why.
 REFUSED = [
+    (["build", "--lib", "tests/lib/refused/absent/absent.wave"], "absent.wave was not built. Where Clang names a C function above that it did not find"),
     (["build", "--lib", "tests/lib/kit.wave", "-o", "Kit-1"], "`Kit-1` is no name for a library"),
     (["build", "--lib", "tests/lib/kit.wave", "-o", "somewhere/1kit"], "`somewhere/1kit` is no name for a library"),
     (["build", "--lib", "tests/run/names.wave"], "it has no `pub extern fn`, so there is nothing to call"),
@@ -172,11 +173,14 @@ def caller(folder, library, way, mistake=None):
             assert old in text, f"there is no {old}"
             text = text.replace(old, new)
         open(c, "w").write(text)
-        files.append(f"{c}.o")
-        clang(*FLAGS, *WAYS[way], "-c", c, "-o", files[-1])
+        own = [os.path.join(HERE, "busy", "own.c")] if name == "busy" else []
+        for part in [c, *own]:
+            files.append(os.path.join(into, f"{name}.{len(files)}.o"))
+            clang(*FLAGS, *WAYS[way], "-c", part, "-o", files[-1])
     with ONE_AT_A_TIME:
         files += driver(folder, *WAYS[way]) if library == "busy" else []
-    clang(*CALLER, *WAYS[way], "-I", into, source, *files, "-lm", "-lpthread", "-o", program)
+    # Here nothing hides the C of the library, so the caller has no names like it.
+    clang(*CALLER, *WAYS[way], "-DBOTH_IN_ONE", "-I", into, source, *files, "-lm", "-lpthread", "-o", program)
     return program
 
 
@@ -215,6 +219,8 @@ def headers(folder):
     for start, note in NOTES.items():
         above = next(lines[i - 1] for i, line in enumerate(lines) if line.startswith(start))
         yield f"the note above {start}", None if above == note or not note and not above.startswith("/*") else above
+    also = "/* A program with libbusy.a is linked with -lm as well. */"
+    yield "what else is linked", None if [l for l in lines if "as well" in l] == [also] else "not said once"
     includes = "".join(f'#include "{name}.h"\n' for name in LIBRARIES)
     for language, version in [("c", "c11"), ("c", "c2x"), ("c++", "c++11"), ("c++", "c++20")]:
         done = told(["clang", "-x", language, f"-std={version}", *STRICT, "-I", folder, "-fsyntax-only", "-"], input=includes * 2 + "int main(void) { return 0; }\n")
@@ -260,9 +266,15 @@ def example(folder):
 
 
 def refused(folder):
-    for args, why in REFUSED:
+    # The first line of each says with which code.
+    folders = sorted(set(os.listdir(os.path.join(HERE, "refused"))) - {"absent"})
+    named = [(f"tests/lib/refused/{f}/{f}.wave", open(os.path.join(HERE, "refused", f, f"{f}.wave")).read().split()[1]) for f in folders]
+    for args, why in [*REFUSED, *((["build", "--lib", p, "-o", os.path.join(folder, os.path.basename(p)[:-5])], f" {code} ") for p, code in named)]:
         done = told([WAVE, *args], cwd=ROOT)
-        yield " ".join(args), None if done.returncode == 2 and why in done.stderr else f"{done.returncode} {done.stderr[:500]}"
+        said = done.stdout + done.stderr
+        yield " ".join(args), None if done.returncode in (1, 2) and why in said else f"{done.returncode} {said[:500]}"
+    left = [f for f in os.listdir(folder) if f.endswith(".parts") or any(f.startswith((g, f"lib{g}.")) for g in folders)]
+    yield "nothing of these is left", None if not left else str(left)
 
 
 def everything(folder):

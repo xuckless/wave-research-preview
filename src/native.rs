@@ -60,13 +60,54 @@ const SYMBOLS: u64 = 2;
 /// A symbol whose value is found by running a function.
 const FOUND_BY_CODE: u64 = 10;
 
+/// The number of `bytes` bytes that begins at `at`.
+fn number(object: &[u8], at: u64, bytes: u64) -> Option<u64> {
+    let part = object.get(usize::try_from(at).ok()?..usize::try_from(at.checked_add(bytes)?).ok()?)?;
+    Some(part.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
+}
+
+/// What an object has under a name that others can use, as C calls it.
+pub fn shown(object: &[u8]) -> Option<Vec<String>> {
+    let number = |at, bytes| number(object, at, bytes);
+    let name = |at: u64| Some(String::from_utf8_lossy(object.get(at as usize..)?.split(|b| *b == 0).next()?).into_owned());
+    let mut found = Vec::new();
+    if object.starts_with(ELF) {
+        let (table, size, count) = (number(0x28, 8)?, number(0x3a, 2)?, number(0x3c, 2)?);
+        for section in (0..count).map(|i| table + i * size) {
+            if number(section + 4, 4)? != SYMBOLS {
+                continue;
+            }
+            let (from, long, names) = (number(section + 24, 8)?, number(section + 32, 8)?, number(table + number(section + 40, 4)? * size + 24, 8)?);
+            for symbol in (from..from + long).step_by(24) {
+                // One of section 0 is only looked for.
+                if number(symbol + 4, 1)? >> 4 != 0 && number(symbol + 6, 2)? != 0 {
+                    found.push(name(names + number(symbol, 4)?)?);
+                }
+            }
+        }
+        return Some(found);
+    }
+    let mut command = 32;
+    for _ in 0..number(16, 4)? {
+        if number(command, 4)? == 2 {
+            let (from, count, names) = (number(command + 8, 4)?, number(command + 12, 4)?, number(command + 16, 4)?);
+            for symbol in (0..count).map(|i| from + 16 * i) {
+                let kind = number(symbol + 4, 1)?;
+                if kind & 1 != 0 && kind & 0xe != 0 {
+                    let name = name(names + number(symbol, 4)?)?;
+                    found.push(name.strip_prefix('_').unwrap_or(&name).into());
+                }
+            }
+        }
+        command += number(command + 4, 4)?;
+    }
+    Some(found)
+}
+
 /// What in an object would run before `main`, if something does. One that cannot be read is no better.
 fn early(object: &[u8]) -> Option<&'static str> {
     const RUNS: &str = "would run code before `main`, and nothing may do that by being linked";
-    let number = |at: u64, bytes: u64| {
-        let part = object.get(usize::try_from(at).ok()?..usize::try_from(at.checked_add(bytes)?).ok()?)?;
-        Some(part.iter().rev().fold(0, |n: u64, b| n << 8 | u64::from(*b)))
-    };
+    let number = |at, bytes| number(object, at, bytes);
     let in_elf = || {
         let (table, size, count, names) = (number(0x28, 8)?, number(0x3a, 2)?, number(0x3c, 2)?, number(0x3e, 2)?);
         let names = number(table + names * size + 24, 8)?;
