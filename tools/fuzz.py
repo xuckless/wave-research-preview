@@ -490,7 +490,9 @@ class Gen:
 
 def run(command):
     p = subprocess.run(command, capture_output=True, text=True)
-    return p.returncode, p.stdout, p.stderr.split("\n")[0]
+    said = p.stderr.split("\n")[0]
+    # A compiled program does not know the line of this one.
+    return p.returncode, p.stdout, "out of memory" if said.endswith(": trap: out of memory") else said
 
 
 def one(seed, folder):
