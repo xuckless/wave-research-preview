@@ -426,6 +426,19 @@ impl Emit<'_> {
             self.methods.push_str(&format!("static void {name}({c} *v, int64_t n, {f} f, task *t, int64_t depth) {{ {inner}(v, n, ({given}){{f, t}}, depth); }}\n"));
         }
         self.instances.insert(key, name.clone());
-        name
+        let Some((unsigned, flip)) = by.is_none().then(|| whole_number(ty)).flatten() else { return name };
+        let numbers = self.name("sort");
+        self.methods.push_str(&format!("WAVE_SORT_NUMBERS({numbers}, {c}, {unsigned}, {flip}, {name})\n"));
+        self.instances.insert(format!("sort {ty:?} {by:?}"), numbers.clone());
+        numbers
     }
+}
+
+/// For a whole number of at most eight bytes, the type without a sign and what turns its order into that type's.
+fn whole_number(ty: &Ty) -> Option<(&'static str, &'static str)> {
+    const ROWS: [(&str, &str, &str); 8] = [
+        ("i8", "uint8_t", "INT8_MIN"), ("i16", "uint16_t", "INT16_MIN"), ("i32", "uint32_t", "INT32_MIN"), ("i64", "uint64_t", "INT64_MIN"),
+        ("u8", "uint8_t", "0"), ("u16", "uint16_t", "0"), ("u32", "uint32_t", "0"), ("u64", "uint64_t", "0"),
+    ];
+    ROWS.iter().find(|r| ty.is(r.0)).map(|r| (r.1, r.2))
 }

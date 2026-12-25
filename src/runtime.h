@@ -805,23 +805,92 @@ static inline uint64_t hash_text(uint64_t h, str s) {
     (over).left.data += (piece).len, \
     (over).left.len -= (piece).len, true))
 
-/// Merges runs of 1, 2, 4 and so on. `sort_by` in the interpreter makes the same comparisons in the same order.
+/// Finds the runs that are there, makes short ones longer, and merges neighbours in the order of powersort, so that what
+/// is merged is of like size. `sorted_by` in the interpreter makes the same comparisons in the same order, since `less`
+/// may be seen making them. A `less` that contradicts itself gives some order, but every element stays once: a merge
+/// takes from both ends at once only as often as no side can run out, whatever it is told.
+#define WAVE_SHORT_RUN 16
 #define WAVE_SORT(NAME, T, F, LESS) \
-  static void NAME(T *v, int64_t n, F f, int64_t depth) { \
-    if (n < 2) return; \
-    T *room = wave_alloc(n, sizeof(T)), *from = v, *to = room; \
-    for (int64_t width = 1; width < n; width *= 2) { \
-      for (int64_t start = 0; start < n; start += 2 * width) { \
-        int64_t mid = n - start < width ? n : start + width, end = n - start < 2 * width ? n : start + 2 * width; \
-        int64_t i = start, j = mid, k = start; \
-        while (i < mid && j < end) if (LESS(f, depth, &from[j], &from[i])) to[k++] = from[j++]; else to[k++] = from[i++]; \
-        memcpy(to + k, from + i, (size_t)(mid - i) * sizeof(T)); \
-        memcpy(to + k + (mid - i), from + j, (size_t)(end - j) * sizeof(T)); \
+  /* The run at the front, turned round if it falls. Equal elements never fall, so they keep their order. */ \
+  static int64_t run_##NAME(T *v, int64_t n, F f, int64_t depth) { \
+    if (n < 2) return n; \
+    int64_t len = 2; \
+    bool falls = LESS(f, depth, &v[1], &v[0]); \
+    while (len < n && LESS(f, depth, &v[len], &v[len - 1]) == falls) len++; \
+    if (falls) for (int64_t i = 0, j = len - 1; i < j; i++, j--) { T x = v[i]; v[i] = v[j]; v[j] = x; } \
+    return len; \
+  } \
+  static void insert_##NAME(T *v, int64_t from, int64_t n, F f, int64_t depth) { \
+    for (int64_t i = from; i < n; i++) { \
+      T x = v[i]; \
+      int64_t at = i; \
+      for (; at > 0 && LESS(f, depth, &x, &v[at - 1]); at--) v[at] = v[at - 1]; \
+      v[at] = x; \
+    } \
+  } \
+  static void merge_##NAME(T *v, int64_t half, int64_t n, T *room, F f, int64_t depth) { \
+    if (!LESS(f, depth, &v[half], &v[half - 1])) return; \
+    memcpy(room, v, (size_t)n * sizeof(T)); \
+    const T *a = room, *a_end = room + half, *b = a_end, *b_end = room + n; \
+    T *to = v, *to_end = v + n; \
+    for (int64_t each; (each = (a_end - a < b_end - b ? a_end - a : b_end - b) / 2);) \
+      while (each--) { \
+        bool later = LESS(f, depth, b, a); \
+        *to++ = *(__builtin_unpredictable(later) ? b : a), b += later, a += !later; \
+        bool sooner = LESS(f, depth, b_end - 1, a_end - 1); \
+        *--to_end = *(__builtin_unpredictable(sooner) ? a_end - 1 : b_end - 1), a_end -= sooner, b_end -= !sooner; \
       } \
+    while (a < a_end && b < b_end) { \
+      bool later = LESS(f, depth, b, a); \
+      *to++ = *(__builtin_unpredictable(later) ? b : a), b += later, a += !later; \
+    } \
+    memcpy(to, a, (size_t)(a_end - a) * sizeof(T)); \
+    memcpy(to + (a_end - a), b, (size_t)(b_end - b) * sizeof(T)); \
+  } \
+  static void NAME(T *v, int64_t n, F f, int64_t depth) { \
+    int64_t from = 0, len = run_##NAME(v, n, f, depth), least = n <= 20 ? n : WAVE_SHORT_RUN; \
+    if (len < least) insert_##NAME(v, len, least, f, depth), len = least; \
+    if (len == n) return; \
+    T *room = wave_alloc(n, sizeof(T)); \
+    /* Runs that wait to be merged, each with the level in a balanced tree at which its end lies. The levels rise. */ \
+    int64_t waits[64]; \
+    int levels[64], count = 0; \
+    uint64_t scale = ((1ull << 62) + (uint64_t)n - 1) / (uint64_t)n; \
+    for (int64_t end; (end = from + len) < n;) { \
+      int64_t left = n - end, more = run_##NAME(v + end, left, f, depth); \
+      least = left < WAVE_SHORT_RUN ? left : WAVE_SHORT_RUN; \
+      if (more < least) insert_##NAME(v + end, more, least, f, depth), more = least; \
+      int level = __builtin_clzll(scale * (uint64_t)(from + end) ^ scale * (uint64_t)(2 * end + more)); \
+      for (; count && levels[count - 1] >= level; from = waits[count]) count--, merge_##NAME(v + waits[count], from - waits[count], end - waits[count], room, f, depth); \
+      waits[count] = from, levels[count++] = level, from = end, len = more; \
+    } \
+    for (; count; from = waits[count]) count--, merge_##NAME(v + waits[count], from - waits[count], n - waits[count], room, f, depth); \
+    wave_free(room); \
+  }
+
+/// Whole numbers in their own order, by eight bits at a time from the lowest. Bits that all have in common cost nothing.
+/// SHORTER sorts the lists for which that is too much to begin with. FLIP is the sign, which would put -1 above 1.
+#define WAVE_SORT_NUMBERS(NAME, T, U, FLIP, SHORTER) \
+  static void NAME(T *v, int64_t n, char f, int64_t depth) { \
+    if (n < 400) { SHORTER(v, n, f, depth); return; } \
+    int64_t rises = 1, falls = 1; \
+    while (rises < n && v[rises - 1] <= v[rises]) rises++; \
+    if (rises == n) return; \
+    while (falls < n && v[falls] < v[falls - 1]) falls++; \
+    if (falls == n) { for (int64_t i = 0, j = n - 1; i < j; i++, j--) { T x = v[i]; v[i] = v[j]; v[j] = x; } return; } \
+    T *room = wave_alloc(n, sizeof(T)), *from = v, *to = room; \
+    int64_t (*counts)[256] = wave_alloc(sizeof(T), sizeof *counts); \
+    memset(counts, 0, sizeof(T) * sizeof *counts); \
+    for (int64_t i = 0; i < n; i++) for (size_t d = 0; d < sizeof(T); d++) counts[d][(uint64_t)((U)v[i] ^ (U)(FLIP)) >> 8 * d & 255]++; \
+    for (size_t d = 0; d < sizeof(T); d++) { \
+      int64_t *next = counts[d], before = 0; \
+      if (next[(uint64_t)((U)from[0] ^ (U)(FLIP)) >> 8 * d & 255] == n) continue; \
+      for (int i = 0; i < 256; i++) { int64_t here = next[i]; next[i] = before, before += here; } \
+      for (int64_t i = 0; i < n; i++) { T x = from[i]; to[next[(uint64_t)((U)x ^ (U)(FLIP)) >> 8 * d & 255]++] = x; } \
       T *swap = from; from = to; to = swap; \
     } \
     if (from != v) memcpy(v, from, (size_t)n * sizeof(T)); \
-    wave_free(room); \
+    wave_free(counts), wave_free(room); \
   }
 
 // ---- pools

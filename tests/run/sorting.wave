@@ -1,0 +1,108 @@
+// Runs that rise, fall and end early, in lists of every length that is sorted in another way. `main` says which
+// comparisons were made, since they have to be the same interpreted and compiled.
+import term
+
+type item = struct { key: i64, at: i64, name: string }
+
+fn next(x: i64) -> i64 needs {} { (x * 1103515245 + 12345) % 2147483648 }
+
+fn listed(shape: i64, n: i64) -> vec[item] needs { alloc } {
+    var v = vec.new[item]()
+    var x = shape * 77 + n
+    for i in 0..n {
+        x = next(x)
+        let key = match shape {
+            0 => x / 65536 % 1000,
+            1 => i,
+            2 => n - i,
+            3 => x / 65536 % 4,
+            4 => if i < n - 5 { i } else { x % n },
+            _ => i % 23,
+        }
+        push(mut v, item(key: key, at: i, name: "{key}"))
+    }
+    move v
+}
+
+fn in_order(v: slice[item]) -> bool needs {} {
+    for i in 1..len(v) {
+        let a = v[i - 1].key
+        let b = v[i].key
+        if a > b or a == b and v[i - 1].at > v[i].at { return false }
+    }
+    true
+}
+
+test "sort_by keeps the order of equal elements" {
+    for shape in 0..6 {
+        for n in 0..70 {
+            var v = listed(shape, n)
+            sort_by(mut v, fn(a: item, b: item) { a.key < b.key })
+            assert in_order(v)
+        }
+    }
+    // More runs than can wait to be merged, if none is merged before the end.
+    var long = listed(0, 3000)
+    sort_by(mut long, fn(a: item, b: item) { a.key < b.key })
+    assert in_order(long)
+}
+
+// It says that both come first, or neither.
+fn contradicts(a: item, b: item) -> bool needs {} { (a.at * 7 + b.at * 13) % 3 == 0 }
+
+test "a comparison that contradicts itself loses no element" {
+    for shape in 0..6 {
+        for n in [2, 15, 21, 40, 300] {
+            var v = listed(shape, n)
+            sort_by(mut v, contradicts)
+            var there = vec.new[bool]()
+            for i in 0..n { push(mut there, false) }
+            for x in v { there[x.at] = true }
+            assert count(there, true) == n
+        }
+    }
+}
+
+test "numbers of every width, with and without a sign" {
+    var a = vec.new[i64]()
+    var b = vec.new[i32]()
+    var c = vec.new[i16]()
+    var d = vec.new[i8]()
+    var e = vec.new[u64]()
+    var f = vec.new[u8]()
+    var x = 5
+    for i in 0..500 {
+        x = next(x)
+        let y = x - 1073741824
+        push(mut a, y * 4294967296 + x)
+        push(mut b, i32(y))
+        push(mut c, i16(y / 65536))
+        push(mut d, i8(y / 16777216))
+        push(mut e, u64(x) * 8589934590)
+        push(mut f, u8(x / 8388608))
+    }
+    a[3] = -9223372036854775808
+    a[400] = 9223372036854775807
+    sort(mut a)
+    sort(mut b)
+    sort(mut c)
+    sort(mut d)
+    sort(mut e)
+    sort(mut f)
+    assert a[0] == -9223372036854775808 and a[499] == 9223372036854775807 and a[100] < 0 and e[499] > 9223372036854775807
+    for i in 1..500 { assert a[i - 1] <= a[i] and b[i - 1] <= b[i] and c[i - 1] <= c[i] and d[i - 1] <= d[i] and e[i - 1] <= e[i] and f[i - 1] <= f[i] }
+    let before = copy a
+    sort(mut a)
+    assert a == before
+    for i in 0..250 { swap(mut a, i, 499 - i) }
+    sort(mut a)
+    assert a == before
+}
+
+fn main() needs { alloc, io.term } {
+    var v = listed(4, 24)
+    sort_by(mut v, fn(a: item, b: item) {
+        term.print("{a.at} {b.at}")
+        a.key < b.key
+    })
+}

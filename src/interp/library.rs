@@ -57,6 +57,100 @@ fn index_of(v: &Value) -> i128 {
     }
 }
 
+/// Sorts as `WAVE_SORT` in the C runtime does, comparison by comparison, since `less` may be seen making them.
+fn sorted_by(v: &mut [Value], less: &mut dyn FnMut(&Value, &Value) -> Run<bool>) -> Run<()> {
+    const SHORT_RUN: usize = 16;
+    let n = v.len();
+    let mut len = run_of(v, less)?;
+    let least = if n <= 20 { n } else { SHORT_RUN };
+    if len < least {
+        insert(&mut v[..least], len, less)?;
+        len = least;
+    }
+    if len == n {
+        return Ok(());
+    }
+    let scale = (1u64 << 62).div_ceil(n as u64);
+    let (mut from, mut waits): (usize, Vec<(usize, u32)>) = (0, vec![]);
+    while from + len < n {
+        let end = from + len;
+        let (mut more, least) = (run_of(&mut v[end..], less)?, SHORT_RUN.min(n - end));
+        if more < least {
+            insert(&mut v[end..end + least], more, less)?;
+            more = least;
+        }
+        let level = ((scale * (from + end) as u64) ^ (scale * (2 * end + more) as u64)).leading_zeros();
+        while let Some((start, _)) = waits.pop_if(|w| w.1 >= level) {
+            merge(&mut v[start..end], from - start, less)?;
+            from = start;
+        }
+        waits.push((from, level));
+        (from, len) = (end, more);
+    }
+    while let Some((start, _)) = waits.pop() {
+        merge(&mut v[start..], from - start, less)?;
+        from = start;
+    }
+    Ok(())
+}
+
+fn run_of(v: &mut [Value], less: &mut dyn FnMut(&Value, &Value) -> Run<bool>) -> Run<usize> {
+    if v.len() < 2 {
+        return Ok(v.len());
+    }
+    let (falls, mut len) = (less(&v[1], &v[0])?, 2);
+    while len < v.len() && less(&v[len], &v[len - 1])? == falls {
+        len += 1;
+    }
+    if falls {
+        v[..len].reverse();
+    }
+    Ok(len)
+}
+
+fn insert(v: &mut [Value], from: usize, less: &mut dyn FnMut(&Value, &Value) -> Run<bool>) -> Run<()> {
+    for i in from..v.len() {
+        let mut at = i;
+        while at > 0 && less(&v[at], &v[at - 1])? {
+            v.swap(at, at - 1);
+            at -= 1;
+        }
+    }
+    Ok(())
+}
+
+fn merge(v: &mut [Value], half: usize, less: &mut dyn FnMut(&Value, &Value) -> Run<bool>) -> Run<()> {
+    if !less(&v[half], &v[half - 1])? {
+        return Ok(());
+    }
+    let room = v.to_vec();
+    let (mut a, mut a_end, mut b, mut b_end) = (0, half, half, v.len());
+    let (mut to, mut to_end) = (0, v.len());
+    loop {
+        let each = (a_end - a).min(b_end - b) / 2;
+        if each == 0 {
+            break;
+        }
+        for _ in 0..each {
+            let next = if less(&room[b], &room[a])? { &mut b } else { &mut a };
+            v[to] = room[*next].clone();
+            (*next, to) = (*next + 1, to + 1);
+            let last = if less(&room[b_end - 1], &room[a_end - 1])? { &mut a_end } else { &mut b_end };
+            (*last, to_end) = (*last - 1, to_end - 1);
+            v[to_end] = room[*last].clone();
+        }
+    }
+    while a < a_end && b < b_end {
+        let next = if less(&room[b], &room[a])? { &mut b } else { &mut a };
+        v[to] = room[*next].clone();
+        (*next, to) = (*next + 1, to + 1);
+    }
+    for (place, x) in v[to..to_end].iter_mut().zip(room[a..a_end].iter().chain(&room[b..b_end])) {
+        *place = x.clone();
+    }
+    Ok(())
+}
+
 pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex) -> Run<Result<Value, Value>> {
     let at = e.at;
     let place = |i: usize| match &args[i] {
@@ -231,29 +325,14 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("slice", "sort_by") => {
-            // Merges runs of 1, 2, 4 and so on. `WAVE_SORT` in the C runtime makes the same comparisons in the same
-            // order, since `less` may be seen making them.
             let mut v = cx.items(&args[0]).to_vec();
-            let mut width = 1;
-            while width < v.len() {
-                let mut out: Vec<Value> = Vec::with_capacity(v.len());
-                for run in v.chunks(2 * width) {
-                    let (left, right) = run.split_at(width.min(run.len()));
-                    let (mut i, mut j) = (0, 0);
-                    while i < left.len() && j < right.len() {
-                        let mark = cx.slots.len();
-                        let pair = vec![Value::Ref(cx.keep(right[j].clone())), Value::Ref(cx.keep(left[i].clone()))];
-                        let less = matches!(cx.apply(&args[1], pair)?, Ok(Value::Bool(true)));
-                        cx.slots.truncate(mark);
-                        let next = if less { &mut j } else { &mut i };
-                        out.push(if less { right } else { left }[*next].clone());
-                        *next += 1;
-                    }
-                    out.extend(left[i..].iter().chain(&right[j..]).cloned());
-                }
-                v = out;
-                width *= 2;
-            }
+            sorted_by(&mut v, &mut |a, b| {
+                let mark = cx.slots.len();
+                let pair = vec![Value::Ref(cx.keep(a.clone())), Value::Ref(cx.keep(b.clone()))];
+                let less = matches!(cx.apply(&args[1], pair)?, Ok(Value::Bool(true)));
+                cx.slots.truncate(mark);
+                Ok(less)
+            })?;
             cx.list_mut(&place(0)).clone_from_slice(&v);
             Value::Unit
         }
