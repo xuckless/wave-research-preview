@@ -2,8 +2,8 @@
 
 Each folder holds one documented bug: `bug.c` shows the pattern going wrong in C, `bug.wave` is the same mistake as a
 programmer would write it in Wave, `bug_*.wave` are other ways to make it, and `fixed.wave` is the correct version.
-`python3 run.py` runs all 104 programs and checks each against its expected outcome. `run.out` is its output, taken
-with Wave 0.2 at commit fcb717d on an Apple M2 Pro with Apple Clang 21.
+`python3 run.py` runs all 106 programs and checks each against its expected outcome. `run.out` is its output, taken
+with the Wave of the commit that last changed it, on an Apple M2 Pro with Apple Clang 21.
 
 The first run, at commit 68562bf, had 101 programs. Five of its proposals have been carried out since, and "What changed"
 says what each one did. The rest of this file describes the state now.
@@ -20,9 +20,9 @@ Each bug is counted once, by what happens to its natural Wave version, `bug.wave
 | Survives | 4 | logic race across `await`, symlink TOCTOU, path traversal, timing leak |
 | Cannot be tested yet | 1 | regreSSHion (interrupts 0.5) |
 
-By variant, the 83 Wave programs split into 22 refused, 17 traps, 4 visible in a signature, 16 that survive, 3
-refused only because their feature comes in a later version, and 21 fixed versions that are accepted. At first 80 split
-into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, three that survive were added, one waited for `net`, and two for `par for` and atomics.
+By variant, the 85 Wave programs split into 23 refused, 17 traps, 4 visible in a signature, 17 that survive, 2
+refused only because their feature comes in a later version, and 22 fixed versions that are accepted. At first 80 split
+into 19, 15, 3, 14, 8 and 21. Two that survived are refused now, four that survive were added, one waited for `net`, two for `par for` and atomics, and one for `proc`.
 
 A trap is not prevention. It turns a memory-corruption bug into a crash, which is still a denial of service. In 0.2 a
 trap ends the whole process. Isolates, which would limit a trap to one request, come in 0.5.
@@ -70,7 +70,7 @@ doubt.
 | Deadlock | Pattern | Two waits on each other | Trap: both the channel cycle and the kept sender pass every check, and stop with a list of who waits for whom | A deadlock beside a timer or other work that goes on is only seen once that ends. Mutexes are 0.5 | Not compared |
 | [regreSSHion](https://www.qualys.com/2024/07/01/cve-2024-6387/regresshion.txt) | CVE-2024-6387, 2024, no confirmed exploitation | `syslog()` from a SIGALRM handler (CWE-364) | No signal handlers exist. `interrupt fn` is 0.5 and may need only `par` and `ffi` | Cannot be tested yet | Not compared |
 | [Log4Shell](https://logging.apache.org/security.html) | CVE-2021-44228, 2021, exploited (KEV) | User text expanded as lookups that reach out (CWE-917) | An undeclared file read is refused (E0502). Declared, it runs, and `io.fs.read` stands on `log` and every caller | With `net`, `io.net.connect` does the same. Effects say which kind of access, not which file | Not compared |
-| Path traversal; [Shellshock](https://www.openwall.com/lists/oss-security/2014/09/24/11) | CWE-22; CVE-2014-6271, 2014, exploited (KEV) | `../` in a name; text reaching a shell | Survives, shown running, with `fs.open` and a built path. `io.proc` is not in 0.2 | `fs.open_under` is the fix for who uses it. Grants that narrow paths are planned for 0.4 | Not compared |
+| Path traversal; [Shellshock](https://www.openwall.com/lists/oss-security/2014/09/24/11) | CWE-22; CVE-2014-6271, 2014, exploited (KEV) | `../` in a name; text reaching a shell | Survives, shown running, with `fs.open` and a built path. A command line as one text is refused (E0110); a shell asked for by name survives | `fs.open_under` is the fix for who uses it, and `proc.command` with an argument for each value. Grants that narrow paths are planned for 0.4 | Not compared |
 | [goto fail](https://www.imperialviolet.org/2014/02/22/applebug.html) | CVE-2014-1266, 2014, no evidence | A duplicated jump skips the signature check (CWE-295) | Refused: E0123 nothing reaches this; an unused `bool` and an empty `catch e { }` are E0115 | `_ = check()` and `catch _ { }`, which say that ignoring it is meant | Not compared |
 | [xz backdoor](https://www.openwall.com/lists/oss-security/2024/03/29/4) | CVE-2024-3094, 2024, no evidence of use | Planted code changes the host's authentication (CWE-506) | No globals to change. Reaching out is refused (E0502) unless declared, and then `io.fs.write` stands on a decompressor | With `ffi`, the signature says only `ffi`; what C does is not checked | Not compared |
 | [protobuf](https://github.com/protocolbuffers/protobuf/security/advisories/GHSA-735f-pc8j-v9w8) | CVE-2024-7254, 2024, no evidence | Recursion per nesting level, no limit (CWE-400) | Trap: `the stack is full: 10000 calls deep` | The denial of service | Aborts on its guard page (tried) |
@@ -101,6 +101,10 @@ language points from one to the other.
 **Path traversal** (`path_traversal/bug.wave`). `"public/{name}"` with `../secret.txt` reads the secret. The effect
 `io.fs.read` says the code reads files, not which. `fs.open_under("public", name)` refuses it, but a program that builds
 the path and calls `fs.open` is still accepted. Grants are 0.4.
+
+**A command line** (`path_traversal/bug_command.wave`, `bug_shell.wave`). `proc.run` takes a program and its arguments, so
+one text with all of it is refused. `proc.command("sh", ["-c", "echo hello {name}"])` is accepted, and runs what is in `name`.
+The effect `io.proc` says that programs are started, not which.
 
 **Timing leak** (`timing_leak/bug.wave`). Nothing in the language knows that a value is secret, so nothing asks for
 `same_bytes`.
