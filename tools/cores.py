@@ -249,6 +249,8 @@ class Program:
         for at in range(r.randrange(2, 5)):
             self.fails, self.prints = r.random() < .3, r.random() < .3
             waits = r.random() < .4
+            # Which failure it is matters only there.
+            self.fails = self.fails or waits and r.random() < .5
             body = [self.par(["k"], "v", 0, waits)]
             steps.append(f"fn step{at}(v: mut slice[i64], c: mut slice[cell], w: slice[i64], k: i64, g: shared){' fails oops' if self.fails else ''} needs {{ par, alloc, io.term{', suspend, io.clock' * waits} }} {{\n" + (GATHERED["fail odd" in (text := "\n".join(lines(body, "        ")))] % text if waits else "\n".join(lines(body, "    "))) + "\n}\n")
             call = f"{'await ' * waits}step{at}(mut v, mut c, w, k, g)"
@@ -333,7 +335,8 @@ class Program:
             kinds += ["par"] * 2 if depth < 2 else []
             kinds += ["deep"] if not depth else []
             kinds += ["sleep", "send"] * 2 if waits else []
-            kinds += ["defer"] if not nested else ["continue", *(["fail"] * 3 if self.fails else [])]
+            kinds += ["defer"] if not nested else ["continue", *(["fail"] * 12 if self.fails else [])]
+            kinds += ["if"] * 6 if self.fails and not nested else []
             kinds += ["print"] if self.prints and not self.fails else []
             kind = r.choice(kinds)
             if kind == "let":
