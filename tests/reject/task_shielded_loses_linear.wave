@@ -1,0 +1,14 @@
+// E0402 the parent is shielded, and its task is cancelled when the sibling fails
+import fs
+import clock
+type oops = enum { no }
+fn f(p: str) needs { suspend, io, alloc } {
+    defer await nursery n {
+        spawn(n, fn() {
+            let a = await fs.open(p) catch e { return }
+            await clock.sleep(ms(1))
+            await fs.close(move a)
+        })
+        spawn(n, fn() { fail no })
+    } catch e { }
+}

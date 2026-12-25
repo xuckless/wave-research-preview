@@ -6,6 +6,9 @@ type temp_file = linear struct { fd: i64 }
 type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
 type entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type dir_entry = struct { pub name: string, pub kind: entry_kind } derives eq, show
+type channel[t: any] = struct { pub tx: sender[t], pub rx: receiver[t] }
+type closed = enum { closed } derives eq, show
+type timed_out = enum { timed_out } derives eq, show
 
 interface core {
     fn min[t: number](a: t, b: t) -> t needs {}
@@ -16,6 +19,8 @@ interface core {
     fn checked_mul[t: number](a: t, b: t) -> option[t] needs {}
     fn dbg[t: show](x: t) needs {}
     fn replace[t: any](place: mut t, new: move t) -> t needs {}
+    fn ms(n: i64) -> clock.duration needs {}
+    fn sec(n: i64) -> clock.duration needs {}
 }
 interface option {
     fn is_some[t: any](o: option[t]) -> bool needs {}
@@ -131,6 +136,27 @@ interface term {
     fn print(s: str) needs { io.term }
     fn print_error(s: str) needs { io.term }
     fn read_line() -> option[string] needs { io.term, alloc }
+}
+interface channel {
+    // Room for `cap` items, at least one.
+    fn new[t: any](cap: i64) -> channel[t] needs { alloc }
+    // Waits for room. Only `with` opens it, and room that was not used is free again when the block ends.
+    fn reserve[t: any](tx: sender[t]) -> channel.slot[t] from tx fails closed needs { suspend }
+    fn put[t: any](s: move channel.slot[t], x: move t) needs {}
+    // Never waits. False when there is no room or no receiver, and the item is dropped then.
+    fn offer[t](tx: sender[t], x: move t) -> bool needs { par }
+    // Nothing once every sender is gone and every item was taken.
+    fn recv[t: any](rx: receiver[t]) -> option[t] needs { suspend }
+    // Closes the channel, waits for the room that is still reserved, and hands over what is left.
+    fn drain[t: any](c: move receiver[t], f: fn(move t)) needs { suspend, await f }
+}
+interface signal {
+    fn new() -> signal needs {}
+    fn notify(s: signal) needs {}
+    fn wait(s: signal) needs { suspend }
+}
+interface clock {
+    fn sleep(d: clock.duration) needs { suspend, io.clock }
 }
 interface fs {
     // A path takes an effect. A file that is open is itself the permission to use it.

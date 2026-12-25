@@ -183,7 +183,7 @@ fn context(module: &str, src: &str, def: &str, budget: usize) -> Result<Json, St
             let failed = try_examples(&world, &program);
             context::context(&world, &program, src, module, &defs, def, budget, Some(&|at| !failed.iter().any(|d| d.at == at)))
         }
-        Err(refused) if refused.stage == Stage::Bodies => {
+        Err(refused) if refused.stage >= Stage::Bodies => {
             let world = types::collect(&file).0;
             context::context(&world, &check::check(&world, &file).0, src, module, &defs, def, budget, None)
         }
@@ -381,6 +381,8 @@ enum Stage {
     Scope,
     Declarations,
     Bodies,
+    /// Every check passed, and it needs what nothing runs yet.
+    Unbuilt,
 }
 
 struct Refused {
@@ -397,17 +399,30 @@ fn check(src: &str) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> 
         return Err(refused(Stage::Scope)(later));
     }
     let (world, diags) = types::collect(&file);
-    if !diags.is_empty() {
-        return Err(refused(Stage::Declarations)(diags));
+    if diags.iter().any(Diag::refuses) {
+        let refusing = diags.into_iter().filter(Diag::refuses).collect();
+        return Err(refused(Stage::Declarations)(refusing));
     }
-    let (mut program, mut diags) = check::check(&world, &file);
+    let declared = diags;
+    let (mut program, found) = check::check(&world, &file);
+    // What is only checked refuses nothing yet, so that it hides no mistake.
+    let (mut unbuilt, mut diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
     // A body with a type error hides its own later checks, and nobody else's.
     program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| d.def == format!("test \"{}\"", t.0)));
     diags.extend(flow::check(&world, &program));
     diags.extend(scope::unused(&file, &toks));
     diags.sort_by_key(|d| d.at.start);
-    if diags.iter().any(Diag::refuses) { Err(refused(Stage::Bodies)(diags)) } else { Ok((world, program, diags)) }
+    if diags.iter().any(Diag::refuses) {
+        return Err(refused(Stage::Bodies)(diags));
+    }
+    unbuilt.sort_by_key(|d| d.at.start);
+    // One of them is enough to say why it does not run.
+    if let Some(first) = unbuilt.into_iter().next() {
+        diags.push(Diag { code: "E0001", ..first });
+        return Err(refused(Stage::Unbuilt)(diags));
+    }
+    Ok((world, program, diags))
 }
 
 /// Every check that `todo` asks for. There is no program when one of them refuses it.

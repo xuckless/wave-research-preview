@@ -1,0 +1,2 @@
+// E0703 the task's frame would hold another of its parent
+fn f(x: i64) needs { suspend } { await nursery[1] n { await f(x - 1) } }

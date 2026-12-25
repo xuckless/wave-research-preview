@@ -1,0 +1,2 @@
+// E0502 nothing in a constant waits
+const x: i64 = await nursery n { 1 }

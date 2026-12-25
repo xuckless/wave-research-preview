@@ -1,0 +1,4 @@
+// E0708 calling g changes what it captured
+fn f(g: mut fn()) needs { suspend, alloc, g } {
+    await nursery n { for i in 0..2 { spawn(n, fn[mut g]() { g() }) } }
+}

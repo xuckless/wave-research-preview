@@ -1,0 +1,7 @@
+// E0208 the second task would have nothing to take
+fn f() needs { suspend, alloc } {
+    let s = copy "ab"
+    await nursery n {
+        for i in 0..2 { spawn(n, fn[move s]() { _ = len(s) }) }
+    }
+}

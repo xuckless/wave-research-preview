@@ -1,0 +1,7 @@
+// E0704 the block may end while the task runs
+fn f() needs { suspend, alloc } {
+    await nursery n {
+        var x = 1
+        spawn(n, fn[mut x]() { x += 1 })
+    }
+}

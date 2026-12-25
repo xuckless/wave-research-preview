@@ -21,14 +21,21 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("option", &["option"]),
     ("blob", &["blob"]),
     ("items", &["items"]),
+    ("sender", &["channel"]),
+    ("receiver", &["channel"]),
+    ("channel.slot", &["channel"]),
+    ("signal", &["signal"]),
     ("file", &["fs"]),
     ("temp_file", &["fs"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal"];
 
-/// Functions of later versions, which need no import.
-const LATER: &[&str] = &["spawn"];
+/// Library functions of later versions, in modules that are here.
+const LATER: &[(&str, &str)] = &[("clock", "now")];
+
+/// How a task is started, for whoever wrote it another way.
+const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
@@ -95,6 +102,24 @@ fn pauses(need: &str) -> bool {
     need == "suspend" || need.starts_with(WAITS)
 }
 
+/// What a body does and nobody declares: that is gathered and not checked.
+#[derive(Clone, Copy, PartialEq)]
+enum Gathers {
+    Nothing,
+    /// In the block of a nursery, whose failures are those of the nursery.
+    Failures,
+    /// In a closure.
+    Everything,
+}
+
+/// A nursery whose tasks may be started here.
+struct Nursery {
+    local: usize,
+    grows: bool,
+    /// What its tasks fail with.
+    fails: Vec<Ty>,
+}
+
 /// What a function or closure may do, and what it has done so far.
 struct Frame {
     /// `None` in a clause or a constant, where there is nothing to return from.
@@ -103,8 +128,8 @@ struct Frame {
     lends: Option<(bool, bool)>,
     fails: Vec<Ty>,
     needs: Vec<String>,
-    /// A closure declares nothing: what its body does is collected into `fails` and `needs`.
-    infer: bool,
+    /// Whether `fails` and `needs` say what may be done, or what was done.
+    gathers: Gathers,
     /// One entry per open loop: whether a `break` leaves it.
     loops: Vec<bool>,
     /// What each `yield` gives, in the body of an `access fn` or an `iter fn`.
@@ -114,6 +139,8 @@ struct Frame {
 struct Cx<'a> {
     w: &'a World,
     diags: Vec<Diag>,
+    /// The nurseries around this point, but none from outside a closure or a deferred statement.
+    nurseries: Vec<Nursery>,
     imports: Vec<String>,
     generics: Vec<Generic>,
     locals: Vec<Local>,
@@ -229,7 +256,7 @@ fn waits(e: &Ex) -> bool {
     let mut parts = Vec::new();
     match &e.kind {
         ExKind::Closure { .. } => return false,
-        ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. } => return true,
+        ExKind::Nursery { .. } | ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. } | ExKind::Spawn { wait: Wait::Inside, .. } => return true,
         _ => e.parts(&mut parts),
     }
     parts.into_iter().any(waits)
@@ -263,6 +290,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     let mut cx = Cx {
         w,
         diags: Vec::new(),
+        nurseries: Vec::new(),
         imports: file.imports.iter().map(ast::Path::text).collect(),
         generics: Vec::new(),
         locals: Vec::new(),
@@ -300,6 +328,9 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Const(name, _, value) => {
                 cx.open(&name.text, &[], None, None, vec![], vec![]);
                 let value = cx.owned_as(value, &w.consts[&name.text]);
+                if w.holds_shared(&w.consts[&name.text]) {
+                    cx.say("E0707", name.at, format!("`{}` could change while everyone can see it, and there are no global variables", name.text)).hint("make it in `main`, and pass it on");
+                }
                 p.consts.push((name.text.clone(), cx.close(), value));
             }
             ItemKind::Fn(f) => {
@@ -320,7 +351,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             }
             ItemKind::Test(name, body) => {
                 // A test may do anything; it runs on the simulated runtime.
-                let all = ["alloc", "suspend", "io", "ffi"].map(String::from).to_vec();
+                let all = ["alloc", "suspend", "par", "io", "ffi"].map(String::from).to_vec();
                 cx.open(&format!("test \"{name}\""), &[], Some(unit()), None, vec![], all);
                 let body = cx.block(body, Some(&unit()));
                 p.tests.push((name.clone(), item.at, cx.close(), body));
@@ -380,7 +411,7 @@ impl Cx<'_> {
         self.locals = Vec::new();
         self.params = 0;
         self.scopes = vec![Vec::new()];
-        self.frames = vec![Frame { ret, lends, fails, needs, infer: false, loops: Vec::new(), yields: None }];
+        self.frames = vec![Frame { ret, lends, fails, needs, gathers: Gathers::Nothing, loops: Vec::new(), yields: None }];
     }
 
     fn close(&mut self) -> Vec<Local> {
@@ -424,7 +455,7 @@ impl Cx<'_> {
             return;
         }
         f.needs.push(effect.into());
-        if !f.infer {
+        if f.gathers != Gathers::Everything {
             // Pushed above, so each missing effect is reported once per function.
             let def = self.def.clone();
             let head = self.head.clone();
@@ -458,8 +489,11 @@ impl Cx<'_> {
         if *ty == Ty::Never || f.fails.contains(ty) {
             return;
         }
-        if f.infer {
+        if f.gathers != Gathers::Nothing {
             f.fails.push(ty.clone());
+            if self.w.class_in(ty, &self.generics) >= Class::Linear {
+                self.say("E0401", at, format!("`{ty}` cannot be an error, because an error may be dropped"));
+            }
             return;
         }
         let def = self.def.clone();
@@ -492,7 +526,7 @@ impl Cx<'_> {
         self.params = self.locals.len();
         // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
         let origins: Vec<Origin> = self.locals.iter_mut().map(|l| std::mem::replace(&mut l.origin, Origin::Ref { mutable: false })).collect();
-        let clause = Frame { ret: None, lends: None, fails: vec![], needs: vec!["alloc".into()], infer: false, loops: vec![], yields: None };
+        let clause = Frame { ret: None, lends: None, fails: vec![], needs: vec!["alloc".into()], gathers: Gathers::Nothing, loops: vec![], yields: None };
         let mine = std::mem::replace(self.frame(), clause);
         let bool = Ty::named("bool");
         let (mut requires, mut ensures, mut examples, mut changes) = (Vec::new(), Vec::new(), Vec::new(), None);
@@ -706,7 +740,7 @@ impl Cx<'_> {
                     self.say("E0114", value.at, how.into());
                 }
                 let origin = match value.lends(self.w) {
-                    _ if ty.runs_once() => Origin::Owned { mutable: *mutable },
+                    _ if ty.changes_hands() => Origin::Owned { mutable: *mutable },
                     Some(m) => Origin::Ref { mutable: m && *mutable },
                     None if view || inside => Origin::Ref { mutable: false },
                     None => Origin::Owned { mutable: *mutable },
@@ -756,8 +790,10 @@ impl Cx<'_> {
                 }
                 // What it may fail with is hidden while it is checked, so a `try` inside is refused.
                 let fails = std::mem::take(&mut self.frame().fails);
+                let nurseries = std::mem::take(&mut self.nurseries);
                 let at = stmt.at;
                 let stmt = Box::new(self.stmt(stmt));
+                self.nurseries = nurseries;
                 let f = self.frame();
                 f.yields = yields;
                 let own = std::mem::replace(&mut f.fails, fails);
@@ -796,6 +832,7 @@ impl Cx<'_> {
                             Some((true, _)) => self.lent_mut(&e),
                             Some((false, _)) => {}
                         }
+                        self.stays(&e);
                         Some(Box::new(e))
                     }
                 };
@@ -877,8 +914,11 @@ impl Cx<'_> {
 
     fn yielded(&mut self, mutable: bool, e: &Expr, at: Span) -> StKind {
         let (Some(ty), lends) = (self.frame().yields.clone(), self.frame().lends) else {
-            return StKind::Do(self.bad("E0124", at, "`yield` belongs in the body of an `access fn` or an `iter fn`, outside its closures and `defer`s".into()));
+            return StKind::Do(self.bad("E0124", at, "`yield` belongs in the body of an `access fn` or an `iter fn`, outside its closures, nurseries and `defer`s".into()));
         };
+        if !self.nurseries.is_empty() {
+            self.say("E0124", at, "`yield` lends to a block of the caller, which would then run inside this nursery".into()).hint("`yield` before the nursery is opened or after it has ended");
+        }
         let wants = matches!(lends, Some((true, false)));
         if mutable != wants {
             let how = if ty.is("maybe") { "some(…)`, with any `mut` inside" } else if wants { "yield mut …`" } else { "yield …`, without `mut`" };
@@ -987,7 +1027,8 @@ impl Cx<'_> {
     /// Checks that a value may be taken from where it is. `tail` means it leaves its block, which moves a local.
     fn own(&mut self, e: &mut Ex, tail: bool) {
         match &mut e.kind {
-            ExKind::Block(b) => return self.own_block(b),
+            ExKind::Block(b) | ExKind::Nursery { body: b, .. } => return self.own_block(b),
+            ExKind::Try(inner) if matches!(inner.kind, ExKind::Nursery { .. }) => return self.own(inner, tail),
             ExKind::If(_, then, other) => {
                 self.own_block(then);
                 return other.iter_mut().for_each(|o| self.own(o, true));
@@ -1000,18 +1041,18 @@ impl Cx<'_> {
             ExKind::CatchBlock(_, _, body) => self.own_block(body),
             _ => {}
         }
-        if !matches!(self.w.class(&e.ty), Class::Owned | Class::Linear) && !e.ty.runs_once() {
+        if !matches!(self.w.class(&e.ty), Class::Owned | Class::Linear) && !e.ty.changes_hands() {
             return;
         }
-        let linear = self.w.class_in(&e.ty, &self.generics) >= Class::Linear;
+        let once = !self.w.copyable(&e.ty, &self.generics);
         let ExKind::Local(i) = e.kind else {
             if matches!(e.kind, ExKind::Field(..) | ExKind::Index(..)) {
                 let d = self.say("E0212", e.at, format!("a `{}` cannot be taken out of where it is stored", e.ty));
                 let note = "`copy` it, lend it with `with x = … { }`, or swap it out with `replace`";
-                if linear { d.hint(note) } else { d.put(e.at, "copy ", note) };
+                if once { d.hint(note) } else { d.put(e.at, "copy ", note) };
             } else if e.lends(self.w).is_some() {
                 let d = self.say("E0212", e.at, format!("this call only lends its `{}`, so it cannot be given away", e.ty));
-                if linear { d } else { d.put(e.at, "copy ", "`copy` it") };
+                if once { d } else { d.put(e.at, "copy ", "`copy` it") };
             }
             return;
         };
@@ -1024,12 +1065,12 @@ impl Cx<'_> {
             Origin::Owned { .. } => {
                 let name = self.locals[i].name.clone();
                 let d = self.say("E0212", e.at, format!("`{name}` is a `{}`, which is not copied silently", e.ty)).put(e.at, "move ", format!("`move {name}`"));
-                if linear { d } else { d.put(e.at, "copy ", format!("`copy {name}`")) };
+                if once { d } else { d.put(e.at, "copy ", format!("`copy {name}`")) };
             }
             Origin::Ref { .. } => {
                 let name = self.locals[i].name.clone();
                 let d = self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away"));
-                if !linear {
+                if !once {
                     d.put(e.at, "copy ", format!("`copy {name}`"));
                 }
                 self.owning(i);
@@ -1140,23 +1181,24 @@ impl Cx<'_> {
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, at),
             ExprKind::Catch(inner, name, body) => {
                 let (wait, call) = awaited(inner);
-                let ExprKind::Call(callee, args) = &call.kind else {
+                let Some(mut value) = self.marked(call, want, Marks { handled: true, wait, front: at }) else {
                     let bad = self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
                     if let ExprKind::Unary(UnOp::Try, rest) = &call.kind {
                         self.diags.last_mut().unwrap().fix(Fixer::Semantic, "`try` hands the failure on, so nothing is left for `catch`; leave `try` out", vec![Edit::up_to(call.at, rest.at, "")]);
                     }
                     return bad;
                 };
-                let mut value = self.call(callee, args, want, call.at, Marks { handled: true, wait, front: at });
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
                     self.own(&mut value, false);
                 }
                 let error = self.error_of(&value);
                 self.scopes.push(Vec::new());
                 let local = self.declare(name, error, Origin::Owned { mutable: false });
-                let ty = value.ty.clone();
+                // A nursery that ends only by failing gives nothing, and what comes after `catch` still runs.
+                let ty = if value.ty == Ty::Never { want.cloned().unwrap_or_else(unit) } else { value.ty.clone() };
                 let body = self.block(body, Some(&ty));
                 self.scopes.pop();
+                let ty = if value.ty == Ty::Never { body.ty.clone() } else { ty };
                 ex(ty, ExKind::CatchBlock(Box::new(value), local, body))
             }
             ExprKind::Block(b) => {
@@ -1220,7 +1262,7 @@ impl Cx<'_> {
                 let body = hir::Block { at: value.at, end: value.at, stmts: vec![], ty: bool.clone(), value: Some(Box::new(value)) };
                 ex(bool, ExKind::Quant { all: *all, bind, range: Box::new(range), body })
             }
-            ExprKind::Nursery { .. } => unreachable!("refused by scope"),
+            ExprKind::Nursery { .. } => self.marked(e, want, Marks { handled: false, wait: Wait::No, front: at }).unwrap(),
         }
     }
 
@@ -1257,6 +1299,9 @@ impl Cx<'_> {
 
     fn name(&mut self, n: &str, want: Option<&Ty>, at: Span) -> Ex {
         if let Some(i) = self.find(n) {
+            if self.locals[i].ty.is("nursery") {
+                return self.no_value(n, at);
+            }
             if self.moved_in.as_ref().is_some_and(|m| m.contains(&i)) {
                 self.say("E0214", at, format!("`{n}` was moved in, so it is gone when the function returns")).fix(Fixer::Semantic, "look at it on entry: `old(…)`", Edit::around(at, "old(", ")"));
             }
@@ -1286,9 +1331,6 @@ impl Cx<'_> {
     }
 
     fn unknown(&mut self, n: &str, at: Span) -> Ex {
-        if LATER.contains(&n) {
-            return self.bad("E0001", at, format!("not in 0.2: `{n}`"));
-        }
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
         self.diags.last_mut().unwrap().habit(n);
         bad
@@ -1346,6 +1388,10 @@ impl Cx<'_> {
             let i = vs.iter().position(|v| v.0 == n)?;
             Some((name, info, i, vs[i].1.clone()))
         }).collect();
+        // The library may gain a type at any time, and what the program means by its own name stays.
+        if owners.iter().any(|o| self.types.contains_key(o.0)) {
+            owners.retain(|o| self.types.contains_key(o.0));
+        }
         owners.sort_by_key(|o| o.0);
         match owners.as_slice() {
             [] => Ok(None),
@@ -1409,22 +1455,22 @@ impl Cx<'_> {
             UnOp::Try | UnOp::Catch => {
                 let word = if op == UnOp::Try { "try" } else { "catch" };
                 let (wait, call) = awaited(inner);
-                let ExprKind::Call(callee, args) = &call.kind else {
-                    return self.bad("E0120", inner.at, format!("`{word}` goes in front of one call that can fail"));
-                };
                 let hint = match want {
                     Some(Ty::Named(n, args)) if op == UnOp::Catch => Some(args[0].clone()).filter(|_| n == "result"),
                     Some(w) if op == UnOp::Try => Some(w.clone()),
                     _ => None,
                 };
-                let mut call = self.call(callee, args, hint.as_ref(), call.at, Marks { handled: true, wait, front: at });
+                let Some(mut call) = self.marked(call, hint.as_ref(), Marks { handled: true, wait, front: at }) else {
+                    return self.bad("E0120", inner.at, format!("`{word}` goes in front of one call that can fail"));
+                };
                 if op == UnOp::Catch {
                     self.own(&mut call, false);
                     let error = self.error_of(&call);
-                    return ex(Ty::Named("result".into(), vec![call.ty.clone(), error]), ExKind::CatchResult(Box::new(call)));
+                    let ty = if call.ty == Ty::Never { unit() } else { call.ty.clone() };
+                    return ex(Ty::Named("result".into(), vec![ty, error]), ExKind::CatchResult(Box::new(call)));
                 }
                 self.error_of(&call);
-                if let ExKind::Call { fails, .. } = &call.kind {
+                if let ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } = &call.kind {
                     fails.clone().iter().for_each(|f| self.may_fail(f, at));
                 }
                 ex(call.ty.clone(), ExKind::Try(Box::new(call)))
@@ -1446,7 +1492,7 @@ impl Cx<'_> {
                 let ty = match &e.ty {
                     Ty::Named(n, _) if n == "str" => Ty::named("string"),
                     Ty::Named(n, a) if n == "slice" => Ty::Named("vec".into(), a.clone()),
-                    t if class == Class::Linear || class == Class::View => {
+                    t if class == Class::View || !self.w.copyable(t, &self.generics) => {
                         let t = t.clone();
                         return self.bad("E0204", at, format!("a `{t}` cannot be copied"));
                     }
@@ -1474,7 +1520,7 @@ impl Cx<'_> {
             }
             UnOp::Await => {
                 let (wait, call) = awaited(whole);
-                let ExprKind::Call(callee, args) = &call.kind else {
+                let Some(done) = self.marked(call, want, Marks { handled: false, wait, front: at }) else {
                     let tries = matches!(call.kind, ExprKind::Unary(UnOp::Try, _));
                     let bad = self.bad("E0702", inner.at, "`await` goes in front of one call that can pause".into());
                     if let (true, ExprKind::Unary(_, rest)) = (tries, &call.kind) {
@@ -1482,7 +1528,7 @@ impl Cx<'_> {
                     }
                     return bad;
                 };
-                self.call(callee, args, want, call.at, Marks { handled: false, wait, front: at })
+                done
             }
         }
     }
@@ -1490,9 +1536,14 @@ impl Cx<'_> {
     /// The type a failing call fails with. Reports a call that cannot fail.
     fn error_of(&mut self, call: &Ex) -> Ty {
         match &call.kind {
-            ExKind::Call { fails, .. } if fails.len() == 1 => fails[0].clone(),
-            ExKind::Call { fails, .. } if !fails.is_empty() => Ty::Named("one_of".into(), fails.clone()),
+            ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if fails.len() == 1 => fails[0].clone(),
+            ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty() => Ty::Named("one_of".into(), fails.clone()),
             ExKind::Bad => Ty::Never,
+            ExKind::Spawn { .. } => {
+                let bad = self.bad("E0120", call.at, "`spawn` only starts a task, and cannot fail".into()).ty;
+                self.diags.last_mut().unwrap().hint("a task that fails ends its nursery, so mark that: `try await nursery n { … }`");
+                bad
+            }
             _ => self.bad("E0120", call.at, "this cannot fail, so it takes no `try` or `catch`".into()).ty,
         }
     }
@@ -1586,7 +1637,11 @@ impl Cx<'_> {
         }
         self.scopes.push(Vec::new());
         let types = types.into_iter().chain(std::iter::repeat(Ty::Never));
-        let binds = binds.iter().zip(types).map(|(b, ty)| self.declare(&b.name, ty, Origin::Ref { mutable: b.mutable })).collect();
+        let origin = |b: &Bind, ty: &Ty| if ty.changes_hands() { Origin::Owned { mutable: false } } else { Origin::Ref { mutable: b.mutable } };
+        let binds = binds.iter().zip(types).map(|(b, ty)| {
+            let origin = origin(b, &ty);
+            self.declare(&b.name, ty, origin)
+        }).collect();
         let body = self.block(body, want);
         self.scopes.pop();
         let hint = want.cloned().or_else(|| Some(body.ty.clone()).filter(|t| *t != Ty::Never));
@@ -1596,6 +1651,123 @@ impl Cx<'_> {
             _ => body.ty.clone(),
         };
         Ex { at, ty, kind: ExKind::With { binds, value: Box::new(value), body, other } }
+    }
+
+    // ---- nurseries
+
+    /// A call or a nursery, with what is written in front of it. Nothing else takes a mark.
+    fn marked(&mut self, e: &Expr, want: Option<&Ty>, marks: Marks) -> Option<Ex> {
+        match &e.kind {
+            ExprKind::Call(callee, args) => Some(self.call(callee, args, want, e.at, marks)),
+            ExprKind::Nursery { name, size, within, body } => {
+                let within = within.as_ref().map(|d| {
+                    let d = self.expr_as(d, &Ty::named("clock.duration"));
+                    self.need("io.clock", d.at, "`within`");
+                    Box::new(d)
+                });
+                Some(self.nursery(name, *size, within, body, want, e.at, marks))
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nursery(&mut self, name: &Name, size: Option<i128>, within: Option<Box<Ex>>, body: &ast::Block, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
+        if size == Some(0) {
+            self.say("E0106", at, "a nursery has room for at least one task".into());
+        }
+        self.scopes.push(Vec::new());
+        let local = self.declare(name, Ty::named("nursery"), Origin::Ref { mutable: false });
+        self.nurseries.push(Nursery { local, grows: size.is_none(), fails: Vec::new() });
+        let f = self.frame();
+        let (declared, gathers) = (std::mem::take(&mut f.fails), f.gathers);
+        if gathers == Gathers::Nothing {
+            f.gathers = Gathers::Failures;
+        }
+        let body = self.block(body, want);
+        let f = self.frame();
+        f.gathers = gathers;
+        let mut fails = std::mem::replace(&mut f.fails, declared);
+        self.scopes.pop();
+        let tasks = self.nurseries.pop().unwrap().fails;
+        for ty in tasks.into_iter().chain(within.is_some().then(|| Ty::named("timed_out"))) {
+            if !fails.contains(&ty) {
+                fails.push(ty);
+            }
+        }
+        self.need("suspend", at, "a nursery, which waits for its tasks,");
+        match marks.wait {
+            Wait::No => drop(self.say("E0701", at, "a nursery waits for its tasks when its block ends".into()).put(at, "await ", "put `await` in front")),
+            Wait::Inside => {}
+            Wait::Boxed => drop(self.say("E0702", at, "a nursery is no call, so it takes `await` without `box`".into())),
+        }
+        if !marks.handled && !fails.is_empty() {
+            let why = fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | ");
+            self.say("E0119", at, format!("this nursery can fail with `{why}`")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
+        }
+        self.diags.push(Diag::unbuilt(at, "a nursery"));
+        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, size, within, body, fails } };
+        self.kept(&e);
+        e
+    }
+
+    /// Checks that `e` does not leave a nursery as something that must be used up.
+    fn kept(&mut self, e: &Ex) {
+        if self.w.class_in(&e.ty, &self.generics) == Class::Linear {
+            self.say("E0706", e.at, format!("a `{}` must be used up, and would be lost if a task failed while the nursery waits", e.ty)).hint("use it up inside, or keep it in a variable from outside the nursery");
+        }
+    }
+
+    /// The same for what a `return` gives, if it leaves one.
+    fn stays(&mut self, e: &Ex) {
+        if !self.nurseries.is_empty() {
+            self.kept(e);
+        }
+    }
+
+    /// The name of a nursery stands in one place.
+    fn no_value(&mut self, n: &str, at: Span) -> Ex {
+        let bad = self.bad("E0705", at, format!("`{n}` is a nursery, and only `spawn({n}, …)` in its own block may name it"));
+        self.diags.last_mut().unwrap().hint("what is called from there starts tasks in a nursery of its own, or sends what is to do through a `sender`");
+        bad
+    }
+
+    fn spawn(&mut self, args: &[ast::Arg], at: Span, marks: Marks) -> Ex {
+        let named = args.first().and_then(|a| if let ExprKind::Name(n) = &a.value.kind { Some((n, self.find(n)?, a.value.at)) } else { None });
+        let named = named.filter(|(_, i, _)| self.locals[*i].ty.is("nursery"));
+        let Some((name, local, named_at)) = named else {
+            let bad = self.bad("E0705", at, "`spawn` starts a task in a nursery that is open here, and takes its name first".into());
+            self.diags.last_mut().unwrap().hint(format!("open one around it: {SPAWN}"));
+            return bad;
+        };
+        let Some(i) = self.nurseries.iter().position(|n| n.local == local) else { return self.no_value(name, named_at) };
+        let [_, ast::Arg { label: None, mutable: false, value: task @ Expr { kind: ExprKind::Closure { params, .. }, .. } }] = args else {
+            let bad = self.bad("E0105", at, format!("`spawn({name}, …)` takes a closure, which is written here"));
+            self.diags.last_mut().unwrap().hint(format!("write `spawn({name}, fn[…]() {{ … }})`, with what the task takes along or changes between the brackets"));
+            return bad;
+        };
+        if !params.is_empty() {
+            self.say("E0105", task.at, "nobody gives a task any arguments".into()).hint("list what it takes along: `fn[move x]() { … }`");
+        }
+        // Its own `fails` and `needs` are taken over below.
+        let ty = Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: vec![], needs: None }));
+        let task = self.expr(task, Some(&ty));
+        if let Ty::Fn(f) = &task.ty {
+            for n in f.needs.iter().flatten() {
+                self.need(n, at, "this task");
+            }
+            let fails = &mut self.nurseries[i].fails;
+            let new: Vec<Ty> = f.fails.iter().filter(|t| !fails.contains(t)).cloned().collect();
+            fails.extend(new);
+        }
+        match (self.nurseries[i].grows, marks.wait) {
+            (true, Wait::No) => self.need("alloc", at, "`spawn` in a nursery that grows"),
+            (true, Wait::Inside | Wait::Boxed) => drop(self.say("E0702", at, format!("`{name}` grows, so `spawn` never waits and takes no `await`"))),
+            (false, Wait::No) => drop(self.say("E0701", at, format!("`{name}` has room for so many tasks, so `spawn` may wait for one to end")).put(at, "await ", "put `await` in front")),
+            (false, Wait::Inside) => self.need("suspend", at, "`await spawn`"),
+            (false, Wait::Boxed) => drop(self.say("E0702", at, "`spawn` takes `await` without `box`".into())),
+        }
+        Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: local, task: Box::new(task), wait: marks.wait } }
     }
 
     // ---- calls
@@ -1616,8 +1788,8 @@ impl Cx<'_> {
         self.own(&mut e, false);
         if e.ty != Ty::Never && !self.w.meets(&e.ty, &interface, &self.generics) {
             self.say("E0113", e.at, format!("`{}` does not implement `{interface}`", e.ty));
-        } else if self.w.class_in(&e.ty, &self.generics) >= Class::Linear {
-            self.say("E0203", e.at, format!("a `{}` must be used up, and a `dyn` would let it be dropped", e.ty));
+        } else if !self.w.copyable(&e.ty, &self.generics) {
+            self.say("E0203", e.at, format!("a `dyn` may be dropped and copied, and a `{}` may not", e.ty));
         }
         self.need("alloc", at, "`dyn`");
         Ex { at, ty, kind: ExKind::Dyn(Box::new(e)) }
@@ -1648,6 +1820,7 @@ impl Cx<'_> {
                     }
                     return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
                         Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
+                        None if LATER.contains(&(m, &name.text)) => self.bad("E0001", at, format!("not in 0.2: `{m}.{}`", name.text)),
                         None => {
                             let e = self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text));
                             let d = self.diags.last_mut().unwrap();
@@ -1678,6 +1851,11 @@ impl Cx<'_> {
         if let Some(i) = self.find(n) {
             return self.call_value(i, args, head.at, at, marks);
         }
+        // A function of the program's own may have the name too, but takes no nursery.
+        let own = self.w.fns.contains_key(&(String::new(), n.clone())) && !args.first().is_some_and(|a| matches!(&a.value.kind, ExprKind::Name(n) if self.find(n).is_some_and(|i| self.locals[i].ty.is("nursery"))));
+        if n == "spawn" && !own {
+            return self.spawn(args, at, marks);
+        }
         match (n.as_str(), args) {
             ("old", [a]) if self.moved_in.is_some() => {
                 // Evaluated on entry, where parameters are whole and nothing else exists.
@@ -1687,7 +1865,7 @@ impl Cx<'_> {
                 self.moved_in = moved_in;
                 self.scopes.extend(later);
                 let text = e.ty.is("str") || e.ty.is("slice");
-                if self.w.class_in(&e.ty, &self.generics) >= Class::Linear && !text {
+                if !self.w.copyable(&e.ty, &self.generics) && !text {
                     return self.bad("E0204", at, format!("`old` keeps a copy, and a `{}` cannot be copied", e.ty));
                 }
                 return Ex { at, ty: e.ty.clone(), kind: ExKind::Old(Box::new(e)) };
@@ -1902,8 +2080,8 @@ impl Cx<'_> {
                 self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(format!("add `derives {b}` or an `impl {b} for {ty}`"));
             }
             let class = self.w.class_in(&ty, &self.generics);
-            if class == Class::View || (class == Class::Linear && !g.bounds.iter().any(|b| b.text() == "any")) {
-                self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop or store it"));
+            if class == Class::View || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any")) {
+                self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop, copy or store it"));
             }
         }
         let mut fails: Vec<Ty> = sig.fails.iter().map(|f| f.with(&fresh).with(&solved)).collect();
@@ -1986,6 +2164,17 @@ impl Cx<'_> {
             self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
         }
         let ty = ret.with(&solved);
+        let library = !matches!(&make, Make::Fn(m) if m.is_empty());
+        if library && sig.params.iter().map(|p| &p.2).chain([&sig.ret]).any(Ty::unbuilt) {
+            self.diags.push(Diag::unbuilt(at, &format!("`{name}`")));
+        }
+        // A clause that is checked or left out must not make a difference.
+        if self.frames[0].ret.is_none() && matches!(make, Make::Fn(_) | Make::Method(_)) {
+            if let Some((_, e)) = out.iter().find(|a| self.w.holds_shared(&a.1.ty)) {
+                let (at, ty) = (e.at, e.ty.clone());
+                self.say("E0707", at, format!("`{name}` could change this `{ty}`, and a clause or a constant changes nothing")).hint("write a `test` for it");
+            }
+        }
         let ty = if matches!(sig.lends, Some((_, true))) { Ty::of("maybe", ty) } else { ty };
         let ty = if sig.kind == FnKind::Iter { Ty::of("items", ty) } else { ty };
         let values = |out: Vec<(Mode, Ex)>| out.into_iter().map(|a| a.1).collect();
@@ -2089,12 +2278,13 @@ impl Cx<'_> {
         let mut listed = Vec::new();
         for (mode, name) in captures {
             match self.find(&name.text) {
+                Some(i) if self.locals[i].ty.is("nursery") => drop(self.no_value(&name.text, name.at)),
                 Some(i) => listed.push((*mode, i)),
                 None => drop(self.unknown(&name.text, name.at)),
             }
         }
         let ret = if unsolved(&f.ret) { Ty::Never } else { f.ret.clone() };
-        self.frames.push(Frame { ret: Some(ret.clone()), lends: None, fails: vec![], needs: vec![], infer: true, loops: vec![], yields: None });
+        self.frames.push(Frame { ret: Some(ret.clone()), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
         let mut locals = Vec::new();
@@ -2119,7 +2309,9 @@ impl Cx<'_> {
             locals.push(self.locals.len() - 1);
             self.scopes.last_mut().unwrap().push((name, self.locals.len() - 1));
         }
+        let nurseries = std::mem::take(&mut self.nurseries);
         let mut body = self.block(body, Some(&ret).filter(|r| **r != Ty::Never));
+        self.nurseries = nurseries;
         self.own_block(&mut body);
         self.scopes.pop();
         let frame = self.frames.pop().unwrap();

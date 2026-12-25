@@ -1,0 +1,3 @@
+import signal
+
+fn f(ready: signal) needs {} { signal.notify(ready) }

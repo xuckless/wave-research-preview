@@ -1,0 +1,11 @@
+// E0312 the inner nursery failed, and the task of the outer one goes on
+type oops = enum { no }
+fn f() needs { suspend, alloc } {
+    var x = 1
+    await nursery outer {
+        await nursery inner {
+            spawn(outer, fn() { _ = x })
+            fail no
+        } catch e { x = 3 }
+    }
+}

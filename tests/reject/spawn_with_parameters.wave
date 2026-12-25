@@ -1,0 +1,2 @@
+// E0105 nobody gives a task its arguments
+fn f() needs { suspend, alloc } { await nursery n { spawn(n, fn(x: i64) { }) } }

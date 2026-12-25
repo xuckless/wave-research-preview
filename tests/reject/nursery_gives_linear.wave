@@ -1,0 +1,11 @@
+// E0706 the file would be lost when the task fails
+import fs
+type oops = enum { no }
+fn f(p: str) -> i64 fails fs_err | oops needs { suspend, io.fs, alloc } {
+    let a = try await nursery n {
+        spawn(n, fn() { fail no })
+        try await fs.open(p)
+    }
+    await fs.close(move a)
+    1
+}

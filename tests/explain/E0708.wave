@@ -1,0 +1,7 @@
+fn f() -> i64 needs { suspend, alloc } {
+    var sum = 0
+    await nursery n {
+        spawn(n, fn[mut sum]() { for i in 0..3 { sum += i } })
+    }
+    sum
+}

@@ -1,0 +1,9 @@
+// E0312 the task of the first round runs while the condition is worked out again
+fn next(x: mut i64) -> bool needs {} { x += 1
+    x < 3 }
+fn f() needs { suspend, alloc } {
+    var x = 0
+    await nursery n {
+        while next(mut x) { spawn(n, fn() { _ = x }) }
+    }
+}

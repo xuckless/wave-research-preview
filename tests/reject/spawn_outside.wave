@@ -1,0 +1,2 @@
+// E0705 a task needs a nursery around it
+fn f() needs { suspend } { spawn(1, fn() { }) }

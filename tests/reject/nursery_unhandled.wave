@@ -1,0 +1,3 @@
+// E0119 a task can fail, and nobody says what happens then
+type oops = enum { no }
+fn f() fails oops needs { suspend, alloc } { await nursery n { spawn(n, fn() { fail no }) } }

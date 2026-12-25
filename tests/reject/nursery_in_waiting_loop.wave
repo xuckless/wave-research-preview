@@ -1,0 +1,8 @@
+// E0703 a nursery waits, and down has no fixed size
+iter fn down(n: i64) -> i64 needs {} {
+    if n > 0 {
+        yield n
+        for x in down(n - 1) { yield x }
+    }
+}
+fn f() needs { suspend } { for x in down(3) { await nursery n { } } }

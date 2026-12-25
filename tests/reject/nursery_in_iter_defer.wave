@@ -1,0 +1,5 @@
+// E0408 the loop may be over
+iter fn f(v: vec[i64]) -> i64 needs { suspend } {
+    defer await nursery n { }
+    yield v[0]
+}

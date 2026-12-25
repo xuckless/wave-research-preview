@@ -1,0 +1,5 @@
+// E0704 what the with opened ends with its block
+access fn first(v: mut vec[i64]) -> mut i64 from v needs {} { yield mut v[0] }
+fn f(v: mut vec[i64]) needs { suspend, alloc } {
+    await nursery n { with mut x = first(mut v) { spawn(n, fn[mut x]() { x = 1 }) } }
+}

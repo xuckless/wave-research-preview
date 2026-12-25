@@ -1,0 +1,8 @@
+fn f() needs { suspend, alloc } {
+    let x = 1
+    await nursery n {
+        spawn(n, fn() { _ = x })
+        let y = 2
+        spawn(n, fn[move y]() { _ = y })
+    }
+}

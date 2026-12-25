@@ -20,8 +20,8 @@ macro_rules! entries {
 }
 
 pub const ENTRIES: &[Entry] = entries! {
-    "E0001", "reject/scope_nursery", "explain/E0001",
-        "A feature of a later version is refused by name, and never half works. The roadmap in SPEC.md says which version has it.";
+    "E0001", "reject/scope_module", "explain/E0001",
+        "A feature of a later version is refused by name, and never half works. The roadmap in SPEC.md says which version has it. Tasks, channels and the clock are checked in full first, so a program refused only for these is right in every other way.";
     "E0002", "reject/syntax_missing_needs", "explain/E0002",
         "The text does not follow the grammar. Reading stops at the first mistake, so there may be more after it.";
     "E0101", "reject/name_not_imported", "explain/E0101",
@@ -167,11 +167,21 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0614", "reject/allowed_input_traps", "explain/E0614",
         "What `requires` allows must work. `check` makes up inputs, and shows the smallest one it found that traps or breaks a clause.";
     "E0701", "reject/await_missing", "explain/E0701",
-        "A call that can pause says so with `await`. That covers file io, and a call to a function that was passed in, where `needs` says `await f`.";
+        "What can pause says so with `await`. That covers file io, a call to a function that was passed in, where `needs` says `await f`, and a nursery, which waits for its tasks when its block ends.";
     "E0702", "reject/await_nothing", "explain/E0702",
-        "`await` goes in front of one call that can pause, after `try`: `try await f()`.";
+        "`await` goes in front of one call that can pause, or of a nursery, after `try`: `try await f()`. `spawn` waits only in a nursery of a fixed size, such as `nursery[4] n`.";
     "E0703", "reject/await_recursive", "explain/E0703",
         "The frame of a call that can pause lies inside its caller's, so its size must be known. Recursion, a `fnptr` and a `dyn` have no fixed size, and are written `await box f()`, which needs `alloc`. What a `for` or `with` opens lies there too while the block waits.";
+    "E0704", "reject/task_captures_inside", "explain/E0704",
+        "A task may run until its nursery ends, which is after the end of the block. So it refers only to variables from outside the nursery, and takes everything else along: `fn[move x]() { … }`.";
+    "E0705", "reject/nursery_as_value", "explain/E0705",
+        "A task starts by `spawn(n, fn[…]() { … })` in the block of `nursery n`. The name is no value: no function, closure or deferred statement gets it, so no task can start after the end.";
+    "E0706", "reject/nursery_gives_linear", "explain/E0706",
+        "A nursery may still fail after its block has its value, and that value is dropped then. So what must be used up stays inside, or in a variable from outside.";
+    "E0707", "reject/signal_const", "explain/E0707",
+        "A `sender`, a `receiver` and a `signal` change while they are only lent. So none is in a constant, where everyone would share it, and no clause hands one to a function, since a clause may be left out.";
+    "E0708", "reject/task_changes_in_loop", "explain/E0708",
+        "The tasks of all rounds run at the same time, so none of them may change a variable from outside the loop. They send what they find through a channel, or one task does the whole loop.";
     "E0801", "reject/c_struct", "explain/E0801",
         "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option[cptr[db]]`.";
     "E0802", "reject/c_no_length", "explain/E0802",

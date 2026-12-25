@@ -381,7 +381,7 @@ fn traps(w: &World, x: &Ex) -> Vec<Site> {
         | ExKind::SomeRef(_) | ExKind::NoRef | ExKind::Array(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Truncate(_) | ExKind::Box(_)
         | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::MutRef(_) | ExKind::Try(_) | ExKind::CatchResult(_)
         | ExKind::CatchBlock(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::Quant { .. }
-        | ExKind::Closure { .. } | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => None,
+        | ExKind::Closure { .. } | ExKind::Nursery { .. } | ExKind::Spawn { .. } | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => None,
     };
     one.map(|trap| Site { trap, at: x.at }).into_iter().collect()
 }

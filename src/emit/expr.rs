@@ -456,7 +456,7 @@ impl<'a> Emit<'a> {
         let ty = self.real(&e.ty);
         let small = |c: String, ty: Ty| Got { c, ty, form: Form::Value };
         match &e.kind {
-            ExKind::Bad => unreachable!("only checked programs are compiled"),
+            ExKind::Bad | ExKind::Nursery { .. } | ExKind::Spawn { .. } => unreachable!("only checked programs without tasks are compiled"),
             ExKind::Unit => small("0".into(), ty),
             ExKind::Int(n) => small(literal(*n), ty),
             ExKind::Float(x) => small(fraction(*x, ty.is("f32")), ty),

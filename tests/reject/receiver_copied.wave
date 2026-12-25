@@ -1,0 +1,2 @@
+// E0204 there is one receiver
+fn f(rx: receiver[i64]) needs { alloc } { _ = copy rx }

@@ -1,0 +1,5 @@
+// E0203 a dyn may be copied, and there is one receiver
+interface part { fn go(p: self) needs {} }
+type end = struct { rx: receiver[i64] }
+impl part for end { fn go(p: end) needs {} { } }
+fn f(e: move end) needs { alloc } { let d = dyn[part](move e) }

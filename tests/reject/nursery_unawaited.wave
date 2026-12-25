@@ -1,0 +1,2 @@
+// E0701 the end of the block waits for the tasks
+fn f() needs { suspend, alloc } { nursery n { spawn(n, fn() { }) } }

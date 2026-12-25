@@ -1,0 +1,2 @@
+// E0204 also inside something else
+fn f(rx: option[receiver[i64]]) needs { alloc } { _ = copy rx }

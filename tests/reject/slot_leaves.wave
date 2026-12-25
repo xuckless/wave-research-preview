@@ -1,0 +1,4 @@
+// E0307 a slot does not leave its block
+fn f(tx: sender[i64]) fails closed needs { suspend } {
+    let s = with slot = try await reserve(tx) { slot }
+}

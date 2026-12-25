@@ -1,0 +1,10 @@
+// E0312 the task of the first round runs when the second changes x
+fn f() needs { suspend, alloc } {
+    var x = 0
+    await nursery n {
+        for i in 0..3 {
+            x += i
+            spawn(n, fn() { _ = x })
+        }
+    }
+}

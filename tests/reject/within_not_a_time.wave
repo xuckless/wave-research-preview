@@ -1,0 +1,2 @@
+// E0110 a number says nothing about the unit
+fn f() fails timed_out needs { suspend, io.clock } { try await nursery n within 500 { } }

@@ -320,7 +320,7 @@ class Parser:
             return ("closure", c, p, self.block())
         if self.opt("nursery"):
             size = None
-            if self.opt("["): size = self.adv()[1]; self.eat("]")
+            if self.opt("["): size = self.adv()[1] if self.cur[0] == "num" else self.err("a number"); self.eat("]")
             n = self.name(); w = self.expr() if self.opt("within") else None
             return ("nursery", size, n, w, self.block())
         q = self.opt("all", "any")

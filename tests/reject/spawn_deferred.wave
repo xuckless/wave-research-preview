@@ -1,0 +1,2 @@
+// E0705 a deferred statement runs when the block is over, and starts nothing in its nursery
+fn f() needs { suspend, alloc } { await nursery n { defer spawn(n, fn() { }) } }

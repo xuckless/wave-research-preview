@@ -1,0 +1,2 @@
+// E0502 a nursery waits, so it needs suspend
+fn f() needs { alloc } { await nursery n { spawn(n, fn() { }) } }

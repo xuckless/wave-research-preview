@@ -1,0 +1,13 @@
+// E0402 the deadline also ends a closure that the block waits for
+import fs
+import clock
+fn run(f: fn()) needs { suspend, await f } { await f() }
+fn f(p: str) needs { suspend, io, alloc } {
+    defer await nursery n within ms(4) {
+        await run(fn() {
+            let a = await fs.open(p) catch e { return }
+            await clock.sleep(ms(1))
+            await fs.close(move a)
+        })
+    } catch e { }
+}

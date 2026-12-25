@@ -1,0 +1,2 @@
+// E0502 a nursery that grows does so on the heap
+fn f() needs { suspend } { await nursery n { spawn(n, fn() { }) } }

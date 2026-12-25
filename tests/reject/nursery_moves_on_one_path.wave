@@ -1,0 +1,10 @@
+// E0207 the block may be cancelled before it gives a away
+import clock
+type oops = enum { no }
+fn f(a: move string) needs { suspend, io.clock, alloc } {
+    await nursery n {
+        spawn(n, fn() { fail no })
+        await clock.sleep(ms(5))
+        spawn(n, fn[move a]() { _ = len(a) })
+    } catch e { }
+}

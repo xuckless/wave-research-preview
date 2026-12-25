@@ -1,0 +1,2 @@
+// E0701 with two places, the third task waits
+fn f() needs { suspend } { await nursery[2] n { spawn(n, fn() { }) } }

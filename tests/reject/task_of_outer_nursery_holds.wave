@@ -1,0 +1,8 @@
+// E0312 the inner nursery is over, and the task belongs to the outer one
+fn f() needs { suspend, alloc } {
+    var x = 0
+    await nursery outer {
+        await nursery inner { spawn(outer, fn() { _ = x }) }
+        x = 1
+    }
+}

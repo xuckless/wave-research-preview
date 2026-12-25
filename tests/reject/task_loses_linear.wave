@@ -1,0 +1,11 @@
+// E0402 a task may be cancelled where it waits, with the file still open
+import fs
+import clock
+type oops = enum { no }
+fn f(a: move file) fails oops needs { suspend, io, alloc } {
+    try await nursery n {
+        spawn(n, fn[move a]() { await clock.sleep(ms(5))
+            await fs.close(move a) })
+        spawn(n, fn() { fail no })
+    }
+}

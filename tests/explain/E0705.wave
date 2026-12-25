@@ -1,0 +1,6 @@
+fn work(i: i64) needs {} { }
+fn f() needs { suspend, alloc } {
+    await nursery n {
+        for i in 0..3 { spawn(n, fn[move i]() { work(i) }) }
+    }
+}

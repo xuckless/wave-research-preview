@@ -1,0 +1,8 @@
+// E0312 the parent reads what a task changes
+fn f() -> i64 needs { suspend, alloc } {
+    var sum = 0
+    await nursery n {
+        spawn(n, fn[mut sum]() { sum += 1 })
+        sum
+    }
+}

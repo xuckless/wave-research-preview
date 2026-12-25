@@ -1,0 +1,4 @@
+// E0704 the loop goes on, and the item is only lent
+fn f(v: vec[string]) needs { suspend, alloc } {
+    await nursery n { for s in v { spawn(n, fn() { _ = len(s) }) } }
+}

@@ -1,0 +1,4 @@
+// E0705 a task does not start its own siblings
+fn f() needs { suspend, alloc } {
+    await nursery n { spawn(n, fn() { spawn(n, fn() { }) }) }
+}

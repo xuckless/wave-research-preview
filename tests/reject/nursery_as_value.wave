@@ -1,0 +1,2 @@
+// E0705 a nursery that got away could start tasks after its end
+fn f() needs { suspend } { await nursery n { let m = n } }

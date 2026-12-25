@@ -1,0 +1,59 @@
+// E0001 channels, signals and the clock
+import channel
+import fs
+import signal
+
+type job = struct { id: i64, name: string }
+
+fn sum(count: i64) -> i64 fails closed needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[job](16)
+    var sum = 0
+    try await nursery n {
+        let other = copy tx
+        spawn(n, fn[move tx]() {
+            for i in 0..count { with slot = try await reserve(tx) { put(move slot, job(id: i, name: "x")) } }
+        })
+        spawn(n, fn[move other]() { _ = move other })
+        while true {
+            match await recv(rx) {
+                some(j) => { sum += j.id },
+                none => { break },
+            }
+        }
+    }
+    sum
+}
+
+// Files that nobody took are closed. A slot that is not used is free again.
+fn hand_over(paths: slice[string]) fails fs_err | closed needs { suspend, io.fs, alloc } {
+    let channel(tx, rx) = channel.new[file](2)
+    defer await drain(move rx, fn(f: move file) { await fs.close(move f) })
+    for p in paths {
+        with slot = try await reserve(tx) {
+            let f = try await fs.open(p)
+            put(move slot, move f)
+        }
+    }
+    with slot = try await reserve(tx) { }
+}
+
+fn told(go: signal, tx: sender[i64]) -> bool needs { suspend, par } {
+    await wait(go)
+    offer(tx, 1)
+}
+
+fn tell() needs { suspend, par, alloc } {
+    let go = signal.new()
+    let channel(tx, rx) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move tx]() { _ = await told(go, tx) })
+        notify(go)
+        _ = await recv(rx)
+    }
+}
+
+// A program's own names for these come first.
+type gate = enum { open, closed } derives eq
+fn shut(g: gate) -> bool needs {} { g == closed }
+
+fn main() needs { suspend, io, par, alloc } { }

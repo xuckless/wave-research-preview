@@ -1,0 +1,8 @@
+// E0312 the deferred statement of the block runs before the tasks end
+fn f() needs { suspend, alloc } {
+    var x = 0
+    await nursery n {
+        defer x += 1
+        spawn(n, fn[mut x]() { x += 1 })
+    }
+}

@@ -73,12 +73,23 @@ const HABITS: &[(&str, &str, Option<&str>)] = &[
     ("startswith", "starts_with(s, what)", Some("starts_with")), ("endswith", "ends_with(s, what)", Some("ends_with")),
     ("upper", "ascii_upper(s)", None), ("lower", "ascii_lower(s)", None),
     ("to_upper", "ascii_upper(s)", Some("ascii_upper")), ("to_lower", "ascii_lower(s)", Some("ascii_lower")),
-    ("float", "f64", Some("f64")), ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
+    ("float", "f64", Some("f64")), ("sleep", "clock.sleep(ms(100))", None),
+    ("go", "spawn(n, fn[move x] { … }) in the block of a nursery", None), ("create_task", "spawn(n, fn[move x] { … }) in the block of a nursery", None),
+    ("gather", "await nursery n { … }, which waits for every task it was given", None), ("timeout", "try await nursery n within ms(100) { … }", None),
+    ("send", "with slot = try await reserve(tx) { put(move slot, x) }", None), ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
 ];
+
+/// Stands for `E0001` until all else is checked.
+pub const UNBUILT: &str = "unbuilt";
 
 impl Diag {
     pub fn new(code: &'static str, at: Span, message: String) -> Diag {
         Diag { code, at, message, def: String::new(), because: Vec::new(), fixes: Vec::new() }
+    }
+
+    /// Something that is checked here and that nothing runs yet. It refuses a program that is right in every other way.
+    pub fn unbuilt(at: Span, what: &str) -> Diag {
+        Diag::new(UNBUILT, at, format!("not in 0.2: {what}, and every other check passed"))
     }
 
     pub fn refuses(&self) -> bool {

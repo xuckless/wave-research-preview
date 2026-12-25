@@ -8,6 +8,7 @@ use crate::diag::Diag;
 use crate::hir::*;
 use crate::types::{Class, Sig, Ty, World};
 use std::collections::HashMap;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -30,6 +31,7 @@ enum Root {
     Temporary(Span),
 }
 
+#[derive(Clone, PartialEq)]
 struct Hold {
     place: Place,
     mutable: bool,
@@ -56,6 +58,19 @@ struct Scope {
     defers: Vec<(bool, St)>,
     /// How many holds there were before whatever opened it. The later ones end with it.
     mark: usize,
+    /// Set for the scope just around the block of a nursery, which ends when its tasks have.
+    nursery: Option<Open>,
+}
+
+/// A nursery whose tasks may be running.
+struct Open {
+    name: usize,
+    /// Whether it can fail, and so cancel its own block.
+    fails: bool,
+    /// How things stood outside it each time it may have failed.
+    failed: Vec<State>,
+    /// How many operands were waiting before it was opened. It does not lose those by failing.
+    pending: usize,
 }
 
 struct Loop {
@@ -87,6 +102,13 @@ enum Ends {
     Cleanup,
 }
 
+/// What a task has captured, until its nursery ends.
+#[derive(Clone, PartialEq)]
+struct Captured {
+    nursery: usize,
+    hold: Hold,
+}
+
 /// What has happened by one point of the code.
 #[derive(Clone)]
 struct Now {
@@ -94,6 +116,7 @@ struct Now {
     moved: Vec<Option<Span>>,
     /// Where an `access fn` lent its place, if it did.
     yielded: Option<Span>,
+    tasks: Vec<Captured>,
 }
 
 /// `None` when this point is never reached.
@@ -116,6 +139,8 @@ struct Walk<'a> {
     scopes: Vec<Scope>,
     bodies: Vec<Body>,
     ends: Ends,
+    /// Scopes outside the deferred statement or closure that this is in. A nursery out there cancels nothing in here.
+    shield: usize,
     /// Linear operands already evaluated and not yet handed over.
     pending: Vec<Span>,
     /// The fields that each type's invariants mention.
@@ -174,13 +199,14 @@ impl<'a> Walk<'a> {
             sig,
             def: def.into(),
             changes: None,
-            state: Some(Now { moved: vec![None; locals.len()], yielded: None }),
+            state: Some(Now { moved: vec![None; locals.len()], yielded: None, tasks: vec![] }),
             roots: vec![Vec::new(); locals.len()],
             pinned: vec![false; locals.len()],
             holds: Vec::new(),
-            scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0 }],
+            scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0, nursery: None }],
             bodies: vec![Body { depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             ends: Ends::Task,
+            shield: 0,
             pending: Vec::new(),
             changed: Vec::new(),
             diags: Vec::new(),
@@ -192,6 +218,17 @@ impl<'a> Walk<'a> {
         self.returned(&roots, body.end);
         self.has_yielded(false, body.end);
         self.exit(Exit::Normal, 0, &[], body.end);
+    }
+
+    /// The scope that a failure here ends: that of the nursery around it, or the whole body.
+    fn fails_to(&self) -> usize {
+        let depth = self.bodies.last().unwrap().depth;
+        self.scopes[depth..].iter().rposition(|s| s.nursery.is_some()).map_or(depth, |i| depth + i)
+    }
+
+    /// Whether anything can end the code here while it pauses.
+    fn cancellable(&self) -> bool {
+        self.ends == Ends::Task || self.scopes[self.shield..].iter().any(|s| s.nursery.as_ref().is_some_and(|n| n.fails))
     }
 
     fn kind(&self) -> FnKind {
@@ -218,11 +255,21 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A task may be cancelled wherever it pauses, except in cleanup.
+    /// A task may be cancelled wherever it pauses, except in cleanup. So may the block of a nursery, by the nursery.
     fn paused(&mut self, at: Span) {
+        self.paused_in(self.scopes.len(), at);
+    }
+
+    /// The same when only the outer `scopes` are left.
+    fn paused_in(&mut self, scopes: usize, at: Span) {
         self.may_still("pause", at);
+        for i in (self.shield..scopes).rev() {
+            if self.scopes[i].nursery.as_ref().is_some_and(|n| n.fails) {
+                self.leave(Exit::Cancelled, i..scopes, &[], at);
+            }
+        }
         match self.ends {
-            Ends::Task => self.exit(Exit::Cancelled, self.bodies.last().unwrap().depth, &[], at),
+            Ends::Task => self.leave(Exit::Cancelled, self.bodies.last().unwrap().depth..scopes, &[], at),
             Ends::Cleanup if self.kind() == FnKind::Iter && self.bodies.len() == 1 => {
                 self.say("E0408", at, "a deferred statement of an `iter fn` may not pause, because it runs when the loop is left".into(), vec![], Some("do this before the last `yield`, or let the caller own what needs cleaning up"));
             }
@@ -363,15 +410,22 @@ impl<'a> Walk<'a> {
         // What a closure does with a variable from outside is reported once, where the closure stands.
         let body = self.bodies.last().unwrap();
         let outside = if p.local < body.first { self.scopes[body.depth].mark } else { 0 };
-        let hit = self.holds[outside..].iter().find(|h| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|h| (h.at, h.mutable));
-        if let Some((held, mutable)) = hit {
+        let first = if p.local < body.first { body.first } else { 0 };
+        let tasks = state.tasks.iter().filter(|t| t.nursery >= first).map(|t| (&t.hold, true));
+        let hit = self.holds[outside..].iter().map(|h| (h, false)).chain(tasks).find(|(h, _)| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|(h, task)| (h.at, h.mutable, task));
+        if let Some((held, mutable, task)) = hit {
             let what = match access {
                 Access::Read => "read",
                 Access::Change => "changed",
                 Access::Move => "moved",
             };
-            let why = if mutable { "lent out here as `mut`" } else { "lent out here, to be read" };
-            self.say("E0312", at, format!("`{name}` is held, so it cannot be {what} here"), vec![(held, why.into())], None);
+            let (why, fix) = match (task, mutable) {
+                (false, true) => ("lent out here as `mut`", None),
+                (false, false) => ("lent out here, to be read", None),
+                (true, true) => ("this task may change it until the nursery ends", Some("do this after the nursery, or let the task send what it finds through a channel")),
+                (true, false) => ("this task may read it until the nursery ends", Some("do this before the nursery or after it, or give the task a copy: `fn[move mine]() { … }`")),
+            };
+            self.say("E0312", at, format!("`{name}` is held, so it cannot be {what} here"), vec![(held, why.into())], fix);
         }
         if access == Access::Move {
             self.state.as_mut().unwrap().moved[p.local] = Some(at);
@@ -404,7 +458,7 @@ impl<'a> Walk<'a> {
         let class = self.class(&e.ty);
         let owned = class != Class::View && !self.copied(&e.ty) && e.lends(self.w).is_none();
         let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad | ExKind::NoRef | ExKind::SomeRef(_) | ExKind::MutRef(_));
-        let made_of_others = matches!(e.kind, ExKind::Field(..) | ExKind::Index(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..));
+        let made_of_others = matches!(e.kind, ExKind::Field(..) | ExKind::Index(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..) | ExKind::Nursery { .. });
         if !owned || forever || made_of_others || !roots.is_empty() {
             return roots;
         }
@@ -453,7 +507,7 @@ impl<'a> Walk<'a> {
             }
             // Worked out on entry, when every parameter is still there.
             ExKind::Old(a) => {
-                let now = self.state.replace(Now { moved: vec![None; self.locals.len()], yielded: None });
+                let now = self.state.replace(Now { moved: vec![None; self.locals.len()], yielded: None, tasks: vec![] });
                 self.value(a, false);
                 self.state = now;
                 vec![]
@@ -512,22 +566,25 @@ impl<'a> Walk<'a> {
                 if reference || self.class(&e.ty) != Class::Copy { roots } else { vec![] }
             }
             ExKind::Try(call) => {
-                let roots = self.value(call, lend);
+                let (roots, failed) = self.attempt(call, lend);
+                let done = std::mem::replace(&mut self.state, failed);
                 self.may_still("fail", e.at);
                 // A pause has left here already, in the same state.
-                if self.ends != Ends::Task || !matches!(call.kind, ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }) {
-                    self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
+                if !self.cancellable() || !matches!(call.kind, ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }) {
+                    self.exit(Exit::Error, self.fails_to(), &[], e.at);
                 }
+                self.state = done;
                 roots
             }
             ExKind::CatchResult(call) => {
-                self.value(call, false);
+                let (_, failed) = self.attempt(call, false);
+                self.join(failed, e.at);
                 vec![]
             }
             ExKind::CatchBlock(call, name, body) => {
-                let mut roots = self.value(call, lend);
-                let done = self.state.clone();
-                self.scopes.push(Scope { locals: vec![*name], defers: vec![], mark: self.holds.len() });
+                let (mut roots, failed) = self.attempt(call, lend);
+                let done = std::mem::replace(&mut self.state, failed);
+                self.scopes.push(Scope { locals: vec![*name], defers: vec![], mark: self.holds.len(), nursery: None });
                 self.live(*name);
                 roots.extend(self.block(body, lend));
                 self.close(body.end, &roots);
@@ -535,6 +592,18 @@ impl<'a> Walk<'a> {
                 roots
             }
             ExKind::Block(b) => self.block(b, lend),
+            ExKind::Nursery { .. } => self.attempt(e, lend).0,
+            ExKind::Spawn { nursery, task, wait } => {
+                // Every task starts, and from then on its nursery can cancel it, even where the parent is shielded.
+                let outer = std::mem::replace(&mut self.ends, Ends::Task);
+                self.value(task, false);
+                self.ends = outer;
+                self.captured(*nursery, task);
+                if *wait != Wait::No {
+                    self.paused(e.at);
+                }
+                vec![]
+            }
             ExKind::Quant { bind, range, body, .. } => {
                 self.value(range, false);
                 self.repeat(self.holds.len(), &[*bind], &[], body);
@@ -557,7 +626,7 @@ impl<'a> Walk<'a> {
                 let held = self.lent(value, mutable);
                 let before = self.state.clone();
                 self.hold(&held, value.at);
-                self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark });
+                self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark, nursery: None });
                 self.bind(binds, &held);
                 binds.iter().for_each(|b| self.pinned[*b] = value.opens().is_some());
                 let mut roots = self.block(body, lend);
@@ -586,7 +655,7 @@ impl<'a> Walk<'a> {
                     self.state = before.clone();
                     let mut binds = Vec::new();
                     arm.patterns.iter().for_each(|p| self.pattern(p, &value.ty, *mode, arm.body.at, &mut binds));
-                    self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark });
+                    self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark, nursery: None });
                     self.bind(&binds, &held);
                     let found = self.value(&arm.body, lend);
                     roots.extend(self.close(arm.body.at, &found));
@@ -599,15 +668,18 @@ impl<'a> Walk<'a> {
             }
             ExKind::Closure { captures, params, locals: (first, _), body } => {
                 let before = self.state.clone();
+                let ends = if self.cancellable() { Ends::Task } else { self.ends };
+                let outer = (std::mem::replace(&mut self.ends, ends), std::mem::replace(&mut self.shield, self.scopes.len()));
                 // Leaving the closure loses nothing that waits outside it.
                 let pending = std::mem::take(&mut self.pending);
                 self.bodies.push(Body { depth: self.scopes.len(), first: *first, captures: captures.clone(), used: vec![], loops: vec![] });
-                self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len() });
+                self.scopes.push(Scope { locals: params.clone(), defers: vec![], mark: self.holds.len(), nursery: None });
                 params.iter().for_each(|p| self.live(*p));
                 self.block(body, false);
                 self.close(body.end, &[]);
                 let done = self.bodies.pop().unwrap();
                 self.pending = pending;
+                (self.ends, self.shield) = outer;
                 self.state = before;
                 let mut used = done.used;
                 used.extend(captures.iter().filter(|c| c.0 != Mode::Move).map(|c| c.1));
@@ -642,7 +714,7 @@ impl<'a> Walk<'a> {
             ExKind::Fail(v) => {
                 self.value(v, false);
                 self.may_still("fail", e.at);
-                self.exit(Exit::Error, self.bodies.last().unwrap().depth, &[], e.at);
+                self.exit(Exit::Error, self.fails_to(), &[], e.at);
                 self.state = None;
                 vec![]
             }
@@ -657,6 +729,77 @@ impl<'a> Walk<'a> {
                 }
                 self.state = None;
                 vec![]
+            }
+        }
+    }
+
+    /// Evaluates what stands behind `try` or `catch`, and returns how things stand if it fails.
+    fn attempt(&mut self, e: &Ex, lend: bool) -> (Vec<Root>, State) {
+        let ExKind::Nursery { name, within, body, fails, .. } = &e.kind else { return (self.value(e, lend), self.state.clone()) };
+        within.iter().for_each(|d| drop(self.value(d, false)));
+        let depth = self.scopes.len();
+        let open = Open { name: *name, fails: !fails.is_empty(), failed: vec![], pending: self.pending.len() };
+        self.scopes.push(Scope { locals: vec![], defers: vec![], mark: self.holds.len(), nursery: Some(open) });
+        let roots = self.block(body, lend);
+        self.unwind(Exit::Normal, depth..depth + 1, &roots, body.end);
+        let failed = self.scopes.pop().unwrap().nursery.unwrap().failed;
+        let done = self.state.take();
+        failed.into_iter().for_each(|f| self.join(f, e.at));
+        // It still waits for its other tasks then.
+        if self.state.is_some() {
+            self.paused(e.at);
+        }
+        (roots, std::mem::replace(&mut self.state, done))
+    }
+
+    /// Holds what a task captured until its nursery ends.
+    fn captured(&mut self, nursery: usize, task: &Ex) {
+        let opened = self.scopes.iter().position(|s| s.nursery.as_ref().is_some_and(|n| n.name == nursery)).unwrap();
+        let again = self.bodies.last().unwrap().loops.iter().any(|l| l.depth > opened);
+        for hold in self.captures(task) {
+            let (local, name) = (hold.place.local, self.name(&hold.place));
+            if local > nursery {
+                let born = (self.locals[local].at, format!("`{name}` is declared here, inside the nursery"));
+                let fix = if self.locals[local].origin.owns() && self.class(&self.locals[local].ty) != Class::View {
+                    format!("take it along: `fn[move {name}]() {{ … }}`, or declare it before the nursery")
+                } else {
+                    format!("take a copy along: `let mine = copy {name}` and `fn[move mine]() {{ … }}`")
+                };
+                self.say("E0704", task.at, format!("`{name}` may be gone while this task still runs"), vec![born], Some(&fix));
+            } else if hold.mutable && again {
+                self.say("E0708", task.at, format!("every round of this loop starts a task that changes `{name}`, and they run at the same time"), vec![], Some("start the task outside the loop, or let each send what it finds through a channel"));
+            }
+            self.keep(nursery, hold);
+        }
+    }
+
+    fn keep(&mut self, nursery: usize, hold: Hold) {
+        let (task, Some(now)) = (Captured { nursery, hold }, &mut self.state) else { return };
+        if !now.tasks.contains(&task) {
+            now.tasks.push(task);
+        }
+    }
+
+    /// What a closure refers to outside itself. A view cannot be captured by `move`, so that points to nothing.
+    fn captures(&self, closure: &Ex) -> Vec<Hold> {
+        let ExKind::Closure { captures, locals: (first, _), body, .. } = &closure.kind else { return vec![] };
+        let mut found: Vec<(usize, bool)> = captures.iter().filter(|c| c.0 == Mode::Mut).map(|c| (c.1, true)).collect();
+        for e in body.exprs() {
+            if let ExKind::Local(i) = e.kind {
+                if i < *first && !found.iter().any(|f| f.0 == i) {
+                    found.push((i, false));
+                }
+            }
+        }
+        found.into_iter().map(|(local, mutable)| Hold { place: Place { local, steps: vec![] }, mutable, at: closure.at }).collect()
+    }
+
+    /// The tasks of earlier rounds still run in the later ones, so what they read is held from the start.
+    fn spawned_in<'e>(&mut self, all: impl IntoIterator<Item = &'e Ex>) {
+        for e in all {
+            let ExKind::Spawn { nursery, task, .. } = &e.kind else { continue };
+            if self.scopes.iter().any(|s| s.nursery.as_ref().is_some_and(|n| n.name == *nursery)) {
+                self.captures(task).into_iter().filter(|h| !h.mutable).for_each(|h| self.keep(*nursery, h));
             }
         }
     }
@@ -687,12 +830,12 @@ impl<'a> Walk<'a> {
                 }
                 vec![]
             } else {
-                let outer = self.ends;
-                if outer == Ends::Task && self.drains(callee) {
-                    self.ends = Ends::Shielded;
+                let outer = (self.ends, self.shield);
+                if self.cancellable() && self.drains(callee) {
+                    (self.ends, self.shield) = (Ends::Shielded, self.scopes.len());
                 }
                 let found = self.value(e, !self.copied(&e.ty));
-                self.ends = outer;
+                (self.ends, self.shield) = outer;
                 self.hold(&found, e.at);
                 found
             });
@@ -804,10 +947,12 @@ impl<'a> Walk<'a> {
                 let changes = seq.opens().is_some_and(|s| s.params.iter().any(|p| p.1 == Mode::Mut));
                 binds.iter().for_each(|b| self.pinned[*b] = changes);
                 let made = seq.opens().filter(|s| s.from.is_empty()).map(|_| Root::Temporary(seq.at));
+                self.spawned_in(body.exprs());
                 self.repeat(mark, binds, &roots.into_iter().chain(made).collect::<Vec<_>>(), body);
                 self.holds.truncate(mark);
             }
             StKind::While(cond, body) => {
+                self.spawned_in(body.exprs());
                 self.value(cond, false);
                 let left = self.repeat(self.holds.len(), &[], &[], body);
                 if matches!(cond.kind, ExKind::Bool(true)) && !left {
@@ -841,7 +986,7 @@ impl<'a> Walk<'a> {
         let entry = self.state.clone();
         let depth = self.scopes.len();
         self.bodies.last_mut().unwrap().loops.push(Loop { depth, entry: entry.clone(), left: false });
-        self.scopes.push(Scope { locals: binds.to_vec(), defers: vec![], mark });
+        self.scopes.push(Scope { locals: binds.to_vec(), defers: vec![], mark, nursery: None });
         self.bind(binds, roots);
         self.block(body, false);
         self.close(body.end, &[]);
@@ -852,7 +997,7 @@ impl<'a> Walk<'a> {
 
     fn block(&mut self, b: &Block, lend: bool) -> Vec<Root> {
         let mark = self.holds.len();
-        self.scopes.push(Scope { locals: vec![], defers: vec![], mark });
+        self.scopes.push(Scope { locals: vec![], defers: vec![], mark, nursery: None });
         b.stmts.iter().for_each(|s| self.stmt(s));
         let roots = b.value.as_ref().map_or_else(Vec::new, |v| self.value(v, lend));
         let roots = self.close(b.end, &roots);
@@ -877,7 +1022,7 @@ impl<'a> Walk<'a> {
 
     /// Ends the innermost scope. A reference that leaves it stands for its own roots from here on.
     fn close(&mut self, at: Span, leaving: &[Root]) -> Vec<Root> {
-        self.unwind(Exit::Normal, self.scopes.len() - 1, leaving, at);
+        self.unwind(Exit::Normal, self.scopes.len() - 1..self.scopes.len(), leaving, at);
         let ended = self.scopes.pop().unwrap().locals;
         let mut out = Vec::new();
         for root in leaving {
@@ -977,21 +1122,31 @@ impl<'a> Walk<'a> {
 
     /// Simulates leaving every scope from `depth` inwards, then carries on as if it had not happened.
     fn exit(&mut self, how: Exit, depth: usize, leaving: &[Root], at: Span) {
-        let state = self.state.clone();
-        self.unwind(how, depth, leaving, at);
-        self.state = state;
+        self.leave(how, depth..self.scopes.len(), leaving, at);
     }
 
-    /// Ends every scope from `depth` inwards, with `leaving` still held.
-    fn unwind(&mut self, how: Exit, depth: usize, leaving: &[Root], at: Span) {
+    /// The same for some scopes, when those inside them are over. A nursery that ends like this has failed.
+    fn leave(&mut self, how: Exit, scopes: Range<usize>, leaving: &[Root], at: Span) {
+        let state = self.state.clone();
+        let outer = scopes.start;
+        self.unwind(how, scopes, leaving, at);
+        let left = std::mem::replace(&mut self.state, state);
+        if let Some(n) = self.scopes.get_mut(outer).and_then(|s| s.nursery.as_mut()) {
+            n.failed.push(left);
+        }
+    }
+
+    /// Ends these scopes from the inside out, with `leaving` still held.
+    fn unwind(&mut self, how: Exit, scopes: Range<usize>, leaving: &[Root], at: Span) {
         if self.state.is_none() {
             return;
         }
-        if let Some(lost) = self.pending.last().copied().filter(|_| how != Exit::Normal || depth + 1 < self.scopes.len()) {
+        let kept = self.scopes.get(scopes.start).and_then(|s| s.nursery.as_ref()).map_or(0, |n| n.pending);
+        if let Some(lost) = self.pending[kept..].last().copied().filter(|_| how != Exit::Normal || scopes.len() > 1) {
             self.say("E0405", at, "leaving here would lose a value that is already on its way into this call".into(), vec![(lost, "that value".into())], Some("do this step first, in its own `let`"));
         }
         let mut leaving = leaving.to_vec();
-        for i in (depth..self.scopes.len()).rev() {
+        for i in scopes.rev() {
             // The scope inside this one is over, with its holds. What leaves it refers to what its names stood for.
             let over = self.scopes.get(i + 1).map(|s| (s.mark, s.locals.clone()));
             let until = over.as_ref().map_or(self.holds.len(), |o| o.0);
@@ -1007,9 +1162,10 @@ impl<'a> Walk<'a> {
                 if *on_error && (how == Exit::Normal || self.disarmed(stmt)) {
                     continue;
                 }
-                let outer = std::mem::replace(&mut self.ends, Ends::Cleanup);
+                let outer = (self.ends, self.shield);
+                (self.ends, self.shield) = (Ends::Cleanup, self.scopes.len());
                 self.stmt(stmt);
-                self.ends = outer;
+                (self.ends, self.shield) = outer;
             }
             self.scopes[i].defers = defers;
             for l in self.scopes[i].locals.clone() {
@@ -1021,8 +1177,24 @@ impl<'a> Walk<'a> {
                     self.leak(at, &format!("`{name}`"), lost, vec![(born, format!("`{name}` is declared here"))]);
                 }
             }
+            if self.scopes[i].nursery.is_some() {
+                self.waited(how, i, at);
+            }
             self.holds.truncate(until);
             self.holds.extend(inside);
+        }
+    }
+
+    /// The tasks of the nursery in this scope are over, and with them what they held.
+    fn waited(&mut self, how: Exit, scope: usize, at: Span) {
+        let open = self.scopes[scope].nursery.as_mut().unwrap();
+        self.state.iter_mut().for_each(|now| now.tasks.retain(|t| t.nursery != open.name));
+        // It was still going well until now, and that wait may end otherwise.
+        if how == Exit::Normal {
+            if open.fails {
+                open.failed.push(self.state.clone());
+            }
+            self.paused_in(scope, at);
         }
     }
 
@@ -1038,6 +1210,7 @@ impl<'a> Walk<'a> {
             self.state = self.state.take().or(other);
             return;
         };
+        let tasks: Vec<Captured> = b.tasks.iter().filter(|t| !a.tasks.contains(t)).cloned().collect();
         let once = (a.yielded.is_some() != b.yielded.is_some()).then(|| a.yielded.or(b.yielded)).flatten();
         let (a, b) = (&a.moved, &b.moved);
         let differ = self.scopes.iter().flat_map(|s| &s.locals).filter(|i| a[**i].is_some() != b[**i].is_some()).map(|i| (*i, a[*i].or(b[*i]).unwrap())).collect::<Vec<_>>();
@@ -1050,6 +1223,7 @@ impl<'a> Walk<'a> {
             self.say("E0407", at, "one path to here has a `yield` and the other has none".into(), vec![(yielded, "the `yield`".into())], Some("`yield` on both paths, or end the other with `return none`"));
             self.state.as_mut().unwrap().yielded = once;
         }
+        self.state.as_mut().unwrap().tasks.extend(tasks);
     }
 
     fn same_as_entry(&mut self, entry: &State, depth: usize, at: Span) {

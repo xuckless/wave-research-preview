@@ -1,0 +1,2 @@
+// E0105 what a closure from elsewhere captured is not known here
+fn f(g: fn()) needs { suspend, alloc, g } { await nursery n { spawn(n, g) } }

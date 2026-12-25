@@ -183,12 +183,12 @@ impl Site {
             }
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e) | ExKind::Truncate(e)
             | ExKind::Box(e) | ExKind::Dyn(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e) | ExKind::Try(e) | ExKind::CatchResult(e)
-            | ExKind::Fail(e) => self.ex(e),
+            | ExKind::Fail(e) | ExKind::Spawn { task: e, .. } => self.ex(e),
             ExKind::CatchBlock(e, _, b) => {
                 self.ex(e);
                 self.block(b);
             }
-            ExKind::Block(b) | ExKind::Closure { body: b, .. } => self.block(b),
+            ExKind::Block(b) | ExKind::Closure { body: b, .. } | ExKind::Nursery { body: b, .. } => self.block(b),
             ExKind::If(cond, then, other) => {
                 if self.here(cond.at, || "this condition is turned around".into()) {
                     let whole = Ex { at: cond.at, ty: cond.ty.clone(), kind: ExKind::Not(cond.clone()) };

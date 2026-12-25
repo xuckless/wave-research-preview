@@ -1,0 +1,2 @@
+// E0106 no task would ever start
+fn f() needs { suspend } { await nursery[0] n { await spawn(n, fn() { }) } }

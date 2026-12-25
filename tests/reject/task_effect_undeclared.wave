@@ -1,0 +1,3 @@
+// E0502 what a task does, the function around it does
+import clock
+fn f() needs { suspend, alloc } { await nursery n { spawn(n, fn() { await clock.sleep(ms(5)) }) } }

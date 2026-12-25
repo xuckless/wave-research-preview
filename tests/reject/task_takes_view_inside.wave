@@ -1,0 +1,8 @@
+// E0704 the view is of a text that may be gone
+fn f() needs { suspend, alloc } {
+    await nursery n {
+        let text = copy "ab"
+        let part = trim(text)
+        spawn(n, fn() { _ = len(part) })
+    }
+}

@@ -1,0 +1,8 @@
+// E0312 the owner may not give away what a task reads
+fn f() needs { suspend, alloc } {
+    let s = copy "ab"
+    await nursery n {
+        spawn(n, fn() { _ = len(s) })
+        _ = move s
+    }
+}

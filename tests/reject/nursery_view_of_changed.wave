@@ -1,0 +1,8 @@
+// E0312 the value is a view of what a task changes
+fn f(s: mut string) -> i64 needs { suspend, alloc } {
+    let t = await nursery n {
+        spawn(n, fn[mut s]() { s = copy "b" })
+        trim(s)
+    }
+    len(t)
+}

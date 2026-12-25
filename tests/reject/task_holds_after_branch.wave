@@ -1,0 +1,8 @@
+// E0312 one of the paths to here started a task that reads x
+fn f(b: bool) needs { suspend, alloc } {
+    var x = 0
+    await nursery n {
+        if b { spawn(n, fn() { _ = x }) }
+        x = 1
+    }
+}

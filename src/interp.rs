@@ -637,6 +637,7 @@ impl<'a> Interp<'a> {
                 self.bind(pattern, &p, *mode);
                 self.eval(body)?
             }
+            ExKind::Nursery { .. } | ExKind::Spawn { .. } => unreachable!("a program with tasks is only checked"),
             ExKind::Closure { captures, .. } => {
                 let moved = captures.iter().filter(|c| c.0 == Mode::Move).map(|(_, i)| self.slots[self.base + i].take().expect("internal error: moved twice"));
                 Value::Closure(self.base, e, moved.collect())

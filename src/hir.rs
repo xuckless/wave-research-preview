@@ -137,6 +137,11 @@ pub enum ExKind {
     Match { mode: Mode, value: Box<Ex>, arms: Vec<Arm> },
     /// `all i in 0..n: body`, or `any`. Its block holds one condition.
     Quant { all: bool, bind: usize, range: Box<Ex>, body: Block },
+    /// `name` is a local that only `Spawn` speaks of. It fails with the first of `fails` that its block or a task ends in,
+    /// or with `timed_out`. `size` is how many tasks it has room for, or `None` for one that grows.
+    Nursery { name: usize, size: Option<i128>, within: Option<Box<Ex>>, body: Block, fails: Vec<Ty> },
+    /// Starts a closure as a task of the nursery with that name. With a `size` it waits for room.
+    Spawn { nursery: usize, task: Box<Ex>, wait: Wait },
     /// `locals` is where the locals declared inside start and end. Parameters come first, then one for each `move`
     /// capture, in the order of `captures`; `params` lists both.
     Closure { captures: Vec<(Mode, usize)>, params: Vec<usize>, locals: (usize, usize), body: Block },
@@ -200,7 +205,7 @@ impl Ex {
         match &self.kind {
             ExKind::Call { callee: Callee::Fn(_, _, sig) | Callee::Method(_, _, sig), .. } => sig.lends.map(|l| l.0),
             ExKind::Try(e) | ExKind::CatchBlock(e, ..) => e.lends(w),
-            _ if self.ty.runs_once() => None,
+            _ if self.ty.changes_hands() => None,
             _ => (w.class(&self.ty) == crate::types::Class::View).then_some(false),
         }
     }
@@ -220,7 +225,7 @@ impl Ex {
             b.value.iter().flat_map(|v| v.tails()).collect()
         }
         match &self.kind {
-            ExKind::Block(b) => end(b),
+            ExKind::Block(b) | ExKind::Nursery { body: b, .. } => end(b),
             ExKind::If(_, then, other) => end(then).into_iter().chain(other.iter().flat_map(|o| o.tails())).collect(),
             ExKind::Match { arms, .. } => arms.iter().flat_map(|a| a.body.tails()).collect(),
             ExKind::With { body, other, .. } => end(body).into_iter().chain(other.iter().flat_map(end)).collect(),
@@ -250,13 +255,17 @@ impl Ex {
             ExKind::Index(a, b) | ExKind::Range(a, b) | ExKind::Binary(_, a, b) => out.extend([&**a, &**b]),
             ExKind::Field(e, _) | ExKind::SomeRef(e) | ExKind::Neg(e) | ExKind::Not(e) | ExKind::BitNot(e) | ExKind::Convert(e)
             | ExKind::Truncate(e) | ExKind::Box(e) | ExKind::Dyn(e) | ExKind::Copy(e) | ExKind::Move(e) | ExKind::Old(e) | ExKind::MutRef(e)
-            | ExKind::Try(e) | ExKind::CatchResult(e) | ExKind::Fail(e) => out.push(e),
+            | ExKind::Try(e) | ExKind::CatchResult(e) | ExKind::Fail(e) | ExKind::Spawn { task: e, .. } => out.push(e),
             ExKind::Return(e) => out.extend(e.as_deref()),
             ExKind::CatchBlock(e, _, b) => {
                 out.push(e);
                 b.parts(out);
             }
             ExKind::Block(b) | ExKind::Closure { body: b, .. } => b.parts(out),
+            ExKind::Nursery { within, body, .. } => {
+                out.extend(within.as_deref());
+                body.parts(out);
+            }
             ExKind::Quant { range, body, .. } => {
                 out.push(range);
                 body.parts(out);
@@ -286,7 +295,7 @@ impl Ex {
     /// The blocks directly inside this one, and the body of a closure. The arms of a `match` are expressions.
     fn blocks(&self) -> Vec<&Block> {
         match &self.kind {
-            ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Closure { body: b, .. } | ExKind::Quant { body: b, .. } | ExKind::If(_, b, _) => vec![b],
+            ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Closure { body: b, .. } | ExKind::Nursery { body: b, .. } | ExKind::Quant { body: b, .. } | ExKind::If(_, b, _) => vec![b],
             ExKind::With { body, other, .. } => [body].into_iter().chain(other).collect(),
             _ => vec![],
         }

@@ -1,0 +1,2 @@
+// E0702 there is no frame to box
+fn f() needs { suspend } { await nursery[2] n { await box spawn(n, fn() { }) } }

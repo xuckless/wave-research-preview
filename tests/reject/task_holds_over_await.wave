@@ -1,0 +1,10 @@
+// E0312 the task still reads x when the parent goes on
+import clock
+fn f() needs { suspend, io.clock, alloc } {
+    var x = 0
+    await nursery n {
+        spawn(n, fn() { await clock.sleep(ms(x)) })
+        await clock.sleep(ms(50))
+        x = 1
+    }
+}

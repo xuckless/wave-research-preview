@@ -319,7 +319,8 @@ pub enum ExprKind {
     Closure { captures: Vec<(Mode, Name)>, params: Vec<Param>, body: Block },
     Array(Vec<Expr>),
     Quant { all: bool, name: Name, range: Box<Expr>, body: Box<Expr> },
-    Nursery { name: Name, within: Option<Box<Expr>>, body: Block },
+    /// `size` stands in the brackets of `nursery[4] n`.
+    Nursery { name: Name, size: Option<i128>, within: Option<Box<Expr>>, body: Block },
 }
 
 /// What stands between `[ ]`. Names decide later whether an expression is really a type.

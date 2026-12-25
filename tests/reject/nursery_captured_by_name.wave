@@ -1,0 +1,4 @@
+// E0705 nor may a closure list it
+fn f() needs { suspend, alloc } {
+    await nursery n { spawn(n, fn[mut n]() { }) }
+}

@@ -1,0 +1,2 @@
+// E0002 the number of places is a number
+fn f() needs { suspend } { await nursery[many] n { } }

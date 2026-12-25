@@ -1,0 +1,10 @@
+// E0312 v is lent to the call while the task reads it
+fn g(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }
+fn f(v: mut vec[i64]) needs { suspend, alloc } {
+    await nursery n {
+        g(mut v, {
+            spawn(n, fn() { _ = len(v) })
+            1
+        })
+    }
+}

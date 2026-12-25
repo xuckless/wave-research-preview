@@ -1,0 +1,8 @@
+// E0402 the file is open while the nursery may fail
+import fs
+type oops = enum { no }
+fn f(p: str) fails oops | fs_err needs { suspend, io.fs, alloc } {
+    let a = try await fs.open(p)
+    try await nursery n { spawn(n, fn() { fail no }) }
+    await fs.close(move a)
+}

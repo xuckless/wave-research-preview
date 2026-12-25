@@ -1,0 +1,6 @@
+// E0704 also when it only reads
+fn f() needs { suspend, alloc } {
+    await nursery n {
+        for i in 0..3 { spawn(n, fn() { _ = i + 1 }) }
+    }
+}

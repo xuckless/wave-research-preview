@@ -1,0 +1,11 @@
+// E0312 a break waits too, and the deferred statement runs before that
+fn f() needs { suspend, alloc } {
+    var x = 0
+    while true {
+        await nursery n {
+            defer x = 2
+            spawn(n, fn() { _ = x })
+            break
+        }
+    }
+}

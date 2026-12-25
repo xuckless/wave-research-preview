@@ -95,7 +95,13 @@ fn one_mistake_gives_one_error() {
 #[test]
 fn good_programs_are_accepted() {
     let all = ["tests/run", "tests/explain", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
-    report(all.filter_map(|p| Some(check(&p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display()))).collect());
+    report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, text), p)| !ok && !(p.parent().unwrap().ends_with("explain") && passes_all_but_running(text))).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
+}
+
+/// Whether every check passed, and only something that nothing runs yet refuses it.
+fn passes_all_but_running(said: &str) -> bool {
+    let said: Vec<&str> = said.lines().filter(|l| !l.starts_with(' ')).collect();
+    matches!(said[..], [one] if one.contains(": E0001 not in 0.2: ") && one.contains(", and every other check passed"))
 }
 
 /// The first line of a rejected program is `// CODE why`.
@@ -370,7 +376,7 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/explain", "tests/reject", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = ["tests/run", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&p));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -655,6 +661,11 @@ fn what_is_not_compiled_yet_is_named() {
     all_of(&programs("tests/unbuilt"), |p| {
         let src = std::fs::read_to_string(p).unwrap();
         let why = src.lines().next().unwrap().trim_start_matches("// ");
+        // Those of a later version stop one step earlier.
+        if why.starts_with("E0001 ") {
+            let (_, text) = check(p);
+            return (!passes_all_but_running(&text)).then(|| format!("{}: {text}", p.display()));
+        }
         let got = build(p, "unbuilt", &[]).err().unwrap_or_default();
         (!got.contains(&format!(": not yet in the C backend: {why}"))).then(|| format!("{}: wanted {why}, got: {got}", p.display()))
     });

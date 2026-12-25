@@ -669,13 +669,17 @@ impl Parser<'_> {
             }
             ExprKind::Closure { captures, params, body: self.block()? }
         } else if self.opt("nursery") {
-            if self.opt("[") {
-                self.ty()?;
+            let size = if self.opt("[") {
+                let Tok::Int(n) = self.toks[self.i].tok else { return self.fail("how many tasks it has room for, as a number") };
+                self.i += 1;
                 self.eat("]")?;
-            }
+                Some(n)
+            } else {
+                None
+            };
             let name = self.name()?;
             let within = if self.opt("within") { Some(Box::new(self.expr()?)) } else { None };
-            ExprKind::Nursery { name, within, body: self.block()? }
+            ExprKind::Nursery { name, size, within, body: self.block()? }
         } else if let Some(all) = self.pick(&[("all", true), ("any", false)]) {
             let name = self.name()?;
             self.eat("in")?;

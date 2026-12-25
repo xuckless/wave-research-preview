@@ -1,0 +1,137 @@
+// E0001 every rule for nurseries and their tasks, kept
+import clock
+import fs
+
+type oops = enum { no }
+
+fn slow(x: i64) -> i64 fails oops needs { suspend, io.clock } {
+    await clock.sleep(ms(x))
+    if x < 0 { fail no }
+    x * 2
+}
+
+// Each task changes a variable of its own, and the parent reads both when the nursery is over.
+fn both(a: i64, b: i64) -> i64 fails oops | timed_out needs { suspend, io.clock, alloc } {
+    var left = 0
+    var right = 0
+    try await nursery n within ms(500) {
+        spawn(n, fn[mut left]() { left = try await slow(a) })
+        spawn(n, fn[mut right]() { right = try await slow(b) })
+    }
+    left + right
+}
+
+// In a loop a task reads what is outside the nursery and takes along what is inside.
+fn each(xs: vec[string], limit: i64) needs { suspend, io.clock, alloc } {
+    await nursery n {
+        for i in 0..len(xs) {
+            let mine = copy xs[i]
+            spawn(n, fn[move mine, move i]() { await clock.sleep(ms(len(mine) + limit + i)) })
+        }
+        var round = 0
+        while round < limit {
+            round += 1
+            let now = round
+            spawn(n, fn[move now]() { _ = now + len(xs) })
+        }
+    }
+}
+
+// A nursery that cannot fail needs no mark, and its block has a value.
+fn value(text: str) -> i64 needs { suspend, alloc } {
+    let n = await nursery n {
+        spawn(n, fn() { _ = len(text) })
+        len(text)
+    }
+    n
+}
+
+// The failure stays inside, and what a task held is free again.
+fn handled() -> i64 needs { suspend, io.clock, alloc } {
+    var seen = 0
+    await nursery n {
+        spawn(n, fn[mut seen]() { seen = try await slow(3) })
+        fail no
+    } catch e { seen = 1 }
+    seen += 1
+    let r = catch await nursery n within sec(1) { spawn(n, fn[mut seen]() { seen += 1 }) }
+    match r { ok(_) => seen, err(_) => 0 }
+}
+
+// Files outlive the nursery that uses them, or go along with a task that closes them.
+fn files(a: move file, b: mut file) -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+    var size = 0
+    try await nursery n {
+        spawn(n, fn[move a]() { await fs.close(move a) })
+        spawn(n, fn[mut b, mut size]() { size = len(try await fs.read_all(mut b)) })
+    }
+    size
+}
+
+// Leaving a loop or the function waits for the tasks. After that the parent has everything back.
+fn leaves(xs: slice[i64]) -> i64 needs { suspend, alloc } {
+    var sum = 0
+    for x in xs {
+        await nursery n {
+            spawn(n, fn[mut sum]() { sum += 1 })
+            if x == 0 { break }
+            if x == 1 { continue }
+            if x == 2 { return 0 }
+        }
+        sum += x
+    }
+    sum
+}
+
+// The inner nursery may start tasks of the outer one.
+fn nested() -> i64 needs { suspend, alloc } {
+    let x = 1
+    var y = 0
+    await nursery outer {
+        await nursery inner {
+            spawn(outer, fn() { _ = x })
+            spawn(inner, fn[mut y]() { y += 1 })
+        }
+        y += 1
+        spawn(outer, fn() { await nursery n { spawn(n, fn() { _ = x }) } })
+    }
+    y
+}
+
+// A closure and a deferred statement may open one of their own.
+fn run(f: fn()) needs { suspend, await f } { await f() }
+fn shielded(a: move file) needs { suspend, io.fs, io.clock, alloc } {
+    defer await fs.close(move a)
+    defer await nursery n within ms(5) { await clock.sleep(ms(50)) } catch e { }
+    await run(fn() { await nursery n { spawn(n, fn() { }) } })
+}
+
+// What `f` fails with is what the nursery fails with.
+fn like(f: fn()) fails f needs { suspend, alloc, await f } {
+    try await nursery n { spawn(n, fn() { try await f() }) }
+}
+
+// Fixed places need no heap.
+fn placed(xs: slice[i64]) needs { suspend } {
+    await nursery[4] n { for x in xs { await spawn(n, fn() { _ = len(xs) }) } }
+}
+
+test "both" { assert (await both(1, 2) catch e { 0 }) == 6 }
+
+// A nursery that never gets to its end has no value of its own.
+fn never(b: bool) -> i64 needs { suspend } {
+    if b { return await nursery n { fail no } catch e { 3 } }
+    await nursery n { return 1 }
+}
+
+// What `drain` is given is finished, also when the nursery around it is cancelled.
+fn drained(v: move vec[file]) needs { suspend, io.fs, io.clock, alloc } {
+    await nursery n within ms(4) {
+        await drain(move v, fn(a: move file) {
+            await clock.sleep(ms(1))
+            await fs.close(move a)
+        })
+    } catch e { }
+}
+
+fn main() needs { suspend, io, alloc } { }

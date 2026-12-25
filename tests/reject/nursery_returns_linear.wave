@@ -1,0 +1,9 @@
+// E0706 the same when it leaves by return
+import fs
+fn f(p: str) -> file fails fs_err needs { suspend, io.fs, alloc } {
+    let a = try await fs.open(p)
+    await nursery n {
+        spawn(n, fn() { })
+        return a
+    }
+}

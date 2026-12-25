@@ -1,0 +1,2 @@
+// E0502 a deadline needs the clock
+fn f() fails timed_out needs { suspend } { try await nursery n within ms(5) { } }

@@ -1,0 +1,5 @@
+// E0408 nobody is left to wait for
+access fn f(v: mut vec[i64]) -> mut i64 from v needs { suspend } {
+    yield mut v[0]
+    await nursery n { }
+}

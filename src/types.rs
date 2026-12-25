@@ -79,8 +79,14 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("two", 1, Builtin::Is(Class::View)),
     ("view", 1, Builtin::Is(Class::View)),
     ("atomic", 1, Builtin::Later),
-    ("signal", 0, Builtin::Later),
-    ("channel", 1, Builtin::Later),
+    ("net_err", 0, Builtin::Later),
+    ("signal", 0, Builtin::Is(Class::Owned)),
+    // The library's `channel` holds one of each. What is still in a channel belongs to its receiver.
+    ("sender", 1, Builtin::Is(Class::Owned)),
+    ("receiver", 1, Builtin::Holds(Class::Owned)),
+    // The room that `reserve` lends for one item. It may be given away, and not kept.
+    ("channel.slot", 1, Builtin::Is(Class::View)),
+    ("clock.duration", 0, Builtin::Is(Class::Copy)),
     ("mutex", 1, Builtin::Later),
     ("conn", 0, Builtin::Later),
     ("hook", 1, Builtin::Later),
@@ -99,25 +105,41 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("cstr", 0, Builtin::Is(Class::View)),
 ];
 
-/// Effect, and whether 0.2 has it.
-const EFFECTS: &[(&str, bool)] = &[
-    ("alloc", true),
-    ("suspend", true),
-    ("par", false),
-    ("lock", false),
-    ("io.fs.read", true),
-    ("io.fs.write", true),
-    ("io.net.connect", false),
-    ("io.net.listen", false),
-    ("io.clock", false),
-    ("io.rand", false),
-    ("io.env", false),
-    ("io.term", true),
-    ("io.proc", false),
-    ("ffi", true),
+/// Types that are checked, while nothing runs what uses them.
+const UNBUILT: &[&str] = &["signal", "sender", "receiver", "channel.slot", "clock.duration", "channel", "closed", "timed_out"];
+
+/// What can change through a read reference, and whether `copy` makes another one of it.
+const SHARED: &[(&str, bool)] = &[("sender", true), ("receiver", false), ("signal", false)];
+
+/// Library functions that lend to the block of a `with`, as an `access fn` does.
+const OPENED: &[(&str, &str)] = &[("channel", "reserve")];
+
+/// What 0.2 does with an effect.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Has {
+    Runs,
+    Checks,
+    Refuses,
+}
+
+const EFFECTS: &[(&str, Has)] = &[
+    ("alloc", Has::Runs),
+    ("suspend", Has::Runs),
+    ("par", Has::Checks),
+    ("lock", Has::Refuses),
+    ("io.fs.read", Has::Runs),
+    ("io.fs.write", Has::Runs),
+    ("io.net.connect", Has::Refuses),
+    ("io.net.listen", Has::Refuses),
+    ("io.clock", Has::Checks),
+    ("io.rand", Has::Refuses),
+    ("io.env", Has::Refuses),
+    ("io.term", Has::Runs),
+    ("io.proc", Has::Refuses),
+    ("ffi", Has::Runs),
 ];
 
-const LATER_MODULES: &[&str] = &["net", "clock", "rand", "env", "proc", "board", "isolate", "hook"];
+const LATER_MODULES: &[&str] = &["net", "rand", "env", "proc", "board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones. `int` marks a whole-number parameter.
 const BOUNDS: &[&str] = &["any", "int", "number"];
@@ -258,11 +280,13 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
         if let ItemKind::Interface(module, heads) = &item.kind {
             w.modules.push(module.text.clone());
             for head in heads {
-                let sig = w.sig(FnKind::Plain, head, &mut diags);
+                let opened = OPENED.contains(&(module.text.as_str(), head.name.text.as_str()));
+                let sig = w.sig(if opened { FnKind::Access } else { FnKind::Plain }, head, &mut diags);
                 w.fns.insert((module.text.clone(), head.name.text.clone()), Rc::new(sig));
             }
         }
     }
+    diags.retain(Diag::refuses);
     assert!(diags.is_empty(), "std.wave: {diags:?}");
     // A type or a bound may name an interface declared further down.
     for item in &file.items {
@@ -427,6 +451,29 @@ impl World {
         let any = generics.iter().filter(|g| g.bounds.iter().any(|b| b.text() == "any"));
         // `file` stands in for the worst such type.
         self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("file"))).collect()))
+    }
+
+    /// What in `ty` can change through a read reference, and whether `copy` makes another one of it.
+    fn shared(&self, ty: &Ty) -> Vec<&'static (&'static str, bool)> {
+        let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
+        while let Some(ty) = todo.pop() {
+            let Ty::Named(name, args) = ty else { continue };
+            todo.extend(args);
+            if !seen.contains(&name) {
+                todo.extend(self.parts(&name));
+                seen.push(name);
+            }
+        }
+        SHARED.iter().filter(|s| seen.iter().any(|n| n == s.0)).collect()
+    }
+
+    pub fn holds_shared(&self, ty: &Ty) -> bool {
+        !self.shared(ty).is_empty()
+    }
+
+    /// Whether there may be a second one. A type parameter without `any` stands only for such types.
+    pub fn copyable(&self, ty: &Ty, generics: &[Generic]) -> bool {
+        self.class_in(ty, generics) < Class::Linear && self.shared(ty).iter().all(|s| s.1)
     }
 
     /// Whether a copy takes the same time, and no memory, whatever is inside. A `blob` is only counted once more.
@@ -610,7 +657,11 @@ impl World {
                 for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "two", "view"].contains(&name.as_str())) {
                     diags.push(Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument")));
                 }
-                Ty::Named(name, args)
+                let ty = Ty::Named(name, args);
+                if ty.unbuilt() {
+                    diags.push(Diag::unbuilt(t.at, &format!("the type `{}`", parts.join("."))));
+                }
+                ty
             }
         }
     }
@@ -625,14 +676,18 @@ impl World {
             diags.push(Diag::new("E0501", p.at, format!("`await` in `needs` goes in front of a function that is passed in, and `{name}` is none")));
             return None;
         }
-        let covered: Vec<_> = EFFECTS.iter().filter(|(e, _)| covers(&name, e)).collect();
-        match covered.iter().any(|(_, now)| *now) {
-            true => Some(name),
-            false if covered.is_empty() => {
+        // `io` stands for whatever of it there is.
+        match EFFECTS.iter().filter(|(e, _)| covers(&name, e)).map(|e| e.1).min() {
+            Some(Has::Runs) => Some(name),
+            Some(Has::Checks) => {
+                diags.push(Diag::unbuilt(p.at, &format!("the effect `{name}`")));
+                Some(name)
+            }
+            None => {
                 diags.push(Diag::new("E0501", p.at, format!("there is no effect `{name}`")));
                 None
             }
-            false => {
+            Some(Has::Refuses) => {
                 diags.push(Diag::new("E0001", p.at, format!("not in 0.2: the effect `{name}`")));
                 None
             }
@@ -839,7 +894,7 @@ impl World {
         *ty == target.with(&map) && params.iter().zip(args).all(|(p, a)| {
             let Some(g) = named(p) else { return true };
             let any = g.bounds.iter().any(|b| b.text() == "any");
-            (any || self.class_in(a, generics) != Class::Linear) && g.bounds.iter().all(|b| self.meets(a, &b.text(), generics))
+            (any || self.copyable(a, generics)) && g.bounds.iter().all(|b| self.meets(a, &b.text(), generics))
         })
     }
 }
@@ -910,6 +965,11 @@ impl Ty {
         matches!(self, Ty::Named(n, _) if n == name)
     }
 
+    /// Whether this belongs to what is checked while nothing runs it.
+    pub fn unbuilt(&self) -> bool {
+        UNBUILT.iter().any(|n| self.is(n))
+    }
+
     /// The names of the types it is made of, each once.
     pub fn names(&self, out: &mut Vec<String>) {
         match self {
@@ -936,6 +996,11 @@ impl Ty {
     /// A `move fn`: it is called exactly once, on every path.
     pub fn runs_once(&self) -> bool {
         matches!(self, Ty::Fn(f) if f.mode == Mode::Move && !f.pointer)
+    }
+
+    /// Second-class, and yet owned by whoever has it, who may give it away by `move`.
+    pub fn changes_hands(&self) -> bool {
+        self.runs_once() || self.is("channel.slot")
     }
 
     /// `f: mut fn(t)` reads as a mode, and it is also part of the function type.

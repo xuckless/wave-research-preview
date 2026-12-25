@@ -1,0 +1,4 @@
+// E0124 the caller's block would run inside the nursery
+access fn f(v: mut vec[i64]) -> mut i64 from v needs { suspend } {
+    await nursery n { yield mut v[0] }
+}

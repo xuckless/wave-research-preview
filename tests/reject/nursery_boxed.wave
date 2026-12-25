@@ -1,0 +1,2 @@
+// E0702 a nursery has no frame of its own to put on the heap
+fn f() needs { suspend, alloc } { await box nursery n { spawn(n, fn() { }) } }
