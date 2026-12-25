@@ -251,11 +251,9 @@ impl<'a> Emit<'a> {
     /// Writes a function that waits, and its frame.
     pub(super) fn step(&mut self, s: Step, frame: Frame) {
         let name = s.name;
-        let done = moved(&s.code, &self.declared, s.fixed);
-        let mut fields = String::new();
-        for name in &done.saved {
-            fields.push_str(&format!("  {} {name};\n", self.declared[name]));
-        }
+        let declared = std::mem::take(&mut self.declared);
+        let done = moved(&s.code, &declared, s.fixed);
+        let mut fields: String = done.saved.iter().map(|(c, name)| format!("  {c} {name};\n")).collect();
         if !frame.callees.is_empty() {
             let callees: String = frame.callees.iter().map(|(c, name)| format!(" {c} {name};")).collect();
             fields.push_str(&format!("  union {{{callees} }} callee;\n"));
@@ -265,6 +263,7 @@ impl<'a> Emit<'a> {
         let places: String = done.places.iter().map(|k| format!("case {k}: goto resume${k};\n")).collect();
         let places = if places.is_empty() { places } else { format!("switch (frame->at) {{\n{places}}}\n") };
         self.functions.push_str(&format!("{}static step {name}(task *t, void *frame_) {{\n{name}_frame *frame = frame_;\nstep s;\n{}{places}{}return {};\n}}\n", s.inline, s.top, done.code, s.ends));
+        self.declared = declared;
     }
 
     /// Defines the frame of what is called `name`. Pointers to it may come before.
@@ -296,12 +295,12 @@ pub(super) fn gives_nothing(sig: &Signature) -> bool {
 // ---- what a pause leaves alone
 
 /// Code whose variables are where they have to be.
-struct Moved {
+struct Moved<'c> {
     code: String,
-    /// The variables that are in the frame now, in the order of their declaration.
-    saved: Vec<String>,
+    /// The C type and the name of each field that they are in.
+    saved: Vec<(&'c str, &'c str)>,
     /// The places to go on from that are left in the code.
-    places: Vec<String>,
+    places: Vec<&'c str>,
 }
 
 /// A word of the C, outside of texts.
@@ -396,7 +395,7 @@ fn closed(marks: &[(usize, u8)], i: usize) -> usize {
 }
 
 /// Moves the variables that are needed after a pause into the frame, where `fixed` are already.
-fn moved(code: &str, declared: &HashMap<String, String>, fixed: &[&str]) -> Moved {
+fn moved<'c>(code: &'c str, declared: &'c HashMap<String, String>, fixed: &[&str]) -> Moved<'c> {
     let (words, marks) = words(code);
     let places: Vec<(usize, &str)> = words.iter().filter(|w| code[w.end()..].starts_with(':')).filter_map(|w| Some((w.at, w.text.strip_prefix("resume$")?))).collect();
     // From where to where each loop goes, and where its head ends.
@@ -426,9 +425,11 @@ fn moved(code: &str, declared: &HashMap<String, String>, fixed: &[&str]) -> Move
         }).push(w);
     }
     let declares = |w: &Word| code[..w.at].strip_suffix(' ').is_some_and(|b| b.ends_with(declared[w.text].as_str()) && !b[..b.len() - declared[w.text].len()].ends_with(|c: char| c.is_ascii_alphanumeric() || "_$".contains(c)));
-    let crosses = |all: &[&Word]| {
+    // From where to where a variable is needed, if that is across a pause. What is written several times, such as a `defer`,
+    // declares it several times.
+    let needed = |all: &[&Word]| {
         let starts: Vec<usize> = (0..all.len()).filter(|i| *i == 0 || declares(all[*i])).collect();
-        starts.iter().enumerate().any(|(k, first)| {
+        let ways = starts.iter().enumerate().map(|(k, first)| {
             let these = &all[*first..starts.get(k + 1).copied().unwrap_or(all.len())];
             let from = these[0].at;
             let mut to = these.last().unwrap().at;
@@ -441,25 +442,45 @@ fn moved(code: &str, declared: &HashMap<String, String>, fixed: &[&str]) -> Move
                     to = to.max(*end);
                 }
             }
-            places.iter().any(|p| from < p.0 && p.0 < to)
-        })
+            (from, to)
+        });
+        let ways: Vec<(usize, usize)> = ways.collect();
+        let crosses = ways.iter().any(|(from, to)| places.iter().any(|p| *from < p.0 && p.0 < *to));
+        crosses.then(|| (ways[0].0, ways.iter().map(|w| w.1).max().unwrap()))
     };
-    let saved: Vec<&str> = order.into_iter().filter(|n| !fixed.contains(n) && crosses(&uses[n])).collect();
+    // Variables of one type share a field when the one is not needed any more before the other is there.
+    let mut fields: Vec<(&str, &str, usize)> = vec![];
+    let mut saved: HashMap<&str, &str> = fixed.iter().map(|f| (*f, *f)).collect();
+    for name in order.into_iter().filter(|n| !fixed.contains(n)) {
+        let Some((from, to)) = needed(&uses[name]) else { continue };
+        let c = declared[name].as_str();
+        let field = match fields.iter_mut().find(|f| f.0 == c && f.2 < from) {
+            Some(free) => {
+                free.2 = to;
+                free.1
+            }
+            None => {
+                fields.push((c, name, to));
+                name
+            }
+        };
+        saved.insert(name, field);
+    }
     let mut out = String::new();
     let mut done = 0;
-    for w in words.iter().filter(|w| fixed.contains(&w.text) || saved.contains(&w.text)) {
+    for w in words.iter().filter(|w| saved.contains_key(w.text)) {
         let own = !fixed.contains(&w.text) && declares(w);
         out.push_str(&code[done..if own { w.at - declared[w.text].len() - 1 } else { w.at }]);
         done = w.end();
         if own && code[done..].starts_with(';') {
             continue;
         }
-        out.push_str(&format!("frame->{}", w.text));
+        out.push_str(&format!("frame->{}", saved[w.text]));
         if own && code[done..].starts_with(" = {") {
             out.push_str(&format!(" = ({}){{", declared[w.text]));
             done += 4;
         }
     }
     out.push_str(&code[done..]);
-    Moved { code: out, saved: saved.into_iter().map(String::from).collect(), places: places.iter().map(|p| p.1.into()).collect() }
+    Moved { code: out, saved: fields.into_iter().map(|f| (f.0, f.1)).collect(), places: places.iter().map(|p| p.1).collect() }
 }
