@@ -1091,6 +1091,6 @@ pub fn holds(v: &Value, like: &dyn Fn(&End) -> bool) -> bool {
         Value::Map(m) => m.entries.iter().flatten().any(|(_, v)| holds(v, like)),
         Value::Pool(vs) => vs.iter().flat_map(|s| &s.1).any(|v| holds(v, like)),
         Value::Unit | Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Str(_) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_)
-        | Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) => false,
+        | Value::Range(..) | Value::Ref(_) | Value::Two(_) | Value::Nothing | Value::Fn(_) => false,
     }
 }
