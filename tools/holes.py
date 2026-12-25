@@ -7,6 +7,9 @@ The interpreter stops with "internal error" when it meets a reference that the c
 program also watches itself: what is lent to be read is compared with a copy taken when it was bound, each linear value
 is counted in and out, and so is each `access fn` that was opened. A false assertion is therefore a hole in the checker.
 
+One in three gives a value away, mostly from the arms of an `if` or `match` that leaves the function. Each arm moves what
+it likes and ends the linear values in sight, or forgets to.
+
 Some loops run their items on every core. When one of them fails the function ends, and whatever is linear and open around
 it must be used up then too.
 
@@ -218,6 +221,8 @@ class Writer:
         self.r = random.Random(seed)
         self.count, self.lines, self.depth = 0, [], 1
         self.scopes, self.held, self.loops, self.fallible = [[]], [], 0, False
+        # What a deferred statement uses, and so nobody may give away.
+        self.later_used = set()
         # How often to ignore what is known to be refused.
         self.rash = self.r.choice([0.0, 0.01, 0.05])
 
@@ -259,15 +264,15 @@ class Writer:
         del self.held[held:]
         return left
 
-    def body(self, size):
-        """Statements. Says whether the last one leaves."""
+    def body(self, size, ends=True):
+        """Statements. Says whether the last one leaves. Without `ends` a value comes last, whose arms end what is linear."""
         for _ in range(size):
             kind = self.r.choices(list(STATEMENTS), [s[1] for s in STATEMENTS.values()])[0]
             if STATEMENTS[kind][0](self, size):
                 return True
         # Linear values end here, unless a `defer` does it.
         for v in list(self.scopes[-1]):
-            if v.ty == "tok" and v.owned and self.r.random() > self.rash:
+            if ends and v.ty == "tok" and v.owned and self.r.random() > self.rash:
                 self.put(f"end(move {v.name}, mut live)")
                 self.scopes[-1].remove(v)
         return False
@@ -435,6 +440,7 @@ class Writer:
         elif CHANGES.get(v.ty):
             text = self.r.choice(CHANGES[v.ty]).replace("{x}", v.name).replace("{{", "{").replace("}}", "}")
             self.put(f"{word} {{ {text} }}")
+            self.later_used.add(v.name)
 
     def match(self, size):
         mode = self.r.choice(["", "mut ", "move "])
@@ -474,14 +480,45 @@ class Writer:
         way = self.r.choices([w[0] for w in ways], [w[1] for w in ways])[0]
         # Everything linear in sight must be gone, so far as this leaves it.
         inner = self.scopes if way in ("return", "fail bad") else self.scopes[-1:]
-        if any(v.ty == "tok" and v.owned for s in inner for v in s) and self.r.random() > self.rash:
+        # The arms of a value do that themselves.
+        if not (way == "return" and self.gives) and any(v.ty == "tok" and v.owned for s in inner for v in s) and self.r.random() > self.rash:
             return
         if self.depth > 1:
             self.put(f"return {self.result()}" if way == "return" else way)
             return True
 
+    def arms(self, depth):
+        """A value that leaves the function, made in one of several arms, which do not meet again."""
+        kind = self.r.choice(["if", "if", "match", "match", "plain"]) if depth else "plain"
+        if kind == "if":
+            return f"if n % 2 == {self.r.randrange(2)} {{ {self.arms(depth - 1)} }} else {{ {self.arms(depth - 1)} }}"
+        saved = [list(s) for s in self.scopes]
+        of = self.pick("option[string]", owned=True) if kind == "match" else None
+        if of:
+            x = self.name("r")
+            for s in self.scopes:
+                if of in s:
+                    s.remove(of)
+            other = self.arms(depth - 1)
+            self.scopes[-1].append(Var(x, "string", False, True))
+            some = self.arms(depth - 1)
+            self.scopes = saved
+            return f"match move {of.name} {{ some({x}) => {{ {some} }}, none => {{ {other} }} }}"
+        # It leaves anyway, so it may move what is further out.
+        fit = [v for s in self.scopes for v in s if v.ty == self.gives and v.owned and (v.name not in self.later_used or self.r.random() < self.rash)]
+        gone = self.r.choice(fit) if fit and self.r.random() < 0.8 else None
+        ends = [f"end(move {v.name}, mut live)" for s in self.scopes for v in s if v.ty == "tok" and v.owned and v is not gone and self.r.random() > 4 * self.rash]
+        return "\n".join([*ends, gone.name if gone else self.r.choice(MAKERS[self.gives])])
+
     def result(self):
-        """What `go` lends, when it does."""
+        """What `go` gives, or lends, when it does."""
+        if self.gives:
+            if self.r.random() < 0.5:
+                x = self.name("x")
+                self.put(f"let {x} = new_tok(mut live)")
+                self.scopes[-1].append(Var(x, "tok", False, True))
+            value = self.arms(2)
+            return f"{{ {value} }}" if value.startswith("end(") else value
         if not self.lends:
             return ""
         near = [v.name for s in self.scopes for v in s if v.ty in ("string", "str") and (v in self.scopes[0] or v.roots or self.r.random() < self.rash)]
@@ -502,6 +539,7 @@ class Writer:
         self.put(f"let {was} = copy {y}")
         self.scopes[-1].append(Var(y, "str", False, False))
         self.held.append((v.name, False))
+        self.later_used.add(v.name)
         # Checked when the function ends, unless something leaves first.
         self.put(f"defer {{ assert {y} == {was} }}")
 
@@ -532,20 +570,23 @@ class Writer:
         self.fallible = self.r.random() < 0.6
         lenders = [p.name for p in params if not p.owned or self.r.random() < self.rash]
         self.lends = bool(lenders) and self.r.random() < 0.5
+        self.gives = self.r.choice(["string", "string", "vec[string]", "purse", "tok"]) if not self.lends and self.r.random() < 0.6 else None
         if self.r.random() < self.rash:
             lenders = lenders[:1]
         self.scopes = [params]
         self.scopes.append([])
-        start = f"fn go({', '.join(written + ['start: i64', 'live: mut i64', 'open: mut i64'])}){' -> str from ' + ', '.join(lenders) if self.lends else ''}{' fails bad' * self.fallible} needs {{ alloc, par }} {{"
+        start = f"fn go({', '.join(written + ['start: i64', 'live: mut i64', 'open: mut i64'])}){' -> str from ' + ', '.join(lenders) if self.lends else f' -> {self.gives}' if self.gives else ''}{' fails bad' * self.fallible} needs {{ alloc, par }} {{"
         self.put("var n = start")
-        if not self.body(self.r.randrange(5, 25)) and self.lends:
+        if not self.body(self.r.randrange(5, 25), not self.gives) and (self.lends or self.gives):
             self.put(self.result())
         call = f"go({', '.join(args + ['round', 'mut live', 'mut open'])})"
-        test = ["test \"go\" {", "    var live = 0", "    var open = 0", "    for round in 0..4 {"]
+        test = ["test \"go\" {", "    var live = 0", "    var open = 0", *["    var n = 0"] * bool(self.gives), "    for round in 0..4 {"]
         test += ["    " + m.replace("{n}", "{round}") for m in makes]
         if self.lends:
             changed = [f"            {self.r.choice(CHANGES[p.ty]).replace('{x}', a.split()[-1]).replace('{{', '{').replace('}}', '}').replace('{n}', '{round}')}" for p, a in zip(params, args) if p.name not in lenders]
             test += [f"        with got = {call}{' catch e { continue }' if self.fallible else ''} {{", "            let was = copy got", *changed, "            assert got == was", "        }"]
+        elif self.gives:
+            test += [f"        let got = {call}{' catch e { continue }' if self.fallible else ''}", f"        n = {READS[self.gives].replace('{x}', 'got')}", *["        end(move got, mut live)"] * (self.gives == "tok")]
         else:
             test += [f"        {call} catch _ {{ }}" if self.fallible else f"        {call}"]
         around = ""
