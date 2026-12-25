@@ -18,3 +18,14 @@ fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {
 }
 
 fn save(path: str, data: slice[u8]) fails fs_err needs { io.fs } { }
+
+fn sum_of(io: i64, _alloc: fn(i64)) -> i64 needs {} {
+    var sum = 0
+    each_below(io, fn[mut sum](x: i64) { sum += x })
+    sum
+}
+fn each_below(suspend: i64, f: mut fn(i64)) needs { f } { for i in 0..suspend { f(i) } }
+
+test "a parameter may be called like an effect that is not mentioned" {
+    assert sum_of(4, fn(_x: i64) {}) == 6
+}

@@ -376,6 +376,7 @@ What is already open is a permission in itself. Whoever is given a `file`, a `te
 - Every named function writes `needs { … }`, public or private, even when empty. A private clause is where a new effect shows up when the public callers already hold it.
 - A body's effects must be a subset of its declaration.
 - A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing. `s.get` stands for what the method does by itself. A function that it is given counts where it is given, whatever `s` is.
+- A name in `needs` or `fails` has one meaning. A function or type parameter that is called like an effect cannot stand there, and neither can a function and a type parameter of one name.
 - What is passed in may not pause, unless the function says `needs { await f }`. It then calls `await f(x)`, and its own callers write `await` only when what they pass can pause. `fails f` does the same for failure and `try`.
 - A method is named as its interface declares it: `needs { await s.get }` if `get` may pause, `needs { s.get }` if not.
 - Interface methods carry effect sets. An implementation may declare less, never more.
@@ -1459,6 +1460,8 @@ Each of these was accepted and is refused now.
 | A function that does more than its type says, given back by `return`, chosen by `if` or `match`, or named by a `let` with a type | The same | `E0503`, `E0122` |
 | A function in a `box`, handed on to a parameter whose type says less | The same | `E0503`, `E0122` |
 | A function given to a method of a type parameter, `draw(x, f)`, in a function that says `needs { s.draw }` or `fails s.draw` | The name of the method hid what `f` does | `E0502`, `E0122` |
+| A parameter called like an effect, such as `fn f(io: i64) needs { io.term }` or `fn f(io: fn(i64)) needs { io }` | The effect counted as what the parameter does, so callers of `f` did not see it | `E0502`, `E0118` |
+| `needs { s }`, where `s` is a type parameter and no method is named | It allowed every method of `s`, and callers did not see them | `E0501` |
 
 ### What each version holds
 

@@ -1,0 +1,4 @@
+// E0502 a number called `io` changes nothing about the effect
+import term
+fn times(io: i64) needs { io.term } { for _i in 0..io { term.print("x") } }
+fn main() needs {} { times(3) }

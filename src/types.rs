@@ -225,8 +225,10 @@ pub struct Sig {
 impl Sig {
     /// Whether `need` stands for what something does that this is given: a function `f`, or the method `t.get` of a type.
     pub fn given(&self, need: &str) -> bool {
-        let first = passed(need).split('.').next().unwrap();
-        self.params.iter().any(|p| p.0 == first) || self.generics.iter().any(|g| g.name.text == first)
+        match passed(need).split_once('.') {
+            None => self.params.iter().any(|(name, _, ty)| name == passed(need) && matches!(ty, Ty::Fn(_))),
+            Some((of, _)) => self.generics.iter().any(|g| g.name.text == of),
+        }
     }
 
     /// The effects this needs whatever it is given.
@@ -635,7 +637,7 @@ impl World {
                     diags.push(Diag::new("E0201", t.at, "a function type may not return a reference".into()));
                 }
                 let fails = f.fails.iter().map(|p| self.ty(&path_type(p), generics, diags)).collect();
-                let needs = f.needs.as_ref().map(|ps| ps.iter().filter_map(|p| self.effect(p, &[], diags)).collect());
+                let needs = f.needs.as_ref().map(|ps| ps.iter().filter_map(|p| self.effect(p, false, diags)).collect());
                 Ty::Fn(Rc::new(FnTy { pointer: f.pointer, mode: f.mode, params, ret, fails, needs }))
             }
             TypeKind::Path(parts, args) => {
@@ -685,10 +687,10 @@ impl World {
         }
     }
 
-    /// An effect, or the name of something whose effects are meant: a parameter `f` or a method `s.get`.
-    fn effect(&self, e: &Effect, callable: &[&str], diags: &mut Vec<Diag>) -> Option<String> {
+    /// An effect, or the name of something whose effects are meant, which is `given`.
+    fn effect(&self, e: &Effect, given: bool, diags: &mut Vec<Diag>) -> Option<String> {
         let (p, name) = (&e.path, e.path.text());
-        if callable.contains(&p.parts[0].as_str()) {
+        if given {
             return Some(if e.wait { format!("{WAITS}{name}") } else { name });
         }
         if e.wait {
@@ -721,7 +723,23 @@ impl World {
         for (i, p) in h.params.iter().enumerate().filter(|(i, p)| h.params[..*i].iter().any(|q| q.name.text == p.name.text)) {
             diags.push(Diag::new("E0102", p.name.at, format!("parameter {} is also called `{}`", i + 1, p.name.text)));
         }
-        let callable: Vec<&str> = h.params.iter().filter(|p| matches!(p.ty.kind, TypeKind::Fn(_))).map(|p| &p.name).chain(h.generics.iter().map(|g| &g.name)).map(|n| n.text.as_str()).collect();
+        let function = |n: &str| h.params.iter().any(|p| p.name.text == n && matches!(p.ty.kind, TypeKind::Fn(_)));
+        let generic = |n: &str| h.generics.iter().any(|g| g.name.text == n);
+        // A function `f` or a method `s.get`, whose failures and effects are meant.
+        let given = |p: &Path| match p.parts.as_slice() {
+            [f] => function(f),
+            [t, _] => generic(t),
+            _ => false,
+        };
+        for (p, effect) in h.needs.iter().map(|e| (&e.path, true)).chain(h.fails.iter().map(|p| (p, false))) {
+            let n = p.parts[0].as_str();
+            let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e.0))];
+            if meanings.iter().filter(|m| **m).count() > 1 {
+                let mut d = Diag::new("E0118", p.at, format!("`{n}` has two meanings here"));
+                d.hint("give the parameter another name");
+                diags.push(d);
+            }
+        }
         let ret = h.ret.as_ref().map_or_else(unit, |r| read(self, &r.ty, &h.generics, diags));
         let lends = h.ret.as_ref().filter(|r| r.mutable || r.optional || !r.from.is_empty()).map(|r| (r.mutable, r.optional));
         if matches!(&ret, Ty::Fn(f) if !f.pointer) {
@@ -752,9 +770,9 @@ impl World {
                 Some(_) => {}
             }
         }
-        let (like, named): (Vec<&Path>, Vec<&Path>) = h.fails.iter().partition(|p| callable.contains(&p.parts[0].as_str()));
+        let (like, named): (Vec<&Path>, Vec<&Path>) = h.fails.iter().partition(|p| given(p));
         let fails: Vec<Ty> = named.iter().map(|p| self.ty(&path_type(p), &h.generics, diags)).collect();
-        for (ty, p) in fails.iter().zip(&named).filter(|(ty, _)| self.class(ty) >= Class::Linear) {
+        for (ty, p) in fails.iter().zip(&named).filter(|(ty, _)| self.class_in(ty, &h.generics) >= Class::Linear) {
             diags.push(Diag::new("E0401", p.at, format!("`{ty}` cannot be an error, because an error may be dropped")));
         }
         Sig {
@@ -767,7 +785,7 @@ impl World {
             from: from.into_iter().map(|n| n.text).collect(),
             fails,
             fails_like: like.iter().map(|p| p.text()).collect(),
-            needs: h.needs.iter().filter_map(|p| self.effect(p, &callable, diags)).collect(),
+            needs: h.needs.iter().filter_map(|p| self.effect(p, given(&p.path), diags)).collect(),
         }
     }
 }

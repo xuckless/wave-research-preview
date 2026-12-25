@@ -5,3 +5,12 @@ type row[k, v] = struct { pub key: k, value: v }
 type spot = copy struct { x: f64, y: f64 } derives show
 type key = id
 type held = linear struct { source: file, by: option[key] }
+
+fn given_up[e](x: move e) fails e needs {} { fail x }
+fn tried_with[e](f: fn(i64) fails e) fails e needs { f } { try f(1) }
+
+test "a type parameter can be what fails" {
+    assert catch given_up("text") == err("text")
+    assert catch given_up(7) == err(7)
+    assert catch tried_with[string](fn(x: i64) { if x == 1 { fail "one" } }) == err("one")
+}

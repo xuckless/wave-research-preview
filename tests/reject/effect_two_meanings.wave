@@ -1,0 +1,8 @@
+// E0118 `io` is what the parameter does and also an effect, and callers would see only the first
+import term
+fn quiet(x: i64) needs {} { _ = x }
+fn run(io: fn(i64)) needs { io } {
+    io(1)
+    term.print("x")
+}
+fn main() needs {} { run(quiet) }
