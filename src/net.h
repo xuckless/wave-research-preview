@@ -56,7 +56,7 @@ static uint8_t *wave_string_room(string *s, int64_t more) {
   int64_t cap = s->len + more + 1;
   if (cap > s->cap) {
     if (cap < 2 * s->cap) cap = 2 * s->cap;
-    s->data = s->cap ? wave_check(realloc(s->data, (size_t)cap)) : wave_alloc(cap, 1);
+    s->data = s->cap ? wave_resize(s->data, s->cap, cap, 1) : wave_alloc(cap, 1);
     s->cap = cap;
   }
   return s->data + s->len;
@@ -207,17 +207,19 @@ static bool wave_try_all(wave_tasks *x) {
 
 /// What was on its way there is lost, as a system may lose it.
 static void wave_cut(struct wave_socket *s) { if (s->state == OPEN_END || s->state == ENDS) s->state = CUT, s->len = 0; }
+static void wave_unread_drop(struct wave_socket *s) { if (s->unread) wave_free(s->unread, ROOM, 1); }
 static void wave_hang_up(wave_loop *l, int i) {
   struct wave_socket *all = l->sockets.data, *s = &all[i];
   if (s->state == LISTENS) {
     int *at = &l->listeners;
     while (*at != i) at = &all[*at].next;
     *at = s->next;
-    for (int c = s->first; s->waiting--; c = all[c].next) all[c].state = CLOSED, wave_cut(&all[all[c].other]), wave_free(all[c].unread);
+    for (int c = s->first; s->waiting--; c = all[c].next) all[c].state = CLOSED, wave_cut(&all[all[c].other]), wave_unread_drop(&all[c]);
   } else if (s->len) wave_cut(&all[s->other]);
   s->state = CLOSED;
-  wave_free(s->unread);
+  wave_unread_drop(s);
 }
+static void wave_loop_close(wave_loop *l) { if (l->sockets.cap) wave_free(l->sockets.data, l->sockets.cap, sizeof *l->sockets.data); }
 
 // ---- how an operation begins
 

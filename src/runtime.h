@@ -109,11 +109,7 @@ COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the s
 
 // ---- memory
 
-#ifdef WAVE_IO
-static _Atomic int64_t wave_live; // helper threads allocate too
-#else
-static int64_t wave_live;
-#endif
+#include "alloc.h"
 
 static void *wave_check(void *p) {
   if (UNLIKELY(!p)) wave_trap(0, "out of memory");
@@ -124,21 +120,22 @@ static size_t wave_bytes(int64_t count, size_t size) {
   if (UNLIKELY(__builtin_mul_overflow(count, size, &bytes))) wave_trap(0, "out of memory");
   return bytes;
 }
-static void *wave_alloc(int64_t count, size_t size) {
-#ifdef WAVE_CHECKED
-  wave_live++;
-#endif
-  return wave_check(malloc(wave_bytes(count, size)));
+__attribute__((noinline)) static void *wave_alloc_any(size_t bytes) { return wave_check(wave_get(bytes)); }
+__attribute__((noinline)) static void wave_free_any(void *p, size_t bytes) { wave_put_back(p, bytes); }
+/// Neither number is ever zero. Where Clang knows the size it knows the class too, and little is left to do in place.
+static INLINE inline void *wave_alloc(int64_t count, size_t size) {
+  size_t bytes = wave_bytes(count, size);
+  return __builtin_constant_p(bytes) ? wave_check(wave_get(bytes)) : wave_alloc_any(bytes);
 }
-static void wave_free(void *p) {
-#ifdef WAVE_CHECKED
-  if (p) wave_live--;
-#endif
-  free(p);
+/// `count` times `size` is what it was for `wave_alloc`, where it had room.
+static INLINE inline void wave_free(void *p, int64_t count, size_t size) {
+  size_t bytes = (size_t)count * size;
+  if (__builtin_constant_p(bytes)) wave_put_back(p, bytes); else wave_free_any(p, bytes);
 }
+static void *wave_resize(void *p, int64_t old, int64_t count, size_t size) { return wave_check(wave_get_more(p, (size_t)old * size, wave_bytes(count, size))); }
 /// Moves a list to where `cap` elements have room.
 static void wave_move(wave_list *v, int64_t cap, size_t size) {
-  void *data = v->cap ? wave_check(realloc(v->data, wave_bytes(cap, size))) : wave_alloc(cap, size);
+  void *data = v->cap ? wave_resize(v->data, v->cap, cap, size) : wave_alloc(cap, size);
   if (!v->cap && v->len) memcpy(data, v->data, (size_t)v->len * size);
   v->data = data;
   v->cap = cap;
@@ -161,31 +158,31 @@ static void wave_nothing(void *p) { (void)p; }
 /// Boxes of a type that holds itself are dropped where they are found, up to NEAR of them inside each other. Deeper ones
 /// wait here, so that a long chain is freed by a loop.
 enum { NEAR = 16 };
-typedef struct { void *p; void (*drop)(void *); } wave_dropped;
+typedef struct { void *p; void (*drop)(void *); size_t size; } wave_dropped;
 static struct { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
 
-__attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *)) {
+__attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *), size_t size) {
   if (wave_drops.len == wave_drops.cap) {
     wave_drops.cap = wave_drops.cap ? wave_drops.cap * 2 : 16;
     wave_drops.data = wave_check(realloc(wave_drops.data, wave_bytes(wave_drops.cap, sizeof(wave_dropped))));
   }
-  wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop};
+  wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop, size};
 }
 /// `used`, or Clang makes a copy of it for each `drop`, and `wave facts` could not tell how deep they go.
-__attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(void *)) {
+__attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(void *), size_t size) {
   if (!p) return;
-  if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop);
+  if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop, size);
   wave_drops.depth++;
 #ifdef WAVE_CHECKED
   if (wave_drops.depth > NEAR) wave_trap(0, "a mistake in `wave`: boxes are dropped too deep");
 #endif
   drop(p);
-  wave_free(p);
+  wave_put_back(p, size);
   // Only the outermost one looks for those that wait, and dropping one of them may bring more.
   while (UNLIKELY(wave_drops.len > 0) && wave_drops.depth == 1) {
     wave_dropped next = wave_drops.data[--wave_drops.len];
     next.drop(next.p);
-    wave_free(next.p);
+    wave_free(next.p, 1, next.size);
   }
   wave_drops.depth--;
 }
@@ -443,7 +440,7 @@ static inline int str_order(str a, str b) {
 __attribute__((noinline)) static void string_grow(string *s, int64_t more) {
   int64_t cap = s->cap ? s->cap : 16;
   while (cap <= s->len + more) cap *= 2;
-  uint8_t *data = s->cap ? wave_check(realloc(s->data, (size_t)cap)) : wave_alloc(cap, 1);
+  uint8_t *data = s->cap ? wave_resize(s->data, s->cap, cap, 1) : wave_alloc(cap, 1);
   if (!s->cap) memcpy(data, s->data, (size_t)s->len);
   s->data = data;
   s->cap = cap;
@@ -477,12 +474,13 @@ static inline void string_push(string *s, str more) { string_add(s, more.data, m
 static string string_copy(str s) {
   string out = string_empty;
   if (!s.len) return out;
-  string_grow(&out, s.len);
+  out.cap = (int64_t)wave_rounded((size_t)s.len + 1);
+  out.data = wave_alloc(out.cap, 1);
   copy_bytes(out.data, s.data, s.len);
   out.data[out.len = s.len] = 0;
   return out;
 }
-static inline void string_drop(string *s) { if (s->cap) wave_free(s->data); }
+static inline void string_drop(string *s) { if (s->cap) wave_free(s->data, s->cap, 1); }
 static void string_c(string *s, const char *text) { string_add(s, text, (int64_t)strlen(text)); }
 
 static bool wave_is_utf8(const uint8_t *s, int64_t n) {
@@ -875,7 +873,7 @@ static inline uint64_t hash_text(uint64_t h, str s) {
       waits[count] = from, levels[count++] = level, from = end, len = more; \
     } \
     for (; count; from = waits[count]) count--, merge_##NAME(v + waits[count], from - waits[count], n - waits[count], room, f, depth); \
-    wave_free(room); \
+    wave_free(room, n, sizeof(T)); \
   }
 
 /// Whole numbers in their own order, by eight bits at a time from the lowest. Bits that all have in common cost nothing.
@@ -900,7 +898,7 @@ static inline uint64_t hash_text(uint64_t h, str s) {
       T *swap = from; from = to; to = swap; \
     } \
     if (from != v) memcpy(v, from, (size_t)n * sizeof(T)); \
-    wave_free(counts), wave_free(room); \
+    wave_free(counts, sizeof(T), sizeof *counts), wave_free(room, n, sizeof(T)); \
   }
 
 // ---- pools
@@ -997,7 +995,7 @@ typedef struct { uint32_t hash, entry; } wave_place;
     M##_entry *data = wave_alloc(cap, sizeof(M##_entry)); \
     int64_t n = 0; \
     for (int64_t i = 0; i < m->len; i++) if (m->data[i].live) data[n++] = m->data[i]; \
-    if (m->cap) wave_free(m->data), wave_free(m->places); \
+    if (m->cap) wave_free(m->data, m->cap, sizeof(M##_entry)), wave_free(m->places, 2 * m->cap, sizeof(wave_place)); \
     m->mask = 2 * cap - 1; \
     m->places = wave_alloc(2 * cap, sizeof(wave_place)); \
     memset(m->places, 0, (size_t)(2 * cap) * sizeof(wave_place)); \
@@ -1177,7 +1175,7 @@ static void wave_forget_files(void) {
     wave_files = f->next;
     string_drop(&f->path);
     string_drop(&f->bytes);
-    wave_free(f);
+    wave_free(f, 1, sizeof *f);
   }
 }
 #else

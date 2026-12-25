@@ -54,7 +54,7 @@ static void note(task *t, int id, const char *what) {
 }
 /// Items are blocks of memory, so that one which is lost or freed twice is seen.
 static int *item_new(int value) { int *p = wave_alloc(1, sizeof *p); return *p = value, p; }
-static void item_drop(void *p) { printf("~%d ", **(int **)p); wave_free(*(int **)p); }
+static void item_drop(void *p) { printf("~%d ", **(int **)p); wave_free(*(int **)p, 1, sizeof(int)); }
 
 static wave_at place(const node *s) { return (wave_at)s->id << 32 | 1; }
 
@@ -65,7 +65,7 @@ static void note_taken(task *t, const node *s, int *item) {
   char text[24];
   snprintf(text, sizeof text, "<%d", *item);
   note(t, s->id, text);
-  wave_free(item);
+  wave_free(item, 1, sizeof *item);
 }
 /// A task whose frame begins as zero.
 static void *spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) {
