@@ -144,6 +144,19 @@ fn busy(time: i64) needs { io.clock } {
     while clock.now() - start < time { }
 }
 
+// Each thread drops what lies boxes deep, and has room of its own for those that wait.
+type chain = struct { value: i64, next: option[box[chain]] }
+fn boxes(n: i64) needs { par, suspend, alloc, io.clock, io.term } {
+    let sum = atomic.new(0)
+    await par for _i in 0..n {
+        var c = chain(value: 0, next: none)
+        for j in 1..100 { c = chain(value: j, next: some(box (move c))) }
+        await clock.sleep(ms(1))
+        _ = add(sum, c.value)
+    }
+    term.print("boxes {load(sum)}")
+}
+
 fn one_traps(n: i64) needs { par, suspend, alloc, io.clock } {
     await par for i in 0..n {
         await clock.sleep(ms(if i == 3 { 20 } else { 1_000_000 }))
@@ -162,6 +175,7 @@ fn main(args: vec[string]) needs { par, suspend, alloc, io } {
             await fails_alone(40)
             await waits_for_caller(100, true)
             await called_off(40)
+            await boxes(80)
         },
     }
 }

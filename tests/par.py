@@ -26,14 +26,14 @@ SANITIZERS = {"address,undefined": ["-fsanitize=address,undefined", "-DWAVE_CHEC
 # With the last two the system soon has no room for another stack. The program takes the first one itself.
 STACKS = {"no helper": 1, "two helpers": 3}
 CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys(STACKS, SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+ONLY = {**dict.fromkeys(["run/par_for", "tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS]), "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
     "run/par_for": ([], "0 256000\n10 17\n14984\nodd 201\n", ""),
     "tasks/par": ([], "1124750\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
-    "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\n", ""),
+    "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
     # Which tasks are where depends on the machine, so only the start is compared.
     "tasks/par_across stuck": (["stuck"], "", "trap: deadlock: no task can go on, and nothing is left that could wake one"),
     "tasks/par_across trap": (["trap"], "", "trap: 7 / 0 divides by zero\n"),
@@ -143,6 +143,7 @@ MISTAKES = [
     ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
+    ("a thread with tasks keeps the room for boxes that wait", "  wave_tasks_close(&g->x);\n  wave_thread_over();", "  wave_tasks_close(&g->x);\n  wave_line_over();", "address,undefined", "tasks/par_across"),
     ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
     ("channels have no lock", "  for (int tries = 0; atomic_exchange_explicit(l, 1, memory_order_acquire); tries++) {", "  for (int tries = 0; false; tries++) {", "address,undefined", "tasks/par_across"),
     ("a thread sleeps without another look at its inbox", "  bool more = atomic_load(&x->inbox);", "  bool more = false;", "address,undefined", "tasks/par_across"),
