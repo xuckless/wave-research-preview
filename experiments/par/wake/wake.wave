@@ -1,0 +1,26 @@
+// Two items hand a number to and fro. Says what one way takes. See linux.c for the numbers.
+import channel
+import clock
+import term
+
+fn give(tx: sender[i64], x: i64) needs { suspend } {
+    with slot = await reserve(tx) catch _ { return } { put(move slot, x) }
+}
+fn main() needs { par, suspend, alloc, io } {
+    let rounds = 100_000
+    let channel(at, ar) = channel.new[i64](1)
+    let channel(bt, br) = channel.new[i64](1)
+    let start = clock.now()
+    await par for i in 0..2 {
+        for r in 0..rounds {
+            if i == 0 {
+                await give(at, r)
+                _ = await recv(br)
+            } else {
+                _ = await recv(ar)
+                await give(bt, r)
+            }
+        }
+    }
+    term.print("{(clock.now() - start) / (2 * rounds)} ns for one wake")
+}
