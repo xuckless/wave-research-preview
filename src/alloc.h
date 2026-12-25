@@ -141,6 +141,15 @@ static pthread_once_t wave_shelves_once = PTHREAD_ONCE_INIT;
 /// A shelf has room for two of them.
 static inline uint32_t wave_handful(int c) { return 4096 / wave_class_size(c); }
 
+static inline void *wave_shelf_take(wave_shelf *mine) {
+  wave_block *b = mine->free;
+  if (b) mine->free = b->next, mine->room++;
+  return b;
+}
+static inline void wave_shelf_put(wave_shelf *mine, void *p) {
+  wave_block *b = p;
+  b->next = mine->free, mine->free = b, mine->room--;
+}
 /// Gives a handful back, or all there is.
 static void wave_shelf_clear(wave_shelf *mine, int c, bool all) {
   uint32_t size = wave_class_size(c), most = all ? UINT32_MAX : wave_handful(c);
@@ -164,16 +173,19 @@ static void wave_shelves_end(void *all) {
 static void wave_shelves_first(void) { if (pthread_key_create(&wave_shelves_key, wave_shelves_end)) wave_trap(0, "out of memory"); }
 static void wave_shelves_begin(void) {
   pthread_once(&wave_shelves_once, wave_shelves_first);
-  wave_shelves *all = malloc(sizeof *all);
-  if (!all || pthread_setspecific(wave_shelves_key, all)) wave_trap(0, "out of memory");
-  for (int c = 0; c < CLASSES; c++) all->of[c] = (wave_shelf){.room = 2 * wave_handful(c)};
-  wave_mine = all;
+  // When a thread ends, macOS may take `wave_mine` before the shelves.
+  wave_mine = pthread_getspecific(wave_shelves_key);
+  if (wave_mine) return;
+  wave_mine = malloc(sizeof *wave_mine);
+  if (!wave_mine || pthread_setspecific(wave_shelves_key, wave_mine)) wave_trap(0, "out of memory");
+  for (int c = 0; c < CLASSES; c++) wave_mine->of[c] = (wave_shelf){.room = 2 * wave_handful(c)};
 }
 
-/// Takes a block, and a handful for the shelf, which is empty.
+/// Takes a block, and a handful for the shelf, unless it is not empty after all.
 __attribute__((noinline)) static void *wave_shelf_fill(int c) {
   if (wave_mine == &wave_no_shelves) wave_shelves_begin();
   wave_shelf *mine = &wave_mine->of[c];
+  if (mine->free) return wave_shelf_take(mine);
   uint32_t size = wave_class_size(c), want = wave_handful(c) + 1, got = 0;
   wave_block *first = NULL, **end = &first;
   pthread_mutex_lock(&wave_slabs.lock);
@@ -198,8 +210,7 @@ __attribute__((noinline)) static void wave_shelf_full(void *p, int c) {
   if (wave_mine == &wave_no_shelves) wave_shelves_begin();
   wave_shelf *mine = &wave_mine->of[c];
   if (!mine->room) wave_shelf_clear(mine, c, false);
-  wave_block *b = p;
-  b->next = mine->free, mine->free = b, mine->room--;
+  wave_shelf_put(mine, p);
 }
 
 // ---- blocks
@@ -209,18 +220,14 @@ static INLINE inline void *wave_get(size_t bytes) {
   if (UNLIKELY(bytes > SMALL)) return malloc(bytes);
   int c = wave_class(bytes);
   wave_shelf *mine = &wave_mine->of[c];
-  wave_block *b = mine->free;
-  if (UNLIKELY(!b)) return wave_shelf_fill(c);
-  mine->free = b->next, mine->room++;
-  return b;
+  return UNLIKELY(!mine->free) ? wave_shelf_fill(c) : wave_shelf_take(mine);
 }
 static INLINE inline void wave_put_back(void *p, size_t bytes) {
   if (UNLIKELY(bytes > SMALL)) return free(p);
   int c = wave_class(bytes);
   wave_shelf *mine = &wave_mine->of[c];
   if (UNLIKELY(!mine->room)) return wave_shelf_full(p, c);
-  wave_block *b = p;
-  b->next = mine->free, mine->free = b, mine->room--;
+  wave_shelf_put(mine, p);
 }
 static void *wave_get_more(void *p, size_t old, size_t bytes) {
   if (old > SMALL && bytes > SMALL) return realloc(p, bytes);

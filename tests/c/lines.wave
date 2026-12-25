@@ -1,0 +1,25 @@
+// Memory of C beside our own: `term.read_line` has a line from C, `strdup` gives a text that only C may free, and what C is
+// lent stays ours.
+import term
+
+type text = extern struct {}
+
+extern "c" fn strdup(s: cstr) -> cptr[text] needs { ffi }
+extern "c" fn strlen(s: cptr[text]) -> c_ulong needs { ffi }
+extern "c" fn free(p: cptr[text]) needs { ffi }
+
+fn main() needs { ffi, alloc, io.term } {
+    var lines = vec.new[string]()
+    while true {
+        match move term.read_line() {
+            some(line) => push(mut lines, move line),
+            none => { break },
+        }
+    }
+    for line in lines {
+        let theirs = strdup(line)
+        term.print("{line}: {strlen(theirs)}")
+        free(theirs)
+    }
+    drain(move lines, fn(line: move string) { _ = len(line) })
+}

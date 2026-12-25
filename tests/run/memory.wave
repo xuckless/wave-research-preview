@@ -1,0 +1,143 @@
+// Everything that takes memory, in the sizes around those that the allocator tells apart, made and freed in many orders.
+import term
+
+type tree = enum { leaf, branch(box[tree], box[tree]) }
+type chain = enum { link(i64, box[chain]), end }
+type key = struct { a: i64, b: string } derives eq, hash
+type wide = struct { at: array[i64, 21], name: string }
+
+interface shape {
+    fn area(s: self) -> i64 needs {}
+    fn eaten(s: move self) -> i64 needs {}
+}
+type square = struct { side: i64 }
+type sign = struct { text: string, side: i64, more: array[i64, 9] }
+impl shape for square {
+    fn area(s: square) -> i64 needs {} { s.side * s.side }
+    fn eaten(s: move square) -> i64 needs {} { s.side }
+}
+impl shape for sign {
+    fn area(s: sign) -> i64 needs {} { s.side + len(s.text) + s.more[8] }
+    fn eaten(s: move sign) -> i64 needs {} { len(s.text) }
+}
+
+fn grow(depth: i64) -> tree needs { alloc } {
+    if depth == 0 { leaf } else { branch(box(grow(depth - 1)), box(grow(depth - 1))) }
+}
+fn nodes(t: tree) -> i64 needs {} {
+    match t {
+        leaf => 1,
+        branch(a, b) => 1 + nodes(a) + nodes(b),
+    }
+}
+// Taken apart, a box is freed where it is opened.
+fn felled(t: move tree) -> i64 needs {} {
+    match move t {
+        leaf => 1,
+        branch(a, b) => 1 + felled(move a) + felled(move b),
+    }
+}
+fn chained(n: i64) -> chain needs { alloc } {
+    var c: chain = end
+    for i in 0..n { c = link(i, box(move c)) }
+    move c
+}
+fn first(c: chain) -> i64 needs {} {
+    match c {
+        link(n, _) => n,
+        end => -1,
+    }
+}
+
+fn letters(n: i64) -> string needs { alloc } {
+    var s = ""
+    for i in 0..n { append(mut s, "abcdefghijklmnopqrstuvwxyz"[i % 26..i % 26 + 1]) }
+    move s
+}
+fn digest(s: str) -> i64 needs {} {
+    var h = 7
+    for b in bytes(s) { h = (h * 31 + i64(b)) % 1_000_003 }
+    h
+}
+
+// Texts of every length up to a few classes, and around the largest one. Each is copied, grown by one, and freed in
+// another order than it was made in.
+fn texts() -> i64 needs { alloc } {
+    var list = vec.new[string]()
+    for n in 0..140 { push(mut list, letters(n)) }
+    for n in 1000..1040 { push(mut list, letters(n)) }
+    var sum = 0
+    for round in 0..3 {
+        for i in 0..len(list) {
+            let one = replace(mut list[(i * 7 + round) % len(list)], "")
+            var longer = copy one
+            append(mut longer, "!")
+            sum = (sum * 3 + digest(one) + digest(longer) + len(repeat(one, round))) % 1_000_003
+            list[(i * 7 + round) % len(list)] = move longer
+        }
+    }
+    sum
+}
+
+fn lists() -> i64 needs { alloc } {
+    var sum = 0
+    for n in 0..70 {
+        var small = vec.new[u8]()
+        var middle = vec.new[key]()
+        var large = vec.new[wide]()
+        for i in 0..n {
+            push(mut small, u8(i))
+            push(mut middle, key(a: i * 7 % 10, b: letters(i % 20)))
+            push(mut large, wide(at: array.filled(i), name: letters(i)))
+        }
+        sort_by(mut middle, fn(x: key, y: key) { x.a < y.a })
+        for x in small { sum += i64(x) }
+        for i in 0..len(middle) { sum += i * middle[i].a + len(middle[i].b) }
+        for x in large { sum += x.at[20] + len(x.name) }
+        var kept = buf.new[string](n)
+        for i in 0..n / 2 { push(mut kept, letters(i)) }
+        let other = copy kept
+        drain(move kept, fn(s: move string) { _ = len(s) })
+        sum += len(other)
+        let shared = blob.new(small)
+        let again = copy shared
+        sum += len(again)
+    }
+    sum
+}
+
+fn tables() -> i64 needs { alloc } {
+    var m = map.new[string, string]()
+    var p = pool.new[string]()
+    var handles = vec.new[handle[string]]()
+    for i in 0..300 {
+        insert(mut m, letters(i % 50 + 1), letters(i % 90))
+        if i % 3 == 0 { _ = remove(mut m, letters(i % 40 + 1)) }
+        push(mut handles, add(mut p, letters(i % 33)))
+        if i % 2 == 1 { _ = remove(mut p, handles[i / 2]) }
+    }
+    let same = copy m
+    var sum = len(m) * 1000 + len(p)
+    for k, v in same { sum += len(k) * len(v) }
+    drain(move p, fn(s: move string) { _ = len(s) })
+    sum
+}
+
+fn shapes() -> i64 needs { alloc } {
+    var list = vec.new[dyn[shape]]()
+    for i in 0..40 {
+        push(mut list, dyn[shape](square(side: i)))
+        push(mut list, dyn[shape](sign(text: letters(i), side: i, more: array.filled(2))))
+    }
+    let more = copy list
+    var sum = 0
+    for s in more { sum += area(s) }
+    drain(move list, fn(s: move dyn[shape]) { _ = eaten(move s) })
+    sum
+}
+
+fn main() needs { alloc, io.term } {
+    let t = grow(12)
+    term.print("{nodes(t)} {felled(copy t)} {first(chained(100_000))}")
+    term.print("{texts()} {lists()} {tables()} {shapes()}")
+}
