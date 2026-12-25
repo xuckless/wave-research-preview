@@ -280,7 +280,7 @@ class Parser:
             else: return e
     def item_arg(self): 
         # a function type has a "(" of types after `fn`, a closure in brackets is never legal
-        return self.type() if self.at("fnptr", "fn", "mut", "move") else self.expr()
+        return self.type() if self.at("fnptr", "fn", "mut", "move") or self.at("box") and self.t[self.i + 1][1] == "[" else self.expr()
     def arg(self):
         n = None
         if self.cur[0] == "name" and self.t[self.i + 1][1] == ":": n = self.name(); self.eat(":")

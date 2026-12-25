@@ -565,7 +565,8 @@ impl Parser<'_> {
                 ExprKind::Field(Box::new(e), self.name()?)
             } else if self.opt("[") {
                 let items = self.list("]", |p| {
-                    let is_type = p.one_of(&["fn", "fnptr", "mut", "move"]);
+                    // `box [i]` is no index and no key, so `box[` starts a type here.
+                    let is_type = p.one_of(&["fn", "fnptr", "mut", "move"]) || p.is("box") && p.next_is("[");
                     Ok(if is_type { Bracket::Type(p.ty()?) } else { Bracket::Expr(p.expr()?) })
                 })?;
                 ExprKind::Index(Box::new(e), items)

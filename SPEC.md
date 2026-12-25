@@ -1229,7 +1229,7 @@ sum      = term { ( "+" | "-" | "+%" | "-%" | "|" | "^" ) term }
 term     = unary { ( "*" | "/" | "%" | "*%" | "&" | "<<" | ">>" ) unary }
 unary    = ( "-" | "~" | "try" | "await" | "box" | "copy" | "move" | "catch" ) unary | postfix
 postfix  = primary { "." name | "[" item_arg { "," item_arg } "]" | "(" [ arg { "," arg } ] ")" }
-item_arg = expr | type                       (* a function type starts with fn or fnptr *)
+item_arg = expr | type                       (* a type if it starts with fn, fnptr or box[ *)
 arg      = [ name ":" ] [ "mut" ] expr
 primary  = literal | name | "?" | "(" expr ")" | block
          | "if" expr block [ "else" ( block | if ) ]

@@ -203,3 +203,11 @@ fn also_kept[t: any + show](x: move t) -> t needs {} { x }
 test "bounds in both orders" {
     assert "{kept(1)} {also_kept(true)}" == "1 true"
 }
+
+test "a `box` as a written type argument" {
+    var v = vec.new[box[i64]]()
+    push(mut v, box(7))
+    let deep = vec.new[option[box[box[i64]]]]()
+    let calls = vec.new[box[fnptr(i64) -> i64 needs {}]]()
+    assert v[0] == 7 and len(deep) + len(calls) == 0
+}

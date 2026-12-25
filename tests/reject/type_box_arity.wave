@@ -1,0 +1,2 @@
+// E0103 a written `box` takes one type
+fn f() needs { alloc } { let _v = vec.new[box[i64, i64]]() }
