@@ -1,0 +1,195 @@
+// `append(mut s, "…{x}…")` writes its pieces into `s` where nothing can tell. A function called `made_…` needs a text of its
+// own for that, and no other function here may make one; tests/programs.rs looks at the C.
+import term
+
+type page = struct { title: string, body: string, lines: vec[string], n: i64 }
+type point = copy struct { x: i64, at: array[i64, 3] } derives show, eq
+type mark = enum { none_yet, at(i64, string), inside(box[mark]) } derives show, eq
+type wrong = enum { odd(i64) } derives show, eq
+
+fn checked(n: i64) -> i64 fails wrong needs {} { if n % 2 == 1 { fail odd(n) }
+    n }
+fn change(s: mut string) -> i64 needs { alloc } {
+    append(mut s, "!")
+    len(s)
+}
+fn bump(n: mut i64) -> i64 needs {} { n += 1
+    n }
+fn moved(p: mut point) -> i64 needs {} { p.at[0] += 1
+    p.at[0] }
+fn eaten(s: move string) -> i64 needs {} { len(s) }
+fn cleared(v: mut vec[string]) -> i64 needs {} { clear(mut v)
+    0 }
+fn head(s: str) -> str from s needs {} { s[0..1] }
+
+// ---- every kind of value, into every kind of place
+
+fn numbers(s: mut string, n: i64, x: f64, b: bool, u: u64) needs { alloc } { append(mut s, "{n} {x} {b} {u} {u8(n)};") }
+
+fn values(s: mut string, p: point, m: mark, v: vec[string], o: option[string]) needs { alloc } { append(mut s, "{p}{m}{v}{o}") }
+
+fn views(s: mut string, a: str, b: string) needs { alloc } { append(mut s, "{a}{b[1..2]}{head(b)}{b}") }
+
+fn nothing(s: mut string, a: str) needs { alloc } { append(mut s, "{a}{a}") }
+
+fn into_places(p: mut page, k: i64) needs { alloc } {
+    append(mut p.body, "{k}{p.n}{len(p.title)}{len(p.body)}")
+    append(mut p.lines[k], "<{len(p.lines[0])}{k}>")
+}
+
+fn long(s: mut string, a: str, n: i64) needs { alloc } { for i in 0..n { append(mut s, "{a}{i}{a}") } }
+
+fn chosen(s: mut string, a: string, n: i64) needs { alloc } { append(mut s, "{if n > 1 { a } else { "few" }}{match n { 0 => "zero", _ => a }}") }
+
+fn in_closure(words: vec[string]) -> string needs { alloc } {
+    var out = ""
+    for_all(words, fn[mut out](w: str) { append(mut out, "[{w}]") })
+    move out
+}
+fn for_all(words: vec[string], f: mut fn(str)) needs { f } { for w in words { f(w) } }
+
+// A number is copied when it is looked at, so what changes it later does no harm.
+fn counted(s: mut string, k: i64) needs { alloc } {
+    var n = k
+    append(mut s, "{n}{bump(mut n)}{n}{len(s)};")
+}
+
+// ---- pieces that look at the text itself, or change what an earlier one shows
+
+fn made_twice(s: mut string) needs { alloc } { append(mut s, "{s}{s}") }
+
+fn made_from_part(s: mut string) needs { alloc } { append(mut s, "{s[0..2]}{len(s)}") }
+
+fn made_from_call(s: mut string) needs { alloc } { append(mut s, "-{head(s)}") }
+
+fn made_from_choice(s: mut string, a: string, n: i64) needs { alloc } { append(mut s, "{if n > 1 { s } else { a }}{n}") }
+
+fn made_from_field(p: mut page) needs { alloc } { append(mut p.lines[0], "{p.lines[1]}{p.lines}") }
+
+fn made_then_changed(s: mut string, k: i64) needs { alloc } {
+    var a = "a"
+    append(mut s, "{a}{change(mut a)}{a}{k}")
+}
+
+fn made_then_moved(s: mut string) needs { alloc } {
+    let a = "abcdefghijklmnopqrstuvwxyz{len(s)}"
+    append(mut s, "{a}{eaten(move a)}")
+}
+
+fn made_then_moved_on(s: mut string) needs { alloc } {
+    var p = point(x: 1, at: [1, 2, 3])
+    append(mut s, "{p}{moved(mut p)}{p}")
+}
+
+// The place is looked at after the pieces, and is another one by then.
+fn after_the_pieces(s: mut vec[string]) needs { alloc } {
+    var i = 0
+    append(mut s[i], "{bump(mut i)}{i}{change(mut s[0])}")
+}
+
+// ---- pieces that leave halfway
+
+fn failing(s: mut string, n: i64) fails wrong needs { alloc } { append(mut s, "a{len(s)}{try checked(n)}b{try checked(n / 2)}c") }
+
+fn seen_by_cleanup(n: i64, log: mut string) -> i64 fails wrong needs { alloc } {
+    var s = "s"
+    defer append(mut log, "d({s})")
+    errdefer append(mut log, "e({s})")
+    append(mut s, "1{try checked(n)}2{checked(n / 2) catch _ { return len(s) }}3")
+    append(mut s, "4{checked(n / 4) catch e { fail e }}5")
+    len(s)
+}
+
+fn in_loop(log: mut string) needs { alloc } {
+    var s = ""
+    for i in 0..6 { append(mut s, "<{i}{if i == 1 { continue } else { if i == 4 { break } else { "k" } }}>") }
+    append(mut log, "{s}")
+}
+
+fn log_of(n: i64) -> string needs { alloc } {
+    var log = ""
+    let got = catch seen_by_cleanup(n, mut log)
+    append(mut log, " {got}")
+    move log
+}
+
+fn page_of(a: str) -> page needs { alloc } { page(title: "t{a}", body: "b", lines: collect(split("{a},second", ",")), n: 7) }
+
+test "values of every kind" {
+    var s = ">"
+    numbers(mut s, 12, 1.5, true, 18446744073709551615)
+    assert s == ">12 1.5 true 18446744073709551615 12;"
+    s = ""
+    values(mut s, point(x: 1, at: [2, 3, 4]), inside(box at(5, "six")), collect(split("7,8", ",")), some("nine"))
+    assert s == "point(x: 1, at: [2, 3, 4])inside(at(5, six))[7, 8]some(nine)"
+    s = "é"
+    views(mut s, "ab", "cdef")
+    assert s == "éabdccdef"
+    nothing(mut s, "")
+    assert s == "éabdccdef"
+}
+
+test "places of every kind" {
+    var p = page_of("first")
+    into_places(mut p, 1)
+    assert p.body == "b1761" and p.lines == collect(split("first,second<51>", ","))
+    var s = ""
+    long(mut s, "a piece that is longer than sixteen bytes", 40)
+    assert len(s) == 40 * 82 + 70
+    s = ""
+    chosen(mut s, "many", 2)
+    chosen(mut s, "x", 0)
+    assert s == "manymanyfewzero"
+    assert in_closure(collect(words("a b c"))) == "[a][b][c]"
+    counted(mut s, 5)
+    assert s == "manymanyfewzero56615;"
+}
+
+test "pieces that look at the text or change each other" {
+    var s = "abc"
+    made_twice(mut s)
+    assert s == "abcabcabc"
+    made_from_part(mut s)
+    assert s == "abcabcabcab9"
+    s = "xy"
+    made_from_call(mut s)
+    made_from_choice(mut s, "z", 1)
+    made_from_choice(mut s, "z", 2)
+    assert s == "xy-xz1xy-xz12"
+    s = ""
+    made_then_changed(mut s, 3)
+    assert s == "a2a!3"
+    s = ""
+    made_then_moved(mut s)
+    assert s == "abcdefghijklmnopqrstuvwxyz027"
+    s = ""
+    made_then_moved_on(mut s)
+    assert s == "point(x: 1, at: [1, 2, 3])2point(x: 1, at: [2, 2, 3])"
+    var p = page_of("a")
+    made_from_field(mut p)
+    assert p.lines[0] == "asecond[a, second]"
+}
+
+test "the place comes after the pieces" {
+    var v = collect(split("a,b", ","))
+    after_the_pieces(mut v)
+    assert v == collect(split("a!112,b", ",")) or v == collect(split("a!,b112", ","))
+}
+
+test "pieces that leave" {
+    var s = "s"
+    failing(mut s, 3) catch e { assert e == odd(3) }
+    assert s == "s"
+    failing(mut s, 2) catch e { assert e == odd(1) }
+    assert s == "s"
+    failing(mut s, 4) catch _ { assert false }
+    assert s == "sa14b2c"
+    var log = ""
+    in_loop(mut log)
+    assert log == "<0k><2k><3k>"
+    assert log_of(4) == "e(s14223)d(s14223) err(odd(1))"
+}
+
+fn main() needs { alloc, io.term } {
+    for n in [3, 2, 4, 8] { term.print(log_of(n)) }
+}

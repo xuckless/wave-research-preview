@@ -546,6 +546,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/jq", &[".[", PEOPLE], "", 3),
     ("examples/jq", &[".", "/does/not/exist"], "", 2),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
+    ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
 ];
 
@@ -709,6 +710,23 @@ fn examples_and_tests_hold_when_compiled() {
         Ok(program) => Some(output(&mut sanitized(&program))).filter(|(ok, _)| !ok).map(|(_, text)| format!("{purpose}: {text}")),
         Err(text) => Some(text),
     });
+}
+
+/// In `tests/run/text_in_place.wave` a function whose name begins with `made_` needs a text of its own, and no other does. In C
+/// such a text is a value kept until its statement ends.
+#[test]
+fn text_is_made_only_where_it_must_be() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("text_in_place.c");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/run/text_in_place")).arg("-o").arg(&out).arg("--tests"));
+    assert!(ok, "{text}");
+    let c = std::fs::read_to_string(&out).unwrap();
+    let source = std::fs::read_to_string(wave("tests/run/text_in_place")).unwrap();
+    let names = source.split("\nfn ").skip(1).filter(|f| f.split("\n\n").next().unwrap().contains("append(mut ")).map(|f| f.split('(').next().unwrap());
+    let wrong = names.filter(|name| {
+        let body = c.split(&format!(" {name}$")).find(|part| part.lines().next().unwrap().ends_with(") {")).unwrap_or_else(|| panic!("no C for `{name}`"));
+        body.split("\n}\n").next().unwrap().contains(" kept$") != name.starts_with("made_")
+    });
+    report(wrong.map(String::from).collect());
 }
 
 /// `tests/run/traps.wave` stops in every way there is. Interpreted and compiled, it says the same and exits alike.
@@ -892,7 +910,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("relay", 100), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {

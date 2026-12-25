@@ -86,6 +86,15 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     if name == "add" { return big + n }
     if name == "sub" { return -big - n - n }
     if name == "mul" { return big * (n + 1) }
+    // The pieces of a text come before the place it is added to.
+    if name == "piece_first" {
+        var texts = vec.new[string]()
+        append(mut texts[n], "a{n / none_left}")
+    }
+    if name == "piece_then_place" {
+        var texts = collect(words("a b c"))
+        append(mut texts[n], "{len(texts)}{replace(mut texts, vec.new[string]())}")
+    }
     if name == "neg" { return i64(-small) }
     if name == "abs" { return i64(abs(small)) }
     if name == "div" { return n / none_left }

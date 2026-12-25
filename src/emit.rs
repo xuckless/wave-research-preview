@@ -19,6 +19,7 @@ mod expr;
 mod frames;
 mod library;
 mod quick;
+mod text;
 mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");

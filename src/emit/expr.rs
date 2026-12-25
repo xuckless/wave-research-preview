@@ -155,7 +155,7 @@ impl<'a> Emit<'a> {
     }
 
     /// A new variable that holds `v`.
-    fn temp(&mut self, ty: &Ty, how: How, v: &str) -> String {
+    pub(super) fn temp(&mut self, ty: &Ty, how: How, v: &str) -> String {
         let (name, c) = (self.name("v"), self.variable_type(ty, how));
         let declared = self.declare(&c, &name);
         self.line(format!("{declared} = {v};"));
@@ -524,17 +524,11 @@ impl<'a> Emit<'a> {
                 let about: usize = parts.iter().map(|p| if let ExKind::Str(s) = &p.kind { s.len() } else { 8 }).sum();
                 let mut room = Some(format!("string_room(&{}, {about});", out.c));
                 for p in parts {
-                    if let ExKind::Str(s) = &p.kind {
-                        let room = room.take_if(|_| !s.is_empty());
-                        self.line(room.unwrap_or_default());
-                        self.line(format!("string_add(&{}, {}, {});", out.c, quoted(s), s.len()));
-                        continue;
-                    }
-                    let ty = self.real(&p.ty);
-                    let v = self.value(p, &ty, How::Lend(false));
-                    let room = room.take_if(|_| int_range(&ty).is_some());
+                    let v = self.piece(p);
+                    let writes = if let ExKind::Str(s) = &p.kind { !s.is_empty() } else { int_range(&self.real(&p.ty)).is_some() };
+                    let room = room.take_if(|_| writes);
                     self.line(room.unwrap_or_default());
-                    self.show(&out.c, &v, &ty);
+                    self.write_piece(&out.c, p, v);
                 }
                 out
             }
@@ -1471,6 +1465,10 @@ impl<'a> Emit<'a> {
     fn call(&mut self, e: &'a Ex) -> Done {
         if let ExKind::Nursery { .. } = e.kind {
             return self.nursery(e);
+        }
+        if let Some((to, parts)) = self.adds_text(e) {
+            self.add_text(to, parts);
+            return Done { got: Got { c: "0".into(), ty: unit(), form: Form::Value }, failed: None, ends: true };
         }
         self.call_with(e, false, |_, _| Given::Plain(String::new()))
     }

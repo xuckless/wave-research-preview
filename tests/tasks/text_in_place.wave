@@ -1,0 +1,55 @@
+// Pieces of a text that wait: whoever looks at the text meanwhile, or after the task was cut off, sees none of it.
+import term
+import clock
+
+type late = enum { late } derives show
+
+fn later(n: i64) -> i64 fails late needs { suspend, io.clock } {
+    await clock.sleep(ms(n))
+    if n == 3 { fail late }
+    n
+}
+
+fn word_of(n: i64) -> string needs { suspend, io.clock, alloc } {
+    await clock.sleep(ms(1))
+    "w{n}"
+}
+
+fn told(who: str, n: i64) -> i64 fails late needs { suspend, io.clock, io.term, alloc } {
+    let own = "{who}, whose name is on the heap"
+    var s = "{who}:"
+    defer term.print("  {s} at the end")
+    errdefer term.print("  {s} after a failure")
+    for i in 1..n + 1 {
+        append(mut s, " {own[0..1]}{i}{try await later(i)}{await word_of(i)}{len(s)}{own}")
+    }
+    append(mut s, "{s}{await later(1) catch _ { return 0 }}")
+    len(s)
+}
+
+// Two tasks at once, each with a text that lies outside of it.
+fn beside() -> string fails late needs { suspend, io.clock, alloc } {
+    var a = "a"
+    var b = "b"
+    try await nursery n {
+        spawn(n, fn[mut a]() { for i in 0..3 { append(mut a, "{i}{try await later(1)}{i}") } })
+        spawn(n, fn[mut b]() { for i in 0..2 { append(mut b, "{i}{try await later(2)}{i}") } })
+    }
+    append(mut a, "{b}")
+    move a
+}
+
+fn main() needs { suspend, io, par, alloc } {
+    for n in 0..4 {
+        term.print("{catch await told("t", n)}")
+        for k in 1..6 {
+            let got = catch await nursery m within ms(k) { try await told("k{k}", n) }
+            term.print("{got}")
+        }
+    }
+    term.print("{catch await beside()}")
+}
+
+test "tasks add to texts of their own" {
+    match catch await beside() { ok(s) => { assert s == "a010111212b020121" }, err(_) => { assert false } }
+}
