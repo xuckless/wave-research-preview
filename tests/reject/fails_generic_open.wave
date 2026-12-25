@@ -1,0 +1,11 @@
+// E0107 `e` may be `wrong[string]`, and then `bad(n)` would hold a text
+type wrong[t] = enum { bad(t), other }
+fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn either[p, q](f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
+    try f()
+    try g()
+}
+fn told[e](f: fn() fails e) -> i64 needs { f } {
+    either[e, wrong[i64]](fn() { try f() }, fn() { fail number(7) }) catch x { match x { bad(n) => { return n }, _ => { return 2 } } }
+    0
+}

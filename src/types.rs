@@ -1073,6 +1073,12 @@ impl Ty {
         matches!(self, Ty::Fn(f) if f.mode == Mode::Move && !f.pointer)
     }
 
+    /// A type parameter among the errors of a union.
+    pub fn stands_open(&self) -> Option<&str> {
+        let Ty::Named(_, all) = self else { return None };
+        all.iter().filter(|_| self.is("one_of")).find_map(|t| if let Ty::Param(p) = t { Some(p.as_str()) } else { t.stands_open() })
+    }
+
     /// Second-class, and yet owned by whoever has it, who may give it away by `move`.
     pub fn changes_hands(&self) -> bool {
         self.runs_once() || self.is("channel.slot")

@@ -1,0 +1,10 @@
+// E0111 `e` may stand for any error, and no arm is there for it
+type disk = enum { full }
+fn either[p, q](f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
+    try f()
+    try g()
+}
+fn told[e](f: fn() fails e) -> i64 needs { f } {
+    either[e, disk](fn() { try f() }, fn() { fail full }) catch x { match x { full => { return 1 } } }
+    0
+}

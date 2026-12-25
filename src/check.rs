@@ -2801,6 +2801,11 @@ impl Cx<'_> {
         if hits.len() > 1 {
             return Err(self.which(n, &hits.into_iter().map(|v| v.0).collect::<Vec<_>>(), at));
         }
+        // Its values may be of another type there, and a pattern would take one for the other.
+        let twin = ty.stands_open().filter(|_| hits.iter().any(|v| self.w.types.get(&v.0).is_some_and(|t| !t.generics.is_empty())));
+        if let Some(p) = twin {
+            return Err(self.bad("E0107", at, format!("`{p}` may stand for another `{}`, and this pattern would match that too", hits[0].0)));
+        }
         Ok(hits.pop())
     }
 
@@ -2814,7 +2819,9 @@ impl Cx<'_> {
             let all = self.w.variants(ty);
             let clash = |n: &str| all.iter().filter(|v| v.2 == n).count() > 1;
             let named = |o: &str, n: &str| if clash(n) { format!("{o}.{n}") } else { n.to_string() };
-            all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).collect()
+            // What a type parameter stands for has no case here, so only `_` covers it.
+            let open = ty.stands_open().map(|p| (Pat::Variant(p.into(), 0, vec![]), "_".into(), vec![]));
+            all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).chain(open).collect()
         };
         let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));
         // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.

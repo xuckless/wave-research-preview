@@ -1,0 +1,26 @@
+// A type parameter may stand for any error, so `_` is there for it, and the others are named.
+type disk = enum { full }
+type wrong[t] = enum { bad(t), other }
+fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn either[p, q](f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
+    try f()
+    try g()
+}
+fn told[e](f: fn() fails e) -> i64 needs { f } {
+    either[e, disk](fn() { try f() }, fn() { fail full }) catch x { match x { full => { return 1 }, _ => { return 2 } } }
+    0
+}
+fn twice(f: fn(i64) needs {}) needs { f } {
+    f(1)
+    f(2)
+}
+
+test "each failure finds its arm" {
+    assert told[disk](fn() { }) == 1
+    assert told[disk](fn() { fail full }) == 1
+    assert told[wrong[i64]](fn() { fail number(3) }) == 2
+}
+
+test "a parameter with a written type is named as well" {
+    twice(fn(x: i64) { assert x > 0 })
+}
