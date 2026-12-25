@@ -578,7 +578,7 @@ MISTAKES = [
     ("a finished task's memory is not used again", "  t->next = n->free;\n  n->free = t;\n  WAVE_HIDE(t + 1, n->room);\n  if (!n->s.first", "  if (!n->s.first"),
     ("a slot counts twice once it holds an item", "  c->reserved--;\n  if (w ||", "  if (w ||"),
     ("drain does not wait for reserved slots", "  if (!c->reserved) return wave_at_once(w, HAPPENED);", "  if (true) return wave_at_once(w, HAPPENED);"),
-    ("a sender that moves keeps its old holder", "{ if (s) s->holder = holder; }", "{ (void)s, (void)holder; }"),
+    ("a sender that moves keeps its old holder", "{ WAVE_SHARED; if (s) s->holder = holder; }", "{ (void)s, (void)holder; }"),
     ("no thread left goes unnoticed", "      pthread_create(&b->thread, &how, wave_baton_main, b))", "      (pthread_create(&b->thread, &how, wave_baton_main, b), false))"),
     ("a channel is freed as if it had no room", "wave_free(c, 1, sizeof *c + (size_t)c->cap * c->size);", "wave_free(c, 1, sizeof *c);"),
     ("the baton is passed on before the thread waits for it", "    me->state = WAITS;\n    wave_resume(next);\n", "    wave_resume(next);\n    me->state = WAITS;\n", "thread"),
