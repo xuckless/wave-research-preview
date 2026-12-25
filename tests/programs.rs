@@ -862,6 +862,32 @@ fn examples_and_tests_hold_when_compiled() {
     });
 }
 
+/// Where any function waits, each is handed the task it runs in, so the C of every program is another. A program that is
+/// right without such a function is right with one.
+#[test]
+fn programs_hold_with_a_task_in_them() {
+    let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
+    all_of(&all, |p| {
+        let source = std::fs::read_to_string(p).unwrap();
+        let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
+        let path = copy(p, "waits");
+        std::fs::write(&path, format!("{import}{source}\nfn waits_a_while() needs {{ suspend, io.clock }} {{ await clock.sleep(ms(1)) }}\n")).unwrap();
+        let runs = RUNS.iter().chain(BUILT).filter(|run| wave(run.0) == *p);
+        let wrong = match build(&path, "tested", &["--tests"]) {
+            Ok(program) => Some(output(&mut sanitized(&program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
+            Err(text) => Some(text),
+        };
+        wrong.or_else(|| {
+            let mut runs = runs.peekable();
+            runs.peek()?;
+            match build(&path, "run", &[]) {
+                Ok(program) => runs.find_map(|run| wrong_output(&mut sanitized(&program), run)),
+                Err(text) => Some(text),
+            }
+        })
+    });
+}
+
 /// In `tests/run/text_in_place.wave` a function whose name begins with `made_` needs a text of its own, and no other does. In C
 /// such a text is a value kept until its statement ends.
 #[test]
