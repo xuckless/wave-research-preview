@@ -1,0 +1,12 @@
+[package]
+name = "work"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+rayon = "1.12"
+
+[profile.release]
+opt-level = 3
+
+[workspace]

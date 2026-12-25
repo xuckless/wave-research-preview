@@ -1,0 +1,115 @@
+// The loops of work.c, work.go and rust/: how long the best round takes, in microseconds, and what came out.
+import clock
+import term
+
+type part = struct { from: i64, sum: f64 }
+
+fn summed(v: slice[f64], parts: mut slice[part]) -> f64 needs { par } {
+    par for mut p in parts {
+        for x in v[p.from..min(p.from + 65536, len(v))] { p.sum += x }
+    }
+    var total = 0.0
+    for p in parts { total += p.sum }
+    total
+}
+
+fn scale(v: mut slice[f32], k: f32) needs { par } {
+    par for mut part in chunks(mut v, 4096) {
+        for mut x in part { x *= k }
+    }
+}
+
+// A loop does not say which piece it is at, so each row knows its place.
+type row = struct { at: i64, cells: vec[f64] }
+
+fn product(a: slice[f64], b: slice[f64], rows: mut slice[row], n: i64) needs { par } {
+    par for mut r in rows {
+        for mut x in r.cells { x = 0.0 }
+        for k in 0..n {
+            let by = a[r.at * n + k]
+            let from = b[k * n..k * n + n]
+            for j in 0..n { r.cells[j] += by * from[j] }
+        }
+    }
+}
+
+fn uneven(n: i64) -> i64 needs { par } {
+    let found = atomic.new(0)
+    par for i in 0..n {
+        var x = i
+        for j in 0..i { x = (x ^ (x >> 7)) *% 6364136223846793005 +% j }
+        if x & 1 == 1 { _ = add(found, 1) }
+    }
+    load(found)
+}
+
+fn empty(n: i64, times: i64) needs { par } {
+    for t in 0..times { par for _ in 0..n { } }
+}
+
+fn told(name: str, best: i64, came: str) needs { alloc, io.term } { term.print("{name} {best / 1000} {came}") }
+
+fn main(args: vec[string]) needs { par, alloc, io.term, io.clock } {
+    let name = args[1]
+    let rounds = 15
+    var best = 9223372036854775807
+    if name == "sum" {
+        var v = vec.new[f64]()
+        for i in 0..16000000 { push(mut v, f64(i % 1000) * 0.5) }
+        var total = 0.0
+        for r in 0..rounds {
+            var parts = vec.new[part]()
+            for i in 0..(len(v) + 65535) / 65536 { push(mut parts, part(from: i * 65536, sum: 0.0)) }
+            let from = clock.now()
+            total = summed(v, mut parts)
+            best = min(best, clock.now() - from)
+        }
+        told(name, best, "{total}")
+    } else if name == "scale" {
+        var v = vec.new[f32]()
+        for i in 0..32000000 { push(mut v, f32(i % 1000)) }
+        for r in 0..rounds {
+            let from = clock.now()
+            scale(mut v, if r % 2 == 0 { 2.0 } else { 0.5 })
+            best = min(best, clock.now() - from)
+        }
+        told(name, best, "{v[999]}")
+    } else if name == "product" {
+        let n = 512
+        var a = vec.new[f64]()
+        var b = vec.new[f64]()
+        var c = vec.new[row]()
+        for i in 0..n * n {
+            push(mut a, f64(i % 7))
+            push(mut b, f64(i % 5))
+        }
+        for i in 0..n {
+            var cells = vec.new[f64]()
+            for j in 0..n { push(mut cells, 0.0) }
+            push(mut c, row(at: i, cells: move cells))
+        }
+        for r in 0..rounds {
+            let from = clock.now()
+            product(a, b, mut c, n)
+            best = min(best, clock.now() - from)
+        }
+        told(name, best, "{c[100].cells[100]}")
+    } else if name == "uneven" {
+        var found = 0
+        for r in 0..rounds {
+            let from = clock.now()
+            found = uneven(16000)
+            best = min(best, clock.now() - from)
+        }
+        told(name, best, "{found}")
+    } else {
+        // Nanoseconds for one loop, times 1,000 as the others are.
+        let n = unwrap_or(parse_i64(name[5..len(name)]), 1)
+        for r in 0..rounds {
+            let from = clock.now()
+            empty(n, 2000)
+            best = min(best, (clock.now() - from) / 2)
+        }
+        told(name, best, "0")
+    }
+}

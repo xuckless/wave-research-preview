@@ -1553,6 +1553,21 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 - **Three rows flatter the design.** Count and dot win through library algorithms that C and Rust could also use. The map uses a cheap seeded hash, while Rust's default resists deliberate collisions better. The tree is built once and freed at once, which is the best case for `store`.
 - **Not measured:** x86 run time, tasks from the compiler, isolates, message copies, io, and scaling across cores. Clang does vectorise the block loops at 256 and 512 bits for x86.
 
+### Loops on every core
+
+`experiments/par/work.py` runs the same loops in Wave, C with pthreads, Go and Rust with rayon, all of them written simply. Milliseconds on an Apple M2 Pro. The machine was busy (load 10 to 14), so these are trials.
+
+| Loop, on 1 / 4 / 10 threads | C | Go | Rust, rayon | Wave |
+|---|---|---|---|---|
+| Sum of 16M `f64` in pieces | 14.8 / 4.0 / 2.3 | 14.8 / 4.0 / 2.3 | 14.8 / 4.1 / 2.6 | 14.8 / 4.0 / 2.5 |
+| `scale` of 32M `f32` | 2.6 / 2.9 / 2.2 | 10.5 / 4.6 / 2.6 | 2.8 / 1.6 / 1.8 | 2.8 / 1.5 / 1.4 |
+| Matrix product, 512 × 512 | 20.4 / 10.5 / 5.9 | 43.9 / 17.5 / 10.5 | 20.3 / 5.7 / 3.8 | 20.0 / 5.8 / 3.8 |
+| Items from 0 to 16,000 steps | 194 / 50 / 24 | 194 / 50 / 24 | 196 / 51 / 24 | 196 / 50 / 25 |
+
+- **Go** uses no vector instructions, which is its gap in the second and third row. C starts its threads for each loop and hands out one piece at a time.
+- **A loop costs** about 11 ns with one item, and on ten threads 1.4 µs with 10 empty ones and 13 µs with 1,000. Rayon takes 6 ns, 12 µs and 31 µs, Go 25 ns, 1.4 µs and 14 µs. A loop whose items take less time than that together is faster as a plain `for`.
+- **Sharing out the items.** `experiments/par/schedule.c` compares one item at a time, runs that grow, an even split, and an even split with stealing. Runs were at or near the best on every load but one: 200 loops over a thousand small items took 11.3 ms on ten threads, and 8.4 with the even split. The even split and stealing took up to seven times as long where the costly items stand at the end.
+
 ## Roadmap
 
 There is one language, built in order. Every version is the same language with more of it switched on, and each one ends with a real program that could not be written before.
