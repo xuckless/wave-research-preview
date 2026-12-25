@@ -342,6 +342,9 @@ pub fn mark(over: Span) -> String {
     format!("{MARK}{}:{} */", over.line, over.col)
 }
 
+/// How the name of what is measured of a frame ends.
+pub const MEASURE: &str = "$frame";
+
 /// The program as one C file, or what cannot be compiled yet.
 pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, lowering: Lowering) -> Result<Emitted, Vec<(Span, String)>> {
     let mut cx = Emit {

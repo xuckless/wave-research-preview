@@ -59,6 +59,9 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("channel", "drain", "deadlock"),
 ];
 
+/// From where on the frame of a function that waits gets a warning.
+const LARGE: i64 = 4096;
+
 /// The second run of Clang only turns its own result into machine code, and says how large each frame is.
 const MACHINE: &[&str] = &["-x", "ir", "-", "-O3", "-Xclang", "-disable-llvm-passes", "-S", "-o", "/dev/null", "-Rpass-analysis=prologepilog"];
 const REMARKS: &[&str] = &["-S", "-emit-llvm", "-o", "-", "-Rpass=loop-vectorize", "-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"];
@@ -151,6 +154,11 @@ fn of_function(w: &World, p: &Program, src: &str, defs: &[Def], def: &Def, f: &F
         ("checks", checks(src, defs, def, &sites[0])),
         ("frame", size(measured.as_ref().map_err(String::clone).and_then(|m| m.frame.clone()))),
         ("stack", size(stack)),
+        ("task", measured.as_ref().ok().and_then(|m| m.task).map_or(Json::Null, |(bytes, states)| {
+            let large = format!("a frame above {LARGE} bytes: a value that need not live across a wait can go into a function of its own, or into a `box`");
+            let warning = (bytes > LARGE).then(|| ("warning", text(large)));
+            Json::Map([("bytes", Json::Int(bytes)), ("states", Json::Int(states))].into_iter().chain(warning).map(|(k, v)| (k.to_string(), v)).collect())
+        })),
         ("loops", loops(src, def, f, &measured)),
     ]
 }
@@ -426,6 +434,8 @@ struct Measured {
     /// Of the largest copy, with whatever was put into it.
     frame: Result<u64, String>,
     stack: Result<u64, String>,
+    /// For one that waits, how many bytes its task keeps for it, and in how many states it can be.
+    task: Option<(i64, i64)>,
     /// What Clang says about each loop: the lines it names, and the width or what stood in the way.
     remarks: Vec<(Vec<usize>, Result<i64, String>)>,
 }
@@ -451,7 +461,16 @@ fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
         let why = "it becomes part of each function that opens it";
         (Err(why.into()), Err(why.into()))
     };
-    Ok(Measured { places: places(&ir), frame, stack, remarks: read_remarks(&remarks), c })
+    let task = copies.iter().filter_map(|n| task_frame(&ir, n)).max();
+    Ok(Measured { places: places(&ir), frame, stack, task, remarks: read_remarks(&remarks), c })
+}
+
+/// What the C says itself about the frame of `name`, as Clang repeats it.
+fn task_frame(ir: &str, name: &str) -> Option<(i64, i64)> {
+    let name = format!("{name}{}", emit::MEASURE);
+    let line = ir.lines().find(|l| l.strip_prefix('@').is_some_and(|l| l.trim_start_matches('"').strip_prefix(&name).is_some_and(|l| l.starts_with(['"', ' ']))))?;
+    let mut numbers = line.rsplit_once('[')?.1.split(']').next()?.split(", ").filter_map(|n| n.strip_prefix("i64 ")?.parse().ok());
+    Some((numbers.next()?, numbers.next()?))
 }
 
 /// Every number in the code large enough to be a place. A declaration lists ranges, which are none.

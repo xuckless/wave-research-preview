@@ -260,6 +260,10 @@ impl<'a> Emit<'a> {
         }
         self.define_frame(name, frame.holds, &s.before, &format!("\n  {}\n{fields}", s.head));
         self.heads.push_str(&format!("{}static step {name}(task *, void *);\nstatic const wave_code code${name} = {{{name}, sizeof({name}_frame)}};\n", s.inline));
+        if let Root::Measured(_) = self.root {
+            // Its size, and in how many states it can be: about to begin, or waiting at one of its places.
+            self.heads.push_str(&format!("const uint64_t {name}{MEASURE}[2] = {{sizeof({name}_frame), {}}};\n", done.places.len() + 1));
+        }
         let places: String = done.places.iter().map(|k| format!("case {k}: goto resume${k};\n")).collect();
         let places = if places.is_empty() { places } else { format!("switch (frame->at) {{\n{places}}}\n") };
         self.functions.push_str(&format!("{}static step {name}(task *t, void *frame_) {{\n{name}_frame *frame = frame_;\nstep s;\n{}{places}{}return {};\n}}\n", s.inline, s.top, done.code, s.ends));
