@@ -53,7 +53,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0114", "reject/with_needs_else", "explain/E0114",
         "A thing is used in a way it does not have. What may be absent is opened by `with … else`, a map is read with `lookup`, and only a vector, a range or something like them can be looped over. A deferred statement runs while its block is left, so nothing in it leaves that block again.";
     "E0115", "reject/unused_result", "explain/E0115",
-        "A value that nobody uses is a mistake. Write `_ = …` to drop it on purpose.";
+        "A value that nobody uses is a mistake, and so is a failure that an empty `catch e { }` swallows. A `bool`, an `option`, a `result` or what C gives back may say that something failed, so look at it. Write `_ = …` or `catch _ { }` to ignore one on purpose.";
     "E0116", "reject/array_empty", "explain/E0116",
         "A type that nothing decides is written down.";
     "E0117", "reject/field_unnamed", "explain/E0117",

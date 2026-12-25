@@ -1,0 +1,4 @@
+// E0115 the failure is caught, and nobody hears of it
+type err = enum { bad }
+fn verify(good: bool) fails err needs {} { if not good { fail bad } }
+fn f() needs {} { verify(false) catch e { } }

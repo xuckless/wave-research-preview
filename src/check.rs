@@ -1234,6 +1234,10 @@ impl Cx<'_> {
                 let local = self.declare(name, error, Origin::Owned { mutable: false });
                 // A nursery that ends only by failing gives nothing, and what comes after `catch` still runs.
                 let ty = if value.ty == Ty::Never { want.cloned().unwrap_or_else(unit) } else { value.ty.clone() };
+                if ty.is("unit") && body.stmts.is_empty() && name.text != "_" {
+                    self.say("E0115", name.at, format!("nothing uses `{}`, so this failure is lost", name.text))
+                        .hint("handle it here, or hand it on with `try`. Only `catch _ { }` ignores it, and says so");
+                }
                 let body = self.block(body, Some(&ty));
                 self.scopes.pop();
                 let ty = if value.ty == Ty::Never { body.ty.clone() } else { ty };

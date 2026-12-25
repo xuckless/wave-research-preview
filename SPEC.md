@@ -426,6 +426,7 @@ There are three ways out of a function besides returning. A failure is expected 
 - `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
+- An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
 - `try` and `await` bind to one call: `try f() + try g()` marks both exits.
 - Every propagating `try` records its location in a sixteen-entry ring, so a report shows where an error began.
 

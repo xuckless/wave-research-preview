@@ -49,7 +49,7 @@ fn g(
     let t = trim(s)
         .len
         or try await box q()
-        catch e { }
+        catch _ { }
     v[1].a
     // end
 }

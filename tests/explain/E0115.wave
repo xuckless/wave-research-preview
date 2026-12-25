@@ -1,4 +1,9 @@
+type err = enum { bad }
 fn g() -> i64 needs {} { 1 }
-fn f() needs {} {
+fn verify(good: bool) -> bool needs {} { good }
+fn save(good: bool) fails err needs {} { if not good { fail bad } }
+fn f(good: bool) needs {} {
     _ = g()
+    if not verify(good) { return }
+    save(good) catch _ { }
 }

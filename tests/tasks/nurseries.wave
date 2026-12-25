@@ -102,7 +102,7 @@ fn nested() -> i64 needs { suspend, alloc } {
 fn run(f: fn()) needs { suspend, await f } { await f() }
 fn shielded(a: move file) needs { suspend, io.fs, io.clock, alloc } {
     defer await fs.close(move a)
-    defer await nursery n within ms(5) { await clock.sleep(ms(50)) } catch e { }
+    defer await nursery n within ms(5) { await clock.sleep(ms(50)) } catch _ { }
     await run(fn() { await nursery n { spawn(n, fn() { }) } })
 }
 
@@ -143,7 +143,7 @@ fn drained(v: move vec[file]) needs { suspend, io.fs, io.clock, alloc } {
             await clock.sleep(ms(1))
             await fs.close(move a)
         })
-    } catch e { }
+    } catch _ { }
 }
 
 fn main() needs { suspend, io, alloc } { }

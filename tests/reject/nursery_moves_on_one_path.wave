@@ -6,5 +6,5 @@ fn f(a: move string) needs { suspend, io.clock, alloc } {
         spawn(n, fn() { fail no })
         await clock.sleep(ms(5))
         spawn(n, fn[move a]() { _ = len(a) })
-    } catch e { }
+    } catch _ { }
 }

@@ -10,5 +10,5 @@ fn f(p: str) needs { suspend, io, alloc } {
             await fs.close(move a)
         })
         spawn(n, fn() { fail no })
-    } catch e { }
+    } catch _ { }
 }

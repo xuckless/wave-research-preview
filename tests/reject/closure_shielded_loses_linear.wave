@@ -9,5 +9,5 @@ fn f(p: str) needs { suspend, io, alloc } {
             await clock.sleep(ms(1))
             await fs.close(move a)
         })
-    } catch e { }
+    } catch _ { }
 }

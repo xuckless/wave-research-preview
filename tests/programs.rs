@@ -152,6 +152,7 @@ fn no_edit_drops_a_failure() {
     const ROWS: &[(&str, &[&str])] = &[
         ("unused_check", &["test it, as in `if … { … }`, or hand it on. Only `_ = …` ignores it", "what happens when it is `none`", "what happens when it is an `err`"]),
         ("unused_status", &["C reports a failure in what it gives back"]),
+        ("catch_empty", &["handle it here, or hand it on with `try`. Only `catch _ { }` ignores it"]),
     ];
     let wrong = ROWS.iter().filter_map(|(name, notes)| {
         let (_, records) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(wave(&format!("tests/reject/{name}"))));

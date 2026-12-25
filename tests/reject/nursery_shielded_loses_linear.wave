@@ -12,6 +12,6 @@ fn f(p: str) needs { suspend, io, alloc } {
                 },
                 err(_) => { },
             }
-        } catch e { }
+        } catch _ { }
     }
 }
