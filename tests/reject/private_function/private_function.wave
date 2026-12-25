@@ -1,0 +1,4 @@
+// E0127 the other file keeps `scale` to itself
+import units
+
+fn f() -> i64 needs {} { units.scale(2) }

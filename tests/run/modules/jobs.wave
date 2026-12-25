@@ -1,0 +1,18 @@
+import clock
+
+pub type err = enum { bad(string), worse }
+
+pub type busy = enum { full }
+
+fn one(n: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(1))
+    n + 1
+}
+
+pub fn both(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    var out = 0
+    await nursery t {
+        spawn(t, fn[mut out] { out = await one(n) })
+    }
+    out + await one(n)
+}

@@ -1,0 +1,3 @@
+const ten: i64 = 10
+
+pub fn tens(n: i64) -> i64 needs {} { n * ten }

@@ -1,0 +1,4 @@
+// E0127 a field without `pub` is not read from another file
+import units
+
+fn f() -> i64 needs {} { units.meters(2).n }

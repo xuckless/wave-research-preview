@@ -1,0 +1,15 @@
+pub type tree = struct { value: i64, kids: vec[tree] } derives show
+
+pub fn leaf() -> tree needs { alloc } { tree(value: 0, kids: vec.new()) }
+
+pub fn grow(t: mut tree, v: i64) needs { alloc }
+    changes t.kids
+{
+    push(mut t.kids, tree(value: v, kids: vec.new()))
+}
+
+pub fn sum(t: tree) -> i64 needs {} {
+    var s = t.value
+    for k in t.kids { s += sum(k) }
+    s
+}

@@ -1,0 +1,4 @@
+// E0127 whoever builds it sets every field, and one of them is private
+import units
+
+fn f() -> units.length needs {} { units.length(n: 2, far: true) }

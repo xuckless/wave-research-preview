@@ -1,0 +1,6 @@
+// E0102 `tree` is the type of that module
+import tree
+
+type tree = struct { n: i64 }
+
+fn f(t: tree) -> i64 needs {} { t.n }

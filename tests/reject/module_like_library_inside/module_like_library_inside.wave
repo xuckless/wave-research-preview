@@ -1,0 +1,4 @@
+// E0902 in a folder it would be called `fs` all the same
+import geo.fs
+
+fn f() -> i64 needs {} { fs.mile() }

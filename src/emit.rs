@@ -7,6 +7,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
+use crate::source::apart;
 use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -362,19 +363,19 @@ pub fn place(s: Span) -> u64 {
 /// How the first and the last line of a loop in the C say which one it is.
 pub const MARK: &str = "/* loop ";
 pub fn mark(over: Span) -> String {
-    format!("{MARK}{}:{} */", over.line, over.col)
+    format!("{MARK}{}:{} at {} */", over.line, over.col, over.start)
 }
 
 /// Of a loop that `quick` tries first: what does the rest of it, with every check.
 fn rest(over: Span) -> String {
-    format!("{MARK}rest {}:{} */", over.line, over.col)
+    format!("{MARK}rest {}:{} at {} */", over.line, over.col, over.start)
 }
 
 /// How the name of what is measured of a frame ends.
 pub const MEASURE: &str = "$frame";
 
 /// The program as one C file, or what cannot be compiled yet.
-pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, lowering: Lowering) -> Result<Emitted, Vec<(Span, String)>> {
+pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering) -> Result<Emitted, Vec<(Span, String)>> {
     let mut cx = Emit {
         w,
         p,
@@ -441,7 +442,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
         Root::Measured(_) => "#define WAVE_MEASURED\n",
     };
     let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
-    let main = format!("{names}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main({}, count, args, start); }}\n", quoted(path));
+    let paths: Vec<String> = w.source.parts.iter().map(|p| quoted(&p.path)).collect();
+    let main = format!("{names}static const char *const paths[] = {{{}}};\n{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main(paths, count, args, start); }}\n", paths.join(", "));
     let base = [RUNTIME, if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
     let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
@@ -662,7 +664,7 @@ impl<'a> Emit<'a> {
 
     /// A place as C is given it.
     fn at(&self, s: Span) -> String {
-        format!("{:#x}", if matches!(self.root, Root::Measured(_)) { place(s) } else { (s.line as u64) << 32 | s.col as u64 })
+        format!("{:#x}", if matches!(self.root, Root::Measured(_)) { place(s) } else { (s.line as u64) << 40 | (self.w.source.number(s) as u64) << 20 | u64::from(s.col.min(0xF_FFFF)) })
     }
 
     // ---- types where the walk stands
@@ -1021,9 +1023,6 @@ impl<'a> Emit<'a> {
             let when: Vec<&str> = [(fails, "!ret.failed"), (stops, "!stopped")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
             self.line(if when.is_empty() { checks } else { format!("if ({}) {{\n{checks}}}", when.join(" && ")) });
         }
-        if !checks_types(f) {
-            return;
-        }
         // Nothing here trusts what a failed call left in its result.
         let lent = matches!(self.carried(&sig.ret, sig.how), Ty::Named(n, _) if n == "$ref");
         let result = match (lent, peel_maybe(&sig.ret)) {
@@ -1034,8 +1033,8 @@ impl<'a> Emit<'a> {
         let changed = sig.params.iter().enumerate().filter(|(_, p)| p.0 == Mode::Mut).map(|(i, p)| (format!("({})", self.bodies[0].vars[&i]), p.1.clone(), f.sig.params[i].2.to_string(), "true"));
         let returned = (result, peel_maybe(&sig.ret).unwrap_or(&sig.ret).clone(), f.sig.ret.to_string(), if fails { "!ret.failed" } else { "true" });
         for (place, ty, written, when) in changed.chain([returned]).collect::<Vec<_>>() {
-            for (which, (of, _, clause)) in self.p.invariants.iter().enumerate().filter(|(_, i)| ty.is(&i.0)) {
-                let name = self.name(&format!("invariant_{of}"));
+            for (which, (of, _, clause)) in self.p.invariants.iter().enumerate().filter(|(_, i)| ty.is(&i.0) && f.guards(self.w, &i.0)) {
+                let name = self.name(&hint(&format!("invariant_{of}")));
                 self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
                 let message = format!("`{}` left a `{written}` that breaks this invariant", f.name);
                 self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, {}))) wave_trap({}, \"%s\", {});", self.passed("depth + 1"), self.at(clause.at), quoted(&message)));
@@ -1631,11 +1630,6 @@ impl<'a> Emit<'a> {
             None => self.looped(mark(seq.at), &head, code),
         }
     }
-}
-
-/// Whether the invariants of what `f` hands back or had `mut` access to are checked when it is done.
-pub fn checks_types(f: &Func) -> bool {
-    f.public || f.sig.kind != FnKind::Plain
 }
 
 /// Whether `e` cannot be below zero when none of `known` is. A sum that does not fit traps, so it never wraps to there.

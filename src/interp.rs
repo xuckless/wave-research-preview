@@ -5,6 +5,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::hir::*;
 use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range, width};
+use crate::source::apart;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -1158,7 +1159,7 @@ impl<'a> Interp<'a> {
             }
             Look::Value(Value::Struct(..)) => {
                 let fields = self.w.fields(ty).unwrap().into_iter().enumerate();
-                (format!("{name}("), fields.map(|(i, (n, t))| (format!("{n}: "), Step::Part(i), t)).collect(), ")")
+                (format!("{}(", self.w.outside(name)), fields.map(|(i, (n, t))| (format!("{n}: "), Step::Part(i), t)).collect(), ")")
             }
             Look::Value(Value::Variant(_, i, _)) => {
                 let (_, _, name, tys) = self.w.variants(ty).swap_remove(*i);
@@ -1199,7 +1200,7 @@ impl<'a> Interp<'a> {
                 Value::Struct(n, vs) => {
                     let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
                     let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.show(v))).collect();
-                    format!("{n}({})", fields.join(", "))
+                    format!("{}({})", self.w.outside(n), fields.join(", "))
                 }
                 Value::Variant(n, i, vs) => {
                     let name = self.variant_name(n, *i);
@@ -1563,7 +1564,7 @@ impl<'a> Interp<'a> {
     /// Calls a function held in a value.
     fn apply(&mut self, f: &Value, args: Vec<Value>) -> Run<Result<Value, Value>> {
         let (base, closure, moved) = match f {
-            Value::Fn(name) => return self.enter(self.fns[&("", name.as_str())], vec![], args),
+            Value::Fn(name) => return self.enter(self.fns[&apart(&name)], vec![], args),
             Value::Closure(base, closure, moved) => (*base, *closure, moved.clone()),
             _ => unreachable!("only functions are called"),
         };
@@ -1704,9 +1705,7 @@ impl<'a> Interp<'a> {
                 self.clauses(ensures, "ensures", &f.name)?;
             }
         }
-        if f.public || f.sig.kind != FnKind::Plain {
-            self.invariants(f, out.as_mut().ok())?;
-        }
+        self.invariants(f, out.as_mut().ok())?;
         Ok(out)
     }
 
@@ -1723,13 +1722,13 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
-    /// Checks the types a public function hands back or had `mut` access to.
+    /// Checks the types of its module that a public function hands back or had `mut` access to.
     fn invariants(&mut self, f: &Func, result: Option<&mut Value>) -> Run<()> {
         let mark = self.slots.len();
         // The result lies in a slot meanwhile, where a clause can refer to it.
         let held = result.map(|r| (self.keep(std::mem::replace(r, Value::Unit)), r));
         let changed = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 == Mode::Mut).map(|(i, p)| (self.direct(self.base + i), &p.2));
-        let checked: Vec<(Place, &Ty)> = changed.chain(held.as_ref().map(|(p, _)| (p.clone(), &f.sig.ret))).collect();
+        let checked: Vec<(Place, &Ty)> = changed.chain(held.as_ref().map(|(p, _)| (p.clone(), &f.sig.ret))).filter(|(_, ty)| matches!(ty, Ty::Named(name, _) if f.guards(self.w, name))).collect();
         for (p, ty) in checked {
             if let Some(clause) = self.breaks(p, ty)? {
                 return self.trap(clause.at, format!("`{}` left a `{ty}` that breaks this invariant", f.name));

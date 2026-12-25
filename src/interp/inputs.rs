@@ -112,9 +112,9 @@ impl Interp<'_> {
         })
     }
 
-    /// The value as it would be written in a program, or something close when it has no literal.
-    pub fn written(&self, v: &Value) -> String {
-        let all = |vs: &[Value]| vs.iter().map(|v| self.written(v)).collect::<Vec<_>>().join(", ");
+    /// The value as it would be written at `at`, or something close when it has no literal.
+    pub fn written(&self, v: &Value, at: Span) -> String {
+        let all = |vs: &[Value]| vs.iter().map(|v| self.written(v, at)).collect::<Vec<_>>().join(", ");
         match v {
             Value::Str(s) => {
                 let escaped = s.chars().map(|c| match c {
@@ -130,15 +130,15 @@ impl Interp<'_> {
             Value::Buf(vs, cap) => format!("buf of {cap} [{}]", all(vs)),
             Value::Struct(n, vs) => {
                 let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
-                let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.written(v))).collect();
-                format!("{n}({})", fields.join(", "))
+                let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.written(v, at))).collect();
+                format!("{}({})", self.w.spelled(n, at), fields.join(", "))
             }
             Value::Variant(n, i, vs) => {
                 let name = self.variant_name(n, *i);
                 if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
             }
             Value::Map(m) => {
-                let pairs = m.entries.iter().flatten().map(|(k, v)| format!("{}: {}", self.written(k), self.written(v)));
+                let pairs = m.entries.iter().flatten().map(|(k, v)| format!("{}: {}", self.written(k, at), self.written(v, at)));
                 format!("map {{ {} }}", pairs.collect::<Vec<_>>().join(", "))
             }
             Value::Pool(vs) => format!("pool [{}]", all(&vs.iter().filter_map(|s| s.1.clone()).collect::<Vec<_>>())),

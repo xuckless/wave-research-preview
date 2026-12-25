@@ -1,0 +1,40 @@
+import clock
+
+pub const table: array[fnptr(i64) -> i64 needs {}, 2] = [twice, thrice]
+
+pub interface job {
+    fn done(j: self) -> i64 needs {}
+}
+
+pub type counter = struct { n: atomic[i64] }
+
+pub fn start() -> counter needs {} { counter(n: atomic.new(0)) }
+
+pub fn bump(c: counter, by: i64) needs { par } { _ = add(c.n, by) }
+
+pub fn seen(c: counter) -> i64 needs { par } { load(c.n) }
+
+pub fn twice(n: i64) -> i64 needs {} { n * 2 }
+
+fn thrice(n: i64) -> i64 needs {} { n * 3 }
+
+pub fn all_done[t: job](j: t) -> i64 needs { t.done } { done(j) + 1 }
+
+fn one(n: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(1))
+    n + 1
+}
+
+pub fn both(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    var out = 0
+    await nursery t {
+        spawn(t, fn[mut out] { out = await one(n) })
+    }
+    out + await one(n)
+}
+
+pub fn sum(n: i64) -> i64 needs { par, suspend, alloc } {
+    let total = atomic.new(0)
+    await par for i in 0..n { _ = add(total, i) }
+    load(total)
+}

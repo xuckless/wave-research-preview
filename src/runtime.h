@@ -64,7 +64,13 @@ typedef struct { void *data; int64_t len, cap; } wave_list;
 #define TEXT(s) ((str){(const uint8_t *)(s), sizeof(s) - 1})
 
 static _Alignas(16) uint8_t wave_nowhere[16];
-static const char *wave_file;
+/// The files of the program, that of `main` first.
+static const char *const *wave_paths;
+#define wave_file (*wave_paths)
+/// The parts of a place, as `Emit::at` puts them together.
+#define WAVE_PATH(at) (wave_paths[(at) >> 20 & 0xFFFFF])
+#define WAVE_LINE(at) ((unsigned)((at) >> 40))
+#define WAVE_COL(at) ((unsigned)(at) & 0xFFFFF)
 
 // ---- traps
 
@@ -95,7 +101,7 @@ static void wave_children_end(void);
 COLD static void wave_trap(wave_at at, const char *message, ...) {
   wave_last_words();
   fflush(stdout);
-  if (at) fprintf(stderr, "%s:%u:%u: trap: ", wave_file, (unsigned)(at >> 32), (unsigned)at);
+  if (at) fprintf(stderr, "%s:%u:%u: trap: ", WAVE_PATH(at), WAVE_LINE(at), WAVE_COL(at));
   else fprintf(stderr, "%s: trap: ", wave_file);
   va_list parts;
   va_start(parts, message);
@@ -1251,7 +1257,8 @@ static bool term_read_line(string *out) {
 }
 static void wave_dbg(string shown, wave_at at) {
   wave_flush();
-  fprintf(stderr, "%u:%u: %.*s\n", (unsigned)(at >> 32), (unsigned)at, (int)shown.len, (const char *)shown.data);
+  if (WAVE_PATH(at) != wave_file) fprintf(stderr, "%s:", WAVE_PATH(at));
+  fprintf(stderr, "%u:%u: %.*s\n", WAVE_LINE(at), WAVE_COL(at), (int)shown.len, (const char *)shown.data);
 }
 
 // ---- files
@@ -1692,7 +1699,7 @@ static void wave_fault(int which, siginfo_t *info, void *context) {
     wave_last_words();
     const wave_function *f = wave_culprit(context, end);
     char text[1024];
-    int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", wave_file, (unsigned)(f->at >> 32), (unsigned)f->at, f->name)
+    int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", WAVE_PATH(f->at), WAVE_LINE(f->at), WAVE_COL(f->at), f->name)
               : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
     (void)!write(2, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
 #ifdef WAVE_PROC
@@ -1722,8 +1729,8 @@ static void *wave_thread(void *unused) {
   return 0;
 }
 /// Runs the program on a stack of its own.
-static int wave_main(const char *file, int count, char **args, int (*run)(int, char **)) {
-  wave_file = file;
+static int wave_main(const char *const *paths, int count, char **args, int (*run)(int, char **)) {
+  wave_paths = paths;
   signal(SIGPIPE, SIG_IGN);
 #ifdef WAVE_CHECKED
   const char *seed = getenv("WAVE_SEED");
@@ -1792,7 +1799,7 @@ static int wave_try(const wave_case *cases, int count) {
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
     if (code == (cases[i].traps ? TRAPPED : 0)) continue;
     wrong++;
-    fprintf(stderr, "%s:%u: %s went wrong: exit %d\n", wave_file, (unsigned)(cases[i].at >> 32), cases[i].what, code);
+    fprintf(stderr, "%s:%u: %s went wrong: exit %d\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what, code);
   }
   return wrong;
 }

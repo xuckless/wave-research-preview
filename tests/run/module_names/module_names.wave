@@ -1,0 +1,32 @@
+// Names that two files share, that C has as well, or that stand for something else in another file.
+import errno
+import geo.main
+import geo.sea.printf
+import term
+
+type point = struct { x: i64 } derives eq, show
+
+const limit: i64 = 1
+
+fn malloc(n: i64) -> i64 needs {} { n + limit }
+
+fn twice(p: point) -> i64 needs {} { p.x * 2 }
+
+fn main() needs { alloc, io.term } {
+    let a = point(x: 1)
+    let b = main.point(x: 2)
+    let c = printf.point(x: 3)
+    term.print("{a} {b} {c}")
+    term.print("{twice(a)} {doubled(b)} {tripled(c)}")
+    term.print("{limit} {main.limit} {printf.limit}")
+    term.print("{malloc(1)} {main.malloc(1)} {printf.malloc(1)} {errno.malloc(1)}")
+    term.print("{a == point(x: 1)} {b == main.point(x: 1)} {c == printf.point(x: 3)}")
+    var both = vec.new[main.point]()
+    push(mut both, copy b)
+    var other = vec.new[printf.point]()
+    push(mut other, copy c)
+    term.print("{both} {other}")
+    // A variable hides a module, as it hides one of the library.
+    let errno = copy b
+    term.print("{errno.x}")
+}

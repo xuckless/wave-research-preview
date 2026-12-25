@@ -1,0 +1,3 @@
+pub fn malloc(n: i64) -> i64 needs {} { n + limit }
+
+const limit: i64 = 1000

@@ -1,0 +1,4 @@
+// E0101 a type called like its module has nothing in front
+import tree
+
+fn f(t: tree.tree) -> i64 needs {} { t.n }

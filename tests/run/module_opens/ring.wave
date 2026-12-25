@@ -1,0 +1,36 @@
+pub type ring[t: any] = struct { items: vec[t] }
+
+pub fn new[t: any]() -> ring[t] needs { alloc } { ring(items: vec.new()) }
+
+pub fn add[t: any](r: mut ring[t], x: move t) needs { alloc }
+    ensures len(r.items) == old(len(r.items)) + 1
+{
+    push(mut r.items, move x)
+}
+
+pub access fn at[t: any](r: mut ring[t], i: i64) -> mut t from r needs {}
+    requires i >= 0 and len(r.items) > 0
+    changes r.items
+{
+    yield mut r.items[i % len(r.items)]
+}
+
+pub iter fn rows[t: any](r: ring[t]) -> t from r needs {} { for x in r.items { yield x } }
+
+pub iter fn mut_rows[t: any](r: mut ring[t]) -> mut t from r needs {}
+    changes r.items
+{
+    for mut x in r.items { yield mut x }
+}
+
+pub fn visit[t: any](r: ring[t], f: mut fn(t)) needs { f }
+    changes f
+{
+    for x in r.items { f(x) }
+}
+
+pub fn largest[t: any](r: ring[t], f: fn(t) -> i64) -> i64 needs { f } {
+    var most = 0
+    for x in r.items { most = max(most, f(x)) }
+    most
+}

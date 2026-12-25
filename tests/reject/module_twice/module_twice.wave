@@ -1,0 +1,5 @@
+// E0902 once is enough
+import units
+import units
+
+fn f() -> i64 needs {} { units.mile() }

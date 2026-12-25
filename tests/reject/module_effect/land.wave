@@ -1,0 +1,3 @@
+import term
+
+pub fn say() needs { alloc, io.term } { term.print("here") }

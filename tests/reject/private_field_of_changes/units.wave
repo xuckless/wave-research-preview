@@ -1,0 +1,7 @@
+pub type length = struct { n: i64 }
+
+pub fn reset(l: mut length) needs {}
+    changes l.n
+{
+    l.n = 0
+}

@@ -11,6 +11,7 @@ use crate::emit::{self, Emitted, Root};
 use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, StKind};
 use crate::json::{Json, list, map, text};
 use crate::report::anchor;
+use crate::source::{Source, apart};
 use crate::types::{Class, Ty, World, bind_args, covers, impl_module, int_range, is_float};
 use std::collections::{HashMap, HashSet};
 
@@ -83,12 +84,12 @@ const MACHINE: &[&str] = &["-x", "ir", "-", "-O3", "-Xclang", "-disable-llvm-pas
 const REMARKS: &[&str] = &["-S", "-emit-llvm", "-o", "-", "-Rpass=loop-(vectorize|idiom)", "-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"];
 
 /// The facts about `name`, or why there are none.
-pub fn facts(w: &World, p: &Program, src: &str, defs: &[Def], name: &str) -> Result<Json, String> {
-    let def = defs::named(defs, name)?;
+pub fn facts(w: &World, p: &Program, defs: &[Def], name: &str) -> Result<Json, String> {
+    let (def, src) = (defs::named(defs, name)?, &w.source.text);
     let function = p.fns.iter().find(|f| defs::around(defs, f.at).is_some_and(|d| d.name == name));
-    let own = name.split_once('.').map_or(name, |n| n.1);
+    let own = &w.source.full(def);
     let found = match function {
-        Some(f) => of_function(w, p, src, defs, def, f),
+        Some(f) => of_function(w, p, defs, def, f),
         None if w.types.contains_key(own) => of_type(w, p, defs, own),
         None => return Err(format!("`{name}` is neither a function with a body nor a type")),
     };
@@ -120,7 +121,7 @@ struct Site {
     at: Span,
 }
 
-fn of_function(w: &World, p: &Program, src: &str, defs: &[Def], def: &Def, f: &Func) -> Vec<(&'static str, Json)> {
+fn of_function(w: &World, p: &Program, defs: &[Def], def: &Def, f: &Func) -> Vec<(&'static str, Json)> {
     let steps = reached(w, p, f);
     let measured = measure(w, p, f);
     let left = |s: &Site| measured.as_ref().map_or(true, |m| m.places.contains(&emit::place(s.at)));
@@ -167,7 +168,7 @@ fn of_function(w: &World, p: &Program, src: &str, defs: &[Def], def: &Def, f: &F
     vec![
         ("effects", list(effects)),
         ("traps", list(traps.into_iter().map(|(trap, path)| map([("trap", text(trap)), ("path", path)])))),
-        ("checks", checks(src, defs, def, &sites[0])),
+        ("checks", checks(&w.source, defs, def, &sites[0])),
         ("frame", size(measured.as_ref().map_err(String::clone).and_then(|m| m.frame.clone()))),
         ("stack", size(stack)),
         ("task", measured.as_ref().ok().and_then(|m| m.task).map_or(Json::Null, |(bytes, states)| {
@@ -175,17 +176,17 @@ fn of_function(w: &World, p: &Program, src: &str, defs: &[Def], def: &Def, f: &F
             let warning = (bytes > LARGE).then(|| ("warning", text(large)));
             Json::Map([("bytes", Json::Int(bytes)), ("states", Json::Int(states))].into_iter().chain(warning).map(|(k, v)| (k.to_string(), v)).collect())
         })),
-        ("loops", loops(src, def, f, &measured)),
+        ("loops", loops(&w.source, def, f, &measured)),
     ]
 }
 
 /// The checks that are left in the body. The same text with the same trap is one entry.
-fn checks(src: &str, defs: &[Def], def: &Def, sites: &[Site]) -> Json {
+fn checks(source: &Source, defs: &[Def], def: &Def, sites: &[Site]) -> Json {
     let mut checks: Vec<(&str, &str, &str, Vec<Json>)> = Vec::new();
     for s in sites {
         // A type's invariant stands outside this definition.
         let home = defs::around(defs, s.at).unwrap_or(def);
-        let (quoted, nth) = anchor(src, Some(home), s.at);
+        let (quoted, nth) = anchor(source, Some(home), s.at);
         let nth = Json::Int(nth as i64);
         match checks.iter_mut().find(|c| (c.0, c.1, c.2) == (s.trap, home.name.as_str(), quoted)) {
             Some(c) if c.3.contains(&nth) => {}
@@ -202,7 +203,7 @@ fn checks(src: &str, defs: &[Def], def: &Def, sites: &[Site]) -> Json {
     }))
 }
 
-fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) -> Json {
+fn loops(source: &Source, def: &Def, f: &Func, measured: &Result<Measured, String>) -> Json {
     let mut loops: Vec<(Span, Span, Option<String>, Vec<(&str, Json)>)> = Vec::new();
     for s in f.body.statements() {
         match &s.kind {
@@ -216,7 +217,7 @@ fn loops(src: &str, def: &Def, f: &Func, measured: &Result<Measured, String>) ->
     }
     loops.sort_by_key(|l| l.0.start);
     list(loops.into_iter().map(|(at, over, opened, more)| {
-        let (quoted, nth) = anchor(src, Some(def), at);
+        let (quoted, nth) = anchor(source, Some(def), at);
         let width = match (measured, opened) {
             (_, Some(name)) => Err(format!("`{name}` runs it, in loops of its own")),
             (Err(why), None) => Err(why.clone()),
@@ -266,7 +267,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
         if steps[i].f.body.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })) {
             steps[i].uses.push(("par".into(), None));
         }
-        for (x, locals) in exprs(p, steps[i].f) {
+        for (x, locals) in exprs(w, p, steps[i].f) {
             let s = &mut steps[i];
             let mut alloc = || s.uses.push(("alloc".into(), None));
             match &x.kind {
@@ -281,10 +282,10 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                 }
                 ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Spawn { .. } => alloc(),
                 ExKind::Copy(e) if !w.copies_at_once(&e.ty) => alloc(),
-                ExKind::FnName(name) => found.extend(function(p, "", name).map(|f| (f, HashMap::new()))),
+                ExKind::FnName(name) => found.extend(function(p, apart(name).0, apart(name).1).map(|f| (f, HashMap::new()))),
                 // Its calls are done by now, but it may hold functions.
                 ExKind::Const(name) => p.consts.iter().find(|c| c.0 == *name).unwrap().2.walk(&mut |x| if let ExKind::FnName(name) = &x.kind {
-                    found.extend(function(p, "", name).map(|f| (f, HashMap::new())));
+                    found.extend(function(p, apart(name).0, apart(name).1).map(|f| (f, HashMap::new())));
                 }),
                 // Whether it is called here or handed on, only the caller knows what it does. Further down it was seen
                 // where it was written.
@@ -368,17 +369,17 @@ fn function<'a>(p: &'a Program, module: &str, name: &str) -> Option<&'a Func> {
 
 /// What a release build checks around the body of `f`: its plain clauses, and the invariants of what it hands back. Each
 /// comes with the locals it speaks of.
-fn clauses<'a>(p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
+fn clauses<'a>(w: &World, p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
     let handed = f.sig.params.iter().filter(|p| p.1 == Mode::Mut).map(|p| &p.2).chain([&f.sig.ret]);
-    let kept = |i: &&(String, Vec<Local>, Ex)| emit::checks_types(f) && handed.clone().any(|ty| ty.is(&i.0));
+    let kept = |i: &&(String, Vec<Local>, Ex)| f.guards(w, &i.0) && handed.clone().any(|ty| ty.is(&i.0));
     let own = f.requires.iter().chain(&f.ensures).map(|c| (c, &f.locals[..]));
     own.chain(p.invariants.iter().filter(kept).map(|i| (&i.2, &i.1[..]))).collect()
 }
 
 /// Every expression that a call of `f` runs in a release build, with the locals it speaks of.
-fn exprs<'a>(p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
+fn exprs<'a>(w: &World, p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
     let mut out: Vec<_> = f.body.exprs().into_iter().map(|x| (x, &f.locals[..])).collect();
-    clauses(p, f).into_iter().for_each(|(c, locals)| c.walk(&mut |x| out.push((x, locals))));
+    clauses(w, p, f).into_iter().for_each(|(c, locals)| c.walk(&mut |x| out.push((x, locals))));
     out
 }
 
@@ -386,10 +387,10 @@ fn exprs<'a>(p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
 
 /// The checks that `f` makes itself.
 fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
-    let mut out: Vec<Site> = clauses(p, f).into_iter().map(|c| Site { trap: "contract", at: c.0.at }).collect();
+    let mut out: Vec<Site> = clauses(w, p, f).into_iter().map(|c| Site { trap: "contract", at: c.0.at }).collect();
     // C may give back null where the signature says that it does not.
     out.extend((f.sig.kind == FnKind::C && f.sig.ret.is("cptr")).then_some(Site { trap: "contract", at: f.at }));
-    let all: Vec<&Ex> = exprs(p, f).into_iter().map(|x| x.0).collect();
+    let all: Vec<&Ex> = exprs(w, p, f).into_iter().map(|x| x.0).collect();
     // `with x = p[h] else { … }` asks first.
     let asked: Vec<&Ex> = all.iter().filter_map(|x| match &x.kind {
         ExKind::With { value, other: Some(_), .. } if matches!(value.kind, ExKind::Index(..)) => Some(&**value),
@@ -476,7 +477,7 @@ struct Measured {
 
 fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
     let refused = |r: Vec<(Span, String)>| format!("not yet in the C backend: {}", r.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(", "));
-    let Emitted { c, copies, .. } = emit::emit(w, p, "", Root::Measured(f), emit::Lowering::Machines).map_err(refused)?;
+    let Emitted { c, copies, .. } = emit::emit(w, p, Root::Measured(f), emit::Lowering::Machines).map_err(refused)?;
     if copies.is_empty() {
         return Err("no function here uses it with types that are known, so it is not compiled".into());
     }

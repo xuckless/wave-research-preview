@@ -1,0 +1,5 @@
+// E0110 two types of one name are two types
+import land
+import sea
+
+fn f() -> bool needs {} { land.mile(n: 1) == sea.mile(n: 1) }

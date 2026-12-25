@@ -1,0 +1,6 @@
+// E0101 a type of another file has its module in front
+import units
+
+fn f(l: length) -> i64 needs {} { l.n }
+
+fn g() -> i64 needs {} { units.meters(1).n }

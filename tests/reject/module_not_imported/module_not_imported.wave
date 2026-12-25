@@ -1,0 +1,4 @@
+// E0101 that another file imports it is not enough
+import land
+
+fn f(l: units.length) -> i64 needs {} { l.n + land.one().n }

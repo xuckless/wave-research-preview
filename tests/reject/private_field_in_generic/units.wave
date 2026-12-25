@@ -1,0 +1,3 @@
+pub type pair[t: any] = struct { left: t, pub right: t }
+
+pub fn both[t: any](a: move t, b: move t) -> pair[t] needs {} { pair(left: move a, right: move b) }

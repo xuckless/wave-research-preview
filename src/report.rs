@@ -4,15 +4,17 @@ use crate::ast::Span;
 use crate::defs::{self, Def};
 use crate::diag::{Class, Diag, Edit, Fix, applied};
 use crate::json::{Json, map, text};
+use crate::source::Source;
 
 /// The first letters of a code, and the part of the check that reports it. The rest is about contracts.
 const PHASES: &[(&str, &str)] = &[
     ("E0001", "scope"), ("E0002", "parse"), ("E01", "type"), ("E02", "mode"), ("E03", "hold"), ("E04", "linear"), ("E05", "effect"),
-    ("E06", "contract"), ("E07", "task"), ("E08", "package"), ("unused", "scope"),
+    ("E06", "contract"), ("E07", "task"), ("E08", "package"), ("E09", "module"), ("unused", "scope"),
 ];
 
 /// The line of the source is shown, and the line as a fix would leave it: a reader may be bad at counting to line 41.
-pub fn people(path: &str, src: &str, d: &Diag) {
+pub fn people(source: &Source, d: &Diag) {
+    let (src, path) = (source.text.as_str(), source.path(d.at));
     let def = if d.def.is_empty() { String::new() } else { format!(" (in `{}`)", d.def) };
     println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, d.message);
     let (from, to) = lines(src, d.at.start, d.at.start);
@@ -28,7 +30,7 @@ pub fn people(path: &str, src: &str, d: &Diag) {
     }
     for (at, why) in &d.because {
         let (from, to) = lines(src, at.start, at.start);
-        println!("    {path}:{}:{}: {why}\n    | {}", at.line, at.col, &src[from..to]);
+        println!("    {}:{}:{}: {why}\n    | {}", source.path(*at), at.line, at.col, &src[from..to]);
     }
 }
 
@@ -47,30 +49,30 @@ fn changed(src: &str, edits: &[Edit]) -> String {
 }
 
 /// One record, on one line.
-pub fn json(src: &str, defs: &[Def], d: &Diag) -> Json {
-    let def = defs::around(defs, d.at);
-    let whole = def.map_or(src, |f| f.source(src));
-    let (quoted, nth) = anchor(src, def, d.at);
+pub fn json(source: &Source, defs: &[Def], d: &Diag) -> Json {
+    let (def, src) = (defs::around(defs, d.at), source.text.as_str());
+    let (quoted, nth) = anchor(source, def, d.at);
+    let file = (source.number(d.at) > 0).then(|| ("file", text(source.path(d.at))));
     let because = |(at, why): &(Span, String)| map([("def", named(defs::around(defs, *at))), ("text", text(quote(src, *at))), ("why", text(why.as_str()))]);
     map([
         ("schema", Json::Int(1)),
         ("code", text(d.code)),
         ("phase", text(PHASES.iter().find(|p| d.code.starts_with(p.0)).map_or("contract", |p| p.1))),
         ("def", named(def)),
-        ("def_hash", def.map_or(Json::Null, |_| text(defs::hash(whole)))),
+        ("def_hash", def.map_or(Json::Null, |d| text(defs::hash(d.source(src))))),
         ("anchor", map([("text", text(quoted)), ("nth", Json::Int(nth as i64))])),
-        ("display", map([("line", Json::Int(d.at.line.into())), ("col", Json::Int(d.at.col.into()))])),
+        ("display", Json::Map(file.into_iter().chain([("line", Json::Int(d.at.line.into())), ("col", Json::Int(d.at.col.into()))]).map(|(k, v)| (k.to_string(), v)).collect())),
         ("message", text(d.message.as_str())),
         ("because", Json::List(d.because.iter().map(because).collect())),
-        ("fixes", Json::List(d.fixes.iter().map(|f| fix(src, defs, def, f)).collect())),
+        ("fixes", Json::List(d.fixes.iter().map(|f| fix(source, defs, def, f)).collect())),
         ("omitted", Json::Int(0)),
     ])
 }
 
 /// What stands at `at`, and which of the places in its definition with that text it is.
-pub fn anchor<'a>(src: &'a str, def: Option<&Def>, at: Span) -> (&'a str, usize) {
-    let (whole, from) = def.map_or((src, 0), |d| (d.source(src), d.at.start));
-    let quoted = quote(src, at);
+pub fn anchor<'a>(source: &'a Source, def: Option<&Def>, at: Span) -> (&'a str, usize) {
+    let (whole, from) = def.map_or_else(|| source.text_at(at), |d| (d.source(&source.text), d.at.start));
+    let quoted = quote(&source.text, at);
     (quoted, defs::places(whole, quoted).take_while(|i| *i <= at.start - from).count())
 }
 
@@ -83,23 +85,28 @@ pub fn quote(src: &str, at: Span) -> &str {
     src[at.start..at.end].lines().next().unwrap_or("")
 }
 
-fn fix(src: &str, defs: &[Def], home: Option<&Def>, f: &Fix) -> Json {
+fn fix(source: &Source, defs: &[Def], home: Option<&Def>, f: &Fix) -> Json {
     let class = match f.class {
         Class::Mechanical => "mechanical",
         Class::Semantic => "semantic",
         Class::Authority => "authority",
     };
-    map([("class", text(class)), ("note", text(f.note.as_str())), ("ops", Json::List(ops(src, defs, home, &f.edits)))])
+    map([("class", text(class)), ("note", text(f.note.as_str())), ("ops", Json::List(ops(source, defs, home, &f.edits)))])
 }
 
 /// The edits as `wave edit` takes them. A definition is named only where it is not the one the diagnostic is in.
-fn ops(src: &str, defs: &[Def], home: Option<&Def>, edits: &[Edit]) -> Vec<Json> {
+fn ops(source: &Source, defs: &[Def], home: Option<&Def>, edits: &[Edit]) -> Vec<Json> {
+    let src = source.text.as_str();
     let mut out = Vec::new();
+    let import = |op: &str, at: Span, name: &str| {
+        let place = (source.number(at) > 0).then(|| ("in", text(source.module(at))));
+        Json::Map([("op", text(op)), ("name", text(name))].into_iter().chain(place).map(|(k, v)| (k.to_string(), v)).collect())
+    };
     let mut groups: Vec<(Option<&Def>, Vec<(usize, usize, Edit)>)> = Vec::new();
     for e in edits {
         match e {
-            Edit::AddImport(name) => out.push(map([("op", text("add_import")), ("name", text(name.as_str()))])),
-            Edit::RemoveImport(name) => out.push(map([("op", text("remove_import")), ("name", text(name.as_str()))])),
+            Edit::AddImport(at, name) => out.push(import("add_import", *at, name)),
+            Edit::RemoveImport(at, name) => out.push(import("remove_import", *at, name)),
             Edit::Replace(at, _) => {
                 let def = defs::around(defs, *at);
                 let edit = (at.start, at.end, e.clone());
@@ -111,9 +118,9 @@ fn ops(src: &str, defs: &[Def], home: Option<&Def>, edits: &[Edit]) -> Vec<Json>
         }
     }
     for (def, edits) in groups {
-        let (from, to) = def.map_or((0, src.len()), |d| (d.at.start, d.at.end));
+        let (whole, from) = def.map_or_else(|| source.text_at(edits[0].2.at()), |d| (d.source(src), d.at.start));
         let (first, last) = (edits.iter().map(|e| e.0).min().unwrap(), edits.iter().map(|e| e.1).max().unwrap());
-        let (first, last) = unique(&src[from..to], first - from, last - from);
+        let (first, last) = unique(whole, first - from, last - from);
         let (first, last) = (first + from, last + from);
         let shifted = |e: &(usize, usize, Edit)| match &e.2 {
             Edit::Replace(at, new) => Edit::Replace(Span { start: at.start - first, end: at.end - first, ..*at }, new.clone()),
@@ -123,7 +130,7 @@ fn ops(src: &str, defs: &[Def], home: Option<&Def>, edits: &[Edit]) -> Vec<Json>
         let new = applied(old, &edits.iter().map(shifted).collect::<Vec<_>>());
         let mut op = vec![("op".to_string(), text("replace_text"))];
         if let Some(d) = def.filter(|d| home.is_none_or(|h| h.name != d.name)) {
-            op.extend([("def".to_string(), text(d.name.as_str())), ("expect".to_string(), text(defs::hash(&src[from..to])))]);
+            op.extend([("def".to_string(), text(d.name.as_str())), ("expect".to_string(), text(defs::hash(whole)))]);
         }
         op.extend([("old".to_string(), text(old)), ("new".to_string(), text(new))]);
         out.push(Json::Map(op));

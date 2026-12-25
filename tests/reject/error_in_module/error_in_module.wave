@@ -1,0 +1,4 @@
+// E0110 and the finding names the file that it is in
+import geo.units
+
+fn f() -> i64 needs {} { units.mile() }

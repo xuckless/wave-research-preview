@@ -1,8 +1,9 @@
 //! What the spec lists under "Later". It is refused by name, never half-built.
 
-use crate::ast::File;
+use crate::ast::Path;
 use crate::diag::{Class, Diag, Edit};
 use crate::lex::{Tok, Token};
+use crate::source::{Part, short};
 
 enum Next {
     Anything,
@@ -30,16 +31,20 @@ pub fn later(toks: &[Token]) -> Vec<Diag> {
 }
 
 /// Imports that nothing in the file needs.
-pub fn unused(file: &File, toks: &[Token]) -> Vec<Diag> {
-    let used = |m: &str| toks.windows(3).any(|w| match &w[1].tok {
-        Tok::Name(n) => w[0].tok != Tok::Sym("import") && (n == m && w[2].tok == Tok::Sym(".") || n.strip_suffix("_err") == Some(m)),
+pub fn unused(Part { file, toks, names, .. }: &Part) -> Vec<Diag> {
+    // One of the program's own may have a type of its name, which is written alone.
+    let used = |m: &str, own: bool| toks.windows(3).any(|w| match &w[1].tok {
+        Tok::Name(n) => ![Tok::Sym("import"), Tok::Sym(".")].contains(&w[0].tok) && (n == m && (own || w[2].tok == Tok::Sym(".")) || n.strip_suffix("_err") == Some(m)),
         // Text may call something between its braces.
-        Tok::Str(s) => s.contains(&format!("{m}.")),
+        Tok::Str(s) => s.contains(&format!("{m}.")) || own && s.contains(m),
         Tok::Sym(_) | Tok::Raw(_) | Tok::Int(_) | Tok::Float(_) | Tok::Char(_) | Tok::Newline | Tok::End => false,
     });
-    file.imports.iter().filter(|p| !used(&p.text())).map(|p| {
+    let own = |p: &Path| names.contains_key(short(&p.text()));
+    file.imports.iter().filter(|p| !used(short(&p.text()), own(p))).map(|p| {
         let mut d = Diag::new("unused", p.at, format!("nothing here uses `{}`", p.text()));
-        d.fix(Class::Mechanical, "leave the import out", vec![Edit::RemoveImport(p.text())]);
+        // With the import of a module goes whatever is checked in its file.
+        let class = if own(p) { Class::Semantic } else { Class::Mechanical };
+        d.fix(class, "leave the import out", vec![Edit::RemoveImport(p.at, p.text())]);
         d
     }).collect()
 }

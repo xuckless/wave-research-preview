@@ -1,0 +1,3 @@
+import land
+
+pub fn two() -> i64 needs {} { land.one() + 1 }

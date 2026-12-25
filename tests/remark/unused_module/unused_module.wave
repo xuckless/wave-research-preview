@@ -1,0 +1,5 @@
+// unused the import of a file that nothing here speaks of
+import land
+import tree
+
+fn f(t: tree) -> i64 needs {} { size(t) }

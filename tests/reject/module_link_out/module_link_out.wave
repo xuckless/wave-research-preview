@@ -1,0 +1,4 @@
+// E0903 the file is a link to one outside of the folder
+import away
+
+fn f() -> i64 needs {} { away.tens(1) }

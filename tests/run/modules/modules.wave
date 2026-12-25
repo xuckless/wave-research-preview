@@ -1,0 +1,68 @@
+// Everything at once.
+import geo.shapes
+import list
+import tree
+import jobs
+import term
+
+type point = struct { x: i64, tag: string } derives eq, show
+
+const twice: i64 = shapes.limit * 2
+const table: array[i64, 3] = shapes.primes
+
+type err = enum { bad(i64), odd }
+
+fn read(n: i64) -> i64 fails err | jobs.err | jobs.busy needs {} {
+    if n == 0 { fail err.bad(7) }
+    if n == 1 { fail jobs.err.bad("x") }
+    if n == 2 { fail jobs.busy.full }
+    n
+}
+
+fn told(n: i64) -> string needs { alloc } {
+    _ = read(n) catch e {
+        return match e {
+            err.bad(k) => "own bad {k}",
+            err.odd => "own odd",
+            jobs.err.bad(s) => "their bad {s}",
+            jobs.err.worse => "their worse",
+            jobs.busy.full => "busy",
+        }
+    }
+    "fine"
+}
+
+impl shapes.shape for point {
+    fn area(p: point) -> i64 needs {} { p.x }
+    fn name(_p: point) -> string needs { alloc } { "a point" }
+}
+
+fn apply(f: fnptr(i64) -> i64 needs {}, n: i64) -> i64 needs {} { f(n) }
+
+fn main() needs { alloc, io.term, suspend, io.clock } {
+    let p = point(x: 3, tag: "own")
+    let q = shapes.make(4, 5)
+    term.print("{p}")
+    term.print("{q}")
+    term.print(told(0))
+    term.print(told(1))
+    term.print(told(2))
+    term.print(told(3))
+    term.print("{twice} {table[2]} {shapes.limit}")
+    term.print("{shapes.total(p)} {shapes.total(q)}")
+    term.print("{area(q)} {apply(shapes.double, 4)} {q == shapes.make(4, 5)}")
+    var l = list.new[point]()
+    add(mut l, point(x: 1, tag: "a"))
+    add(mut l, point(x: 2, tag: "b"))
+    for e in each(l) { term.print("{e.tag}") }
+    with mut e = at(mut l, 1) { e.x = 9 }
+    term.print("{size(l)}")
+    var t = tree.leaf()
+    grow(mut t, 3)
+    grow(mut t, 1)
+    term.print("{sum(t)} {t}")
+    term.print("{await jobs.both(2)}")
+    term.print("{shapes.square(side: 3)}")
+}
+
+test "across" { assert shapes.limit == 10 }

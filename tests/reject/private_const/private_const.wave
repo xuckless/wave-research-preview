@@ -1,0 +1,4 @@
+// E0127 a constant is private unless it is `pub`
+import units
+
+const twice: i64 = units.ten * 2

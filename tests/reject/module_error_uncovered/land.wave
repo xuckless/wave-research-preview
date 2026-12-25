@@ -1,0 +1,3 @@
+pub type lost = enum { woods, hills }
+
+pub fn walk() -> i64 fails lost needs {} { fail hills }

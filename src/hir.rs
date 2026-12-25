@@ -1,7 +1,8 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
-use crate::ast::{BinOp, Mode, Span, Wait};
-use crate::types::{Sig, Ty};
+use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
+use crate::source::apart;
+use crate::types::{Sig, Ty, World};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +24,8 @@ pub struct Local {
 #[derive(Debug, Clone)]
 pub struct Func {
     pub public: bool,
-    /// "" for the file's own functions, `shape for square` for an implementation.
+    /// `geo.shapes` for a function in `geo/shapes.wave`, "" for one in the first file, and `shape for square` for an
+    /// implementation, with full names.
     pub module: String,
     pub name: String,
     pub at: Span,
@@ -42,6 +44,14 @@ pub struct Func {
     /// The parameter and field path of everything `changes` lists, or `None` without such a clause.
     pub changes: Option<Vec<(usize, Vec<usize>)>>,
     pub body: Block,
+}
+
+impl Func {
+    /// Whether the invariants of the type `name` are checked when this hands one back or had `mut` access to one. Another
+    /// module cannot break them.
+    pub fn guards(&self, w: &World, name: &str) -> bool {
+        (self.public || self.sig.kind != FnKind::Plain) && apart(name).0 == w.source.module(self.at)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +118,7 @@ pub enum ExKind {
     Str(String),
     Join(Vec<Ex>),
     Local(usize),
+    /// By full name, as in `World::items`.
     Const(String),
     FnName(String),
     Field(Box<Ex>, usize),

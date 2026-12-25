@@ -1,0 +1,3 @@
+import units
+
+fn f() -> i64 needs {} { whole(units.meters(2)) }

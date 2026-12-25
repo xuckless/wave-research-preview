@@ -1,0 +1,3 @@
+pub interface shape {
+    fn area(x: self) -> i64 needs {}
+}

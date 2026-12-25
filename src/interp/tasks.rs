@@ -707,13 +707,13 @@ impl<'a> Interp<'a> {
         self.tasks.below(0, 0, true, &mut tasks);
         tasks.into_iter().map(|t| {
             let task = &self.tasks.all[t];
-            let spawned = if t == 0 { String::new() } else { format!(", spawned at {}:{}", task.at.line, task.at.col) };
+            let spawned = if t == 0 { String::new() } else { format!(", spawned at {}", self.w.source.place(task.at)) };
             let does = match task.state {
                 State::New(_) | State::Hand(_) | State::Runs | State::Ready(_) => "can go on".to_string(),
                 State::Waits(wait, at) => {
                     let holders = if let Wait::Recv(c) = wait { self.senders(c).into_iter().map(name).collect() } else { vec![] };
                     let holders = if holders.is_empty() { String::new() } else { format!("; senders are held by {}", holders.join(", ")) };
-                    format!("waits in {} at {}:{}{holders}", wait.words(), at.line, at.col)
+                    format!("waits in {} at {}{holders}", wait.words(), self.w.source.place(at))
                 }
                 State::Over => unreachable!("its nursery has let go of it"),
             };

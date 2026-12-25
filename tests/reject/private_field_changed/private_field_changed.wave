@@ -1,0 +1,7 @@
+// E0127 nor changed, whatever the variable allows
+import units
+
+fn f() needs {} {
+    var l = units.meters(2)
+    l.n = 3
+}

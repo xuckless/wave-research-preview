@@ -1,0 +1,19 @@
+pub type list[t] = struct { items: vec[t] }
+
+pub fn new[t]() -> list[t] needs { alloc } { list(items: vec.new()) }
+
+pub fn add[t](l: mut list[t], x: move t) needs { alloc }
+    changes l.items
+{
+    push(mut l.items, move x)
+}
+
+pub fn size[t](l: list[t]) -> i64 needs {} { len(l.items) }
+
+pub access fn at[t](l: mut list[t], i: i64) -> mut t from l needs {}
+    changes l.items
+{
+    yield mut l.items[i]
+}
+
+pub iter fn each[t](l: list[t]) -> t from l needs {} { for x in l.items { yield x } }

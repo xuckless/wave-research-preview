@@ -1,0 +1,5 @@
+// E0902 both would be called `units`
+import geo.units
+import sea.units
+
+fn f() -> i64 needs {} { units.mile() }

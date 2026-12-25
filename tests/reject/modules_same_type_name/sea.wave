@@ -1,0 +1,1 @@
+pub type mile = struct { pub n: i64 } derives eq

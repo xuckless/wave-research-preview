@@ -38,11 +38,26 @@ pub struct Fix {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     Replace(Span, String),
-    AddImport(String),
-    RemoveImport(String),
+    /// In the file that the place is in.
+    AddImport(Span, String),
+    RemoveImport(Span, String),
 }
 
 impl Edit {
+    pub fn at(&self) -> Span {
+        match self {
+            Edit::Replace(at, _) | Edit::AddImport(at, _) | Edit::RemoveImport(at, _) => *at,
+        }
+    }
+
+    /// The same where the text starts that much later.
+    pub fn back_by(&self, start: usize) -> Edit {
+        let mut edit = self.clone();
+        let (Edit::Replace(at, _) | Edit::AddImport(at, _) | Edit::RemoveImport(at, _)) = &mut edit;
+        (at.start, at.end) = (at.start - start, at.end - start);
+        edit
+    }
+
     pub fn before(at: Span, text: &str) -> Edit {
         Edit::Replace(Span { end: at.start, ..at }, text.into())
     }
@@ -136,7 +151,7 @@ pub fn distance(a: &str, b: &str) -> usize {
     row[b.chars().count()]
 }
 
-/// `src` with the edits made. They may not overlap; those at one place are made in order.
+/// `src`, which is one file, with the edits made. They may not overlap; those at one place are made in order.
 pub fn applied(src: &str, edits: &[Edit]) -> String {
     let imports = || src.split_inclusive('\n').scan(0, |at, line| {
         *at += line.len();
@@ -144,8 +159,8 @@ pub fn applied(src: &str, edits: &[Edit]) -> String {
     }).filter_map(|(from, to, name)| Some((from, to, name?)));
     let mut spans: Vec<(usize, usize, String)> = edits.iter().filter_map(|e| match e {
         Edit::Replace(at, text) => Some((at.start, at.end, text.clone())),
-        Edit::AddImport(name) => Some(imports().last().map_or((0, 0, format!("import {name}\n\n")), |(_, to, _)| (to, to, format!("import {name}\n")))),
-        Edit::RemoveImport(name) => imports().find(|i| i.2 == name).map(|(from, to, _)| (from, to, String::new())),
+        Edit::AddImport(_, name) => Some(imports().last().map_or((0, 0, format!("import {name}\n\n")), |(_, to, _)| (to, to, format!("import {name}\n")))),
+        Edit::RemoveImport(_, name) => imports().find(|i| i.2 == name).map(|(from, to, _)| (from, to, String::new())),
     }).collect();
     spans.sort_by_key(|s| s.0);
     let (mut out, mut done) = (String::new(), 0);

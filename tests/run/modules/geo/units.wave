@@ -1,0 +1,5 @@
+pub const ten: i64 = 5 + 5
+
+pub fn scale(n: i64, by: i64) -> i64 needs {}
+    example scale(2, 3) == 6
+{ n * by }

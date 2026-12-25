@@ -1,0 +1,6 @@
+// E0901 the shortest circle
+import module_itself
+
+fn f() -> i64 needs {} { module_itself.g() }
+
+pub fn g() -> i64 needs {} { 1 }

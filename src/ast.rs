@@ -9,6 +9,11 @@ pub struct Span {
 }
 
 impl Span {
+    /// The same place where the text starts that much later.
+    pub fn later_by(self, start: usize) -> Span {
+        Span { start: self.start + start, end: self.end + start, ..self }
+    }
+
     /// Where one is behind `text`, which begins here.
     pub fn past(self, text: &str) -> Span {
         let last = text.rfind('\n').map(|i| i + 1);
@@ -91,7 +96,7 @@ impl Path {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct File {
     /// Where each comma-separated list closes. The formatter ends such a list with a comma if it covers several lines.
     pub lists: Vec<Span>,
@@ -104,6 +109,18 @@ pub struct Item {
     pub at: Span,
     pub public: bool,
     pub kind: ItemKind,
+}
+
+impl Item {
+    /// What other items may call it.
+    pub fn name(&self) -> Option<&Name> {
+        match &self.kind {
+            ItemKind::Type(t) => Some(&t.name),
+            ItemKind::Const(name, ..) | ItemKind::Interface(name, _) => Some(name),
+            ItemKind::Fn(f) | ItemKind::ExternC(_, f) => Some(&f.head.name),
+            ItemKind::Impl { .. } | ItemKind::Test(..) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -149,8 +166,15 @@ pub struct TypeDef {
 }
 
 #[derive(Debug)]
+pub struct Field {
+    pub public: bool,
+    pub name: Name,
+    pub ty: Type,
+}
+
+#[derive(Debug)]
 pub enum Shape {
-    Struct(Vec<(Name, Type)>),
+    Struct(Vec<Field>),
     Enum(Vec<(Name, Vec<Type>)>),
     Id,
 }

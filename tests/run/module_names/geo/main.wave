@@ -1,0 +1,11 @@
+import geo.sea.printf
+
+pub type point = struct { pub x: i64 } derives eq, show
+
+pub const limit: i64 = 10
+
+pub fn malloc(n: i64) -> i64 needs {} { n + limit }
+
+pub fn doubled(p: point) -> i64 needs {} { p.x * 20 + tripled(printf.point(x: 0)) }
+
+pub fn main() -> i64 needs {} { 0 }

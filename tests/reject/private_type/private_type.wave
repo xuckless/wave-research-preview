@@ -1,0 +1,4 @@
+// E0127 the type cannot even be named
+import units
+
+fn f(l: units.length) needs {} { }

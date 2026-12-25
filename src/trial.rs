@@ -66,7 +66,7 @@ fn tried(w: &World, p: &Program, f: &Func, n: usize, mut rng: Rng) -> (Vec<Vec<V
             Outcome::Trapped(_) if trap.is_some() => {}
             Outcome::Trapped(_) => {
                 let t = cx.shrink(f, &tys, &mut args, STEPS).expect("it trapped before");
-                let call = format!("{}({})", f.name, args.iter().map(|v| cx.written(v)).collect::<Vec<_>>().join(", "));
+                let call = format!("{}({})", f.name, args.iter().map(|v| cx.written(v, f.at)).collect::<Vec<_>>().join(", "));
                 trap = Some(trapped(w, f, call, &t));
             }
         }

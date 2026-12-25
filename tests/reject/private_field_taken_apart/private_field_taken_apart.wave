@@ -1,0 +1,7 @@
+// E0127 taking it apart reads every field
+import units
+
+fn f() -> i64 needs {} {
+    let units.length(n) = units.meters(2)
+    n
+}

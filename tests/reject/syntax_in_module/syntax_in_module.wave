@@ -1,0 +1,4 @@
+// E0002 a file that does not parse
+import units
+
+fn f() -> i64 needs {} { units.mile() }

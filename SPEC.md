@@ -272,7 +272,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - Lengths and indexes are `i64` on every target. There is no pointer-sized integer, so `len(v) - 1` is -1 on an empty vector, and the interpreter agrees with a 32-bit device. The compiler narrows where it can prove the range.
 - There is no null. Absence is `option[t]`, and a stored outcome is `result[t, e]`.
 - `array[t, n]` is inline and needs no heap.
-- Fields are private to the module unless `pub`.
+- Fields are private to the module unless `pub`: another file can neither read nor change them, nor build the struct or take it apart, for which all of its fields are needed (`E0127`).
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
 - Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`. Only for printing may a type say itself how it is done, with an `impl show`.
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
@@ -353,7 +353,7 @@ fn depth(t: tree) -> i64 needs {}
 - A generic body is checked once against its bounds: `fn sort[t: order](v: mut slice[t])`.
 - A parameter may have several bounds, `[k: hash + eq]`, or be a whole number, `[n: int]`, for a type such as `array[t, n]`.
 - `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters.
-- An interface is implemented once, in the module of the type or of the interface.
+- An interface is implemented once, in the module of the type or of the interface. Anywhere else it is `E0128`.
 - A type or function with type parameters does not come back to itself with a type argument that has grown, as `type big[t]` would if it held a `box[big[vec[t]]]`. Each step would need code of its own, for ever larger types without end, so this is refused with `E0126`. It may come back with other type arguments that do not grow.
 - Where a type parameter hides which method is called, the checker does not see such a circle. There `wave build` stops at a type argument made of more than 64 types.
 - A type parameter excludes linear types unless declared `[t: any]`, and never accepts second-class types.
@@ -361,7 +361,7 @@ fn depth(t: tree) -> i64 needs {}
 
 ### How a value looks
 
-`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
+`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A type of another file has its module in front, `shapes.point(x: 1, y: 2)`, and so it has in every file, its own included. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
 
 ```lang
 interface show {
@@ -865,6 +865,8 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 - `expect` is the hash the agent last saw. A stale hash is refused, and the reply carries the current source.
 - `old` must match exactly once. An edit that does not parse is not applied.
+- A definition is named `geo.shapes.area` in the file that `import geo.shapes` reads, whoever asks. In the root its file's name is in front, such as `bank.withdraw` in `bank.wave`. `base` is one hash for all files of the program.
+- `add_import` and `remove_import` take the `name` of a module, and with `"in": "geo.shapes"` they change that file, and otherwise the root.
 - Plain file edits also work. Definitions are the unit of identity; text in Git stays the source of truth.
 
 ### Diagnostics
@@ -878,6 +880,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
  "omitted": 0}
 ```
 
+- `display` has a `file` too where that is not the root.
 - As plain text, an error shows its line, and each fix that is an edit shows the line it would leave.
 - One record per root cause, for every definition. A definition that fails to type-check hides only its own later phases, never another definition's.
 - A type mismatch shows both types in full. A trap shows operand values.
@@ -889,7 +892,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 | Class | Examples | Who applies it |
 |---|---|---|
-| `mechanical` | Formatting, unused imports, a missing `from` with one candidate | `check --fix` |
+| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate | `check --fix` |
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 
@@ -1083,10 +1086,35 @@ An `extern fn` without `pub` is the same thing for callbacks: C can call it only
 ## Modules, packages and builds
 
 - A file is a module and a directory with a manifest is a package. Importing runs no code. Imports have no cycles.
+- `import geo.shapes` reads `geo/shapes.wave`, see Programs of several files. Packages and manifests are not built yet.
 - A constant is a literal, an aggregate, or a call that is evaluated at compile time. The source is ASCII outside strings and comments, and direction-control characters are rejected.
 - Dependencies are pinned by content hash. A manifest states minimum versions, and the build uses the smallest set that satisfies all of them. There is no solver, and a new release changes nothing until someone asks.
 - An unknown package name is an error. The tool never suggests a similar name or installs one, because agents invent names and attackers register them.
 - A build is a function of source, lockfile and target.
+
+### Programs of several files
+
+`wave` is given one file, the root, and reads every file that its imports reach, each once.
+
+```lang
+import geo.shapes                          // the file geo/shapes.wave
+import list
+
+fn main() needs { alloc, io.term } {
+    var l = list.new[shapes.square]()      // a type and a function of another file have its name in front
+    add(mut l, shapes.square(side: 3))     // found in `list`, through the type of `l`
+}
+```
+
+- `import a.b` names the file `a/b.wave`, from the folder of the root, also where an imported file says it. The file must lie in that folder when links are followed, and be named with the same letters (`E0903`). A file that is not there is `E0101`, with the path that was tried.
+- The importing file calls the module `b`. So two imports with the same last part are an error, and so is a file called like a module of the library, whichever was meant (`E0902`). A variable called `b` hides the module.
+- The program's modules follow the rules of the library's, see Types of a module: `shapes.square` for a type, `area(s)` for a function whose first argument has a type of that module, `shapes.unit()` for every other. A type or an interface called like its module has nothing in front: the `tree` of `tree.wave` is `tree`, and the importing file has no other `tree` (`E0102`). Constants are written with their module too.
+- A name that a file uses with a module in front needs that import. A call through the type of its argument does not.
+- Only what is `pub` can be used from another file (`E0127`). A private function never clashes with one elsewhere. Values of a private type may be given out by a `pub` function; other files can keep and pass them on and cannot name the type.
+- The variants of an enum are as public as the enum. Only those of the file's own types and of the language are written alone where nothing tells the type.
+- Imports in a circle are an error, which shows all of it (`E0901`).
+- `main` counts only in the root. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own, and its imports are then looked for from its own folder.
+- A finding and a trap name the file they are in. `check --fix` and `edit` change every file concerned or none.
 
 | Profile | Standard library |
 |---|---|
@@ -1434,7 +1462,7 @@ const usage: str = r##"usage: raw FILE
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
-**Types of a module.** A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one that ends in `_err`, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
+**Types of a module.** This holds for the library and for the files of a program. A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one that ends in `_err`, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
 
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
@@ -1845,6 +1873,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
+| The same `import` twice | Nothing. It is listed because it was accepted | `E0902` |
 
 ### What each version holds
 
@@ -1861,7 +1890,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | Version | Holds |
 |---|---|
 | 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
-| 0.4 | `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
+| 0.4 | Programs of several files, `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
 | 0.9 | `--prove` |
 

@@ -1,0 +1,9 @@
+interface unit {
+    fn meters(x: self) -> i64 needs {}
+}
+
+pub type mile = struct { n: i64 }
+
+impl unit for mile {
+    fn meters(x: mile) -> i64 needs {} { x.n * 1609 }
+}

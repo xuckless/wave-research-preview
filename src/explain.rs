@@ -3,18 +3,37 @@
 pub struct Entry {
     pub code: &'static str,
     pub rule: &'static str,
-    pub refused: &'static str,
-    pub accepted: &'static str,
+    pub refused: Files,
+    pub accepted: Files,
 }
 
-/// Code, rule, a program under `tests/` that shows it, and one that is fine.
+/// The name and the text of each file of a program, the one that `wave` is given first.
+pub type Files = &'static [(&'static str, &'static str)];
+
+/// Above each further file stands its name.
+pub fn shown(files: Files) -> String {
+    let more = files[1..].iter().map(|(name, text)| format!("\n`{name}.wave`:\n\n{text}"));
+    [files[0].1.to_string()].into_iter().chain(more).collect()
+}
+
+macro_rules! files {
+    ($only:literal) => {
+        &[($only, include_str!(concat!("../tests/", $only, ".wave")))]
+    };
+    ($folder:literal $($file:literal)+) => {
+        &[$(($file, include_str!(concat!("../tests/", $folder, "/", $file, ".wave")))),+]
+    };
+}
+
+/// Code, a program under `tests/` that shows it, one that is fine, and the rule. One of several files is its folder and
+/// their names.
 macro_rules! entries {
-    ($($code:literal, $refused:literal, $accepted:literal, $rule:literal;)*) => {
+    ($($code:literal, $($refused:literal)+, $($accepted:literal)+, $rule:literal;)*) => {
         &[$(Entry {
             code: $code,
             rule: $rule,
-            refused: include_str!(concat!("../tests/", $refused, ".wave")),
-            accepted: include_str!(concat!("../tests/", $accepted, ".wave")),
+            refused: files!($($refused)+),
+            accepted: files!($($accepted)+),
         }),*]
     };
 }
@@ -25,7 +44,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0002", "reject/syntax_missing_needs", "explain/E0002",
         "The text does not follow the grammar. Reading stops at the first mistake, so there may be more after it.";
     "E0101", "reject/name_not_imported", "explain/E0101",
-        "Every name is a parameter, a variable, something this file defines, or something from the library. A library module is imported before it is used, and names are written in small letters.";
+        "Every name is a parameter, a variable, something this file defines, or something from the library or another file. A module is imported before it is used, and names are written in small letters.";
     "E0102", "reject/type_builtin_name", "explain/E0102",
         "A name is defined once in a file, and a built-in type keeps its name.";
     "E0103", "reject/type_arity", "explain/E0103",
@@ -76,6 +95,10 @@ pub const ENTRIES: &[Entry] = entries! {
         "A `dyn` hides which type is inside. So each method of its interface takes `self` first, names it nowhere else, and has no type parameters. `eq`, `hash`, `order` and `show` have no method to call, so there is no `dyn` of them.";
     "E0126", "reject/types_ever_larger", "explain/E0126",
         "A type or function with type parameters does not come back to itself with a type argument that has grown. Each step would need code of its own, for ever larger types without end.";
+    "E0127", "reject/private_field_read" "private_field_read" "units", "explain/E0127" "E0127" "units",
+        "Only what is `pub` can be used from another file: types, functions, constants, interfaces, and each field by itself. Whoever builds a struct or takes it apart needs all of its fields. Write `pub` in front of it there, or call a function that does it.";
+    "E0128", "reject/impl_of_neither" "impl_of_neither" "shapes" "units", "explain/E0128" "E0128" "shapes",
+        "An interface is implemented once for a type, in the file of the type or of the interface. Anywhere else, another file could do it too.";
     "E0190", "reject/hole", "explain/E0190",
         "A `?` stands for code that is not written yet. The message says what type goes there and which names fit.";
     "E0201", "reject/view_in_field", "explain/E0201",
@@ -204,6 +227,12 @@ pub const ENTRIES: &[Entry] = entries! {
         "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be: `len(p)` alone is at least something C is told, or a number above zero. It says so in every case, so not under `or`, `not` or `if`.";
     "E0803", "reject/c_without_ffi", "explain/E0803",
         "An `extern \"c\"` says only what C can keep to: it needs `ffi`, and has no type parameters, `fails`, `from` or `changes`.";
+    "E0901", "reject/module_circle" "module_circle" "land" "geo/units", "explain/E0901" "E0901" "land" "units",
+        "Files do not import each other in a circle. What both need goes into a third.";
+    "E0902", "reject/module_same_last_part" "module_same_last_part" "geo/units" "sea/units", "explain/E0902" "E0902" "geo/land" "geo/sea",
+        "A file is called by the last part of its import, so two with the same last part cannot be told apart. No file is called like a module of the library, and none is imported twice.";
+    "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",
+        "`import geo.sea` reads the file `geo/sea.wave`, from the folder of the file that `wave` was given. It is a file of its own under exactly that name, which can be read and lies in that folder, also when links are followed.";
     "unsaid", "remark/unsaid_field", "remark/nothing",
         "A public function changes something that none of its clauses mentions, so callers cannot tell.";
     "untested", "remark/untested_ensures", "remark/nothing",

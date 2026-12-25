@@ -1,0 +1,27 @@
+import channel
+import term
+
+fn more(n: u8) -> u8 needs {} { n + 100 }
+
+pub fn over(n: u8) needs { alloc, io.term } {
+    dbg(n)
+    term.print("{more(n)}")
+}
+
+pub fn half(n: i64) -> i64 needs {}
+    requires n != 3
+{
+    n / 2
+}
+
+fn deeper(n: i64) -> i64 needs {} { deeper(n + 1) + 1 }
+
+pub fn down() needs { alloc, io.term } { term.print("{deeper(1)}") }
+
+pub fn stuck() needs { alloc, suspend } {
+    let channel(tx, rx) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn() { _ = await recv(rx) })
+    }
+    _ = move tx
+}

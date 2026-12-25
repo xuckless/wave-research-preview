@@ -1,0 +1,11 @@
+// Each argument goes wrong in another file, and that file is named. What it shows on the way names it too.
+import geo.steps
+
+fn main(args: vec[string]) needs { alloc, io, suspend } {
+    let name = args[1]
+    if name == "over" { steps.over(200) }
+    if name == "down" { steps.down() }
+    if name == "contract" { _ = steps.half(3) }
+    if name == "here" { _ = steps.half(9) + 9223372036854775807 }
+    if name == "stuck" { await steps.stuck() }
+}

@@ -1,0 +1,6 @@
+// E0107 this file and that of the type both have `double`
+import units
+
+fn double(l: units.length) -> i64 needs {} { l.n }
+
+fn f(l: units.length) -> i64 needs {} { double(l) }

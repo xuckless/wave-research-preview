@@ -1,0 +1,3 @@
+pub type length = struct { n: i64 }
+
+pub fn meters(n: i64) -> length needs {} { length(n: n) }

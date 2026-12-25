@@ -1,0 +1,4 @@
+// E0127 a type parameter does not open it either
+import units
+
+fn f[t: any](l: units.pair[t]) -> t from l needs {} { l.left }

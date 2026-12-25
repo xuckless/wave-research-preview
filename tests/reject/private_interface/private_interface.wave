@@ -1,0 +1,8 @@
+// E0127 an interface that only its own file implements
+import units
+
+type foot = struct { n: i64 }
+
+impl units.unit for foot {
+    fn meters(x: foot) -> i64 needs {} { x.n }
+}

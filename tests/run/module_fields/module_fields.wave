@@ -1,0 +1,32 @@
+// What is `pub` in another file can be read, changed, built and taken apart. The rest works through its functions.
+import purse
+import term
+
+// Private there, so this is no second one.
+fn hidden(p: purse) -> i64 needs {} { cents(p) }
+
+fn sum(c: move purse.coin) -> i64 needs {} {
+    let purse.coin(value, count) = move c
+    value * count
+}
+
+fn main() needs { alloc, io.term } {
+    var c = purse.coin(value: 5, count: 2)
+    c.count += 1
+    let purse.coin(value, count) = copy c
+    var p = purse.empty()
+    put(mut p, c)
+    p.label = "mine"
+    term.print("{value} {count} {hidden(p)} {p.label} {p} {sum(move c)}")
+    match purse.kind(5) {
+        small(n) => term.print("small {n}"),
+        large => term.print("large"),
+    }
+}
+
+test "the invariant is of the other file" {
+    var p = purse.empty()
+    put(mut p, purse.coin(value: 1, count: 1))
+    p.label = "x"
+    assert cents(p) == 1
+}

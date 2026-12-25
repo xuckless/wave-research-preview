@@ -1,0 +1,4 @@
+// E0902 neither the file nor the library wins in silence
+import fs
+
+fn f() -> i64 needs {} { fs.mile() }

@@ -104,7 +104,7 @@ pub fn quoted(s: &str) -> String {
 }
 
 /// Part of a C name that shows where it came from.
-fn hint(s: &str) -> String {
+pub fn hint(s: &str) -> String {
     let words: Vec<&str> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).take(4).collect();
     words.join("_")
 }
@@ -687,7 +687,7 @@ impl<'a> Emit<'a> {
             Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
             Shape::Struct(fields) => {
                 let parts = fields.into_iter().map(|(n, t)| (format!("{n}: "), t, format!("x->f_{n}"))).collect();
-                self.show_parts(&format!("{}(", number(ty)), parts, ")", shown)
+                self.show_parts(&format!("{}(", self.w.outside(number(ty))), parts, ")", shown)
             }
             Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, name, tys| {
                 if tys.is_empty() {

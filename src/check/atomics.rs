@@ -9,13 +9,13 @@ struct Round<'a> {
     /// The locals that the loop makes or changes.
     own: Vec<usize>,
     /// The functions being looked at.
-    open: Vec<&'a str>,
+    open: Vec<&'a Func>,
     /// Whether it uses an atomic at all.
     looks: bool,
 }
 
 impl<'a> Round<'a> {
-    fn new(p: &'a Program, open: Vec<&'a str>, body: &Block) -> Round<'a> {
+    fn new(p: &'a Program, open: Vec<&'a Func>, body: &Block) -> Round<'a> {
         let own = body.statements().iter().flat_map(|s| match &s.kind {
             StKind::Let(i, _) | StKind::Assign(_, Ex { kind: ExKind::Local(i), .. }, _) => vec![*i],
             StKind::Destructure(all, _) | StKind::For { binds: all, .. } => all.clone(),
@@ -63,10 +63,10 @@ impl<'a> Round<'a> {
         if f.sig.needs.iter().any(|n| n != "par") {
             return false;
         }
-        if self.open.contains(&f.name.as_str()) {
+        if self.open.iter().any(|o| std::ptr::eq(*o, f)) {
             return true;
         }
-        let mut inner = Round::new(self.p, [&self.open[..], &[&f.name]].concat(), &f.body);
+        let mut inner = Round::new(self.p, [&self.open[..], &[f]].concat(), &f.body);
         // Its loops end by themselves, or are reported where they are.
         let still = f.body.exprs().into_iter().all(|e| inner.looks_again(e));
         self.looks |= inner.looks;

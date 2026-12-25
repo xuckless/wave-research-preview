@@ -1,0 +1,3 @@
+import units
+
+pub fn one() -> units.length needs {} { units.length(n: 1) }

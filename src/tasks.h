@@ -968,7 +968,10 @@ static void wave_receiver_drop(wave_channel *c) {
 
 // ---- traps that list the tasks
 
-static void wave_show_place(string *out, wave_at at) { show_int(out, (int64_t)(at >> 32)), string_c(out, ":"), show_int(out, (int64_t)(uint32_t)at); }
+static void wave_show_place(string *out, wave_at at) {
+  if (WAVE_PATH(at) != wave_file) string_c(out, WAVE_PATH(at)), string_c(out, ":");
+  show_int(out, WAVE_LINE(at)), string_c(out, ":"), show_int(out, WAVE_COL(at));
+}
 static void wave_show_task(string *out, uint64_t id) {
   if (!id) return string_c(out, "the main task");
   string_c(out, "task ");

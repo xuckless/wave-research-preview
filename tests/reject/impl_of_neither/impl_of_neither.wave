@@ -1,0 +1,8 @@
+// E0128 another file could do the same, and then there would be two
+import shapes
+
+import units
+
+impl shapes.shape for units.length {
+    fn area(_x: units.length) -> i64 needs {} { 0 }
+}

@@ -1,0 +1,3 @@
+pub type tree = struct { n: i64 }
+
+pub fn grow(t: mut tree) needs {} { t.n = 1 }

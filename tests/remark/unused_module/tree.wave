@@ -1,0 +1,3 @@
+pub type tree = struct { n: i64 }
+
+pub fn size(t: tree) -> i64 needs {} { t.n }

@@ -44,12 +44,12 @@ struct Parser<'a> {
 
 /// Parses a whole file, and keeps its tokens for the check on later features.
 pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
-    parse_all(src).map_err(|mut found| found.swap_remove(0))
+    parse_all(src, Span { line: 1, col: 1, start: 0, end: src.len() }).map_err(|mut found| found.swap_remove(0))
 }
 
-/// The same, with every mistake that can be told apart, in order.
-pub fn parse_all(src: &str) -> Result<(File, Vec<Token>), Vec<Diag>> {
-    let toks = lex(src, Span { line: 1, col: 1, start: 0, end: src.len() }).map_err(|d| vec![d])?;
+/// The same for the file at `at` in `src`, with every mistake that can be told apart, in order.
+pub fn parse_all(src: &str, at: Span) -> Result<(File, Vec<Token>), Vec<Diag>> {
+    let toks = lex(src, at).map_err(|d| vec![d])?;
     let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), slips: Vec::new() };
     let file = p.file();
     let mut found = p.slips;
@@ -259,10 +259,10 @@ impl Parser<'_> {
         let shape = if self.opt("struct") {
             self.eat("{")?;
             Shape::Struct(self.list("}", |p| {
-                p.opt("pub");
+                let public = p.opt("pub");
                 let name = p.name()?;
                 p.eat(":")?;
-                Ok((name, p.ty()?))
+                Ok(Field { public, name, ty: p.ty()? })
             })?)
         } else if self.opt("enum") {
             self.eat("{")?;

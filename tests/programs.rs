@@ -8,9 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The programs in a folder. One of several files is a folder of its own, and `wave` is given the file with its name.
 fn programs(dir: &str) -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
-    let mut found: Vec<PathBuf> = std::fs::read_dir(root).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wave")).collect();
+    let first = |p: PathBuf| if p.is_dir() { p.join(p.file_name().unwrap()).with_extension("wave") } else { p };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root).unwrap().map(|f| first(f.unwrap().path())).filter(|p| p.extension().is_some_and(|e| e == "wave") && p.is_file()).collect();
     found.sort();
     assert!(!found.is_empty(), "no programs in {dir}");
     found
@@ -95,6 +97,16 @@ fn errors_show_the_line_and_its_repair() {
         ("fn_type_open_stored", &["    fix: say what it may do at most, which is `needs {}` for nothing", "    > type job = struct { name: string, run: fnptr(i64) needs {} }"]),
         ("fn_type_open_named", &["    >     let f: fn(i64) needs {} = fn(_x: i64) { }"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
+        ("error_in_module", &["error_in_module/geo/units.wave:1:33: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 needs {} { \"far\" }"]),
+        ("module_circle", &["module_circle/geo/units.wave:1:8: E0901 these modules import each other in a circle: `land` imports `geo.units` imports `land`"]),
+        ("module_circle_first", &["these modules import each other in a circle: `module_circle_first` imports `land` imports `module_circle_first`"]),
+        ("module_missing", &["tests/reject/module_missing/geo/shapes.wave`"]),
+        ("module_twice", &["module_twice.wave:3:8: E0902 `units` is imported twice", "module_twice.wave:2:8: the first one"]),
+        ("module_type_bare", &["    > fn f(l: units.length) -> i64 needs {} { l.n }"]),
+        ("module_type_like_module", &["    > fn f(t: tree) -> i64 needs {} { t.n }"]),
+        ("modules_same_type_name", &["the two sides differ: `land.mile` and `sea.mile` (in `f`)"]),
+        ("private_field_read", &["E0127 the field `n` of `units.length` is private to the module `units` (in `f`)", "    fix: write `pub` in front of it there, or let a public function of `units` do this"]),
+        ("impl_of_neither", &["    fix: move this to `shapes` or `units`"]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
         let text = check(&programs("tests/reject").into_iter().find(|p| p.file_stem().unwrap() == *name).unwrap()).1;
@@ -106,7 +118,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -130,6 +142,45 @@ fn bad_programs_are_rejected_with_their_code() {
         (ok || !text.contains(&format!(": {code} "))).then(|| format!("{}: wanted {code}, got: {text}", p.display()))
     });
     report(wrong.collect());
+}
+
+/// Programs of one file that another file cannot have as they are.
+const FIRST_ONLY: &[&str] = &[
+    // `main` counts only in the first file, and the path that is looked for is another.
+    "main_shape", "type_unknown_module",
+    // This is a word of the language, so nobody can import it.
+    "traps",
+    // Inputs are made up from the full names of the types.
+    "allowed_input_breaks",
+    // They compare the text of a type, which has the module in front.
+    "generics", "library", "own_names", "shapes", "show_own", "text_in_place",
+];
+
+/// Whatever is found in a program is found in the same words when another file imports it.
+#[test]
+fn a_module_is_checked_like_a_program() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("as_module");
+    let all: Vec<PathBuf> = ["tests/reject", "tests/remark", "tests/run", "tests/tasks"].into_iter().flat_map(programs).filter(|p| !several(p) && !FIRST_ONLY.contains(&p.file_stem().unwrap().to_str().unwrap())).collect();
+    all_of(&all, |p| {
+        let name = p.file_stem().unwrap().to_str().unwrap();
+        let folder = dir.join(format!("{}-{name}", p.parent().unwrap().file_name().unwrap().to_str().unwrap()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(p, folder.join(p.file_name().unwrap())).unwrap();
+        let first = folder.join("first_file.wave");
+        std::fs::write(&first, format!("import {name}\n")).unwrap();
+        let found = |path: &Path| {
+            let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(path));
+            let records: Vec<Json> = text.lines().map(|l| Json::read(l).unwrap_or_else(|| panic!("{l}"))).collect();
+            // That nothing in the first file uses the import is no finding about the other.
+            let records = records.iter().filter(|r| path != first || r.get("display").unwrap().get("file").is_some());
+            records.map(|r| {
+                let at = r.get("display").unwrap();
+                format!("{:?}:{:?} {:?} {:?} {}", at.get("line"), at.get("col"), r.str("code"), r.str("def"), r.str("message").unwrap().replace(&format!("{name}."), ""))
+            }).collect::<Vec<_>>()
+        };
+        let (alone, imported) = (found(p), found(&first));
+        (alone != imported).then(|| format!("{name}: {alone:#?}\nimported: {imported:#?}"))
+    });
 }
 
 /// The first line is `// WORD why`: the only kind of remark that `check` makes, or `nothing`.
@@ -225,9 +276,39 @@ fn c_is_told_every_length() {
 fn copy(of: &Path, purpose: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose);
     std::fs::create_dir_all(&dir).unwrap();
+    if several(of) {
+        let to = dir.join(of.file_stem().unwrap());
+        copy_all(of.parent().unwrap(), &to);
+        return to.join(of.file_name().unwrap());
+    }
     let to = dir.join(of.file_name().unwrap());
     std::fs::copy(of, &to).unwrap();
     to
+}
+
+/// Every file of a program.
+fn files(program: &Path) -> Vec<PathBuf> {
+    let mut all = vec![program.to_path_buf()];
+    let mut folders = if several(program) { vec![program.parent().unwrap().to_path_buf()] } else { vec![] };
+    while let Some(folder) = folders.pop() {
+        let (inner, found): (Vec<_>, Vec<_>) = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).partition(|p| p.is_dir());
+        folders.extend(inner);
+        all.extend(found.into_iter().filter(|p| p != program));
+    }
+    all
+}
+
+/// Whether a program has a folder of its own.
+fn several(program: &Path) -> bool {
+    program.parent().unwrap().file_name() == program.file_stem()
+}
+
+fn copy_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for file in std::fs::read_dir(from).unwrap().map(|f| f.unwrap().path()) {
+        let to = to.join(file.file_name().unwrap());
+        if file.is_dir() { copy_all(&file, &to) } else { std::fs::copy(&file, &to).map(drop).unwrap() }
+    }
 }
 
 fn edit(path: &Path, request: &str) -> Json {
@@ -328,6 +409,54 @@ fn offered_fixes_can_be_made_by_edit() {
     assert!(made > 45, "only {made} fixes with a change");
 }
 
+/// In a program of several files each is changed, or none is.
+#[test]
+fn edits_reach_every_file() {
+    let path = copy(&wave("tests/reject/module_fixes/module_fixes"), "edit");
+    let folder = path.parent().unwrap();
+    let texts = || ["module_fixes", "land", "geo/sea"].map(|f| std::fs::read_to_string(folder.join(f).with_extension("wave")).unwrap());
+    let ask = list(["module_fixes.f", "land.one"].map(|def| map([("def", text(def))])));
+    let now = edit(&path, &map([("base", text("OLD")), ("ops", ask)]).to_string());
+    let hash = |i: usize| items(now.get("defs"))[i].str("hash").unwrap();
+    let request = |last: &str| {
+        let ops = format!(r#"{{"op": "replace_body", "def": "module_fixes.f", "expect": "{}", "text": "land.one()"}},
+            {{"op": "replace_body", "def": "land.one", "expect": "{}", "text": "2-1"}}, {{"op": "remove_import", "in": "land", "name": "geo.sea"}}, {last}"#, hash(0), hash(1));
+        format!(r#"{{"base": "{}", "ops": [{ops}]}}"#, now.str("base").unwrap())
+    };
+    let before = texts();
+    for (last, why) in [
+        (r#"{"op": "add_import", "in": "sea", "name": "term"}"#, "there is no module `sea`"),
+        (r#"{"op": "remove_import", "in": "geo.sea", "name": "term"}"#, "`term` is not imported"),
+        (r#"{"op": "replace_body", "def": "geo.sea.two", "expect": "OLD", "text": "1"}"#, "has changed since"),
+    ] {
+        let reply = edit(&path, &request(last));
+        assert!(reply.str("why").is_some_and(|w| w.contains(why)), "{reply}");
+        assert_eq!(texts(), before);
+    }
+    let reply = edit(&path, &request(r#"{"op": "add_import", "in": "geo.sea", "name": "term"}"#));
+    assert_eq!(reply.get("why"), Some(&Json::Null), "{reply}");
+    let [root, land, sea] = &before;
+    let wanted = [root.replace("one()", "land.one()"), land.replace("import geo.sea\n", "").replace("sea.two() - mile", "2 - 1"), format!("import term\n\n{sea}")];
+    assert_eq!(texts(), wanted);
+}
+
+/// `--fix` writes to every file or, when one of them cannot be written, to none.
+#[cfg(unix)]
+#[test]
+fn a_fix_is_made_in_all_files_or_in_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = copy(&wave("tests/reject/module_fixes/module_fixes"), "unwritable");
+    let land = path.with_file_name("land.wave");
+    let (texts, mode) = (|| [&path, &land].map(|p| std::fs::read_to_string(p).unwrap()), |m| std::fs::set_permissions(&land, PermissionsExt::from_mode(m)).unwrap());
+    let before = texts();
+    mode(0o444);
+    let (ok, said) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--fix"]).arg(&path));
+    let after = texts();
+    mode(0o644);
+    // Root may write to it all the same.
+    assert!(ok != (after == before), "{said}");
+}
+
 /// A question about `tests/ask/shop.wave`, or about another program there, and parts of the answer. Sizes and widths depend on the processor, so only whether there is one is written here.
 const ASKED: &[(&str, &[&str], &[&str])] = &[
     // An effect is followed to the library, through an interface, and to where a parameter brings it in.
@@ -388,6 +517,14 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("cores", &["facts", "cores.apart"], &[r#""cores": true}"#]),
     ("cores", &["facts", "cores.waits"], &[r#"{"effect": "par", "path": ["cores.waits"]}"#, r#"{"effect": "alloc", "path": ["cores.waits"]}"#, r#""cores": true}"#, r#"{"trap": "deadlock", "path": ["cores.waits"]}"#]),
     ("cores", &["facts", "cores.whole"], &[r#"{"effect": "par", "path": ["cores.whole", "cores.scale"]}"#, r#"{"trap": "memory", "path": ["cores.whole", "vec.new"]}"#]),
+    // What lies in another file is named by its import, whoever asks.
+    ("../run/modules/modules", &["context", "geo.shapes.total"], &[r#"{"def": "geo.shapes.shape.area", "text": "fn area(s: self) -> i64 needs {}"}"#, r#""callers": [{"def": "modules.main""#]),
+    ("../run/modules/modules", &["context", "modules.read"], &[r#"{"def": "jobs.err", "text": "pub type err = enum { bad(string), worse }"}"#, r#"{"def": "modules.err", "text": "type err = enum { bad(i64), odd }"}"#]),
+    ("../run/modules/modules", &["facts", "geo.shapes.show for square.show"], &[r#"{"trap": "overflow", "path": ["geo.shapes.show for square.show", "geo.shapes.shape for square.area"]}"#]),
+    ("../run/modules/modules", &["facts", "total"], &[r#"its full name is `geo.shapes.total`"#]),
+    ("../run/module_opens/module_opens", &["facts", "module_opens.main"], &[r#"{"trap": "contract", "path": ["module_opens.main", "ring.add"]}"#, r#"{"trap": "in `f`, a `fnptr`", "path": ["module_opens.main", "module_opens.run"]}"#]),
+    ("../run/module_opens/module_opens", &["context", "jobs.job"], &[r#""callers": [{"def": "module_opens.main", "text": "let b = dyn[jobs.job]"#, r#"{"def": "module_opens.jobs.job for row.done""#]),
+    ("../run/module_opens/module_opens", &["context", "jobs.twice"], &[r#"{"def": "jobs.table", "text": "pub const table"#, r#"{"def": "module_opens.main", "text": "let twice"#]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
     // What there is no room for is named.
@@ -477,7 +614,7 @@ fn a_context_is_enough_for_an_edit() {
 #[test]
 fn both_parsers_agree() {
     let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/explain", "tests/reject", "tests/unbuilt", "examples"].into_iter().flat_map(programs).filter_map(|p| {
-        let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&p));
+        let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(&p)));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
     });
@@ -512,9 +649,10 @@ fn every_code_has_a_bad_program() {
 fn every_code_is_explained() {
     let remarks = first_words("tests/remark").into_iter().filter(|w| w != "nothing");
     let options = OPTIONS.iter().flat_map(|o| o.3).map(|w| w.to_string());
+    let accepted = programs("tests/explain");
     let wrong = codes().into_iter().chain(remarks).chain(options).filter_map(|c| {
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", &c]));
-        let shown = !c.starts_with('E') || text.contains(&format!("\n// {c} ")) && text.contains(&std::fs::read_to_string(wave(&format!("tests/explain/{c}"))).unwrap());
+        let shown = !c.starts_with('E') || text.contains(&format!("\n// {c} ")) && accepted.iter().find(|p| p.file_stem().unwrap() == &*c).is_some_and(|p| files(p).iter().all(|f| text.contains(&std::fs::read_to_string(f).unwrap())));
         (!ok || !shown).then(|| format!("{c}: {text}"))
     });
     report(wrong.collect());
@@ -557,6 +695,10 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/par_errors", &[], "big 30\nsmall 40\nsmall 40\nbig(78)\n", 0),
     ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
+    ("tests/run/modules/modules", &[], "point(x: 3, tag: own)\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),
+    ("tests/run/module_fields/module_fields", &[], "5 3 15 mine purse(cents: 15, label: mine) 15\nsmall 5\n", 0),
+    ("tests/run/module_names/module_names", &[], "point(x: 1) main.point(x: 2) printf.point(x: 3)\n2 40 600\n1 10 100\n2 11 101 1001\ntrue false true\n[main.point(x: 2)] [printf.point(x: 3)]\n2\n", 0),
+    ("tests/run/module_opens/module_opens", &[], "1 one\n20 two\n23 21\n8 15\n6 4950\n4950\n700 801\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
     ("tests/tasks/par_inner", &[], "120\n", 0),
@@ -719,6 +861,31 @@ fn programs_as_shipped_print_the_same() {
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(name)).arg("-o").arg(&out));
         let wrong: Vec<String> = runs.iter().filter(|run| ok && run.0 == *name).filter_map(|run| wrong_output(&mut Command::new(&out), run)).collect();
         if ok { Some(wrong.join("\n")).filter(|w| !w.is_empty()) } else { Some(text) }
+    });
+}
+
+/// What `tests/run/module_traps` says on the way out when it is given a word, each `@` followed by a place in `geo/steps.wave`.
+const PLACES: &[(&str, &str)] = &[
+    ("over", "@:7:5: 200\n@:4:33: trap: 200 + 100 does not fit in `u8`\n"),
+    ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    ("contract", "@:12:14: trap: this `requires` of `half` is false: the sides are 3 and 3\n"),
+    ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),
+    ("stuck", "@:23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at @:23:11\n  task 1, spawned at @:24:18, waits in `recv` at @:24:35; senders are held by the main task\n"),
+];
+
+#[test]
+fn a_trap_names_its_file() {
+    let path = wave("tests/run/module_traps/module_traps");
+    let steps = path.with_file_name("geo/steps.wave").display().to_string();
+    let program = build(&path, "places", &[]).unwrap();
+    all_of(PLACES, |(word, wanted)| {
+        let wanted = wanted.replace('@', &steps).replace('#', &path.display().to_string());
+        [Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path), &mut Command::new(&program)].into_iter().find_map(|run| {
+            let (_, said) = output(run.arg(word));
+            // The interpreter also says through which calls it came.
+            let said: String = said.lines().filter(|l| !l.starts_with("    in `")).map(|l| format!("{l}\n")).collect();
+            (said != wanted).then(|| format!("{word}: {said}"))
+        })
     });
 }
 

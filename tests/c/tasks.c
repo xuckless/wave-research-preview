@@ -56,7 +56,7 @@ static void note(task *t, int id, const char *what) {
 static int *item_new(int value) { int *p = wave_alloc(1, sizeof *p); return *p = value, p; }
 static void item_drop(void *p) { printf("~%d ", **(int **)p); wave_free(*(int **)p, 1, sizeof(int)); }
 
-static wave_at place(const node *s) { return (wave_at)s->id << 32 | 1; }
+static wave_at place(const node *s) { return (wave_at)s->id << 40 | 1; }
 
 /// How a block ended.
 typedef enum { FINE, FAILS, CUT } ending;
@@ -396,7 +396,7 @@ static void alone_threads(task *t) {
   wave_signal go = {0};
   int64_t sum = 0;
   wave_nursery_open(t, &n, sizeof(counted), 1);
-  for (int i = 0; i < 40; i++) *(counted *)wave_spawn(t, &n, waits, (wave_at)(i + 1) << 32 | 1) = (counted){.sum = &sum, .signal = &go};
+  for (int i = 0; i < 40; i++) *(counted *)wave_spawn(t, &n, waits, (wave_at)(i + 1) << 40 | 1) = (counted){.sum = &sum, .signal = &go};
   threads_left = 20;
   join(t, &n);
 }
@@ -482,7 +482,7 @@ static step cleans_twice(task *t, void *frame) {
 }
 static void alone_overdue(task *t) {
   nursery n;
-  wave_nursery_open(t, &n, 0, (wave_at)7 << 32 | 1);
+  wave_nursery_open(t, &n, 0, (wave_at)7 << 40 | 1);
   wave_within(&n, MS(1));
   spawn(t, &n, cleans_twice, 1);
   join(t, &n);
@@ -505,7 +505,7 @@ static void alone_stack(task *t) {
 static void nothing_to_drop(void *p) { (void)p; }
 static void alone_room(task *t) {
   wave_sender *s;
-  wave_channel_new(t, 0, 8, nothing_to_drop, NULL, &s, (wave_at)4 << 32 | 2);
+  wave_channel_new(t, 0, 8, nothing_to_drop, NULL, &s, (wave_at)4 << 40 | 2);
 }
 /// Ends a chain of nested nurseries that no recursion could follow: 20,000 owners, each waiting for the next.
 typedef struct { int64_t left; int at; nursery n; wave_wait w; int64_t *ended; } nested;
@@ -702,12 +702,13 @@ static int start(int count, char **args) {
   return 2;
 }
 int main(int count, char **args) {
-  wave_file = "t";
+  static const char *const paths[] = {"t"};
+  wave_paths = paths;
   // Forking has to happen before there is a second thread. Each child gets by with the stack it has.
   if (count > 2 && !strcmp(args[1], "programs")) {
     static uint8_t stack[2 * GUARD];
     wave_stack_end = stack + GUARD;
     return run_programs(count, args);
   }
-  return wave_main("t", count, args, start);
+  return wave_main(paths, count, args, start);
 }

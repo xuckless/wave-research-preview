@@ -1,0 +1,22 @@
+pub type coin = struct { pub value: i64, pub count: i64 }
+
+pub type size = enum { small(i64), large }
+
+pub type purse = struct { cents: i64, pub label: string } derives show
+    invariant cents >= 0
+
+pub fn empty() -> purse needs {} { purse(cents: 0, label: "") }
+
+pub fn kind(n: i64) -> size needs {} { if n < 10 { small(n) } else { large } }
+
+pub fn put(p: mut purse, c: coin) needs {}
+    changes p.cents
+    requires c.value >= 0 and c.value < 1000 and c.count >= 0 and c.count < 1000 and p.cents < 1000000
+    ensures cents(p) >= old(cents(p)) or hidden(p)
+{
+    p.cents += c.value * c.count
+}
+
+pub fn cents(p: purse) -> i64 needs {} { p.cents }
+
+fn hidden(p: purse) -> bool needs {} { p.cents < 0 }

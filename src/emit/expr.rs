@@ -1088,7 +1088,7 @@ impl<'a> Emit<'a> {
 
     /// The code of the function `name` as a value of the type `want`, unless it is written in C.
     fn named(&mut self, name: &str, want: &Ty) -> Option<String> {
-        let (Some(f), Ty::Fn(to)) = (self.fns.get(&("", name)), want) else { return None };
+        let (Some(f), Ty::Fn(to)) = (self.fns.get(&apart(name)), want) else { return None };
         let (name, from) = self.instance(f, &[], &[], self.clause, false);
         Some(self.bridge(&from, "", Bridged::Name(name, None), to))
     }
@@ -1768,7 +1768,7 @@ impl<'a> Emit<'a> {
             (self.clause, self.bare) = (clause, bare);
             let known = match data {
                 Some(data) if self.by_pointer(&ty, false) => {
-                    let (var, c) = (self.name(name), self.c(&ty));
+                    let (var, c) = (self.name(&hint(name)), self.c(&ty));
                     self.data.push_str(&format!("static {c} {var} = {data};\n"));
                     Ok((var, ty))
                 }

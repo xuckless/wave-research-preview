@@ -1,0 +1,4 @@
+// E0127 found through the type of its argument, and still private
+import units
+
+fn f() -> i64 needs {} { raw(units.meters(2)) }

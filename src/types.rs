@@ -2,9 +2,11 @@
 
 use crate::ast::*;
 use crate::diag::{Class as Fixer, Diag, Edit, distance};
+use crate::source::{Source, apart, short, whole};
 use std::collections::HashMap;
 use std::ffi;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
@@ -193,6 +195,8 @@ pub struct TypeInfo {
     pub kind: Kind,
     pub shape: ShapeTy,
     pub derives: Vec<String>,
+    /// The fields that only its own module may use.
+    private: Vec<String>,
 }
 
 impl TypeInfo {
@@ -250,14 +254,33 @@ impl Sig {
     }
 }
 
+/// What a name of the program stands for, and whether other files may use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Known {
+    pub public: bool,
+    pub meaning: Meaning,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Meaning {
+    /// A type or an interface.
+    Type,
+    /// A function or a constant. It may be called like a type or an interface of the library.
+    Value,
+}
+
 #[derive(Default)]
 pub struct World {
     pub types: HashMap<String, TypeInfo>,
-    /// By module and name. The file's own functions are in module "".
+    pub source: Rc<Source>,
+    /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
+    /// Everything that the program defines.
+    pub items: HashMap<String, Known>,
+    /// By module and name. The functions of the first file are in module "".
     pub fns: HashMap<(String, String), Rc<Sig>>,
     pub consts: HashMap<String, Ty>,
     pub interfaces: HashMap<String, Vec<Rc<Sig>>>,
-    /// What the methods of each interface of the file are called, known before any signature is read.
+    /// What the methods of each interface of the program are called, known before any signature is read.
     methods: HashMap<String, Vec<String>>,
     pub modules: Vec<String>,
     /// Interface and type name of every `impl`.
@@ -310,12 +333,35 @@ impl std::fmt::Display for Ty {
     }
 }
 
-/// Reads the library, then the file. Every problem found is returned; the world is usable for what was fine.
-pub fn collect(file: &File) -> (World, Vec<Diag>) {
-    let (std, _) = crate::parse::parse(include_str!("std.wave")).expect("std.wave parses");
+pub const LIBRARY: &str = include_str!("std.wave");
+
+/// The library, as the parser reads it.
+pub fn library() -> &'static File {
+    static STD: OnceLock<File> = OnceLock::new();
+    STD.get_or_init(|| crate::parse::parse(LIBRARY).expect("std.wave parses").0)
+}
+
+/// The modules of the library, also those of a later version.
+pub fn library_modules() -> impl Iterator<Item = &'static str> {
+    let named = |i: &'static Item| if let ItemKind::Interface(name, _) = &i.kind { Some(name.text.as_str()) } else { None };
+    library().items.iter().filter_map(named).filter(|n| !DERIVES.contains(n)).chain(LATER_MODULES.iter().copied())
+}
+
+fn types_of(file: &File) -> impl Iterator<Item = &TypeDef> {
+    file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None })
+}
+
+/// Whether a module `module` gives this type or interface to others with nothing in front.
+fn leads(module: &str, own: &str) -> bool {
+    own.strip_suffix("_err").unwrap_or(own) == module || own == module
+}
+
+/// Reads the library, then the files. Every problem found is returned; the world is usable for what was fine.
+pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
+    let std = library();
     let mut w = World::default();
     let mut diags = Vec::new();
-    w.declare(&std, &mut diags);
+    w.declare(&[std], &mut diags);
     for item in &std.items {
         if let ItemKind::Interface(module, heads) = &item.kind {
             if DERIVES.contains(&module.text.as_str()) {
@@ -332,88 +378,215 @@ pub fn collect(file: &File) -> (World, Vec<Diag>) {
     }
     diags.retain(Diag::refuses);
     assert!(diags.is_empty(), "std.wave: {diags:?}");
+    w.source = source.clone();
+    let files: Vec<&File> = source.parts.iter().map(|p| &p.file).collect();
+    let items = || files.iter().flat_map(|f| &f.items);
     // A type, a bound or a clause may name an interface declared further down, and a method of it.
-    let interfaces = || file.items.iter().filter_map(|i| if let ItemKind::Interface(name, heads) = &i.kind { Some((name, heads)) } else { None });
+    let interfaces = || items().filter_map(|i| if let ItemKind::Interface(name, heads) = &i.kind { Some((name, heads)) } else { None });
     for (name, heads) in interfaces() {
-        w.interfaces.insert(name.text.clone(), Vec::new());
-        w.methods.insert(name.text.clone(), heads.iter().map(|h| h.name.text.clone()).collect());
+        w.interfaces.insert(w.mine(name), Vec::new());
+        w.methods.insert(w.mine(name), heads.iter().map(|h| h.name.text.clone()).collect());
     }
-    for name in file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(&t.name) } else { None }) {
-        if let Some((_, own)) = name.text.rsplit_once('.') {
-            diags.push(Diag::new("E0002", name.at, format!("only a type of the library has its module in front; call it `{own}`")));
+    for t in files.iter().flat_map(|f| types_of(f)) {
+        if let Some((_, own)) = t.name.text.rsplit_once('.') {
+            diags.push(Diag::new("E0002", t.name.at, format!("only a type of the library has its module in front; call it `{own}`")));
         }
     }
-    w.declare(file, &mut diags);
-    for path in &file.imports {
-        let name = path.text();
-        if LATER_MODULES.contains(&name.as_str()) {
-            diags.push(Diag::new("E0001", path.at, format!("not in 0.3: the module `{name}`")));
-        } else if !w.modules.contains(&name) {
-            diags.push(Diag::new("E0101", path.at, format!("there is no module `{name}`")));
-        }
+    for item in items() {
+        let meaning = if matches!(item.kind, ItemKind::Type(_) | ItemKind::Interface(..)) { Meaning::Type } else { Meaning::Value };
+        w.items.extend(item.name().map(|name| (w.mine(name), Known { public: item.public, meaning })));
+    }
+    w.declare(&files, &mut diags);
+    for path in files.iter().flat_map(|f| &f.imports).filter(|p| LATER_MODULES.contains(&p.text().as_str())) {
+        diags.push(Diag::new("E0001", path.at, format!("not in 0.3: the module `{}`", path.text())));
     }
     for (name, heads) in interfaces() {
         w.interface(name, heads, &mut diags);
     }
     let mut seen: HashMap<String, Span> = HashMap::new();
-    let mut define = |name: &Name, diags: &mut Vec<Diag>| {
-        if let Some(first) = seen.insert(name.text.clone(), name.at) {
-            let mut d = Diag::new("E0102", name.at, format!("`{}` is defined twice", name.text));
-            d.because.push((first, "the first definition".into()));
-            diags.push(d);
+    for item in items() {
+        if let Some(name) = item.name() {
+            if let Some(first) = seen.insert(w.mine(name), name.at) {
+                let mut d = Diag::new("E0102", name.at, format!("`{}` is defined twice", name.text));
+                d.because.push((first, "the first definition".into()));
+                diags.push(d);
+            }
+            if let Some(theirs) = w.led(&name.text, name.at).filter(|t| w.items[t].public) {
+                diags.push(Diag::new("E0102", name.at, format!("`{}` is a type of the module `{}`, which is imported here", name.text, apart(&theirs).0)));
+            }
         }
-    };
-    for item in &file.items {
         match &item.kind {
-            ItemKind::Type(t) => define(&t.name, &mut diags),
+            ItemKind::Type(_) => {}
             ItemKind::Const(name, ty, _) => {
-                define(name, &mut diags);
                 let ty = w.ty(ty, &[], &mut diags);
-                w.consts.insert(name.text.clone(), ty);
+                w.consts.insert(w.mine(name), ty);
             }
             ItemKind::Interface(name, _) => {
-                define(name, &mut diags);
                 // Whether a type meets one of these is asked of the type itself, and never of an `impl`.
                 if DERIVES.iter().chain(BOUNDS).any(|b| *b == name.text) {
                     diags.push(Diag::new("E0102", name.at, format!("`{}` is an interface of the library", name.text)));
                 }
             }
             ItemKind::ExternC(language, f) => {
-                define(&f.head.name, &mut diags);
                 if language.text != "c" {
                     diags.push(Diag::new("E0803", language.at, format!("there is no `extern \"{}\"`, only `extern \"c\"`", language.text)));
                 }
                 let sig = w.sig(FnKind::C, &f.head, &mut diags);
                 w.foreign(&sig, f, &mut diags);
-                w.fns.insert((String::new(), sig.name.clone()), Rc::new(sig));
+                w.fns.insert(w.function_key(&f.head.name), Rc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
-                define(&head.name, &mut diags);
                 let sig = w.sig(*kind, head, &mut diags);
                 if kind.opens() {
                     w.yields(&sig, head, &mut diags);
                 }
-                w.fns.insert((String::new(), head.name.text.clone()), Rc::new(sig));
+                w.fns.insert(w.function_key(&head.name), Rc::new(sig));
             }
             ItemKind::Impl { generics, interface, target, fns } => w.implement(generics, interface, target, fns, &mut diags),
             ItemKind::Test(..) => {}
         }
     }
-    w.derived(file, &mut diags);
+    w.derived(&files, &mut diags);
     (w, diags)
 }
 
+/// Names that depend on where they stand.
 impl World {
+    /// The full name of what is defined as `name`.
+    pub fn mine(&self, name: &Name) -> String {
+        whole(self.source.module(name.at), &name.text)
+    }
+
+    pub fn function_key(&self, name: &Name) -> (String, String) {
+        (self.source.module(name.at).into(), name.text.clone())
+    }
+
+    /// The full name of a type or interface that is called like its module, or that with `_err` behind it.
+    fn led(&self, name: &str, at: Span) -> Option<String> {
+        let names = &self.source.part(at)?.names;
+        let full = |module: &str| names.get(module).map(|m| whole(m, name)).filter(|n| self.types.contains_key(n) || self.methods.contains_key(n));
+        full(name).or_else(|| full(name.strip_suffix("_err")?))
+    }
+
+    /// The full name of the type or interface that is written `name` at `at`, if it may be written like that. Whether there
+    /// is one is another question.
+    pub fn whole(&self, name: &str, at: Span) -> Option<String> {
+        let Some(part) = self.source.part(at) else { return Some(name.into()) };
+        let Some((module, own)) = name.split_once('.') else {
+            let mine = whole(&part.module, name);
+            return Some(if self.home(&mine).is_some() { mine } else { self.led(name, at).unwrap_or_else(|| name.into()) });
+        };
+        match part.names.get(module) {
+            Some(m) => Some(whole(m, own)).filter(|_| !leads(module, own)),
+            None => Some(name.into()).filter(|n| !self.items.contains_key(n)),
+        }
+    }
+
+    /// The other way round: how something with this full name is written at `at`.
+    pub fn spelled(&self, name: &str, at: Span) -> String {
+        if self.home(name) == Some(self.source.module(at)) { apart(name).1.into() } else { self.outside(name) }
+    }
+
+    /// How any other module writes it.
+    pub fn outside(&self, name: &str) -> String {
+        let (module, own) = apart(name);
+        if module.is_empty() || self.home(name).is_none() {
+            name.into()
+        } else if leads(short(module), own) {
+            own.into()
+        } else {
+            format!("{}.{own}", short(module))
+        }
+    }
+
+    /// The module of the program that defines this type or interface, if one does.
+    pub fn home<'n>(&self, name: &'n str) -> Option<&'n str> {
+        self.items.get(name).filter(|known| known.meaning == Meaning::Type).map(|_| apart(name).0)
+    }
+
+    /// Why what has this full name cannot be used at `at`, if it cannot.
+    pub fn private(&self, name: &str, at: Span) -> Option<Diag> {
+        let (module, own) = apart(name);
+        // Nobody can import the first file, so what has no module in front is not meant from elsewhere.
+        let hidden = self.items.get(name).is_some_and(|known| !known.public) && !module.is_empty() && module != self.source.module(at);
+        hidden.then(|| self.keep_out(at, format!("`{own}`"), module))
+    }
+
+    /// Whether other modules can use this field of the type `name`.
+    pub fn open_field(&self, name: &str, field: &str) -> bool {
+        self.types.get(name).is_some_and(|t| !t.private.iter().any(|f| f == field))
+    }
+
+    /// Why a field of the type `name` cannot be used at `at`, if it cannot.
+    pub fn private_field(&self, name: &str, field: &str, at: Span) -> Option<Diag> {
+        let module = self.home(name)?;
+        let hidden = module != self.source.module(at) && !self.open_field(name, field);
+        hidden.then(|| self.keep_out(at, format!("the field `{field}` of `{name}`"), module))
+    }
+
+    fn keep_out(&self, at: Span, what: String, module: &str) -> Diag {
+        let mut d = Diag::new("E0127", at, format!("{what} is private to the module `{module}`"));
+        d.hint(format!("write `pub` in front of it there, or let a public function of `{}` do this", short(module)));
+        d
+    }
+
+    /// Why there is no type or interface `name` at `at`.
+    fn unnamed(&self, what: &str, name: &str, at: Span) -> Diag {
+        let at = Span { end: at.start + name.len(), ..at };
+        if let Some((module, own)) = name.split_once('.') {
+            if let Some(d) = self.unimported(module, at) {
+                return d;
+            }
+            if leads(module, own) && self.whole(name, at).is_none() {
+                let mut d = Diag::new("E0101", at, format!("`{own}` is called like its module, so it has nothing in front"));
+                d.fix(Fixer::Mechanical, format!("write `{own}`"), vec![Edit::Replace(at, own.into())]);
+                return d;
+            }
+        }
+        Diag::new("E0101", at, format!("there is no {what} `{name}`"))
+    }
+
+    /// What to say where `module` stands for one of the program that this file does not import.
+    pub fn unimported(&self, module: &str, at: Span) -> Option<Diag> {
+        let known = self.modules.iter().any(|m| m == module) || self.source.part(at)?.names.contains_key(module);
+        let mut all = self.source.parts.iter().filter(|p| !known && !p.module.is_empty() && short(&p.module) == module);
+        let (Some(one), None) = (all.next(), all.next()) else { return None };
+        let mut d = Diag::new("E0101", at, format!("`{module}` is not imported"));
+        d.fix(Fixer::Mechanical, format!("add `import {}`", one.module), vec![Edit::AddImport(at, one.module.clone())]);
+        Some(d)
+    }
+
+    /// These type parameters, with the full names of their bounds.
+    pub fn bounded(&self, generics: &[Generic]) -> Vec<Generic> {
+        let full = |b: &Path| Path { at: b.at, parts: vec![self.whole(&b.text(), b.at).unwrap_or_else(|| b.text())] };
+        generics.iter().map(|g| Generic { name: g.name.clone(), bounds: g.bounds.iter().map(full).collect() }).collect()
+    }
+
+    /// The interface called `name`, or why there is none that this file may use.
+    fn interface_at(&self, name: &str, at: Span) -> Result<String, Diag> {
+        let found = self.whole(name, at).filter(|n| self.methods.contains_key(n) || self.interfaces.contains_key(n));
+        let found = found.ok_or_else(|| self.unnamed("interface", name, at))?;
+        self.private(&found, at).map_or(Ok(found), Err)
+    }
+}
+
+impl World {
+    /// Who has the type or variant that is meant instead.
+    pub fn whose(&self, name: &str) -> String {
+        self.home(name).map_or("the library".into(), |home| format!("the module `{home}`"))
+    }
+
     /// The module that a type of the library shows in its name.
     fn module_of(&self, name: &str) -> Option<&String> {
         self.modules.iter().find(|m| [Some(name), name.strip_suffix("_err"), name.split_once('.').map(|n| n.0)].contains(&Some(m)))
     }
 
-    /// The one type with a module in front that `fits`, by its module, its own name and what it is. Where two do, nobody can
-    /// say which is meant.
-    pub fn one_of_a_module(&self, fits: impl Fn(&str, &str) -> bool) -> Option<&str> {
+    /// The one type that is written with a module in front at `at` and that `fits`, by its full name and its own. Where two
+    /// do, nobody can say which is meant.
+    pub fn one_of_a_module(&self, at: Span, fits: impl Fn(&str, &str) -> bool) -> Option<&str> {
         let names = self.types.keys().map(String::as_str).chain(BUILTIN.iter().map(|b| b.0));
-        let mut all = names.filter(|name| name.split_once('.').is_some_and(|(module, own)| fits(module, own)));
+        let near = |name: &str| self.home(name).is_none_or(|home| self.items[name].public && self.source.part(at).is_some_and(|p| p.names.values().any(|m| m == home)));
+        let mut all = names.filter(|name| name.rsplit_once('.').is_some_and(|(_, own)| fits(name, own)) && near(name) && self.spelled(name, at).contains('.'));
         all.next().filter(|_| all.next().is_none())
     }
 
@@ -422,26 +595,26 @@ impl World {
         let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
         let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
         let sigs = heads.iter().map(|h| Rc::new(self.sig(FnKind::Plain, &with_self(h), diags))).collect();
-        self.interfaces.insert(name.text.clone(), sigs);
+        self.interfaces.insert(self.mine(name), sigs);
     }
 
     /// Looks at what types derive and at the `show` they have of their own, once every `impl` is known.
-    fn derived(&self, file: &File, diags: &mut Vec<Diag>) {
-        let defs: Vec<&TypeDef> = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None }).collect();
+    fn derived(&self, files: &[&File], diags: &mut Vec<Diag>) {
+        let defs: Vec<&TypeDef> = files.iter().flat_map(|f| types_of(f)).collect();
         // A type parameter is checked where the type is used.
         for (t, d) in defs.iter().flat_map(|t| t.derives.iter().filter(|d| DERIVES.contains(&d.text.as_str())).map(move |d| (t, d))) {
             let bound = Path { at: d.at, parts: vec![d.text.clone()] };
             let generics: Vec<Generic> = t.generics.iter().map(|g| Generic { bounds: vec![bound.clone()], ..g.clone() }).collect();
-            if let Some(part) = self.parts(&t.name.text).iter().find(|p| !self.meets(p, &d.text, &generics)) {
+            if let Some(part) = self.parts(&self.mine(&t.name)).iter().find(|p| !self.meets(p, &d.text, &generics)) {
                 diags.push(Diag::new("E0113", d.at, format!("`{}` holds a `{part}`, which has no `{}`", t.name.text, d.text)));
             }
         }
-        for item in &file.items {
+        for item in files.iter().flat_map(|f| &f.items) {
             let ItemKind::Impl { interface, target, .. } = &item.kind else { continue };
             if interface.text() != "show" {
                 continue;
             }
-            let Some(t) = defs.iter().find(|t| t.name.text == target.name()) else {
+            let Some(t) = defs.iter().find(|t| self.whole(&target.name(), target.at).as_ref() == Some(&self.mine(&t.name))) else {
                 diags.push(Diag::new("E0108", target.at, format!("only a type of this program may have its own `show`, and `{}` is none", target.name())));
                 continue;
             };
@@ -450,15 +623,15 @@ impl World {
                 twice.because.push((d.at, "derived here".into()));
                 diags.push(twice);
             }
-            if let Some(part) = self.parts(&t.name.text).iter().find(|p| self.holds_shared(p)) {
+            if let Some(part) = self.parts(&self.mine(&t.name)).iter().find(|p| self.holds_shared(p)) {
                 diags.push(Diag::new("E0707", target.at, format!("`{}` holds `{part}`, which its `show` could change, and `\"{{x}}\"` changes nothing", t.name.text)));
             }
         }
     }
 
     /// Types may refer to each other in any order, so names go in before shapes.
-    fn declare(&mut self, file: &File, diags: &mut Vec<Diag>) {
-        let defs: Vec<&TypeDef> = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some(t) } else { None }).collect();
+    fn declare(&mut self, files: &[&File], diags: &mut Vec<Diag>) {
+        let defs: Vec<&TypeDef> = files.iter().flat_map(|f| types_of(f)).collect();
         // The library is declared first, so what is there already is its own.
         for t in defs.iter().filter(|t| BUILTIN.iter().any(|b| b.0 == t.name.text) || self.types.contains_key(&t.name.text)) {
             let name = &t.name.text;
@@ -472,22 +645,25 @@ impl World {
             let derives = t.derives.iter().map(|d| d.text.clone()).collect();
             // Whether it is opaque has to be known before any shape is.
             let shape = if matches!(&t.shape, Shape::Struct(fields) if fields.is_empty()) { ShapeTy::Struct(Vec::new()) } else { ShapeTy::Id };
-            self.types.insert(t.name.text.clone(), TypeInfo { generics: t.generics.clone(), kind: t.kind, shape, derives });
+            let private = if let Shape::Struct(fields) = &t.shape { fields.iter().filter(|f| !f.public).map(|f| f.name.text.clone()).collect() } else { Vec::new() };
+            self.types.insert(self.mine(&t.name), TypeInfo { generics: self.bounded(&t.generics), kind: t.kind, shape, derives, private });
         }
         for t in &defs {
+            let generics = self.bounded(&t.generics);
             let mut parts = |at: &Type| {
-                let ty = self.ty(at, &t.generics, diags);
+                let ty = self.ty(at, &generics, diags);
                 if self.class(&ty) == Class::View {
                     diags.push(Diag::new("E0201", at.at, format!("`{ty}` is a reference and cannot be stored; keep an owned value, an id or a span")));
                 }
                 ty
             };
             let shape = match &t.shape {
-                Shape::Struct(fields) => ShapeTy::Struct(fields.iter().map(|(n, ty)| (n.text.clone(), parts(ty))).collect()),
+                Shape::Struct(fields) => ShapeTy::Struct(fields.iter().map(|f| (f.name.text.clone(), parts(&f.ty))).collect()),
                 Shape::Enum(variants) => ShapeTy::Enum(variants.iter().map(|(n, tys)| (n.text.clone(), tys.iter().map(&mut parts).collect())).collect()),
                 Shape::Id => ShapeTy::Id,
             };
-            self.types.get_mut(&t.name.text).unwrap().shape = shape;
+            let name = self.mine(&t.name);
+            self.types.get_mut(&name).unwrap().shape = shape;
             for d in t.derives.iter().filter(|d| !DERIVES.contains(&d.text.as_str())) {
                 diags.push(Diag::new("E0101", d.at, format!("`{}` cannot be derived; there are eq, hash, order and show", d.text)));
             }
@@ -497,25 +673,25 @@ impl World {
                 diags.push(Diag::new("E0801", t.name.at, "only a `struct` is laid out as in C; pass a number for an enum of C".into()));
                 continue;
             };
-            for (ty, (_, written)) in self.parts(&t.name.text).iter().zip(fields).filter(|(ty, _)| !self.in_c(ty, Meets::Field)) {
-                diags.push(Diag::new("E0801", written.at, format!("a `{ty}` in an `extern struct` has no layout in C")));
+            for (ty, field) in self.parts(&self.mine(&t.name)).iter().zip(fields).filter(|(ty, _)| !self.in_c(ty, Meets::Field)) {
+                diags.push(Diag::new("E0801", field.ty.at, format!("a `{ty}` in an `extern struct` has no layout in C")));
             }
         }
         // Sizes first: the class of a type that holds itself is never reached.
-        let endless: Vec<&&TypeDef> = defs.iter().filter(|t| self.holds_inline(&t.name.text, &t.name.text, &mut Vec::new())).collect();
+        let endless: Vec<&&TypeDef> = defs.iter().filter(|t| self.holds_inline(&self.mine(&t.name), &self.mine(&t.name), &mut Vec::new())).collect();
         for t in &endless {
             diags.push(Diag::new("E0104", t.name.at, format!("`{}` contains itself, so it has no size; put a `box` or an id in between", t.name.text)));
         }
         // Callers must use up a linear value, so that is written on the type and never follows silently from a field.
         for t in defs.iter().filter(|t| t.kind != Kind::Linear && endless.is_empty()) {
-            if let Some(part) = self.parts(&t.name.text).into_iter().find(|p| self.class(p) == Class::Linear) {
+            if let Some(part) = self.parts(&self.mine(&t.name)).into_iter().find(|p| self.class(p) == Class::Linear) {
                 let mut d = Diag::new("E0406", t.name.at, format!("`{}` holds a `{part}`, which must be used up, so it must itself be declared `linear`", t.name.text));
                 d.hint(format!("`type {} = linear …`", t.name.text));
                 diags.push(d);
             }
         }
         for t in defs.iter().filter(|t| t.kind == Kind::Copy && endless.is_empty()) {
-            for part in self.parts(&t.name.text) {
+            for part in self.parts(&self.mine(&t.name)) {
                 if self.class(&part) != Class::Copy {
                     diags.push(Diag::new("E0202", t.name.at, format!("`{}` is `copy` but holds a `{part}`, which is not", t.name.text)));
                 }
@@ -751,10 +927,12 @@ impl World {
                     let interface = interface.join(".");
                     if DERIVES.contains(&interface.as_str()) {
                         diags.push(Diag::new("E0125", *at, format!("`{interface}` cannot be a `dyn`: it has no method that could be called")));
-                    } else if !self.interfaces.contains_key(&interface) || !inner.is_empty() {
-                        diags.push(Diag::new("E0101", *at, format!("there is no interface `{interface}`")));
                     }
-                    return Ty::of("dyn", Ty::named(&interface));
+                    let found = if inner.is_empty() { self.interface_at(&interface, *at) } else { Err(self.unnamed("interface", &interface, *at)) };
+                    return Ty::of("dyn", Ty::named(&found.unwrap_or_else(|d| {
+                        diags.push(d);
+                        interface
+                    })));
                 }
                 if let ("cptr", [to]) = (name.as_str(), &args[..]) {
                     let ty = self.written(to, generics, diags);
@@ -767,6 +945,9 @@ impl World {
                 if generics.iter().any(|g| g.name.text == name) && args.is_empty() {
                     return Ty::Param(name);
                 }
+                let written = name;
+                let name = self.whole(&written, t.at).unwrap_or_default();
+                diags.extend(self.private(&name, Span { end: t.at.start + written.len(), ..t.at }));
                 let arity = if let Some((_, n, b)) = BUILTIN.iter().find(|b| b.0 == name) {
                     match b {
                         Builtin::Later => diags.push(Diag::new("E0001", t.at, format!("not in 0.3: the type `{name}`"))),
@@ -776,11 +957,11 @@ impl World {
                 } else if let Some(info) = self.types.get(&name) {
                     info.generics.len()
                 } else {
-                    let word = Span { end: t.at.start + name.len(), ..t.at };
-                    let mut d = Diag::new("E0101", word, format!("there is no type `{name}`"));
-                    d.habit(&name);
-                    if let Some(whole) = self.one_of_a_module(|_, own| own == name) {
-                        d.fix(Fixer::Mechanical, format!("the library has `{whole}`"), vec![Edit::before(t.at, whole.strip_suffix(name.as_str()).unwrap())]);
+                    let mut d = self.unnamed("type", &written, t.at);
+                    d.habit(&written);
+                    if let Some(found) = self.one_of_a_module(t.at, |_, own| own == written) {
+                        let near = self.spelled(found, t.at);
+                        d.fix(Fixer::Mechanical, format!("{} has `{near}`", self.whose(found)), vec![Edit::before(t.at, near.strip_suffix(written.as_str()).unwrap())]);
                     }
                     diags.push(d);
                     return Ty::Never;
@@ -845,15 +1026,16 @@ impl World {
     fn sig(&self, kind: FnKind, h: &Head, diags: &mut Vec<Diag>) -> Sig {
         for b in h.generics.iter().flat_map(|g| &g.bounds) {
             let name = b.text();
-            if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && closed_bound(&name).is_none() && !self.interfaces.contains_key(&name) {
-                diags.push(Diag::new("E0101", b.at, format!("there is no interface `{name}`")));
+            if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && closed_bound(&name).is_none() {
+                diags.extend(self.interface_at(&name, b.at).err());
             }
         }
+        let generics = self.bounded(&h.generics);
         let read = if kind == FnKind::C { World::written } else { World::ty };
         let params: Vec<_> = h.params.iter().map(|p| {
             let ty = match &p.ty.kind {
-                TypeKind::Fn(f) => self.function(p.ty.at, f, &h.generics, diags),
-                TypeKind::Path(..) | TypeKind::Int(_) => read(self, &p.ty, &h.generics, diags),
+                TypeKind::Fn(f) => self.function(p.ty.at, f, &generics, diags),
+                TypeKind::Path(..) | TypeKind::Int(_) => read(self, &p.ty, &generics, diags),
             };
             (p.name.text.clone(), p.mode, ty.passed(p.mode))
         }).collect();
@@ -861,7 +1043,7 @@ impl World {
             diags.push(Diag::new("E0102", p.name.at, format!("parameter {} is also called `{}`", i + 1, p.name.text)));
         }
         let function = |n: &str| h.params.iter().any(|p| p.name.text == n && matches!(p.ty.kind, TypeKind::Fn(_)));
-        let generic = |n: &str| h.generics.iter().any(|g| g.name.text == n);
+        let generic = |n: &str| generics.iter().any(|g| g.name.text == n);
         // A function `f` or a method `s.get`, whose failures and effects are meant.
         let given = |p: &Path| match p.parts.as_slice() {
             [f] => function(f),
@@ -872,7 +1054,7 @@ impl World {
             let n = p.parts[0].as_str();
             let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e.0))];
             if let Some(m) = p.parts.get(1).filter(|_| given(p)) {
-                let bounds = h.generics.iter().filter(|g| g.name.text == n).flat_map(|g| &g.bounds).map(Path::text);
+                let bounds = generics.iter().filter(|g| g.name.text == n).flat_map(|g| &g.bounds).map(Path::text);
                 let all: Vec<&String> = bounds.filter_map(|b| self.methods.get(&b)).flatten().collect();
                 match all.iter().filter(|have| **have == m).count() {
                     0 => {
@@ -893,7 +1075,7 @@ impl World {
                 diags.push(d);
             }
         }
-        let ret = h.ret.as_ref().map_or_else(unit, |r| read(self, &r.ty, &h.generics, diags));
+        let ret = h.ret.as_ref().map_or_else(unit, |r| read(self, &r.ty, &generics, diags));
         let lends = h.ret.as_ref().filter(|r| r.mutable || r.optional || !r.from.is_empty()).map(|r| (r.mutable, r.optional));
         if matches!(&ret, Ty::Fn(f) if !f.pointer) {
             diags.push(Diag::new("E0201", h.name.at, "a closure is only passed down, so no function returns one".into()));
@@ -924,21 +1106,22 @@ impl World {
             }
         }
         let (like, named): (Vec<&Path>, Vec<&Path>) = h.fails.iter().partition(|p| given(p));
-        let fails: Vec<Ty> = named.iter().map(|p| self.ty(&path_type(p), &h.generics, diags)).collect();
-        for (ty, p) in fails.iter().zip(&named).filter(|(ty, _)| self.class_in(ty, &h.generics) >= Class::Linear) {
+        let fails: Vec<Ty> = named.iter().map(|p| self.ty(&path_type(p), &generics, diags)).collect();
+        for (ty, p) in fails.iter().zip(&named).filter(|(ty, _)| self.class_in(ty, &generics) >= Class::Linear) {
             diags.push(Diag::new("E0401", p.at, format!("`{ty}` cannot be an error, because an error may be dropped")));
         }
+        let needs = h.needs.iter().filter_map(|p| self.effect(p, given(&p.path), diags)).collect();
         Sig {
             kind,
             name: h.name.text.clone(),
-            generics: h.generics.clone(),
+            generics,
             params,
             ret,
             lends,
             from: from.into_iter().map(|n| n.text).collect(),
             fails,
             fails_like: like.iter().map(|p| p.text()).collect(),
-            needs: h.needs.iter().filter_map(|p| self.effect(p, given(&p.path), diags)).collect(),
+            needs,
         }
     }
 }
@@ -965,13 +1148,19 @@ impl World {
     }
 
     fn implement(&mut self, generics: &[Generic], interface: &Path, target: &Type, fns: &[FnDef], diags: &mut Vec<Diag>) {
-        let name = interface.text();
-        let ty = self.ty(target, generics, diags);
+        let ty = self.ty(target, &self.bounded(generics), diags);
         let Ty::Named(type_name, _) = &ty else { return };
-        let Some(wanted) = self.interfaces.get(&name).cloned() else {
-            diags.push(Diag::new("E0101", interface.at, format!("there is no interface `{name}`")));
-            return;
+        let name = match self.interface_at(&interface.text(), interface.at) {
+            Ok(name) => name,
+            Err(d) => return diags.push(d),
         };
+        let wanted = self.interfaces[&name].clone();
+        let homes: Vec<&str> = [&name, type_name].iter().filter_map(|n| self.home(n)).collect();
+        if !homes.is_empty() && !homes.contains(&self.source.module(interface.at)) {
+            let mut d = Diag::new("E0128", interface.at, format!("neither `{}` nor `{}` is of this module, so another could implement it too", self.outside(&name), self.outside(type_name)));
+            d.hint(format!("move this to {}", homes.iter().map(|h| format!("`{}`", if h.is_empty() { self.source.parts[0].name.as_str() } else { h })).collect::<Vec<_>>().join(" or ")));
+            diags.push(d);
+        }
         if type_name == "dyn" {
             diags.push(Diag::new("E0108", target.at, format!("a `{ty}` has the methods of its interface and no others")));
             return;
@@ -981,7 +1170,7 @@ impl World {
             diags.push(Diag::new("E0102", interface.at, format!("`{name}` is already implemented for `{type_name}`")));
         }
         self.impls.push(key);
-        self.targets.push((generics.to_vec(), ty.clone()));
+        self.targets.push((self.bounded(generics), ty.clone()));
         let this = HashMap::from([("self".to_string(), ty.clone())]);
         for want in &wanted {
             let Some(def) = fns.iter().find(|f| f.head.name.text == want.name) else {
@@ -1344,8 +1533,7 @@ mod tests {
 
     #[test]
     fn types_of_the_library_show_their_module() {
-        let (file, _) = crate::parse::parse("").unwrap();
-        let (w, _) = collect(&file);
+        let (w, _) = collect(Rc::default());
         let built_in = BUILTIN.iter().filter(|b| !matches!(b.2, Builtin::Later)).map(|b| b.0);
         let bare: Vec<&str> = w.types.keys().map(String::as_str).chain(built_in).filter(|n| !LANGUAGE.contains(n) && w.module_of(n).is_none()).collect();
         assert!(bare.is_empty(), "in no module: {bare:?}");

@@ -1,0 +1,4 @@
+// E0502 what a function of another file needs, its caller needs
+import land
+
+fn f() needs {} { land.say() }

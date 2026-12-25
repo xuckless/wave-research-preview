@@ -5,6 +5,7 @@ use crate::clause::{self, Shapes};
 use crate::diag::{Class as Fixer, Diag, Edit};
 use crate::growth;
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
+use crate::source::{apart, short, whole};
 use crate::types::*;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -177,7 +178,6 @@ struct Cx<'a> {
     diags: Vec<Diag>,
     /// The nurseries around this point, but none from outside a closure or a deferred statement.
     nurseries: Vec<Nursery>,
-    imports: Vec<String>,
     generics: Vec<Generic>,
     locals: Vec<Local>,
     scopes: Vec<Vec<(String, usize)>>,
@@ -201,7 +201,7 @@ struct Cx<'a> {
     matched: HashMap<usize, Span>,
     /// How many of the locals are parameters of the function being checked.
     params: usize,
-    /// Where the file defines each of its types.
+    /// Where each type of the program is defined.
     types: HashMap<String, Span>,
     /// What a call of a function under this name may call, for each that a `let` made and that waits.
     held: HashMap<usize, Held>,
@@ -252,7 +252,7 @@ fn inside(p: &Program, e: &Ex, out: &mut Vec<(usize, Span)>) {
                 // Any of its implementations may be the one.
                 Callee::Method(interface, name, _) => f.name == *name && f.module.starts_with(&format!("{interface} for ")),
                 Callee::Value(_) => false,
-            } || passed.iter().any(|n| is(f, "", n))).map(|(i, _)| (i, e.at))),
+            } || passed.iter().any(|n| is(f, apart(n).0, apart(n).1))).map(|(i, _)| (i, e.at))),
         }
     }
     parts.into_iter().for_each(|x| inside(p, x, out));
@@ -317,12 +317,12 @@ enum Make {
     Struct,
 }
 
-pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
+pub fn check(w: &World) -> (Program, Vec<Diag>) {
+    let items = || w.source.parts.iter().flat_map(|p| &p.file.items);
     let mut cx = Cx { held: HashMap::new(),
         w,
         diags: Vec::new(),
         nurseries: Vec::new(),
-        imports: file.imports.iter().map(ast::Path::text).collect(),
         generics: Vec::new(),
         locals: Vec::new(),
         scopes: Vec::new(),
@@ -337,28 +337,30 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         lets: HashMap::new(),
         matched: HashMap::new(),
         params: 0,
-        types: file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((t.name.text.clone(), i.at)) } else { None }).collect(),
+        types: items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), i.at)) } else { None }).collect(),
     };
     let mut p = Program::default();
-    for item in &file.items {
+    for item in items() {
         match &item.kind {
             ItemKind::Type(t) => {
+                let name = w.mine(&t.name);
                 for inv in &t.invariants {
-                    let this = Ty::Named(t.name.text.clone(), t.generics.iter().map(|g| Ty::Param(g.name.text.clone())).collect());
+                    let this = Ty::Named(name.clone(), t.generics.iter().map(|g| Ty::Param(g.name.text.clone())).collect());
                     let fields = w.fields(&this).unwrap_or_default();
-                    cx.open(&t.name.text, &t.generics, Returns::Clause, None, vec![], vec!["alloc".into()]);
+                    cx.open(&t.name.text, &w.bounded(&t.generics), Returns::Clause, None, vec![], vec!["alloc".into()]);
                     // Fields are written bare, so each one stands for a place in local 0.
                     cx.locals.push(Local { name: String::new(), at: t.name.at, ty: this, origin: Origin::Ref { mutable: false } });
                     for (n, ty) in &fields {
                         cx.declare(&Name { at: t.name.at, text: n.clone() }, ty.clone(), Origin::Ref { mutable: false });
                     }
                     let value = cx.expr_as(inv, &Ty::named("bool"));
-                    p.invariants.push((t.name.text.clone(), cx.close(), value));
+                    p.invariants.push((name.clone(), cx.close(), value));
                 }
             }
             ItemKind::Const(name, _, value) => {
-                cx.open(&name.text, &[], Returns::Clause, None, vec![], vec![]);
-                let ty = &w.consts[&name.text];
+                let whole = w.mine(name);
+                cx.open(&whole, &[], Returns::Clause, None, vec![], vec![]);
+                let ty = &w.consts[&whole];
                 let value = cx.owned_as(value, ty);
                 match w.class(ty) {
                     Class::Linear => drop(cx.say("E0203", name.at, format!("everyone can use `{}`, so nothing makes sure that it is used up once", name.text)).hint("make it where it is needed")),
@@ -369,18 +371,19 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 if w.holds_shared(ty) {
                     cx.say("E0707", name.at, format!("`{}` could change while everyone can see it, and there are no global variables", name.text)).hint("make it in `main`, and pass it on");
                 }
-                p.consts.push((name.text.clone(), cx.close(), value));
+                p.consts.push((whole, cx.close(), value));
             }
             ItemKind::Fn(f) => {
-                let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();
-                p.fns.push(cx.func(item.public, String::new(), sig.clone(), f));
-                if sig.name == "main" && !starts(&sig) {
+                let key = w.function_key(&f.head.name);
+                let sig = w.fns[&key].clone();
+                p.fns.push(cx.func(item.public, key.0.clone(), sig.clone(), f));
+                if key.0.is_empty() && sig.name == "main" && !starts(&sig) {
                     cx.say("E0108", f.head.name.at, "`main` takes nothing or one `vec[string]`, gives nothing or a whole number, and cannot fail".into());
                 }
             }
             ItemKind::Impl { interface, target, fns, .. } => {
-                let TypeKind::Path(parts, _) = &target.kind else { continue };
-                let module = impl_module(&interface.text(), &parts.join("."));
+                let (Some(interface), Some(target)) = (w.whole(&interface.text(), interface.at), w.whole(&target.name(), target.at)) else { continue };
+                let module = impl_module(&interface, &target);
                 for f in fns {
                     if let Some(sig) = w.fns.get(&(module.clone(), f.head.name.text.clone())) {
                         p.fns.push(cx.func(item.public, module.clone(), sig.clone(), f));
@@ -395,8 +398,8 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
                 p.tests.push((name.clone(), item.at, cx.close(), body));
             }
             ItemKind::ExternC(_, f) => {
-                let sig = w.fns[&(String::new(), f.head.name.text.clone())].clone();
-                p.fns.push(cx.func(item.public, String::new(), sig, f));
+                let key = w.function_key(&f.head.name);
+                p.fns.push(cx.func(item.public, key.0.clone(), w.fns[&key].clone(), f));
             }
             ItemKind::Interface(..) => {}
         }
@@ -431,7 +434,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
         cx.def = body_name(&p, i);
         cx.say("E0703", at, "the block waits while this is open, and this opens itself again, so the size of its frame is not known".into()).hint("collect what it gives in a `vec` first and wait after that, or let it need `suspend` and open itself with `await box`");
     }
-    let types = file.items.iter().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((t.name.text.clone(), t.name.at)) } else { None });
+    let types = items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), t.name.at)) } else { None });
     for step in growth::endless(w, &p, types) {
         cx.def = step.owner().into();
         cx.say("E0126", step.at, step.why()).hint("each of them would need code of its own, without end; go round with types that stay the same");
@@ -442,7 +445,7 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
     }
     for d in cx.diags.iter_mut().filter(|d| ["E0602", "E0607"].contains(&d.code)) {
         let note = "mark the clause `audit`: then it runs in `check` and tests only";
-        match clause_at(file, d.at) {
+        match clause_at(items(), d.at) {
             Some(at) => d.put(at, "audit ", note),
             None => d.hint("write a loop"),
         };
@@ -490,8 +493,8 @@ fn has_tasks(w: &World, p: &Program) -> bool {
 }
 
 /// The start of the plain `requires` or `ensures` around `at`.
-fn clause_at(file: &File, at: Span) -> Option<Span> {
-    let defs = file.items.iter().flat_map(|i| match &i.kind {
+fn clause_at<'a>(items: impl Iterator<Item = &'a Item>, at: Span) -> Option<Span> {
+    let defs = items.flat_map(|i| match &i.kind {
         ItemKind::Fn(f) | ItemKind::ExternC(_, f) => std::slice::from_ref(f),
         ItemKind::Impl { fns, .. } => fns,
         ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::Test(..) => &[],
@@ -609,10 +612,11 @@ impl Cx<'_> {
         }
         let def = self.def.clone();
         let head = self.head.clone();
+        let near = if let Ty::Named(name, args) = ty { Ty::Named(self.w.spelled(name, at), args.clone()) } else { ty.clone() };
         let d = self.say("E0122", at, format!("this can fail with `{ty}`, which `{def}` does not declare"));
         let edit = head.map(|(_, h)| match h.fails.last() {
-            Some(last) => Edit::after(last.at, &format!(" | {ty}")),
-            None => Edit::before(h.needs_at, &format!("fails {ty} ")),
+            Some(last) => Edit::after(last.at, &format!(" | {near}")),
+            None => Edit::before(h.needs_at, &format!("fails {near} ")),
         });
         d.fix(Fixer::Semantic, format!("add `{ty}` to its `fails`, or handle it with `catch e {{ … }}`"), edit.into_iter().collect());
     }
@@ -718,6 +722,9 @@ impl Cx<'_> {
                 self.say("E0117", p.at, format!("`{ty}` has no field `{part}`"));
                 return None;
             };
+            if let Ty::Named(name, _) = peel(&ty) {
+                self.allowed(self.w.private_field(name, part, p.at)).ok()?;
+            }
             steps.push(k);
             ty = fields[k].1.clone();
         }
@@ -874,8 +881,11 @@ impl Cx<'_> {
                 let fields = self.w.fields(&value.ty).unwrap_or_default();
                 if let Some(module) = self.w.sealed(&value.ty) {
                     self.say("E0117", path.at, format!("only `{module}` takes a `{}` apart", value.ty)).hint("close it");
-                } else if value.ty != Ty::Never && (!value.ty.is(&path.text) || fields.len() != names.len()) {
+                } else if value.ty != Ty::Never && (self.w.whole(&path.text, path.at).is_none_or(|p| !value.ty.is(&p)) || fields.len() != names.len()) {
                     self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));
+                } else if let Ty::Named(name, _) = &value.ty {
+                    let private = fields.iter().find_map(|f| self.w.private_field(name, &f.0, path.at));
+                    let _ = self.allowed(private);
                 }
                 let types = fields.into_iter().map(|f| f.1).chain(std::iter::repeat(Ty::Never));
                 let origin = Origin::Owned { mutable: *mutable };
@@ -1327,6 +1337,9 @@ impl Cx<'_> {
                     let text = format!("`{of}` is an enum, and not one of its values; it has {}", vs.iter().map(|v| format!("`{}`", v.0)).collect::<Vec<_>>().join(", "));
                     return self.bad("E0101", at, text);
                 }
+                if let ExprKind::Name(m) = &base.kind && let Some(module) = self.module(m, base.at).filter(|m| self.w.source.has(m)) {
+                    return self.member(&module, name, at);
+                }
                 let base = self.expr(base, None);
                 let Some(fields) = self.w.fields(peel(&base.ty)).filter(|f| !f.is_empty() || self.w.sealed(peel(&base.ty)).is_none()) else {
                     if base.ty == Ty::Never {
@@ -1335,7 +1348,13 @@ impl Cx<'_> {
                     return self.bad("E0117", name.at, format!("a `{}` has no fields to read", base.ty));
                 };
                 match fields.iter().position(|(n, _)| *n == name.text) {
-                    Some(i) => ex(fields[i].1.clone(), ExKind::Field(Box::new(base), i)),
+                    Some(i) => {
+                        let private = if let Ty::Named(of, _) = peel(&base.ty) { self.w.private_field(of, &name.text, name.at) } else { None };
+                        match self.allowed(private) {
+                            Ok(()) => ex(fields[i].1.clone(), ExKind::Field(Box::new(base), i)),
+                            Err(bad) => bad,
+                        }
+                    }
                     None => {
                         let has: Vec<&str> = fields.iter().map(|f| f.0.as_str()).collect();
                         self.bad("E0117", name.at, format!("`{}` has no field `{}`; it has {}", base.ty, name.text, has.join(", ")))
@@ -1479,8 +1498,9 @@ impl Cx<'_> {
             }
             return Ex { at, ty: self.locals[i].ty.clone(), kind: ExKind::Local(i) };
         }
-        if let Some(ty) = self.w.consts.get(n) {
-            return Ex { at, ty: ty.clone(), kind: ExKind::Const(n.into()) };
+        let module = self.w.source.module(at);
+        if let Some(e) = self.constant(whole(module, n), at) {
+            return e;
         }
         if n == "none" && want.is_some_and(|w| w.is("maybe")) {
             return Ex { at, ty: want.unwrap().clone(), kind: ExKind::NoRef };
@@ -1488,15 +1508,51 @@ impl Cx<'_> {
         if let Some(e) = self.plain_variant(None, n, want, at) {
             return e;
         }
-        if let Some(sig) = self.w.fns.get(&(String::new(), n.to_string())) {
-            if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
-                return self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure"));
-            }
-            let params = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
-            let ty = FnTy { pointer: true, mode: Mode::Read, params, ret: sig.ret.clone(), fails: sig.fails.clone(), needs: Some(sig.needs.clone()) };
-            return Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::FnName(n.into()) };
+        if let Some(e) = self.function(module, n, at) {
+            return e;
         }
         self.unknown(n, at)
+    }
+
+    fn constant(&self, name: String, at: Span) -> Option<Ex> {
+        Some(Ex { at, ty: self.w.consts.get(&name)?.clone(), kind: ExKind::Const(name) })
+    }
+
+    /// The function `n` of the program's `module` as a value, or why it is none.
+    fn function(&mut self, module: &str, n: &str, at: Span) -> Option<Ex> {
+        let sig = self.w.fns.get(&(module.into(), n.into()))?;
+        if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
+            return Some(self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure")));
+        }
+        let params = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
+        let ty = FnTy { pointer: true, mode: Mode::Read, params, ret: sig.ret.clone(), fails: sig.fails.clone(), needs: Some(sig.needs.clone()) };
+        Some(Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::FnName(whole(module, n)) })
+    }
+
+    /// `limit` or `twice` in `b.limit` and `b.twice`, where `b` is a module of the program.
+    fn member(&mut self, module: &str, name: &Name, at: Span) -> Ex {
+        let full = whole(module, &name.text);
+        if let Err(bad) = self.allowed(self.w.private(&full, name.at)) {
+            return bad;
+        }
+        let found = self.constant(full, at).or_else(|| self.function(module, &name.text, at));
+        found.unwrap_or_else(|| self.bad("E0101", name.at, format!("`{module}` has no constant or function `{}`", name.text)))
+    }
+
+    /// The module that is called `m` at `at`, where no variable is.
+    fn module(&self, m: &str, at: Span) -> Option<String> {
+        if self.find(m).is_some() {
+            return None;
+        }
+        self.w.modules.iter().find(|have| *have == m).or_else(|| self.w.source.part(at)?.names.get(m)).cloned()
+    }
+
+    /// Reports why something is out of reach here, if it is.
+    fn allowed(&mut self, private: Option<Diag>) -> Result<(), Ex> {
+        let Some(d) = private else { return Ok(()) };
+        let at = d.at;
+        self.diags.push(Diag { def: self.def.clone(), ..d });
+        Err(Ex { at, ty: Ty::Never, kind: ExKind::Bad })
     }
 
     /// A variant without values, or `None` when nothing is called `n`.
@@ -1513,16 +1569,21 @@ impl Cx<'_> {
         }
     }
 
-    /// The name of a type that `e` may be, which for one of the library can have a module in front.
+    /// The full name of a type that `e` may be, which can have a module in front.
     fn type_named(&self, e: &Expr) -> Option<String> {
         match &e.kind {
-            ExprKind::Name(n) => Some(n.clone()),
+            ExprKind::Name(n) => self.w.whole(n, e.at),
             ExprKind::Field(module, own) => match &module.kind {
-                ExprKind::Name(m) if self.find(m).is_none() => Some(format!("{m}.{}", own.text)).filter(|n| self.w.types.contains_key(n)),
+                ExprKind::Name(m) if self.find(m).is_none() => self.w.whole(&format!("{m}.{}", own.text), e.at).filter(|n| self.w.types.contains_key(n)),
                 _ => None,
             },
             _ => None,
         }
+    }
+
+    /// Whether a variant of this enum may be written alone at `at`: it is of this module or of the language.
+    fn near(&self, enum_: &str, at: Span) -> bool {
+        if self.types.contains_key(enum_) { apart(enum_).0 == self.w.source.module(at) } else { !enum_.contains('.') }
     }
 
     /// Whether `of.n` is the variant `n` of the enum `of`. Only a type can stand in front of it in a pattern.
@@ -1530,15 +1591,20 @@ impl Cx<'_> {
         let Some(ShapeTy::Enum(vs)) = self.w.types.get(of).map(|t| &t.shape) else { return Ok(false) };
         let names: Vec<&str> = vs.iter().map(|v| v.0.as_str()).collect();
         let has = names.contains(&n);
+        let written = self.w.spelled(of, at);
+        let module = self.module(&written, at).filter(|m| {
+            let full = whole(m, n);
+            !has || self.w.fns.contains_key(&(m.clone(), n.into())) || self.w.source.has(m) && self.w.consts.contains_key(&full)
+        });
         let other = [
-            (self.generics.iter().any(|g| g.name.text == of), "a type parameter"),
-            (!pattern && self.find(of).is_some(), "a variable"),
-            (!pattern && self.w.modules.iter().any(|m| m == of) && (!has || self.w.fns.contains_key(&(of.into(), n.into()))), "a module"),
+            (self.generics.iter().any(|g| g.name.text == written), "a type parameter"),
+            (!pattern && self.find(&written).is_some(), "a variable"),
+            (!pattern && module.is_some(), "a module"),
         ].into_iter().find(|o| o.0);
         match other {
             Some((_, what)) if has => Err(self.bad("E0107", at, format!("`{of}` is an enum with a variant `{n}`, and also {what} here; rename one of them"))),
             Some(_) => Ok(false),
-            None if has => Ok(true),
+            None if has => self.allowed(self.w.private(of, at)).map(|()| true),
             None => {
                 let text = format!("`{of}` has no variant `{n}`; it has {}", names.join(", "));
                 Err(self.bad("E0101", at, text))
@@ -1549,7 +1615,7 @@ impl Cx<'_> {
     /// Reports a variant that several enums have, with each way to say which one.
     fn which(&mut self, n: &str, owners: &[String], at: Span) -> Ex {
         let bad = self.bad("E0107", at, format!("`{n}` is a variant of {}, and the type here does not decide", owners.join(" and ")));
-        for of in owners {
+        for of in owners.iter().map(|of| self.w.spelled(of, at)).collect::<Vec<_>>() {
             self.diags.last_mut().unwrap().put(at, &format!("{of}."), format!("say which one: `{of}.{n}`"));
         }
         bad
@@ -1557,18 +1623,32 @@ impl Cx<'_> {
 
     fn unknown(&mut self, n: &str, at: Span) -> Ex {
         let bad = self.bad("E0101", at, format!("there is no `{n}` here"));
-        let shape = |module: &str, own: &str| self.w.types.get(&format!("{module}.{own}")).map(|t| &t.shape);
-        let made = self.w.one_of_a_module(|module, own| own == n && matches!(shape(module, own), Some(ShapeTy::Struct(_))));
-        let owner = self.w.one_of_a_module(|module, own| self.imports.iter().any(|i| i == module) && matches!(shape(module, own), Some(ShapeTy::Enum(vs)) if vs.iter().any(|v| v.0 == n)));
+        let shape = |name: &str| self.w.types.get(name).map(|t| &t.shape);
+        let made = self.w.one_of_a_module(at, |name, own| own == n && matches!(shape(name), Some(ShapeTy::Struct(_))));
+        let imported = |name: &str| self.types.contains_key(name) || self.imports(apart(name).0, at);
+        let owner = self.w.one_of_a_module(at, |name, _| imported(name) && matches!(shape(name), Some(ShapeTy::Enum(vs)) if vs.iter().any(|v| v.0 == n)));
+        let told = |found: Option<&str>| found.map(|name| (self.w.whose(name), self.w.spelled(name, at)));
+        let (made, owner) = (told(made), told(owner));
+        let names = self.w.source.part(at).into_iter().flat_map(|p| &p.names);
+        let mut lent: Vec<&String> = names.filter(|(_, m)| self.w.items.get(&whole(m, n)) == Some(&Known { public: true, meaning: Meaning::Value })).map(|(m, _)| m).collect();
+        lent.sort();
         let d = self.diags.last_mut().unwrap();
         d.habit(n);
-        if let Some(whole) = made {
-            d.fix(Fixer::Mechanical, format!("the library has `{whole}`"), vec![Edit::before(at, whole.strip_suffix(n).unwrap())]);
+        for m in &lent {
+            let class = if lent.len() == 1 { Fixer::Mechanical } else { Fixer::Semantic };
+            d.fix(class, format!("the module `{m}` has `{m}.{n}`"), vec![Edit::before(at, &format!("{m}."))]);
         }
-        if let Some(of) = owner {
-            d.put(at, &format!("{of}."), format!("the library has a variant of that name: `{of}.{n}`"));
+        if let Some((whose, near)) = made {
+            d.fix(Fixer::Mechanical, format!("{whose} has `{near}`"), vec![Edit::before(at, near.strip_suffix(n).unwrap())]);
+        }
+        if let Some((whose, of)) = owner {
+            d.put(at, &format!("{of}."), format!("{whose} has a variant of that name: `{of}.{n}`"));
         }
         bad
+    }
+
+    fn imports(&self, module: &str, at: Span) -> bool {
+        self.w.source.part(at).is_some_and(|p| p.file.imports.iter().any(|i| i.text() == module))
     }
 
     /// The signature of a struct or variant called `n`, or of the variant of the enum `of`. A variant of the wanted type
@@ -1611,19 +1691,24 @@ impl Cx<'_> {
         }
         let this = |name: &str, info: &TypeInfo| Ty::Named(name.into(), info.generics.iter().map(|g| param(&g.name.text)).collect());
         let any = |info: &TypeInfo| info.generics.iter().map(|g| generic(&g.name.text)).collect::<Vec<_>>();
-        if let Some(info @ TypeInfo { shape: ShapeTy::Struct(fields), .. }) = self.w.types.get(n).filter(|_| of.is_none()) {
-            if self.w.opaque(&Ty::named(n)) {
+        let full = self.w.whole(n, at).filter(|_| of.is_none());
+        if let Some((full, info, fields)) = full.and_then(|full| {
+            let info = self.w.types.get(&full)?;
+            if let ShapeTy::Struct(fields) = &info.shape { Some((full, info, fields)) } else { None }
+        }) {
+            if self.w.opaque(&Ty::named(&full)) {
                 return Err(self.bad("E0801", at, format!("only C knows what a `{n}` is, so only C makes one")));
             }
-            if let Some(module) = self.w.sealed(&Ty::named(n)) {
+            if let Some(module) = self.w.sealed(&Ty::named(&full)) {
                 return Err(self.bad("E0117", at, format!("only `{module}` makes a `{n}`, by opening or creating one")));
             }
-            return Ok(Some((owned(n, any(info), fields.clone(), this(n, info)), Make::Struct)));
+            self.allowed(self.w.private(&full, at).or_else(|| fields.iter().find_map(|f| self.w.private_field(&full, &f.0, at))))?;
+            return Ok(Some((owned(n, any(info), fields.clone(), this(&full, info)), Make::Struct)));
         }
         let mut owners: Vec<_> = self.w.types.iter().filter_map(|(name, info)| {
             let ShapeTy::Enum(vs) = &info.shape else { return None };
             // Where nothing asks for one of the library's own, it takes no short name from the program.
-            of.map_or(!name.contains('.'), |of| name == of).then_some(())?;
+            of.map_or_else(|| self.near(name, at), |of| name == of).then_some(())?;
             let i = vs.iter().position(|v| v.0 == n)?;
             Some((name, info, i, vs[i].1.clone()))
         }).collect();
@@ -2073,14 +2158,18 @@ impl Cx<'_> {
                 }
             }
             if let ExprKind::Name(m) = &module.kind {
-                if self.find(m).is_none() && self.w.modules.contains(m) {
-                    if !ALWAYS.contains(&m.as_str()) && !self.imports.contains(m) {
-                        self.say("E0101", module.at, format!("`{m}` is not imported")).fix(Fixer::Mechanical, format!("add `import {m}`"), vec![Edit::AddImport(m.clone())]);
+                if let Some(home) = self.module(m, module.at) {
+                    if self.w.modules.contains(m) && !ALWAYS.contains(&m.as_str()) && !self.imports(m, module.at) {
+                        self.say("E0101", module.at, format!("`{m}` is not imported")).fix(Fixer::Mechanical, format!("add `import {m}`"), vec![Edit::AddImport(module.at, m.clone())]);
                     }
-                    return match self.w.fns.get(&(m.clone(), name.text.clone())).cloned() {
-                        Some(sig) => self.through(&sig, Make::Fn(m.clone()), types, args, None, want, at, marks),
+                    if self.w.source.has(&home) && let Err(bad) = self.allowed(self.w.private(&whole(&home, &name.text), name.at)) {
+                        return bad;
+                    }
+                    let made = self.type_named(head).and_then(|t| self.w.types.get(&t));
+                    return match self.w.fns.get(&(home.clone(), name.text.clone())).cloned() {
+                        Some(sig) => self.through(&sig, Make::Fn(home), types, args, None, want, at, marks),
                         // Where the library has a function and a type of one name, the function is what makes one.
-                        None if matches!(self.w.types.get(&format!("{m}.{}", name.text)), Some(TypeInfo { shape: ShapeTy::Struct(_), .. })) => {
+                        None if matches!(made, Some(TypeInfo { shape: ShapeTy::Struct(_), .. })) => {
                             match self.constructor(None, &format!("{m}.{}", name.text), want, at) {
                                 Err(bad) => bad,
                                 Ok(made) => {
@@ -2090,7 +2179,7 @@ impl Cx<'_> {
                             }
                         }
                         None => {
-                            let e = self.bad("E0101", name.at, format!("`{m}` has no function `{}`", name.text));
+                            let e = self.bad("E0101", name.at, format!("`{home}` has no function `{}`", name.text));
                             let d = self.diags.last_mut().unwrap();
                             if self.w.fns.contains_key(&("core".into(), name.text.clone())) {
                                 d.hint(format!("write `{}(…)`, with no module in front", name.text));
@@ -2101,6 +2190,9 @@ impl Cx<'_> {
                         }
                     };
                 }
+            }
+            if let ExprKind::Name(m) = &module.kind && self.find(m).is_none() && let Err(bad) = self.allowed(self.w.unimported(m, module.at)) {
+                return bad;
             }
             let bad = self.bad("E0105", name.at, format!("there are no methods; write `{}(…)` with the value as its first argument", name.text));
             let rest = match args.first() {
@@ -2120,7 +2212,8 @@ impl Cx<'_> {
             return self.call_value(i, args, head.at, at, marks);
         }
         // A function of the program's own may have the name too, but takes no nursery.
-        let own = self.w.fns.contains_key(&(String::new(), n.clone())) && !args.first().is_some_and(|a| matches!(&a.value.kind, ExprKind::Name(n) if self.find(n).is_some_and(|i| self.locals[i].ty.is("nursery"))));
+        let here = self.w.source.module(at).to_string();
+        let own = self.w.fns.contains_key(&(here.clone(), n.clone())) && !args.first().is_some_and(|a| matches!(&a.value.kind, ExprKind::Name(n) if self.find(n).is_some_and(|i| self.locals[i].ty.is("nursery"))));
         if n == "spawn" && !own {
             return self.spawn(args, at, marks);
         }
@@ -2168,7 +2261,7 @@ impl Cx<'_> {
             Ok(Some((sig, make))) => {
                 let before = self.diags.len();
                 let built = self.through(&sig, make, types, args, None, want, at, marks);
-                let hidden = self.w.fns.iter().any(|((m, f), s)| !m.is_empty() && f == n && s.params.len() == args.len());
+                let hidden = self.w.fns.iter().any(|((m, f), s)| self.w.modules.contains(m) && f == n && s.params.len() == args.len());
                 if let Some(d) = self.diags[before..].iter_mut().find(|d| matches!(d.code, "E0105" | "E0117" | "E0211")).filter(|_| hidden) {
                     d.hint(format!("this `{n}` hides the function `{n}` of the library; rename yours to call that one"));
                 }
@@ -2179,11 +2272,12 @@ impl Cx<'_> {
         }
         // The first argument's type opens its namespace.
         let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).map(|a| {
-            let own = self.w.fns.get(&(String::new(), n.clone())).filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
+            let own = self.w.fns.get(&(here.clone(), n.clone())).filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
             self.expr(&a.value, own.as_ref())
         });
         let mut found: Vec<(Rc<Sig>, Make)> = Vec::new();
-        for m in ["", "core"] {
+        let mut private = None;
+        for m in [here.as_str(), "core"] {
             found.extend(self.w.fns.get(&(m.into(), n.clone())).map(|s| (s.clone(), Make::Fn(m.into()))));
         }
         match first.as_ref().map(|f| peel(&f.ty)) {
@@ -2194,15 +2288,19 @@ impl Cx<'_> {
                 found.extend(method.map(|s| (s.clone(), Make::Method(i))));
             }
             Some(Ty::Named(t, _)) => {
-                let spaces = NAMESPACES.iter().find(|s| s.0 == t).map_or(&[][..], |s| s.1);
+                // A type of this module has the functions of this module, which are there already.
+                let home = [apart(t).0];
+                let spaces = if self.types.contains_key(t) { &home[..usize::from(home[0] != here)] } else { NAMESPACES.iter().find(|s| s.0 == t).map_or(&[][..], |s| s.1) };
                 let hit = spaces.iter().find_map(|m| Some((self.w.fns.get(&(m.to_string(), n.clone()))?.clone(), Make::Fn(m.to_string()))));
+                private = self.w.private(&whole(home[0], n), head.at).filter(|_| hit.is_some());
+                let hit = hit.filter(|_| private.is_none());
                 // `max` of an `atomic` is another one than that of two numbers, which takes no `atomic`.
                 if hit.is_some() {
                     found.retain(|f| !matches!(&f.1, Make::Fn(m) if m == "core"));
                 }
                 found.extend(hit);
                 // The text it is given has to be empty, so only `"{x}"` calls a `show`.
-                for (i, _) in self.w.impls.iter().filter(|i| i.1 == *t && i.0 != "show") {
+                for (i, _) in self.w.impls.iter().filter(|i| i.1 == *t && i.0 != "show" && self.w.private(&i.0, at).is_none()) {
                     let m = impl_module(i, t);
                     found.extend(self.w.fns.get(&(m.clone(), n.clone())).map(|s| (s.clone(), Make::Fn(m))));
                 }
@@ -2218,12 +2316,15 @@ impl Cx<'_> {
         }
         if found.len() > 1 {
             let homes: Vec<&str> = found.iter().filter_map(|(_, m)| if let Make::Fn(home) | Make::Method(home) = m { Some(home.split(" for ").next().unwrap()) } else { None }).collect();
-            if homes.contains(&"") {
+            if homes.contains(&here.as_str()) {
                 return self.bad("E0107", head.at, format!("`{n}` is both a function here and one of the argument's type; rename yours"));
             }
             let bad = self.bad("E0107", head.at, format!("`{}` each have a `{n}` for this argument, and the call does not say which", homes.join("` and `")));
             let one = homes.iter().find(|h| self.w.interfaces.contains_key(**h));
             one.map(|i| self.diags.last_mut().unwrap().hint(format!("rename one of them, or call it in a function of its own that knows only one: `fn {n}_of[s: {i}](x: s)`")));
+            return bad;
+        }
+        if found.is_empty() && let Err(bad) = self.allowed(private) {
             return bad;
         }
         match found.pop() {
@@ -2301,7 +2402,8 @@ impl Cx<'_> {
         let has = |t: &TypeInfo| matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == n));
         let other = self.w.types.iter().filter(|(name, t)| *name != taken && has(t)).map(|(name, _)| name).min();
         if let Some(other) = other {
-            let note = format!("this `{n}` is the one of `{taken}`, and that of `{other}` is written `{other}.{n}`");
+            let at = self.diags.last().unwrap().at;
+            let note = format!("this `{n}` is the one of `{taken}`, and that of `{other}` is written `{}.{n}`", self.w.spelled(other, at));
             self.diags.last_mut().unwrap().hint(note);
         }
     }
@@ -2325,7 +2427,7 @@ impl Cx<'_> {
         if args.len() != sig.params.len() {
             let params: Vec<String> = sig.params.iter().map(|p| if p.0.is_empty() { p.2.to_string() } else { format!("{}: {}", p.0, p.2) }).collect();
             let bad = self.bad("E0105", at, format!("`{name}({})` takes {} arguments, and here are {}", params.join(", "), sig.params.len(), args.len()));
-            if matches!(&make, Make::Fn(m) if !m.is_empty()) {
+            if matches!(&make, Make::Fn(m) if self.w.modules.contains(m)) {
                 self.diags.last_mut().unwrap().habit(&format!("{name}/{}", args.len()));
             }
             if matches!(make, Make::Variant(_)) {
@@ -2383,7 +2485,7 @@ impl Cx<'_> {
                 let how = match &make {
                     Make::Variant(_) => format!("give the variable a type: `let x: {} = {name}{}`", sig.ret, if sig.params.is_empty() { "" } else { "(…)" }),
                     // Without an argument its module is written in front.
-                    Make::Fn(m) if !m.is_empty() && sig.params.is_empty() => format!("write it: `{m}.{name}[…]()`"),
+                    Make::Fn(m) if m != self.w.source.module(at) && sig.params.is_empty() => format!("write it: `{}.{name}[…]()`", short(m)),
                     Make::Fn(_) | Make::Method(_) | Make::Struct => format!("write it: `{name}[…](…)`"),
                 };
                 return self.bad("E0116", at, format!("nothing here decides `{}`; {how}", g.name.text));
@@ -2891,10 +2993,11 @@ impl Cx<'_> {
                     }
                     return Pat::Variant(owner, i, tys.iter().map(|_| Pat::Any).collect());
                 }
-                let owner = self.w.types.iter().find(|(name, t)| !name.contains('.') && matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n))).map(|(name, _)| name.clone());
+                let constant = self.w.consts.contains_key(&whole(self.w.source.module(p.at), n));
+                let owner = self.w.types.iter().find(|(name, t)| self.near(name, p.at) && matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n))).map(|(name, _)| name.clone());
                 let general = ["some", "none", "ok", "err"].contains(&n.as_str());
                 let what = match &owner {
-                    _ if self.w.consts.contains_key(n) => Some("a constant".to_string()),
+                    _ if constant => Some("a constant".to_string()),
                     Some(owner) => Some(format!("a variant of `{owner}` and not of `{ty}`")),
                     None => general.then(|| format!("not a variant of `{ty}`")),
                 };
@@ -2902,7 +3005,7 @@ impl Cx<'_> {
                     self.say("E0109", p.at, format!("`{n}` is {what}, and as a new name it would match everything")).hint("to name what is here, choose a name that nothing else has");
                 }
                 // One that was meant as a name is used as one further on.
-                if general || self.w.consts.contains_key(n) {
+                if general || constant {
                     return Pat::Any;
                 }
                 let known = self.scopes.last().unwrap().iter().find(|s| s.0 == *n).map(|s| s.1).filter(|_| again);
@@ -2913,6 +3016,7 @@ impl Cx<'_> {
                     [n] => self.variant_of(ty, None, n, p.at),
                     [of @ .., n] if *ty != Ty::Never => {
                         let of = of.join(".");
+                        let of = self.w.whole(&of, p.at).unwrap_or(of);
                         self.enum_named(&of, n, p.at, true).and_then(|_| self.variant_of(ty, Some(&of), n, p.at))
                     }
                     _ => Ok(None),
@@ -2920,7 +3024,7 @@ impl Cx<'_> {
                 let Ok(Some((owner, i, n, tys))) = hit else {
                     // The names inside are used further on.
                     parts.iter().for_each(|p| drop(self.pattern(p, &Ty::Never, origin, again)));
-                    if let (Ok(_), true, Some(fields)) = (&hit, ty.is(&path.text()), self.w.fields(ty)) {
+                    if let (Ok(_), true, Some(fields)) = (&hit, self.w.whole(&path.text(), p.at).is_some_and(|n| ty.is(&n)), self.w.fields(ty)) {
                         let names: Vec<String> = fields.into_iter().map(|f| f.0).collect();
                         let d = self.say("E0110", p.at, format!("a `{ty}` is a struct, and a pattern takes only variants apart"));
                         d.hint(format!("take it apart with `let {}({}) = …`", path.text(), names.join(", ")));

@@ -26,8 +26,8 @@ network, no clock.
 
 This is an early experiment, not something to build on. The checker, the interpreter and the C backend cover the language up
 to version 0.3: everything that runs on one thread, tasks that wait for each other, for files, for the network and for other
-programs, and loops that use every core. It is tried on macOS with Apple Silicon and on Linux with x86-64. A program is one
-file so far: there are no packages yet. The network has no encryption. The syntax will change.
+programs, and loops that use every core. It is tried on macOS with Apple Silicon and on Linux with x86-64. A program can have
+several files; there are no packages yet. The network has no encryption. The syntax will change.
 
 The first real program is [`examples/jq.wave`](examples/jq.wave), a JSON query tool in the style of `jq`. On one 40 MB file it
 was faster than `jq` 1.7.1 on all five queries timed, and slower than Node, whose parser is hand-tuned native code, on four of them. It covers a small part of what `jq`

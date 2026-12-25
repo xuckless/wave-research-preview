@@ -1,0 +1,4 @@
+// E0101 two files with a mistake that `--fix` mends, and nothing else
+import land
+
+fn f() -> i64 needs {} { one() }

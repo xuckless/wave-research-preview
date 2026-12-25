@@ -1,0 +1,4 @@
+// E0901 the first file is in the circle as well
+import land
+
+pub fn two() -> i64 needs {} { land.one() + 1 }

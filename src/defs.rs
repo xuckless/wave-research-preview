@@ -3,7 +3,8 @@
 use crate::ast::{File, ItemKind, Span};
 
 pub struct Def {
-    /// `bank.withdraw`, `bank.shape for square`, `bank.shape for square.area` or `bank.test "overdrawn"`.
+    /// `bank.withdraw`, `bank.shape for square`, `bank.shape for square.area` or `bank.test "overdrawn"`, and
+    /// `geo.shapes.area` in the file `geo/shapes.wave`.
     pub name: String,
     pub at: Span,
     /// With its braces, for a function or a test.
@@ -57,7 +58,7 @@ pub fn named<'a>(defs: &'a [Def], name: &str) -> Result<&'a Def, String> {
     match (found.next(), found.next()) {
         (Some(def), None) => Ok(def),
         _ => {
-            let meant = defs.iter().find(|d| d.name.split_once('.').is_some_and(|n| n.1 == name));
+            let meant = defs.iter().find(|d| d.name.strip_suffix(name).is_some_and(|module| module.ends_with('.') && !module.contains(' ')));
             let how = meant.map_or(String::new(), |d| format!("; its full name is `{}`", d.name));
             Err(format!("there is not exactly one `{name}` here{how}"))
         }

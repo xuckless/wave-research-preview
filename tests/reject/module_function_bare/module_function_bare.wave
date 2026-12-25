@@ -1,0 +1,4 @@
+// E0101 no argument leads to its module, so the call names it
+import units
+
+fn f() -> units.length needs {} { meters(1) }
