@@ -1094,7 +1094,8 @@ void stats_counter_free(stats_counter *c);
 Nothing else may appear in an exported signature: no generics, closures, `str`, linear values or returned references. Text arrives as `slice[u8]` and is checked by the function. `E0804` names what C has no way to say, among it:
 
 - An `extern struct` as a result. The export takes a `mut` one and fills it in.
-- `cstr` and `cptr`, since nothing says how long what they point to lives.
+- `cstr` and `cptr`, also as a field of an `extern struct`, since nothing says how long what they point to lives, or who ends it where the type is `linear`. A type of the program can hold a pointer, and C gets that in a `box`. A `linear` one cannot go into such a `box`, since C may forget to give it back. So an export that opens something also ends it.
+- An `option`, since in a header a pointer that may be null looks like any other.
 - A `box` of what needs none: a number, an `extern struct` or an error without data. Nor of a type with type parameters.
 - An `extern struct` with type parameters, or one that holds such a struct.
 - More than one error type, or one whose variants carry data.

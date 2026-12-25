@@ -27,7 +27,8 @@ pub fn passes(w: &World, objects: &[Ty], mode: Mode, ty: &Ty) -> Option<Passes> 
     let Ty::Named(name, args) = ty else { return None };
     // A name in C cannot say what a type parameter stands for, not even one that no field has.
     let plain = || w.inside(ty).iter().all(|n| w.types.get(n).is_none_or(|t| t.generics.is_empty()));
-    let laid_out = |meets| w.in_c(ty, meets) && !["cstr", "cptr", "option"].contains(&name.as_str()) && plain();
+    // Nor how long what a pointer leads to stays there.
+    let laid_out = |meets| w.in_c(ty, meets) && !["cstr", "option"].contains(&name.as_str()) && !points(w, ty) && plain();
     match mode {
         Mode::Move => (name == "box" && objects.contains(&args[0])).then_some(Passes::Back),
         Mode::Read | Mode::Mut if objects.contains(ty) => Some(Passes::Object),
@@ -35,6 +36,11 @@ pub fn passes(w: &World, objects: &[Ty], mode: Mode, ty: &Ty) -> Option<Passes> 
         Mode::Read | Mode::Mut if name == "slice" => Some(Passes::List),
         Mode::Read | Mode::Mut => Some(if w.class(ty) == Class::Copy { Passes::Number } else { Passes::Struct }),
     }
+}
+
+/// Whether there is a pointer of C in what is passed.
+fn points(w: &World, ty: &Ty) -> bool {
+    w.inside(ty).iter().any(|n| n == "cptr")
 }
 
 /// Every export of the file, if a library were made of it.
@@ -71,6 +77,7 @@ pub fn check(w: &World, file: &File, objects: &[Ty]) -> Vec<Diag> {
             let hint = match ty {
                 Ty::Named(n, _) if n == "str" || n == "string" => "take the text as `slice[u8]`, and check it with `string.from_bytes`".into(),
                 Ty::Named(n, of) if n == "box" && *mode != Mode::Move => format!("take `{word}{}`, which is lent for the call, or `move {ty}`, which ends it", of[0]),
+                _ if points(w, ty) => "it has a pointer of C, and nothing says who ends what that leads to, or how long it is there".into(),
                 _ => "C can give numbers, a `slice` of them, an `extern struct`, and what another export gave it in a `box`".into(),
             };
             d.hint(hint);

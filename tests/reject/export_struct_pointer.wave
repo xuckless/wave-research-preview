@@ -1,0 +1,7 @@
+// E0804 nothing says how long what the field points to stays there
+type text = extern struct {}
+type named = extern struct { n: i64, name: option[cptr[text]] }
+
+pub extern fn f(at: mut named) needs {}
+    changes at
+{ at.n = 1 }

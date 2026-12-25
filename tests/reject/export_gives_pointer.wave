@@ -1,0 +1,6 @@
+// E0804 the same as a result
+type db = linear extern struct {}
+
+extern "c" fn db_new() -> option[cptr[db]] needs { ffi }
+
+pub extern fn f() -> option[cptr[db]] needs { ffi } { db_new() }

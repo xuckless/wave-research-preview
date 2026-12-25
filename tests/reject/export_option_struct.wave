@@ -1,0 +1,4 @@
+// E0804 null for `none` is what a function of C can be given, and an export has it checked
+type point = extern struct { x: f64 }
+
+pub extern fn f(p: option[point]) -> i64 needs {} { if p == none { 0 } else { 1 } }

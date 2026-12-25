@@ -1,0 +1,6 @@
+// E0804 what C ends is not handed through a library, which could not say who ends it
+type stmt = linear extern struct {}
+
+extern "c" fn sqlite3_finalize(s: move cptr[stmt]) -> c_int needs { ffi }
+
+pub extern fn f(s: move cptr[stmt]) -> c_int needs { ffi } { sqlite3_finalize(move s) }

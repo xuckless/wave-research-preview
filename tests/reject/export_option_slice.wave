@@ -1,0 +1,2 @@
+// E0201 only a function of C is given null for a view that is not there
+pub extern fn f(p: option[slice[u8]]) -> i64 needs {} { 0 }
