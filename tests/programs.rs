@@ -350,7 +350,8 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
     // A method that is known where it is called, and a function that waits for its tasks.
     ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
-    ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}]"#]),
+    ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}]"#, r#""task": {"bytes": "#, r#""states": "#]),
+    ("shop", &["facts", "shop.half"], &[r#""task": null"#]),
     ("shop", &["context", "shop.pricing"], &[r#""callers": [{"def": "shop.pricing for flat.price""#]),
     ("shop", &["context", "shop.limit"], &[r#"{"def": "shop.share", "text": "requires of > 0 and of < limit"}"#]),
     // What there is no room for is named.
@@ -688,8 +689,10 @@ fn real_directories_are_read_alike() {
 #[test]
 fn examples_and_tests_hold_when_compiled() {
     let all: Vec<PathBuf> = ["tests/run", "tests/tasks", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p)).collect();
-    all_of(&all, |p| match build(p, "tests", &["--tests"]) {
-        Ok(program) => Some(output(&mut Command::new(program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
+    let threads = programs("tests/tasks").into_iter().filter(|p| !is_later(p)).map(|p| (p, LOWERINGS[1]));
+    let all: Vec<_> = all.into_iter().map(|p| (p, LOWERINGS[0])).chain(threads).collect();
+    all_of(&all, |(p, (purpose, how))| match build(p, &format!("tests-{purpose}"), &[&["--tests"], *how].concat()) {
+        Ok(program) => Some(output(&mut sanitized(&program))).filter(|(ok, _)| !ok).map(|(_, text)| format!("{purpose}: {text}")),
         Err(text) => Some(text),
     });
 }
@@ -796,6 +799,16 @@ fn what_is_not_compiled_yet_is_named() {
     });
 }
 
+/// Both ways to compile tasks. Threads are there to be compared with, so only these tests and `tools/fuzz.py` use them.
+const LOWERINGS: [(&str, &[&str]); 2] = [("machines", &[]), ("threads", &["--threads"])];
+
+/// A compiled program that also notices a pointer to a variable of a function that has returned, as one that waits does.
+fn sanitized(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env("ASAN_OPTIONS", "detect_stack_use_after_return=1");
+    command
+}
+
 /// What stops `tests/tasks/deadlocks.wave`, by its argument. The interpreter alone says through which calls a trap came,
 /// and has room for fewer tasks and calls: `ONLY_RUN` never runs compiled.
 const STUCK: &[(&str, &str)] = &[
@@ -822,7 +835,7 @@ fn play(program: &str, seed: &str, arg: &str) -> std::process::Output {
 
 /// A compiled program, on simulated time and with the order that `run --seed` has.
 fn play_built(program: &Path, seed: &str, arg: &str) -> std::process::Output {
-    Command::new(program).env("WAVE_SEED", seed).arg(arg).output().unwrap()
+    sanitized(program).env("WAVE_SEED", seed).arg(arg).output().unwrap()
 }
 
 /// What it says when it stops, without the calls that led there.
@@ -832,7 +845,7 @@ fn why(out: &std::process::Output) -> String {
 
 #[test]
 fn what_stops_a_program_with_tasks_is_told() {
-    let program = build(&wave("tests/tasks/deadlocks"), "stuck", &[]).unwrap();
+    let programs = LOWERINGS.map(|(name, how)| (name, build(&wave("tests/tasks/deadlocks"), &format!("stuck-{name}"), how).unwrap()));
     all_of(STUCK, |(how, why_not)| {
         let out = play("tests/tasks/deadlocks", "0", how);
         let said = String::from_utf8_lossy(&out.stderr);
@@ -840,8 +853,10 @@ fn what_stops_a_program_with_tasks_is_told() {
         if !right || ONLY_RUN.contains(how) {
             return (!right).then(|| format!("{how}: {said}"));
         }
-        let built = play_built(&program, "0", how);
-        (built.status.code() != Some(101) || !built.stdout.is_empty() || why(&built) != why(&out)).then(|| format!("{how}, compiled: {}", why(&built)))
+        programs.iter().find_map(|(name, program)| {
+            let built = play_built(program, "0", how);
+            (built.status.code() != Some(101) || !built.stdout.is_empty() || why(&built) != why(&out)).then(|| format!("{how}, as {name}: {}", why(&built)))
+        })
     });
 }
 
@@ -850,16 +865,17 @@ const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("nurseries", 20), ("relay", 10
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {
-    all_of(PLAYED, |(name, seeds)| {
+    let all: Vec<_> = PLAYED.iter().flat_map(|p| LOWERINGS.map(|how| (p, how))).collect();
+    all_of(&all, |((name, seeds), (purpose, how))| {
         let path = format!("tests/tasks/{name}");
-        let program = match build(&wave(&path), "played", &[]) {
+        let program = match build(&wave(&path), &format!("played-{purpose}"), how) {
             Ok(program) => program,
             Err(text) => return Some(text),
         };
         (0..*seeds).map(|n| n.to_string()).find_map(|seed| {
             let (run, built) = (play(&path, &seed, "5"), play_built(&program, &seed, "5"));
             let same = run.status.success() && built.status.code() == run.status.code() && built.stdout == run.stdout && built.stderr == run.stderr;
-            (!same).then(|| format!("{name}, seed {seed}:\n{}{}\nand compiled:\n{}{}", String::from_utf8_lossy(&run.stdout), why(&run), String::from_utf8_lossy(&built.stdout), why(&built)))
+            (!same).then(|| format!("{name}, seed {seed}:\n{}{}\nand as {purpose}:\n{}{}", String::from_utf8_lossy(&run.stdout), why(&run), String::from_utf8_lossy(&built.stdout), why(&built)))
         })
     });
 }

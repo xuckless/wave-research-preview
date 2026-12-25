@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Writes random programs and runs each twice: interpreted, and compiled with sanitizers that also count what is never
-freed. Both must print the same and stop the same way. Half of them have tasks: they run on simulated time in several
-orders, and for those of turns.py a model says as well what must come out.
+"""Writes random programs and runs each interpreted, and compiled with sanitizers that also count what is never freed. All
+must print the same and stop the same way. Half of them have tasks: those are compiled twice, as state machines and, with the
+hidden option `--threads`, with a thread for each task. They run on simulated time in several orders, and for those of
+turns.py a model says as well what must come out.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
@@ -510,7 +511,7 @@ class Gen:
 
 
 def run(command, seed=None):
-    p = subprocess.run(command, capture_output=True, text=True, timeout=120, env={**os.environ, **({"WAVE_SEED": seed} if seed else {})})
+    p = subprocess.run(command, capture_output=True, text=True, timeout=120, env={**os.environ, "ASAN_OPTIONS": "detect_stack_use_after_return=1", **({"WAVE_SEED": seed} if seed else {})})
     # Only the interpreter knows which calls led to a trap.
     said = "\n".join(l for l in p.stderr.split("\n") if not l.startswith("    in `"))
     # A compiled program does not know the line of this one.
@@ -519,23 +520,28 @@ def run(command, seed=None):
 
 def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
-    source, binary = folder / f"{seed}.wave", folder / str(seed)
+    source, binaries = folder / f"{seed}.wave", {folder / str(seed): []}
     model = {1: turns.Program, 3: tasks.Program}.get(seed % 4, lambda _: None)(seed)
     source.write_text(model.text if model else Gen(seed).program())
-    code, out, err = run([WAVE, "build", source, "--sanitize", "-o", binary])
-    if code == 1 and ": E" in out:
-        source.unlink()
-        return None if "E0002" not in out else f"{seed}: does not parse: {out[:200]}"
-    if code:
-        return f"{source}: does not build: {out[:300]} {err}"
+    if model:
+        binaries[folder / f"{seed}-threads"] = ["--threads"]
+    for binary, how in binaries.items():
+        code, out, err = run([WAVE, "build", source, "--sanitize", "-o", binary, *how])
+        if code == 1 and ": E" in out:
+            source.unlink()
+            return None if "E0002" not in out else f"{seed}: does not parse: {out[:200]}"
+        if code:
+            return f"{source} {how}: does not build: {out[:300]} {err}"
     for n in SEEDS if model else INPUTS:
-        a, b = (run([WAVE, "run", "--seed", n, source]), run([binary], n)) if model else (run([WAVE, "run", source, n]), run([binary, n]))
+        a = run([WAVE, "run", "--seed", n, source] if model else [WAVE, "run", source, n])
         if isinstance(model, turns.Program) and (a[1].splitlines(), a[2].partition(": trap: ")[2].split("\n")[0]) != turns.Run(model.body, int(n)).all():
             return f"{source} {n}: runs otherwise than the model says"
-        if a != b:
-            return f"{source} {n}:\n  run   {str(a)[-600:]}\n  build {str(b)[-600:]}"
-    source.unlink()
-    binary.unlink()
+        for binary, how in binaries.items():
+            b = run([binary], n) if model else run([binary, n])
+            if a != b:
+                return f"{source} {n}:\n  run   {str(a)[-600:]}\n  build {how} {str(b)[-600:]}"
+    for file in [source, *binaries]:
+        file.unlink()
     return ""
 
 
