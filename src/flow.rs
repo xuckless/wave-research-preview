@@ -758,6 +758,8 @@ impl<'a> Walk<'a> {
         let again = self.bodies.last().unwrap().loops.iter().any(|l| l.depth > opened);
         for hold in self.captures(task) {
             let (local, name) = (hold.place.local, self.name(&hold.place));
+            // Also what stands only in an `errdefer` that nothing here can set off.
+            self.touch(&hold.place, if hold.mutable { Access::Change } else { Access::Read }, task.at);
             if local > nursery {
                 let born = (self.locals[local].at, format!("`{name}` is declared here, inside the nursery"));
                 let fix = if self.locals[local].origin.owns() && self.class(&self.locals[local].ty) != Class::View {

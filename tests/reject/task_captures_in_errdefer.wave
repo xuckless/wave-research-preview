@@ -1,0 +1,8 @@
+// E0312 the second task refers to x, though its errdefer never runs
+fn f() needs { suspend, alloc } {
+    var x = 0
+    await nursery n {
+        spawn(n, fn[mut x]() { x += 1 })
+        spawn(n, fn() { errdefer _ = x + 1 })
+    }
+}
