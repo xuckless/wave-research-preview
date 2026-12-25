@@ -107,14 +107,18 @@ static void wave_hire(int64_t count) {
   }
   while (wave_hands.started < wave_hands.most - 1 && wave_hands.started < count - 1) {
     uint8_t *stack = wave_stack_new();
+    // The system is not asked again when it has no more.
+    if (!stack) {
+      wave_hands.most = wave_hands.started + 1;
+      return;
+    }
     pthread_t thread;
     pthread_attr_t how;
     pthread_attr_init(&how);
     pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
     pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
-    wave_helper_ends[wave_hands.started] = stack ? stack + GUARD : 0;
-    // The system is not asked again when it has no more.
-    if (stack && !pthread_create(&thread, &how, wave_hand, 0)) wave_hands.started++;
+    wave_helper_ends[wave_hands.started] = stack + GUARD;
+    if (!pthread_create(&thread, &how, wave_hand, 0)) wave_hands.started++;
     else wave_hands.most = wave_hands.started + 1;
     pthread_attr_destroy(&how);
   }

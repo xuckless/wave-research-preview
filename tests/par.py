@@ -22,8 +22,10 @@ FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract
 # What people get allocates for itself, so the threads are watched with that as well.
 SANITIZERS = {"address,undefined": ["-fsanitize=address,undefined", "-DWAVE_CHECKED"], "thread": ["-fsanitize=thread", "-DWAVE_CHECKED"], "as shipped": ["-fsanitize=thread"]}
 # The sanitizers have an answer of their own to a full stack, and need more of it for each call than there is.
-CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"]}
-ONLY = {"run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+# With the last two the system soon has no room for another stack. The program takes the first one itself.
+STACKS = {"no helper": 1, "two helpers": 3}
+CHECKS = {**SANITIZERS, "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys(STACKS, SANITIZERS["address,undefined"])}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
@@ -45,7 +47,8 @@ def built(folder, name, how, mistake=None):
     text = subprocess.run([WAVE, "build", out + ".wave", "-o", out + ".c"], capture_output=True, text=True, timeout=120)
     assert text.returncode == 0, text.stdout[:500] + text.stderr[:500]
     text = open(out + ".c").read()
-    for what, old, new in [("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
+    few = [("the stacks", "  return stack == MAP_FAILED", f"  static int given;\n  return given++ >= {STACKS[how]} || stack == MAP_FAILED")] if how in STACKS else []
+    for what, old, new in [*few, ("the pauses", RUN, f"{PAUSE} {RUN} {PAUSE}"), ("the pauses", TAKE, f"{PAUSE} {TAKE}"), *([mistake[:3]] if mistake else [])]:
         assert text.count(old) >= 1, f"{what}: there is no {old}"
         text = text.replace(old, new)
     clang = subprocess.run(["clang", *FLAGS, *CHECKS[how], "-x", "c", "-", "-lm", "-o", out], input=text, capture_output=True, text=True, timeout=300)
@@ -112,9 +115,10 @@ MISTAKES = [
     ("items put their lines together in one place", "static WAVE_OWN string wave_printed", "static string wave_printed", "thread", "random"),
     ("a helper keeps the room for its lines", "    wave_thread_over();\n    pthread_mutex_lock", "    pthread_mutex_lock", "address,undefined", "random"),
     ("a thread keeps the room for boxes that wait", "  if (wave_drops.cap) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped));\n", "", "address,undefined", "run/par_for"),
+    ("a stack is reckoned with before it is there", "    if (!stack) {\n      wave_hands.most", "    if (!(stack + GUARD)) {\n      wave_hands.most", "no helper", "run/par_for"),
     ("two traps are told", "if (atomic_flag_test_and_set(&said)) while (true) pause();", "usleep(20000);", "address,undefined", "run/par_traps all"),
     ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
-    ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack ? stack + GUARD : 0;", "", "none", "run/par_large_frames"),
+    ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
 ]
 
