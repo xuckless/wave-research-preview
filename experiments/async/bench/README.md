@@ -1,6 +1,6 @@
 # The rivals of Wave's tasks
 
-Wave has the echo server and the two tests without io, in `wave/`, and no HTTP server yet. This folder holds what they are
+Wave has the echo server and the tests without io, in `wave/`, and no HTTP server yet. This folder holds what they are
 measured against, the load generator and the harness.
 
 ```sh
@@ -18,8 +18,8 @@ It needs macOS, Clang, Python 3, and for their rows Go and Cargo. A rival whose 
 | Program | Echo and HTTP | Tasks without io |
 |---|---|---|
 | `server.c` | C with kqueue by hand | none |
-| `go/main.go` | `net` with one goroutine for each connection; `net/http` | goroutines, `sync.WaitGroup`, a buffered channel |
-| `rust/src/main.rs` | Tokio with one task for each connection; hyper | `tokio::spawn`, `tokio::sync::mpsc` |
+| `go/main.go` | `net` with one goroutine for each connection; `net/http` | goroutines, `sync.WaitGroup`, buffered channels |
+| `rust/src/main.rs` | Tokio with one task for each connection; hyper | `tokio::spawn`, `tokio::sync::mpsc`, `Notify` |
 
 `one` means one thread runs everything, as Wave's tasks do: `GOMAXPROCS=1` for Go, `current_thread` for Tokio, one
 kqueue for C. `all` means the default on every core: Go and Tokio as they come, and for C one thread and one kqueue for
@@ -78,17 +78,20 @@ apart, sends one small exchange on each, and tries again if no answer comes. All
 wave build experiments/async/bench/wave/tasks.wave -o BINARY
 ```
 
-`wave/tasks.out` holds a run of the tests without io, on a computer that others used as well. Each task still has a
-thread of its own as soon as it waits, and only one of them runs at any time. Read the rows with that in mind:
+`wave/tasks.out` holds a run of the tests without io, on a computer that others used as well. Tasks are state machines on
+one thread. Read the rows with this in mind:
 
-- **`spawn` flatters Wave.** Its tasks never wait, so one thread runs them all, one after the other, and none is ever
-  switched. A task gives nothing back in Wave, so each sends its number through a channel that has room for it.
-- **What a wait costs is not in the table.** `BINARY wait one` starts 100,000 tasks, 400 at a time, that each wait once.
-  It took 1.0 s, so 10 us for a task, with 16 MiB at the peak. 10,000 waiting tasks at a time would take as many
-  threads, which was not tried.
-- **`channel`** switches threads only when the channel is full or empty, so 128 numbers share the cost of a switch.
-- **The time in `tasks.out` is that of the whole process**, since Wave had no clock to read then. Now it times only the
-  work, as Go and Tokio do.
+- **`spawn` flatters Wave.** Its tasks never wait, so they run one after the other, and none is ever switched. A task
+  gives nothing back in Wave, so each sends its number through a channel that has room for it.
+- **`wait` and `crowd` are what a wait costs.** Every task waits on one signal, and is woken by the one before it. Go has
+  no such signal, so it uses a channel with room for one; Tokio uses `Notify`. In `wait` 400 tasks wait at a time, in
+  `crowd` all 100,000. `crowd` also shows what a waiting task keeps: in Wave 224 bytes, 112 for the task and 112 for its
+  frame, which `wave facts` reports for functions. Go's goroutines have stacks that begin at 2 KiB and can grow, so
+  they pay there for something that Wave's have no need of.
+- **Wave's tasks are the smallest that wait.** A frame grows with what is alive in it. Go's rows would hardly change.
+- **All three time the work alone**, by their own clock, without the start of the program.
+- **With a thread for each task**, as `wave build FILE --threads` still does for comparison, `wait` took 1.9 s, so
+  19 us for a task.
 - **`echo` has not been measured in full.** The server reads 16 KiB at a time and sets `TCP_NODELAY`.
 
 ## Adding Wave
@@ -101,6 +104,8 @@ thread of its own as soon as it waits, and only one of them runs at any time. Re
 | `BINARY http one` | the same, and answer every request with `200`, `Content-Length: 13` and `Hello, World!`, keeping the connection |
 | `BINARY spawn one` | spawn and join 1,000,000 tasks, at most 10,000 at a time, task `i` returning `i`; print seconds and the sum, or the sum alone |
 | `BINARY channel one` | send 0 to 999,999 through a channel of 128 from one task to another; print the same |
+| `BINARY wait one` | spawn 100,000 tasks, 400 at a time, that each wait to be woken by the one before; print the same, with their number as the sum |
+| `BINARY crowd one` | the same with all 100,000 at a time |
 
 It should read 16 KiB at a time and set `TCP_NODELAY`, or say here that it does not. A mode that the binary does not
 have shows as failed.
