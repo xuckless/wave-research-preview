@@ -1194,9 +1194,9 @@ fn a_program_does_with_the_files_it_may_open() {
     let (path, out) = (wave("tests/tasks/par_await"), Path::new(env!("CARGO_TARGET_TMPDIR")).join("par_await-few"));
     let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
     assert!(ok, "{text}");
-    let none = "trap: the system refused what tasks need to wait for files, sockets and other threads: Too many open files. `ulimit -n` says how many this program may have open, and can allow more\n";
+    let none = format!("{}: trap: the system refused what tasks need to wait for files, sockets and other threads: Too many open files. `ulimit -n` says how many this program may have open, and can allow more\n", path.display());
     // Three are open already, and the system opens one more for a moment to load the program. That is all macOS needs.
-    let four = if cfg!(target_os = "macos") { (4, 0, "8064\n", "") } else { (4, 101, "", none) };
+    let four = if cfg!(target_os = "macos") { (4, 0, "8064\n", "") } else { (4, 101, "", none.as_str()) };
     for (files, code, prints, says) in [four, (8, 0, "8064\n", "")] {
         let ran = Command::new("sh").arg("-c").arg(format!("ulimit -n {files} && exec \"$0\"")).arg(&out).output().unwrap();
         let told = String::from_utf8_lossy(&ran.stderr);
