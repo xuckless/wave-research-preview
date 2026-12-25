@@ -1,0 +1,10 @@
+// E0615 it has as many steps as an example, and no more
+fn count(n: i64) -> i64 needs {} {
+    var i = n
+    while i > 0 {
+        i += 1
+        i -= 1
+    }
+    i
+}
+const never: i64 = count(1)

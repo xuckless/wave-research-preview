@@ -73,6 +73,7 @@ fn errors_show_the_line_and_its_repair() {
         ("raw_never_closed_in_value", &["raw_never_closed_in_value.wave:2:47: E0002 this raw text is never closed; it ends at the first `\"#`"]),
         ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
         ("unused_result", &["    fix: discard it with `_ = …`", "    >     _ = g()"]),
+        ("const_breaks_contract", &["const_breaks_contract.wave:5:19: E0615 `each` cannot be computed: this `requires` of `share` is false: the sides are 0 and 0 (in `each`)", "const_breaks_contract.wave:3:14: it stops here, in `share`"]),
         ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and `bad` has one too: give yours a name of its own"]),
         ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
     ];
@@ -86,7 +87,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -187,7 +188,9 @@ fn c_is_told_every_length() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("one.wave");
     let wrong = MEASURES.iter().filter_map(|(clause, code)| {
-        let program = format!("type head = extern struct {{ size: c_uint }}\nconst three: i64 = 1 + 2\nconst round: i64 = again\nconst again: i64 = round\n\
+        // These two are refused themselves, though not before the clause was looked at.
+        let round = if clause.contains("round") { "const round: i64 = again\nconst again: i64 = round\n" } else { "" };
+        let program = format!("type head = extern struct {{ size: c_uint }}\nconst three: i64 = 1 + 2\n{round}\
             fn zero(n: i64) -> i64 needs {{}} {{ 0 * n }}\n\
             extern \"c\" fn f(p: mut slice[u8], q: slice[u8], n: c_ulong, i: i64, h: head) needs {{ ffi }}\n    requires i64(n) <= len(q)\n    requires {clause}\n");
         std::fs::write(&path, program).unwrap();

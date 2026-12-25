@@ -464,6 +464,12 @@ fn examined(src: &str, todo: &Todo) -> (Option<(types::World, hir::Program)>, Ve
         Ok(checked) => checked,
         Err(refused) => return (None, refused.diags),
     };
+    let wrong = compute_constants(&world, &program);
+    if !wrong.is_empty() {
+        // Whatever uses one of them would only say the same again.
+        diags.extend(wrong);
+        return (None, diags);
+    }
     let extra: &[Extra] = if let Todo::Check(extra) = todo { extra } else { &[] };
     let seed = extra.iter().find_map(|e| if let Extra::Seed(n) = e { Some(*n) } else { None }).unwrap_or(0);
     diags.extend(try_examples(&world, &program, seed));
@@ -535,6 +541,25 @@ fn fixed(src: &str) -> String {
         let Some(f) = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical) else { return format::format(&src).unwrap_or(src) };
         src = diag::applied(&src, &f.edits);
     }
+}
+
+/// Computes every constant, used or not, and tells of those that cannot be.
+fn compute_constants(world: &types::World, program: &hir::Program) -> Vec<Diag> {
+    let mut out: Vec<Diag> = Vec::new();
+    for (name, _, value) in &program.consts {
+        // Each has all the steps for itself, as when it is compiled.
+        let Err(Some(trap)) = Interp::new(world, program, Files::Memory(HashMap::new())).known(name) else { continue };
+        // One that uses a wrong one is not wrong itself.
+        if out.iter().any(|d| trap.calls.contains(&d.def)) {
+            continue;
+        }
+        let wrong = trap.calls.iter().find_map(|c| program.consts.iter().find(|k| k.0 == *c));
+        let (name, at) = wrong.map_or((name, value.at), |k| (&k.0, k.2.at));
+        let because = trap.calls.first().filter(|c| *c != name).map(|f| (trap.at, format!("it stops here, in `{f}`"))).into_iter().collect();
+        out.push(Diag { def: name.clone(), because, ..Diag::new("E0615", at, format!("`{name}` cannot be computed: {}", trap.message)) });
+    }
+    out.sort_by_key(|d| d.at.start);
+    out
 }
 
 /// Runs every `example`, `traps` and `test`, on files that exist only in memory.

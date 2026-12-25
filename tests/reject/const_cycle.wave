@@ -1,0 +1,4 @@
+// E0615 none of them can be computed first
+const a: i64 = b + 1
+const b: i64 = c()
+fn c() -> i64 needs {} { a }

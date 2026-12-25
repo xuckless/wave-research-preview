@@ -1699,42 +1699,29 @@ impl<'a> Emit<'a> {
 
     // ---- constants
 
-    /// A constant is worked out now, by the interpreter, and becomes data. One that traps does so where it is used.
+    /// A constant is worked out now, by the interpreter, and becomes data. `check` has seen that it can be.
     fn constant(&mut self, name: &str, span: Span) -> Got {
         if !self.consts.contains_key(name) {
             let ty = self.plain(&self.w.consts[name]);
-            let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name);
+            let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name).ok().expect("a constant that was computed before");
             // Whoever uses it first, a function in it keeps its contracts.
             let (clause, bare) = (std::mem::take(&mut self.clause), std::mem::take(&mut self.bare));
-            let known = known.map(|v| self.data_of(&v, &ty));
+            let data = self.data_of(&known, &ty);
             (self.clause, self.bare) = (clause, bare);
-            let known = match known {
-                Ok(data) => match data {
-                    Some(data) if self.by_pointer(&ty, false) => {
-                        let (var, c) = (self.name(name), self.c(&ty));
-                        self.data.push_str(&format!("static {c} {var} = {data};\n"));
-                        Ok((var, ty))
-                    }
-                    Some(data) if self.is_scalar(&ty) => Ok((data, ty)),
-                    Some(data) => Ok((format!("(({}){data})", self.c(&ty)), ty)),
-                    None => Err(format!("the constant `{name}`, which is a `{ty}`")),
-                },
-                Err(trap) => trap.map_or(Err(format!("the constant `{name}`, which does not finish")), |t| {
-                    Ok((format!("wave_trap({}, \"%s\", {})", self.at(t.at), quoted(&t.message)), Ty::Never))
-                }),
+            let known = match data {
+                Some(data) if self.by_pointer(&ty, false) => {
+                    let (var, c) = (self.name(name), self.c(&ty));
+                    self.data.push_str(&format!("static {c} {var} = {data};\n"));
+                    Ok((var, ty))
+                }
+                Some(data) if self.is_scalar(&ty) => Ok((data, ty)),
+                Some(data) => Ok((format!("(({}){data})", self.c(&ty)), ty)),
+                None => Err(format!("the constant `{name}`, which is a `{ty}`")),
             };
             self.consts.insert(name.into(), known);
         }
         match self.consts[name].clone() {
             Err(what) => Got { c: self.refuse(span, what), ty: Ty::Never, form: Form::Value },
-            Ok((trap, Ty::Never)) => {
-                self.line(format!("{trap};"));
-                let ty = self.plain(&self.w.consts[name]);
-                let zero = self.name("never");
-                let c = self.c(&ty);
-                self.line(format!("static {c} {zero};"));
-                self.lent(zero, ty)
-            }
             Ok((c, ty)) if self.by_pointer(&ty, false) => self.lent(c, ty),
             Ok((c, ty)) => Got { c, ty, form: Form::Value },
         }

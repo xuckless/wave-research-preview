@@ -748,7 +748,7 @@ impl<'a> Interp<'a> {
             return Ok(v.clone());
         }
         let (name, locals, e) = self.p.consts.iter().find(|c| c.0 == name).expect("a checked name");
-        if self.calls.len() > MAX_CALLS {
+        if self.calls.contains(&name.as_str()) {
             return self.trap(e.at, format!("`{name}` is defined by itself"));
         }
         self.calls.push(name);

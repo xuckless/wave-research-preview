@@ -1,0 +1,2 @@
+// E0615 nobody uses it, and it is computed all the same
+const shares: array[i64, 2] = [1, 2 / 0]
