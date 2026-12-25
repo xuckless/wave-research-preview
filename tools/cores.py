@@ -5,7 +5,7 @@ that gives the same whoever comes first. So one run in Python, item after item, 
 that an item prints begins with `~`; those of one loop come in any order, and never after what follows the loop.
 
 Some steps wait: their loops are `await par for`, and their items sleep and send through a channel that all share. Which of
-several failures ends such a loop is open, so the program says only that one did.
+several failures ends such a loop is open, so the program prints it and the model knows all that it can be.
 """
 import random
 
@@ -77,7 +77,11 @@ def wrap(n):
 
 
 class Failed(Exception):
-    pass
+    """`of`: the errors that it can be. `at`: the item of a plain loop that failed."""
+    at = 0
+
+    def __init__(self, *of):
+        self.of = {*of}
 
 
 class Next(Exception):
@@ -104,8 +108,10 @@ class Run:
         a, n, m = c
         return self.ex(a, here) & n == m
 
-    def each(self, items, body):
-        """`items` are pairs of names and values that the body starts with, and how to put back what it changed."""
+    def each(self, items, body, waits):
+        """`items` are pairs of names and values that the body starts with, and how to put back what it changed. Any that
+        fails can end a loop that waits, and the first of them any other."""
+        failed = set()
         for number, (here, keep) in enumerate(items):
             kept, self.deferred = self.deferred, []
             try:
@@ -113,12 +119,16 @@ class Run:
             except Next:
                 pass
             except Failed as e:
-                e.at = number
-                raise
+                if not waits:
+                    e.at = number
+                    raise
+                failed |= e.of
             finally:
                 self.sum += sum(self.ex(e, names) & 1023 for e, names in self.deferred)
                 self.deferred = kept
                 keep(here)
+        if failed:
+            raise Failed(*failed)
 
     def items(self, over, item, here):
         kind, of = over[:2]
@@ -176,7 +186,7 @@ class Run:
             elif kind == "fail":
                 raise Failed(f"odd({self.ex(s[1], here)})")
             elif kind == "par":
-                self.each(self.items(s[1], s[2], here), s[3])
+                self.each(self.items(s[1], s[2], here), s[3], s[4])
             else:
                 raise AssertionError(kind)
 
@@ -230,7 +240,7 @@ class Program:
     """`text`, and `said`: the lines it prints. When it ends in a trap, `stops` is what that says."""
     def __init__(self, seed):
         self.r, self.names, self.stops = random.Random(seed), 0, None
-        r, model, steps, calls = self.r, Run(), [], []
+        r, model, steps, calls, self.failed = self.r, Run(), [], [], []
         k, n, m = r.randrange(-9, 1000), r.choice(SIZES), r.choice(SIZES[:-1])
         w = [wrap(i * 7919) ^ 5 for i in range(r.choice(SIZES))]
         # A long list in a loop in a loop is millions of items that all wait for the same atomics.
@@ -248,10 +258,11 @@ class Program:
                 model.told(at, v, c)
             except Failed as e:
                 # Only what stands before the first failure is sure to be there.
-                model.out.append("failed" if waits else str(e))
+                model.out.append("failed")
+                self.failed.append(e.of)
                 size = body[0][1] if not waits else ("nothing",)
                 sure = {"each": e.at, "chunks": e.at * size[2] if size[0] == "chunks" else 0}.get(size[0], 0)
-                calls.append(f"    {call} catch {'_' if waits else 'e'} {{ term.print(\"{'failed' if waits else '{e}'}\") }}\n    term.print(\"{{v[0..{sure}]}} {{c[0..{e.at if size[0] == 'cells' else 0}]}}\")\n    v = fresh({n}, k)\n    c = cells({m}, k)\n    reset(g)")
+                calls.append(f"    {call} catch e {{ term.print(\"failed {{e}}\") }}\n    term.print(\"{{v[0..{sure}]}} {{c[0..{e.at if size[0] == 'cells' else 0}]}}\")\n    v = fresh({n}, k)\n    c = cells({m}, k)\n    reset(g)")
                 cells = Run()
                 cells.told(0, v[:sure], c[:e.at if size[0] == "cells" else 0])
                 model.out.append(f"{cells.out[0][3:]} {cells.out[1][3:]}")
@@ -280,7 +291,11 @@ class Program:
     def fits(self, code, out, err):
         """Whether it ran as the model says."""
         said = f": trap: {self.stops}" in err if self.stops else not err
-        return code == (101 if self.stops else 0) and said and settled(out.splitlines()) == settled(self.said)
+        out, failed = out.splitlines(), iter(self.failed)
+        for i, l in enumerate(out):
+            if l.startswith("failed ") and l[7:] in next(failed, ()):
+                out[i] = "failed"
+        return code == (101 if self.stops else 0) and said and settled(out) == settled(self.said)
 
     def fresh(self, n, k):
         return [wrap(i * 7919) ^ k for i in range(n)]
@@ -341,7 +356,8 @@ class Program:
             elif kind == "par":
                 out.append(self.par(names, own, depth + 1, waits and r.random() < .7))
             elif kind in ("continue", "fail"):
-                out.append((kind, self.value(names)) if kind == "fail" else (kind,))
+                # Items fail each in their own way, so that it can be told which one did.
+                out.append((kind, ("+%", names[-1], self.value(names, 1))) if kind == "fail" else (kind,))
                 break
             else:
                 out.append((kind, self.value(names)))
