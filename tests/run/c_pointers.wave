@@ -53,4 +53,8 @@ fn main() needs { ffi, alloc, io.term } {
     // Neither pointer is null, though there is nothing behind them.
     var empty = vec.new[u8]()
     _ = memcpy(mut empty, bytes(""), 0)
+    match string.from_bytes(empty) {
+        some(s) => term.print("{strlen(s)}"),
+        none => term.print("not text"),
+    }
 }

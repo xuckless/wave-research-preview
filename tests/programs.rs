@@ -550,7 +550,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
 /// Programs that call C, which only a compiled one can.
 const BUILT: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/calls_c", &[], "5 65 true false 1024.0 [1, 7, 7, 4]\n", 3),
-    ("tests/run/c_pointers", &[], "0 5 2 2\n17\nnot there\n3 8\n", 0),
+    ("tests/run/c_pointers", &[], "0 5 2 2\n17\nnot there\n3 8\n0\n", 0),
     ("examples/date", &["1700000000", "%Y-%m-%d %H:%M:%S"], "2023-11-14 22:13:20\n", 0),
     ("examples/date", &["-1", "%A"], "Wednesday\n", 0),
     ("examples/date", &["9223372036854775807", "%A"], "no such time\n", 0),

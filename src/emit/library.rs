@@ -144,7 +144,7 @@ const ROWS: &[Row] = &[
     ("blob", "bytes", Any, "{$0->data, $0->len}"),
     ("string", "append", Any, "string_push($0, $1)"),
     ("string", "from_code", Any, "$r.tag = string_from_code($0, &$r.as.v1._0);"),
-    ("string", "from_bytes", Any, "$r.tag = wave_is_utf8($0.data, $0.len); if ($r.tag) string_add(&$r.as.v1._0, $0.data, $0.len);"),
+    ("string", "from_bytes", Any, "$r.tag = wave_is_utf8($0.data, $0.len); if ($r.tag) $r.as.v1._0 = string_copy((str){$0.data, $0.len});"),
     ("array", "filled", Any, "for (int64_t $t = 0; $t < $n; $t++) $r.at[$t] = $copy($p0);"),
     ("array", "len", Any, "$n"),
     ("math", "sqrt", Any, "sqrt($0)"),
