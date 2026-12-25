@@ -248,6 +248,15 @@ impl Ex {
         }
     }
 
+    /// The same, also behind what passes a value on.
+    pub fn origins(&self) -> Vec<&Ex> {
+        self.tails().into_iter().flat_map(|e| match &e.kind {
+            ExKind::Move(e) | ExKind::Copy(e) | ExKind::Try(e) => e.origins(),
+            ExKind::CatchBlock(e, _, b) => e.origins().into_iter().chain(b.value.iter().flat_map(|v| v.origins())).collect(),
+            _ => vec![e],
+        }).collect()
+    }
+
     pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Ex)) {
         f(self);
         let mut parts: Vec<&'a Ex> = Vec::new();

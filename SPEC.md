@@ -1412,6 +1412,8 @@ Each of these was accepted and is refused now.
 | An extern whose `requires` names the length of a slice and asks for none, such as `len(p) >= 0` | C read past the slice | `E0802` |
 | A clause that is true for every value of its types | It looked like a promise and was none | `E0601` |
 | `catch e { }` | A failure was lost in silence | `E0115` |
+| A given function `f` handed on to a parameter whose type says less than `needs { f }` or `fails f`, such as `fn(i64) needs {}` | A function with `needs {}` did io, a pause stood where none was allowed, and a failure stopped the interpreter | `E0503`, `E0122` |
+| A function that does more than its type says, given back by `return`, chosen by `if` or `match`, or named by a `let` with a type | The same | `E0503`, `E0122` |
 
 ### What each version holds
 

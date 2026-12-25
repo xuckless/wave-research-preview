@@ -1,0 +1,3 @@
+// E0503 f may pause, and run calls it without await
+fn run(g: fn(i64)) needs { g } { g(1) }
+fn outer(f: fn(i64)) needs { await f } { run(f) }

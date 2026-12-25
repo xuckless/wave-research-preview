@@ -1,0 +1,9 @@
+// E0122 the type says that this cannot fail
+type bad = enum { bad }
+fn no(x: i64) fails bad needs {} { if x > 0 { fail bad } }
+fn pick(b: bool) -> fnptr(i64) needs {} needs {} {
+    if b { return no }
+    fn_of()
+}
+fn fn_of() -> fnptr(i64) needs {} needs {} { quiet }
+fn quiet(x: i64) needs {} { _ = x }

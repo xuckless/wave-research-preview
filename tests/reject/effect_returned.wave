@@ -1,0 +1,4 @@
+// E0503 whoever calls what pick gives would not know that it prints
+import term
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn pick() -> fnptr(i64) needs {} needs {} { loud }

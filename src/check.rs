@@ -506,6 +506,7 @@ impl Cx<'_> {
             let note = format!("add `{effect}` to its `needs`");
             match head {
                 None => d.hint(note),
+                Some(_) if effect == OPEN => d.hint("write `needs { … }` in the type of the function"),
                 // Granting an effect is the owner's business wherever others rely on its absence.
                 Some((public, _)) if public || effect == "ffi" => d.fix(Fixer::Authority, note, vec![]),
                 Some((_, h)) => d.fix(Fixer::Semantic, note, vec![match h.needs.last() {
@@ -626,6 +627,9 @@ impl Cx<'_> {
         } else {
             self.block(&f.body, Some(if yields { &nothing } else { &ret }))
         };
+        if !yields {
+            body.value.iter().for_each(|e| self.only(e, &sig.ret));
+        }
         match sig.lends.filter(|_| !yields) {
             None => self.own_block(&mut body),
             Some((true, _)) => body.value.iter().for_each(|v| self.lent_mut(v)),
@@ -763,6 +767,7 @@ impl Cx<'_> {
                     }
                     None => self.expr(value, None),
                 };
+                self.only(&value, &value.ty.clone());
                 let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
                 // What lies inside another value is named where it is. A whole variable might be meant to move, so that is written.
                 let inside = !mutable && matches!(value.kind, ExKind::Field(..) | ExKind::Index(..)) && self.w.class(&value.ty) >= Class::Owned;
@@ -868,6 +873,7 @@ impl Cx<'_> {
                     }
                     Some(e) => {
                         let mut e = self.expr_as(e, &ret);
+                        self.only(&e, &ret);
                         match lends {
                             None => self.own(&mut e, true),
                             Some((true, _)) => self.lent_mut(&e),
@@ -971,6 +977,7 @@ impl Cx<'_> {
             return StKind::Yield(self.owned_as(e, &ty));
         }
         let place = self.expr_as(e, &ty);
+        self.only(&place, &ty);
         if ty.is("maybe") && !matches!(place.kind, ExKind::SomeRef(_) | ExKind::Bad) && place.ty != Ty::Never {
             self.say("E0114", place.at, "this may be absent, so open it with `with` first; then `yield some(…)` or `return none`".into());
         }
@@ -1056,6 +1063,8 @@ impl Cx<'_> {
         let e = self.expr_as(e, want);
         if e.ty != Ty::Never && !want.holds_never() && e.ty != *want && self.w.class(want) != Class::View && !want.is("one_of") {
             self.say("E0110", e.at, format!("expected `{want}`, found `{}`", e.ty));
+        } else {
+            self.only(&e, want);
         }
         e
     }
@@ -1246,7 +1255,7 @@ impl Cx<'_> {
                 let body = self.block(body, Some(&ty));
                 self.scopes.pop();
                 let ty = if value.ty == Ty::Never { body.ty.clone() } else { ty };
-                ex(ty, ExKind::CatchBlock(Box::new(value), local, body))
+                self.chosen(ex(ty, ExKind::CatchBlock(Box::new(value), local, body)))
             }
             ExprKind::Block(b) => {
                 let b = self.block(b, want);
@@ -1263,7 +1272,7 @@ impl Cx<'_> {
                     self.fit(&other.ty, hint, other.at);
                 }
                 let ty = if then.ty == Ty::Never { other.ty.clone() } else { then.ty.clone() };
-                ex(ty, ExKind::If(cond, then, Some(Box::new(other))))
+                self.chosen(ex(ty, ExKind::If(cond, then, Some(Box::new(other)))))
             }
             ExprKind::With { binds, value, body, other } => self.with(binds, value, body, other.as_ref(), want, at),
             ExprKind::Match { mode, value, arms } => self.matching(*mode, value, arms, want, at),
@@ -1279,6 +1288,7 @@ impl Cx<'_> {
                         Some(t) => self.owned_as(item, t),
                         None => self.expr(item, None),
                     };
+                    self.only(&e, &e.ty.clone());
                     if inner.is_none() {
                         self.own(&mut e, false);
                     }
@@ -1691,7 +1701,7 @@ impl Cx<'_> {
             Some(o) if body.ty == Ty::Never => o.ty.clone(),
             _ => body.ty.clone(),
         };
-        Ex { at, ty, kind: ExKind::With { binds, value: Box::new(value), body, other } }
+        self.chosen(Ex { at, ty, kind: ExKind::With { binds, value: Box::new(value), body, other } })
     }
 
     // ---- nurseries
@@ -2180,8 +2190,8 @@ impl Cx<'_> {
             if !self.fit(&e.ty, &ty, e.at) {
                 e.ty = Ty::Never;
             }
-            if let (Ty::Fn(got), Ty::Fn(declared)) = (&e.ty, &ty) {
-                self.closure_allowed(sig, pname, got, declared, e.at);
+            if let (Ty::Fn(_), Ty::Fn(declared)) = (&e.ty, &ty) {
+                self.closure_allowed(sig, pname, &e, declared);
             }
             match (mode, a.mutable) {
                 (Mode::Mut, true) => self.writable(&e),
@@ -2282,34 +2292,60 @@ impl Cx<'_> {
             };
         }
         let i = sig.params.iter().position(|p| p.0 == like).unwrap();
-        match args[i].as_ref() {
-            Some(Ex { ty: Ty::Fn(f), kind, .. }) => match (&f.needs, if let ExKind::Move(e) = kind { &e.kind } else { kind }) {
-                (None, ExKind::Local(l)) => {
-                    let name = self.locals[*l].name.clone();
-                    let open = Ty::Param(name.clone());
-                    (f.fails.iter().cloned().chain(self.fails_like.contains(&open).then_some(open)).collect(), vec![self.as_allowed(&name)])
-                }
-                (needs, _) => (f.fails.clone(), needs.clone().unwrap_or_default()),
-            },
-            _ => (vec![], vec![]),
+        args[i].as_ref().map_or((vec![], vec![]), |e| self.does(e))
+    }
+
+    /// How the function that `e` gives may fail, and what it needs. A type without `needs` leaves open what the function does.
+    fn does(&self, e: &Ex) -> (Vec<Ty>, Vec<String>) {
+        let (mut fails, mut needs) = (vec![], vec![]);
+        for from in e.origins() {
+            let Ty::Fn(f) = &from.ty else { continue };
+            let name = if let ExKind::Local(i) = from.kind { Some(&self.locals[i].name) } else { None };
+            let own = name.map(|n| Ty::Param(n.clone())).filter(|f| self.fails_like.contains(f));
+            fails.extend(f.fails.iter().cloned().chain(own).filter(|f| !fails.contains(f)).collect::<Vec<_>>());
+            let own = || vec![name.map_or(OPEN.into(), |n| self.as_allowed(n))];
+            needs.extend(f.needs.clone().unwrap_or_else(own).into_iter().filter(|n| !needs.contains(n)).collect::<Vec<_>>());
+        }
+        (fails, needs)
+    }
+
+    /// A function that one of several branches gives does what any of them may do.
+    fn chosen(&self, mut e: Ex) -> Ex {
+        if let Ty::Fn(f) = &e.ty {
+            let ((fails, needs), pointer) = (self.does(&e), e.origins().iter().all(|o| matches!(&o.ty, Ty::Fn(f) if f.pointer)));
+            e.ty = Ty::Fn(Rc::new(FnTy { pointer, fails, needs: Some(needs), ..(**f).clone() }));
+        }
+        e
+    }
+
+    /// Checks that the function that `e` gives does no more than the type under which it goes on says.
+    fn only(&mut self, e: &Ex, ty: &Ty) {
+        let (Ty::Fn(f), (fails, needs)) = (ty, self.does(e)) else { return };
+        let Some(allowed) = &f.needs else { return };
+        for f in fails.iter().filter(|x| !f.fails.contains(x)) {
+            self.say("E0122", e.at, format!("this function can fail with `{f}`, which the type `{ty}` does not allow"));
+        }
+        for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
+            self.say("E0503", e.at, format!("this function needs `{n}`, which the type `{ty}` does not allow"));
         }
     }
 
     /// A function passed down may do what its parameter's type says, or anything the callee takes on as its own.
-    fn closure_allowed(&mut self, sig: &Sig, param: &str, got: &FnTy, declared: &FnTy, at: Span) {
+    fn closure_allowed(&mut self, sig: &Sig, param: &str, e: &Ex, declared: &FnTy) {
+        let (fails, needs) = self.does(e);
         if !sig.fails_like.iter().any(|f| f == param) {
-            for f in got.fails.iter().filter(|f| !declared.fails.contains(f)) {
-                self.say("E0122", at, format!("this function can fail with `{f}`, which `{}` does not allow", sig.name));
+            for f in fails.iter().filter(|f| !declared.fails.contains(f)) {
+                self.say("E0122", e.at, format!("this function can fail with `{f}`, which `{}` does not allow", sig.name));
             }
         }
         if let Some(own) = sig.needs.iter().find(|n| passed(n) == param) {
-            if own == param && got.needs.iter().flatten().any(|n| pauses(n)) {
-                self.say("E0503", at, format!("this function can pause, which `{}` does not allow", sig.name)).hint(format!("only one that says `needs {{ await {param} }}` takes a function that pauses"));
+            if own == param && needs.iter().any(|n| pauses(n)) {
+                self.say("E0503", e.at, format!("this function can pause, which `{}` does not allow", sig.name)).hint(format!("only one that says `needs {{ await {param} }}` takes a function that pauses"));
             }
         } else {
             let allowed = declared.needs.clone().unwrap_or_default();
-            for n in got.needs.iter().flatten().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
-                self.say("E0503", at, format!("this function needs `{n}`, which `{}` does not allow", sig.name));
+            for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
+                self.say("E0503", e.at, format!("this function needs `{n}`, which `{}` does not allow", sig.name));
             }
         }
     }
@@ -2356,6 +2392,7 @@ impl Cx<'_> {
         let nurseries = std::mem::take(&mut self.nurseries);
         let mut body = self.block(body, Some(&ret).filter(|r| **r != Ty::Never));
         self.nurseries = nurseries;
+        body.value.iter().for_each(|e| self.only(e, &ret));
         self.own_block(&mut body);
         self.scopes.pop();
         let frame = self.frames.pop().unwrap();
@@ -2452,7 +2489,7 @@ impl Cx<'_> {
             }
         }
         let ty = out.iter().map(|a| &a.body.ty).find(|t| **t != Ty::Never).cloned().unwrap_or(Ty::Never);
-        Ex { at, ty, kind: ExKind::Match { mode, value: Box::new(value), arms: out } }
+        self.chosen(Ex { at, ty, kind: ExKind::Match { mode, value: Box::new(value), arms: out } })
     }
 
     fn pattern(&mut self, p: &Pattern, ty: &Ty, origin: Origin, again: bool) -> Pat {
@@ -2657,6 +2694,9 @@ fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
         _ => {}
     }
 }
+
+/// What a function needs that is stored under a type without `needs`.
+const OPEN: &str = "what its type leaves open";
 
 /// `vec[i64]` between call brackets parses as an expression first.
 fn expr_type(e: &Expr) -> Option<Type> {

@@ -1,0 +1,6 @@
+// E0503 one of the two prints
+import term
+fn quiet(x: i64) needs {} { _ = x }
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn run(g: fn(i64) needs {}) needs {} { g(1) }
+fn f(b: bool) needs {} { run(if b { quiet } else { loud }) }

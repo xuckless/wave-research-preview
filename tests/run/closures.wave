@@ -43,13 +43,28 @@ test "what fails in a deferred statement is handled there" {
     assert seen == 11
 }
 
+fn plain(x: i64) -> i64 needs {} { x + 1 }
 fn odd(x: i64) -> i64 fails unfit needs {} {
     if x == 1 { fail unfit }
     x
 }
 fn applied(x: i64, f: fn(i64) -> i64) -> i64 fails f needs { f } { try f(x) }
 fn passed_on(x: i64, f: fn(i64) -> i64) -> i64 fails f needs { f } { try applied(x, f) }
+fn chosen(b: bool) -> fnptr(i64) -> i64 fails unfit needs {} needs {} { if b { plain } else { odd } }
 
-test "what is passed on fails as it does" {
-    assert (passed_on(1, odd) catch _ { 9 }) == 9
+test "a function that is chosen does what any of them may do" {
+    for b in [true, false] {
+        assert (applied(1, if b { plain } else { odd }) catch _ { 9 }) == (if b { 2 } else { 9 })
+        assert (passed_on(1, chosen(b)) catch _ { 9 }) == (if b { 2 } else { 9 })
+    }
+}
+
+fn picked(b: bool, f: fn(i64) -> i64, g: fn(i64) -> i64) -> i64 fails f | g needs { f, g } {
+    let h = if b { f } else { g }
+    try applied(1, h) + try applied(1, if b { f } else { g })
+}
+
+test "and so it is where only the caller knows them" {
+    assert (picked(true, plain, odd) catch _ { 9 }) == 4
+    assert (picked(false, plain, odd) catch _ { 9 }) == 9
 }

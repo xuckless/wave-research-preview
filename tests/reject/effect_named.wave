@@ -1,0 +1,6 @@
+// E0503 the type says that f does nothing, and it prints
+import term
+fn main() needs { io.term } {
+    let f: fn(i64) needs {} = fn(x: i64) { if x > 0 { term.print("x") } }
+    f(1)
+}
