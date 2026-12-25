@@ -240,34 +240,53 @@ fn awaited(e: &Expr) -> (Wait, &Expr) {
     }
 }
 
+/// The functions of a program with their numbers, by name.
+type Named<'a> = HashMap<&'a str, Vec<(usize, &'a Func)>>;
+
+fn named(p: &Program) -> Named<'_> {
+    let mut fns = Named::new();
+    p.fns.iter().enumerate().for_each(|(i, f)| fns.entry(&f.name).or_default().push((i, f)));
+    fns
+}
+
+/// Those called `name` whose module is one that `at` lets through.
+fn called<'a>(fns: &'a Named, name: &str, at: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = (usize, &'a Func)> {
+    fns.get(name).into_iter().flatten().filter(move |(_, f)| at(&f.module)).copied()
+}
+
 /// Every function whose frame lies inside the one that `e` runs in, with the call that puts it there. Whoever writes a
 /// closure lends it room, also where it is given to a call whose own frame is on the heap.
-fn inside(p: &Program, e: &Ex, out: &mut Vec<(usize, Span)>) {
+fn inside(fns: &Named, e: &Ex, out: &mut Vec<(usize, Span)>) {
     let mut parts = Vec::new();
     e.parts(&mut parts);
     if let ExKind::Call { callee, args, wait, .. } = &e.kind {
-        let is = |f: &Func, module: &str, name: &str| f.name == name && f.module == module;
-        let named = |x: &(Mode, Ex)| if let ExKind::FnName(n) = &x.1.kind { Some(n.clone()) } else { None };
-        let passed: Vec<String> = args.iter().filter_map(named).collect();
         match wait {
             Wait::No | Wait::Boxed => {}
-            Wait::Inside => out.extend(p.fns.iter().enumerate().filter(|(_, f)| match callee {
-                Callee::Fn(module, name, _) => is(f, module, name),
-                // Any of its implementations may be the one.
-                Callee::Method(interface, name, _) => f.name == *name && f.module.starts_with(&format!("{interface} for ")),
-                Callee::Value(_) => false,
-            } || passed.iter().any(|n| is(f, apart(n).0, apart(n).1))).map(|(i, _)| (i, e.at))),
+            Wait::Inside => {
+                let mut held: Vec<usize> = match callee {
+                    Callee::Fn(module, name, _) => called(fns, name, |m| m == module).map(|f| f.0).collect(),
+                    // Any of its implementations may be the one.
+                    Callee::Method(interface, name, _) => called(fns, name, |m| m.strip_prefix(interface.as_str()).is_some_and(|m| m.starts_with(" for "))).map(|f| f.0).collect(),
+                    Callee::Value(_) => vec![],
+                };
+                let passed = args.iter().filter_map(|x| if let ExKind::FnName(n) = &x.1.kind { Some(apart(n)) } else { None });
+                held.extend(passed.flat_map(|(module, name)| called(fns, name, move |m| m == module)).map(|f| f.0));
+                held.sort();
+                held.dedup();
+                out.extend(held.into_iter().map(|i| (i, e.at)));
+            }
         }
     }
-    parts.into_iter().for_each(|x| inside(p, x, out));
+    parts.into_iter().for_each(|x| inside(fns, x, out));
 }
 
 /// Calls that would put a function's frame inside itself.
 fn endless_frames(p: &Program) -> Vec<(usize, Span)> {
+    let fns = named(p);
     let holds: Vec<Vec<(usize, Span)>> = p.fns.iter().map(|f| {
         let (mut parts, mut out) = (Vec::new(), Vec::new());
         f.body.parts(&mut parts);
-        parts.into_iter().for_each(|e| inside(p, e, &mut out));
+        parts.into_iter().for_each(|e| inside(&fns, e, &mut out));
         out
     }).collect();
     let holds = &holds;
@@ -287,7 +306,7 @@ fn reached(calls: &[Vec<(usize, Span)>], from: usize) -> Vec<bool> {
 
 /// Each `for` over an `iter fn` and `with` on an `access fn` in `body`: which of the program's functions it opens, where,
 /// and what runs while that one is open.
-fn openings<'a>(p: &Program, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir::Block)> {
+fn openings<'a>(fns: &Named, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir::Block)> {
     let loops = body.statements().into_iter().filter_map(|s| if let StKind::For { seq, body, .. } = &s.kind { Some((seq, body)) } else { None });
     let withs = body.exprs().into_iter().filter_map(|e| if let ExKind::With { value, body, .. } = &e.kind { Some((&**value, body)) } else { None });
     let opened = |(mut e, body): (&'a Ex, &'a hir::Block)| {
@@ -296,7 +315,7 @@ fn openings<'a>(p: &Program, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir:
         }
         // Behind `box` the frame is on the heap.
         let ExKind::Call { callee: Callee::Fn(module, name, _), wait: Wait::No | Wait::Inside, .. } = &e.kind else { return None };
-        let i = p.fns.iter().position(|f| f.sig.kind.opens() && f.name == *name && f.module == *module)?;
+        let (i, _) = called(fns, name, |m| m == module).find(|(_, f)| f.sig.kind.opens())?;
         Some((i, e.at, body))
     };
     loops.chain(withs).filter_map(opened).collect()
@@ -304,7 +323,8 @@ fn openings<'a>(p: &Program, body: &'a hir::Block) -> Vec<(usize, Span, &'a hir:
 
 /// Blocks that wait on top of a chain of open functions that has no end.
 fn endless_openings(p: &Program) -> Vec<(usize, Span)> {
-    let all: Vec<_> = p.fns.iter().map(|f| openings(p, &f.body)).chain(p.tests.iter().map(|t| openings(p, &t.3))).collect();
+    let fns = named(p);
+    let all: Vec<_> = p.fns.iter().map(|f| openings(&fns, &f.body)).chain(p.tests.iter().map(|t| openings(&fns, &t.3))).collect();
     let calls: Vec<Vec<(usize, Span)>> = all.iter().take(p.fns.len()).map(|o| o.iter().map(|o| (o.0, o.1)).collect()).collect();
     let endless = |from: usize| {
         let seen = reached(&calls, from);
@@ -1782,21 +1802,15 @@ impl Cx<'_> {
             self.allowed(self.w.private(&full, at).or_else(|| fields.iter().find_map(|f| self.w.private_field(&full, &f.0, at))))?;
             return Ok(Some((owned(n, any(info), fields.clone(), this(&full, info)), Make::Struct)));
         }
-        let mut owners: Vec<_> = self.w.types.iter().filter_map(|(name, info)| {
-            let ShapeTy::Enum(vs) = &info.shape else { return None };
-            // Where nothing asks for one of the library's own, it takes no short name from the program.
-            of.map_or_else(|| self.near(name, at), |of| name == of).then_some(())?;
-            let i = vs.iter().position(|v| v.0 == n)?;
-            Some((name, info, i, vs[i].1.clone()))
-        }).collect();
+        // Where nothing asks for one of the library's own, it takes no short name from the program.
+        let mut owners: Vec<_> = self.w.owners(n).filter(|o| of.map_or_else(|| self.near(o.0, at), |of| o.0 == of)).collect();
         // The library may gain a type at any time, and what the program means by its own name stays.
         if owners.iter().any(|o| self.types.contains_key(o.0)) {
             owners.retain(|o| self.types.contains_key(o.0));
         }
-        owners.sort_by_key(|o| o.0);
         match owners.as_slice() {
             [] => Ok(None),
-            [(name, info, i, tys)] => Ok(Some((owned(n, any(info), unnamed(tys.clone()), this(name, info)), Make::Variant(*i)))),
+            [(name, info, i, tys)] => Ok(Some((owned(n, any(info), unnamed((*tys).clone()), this(name, info)), Make::Variant(*i)))),
             many => {
                 let owners: Vec<String> = many.iter().map(|o| o.0.clone()).collect();
                 Err(self.which(n, &owners, at))
@@ -2341,8 +2355,8 @@ impl Cx<'_> {
             Ok(Some((sig, make))) => {
                 let before = self.diags.len();
                 let built = self.through(&sig, make, types, args, None, want, at, marks);
-                let hidden = self.w.fns.iter().any(|((m, f), s)| self.w.modules.contains(m) && f == n && s.params.len() == args.len());
-                if let Some(d) = self.diags[before..].iter_mut().find(|d| matches!(d.code, "E0105" | "E0117" | "E0211")).filter(|_| hidden) {
+                let hides = || self.w.fns.iter().any(|((m, f), s)| self.w.modules.contains(m) && f == n && s.params.len() == args.len());
+                if let Some(d) = self.diags[before..].iter_mut().find(|d| matches!(d.code, "E0105" | "E0117" | "E0211")).filter(|_| hides()) {
                     d.hint(format!("this `{n}` hides the function `{n}` of the library; rename yours to call that one"));
                 }
                 return built;
@@ -3110,7 +3124,7 @@ impl Cx<'_> {
                     return Pat::Variant(owner, i, tys.iter().map(|_| Pat::Any).collect());
                 }
                 let constant = self.w.consts.contains_key(&whole(self.w.source.module(p.at), n));
-                let owner = self.w.types.iter().find(|(name, t)| self.near(name, p.at) && matches!(&t.shape, ShapeTy::Enum(vs) if vs.iter().any(|v| v.0 == *n))).map(|(name, _)| name.clone());
+                let owner = self.w.owners(n).find(|o| self.near(o.0, p.at)).map(|o| o.0.clone());
                 let general = ["some", "none", "ok", "err"].contains(&n.as_str());
                 let what = match &owner {
                     _ if constant => Some("a constant".to_string()),
