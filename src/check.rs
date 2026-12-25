@@ -133,6 +133,8 @@ struct Nursery {
 enum Returns {
     /// Gives a value of this type.
     Value(Ty),
+    /// Gives a value that nothing around the closure decides. The first `return` does, or else the end.
+    Undecided,
     /// Nothing: a deferred statement runs while the function is already leaving.
     Deferred,
     /// Nothing: a clause or a constant ends in its value.
@@ -541,6 +543,14 @@ impl Cx<'_> {
         }
     }
 
+    /// What a closure gives from here on, where its first `return` was the first to say.
+    fn decided(&mut self, ty: Ty) -> Ty {
+        if ty != Ty::Never {
+            self.frame().ret = Returns::Value(ty.clone());
+        }
+        ty
+    }
+
     fn may_fail(&mut self, ty: &Ty, at: Span) {
         let f = self.frames.last_mut().unwrap();
         if *ty == Ty::Never || f.fails.contains(ty) {
@@ -870,7 +880,8 @@ impl Cx<'_> {
                 }
                 let lends = self.returns_lent();
                 let why = match self.frame().ret.clone() {
-                    Returns::Value(ret) => Ok(ret),
+                    Returns::Value(ret) => Ok(Some(ret)),
+                    Returns::Undecided => Ok(None),
                     Returns::Deferred => Err(STAYS),
                     Returns::Clause => Err("a clause or a constant ends in its value, and has nothing to return from"),
                 };
@@ -885,11 +896,16 @@ impl Cx<'_> {
                         Some(Box::new(Ex { at: *at, ty: maybe.unwrap(), kind: ExKind::NoRef }))
                     }
                     None => {
+                        let ret = ret.unwrap_or_else(|| self.decided(unit()));
                         self.fit(&unit(), &ret, s.at);
                         None
                     }
                     Some(e) => {
-                        let mut e = self.expr_as(e, &ret);
+                        let mut e = self.expr(e, ret.as_ref());
+                        let ret = ret.unwrap_or_else(|| self.decided(e.ty.clone()));
+                        if !self.fit(&e.ty, &ret, e.at) {
+                            e.ty = Ty::Never;
+                        }
                         self.only(&e, &ret);
                         match lends {
                             None => self.own(&mut e, true),
@@ -908,7 +924,7 @@ impl Cx<'_> {
                 match (f.loops.last_mut(), &f.ret) {
                     (Some(left), _) => *left |= breaks,
                     (None, Returns::Deferred) => drop(self.say("E0114", s.at, STAYS.into())),
-                    (None, Returns::Value(_) | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
+                    (None, Returns::Value(_) | Returns::Undecided | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
                 }
                 leave(if breaks { ExKind::Break } else { ExKind::Continue })
             }
@@ -2470,8 +2486,8 @@ impl Cx<'_> {
                 None => drop(self.unknown(&name.text, name.at)),
             }
         }
-        let ret = if unsolved(&f.ret) { Ty::Never } else { f.ret.clone() };
-        self.frames.push(Frame { ret: Returns::Value(ret.clone()), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        let ret = if unsolved(&f.ret) { Returns::Undecided } else { Returns::Value(f.ret.clone()) };
+        self.frames.push(Frame { ret, lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
         let mut locals = Vec::new();
@@ -2497,8 +2513,16 @@ impl Cx<'_> {
             self.scopes.last_mut().unwrap().push((name, self.locals.len() - 1));
         }
         let nurseries = std::mem::take(&mut self.nurseries);
-        let mut body = self.block(body, Some(&ret).filter(|r| **r != Ty::Never));
+        let mut body = self.block(body, Some(&f.ret).filter(|r| !unsolved(r)));
         self.nurseries = nurseries;
+        let ret = match self.frame().ret.clone() {
+            Returns::Value(ret) => ret,
+            Returns::Undecided => body.ty.clone(),
+            Returns::Deferred | Returns::Clause => unreachable!("only while one of those is checked"),
+        };
+        if unsolved(&f.ret) {
+            self.fit(&body.ty, &ret, body.value.as_ref().map_or(body.end, |e| e.at));
+        }
         body.value.iter().for_each(|e| self.only(e, &ret));
         self.own_block(&mut body);
         self.scopes.pop();
@@ -2508,7 +2532,7 @@ impl Cx<'_> {
             pointer: false,
             mode: [Mode::Move, Mode::Mut].into_iter().find(|m| captures(*m)).unwrap_or(Mode::Read),
             params: params.iter().zip(&locals).map(|(p, l)| (p.mode, self.locals[*l].ty.clone())).collect(),
-            ret: if ret == Ty::Never { body.ty.clone() } else { ret },
+            ret,
             fails: frame.fails,
             needs: Some(frame.needs),
         };

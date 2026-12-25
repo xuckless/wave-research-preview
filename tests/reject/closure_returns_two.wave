@@ -1,0 +1,9 @@
+// E0110 what the closure gives is decided by its first `return`, and the end gives something else
+fn called[t](f: fn() -> t) -> t needs { f } { f() }
+fn go(a: i64) -> bool needs { alloc } {
+    let x = called(fn() {
+        if a > 1 { return "text{a}" }
+        1
+    })
+    x == "1"
+}

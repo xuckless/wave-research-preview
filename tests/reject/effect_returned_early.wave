@@ -1,0 +1,12 @@
+// E0503 the first `return` decides that what is given does nothing, and the end gives one that prints
+import term
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn quiet(x: i64) needs {} { _ = x }
+fn called[t](f: fn() -> t) -> t needs { f } { f() }
+fn go(a: i64) needs {} {
+    let f = called(fn() {
+        if a > 1 { return quiet }
+        loud
+    })
+    f(1)
+}

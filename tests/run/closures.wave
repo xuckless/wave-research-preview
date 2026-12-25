@@ -102,3 +102,18 @@ test "a function in a box passes as the function" {
         assert (applied(1, if c { plain } else { b }) catch _ { 9 }) == (if c { 2 } else { 9 })
     }
 }
+
+fn made_by[t](f: fn() -> t) -> t needs { f } { f() }
+
+test "the first return decides what a closure gives" {
+    for n in 0..3 {
+        let text = made_by(fn() {
+            if n == 1 { return "one" }
+            "{n}"
+        })
+        assert text == (if n == 1 { "one" } else { "{n}" })
+        let f = made_by(fn() { if n == 1 { return odd } else { return plain } })
+        assert (applied(1, f) catch _ { 9 }) == (if n == 1 { 9 } else { 2 })
+        made_by(fn() { if n == 1 { return } })
+    }
+}
