@@ -1,0 +1,36 @@
+// What memory costs when every item asks for it: the best of seven rounds in microseconds, and what came out.
+import clock
+import term
+type tree = struct { value: i64, left: option[box[tree]], right: option[box[tree]] }
+fn grow(d: i64) -> tree needs { alloc } {
+    if d == 0 { return tree(value: 1, left: none, right: none) }
+    tree(value: d, left: some(box(grow(d - 1))), right: some(box(grow(d - 1))))
+}
+fn trees(sum: atomic[i64]) needs { par, alloc } {
+    par for _ in 0..200 { _ = add(sum, grow(12).value) }
+}
+fn texts(sum: atomic[i64]) needs { par, alloc } {
+    var found = vec.new[i64]()
+    for i in 0..200000 { push(mut found, i) }
+    par for mut x in found {
+        var words = vec.new[string]()
+        for j in 0..8 { push(mut words, "word {x} and {j}") }
+        x = 0
+        for w in words { x += len(w) }
+    }
+    for x in found { _ = add(sum, x) }
+}
+fn least(name: string, f: fn(atomic[i64]) needs { par, alloc }) needs { par, alloc, io.term, io.clock } {
+    let sum = atomic.new(0)
+    var best = 9223372036854775807
+    for r in 0..7 {
+        let from = clock.now()
+        f(sum)
+        best = min(best, clock.now() - from)
+    }
+    term.print("{name} {best / 1000} {load(sum)}")
+}
+fn main() needs { alloc, io.term, io.clock, par } {
+    least("trees", trees)
+    least("texts", texts)
+}

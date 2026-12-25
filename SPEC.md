@@ -1566,6 +1566,7 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 
 - **Go** uses no vector instructions, which is its gap in the second and third row. C starts its threads for each loop and hands out one piece at a time.
 - **A loop costs** about 11 ns with one item, and on ten threads 1.4 µs with 10 empty ones and 13 µs with 1,000. Rayon takes 6 ns, 12 µs and 31 µs, Go 25 ns, 1.4 µs and 14 µs. A loop whose items take less time than that together is faster as a plain `for`.
+- **Memory in the items.** `experiments/par/memory.wave` builds and drops trees of 8,191 boxes: 11 ms on one thread, 4.4 on four and 2.1 on ten. With the `malloc` of macOS it takes 27, 9.5 and 8.5. Lists of eight short texts take 25, 7.5 and 4.8 ms, and with `malloc` 43, 12 and 8.7. A trial too.
 - **Sharing out the items.** `experiments/par/schedule.c` compares one item at a time, runs that grow, an even split, and an even split with stealing. Runs were at or near the best on every load but one: 200 loops over a thousand small items took 11.3 ms on ten threads, and 8.4 with the even split. The even split and stealing took up to seven times as long where the costly items stand at the end.
 
 ## Roadmap
