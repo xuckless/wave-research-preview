@@ -1,0 +1,291 @@
+// A chat server. Whatever line one member sends, every other one gets, with the number of who said it in front.
+//
+// Usage: chat [ADDRESS]
+//
+// On each connection one task reads while another writes. A single task, the hub, knows who is there, so nothing is
+// shared. It never waits for a member: one that does not read what it is sent is let go when too much waits for it.
+import channel
+import clock
+import net
+import signal
+import term
+
+const most_members: i64 = 1000
+// In bytes, without its end.
+const longest_line: i64 = 1000
+// How many lines may wait for a member.
+const most_waiting: i64 = 100
+// Milliseconds that a member has to take what is written to it, and to leave after it was let go.
+const patience: i64 = 10_000
+const goodbye: i64 = 1000
+
+type event = enum {
+    // Who came, and where to put what it should read. It is over for whoever has the other end once this is dropped.
+    came(i64, sender[blob]),
+    said(i64, string),
+    // It may be told twice. The text, if there is any, is the last that the member reads.
+    left(i64, string),
+}
+
+type member = struct { id: i64, out: sender[blob] }
+
+fn tell(hub: sender[event], e: move event) fails closed needs { suspend } {
+    with place = try await reserve(hub) { put(move place, move e) }
+}
+
+fn line(text: str) -> blob needs { alloc } { blob.new(bytes("{text}\n")) }
+
+// ---- The hub
+
+fn find(members: slice[member], id: i64) -> option[i64] needs {} {
+    for i in 0..len(members) { if members[i].id == id { return some(i) } }
+    none
+}
+
+// Gives the line to everyone but the one who said it, and lets go of those that have no room for it.
+fn pass_on(members: mut vec[member], from: i64, text: str) needs { par, alloc } {
+    let out = line("{from}: {text}")
+    var i = 0
+    while i < len(members) {
+        if members[i].id == from or offer(members[i].out, copy out) { i += 1 } else { _ = remove_at(mut members, i) }
+    }
+}
+
+fn run_hub(events: receiver[event], most: i64) needs { suspend, par, alloc } {
+    var members: vec[member] = vec.new()
+    while true {
+        match move await recv(events) {
+            some(came(id, out)) => {
+                if len(members) == most {
+                    _ = offer(out, line("the room is full"))
+                    continue
+                }
+                push(mut members, member(id: id, out: move out))
+            },
+            some(said(id, text)) => {
+                // Whoever was let go is not heard any more.
+                if is_some(find(members, id)) { pass_on(mut members, id, text) }
+            },
+            some(left(id, why)) => {
+                match find(members, id) {
+                    some(i) => {
+                        let m = remove_at(mut members, i)
+                        if why != "" { _ = offer(m.out, line(why)) }
+                    },
+                    none => { },
+                }
+            },
+            none => { return },
+        }
+    }
+}
+
+// ---- A member
+
+// Hands on each line, and gives what is wrong when the member is to be let go, or nothing when it said all it had to say.
+fn listen_to(r: mut reading, id: i64, hub: sender[event]) -> string fails net_err | closed needs { suspend, alloc } {
+    var now: vec[u8] = vec.new()
+    while true {
+        let data = try await net.read(mut r, 4096)
+        if len(data) == 0 { return "" }
+        for b in data {
+            if b != '\n' {
+                if len(now) == longest_line { return "that line is too long" }
+                push(mut now, b)
+                continue
+            }
+            if len(now) > 0 and now[len(now) - 1] == '\r' { _ = pop(mut now) }
+            match move string.from_bytes(now) {
+                some(text) => { try await tell(hub, said(id, move text)) },
+                none => { return "that is no text" },
+            }
+            clear(mut now)
+        }
+    }
+}
+
+fn read_side(r: mut reading, id: i64, hub: sender[event], ended: signal) fails net_err | closed needs { suspend, alloc } {
+    let why = try await listen_to(mut r, id, hub)
+    let polite = why == ""
+    try await tell(hub, left(id, move why))
+    // Closing a connection with something unread in it can destroy the last lines on their way.
+    if not polite { while len(try await net.read(mut r, 4096)) > 0 { } }
+    notify(ended)
+}
+
+// Ends when the hub has let go of this member, and then says so to the other end.
+fn write_side(w: mut writing, lines: receiver[blob]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+    while true {
+        match move await recv(lines) {
+            some(text) => { try await nursery n within ms(patience) { try await net.write(mut w, bytes(text)) } },
+            none => { return try await net.finish(mut w) },
+        }
+    }
+}
+
+fn converse(r: mut reading, w: mut writing, id: i64, hub: sender[event], lines: receiver[blob])
+    fails net_err | closed | timed_out
+    needs { suspend, io.clock, alloc }
+{
+    let ended = signal.new()
+    try await nursery n {
+        spawn(n, fn[mut r, id, hub, ended] { try await read_side(mut r, id, hub, ended) })
+        try await write_side(mut w, lines)
+        // Only one that still speaks is waited for, and not for long.
+        try await nursery m within ms(goodbye) { await wait(ended) }
+    }
+}
+
+fn session(c: move conn, id: i64, hub: sender[event]) needs { suspend, par, io.clock, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    let channel(out, lines) = channel.new[blob](most_waiting)
+    await tell(hub, came(id, move out)) catch _ { return }
+    // Why it ended is told to nobody.
+    await converse(mut sock.incoming, mut sock.outgoing, id, hub, lines) catch _ { }
+    // The hub does not know yet when it was the connection that failed.
+    await tell(hub, left(id, "")) catch _ { }
+}
+
+// The next connection. A system that has no room for one more gets some time.
+fn next(l: mut listener) -> conn fails net_err needs { suspend, io.net.listen, io.clock } {
+    while true {
+        match move catch await net.accept(mut l) {
+            ok(c) => { return move c },
+            err(exhausted) => { await clock.sleep(ms(50)) },
+            err(e) => { fail e },
+        }
+    }
+}
+
+// Never ends by itself.
+fn serve(l: mut listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
+    requires most > 0
+{
+    let channel(hub, events) = channel.new[event](16)
+    try await nursery n {
+        spawn(n, fn[events] { await run_hub(events, most) })
+        var last = 0
+        while true {
+            let c = try await next(mut l)
+            last += 1
+            let id = last
+            spawn(n, fn[move c, move id, hub] { await session(move c, id, hub) })
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
+    // Port 0 asks for any that is free.
+    let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
+    var l = await net.listen(addr) catch e {
+        term.print("cannot listen: {e}")
+        return
+    }
+    defer await net.close(move l)
+    term.print("port {net.port(l)}")
+    await serve(mut l, most_members) catch e {
+        term.print("server failed: {e}")
+    }
+}
+
+// ---- Tests, on the network in memory
+
+// Comes at `at` milliseconds, says all of it once the others are there, and gives what it hears until the server closes.
+// Each `?` is sent as a byte that is in no text.
+fn talk(at: i64, text: str) -> string needs { suspend, io.net.connect, io.clock, alloc } {
+    await clock.sleep(ms(at))
+    var c = await net.connect("127.0.0.1:80") catch e { return "{e}" }
+    defer await net.close(move c)
+    await clock.sleep(ms(100))
+    var data = copy bytes(text)
+    for i in 0..len(data) { if data[i] == '?' { data[i] = 0xff } }
+    await net.write(mut c, data) catch e { return "{e}" }
+    await clock.sleep(ms(5000))
+    await net.finish(mut c) catch _ { }
+    await net.read_all(mut c) catch e { "{e}" }
+}
+
+// What each of three members hears, who come in this order and speak in the same.
+fn heard(most: i64, a: str, b: str, c: str) -> string needs { suspend, par, io.net, io.clock, alloc } {
+    var l = await net.listen("127.0.0.1:80") catch e { return "{e}" }
+    defer await net.close(move l)
+    var of_a = ""
+    var of_b = ""
+    var of_c = ""
+    // The server never ends by itself, so it is stopped when everything else is long over.
+    await nursery n within ms(60_000) {
+        spawn(n, fn[mut l] { try await serve(mut l, most) })
+        spawn(n, fn[mut of_a, a] { of_a = await talk(0, a) })
+        spawn(n, fn[mut of_b, b] { of_b = await talk(10, b) })
+        spawn(n, fn[mut of_c, c] { of_c = await talk(20, c) })
+    } catch _ { }
+    "{of_a}|{of_b}|{of_c}"
+}
+
+test "everyone hears the others, and not itself" {
+    assert await heard(3, "hello\n", "hi\r\nthere\n", "") == "2: hi\n2: there\n|1: hello\n|1: hello\n2: hi\n2: there\n"
+}
+
+test "a line that never ends is not passed on" {
+    assert await heard(3, "never ended", "\n", "") == "2: \n||2: \n"
+}
+
+test "a room that is full takes nobody else" {
+    assert await heard(2, "a\n", "b\n", "c\n") == "2: b\n|1: a\n|the room is full\n"
+}
+
+test "one long line is the last" {
+    let fits = repeat("x", longest_line)
+    assert await heard(3, "{fits}\n", "{fits}x\n", "c\n") == "3: c\n|1: {fits}\nthat line is too long\n|1: {fits}\n"
+}
+
+test "only text is passed on" {
+    assert await heard(3, "a\n?\nb\n", "\n", "") == "that is no text\n|1: a\n|1: a\n2: \n"
+}
+
+// One member reads nothing. Gives how many lines the two others got through, after how many milliseconds, and whether the
+// silent one had been let go with a part of them.
+fn past_a_slow_one(count: i64) -> string fails net_err | timed_out needs { suspend, par, io.net, io.clock, alloc } {
+    var l = try await net.listen("127.0.0.1:80")
+    defer await net.close(move l)
+    var got = 0
+    var took = 0
+    var slow = ""
+    await nursery n within ms(60_000) {
+        spawn(n, fn[mut l] { try await serve(mut l, 3) })
+        var idle = try await net.connect("127.0.0.1:80")
+        defer await net.close(move idle)
+        var from = try await net.connect("127.0.0.1:80")
+        defer await net.close(move from)
+        var to = try await net.connect("127.0.0.1:80")
+        defer await net.close(move to)
+        await clock.sleep(ms(100))
+        let start = clock.now()
+        try await chatter(mut from, mut to, count, mut got)
+        took = (clock.now() - start) / 1_000_000
+        await clock.sleep(ms(patience / 2))
+        slow = await net.read_all(mut idle) catch e { "{e}" }
+    } catch _ { }
+    "{got} {took} {len(slow) > 0 and len(slow) < count * longest_line}"
+}
+
+fn chatter(from: mut conn, to: mut conn, count: i64, got: mut i64) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+    let text = repeat("x", longest_line)
+    for _ in 0..count {
+        try await net.write(mut from, bytes("{text}\n"))
+        // "2: ", the text and the end of the line.
+        var missing = longest_line + 4
+        while missing > 0 {
+            let some = try await nursery n within ms(1000) { try await net.read(mut to, missing) }
+            if len(some) == 0 { return }
+            missing -= len(some)
+        }
+        got += 1
+    }
+}
+
+test "whoever does not read holds up nobody" {
+    let how = catch await past_a_slow_one(250)
+    assert how == ok("250 0 true")
+}
