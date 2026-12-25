@@ -1,0 +1,534 @@
+// Reads JSON from a file and answers a query about it, in the style of `jq`: `examples/jq.wave` with a package for the JSON.
+import fs
+import json
+import term
+
+// ---- Built-in functions, all from one value to one
+
+fn keys(v: json) -> json fails json.query_err needs { alloc } {
+    var out = vec.new[json]()
+    match v {
+        list(items) => { for i in 0..len(items) { push(mut out, number("{i}")) } },
+        object(members) => { for i in json.by_name(members) { push(mut out, text(copy members[i].name)) } },
+        _ => fail refused("{kind(v)} has no keys"),
+    }
+    list(move out)
+}
+
+fn length(v: json) -> json fails json.query_err needs { alloc } {
+    let n = match v {
+        null => 0,
+        truth(_) => fail refused("a boolean has no length"),
+        number(n) => return number(if json.is_negative(n) { json.opposite(n) } else { copy n }),
+        text(body) => {
+            var n = 0
+            for c in json.characters(body) { n += 1 }
+            n
+        },
+        list(items) => len(items),
+        object(members) => len(members),
+    }
+    number("{n}")
+}
+
+fn not_true(v: json) -> json fails json.query_err needs { alloc } { truth(not is_true(v)) }
+
+fn negated(v: json) -> json fails json.query_err needs { alloc } {
+    match v {
+        number(n) => number(json.opposite(n)),
+        _ => fail refused("cannot negate {kind(v)}"),
+    }
+}
+
+// ---- Queries
+
+type op = copy enum { op_pipe, op_comma, op_or, op_and, op_eq, op_ne, op_lt, op_le, op_gt, op_ge, op_add, op_sub, op_mul, op_div } derives eq, show
+
+type query = enum {
+    here,
+    always(json),
+    call(fnptr(json) -> json fails json.query_err needs { alloc }),
+    at(box[query], box[query]),
+    each(box[query]),
+    choose(box[query]),
+    gather(box[query]),
+    build(vec[entry]),
+    join(op, box[query], box[query]),
+}
+type entry = struct { name: query, value: query }
+
+// A higher `binds` holds its two sides more tightly.
+type infix = struct { sign: string, op: op, binds: i64 }
+const comparing: i64 = 4
+const above_comma: i64 = 2
+
+// A sign that starts with another comes first.
+fn infixes() -> array[infix, 14] needs {} {
+    [
+        infix(sign: "|", op: op_pipe, binds: 0),
+        infix(sign: ",", op: op_comma, binds: 1),
+        infix(sign: "or", op: op_or, binds: 2),
+        infix(sign: "and", op: op_and, binds: 3),
+        infix(sign: "==", op: op_eq, binds: 4),
+        infix(sign: "!=", op: op_ne, binds: 4),
+        infix(sign: "<=", op: op_le, binds: 4),
+        infix(sign: "<", op: op_lt, binds: 4),
+        infix(sign: ">=", op: op_ge, binds: 4),
+        infix(sign: ">", op: op_gt, binds: 4),
+        infix(sign: "+", op: op_add, binds: 5),
+        infix(sign: "-", op: op_sub, binds: 5),
+        infix(sign: "*", op: op_mul, binds: 6),
+        infix(sign: "/", op: op_div, binds: 6),
+    ]
+}
+
+fn read_infix(r: mut json.reader) -> option[infix] needs { alloc } {
+    skip_space(mut r)
+    for i in infixes() {
+        let at = place(r)
+        if take_word(mut r, i.sign) {
+            return_to(mut r, at)
+            return some(copy i)
+        }
+    }
+    none
+}
+
+fn parse_query(src: move string) -> query fails json.syntax_err needs { alloc } {
+    var r = json.reader_of(move src)
+    let q = try read_query(mut r, 0)
+    if not is_done(r) { fail wrong(r, "expected the query to end") }
+    q
+}
+
+// Reads operators that bind at least as tightly as `least`.
+fn read_query(r: mut json.reader, least: i64) -> query fails json.syntax_err needs { alloc } {
+    var left = try read_term(mut r)
+    var most = 9
+    while true {
+        let next = match read_infix(mut r) {
+            some(i) => i,
+            none => break,
+        }
+        if next.binds < least or next.binds > most { break }
+        _ = take_word(mut r, next.sign)
+        let right = try read_query(mut r, next.binds + 1)
+        left = join(next.op, box move left, box move right)
+        // `a < b < c` has no meaning.
+        most = if next.binds == comparing { comparing - 1 } else { next.binds }
+    }
+    left
+}
+
+fn read_term(r: mut json.reader) -> query fails json.syntax_err needs { alloc } {
+    if step(mut r) > json.deepest { fail wrong(r, "this query has more than {json.deepest} parts") }
+    skip_space(mut r)
+    let c = peek(r)
+    var q = if c == '.' {
+        _ = take(mut r, c)
+        if json.is_name(peek(r)) or peek(r) == '"' { try read_field(mut r, here) } else { here }
+    } else if c == '(' {
+        _ = take(mut r, c)
+        try read_to(mut r, ')')
+    } else if c == '[' {
+        _ = take(mut r, c)
+        skip_space(mut r)
+        if take(mut r, ']') { always(list(vec.new[json]())) } else { gather(box try read_to(mut r, ']')) }
+    } else if c == '{' {
+        _ = take(mut r, c)
+        build(try read_entries(mut r))
+    } else if c == '"' {
+        always(text(try read_text(mut r)))
+    } else if json.is_digit(c) {
+        always(number(try read_number(mut r)))
+    } else if c == '-' {
+        _ = take(mut r, c)
+        join(op_pipe, box try read_term(mut r), box call(negated))
+    } else {
+        try read_word(mut r)
+    }
+    while true {
+        skip_space(mut r)
+        if take(mut r, '[') {
+            _ = step(mut r)
+            skip_space(mut r)
+            q = if take(mut r, ']') { each(box move q) } else { at(box move q, box try read_to(mut r, ']')) }
+        } else if take(mut r, '.') {
+            _ = step(mut r)
+            q = if peek(r) == '[' { move q } else { try read_field(mut r, move q) }
+        } else {
+            return q
+        }
+    }
+}
+
+// A query up to the bracket that closes it.
+fn read_to(r: mut json.reader, close: u8) -> query fails json.syntax_err needs { alloc } {
+    let q = try read_query(mut r, 0)
+    try expect(mut r, close, "expected an operator or a closing bracket")
+    q
+}
+
+fn read_field(r: mut json.reader, of: move query) -> query fails json.syntax_err needs { alloc } {
+    at(box move of, box always(text(try read_key(mut r))))
+}
+
+fn read_key(r: mut json.reader) -> string fails json.syntax_err needs { alloc } {
+    if peek(r) == '"' { return try read_text(mut r) }
+    let name = copy read_name(mut r)
+    if len(name) == 0 or json.is_digit(name[0]) { fail wrong(r, "expected a name") }
+    name
+}
+
+fn read_word(r: mut json.reader) -> query fails json.syntax_err needs { alloc } {
+    let start = place(r)
+    let word = copy read_name(mut r)
+    match word {
+        "null" => always(null),
+        "true" => always(truth(true)),
+        "false" => always(truth(false)),
+        "keys" => call(keys),
+        "length" => call(length),
+        "not" => call(not_true),
+        "select" => choose(box try read_argument(mut r)),
+        "map" => gather(box join(op_pipe, box each(box here), box try read_argument(mut r))),
+        _ => {
+            return_to(mut r, start)
+            fail wrong(r, if len(word) == 0 { "expected a query" } else { "there is no function `{word}`" })
+        },
+    }
+}
+
+fn read_argument(r: mut json.reader) -> query fails json.syntax_err needs { alloc } {
+    try expect(mut r, '(', "expected `(`")
+    try read_to(mut r, ')')
+}
+
+fn read_entries(r: mut json.reader) -> vec[entry] fails json.syntax_err needs { alloc } {
+    var entries = vec.new[entry]()
+    skip_space(mut r)
+    if take(mut r, '}') { return entries }
+    while true {
+        push(mut entries, try read_entry(mut r))
+        if try ends(mut r, '}', "expected `,` or `}`") { return entries }
+    }
+}
+
+// `name: value`, `(query): value`, or a name alone, which takes the json.member of that name.
+fn read_entry(r: mut json.reader) -> entry fails json.syntax_err needs { alloc } {
+    skip_space(mut r)
+    if take(mut r, '(') {
+        let name = try read_to(mut r, ')')
+        try expect(mut r, ':', "expected `:`")
+        return entry(name: move name, value: try read_query(mut r, above_comma))
+    }
+    let key = always(text(try read_key(mut r)))
+    skip_space(mut r)
+    if take(mut r, ':') { return entry(name: move key, value: try read_query(mut r, above_comma)) }
+    entry(name: copy key, value: at(box here, box move key))
+}
+
+// ---- Answering
+// A query may give many answers. Each is lent to `out`, so nothing is copied on the way.
+
+fn answer(q: query, v: json, out: mut fn(json) fails json.query_err) fails json.query_err needs { alloc, out } {
+    match q {
+        here => try out(v),
+        always(x) => try out(x),
+        call(f) => {
+            let x = try f(v)
+            try out(x)
+        },
+        at(from, key) => try answer(key, v, fn[mut out](k: json) {
+            try answer(from, v, fn[mut out](x: json) {
+                with found = try child(x, k) { try out(found) } else { try out(null) }
+            })
+        }),
+        each(from) => try answer(from, v, fn[mut out](x: json) {
+            for e in try elements(x) { try out(e) }
+        }),
+        choose(wanted) => try answer(wanted, v, fn[mut out](x: json) { if is_true(x) { try out(v) } }),
+        gather(from) => {
+            var items = vec.new[json]()
+            try answer(from, v, fn[mut items](x: json) { push(mut items, copy x) })
+            try out(list(move items))
+        },
+        build(entries) => try answer_object(entries, v, vec.new[json.member](), mut out),
+        join(o, a, b) => try answer_join(o, a, b, v, mut out),
+    }
+}
+
+fn answer_join(o: op, a: query, b: query, v: json, out: mut fn(json) fails json.query_err) fails json.query_err needs { alloc, out } {
+    match o {
+        op_pipe => try answer(a, v, fn[mut out](x: json) { try answer(b, x, mut out) }),
+        op_comma => {
+            try answer(a, v, mut out)
+            try answer(b, v, mut out)
+        },
+        op_and | op_or => try answer(a, v, fn[mut out](x: json) {
+            if is_true(x) == (o == op_or) { try out(truth(o == op_or)) } else {
+                try answer(b, v, fn[mut out](y: json) { try out(truth(is_true(y))) })
+            }
+        }),
+        _ => try answer(b, v, fn[mut out](y: json) {
+            try answer(a, v, fn[mut out](x: json) { try out(try combine(o, x, y)) })
+        }),
+    }
+}
+
+// One object for each way to choose an answer for every entry.
+fn answer_object(entries: slice[entry], v: json, made: move vec[json.member], out: mut fn(json) fails json.query_err) fails json.query_err needs { alloc, out } {
+    if len(entries) == 0 { return try out(object(json.without_doubles(move made))) }
+    try answer(entries[0].name, v, fn[mut out](k: json) {
+        try answer(entries[0].value, v, fn[mut out](x: json) {
+            let name = match k { text(name) => copy name, _ => fail json.query_err.refused("{kind(k)} cannot name a member") }
+            var more = copy made
+            push(mut more, json.member(name: move name, value: copy x))
+            try answer_object(entries[1..len(entries)], v, move more, mut out)
+        })
+    })
+}
+
+fn combine(o: op, a: json, b: json) -> json fails json.query_err needs { alloc } {
+    match o {
+        op_eq => return truth(order(a, b) == 0),
+        op_ne => return truth(order(a, b) != 0),
+        op_lt => return truth(order(a, b) < 0),
+        op_le => return truth(order(a, b) <= 0),
+        op_gt => return truth(order(a, b) > 0),
+        op_ge => return truth(order(a, b) >= 0),
+        op_pipe | op_comma | op_or | op_and | op_add | op_sub | op_mul | op_div => { },
+    }
+    match a {
+        null => if o == op_add { return copy b },
+        number(x) => match b { number(y) => return try compute(o, json.float_of(x), json.float_of(y)), _ => { } },
+        text(x) => match b { text(y) => if o == op_add { return text("{x}{y}") }, _ => { } },
+        list(x) => match b {
+            list(y) => {
+                if o == op_add { return list(joined(x, y)) }
+                if o == op_sub { return list(without(x, y)) }
+            },
+            _ => { },
+        },
+        object(x) => match b { object(y) => if o == op_add { return object(json.without_doubles(joined(x, y))) }, _ => { } },
+        truth(_) => { },
+    }
+    if o == op_add and rank(b) == 0 { return copy a }
+    fail refused("cannot compute {show_short(a)} {sign_of_op(o)} {show_short(b)}")
+}
+
+fn sign_of_op(o: op) -> string needs { alloc } {
+    for i in infixes() { if i.op == o { return copy i.sign } }
+    ""
+}
+
+fn compute(o: op, x: f64, y: f64) -> json fails json.query_err needs { alloc } {
+    match o {
+        op_add => json.computed(x + y),
+        op_sub => json.computed(x - y),
+        op_mul => json.computed(x * y),
+        _ => {
+            if y == 0.0 { fail refused("cannot divide by zero") }
+            json.computed(x / y)
+        },
+    }
+}
+
+fn joined[t](a: slice[t], b: slice[t]) -> vec[t] needs { alloc }
+    ensures len(result) == len(a) + len(b)
+{
+    var out = copy a
+    append(mut out, b)
+    out
+}
+
+fn without(a: slice[json], b: slice[json]) -> vec[json] needs { alloc }
+    ensures len(result) <= len(a)
+{
+    var out = vec.new[json]()
+    for x in a {
+        if not contains(b, x) { push(mut out, copy x) }
+    }
+    out
+}
+
+fn contains(v: slice[json], x: json) -> bool needs { alloc } {
+    for y in v { if order(x, y) == 0 { return true } }
+    false
+}
+
+// ---- The program
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+fn answer_all(q: query, src: move string, how: json.layout, print: mut fn(str)) fails json.syntax_err | json.query_err needs { alloc, print } {
+    var r = json.reader_of(move src)
+    for v in try values(mut r) {
+        try answer(q, v, fn[mut print](x: json) { print(written(x, how)) })
+    }
+}
+
+const bad_usage: u8 = 2
+const bad_query: u8 = 3
+const bad_input: u8 = 5
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let how = if len(args) > 1 and args[1] == "-c" { json.layout.compact } else { json.layout.indented }
+    let first = if how == json.layout.compact { 2 } else { 1 }
+    if len(args) != first + 2 {
+        term.print_error("usage: jq [-c] <query> <file>")
+        return bad_usage
+    }
+    let q = parse_query(copy args[first]) catch e {
+        match e { misread(_, col, why) => term.print_error("query, column {col}: {why}") }
+        return bad_query
+    }
+    let src = await load(args[first + 1]) catch e {
+        term.print_error("cannot read {args[first + 1]}: {e}")
+        return bad_usage
+    }
+    answer_all(q, move src, how, fn(s: str) { term.print(s) }) catch e {
+        term.print_error(match e {
+            misread(line, col, why) => "{args[first + 1]}:{line}:{col}: {why}",
+            refused(why) => "{args[first + 1]}: {why}",
+        })
+        return bad_input
+    }
+    0
+}
+
+// ---- Tests
+
+fn try_out(q: str, src: str) -> string needs { alloc } {
+    var out = ""
+    let parsed = parse_query(copy q) catch e {
+        return match e { misread(_, col, why) => "query {col}: {why}" }
+    }
+    answer_all(parsed, copy src, compact, fn[mut out](s: str) { append(mut out, "{s} ") }) catch e {
+        match e {
+            misread(line, col, why) => append(mut out, "{line}:{col}: {why}"),
+            refused(why) => append(mut out, why),
+        }
+    }
+    copy trim(out)
+}
+
+fn expect_all(cases: slice[array[string, 3]]) needs { alloc } {
+    for c in cases { assert try_out(c[0], c[1]) == c[2] }
+}
+
+test "values print back as they came" {
+    let src = "[1.000,1E2,-0,123456789012345678901234567890,\"\u{e9}\\n\",true,false,null,\{\"a\":\{}},[]]"
+    expect_all([
+        [".", copy src, copy src],
+        [".", " 1 \"a\"\n[ ] ", r#"1 "a" []"#],
+        [".", "", ""],
+        [".", "\u{feff}1", "1"],
+        [".", r#"{"a":1,"b":2,"\u0061":3}"#, r#"{"a":3,"b":2}"#],
+        [".", r#""\/\u0041\ud83d\ude00\ud800""#, "\"/A\u{1f600}\u{fffd}\""],
+    ])
+}
+
+test "indented" {
+    let q = parse_query(r#"{a: [1, {}], b: []}"#) catch e { return }
+    var out = ""
+    answer_all(q, "null", indented, fn[mut out](s: str) { append(mut out, s) }) catch e { assert false }
+    assert out == r#"{
+  "a": [
+    1,
+    {}
+  ],
+  "b": []
+}"#
+}
+
+test "what is not JSON is refused where it goes wrong" {
+    expect_all([
+        [".", "[1,\n \u{e9}]", "2:2: expected a value"],
+        [".", "nul\u{e9}", "1:1: expected a value"],
+        [".", "[1 2]", "1:4: expected `,` or `]`"],
+        [".", r#"{"a" 1}"#, "1:6: expected `:`"],
+        [".", r#"{a:1}"#, "1:2: expected a text in quotes"],
+        [".", "[1", "1:3: expected `,` or `]`, and the text ends here"],
+        [".", "\"a", "1:3: a text may not hold a line break or another control character, and the text ends here"],
+        [".", r#""\x""#, "1:3: there is no such escape"],
+        [".", r#""\u00g0""#, "1:4: expected four hexadecimal digits"],
+        [".", "01", "1:2: this does not belong in a number"],
+        [".", "1.", "1:3: expected a digit, and the text ends here"],
+        [".", "1 [}", "1 1:4: expected a value"],
+    ])
+}
+
+test "nesting ends in an error, not in a full stack" {
+    var deep = ""
+    for i in 0..json.deepest + 2 { append(mut deep, "[") }
+    assert try_out(".", deep) == "1:1002: this is nested more than 1000 deep, and the text ends here"
+        or try_out(".", deep) == "1:1002: this is nested more than 1000 deep"
+    assert try_out(deep, "1") == "query 1001: this query has more than 1000 parts"
+    var long = "1"
+    for i in 0..json.deepest { append(mut long, "+1") }
+    assert try_out(long, "1") == "query 2001: this query has more than 1000 parts"
+}
+
+test "paths" {
+    let src = r#"{"a":[{"b":1},{"b":2}],"c d":null}"#
+    expect_all([
+        [r#".a[0].b, .a.[1]."b", .["a"][-1]["b"]"#, copy src, "1 2 2"],
+        [".a[].b", copy src, "1 2"],
+        [r#"."c d".x, .nothing, .a[9]"#, copy src, "null null null"],
+        [".a.b", copy src, r#"cannot take "b" of a list"#],
+        [".a[] | .[]", copy src, "1 2"],
+        [r#".["\u00e9"]"#, "\{\"\u{e9}\":1}", "1"],
+        ["[[1,2],[3,4]] | .[0,1][0,1]", "0", "1 3 2 4"],
+        [".[]", "7", "cannot go through a number"],
+    ])
+}
+
+test "combinations" {
+    expect_all([
+        ["[(1,2) + (10,20)]", "0", "[11,12,21,22]"],
+        [r#"{a: (1,2), ("b","c"): .}"#, "0", r#"{"a":1,"b":0} {"a":1,"c":0} {"a":2,"b":0} {"a":2,"c":0}"#],
+        [r#"{a, "b", c: 3}"#, r#"{"a":1,"b":2}"#, r#"{"a":1,"b":2,"c":3}"#],
+        ["map(select(. > 1 and . != 3)), (map(. * 2) | length)", "[1,2,3,4]", "[2,4] 4"],
+        ["1, 2 | . + 1", "0", "2 3"],
+        ["[true, null | not]", "0", "[false,true]"],
+        ["[(true, false) or (true, false)]", "0", "[true,true,false]"],
+        ["keys", "\{\"b\":1,\"\u{e9}\":2,\"a\":3}", "[\"a\",\"b\",\"\u{e9}\"]"],
+        ["keys", "[5,6]", "[0,1]"],
+        ["[.[] | length]", "[null,-1.50,\"\\u00e9\u{1f600}\\n\",[1],\{}]", "[0,1.50,3,1,0]"],
+    ])
+}
+
+test "arithmetic" {
+    expect_all([
+        ["1 - 2 - 3, 2 + 3 * 4, (2 + 3) * 4, 1 / 4, -(1)", "0", "-4 14 20 0.25 -1"],
+        ["0.1 + 0.2, 1e300 * 1e300, 10 / 4 * 2", "0", "0.30000000000000004 1.7976931348623157e308 5"],
+        [r#""a" + "\u00e9", [1] + [2], {a: 1} + {a: 2, b: 3}, null + 1"#, "0", "\"a\u{e9}\" [1,2] \{\"a\":2,\"b\":3} 1"],
+        ["[1, 2, 1.0, 3] - [1]", "0", "[2,3]"],
+        ["1 / 0", "0", "cannot divide by zero"],
+        [r#"1 + "a""#, "0", r#"cannot compute 1 + "a""#],
+    ])
+}
+
+test "everything has an order" {
+    expect_all([
+        [r#"[null < false, false < true, true < -1, 9 < "", "z" < [], [9] < {}]"#, "0", "[true,true,true,true,true,true]"],
+        ["1.0 == 1, 1e2 == 100, \"\\u00e9\" == \"\u{e9}\", \{a: 1, b: 2} == \{b: 2, a: 1}, [1, 2] < [1, 3], 123456789012345678901 < 123456789012345678902", "0", "true true true true true true"],
+        ["1 < 2 < 3", "0", "query 7: expected the query to end"],
+    ])
+}
+
+test "queries that are not understood" {
+    expect_all([
+        ["", "0", "query 1: expected a query, and the text ends here"],
+        ["foo", "0", "query 1: there is no function `foo`"],
+        ["(1", "0", "query 3: expected an operator or a closing bracket, and the text ends here"],
+        ["map", "0", "query 4: expected `(`, and the text ends here"],
+        ["..", "0", "query 3: expected a name, and the text ends here"],
+        ["1 1", "0", "query 3: expected the query to end"],
+    ])
+}

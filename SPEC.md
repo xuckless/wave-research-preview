@@ -465,8 +465,8 @@ A function whose set is a subset of `{ alloc }`, and which is given no shared ty
 Effects are declared by the author and granted by someone else.
 
 - The manifest sets a ceiling for the program and for each dependency. A dependency that exceeds its ceiling fails the build.
-- The lockfile records every dependency's public effects. Widening fails the build until accepted.
-- Grants narrow authority at run time: `io.fs.read = ["./data"]`, `io.net.connect = ["api.example.com:443"]`. The runtime checks them wherever a path or an address is used, and not again for what is open. C code called through `ffi` is not covered.
+- The lockfile records every dependency's public effects. They change with its version only, and that only once somebody accepts what `wave update` shows.
+- Not built yet: Grants narrow authority at run time: `io.fs.read = ["./data"]`, `io.net.connect = ["api.example.com:443"]`. The runtime checks them wherever a path or an address is used, and not again for what is open. C code called through `ffi` is not covered.
 - No tool adds an effect to a signature automatically.
 
 ### Profiles
@@ -908,6 +908,10 @@ An effect below the ceiling on a private function is `semantic`. This keeps appr
 | `weakened` | A clause, example or test removed; `requires` or `audit` added; a public signature changed, removed or made private | Needs `accept` |
 | `unknown` | Any other change to a clause, or to a body the hash covers | Treated as weakened |
 
+- **What is built.** `wave accept` writes `spec.lock` in readable lines, one for each part of a promise, and behind a clause the hash of the code that it calls. `wave check` of a package compares them and tells what is `strengthened`, `unknown` or `weakened`, and refuses nothing. While a package has errors, only those are shown. `wave update` and `wave publish` work out the promises of both versions from their source, and believe no `spec.lock` of somebody else.
+- **What it has:** each public function, type, constant and interface in a module that others can import, with its signature, effects, failures and clauses, the fields that others see, the variants, what is derived, and what a constant is. An effect less is `strengthened`. Not in it: tests, since no user can rely on one, the C behind an `extern`, and the code of the library, which changes with `wave` itself.
+- **`accept` is a plain step for now.** Whoever can run `wave` can accept. It makes a change of a promise visible in a review, and protects from nobody. The rest of this section, with the key, the protected branch, the hidden tests and the fuzz seeds, is not built.
+
 The gate applies when work merges into the protected branch. Inside a working branch `check` reports the class and carries on, so an agent can refactor freely and a human sees one summary. `accept` is signed by a key that the authoring agent cannot reach. CI compares against the protected branch, and runs fuzz seeds and tests the agent has never seen. Visible examples are for guidance; hidden ones decide.
 
 ### Parallel agents
@@ -1188,6 +1192,7 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 | `wave run`, `wave build` | Run and build. Without a file they take the `main.wave` of the package. `wave run -- ARGS` hands arguments to it |
 | `wave check` | Every check in this spec, without running Clang on the program. Without a file it checks the package: `main.wave`, the front, every file that these do not reach, each as a root of its own, and `examples/` |
 | `wave add`, `wave remove`, `wave update` | Change dependencies; new effects are shown before anything is accepted |
+| `wave accept` | Writes `spec.lock`, see The spec lock |
 | `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew |
 | `wave vendor`, `wave cache` | Copy the dependencies into the project; show or empty what is cached |
 | `wave publish` | Checks the package, works out its next version and makes the tag |
@@ -1287,22 +1292,28 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 
 ```
 png 1.4.0 -> 1.5.0
-  effects   io.net.connect is new                 above the ceiling, needs accept
-  png.decode
-    fails   too_large is new in png_err           unhandled at app.load, thumbs.make
-  used here: 3 of its 14 public functions, 2 unchanged
+  effects   io.net.connect is new, and above the ceiling
+  png.png_err
+    weakened      `variant too_large()` is new
+  the code of png.decode, png.size changed, and nothing that it promises
+  used here: 4 of its 14 public definitions, 1 of them unchanged; 2 others changed
+the program does not check with it:
+  app.wave:6:16: E0111 this match does not cover `too_large` (in `load`)
+Nothing was changed. [what to do next]
 ```
 
-- The report is the difference between two spec locks, cut down to what this program uses, and the errors of a `check` with the new version. The tests run with it before `wave.lock` changes.
-- **What it does not see** is a change of behaviour that no signature, contract or example mentions. For that there are only the program's own tests.
+- The report is the difference between what the two versions promise, see The spec lock, cut down to what this program uses, and the errors of a `check` with the new version. All examples and tests of the program run with it before `wave.lock` changes. What the package brings along is compared in the same way.
+- **`--accept` writes it,** with `--allow` and the name of each new effect. It does not while the program has errors with the new version. To repair those, write the version into `wave.toml` and run `wave update --accept`.
+- **What it only points at** is a change of behaviour that no signature, contract or example mentions. It says that the code changed, of which definitions that the program uses, and this includes everything that they call. It cannot say whether that matters: a change that only tidies up looks the same. For that there are the program's own tests.
+- **Tried on the JSON tool.** It was split into a package `json` and the program, and ten changes that break or endanger the program were made to the package, see `tests/packages/updated.rs`. Three stop the checker: a new variant, another name, and a new effect. Three let a test of the program fail: a function that takes less, a limit above what the stack allows, and wrong columns in messages; for two of these the report also names the promise that changed. Of the other four it says only that the code of the function changed: 0 is no longer true, another order of an object's members, a sort that takes the square of the time, and a trap for a result that is no number. So six of ten are named with what is wrong, four only with where, and none is left out. The changes were chosen by the author of the report, so this counts what kinds it sees and not how often they happen.
 - **A new effect is the alarm.** A package for pictures that suddenly asks for the network stops here, and stops an unattended update as well.
-- Nothing is updated by itself, so a repaired hole does not arrive by itself either. A package withdraws a bad version with `withdrawn = ["1.4.2"]` in a later `wave.toml`. `wave outdated` reads that from each dependency, and `wave check` repeats what it last learned as a warning.
+- Nothing is updated by itself, so a repaired hole does not arrive by itself either. A package withdraws a bad version with `withdrawn = ["1.4.2"]` in a later `wave.toml`. `wave outdated` reads that from the newest version of each dependency. That `wave check` repeats what it last learned as a warning is not built yet.
 
 ### Making a package for others
 
 1. `wave new png --lib` makes the folder with a front, an example and a test.
 2. `wave check` holds it to its own ceiling, from the first line on. A smaller ceiling is worth something, since every user sees it.
-3. `wave publish` runs every check, compares the public specs with those of the last tag, and says the lowest version that the change allows:
+3. `wave publish` takes the commit that is checked out, as others would get it: with no file that is not committed, and with the `path` of a dependency ignored. It checks that with its examples and tests, compares the public specs with those of the last tag that is not higher, and says the lowest version that the change allows. The version in `wave.toml` has to be that one or a higher one, and the author writes it there:
 
 | Compared with the last version | Next version | Before 1.0 |
 |---|---|---|
@@ -1310,7 +1321,7 @@ png 1.4.0 -> 1.5.0
 | Only `strengthened`, or something new | Minor | Patch |
 | No public spec changed | Patch | Patch |
 
-An `unknown` change is shown, and the author decides. The author may choose a higher number, never a lower one. The command makes a tag in git and does not push it.
+An `unknown` change is shown, and the author decides: the number that a `weakened` one would need, or `wave publish --accept` with a lower one. The author may choose a higher number, never a lower one. The command makes a tag in git and does not push it.
 
 - **A package is a git address.** There is no registry, so nobody can occupy a name, and nobody can look one up either. A registry can come later as an index of addresses and hashes. Nothing in a program would change.
 - **A package has no way to run code** on the machine that adds, checks or builds it. There is no install script, no macro and no plugin of the compiler.
@@ -2067,9 +2078,10 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
-| Do packages work as designed? Nothing of it is built or tried: the front, the upgrade report, the version that `wave publish` works out | Split the JSON tool into a package and a program that uses it, make ten changes to the package, and count how many of those that break the program the report names |
+| Does the upgrade report help with packages by other people? It named what is wrong for six of ten chosen changes, see Upgrading, and for four only where to look | Two versions each of ten real packages, once there are any: count the changes that broke a user, those it named, and the lines that nobody needed |
+| How does a grant become more than a step in the command line? `--accept` can be typed by an agent as well | Decide with the key of The spec lock: who holds it, and what a build server compares with |
 | How large are the pieces of C that are compiled and cached apart? | Measure a change of one body in the JSON tool: one piece, one for each module, and many, with and without inlining at link time, and the speed of the program each time |
-| Can a package ship a rewrite, so that `check --fix` carries its users over a renamed function? | Only if the ten changes above show that it would help. It must be data, never code |
+| Can a package ship a rewrite, so that `check --fix` carries its users over a renamed function? | One of the ten changes under Upgrading was a new name, and `E0101` points at each place that has the old one. Only if real updates have many such. It must be data, never code |
 | How does a user hear of a hole whose author is gone, and who may withdraw a version then? | Before 1.0. A public list, such as OSV, is a candidate |
 | Do hooks cover a real user interface framework? | Bind one window, one hit test and one audio stream through hooks, and count the C written by hand |
 | Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |

@@ -3,6 +3,8 @@
 use super::*;
 
 mod fetched;
+mod promised;
+mod updated;
 
 const HERE: &str = "tests/packages";
 

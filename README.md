@@ -28,8 +28,8 @@ This is an early experiment, not something to build on. The checker, the interpr
 to version 0.3: everything that runs on one thread, tasks that wait for each other, for files, for the network and for other
 programs, and loops that use every core. Of 0.4 it has programs of several files, and libraries that C can call. It is tried
 on macOS with Apple Silicon and on Linux with x86-64. Programs can use C libraries, as
-[`examples/sqlite`](examples/sqlite) does without a line of C, and C, C++ and Rust can use libraries written in Wave. There
-are no packages yet. The network has no encryption. The syntax will
+[`examples/sqlite`](examples/sqlite) does without a line of C, and C, C++ and Rust can use libraries written in Wave. Packages
+are fetched from git, and nobody has used them for long. The network has no encryption. The syntax will
 change.
 
 The first real program is [`examples/jq.wave`](examples/jq.wave), a JSON query tool in the style of `jq`. On one 40 MB file it

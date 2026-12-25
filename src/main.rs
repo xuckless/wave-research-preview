@@ -31,6 +31,8 @@ mod package;
 mod parse;
 mod place;
 mod project;
+mod promise;
+mod publish;
 mod report;
 mod scope;
 mod settings;
@@ -39,6 +41,7 @@ mod source;
 mod store;
 mod trial;
 mod types;
+mod update;
 
 use diag::{Class, Diag};
 use interp::tasks::{Order, played};
@@ -59,8 +62,11 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
        wave new NAME --from PACKAGE [--example EXAMPLE]
        wave add ADDRESS [VERSION] [--accept --allow EFFECTS]
        wave remove NAME
-       wave update [--accept]
+       wave update [NAME [--major]] [--accept --allow EFFECTS]
+       wave outdated
        wave vendor
+       wave accept
+       wave publish [--accept]
        wave explain CODE
        wave fmt FILE
        wave edit FILE
@@ -71,8 +77,11 @@ Without FILE it is the package around this folder: `check` looks at all of its f
 start in `main.wave`, `build --lib` takes the file with the package's name, and what is built goes to `out/`.
 `new` makes the folder NAME with a program, with a package for others, or with an example of the package in a folder.
 `add` shows a package, what it brings along and what all of them may do, and changes nothing until the owner of the program
-accepts and names each effect. `update` brings `wave.lock` up to date with `wave.toml`.
+accepts and names each effect. `update NAME` says what a newer version
+changes for this program and tries it; without NAME it brings `wave.lock` up to date with `wave.toml`. `outdated` lists newer versions.
 `vendor` copies what is locked into `vendor/`.
+`accept` writes `spec.lock`, which says what the package promises to others, and `check` tells what differs from it. `publish`
+checks what others would get, says which version it has to be at least, and makes the tag in git without pushing it.
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
 `--seed` chooses the inputs of `--fuzz`, and which of the tasks that are ready goes on in a `test`; 0 keeps them in order.
 `run --seed` does so for the whole program, and time passes only while every task waits.
@@ -148,11 +157,16 @@ fn depends(words: &[&str]) -> Option<Result<String, deps::Not>> {
     let (command, rest) = words.split_first()?;
     let (names, consent) = deps::Consent::read(rest)?;
     match (*command, &names[..]) {
+        ("update", [name, "--major"] | ["--major", name]) => Some(update::update(name, update::Reach::Major, &consent)),
         (_, names) if names.iter().any(|n| n.starts_with('-')) => None,
         ("add", [address]) => Some(deps::add(address, None, &consent)),
         ("add", [address, version]) => Some(deps::add(address, Some(version), &consent)),
         ("remove", [name]) if !consent.given => Some(deps::remove(name)),
         ("update", []) => Some(deps::relock(&consent)),
+        ("update", [name]) => Some(update::update(name, update::Reach::Line, &consent)),
+        ("outdated", []) if !consent.given => Some(update::outdated()),
+        ("publish", []) => Some(publish::publish(consent.given)),
+        ("accept", []) if !consent.given => Some(publish::accept()),
         ("vendor", []) if !consent.given => Some(deps::vendor()),
         _ => None,
     }
@@ -170,6 +184,15 @@ fn whole(todo: Todo) -> ExitCode {
     };
     if let Todo::Check(_) = todo {
         let (mut told, mut read, mut fine) = (HashSet::new(), HashSet::new(), true);
+        match publish::differs(&project) {
+            Ok(changes) => for c in changes {
+                if todo.json() { println!("{}", publish::record(&c)) } else { println!("{}: {} {} {}", publish::PROMISES, c.class.word(), c.def, c.what) }
+            },
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::FAILURE;
+            }
+        }
         let programs = match project.programs() {
             Ok(programs) => programs,
             Err((path, e)) => return written(Err(e), &path),

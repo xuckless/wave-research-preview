@@ -1,0 +1,5 @@
+[package]
+name = "json"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc"]

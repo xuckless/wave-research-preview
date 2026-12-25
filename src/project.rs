@@ -229,7 +229,12 @@ impl Project {
 
     /// The same, seen by a program that uses only the package with that number, which gets the next one.
     pub fn seen(&self, package: usize) -> Project {
-        self.clone().used_by(PathBuf::new(), vec![(self.packages[package].name.clone(), package)])
+        // In a file there is no other, so nothing is imported from there.
+        let nowhere = self.packages[package].folder.join(FILE);
+        let mut all = self.clone();
+        // What this program allows it says nothing about the package.
+        all.packages.iter_mut().for_each(|p| p.ceilings.retain(|c| c.by == c.of));
+        all.used_by(nowhere, vec![(self.packages[package].name.clone(), package)])
     }
 
     /// The same with a program in front that is in no package and uses these.
@@ -329,7 +334,7 @@ impl Project {
 }
 
 /// A folder as the system calls it. That without a name is the one that `wave` was started in.
-fn real(folder: &Path) -> Option<PathBuf> {
+pub fn real(folder: &Path) -> Option<PathBuf> {
     if folder.as_os_str().is_empty() { Path::new(".") } else { folder }.canonicalize().ok()
 }
 

@@ -1,0 +1,8 @@
+[package]
+name = "jq"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "suspend", "io.fs.read", "io.term"]
+
+[deps]
+json = { path = "../json", needs = ["alloc"] }

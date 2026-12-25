@@ -4,17 +4,17 @@ use super::*;
 use std::io::Write;
 
 /// A folder with a shared folder and a home of its own, and nothing of whoever runs the tests.
-struct World(PathBuf);
+pub struct World(pub PathBuf);
 
 impl World {
-    fn new(name: &str) -> World {
+    pub fn new(name: &str) -> World {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fetched").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home")).unwrap();
         World(dir.canonicalize().unwrap())
     }
 
-    fn around(&self, program: &str) -> Command {
+    pub fn around(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command.env("HOME", self.0.join("home")).env("XDG_CONFIG_HOME", self.0.join("home")).env("WAVE_CACHE", self.0.join("cache"));
         command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", self.0.join("home/settings")).env("GIT_CEILING_DIRECTORIES", &self.0);
@@ -24,33 +24,33 @@ impl World {
         command
     }
 
-    fn wave(&self, folder: &str, words: &[&str]) -> (bool, String) {
+    pub fn wave(&self, folder: &str, words: &[&str]) -> (bool, String) {
         output(self.around(env!("CARGO_BIN_EXE_wave")).args(words).current_dir(self.0.join(folder)))
     }
 
-    fn git(&self, folder: &str, words: &[&str]) -> String {
+    pub fn git(&self, folder: &str, words: &[&str]) -> String {
         let out = self.around("git").args(words).current_dir(self.0.join(folder)).output().unwrap();
         assert!(out.status.success(), "git {words:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim_end().into()
     }
 
-    fn write(&self, path: &str, text: &str) {
+    pub fn write(&self, path: &str, text: &str) {
         let path = self.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
     /// The text of a file, or nothing where there is none.
-    fn read(&self, path: &str) -> String {
+    pub fn read(&self, path: &str) -> String {
         std::fs::read_to_string(self.0.join(path)).unwrap_or_default()
     }
 
-    fn address(&self, name: &str) -> String {
+    pub fn address(&self, name: &str) -> String {
         self.0.join(name).to_str().unwrap().into()
     }
 
     /// Settings of a package, with dependencies written `name version` and what each may do.
-    fn settings(&self, name: &str, version: &str, needs: &str, deps: &[(&str, &str)]) -> String {
+    pub fn settings(&self, name: &str, version: &str, needs: &str, deps: &[(&str, &str)]) -> String {
         let rows: String = deps.iter().map(|(dep, may)| {
             let (dep, version) = dep.split_once(' ').unwrap();
             format!("{dep} = {{ git = \"{}\", version = \"{version}\", needs = [{may}] }}\n", self.address(dep))
@@ -59,7 +59,7 @@ impl World {
     }
 
     /// Commits what is in the folder of a package, with the tag of a version.
-    fn tag(&self, name: &str, version: &str) {
+    pub fn tag(&self, name: &str, version: &str) {
         self.git(name, &["init", "-q"]);
         self.git(name, &["add", "-A"]);
         self.git(name, &["commit", "-q", "--allow-empty", "-m", version]);
@@ -67,7 +67,7 @@ impl World {
     }
 
     /// A package whose one function gives a number, in this version.
-    fn release(&self, name: &str, version: &str, deps: &[(&str, &str)]) {
+    pub fn release(&self, name: &str, version: &str, deps: &[(&str, &str)]) {
         let which = version.replace('.', "");
         self.write(&format!("{name}/wave.toml"), &self.settings(name, version, "", deps));
         let imports: String = deps.iter().map(|(dep, _)| format!("import {}\n", dep.split_once(' ').unwrap().0)).collect();
@@ -77,7 +77,7 @@ impl World {
     }
 
     /// A program that prints the numbers of these packages.
-    fn program(&self, deps: &[&str]) {
+    pub fn program(&self, deps: &[&str]) {
         let deps: Vec<(&str, &str)> = deps.iter().map(|d| (*d, "")).collect();
         self.write("app/wave.toml", &self.settings("app", "1.0.0", "\"alloc\", \"io.term\"", &deps));
         let imports: String = deps.iter().map(|(dep, _)| format!("import {}\n", dep.split_once(' ').unwrap().0)).collect();
@@ -86,14 +86,14 @@ impl World {
     }
 
     /// The names and versions in `wave.lock`.
-    fn locked(&self) -> Vec<String> {
+    pub fn locked(&self) -> Vec<String> {
         let text = self.read("app/wave.lock");
         let of = |start: &str| text.lines().filter_map(|l| l.strip_prefix(start)?.split('"').next().map(String::from)).collect::<Vec<_>>();
         of("[\"").into_iter().zip(of("version = \"")).map(|(name, version)| format!("{name} {version}")).collect()
     }
 }
 
-fn holds((ok, text): &(bool, String), wants: bool, parts: &[&str]) {
+pub fn holds((ok, text): &(bool, String), wants: bool, parts: &[&str]) {
     assert!(*ok == wants && parts.iter().all(|p| text.contains(p)), "wanted {wants} with {parts:?}, got {ok}: {text}");
 }
 
@@ -325,10 +325,14 @@ fn nothing_of_a_repository_is_run() {
         world.write(&format!("odd/.git/hooks/{hook}"), &format!("#!/bin/sh\n{touch}\n"));
         std::process::Command::new("chmod").arg("+x").arg(world.0.join(format!("odd/.git/hooks/{hook}"))).status().unwrap();
     }
+    world.program(&["odd 1.0"]);
+    // The program lies in a repository too, whose settings are for that one.
+    world.git("app", &["init", "-q"]);
+    world.git("app", &["config", "url./nowhere/.insteadOf", "/"]);
     // Settings of whoever runs `wave`, which could lead elsewhere.
     world.write("home/settings", &format!("[filter \"odd\"]\n\tsmudge = {touch}\n\tclean = {touch}\n[core]\n\tfsmonitor = {touch}\n\thooksPath = {}\n[url \"/nowhere/\"]\n\tinsteadOf = /\n", world.address("odd/.git/hooks")));
-    world.program(&["odd 1.0"]);
     holds(&world.wave("app", &["update", "--accept"]), true, &["+ odd@1 1.0.0"]);
+    holds(&world.wave("app", &["update", "odd"]), true, &["`odd` 1.0.0 is the newest version"]);
     holds(&world.wave("app", &["vendor"]), true, &[]);
     assert_eq!(world.wave("app", &["run"]), (true, "100\n".into()));
     assert_eq!(world.read("app/vendor/odd@1/left_out"), "$Id$\n");

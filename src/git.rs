@@ -6,6 +6,7 @@
 
 use crate::content::{Counted, Files, harmless};
 use crate::package::Version;
+use crate::project::real;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -144,7 +145,8 @@ fn run(command: &mut Command, grows: &Path) -> Result<Vec<u8>, String> {
         return if out.len() as u64 == SAID { Err("git said more than any package needs".into()) } else { Ok(out) };
     }
     // What the other side sent is no message of ours.
-    let said = String::from_utf8_lossy(&err).lines().filter(|l| !l.starts_with("remote:") && !l.trim().is_empty()).next_back().map_or(String::new(), |l| format!("; git says: {}", harmless(l)));
+    let err = String::from_utf8_lossy(&err);
+    let said = err.lines().find(|l| l.starts_with("fatal:") || l.starts_with("error:")).map_or(String::new(), |l| format!("; git says: {}", harmless(l)));
     Err(format!("git did not get it{said}"))
 }
 
@@ -155,7 +157,8 @@ fn stop(child: &mut Child) {
 
 /// The versions that have a tag, such as `v1.4.2`, in order.
 pub fn versions(address: &Address) -> Result<Vec<Version>, String> {
-    let said = run(git(None).args(["ls-remote", "--tags", "--refs", "--"]).arg(address.text()), Path::new(""))?;
+    // The settings of the repository that `wave` was started in are for that one, and this way there is none.
+    let said = run(git(None).env("GIT_DIR", "/dev/null").args(["ls-remote", "--tags", "--refs", "--"]).arg(address.text()), Path::new(""))?;
     let mut all: Vec<Version> = String::from_utf8_lossy(&said).lines().filter_map(|l| of_tag(l.split_once('\t')?.1.strip_prefix("refs/tags/")?)).collect();
     all.sort();
     Ok(all)
@@ -246,10 +249,10 @@ fn listed(mut from: impl BufRead) -> Result<Vec<(String, String, u64)>, String> 
 /// The repository that `folder` is the top of, the commit that is checked out there, and the files of that.
 pub fn committed(folder: &Path) -> Result<(PathBuf, String, Files), String> {
     let asked = |words: &[&str]| {
-        run(git(None).arg("-C").arg(folder).args(words), Path::new("")).map(|said| String::from_utf8_lossy(&said).trim_end().to_string())
+        run(git(None).arg("-C").arg(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }).args(words), Path::new("")).map(|said| String::from_utf8_lossy(&said).trim_end().to_string())
     };
     let top = PathBuf::from(asked(&["rev-parse", "--show-toplevel"])?);
-    if top.canonicalize().ok() != folder.canonicalize().ok() {
+    if real(&top) != real(folder) {
         return Err(format!("the package has to be the whole repository, and that begins at `{}`", top.display()));
     }
     if !asked(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
