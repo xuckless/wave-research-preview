@@ -1,7 +1,7 @@
-// Command injection, the class of Shellshock (CVE-2014-6271): text from a request reaches a shell. Starting processes
-// is `io.proc`, which 0.2 does not have, so this is refused by name before anything else is checked.
+// Command injection, the class of Shellshock (CVE-2014-6271): text from a request reaches a shell. `proc.run` takes a
+// program and its arguments, each by itself, so a whole command line as one text is refused.
 import proc
 
-fn thumbnail(name: str) needs { io.proc, alloc } { proc.run("convert {name} thumb.png") }
+fn thumbnail(name: str) fails proc_err needs { suspend, io.proc, alloc } { _ = try await proc.run("convert {name} thumb.png") }
 
 fn main() needs { } { }

@@ -1,0 +1,13 @@
+// The name is one argument, whatever is in it. `--` keeps one that begins with `-` from being an option.
+import proc
+import term
+
+fn greet(name: str) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    let f = try await proc.run(proc.command("printf", ["--", "hello %s", "{name}"]))
+    unwrap_or(string.from_bytes(copy f.out), "")
+}
+
+fn main() needs { suspend, io.proc, io.term, alloc } {
+    let said = await greet("you; cat secret.txt") catch e { "{e}" }
+    term.print(said)
+}

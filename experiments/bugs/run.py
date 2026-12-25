@@ -111,8 +111,10 @@ ROWS = [
     ("log4shell", "fixed.wave", "runs [info] ${file:bug.wave}", "fixed"),
     ("path_traversal", "bug.c", "c none served: pw=hunter2", "evidence"),
     ("path_traversal", "bug.wave", "runs served: pw=hunter2", "survives"),
-    ("path_traversal", "bug_command.wave", "later", "later"),
+    ("path_traversal", "bug_command.wave", "refused E0110", "refused"),
+    ("path_traversal", "bug_shell.wave", "runs pw=hunter2", "survives"),
     ("path_traversal", "fixed.wave", "runs served: denied, denied, welcome", "fixed"),
+    ("path_traversal", "fixed_command.wave", "runs hello you; cat secret.txt", "fixed"),
     ("goto_fail", "bug.c", "c none forged signature: accepted", "evidence"),
     ("goto_fail", "bug.wave", "refused E0123", "refused"),
     ("goto_fail", "bug_ignored.wave", "refused E0115", "refused"),
@@ -139,9 +141,13 @@ HELPERS = {("toctou_symlink", file): "swap" for file in ("bug.wave", "bug_folder
 SANITIZERS = {"address": ["-fsanitize=address"], "thread": ["-fsanitize=thread"], "none": []}
 
 
-def run(cmd, cwd, timeout=60):
+# These start other programs, which none can that runs with a seed.
+UNSEEDED = [("path_traversal", "bug_shell.wave"), ("path_traversal", "fixed_command.wave")]
+
+
+def run(cmd, cwd, timeout=60, seed={"WAVE_SEED": "0"}):
     try:
-        p = subprocess.run(["nice"] + cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env={**os.environ, "WAVE_SEED": "0"})
+        p = subprocess.run(["nice"] + cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env={**os.environ, **seed})
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return "timeout", "", ""
@@ -168,11 +174,12 @@ def with_helper(row, cwd, job):
 def wave_run(row, cwd, args):
     """Interpreted, then compiled with sanitizers: tasks in the same order, on simulated time. Returns (exit, output) of each."""
     file = row[1]
-    i = with_helper(row, cwd, lambda: run([str(WAVE), "run", "--seed", "0", file] + args, cwd))
+    order, seed = ([], {}) if row[:2] in UNSEEDED else (["--seed", "0"], {"WAVE_SEED": "0"})
+    i = with_helper(row, cwd, lambda: run([str(WAVE), "run", *order, file] + args, cwd, seed=seed))
     b = run([str(WAVE), "build", file, "-o", "prog", "--sanitize"], cwd, 120)
     if b[0] != 0:
         return i, ("build failed", b[1] + b[2])
-    c = with_helper(row, cwd, lambda: run(["./prog"] + args, cwd))
+    c = with_helper(row, cwd, lambda: run(["./prog"] + args, cwd, seed=seed))
     return i, c
 
 

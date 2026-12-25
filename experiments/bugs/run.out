@@ -82,8 +82,10 @@ log4shell/bug_net.wave                 signature  checks                        
 log4shell/fixed.wave                   fixed      runs [info] ${file:bug.wave}                   interpreted exit 0, compiled exit 0
 path_traversal/bug.c                   evidence   c none served: pw=hunter2                      exit 0
 path_traversal/bug.wave                survives   runs served: pw=hunter2                        interpreted exit 0, compiled exit 0
-path_traversal/bug_command.wave        later      later                                          E0001
+path_traversal/bug_command.wave        refused    refused E0110                                  E0110
+path_traversal/bug_shell.wave          survives   runs pw=hunter2                                interpreted exit 0, compiled exit 0
 path_traversal/fixed.wave              fixed      runs served: denied, denied, welcome           interpreted exit 0, compiled exit 0
+path_traversal/fixed_command.wave      fixed      runs hello you; cat secret.txt                 interpreted exit 0, compiled exit 0
 goto_fail/bug.c                        evidence   c none forged signature: accepted              exit 0
 goto_fail/bug.wave                     refused    refused E0123                                  E0123
 goto_fail/bug_ignored.wave             refused    refused E0115                                  E0115
@@ -101,8 +103,8 @@ deep_recursion/bug.wave                trap       trap the stack is full        
 deep_recursion/bug.rs                  evidence   rust has overflowed its stack                  exit -6
 deep_recursion/fixed.wave              fixed      runs deep: none, shallow: some(2)              interpreted exit 0, compiled exit 0
 timing_leak/bug.c                      evidence   c none the time leaks the prefix               exit 0
-timing_leak/bug.wave                   survives   timed leaks                                    17.6x slower when the guess is right longer
+timing_leak/bug.wave                   survives   timed leaks                                    16.9x slower when the guess is right longer
 timing_leak/fixed.wave                 fixed      timed flat                                     1.0x slower when the guess is right longer
 
-rows per class: evidence 21, fixed 21, later 3, refused 22, signature 4, survives 16, trap 17
-104 of 104 as expected
+rows per class: evidence 21, fixed 22, later 2, refused 23, signature 4, survives 17, trap 17
+106 of 106 as expected
