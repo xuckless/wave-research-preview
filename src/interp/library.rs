@@ -370,6 +370,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let (a, b) = (cx.items(&args[0]), cx.items(&args[1]));
             Value::Bool(a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| index_of(x) == index_of(y)))
         }
+        ("slice", "find_bytes") => {
+            let (v, what) = (cx.bytes(&args[0]), cx.bytes(&args[1]));
+            let at = if what.is_empty() { Some(0) } else { v.windows(what.len()).position(|w| w == what) };
+            option(at.map(|i| whole(i as i128)))
+        }
         ("slice", "sum") => {
             let items = cx.items(&args[0]);
             cx.add_up(items.first(), items.iter().map(|v| Ok(v.clone())), e)?

@@ -64,6 +64,8 @@ interface slice {
     fn chunks[t: any](v: mut slice[t], k: i64) -> mut items[slice[t]] from v needs {}
     // Compares secrets: once compiled, its time depends on the lengths alone, and not on where the bytes differ.
     fn same_bytes(a: slice[u8], b: slice[u8]) -> bool needs {}
+    // Where `what` starts for the first time. Nothing at all starts at 0.
+    fn find_bytes(v: slice[u8], what: slice[u8]) -> option[i64] needs {}
     fn join(v: slice[string], between: str) -> string needs { alloc }
 }
 interface items {
