@@ -22,8 +22,6 @@ TRAPPED = 101
 #   checks            accepted; not run
 #   runs TEXT         exit 0 and TEXT in the output, interpreted and compiled, with the same output
 #   trap TEXT         a trap whose message holds TEXT, interpreted and compiled
-#   played ROW        a `runs` or `trap` row for a program with tasks: interpreted only, since `build` does not take it
-#                     yet, with the order of its tasks fixed and time simulated
 #   compiled TEXT     only compiled (it calls C): TEXT in what it prints, whatever the exit
 #   timed leaks|flat  compiled, and timed with a guess wrong at the first and at the last byte
 #   c SAN TEXT        C compiled with Clang and SAN (address, thread, none); TEXT in what it prints
@@ -91,22 +89,22 @@ ROWS = [
     ("await_race", "bug.c", "c thread balance -60", "evidence"),
     ("await_race", "bug.wave", "refused E0312", "refused"),
     ("await_race", "bug_spawn_check.wave", "refused E0312", "refused"),
-    ("await_race", "bug_owner.wave", "played runs balance -60", "survives"),
-    ("await_race", "bug_file.wave", "played runs took 160 of 200, balance 120", "survives"),
+    ("await_race", "bug_owner.wave", "runs balance -60", "survives"),
+    ("await_race", "bug_file.wave", "runs took 160 of 200, balance 120", "survives"),
     ("await_race", "bug_atomic.wave", "later", "later"),
-    ("await_race", "fixed.wave", "played runs balance 20", "fixed"),
+    ("await_race", "fixed.wave", "runs balance 20", "fixed"),
     ("toctou_symlink", "bug.c", "c none read the secret through a link [1-9]", "evidence"),
     ("toctou_symlink", "bug.wave", "runs read the secret through a link [1-9]", "survives"),
     ("toctou_symlink", "bug_folder.wave", "runs read the secret through a link [1-9]", "survives"),
     ("toctou_symlink", "fixed.wave", "runs read the secret through a link 0 times, and the files", "fixed"),
     ("deadlock", "bug.c", "c none deadlocked: still waiting after 2 s", "evidence"),
-    ("deadlock", "bug.wave", "played trap `recv` at 9:29; senders are held by task 2", "trap"),
-    ("deadlock", "bug_kept_sender.wave", "played trap senders are held by the main task", "trap"),
+    ("deadlock", "bug.wave", "trap `recv` at 9:29; senders are held by task 2", "trap"),
+    ("deadlock", "bug_kept_sender.wave", "trap senders are held by the main task", "trap"),
     ("deadlock", "bug_lock.wave", "later", "later"),
-    ("deadlock", "fixed.wave", "played runs sum 3", "fixed"),
+    ("deadlock", "fixed.wave", "runs sum 3", "fixed"),
     ("regresshion", "bug.c", "c none heap corrupted after", "evidence"),
     ("regresshion", "bug.wave", "later", "later"),
-    ("regresshion", "fixed.wave", "played runs Timeout before authentication", "fixed"),
+    ("regresshion", "fixed.wave", "runs Timeout before authentication", "fixed"),
     ("log4shell", "bug.wave", "refused E0502", "refused"),
     ("log4shell", "bug_declared.wave", "runs [info] // The logger declares", "signature"),
     ("log4shell", "bug_net.wave", "later", "later"),
@@ -143,7 +141,7 @@ SANITIZERS = {"address": ["-fsanitize=address"], "thread": ["-fsanitize=thread"]
 
 def run(cmd, cwd, timeout=60):
     try:
-        p = subprocess.run(["nice"] + cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(["nice"] + cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env={**os.environ, "WAVE_SEED": "0"})
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return "timeout", "", ""
@@ -168,9 +166,9 @@ def with_helper(row, cwd, job):
 
 
 def wave_run(row, cwd, args):
-    """Interpreted, then compiled with sanitizers. Returns (exit, output) of each."""
+    """Interpreted, then compiled with sanitizers: tasks in the same order, on simulated time. Returns (exit, output) of each."""
     file = row[1]
-    i = with_helper(row, cwd, lambda: run([str(WAVE), "run", file] + args, cwd))
+    i = with_helper(row, cwd, lambda: run([str(WAVE), "run", "--seed", "0", file] + args, cwd))
     b = run([str(WAVE), "build", file, "-o", "prog", "--sanitize"], cwd, 120)
     if b[0] != 0:
         return i, ("build failed", b[1] + b[2])
@@ -220,10 +218,6 @@ def judge(row, cwd):
         return got, got == "E0001"
     if code != 0:
         return f"refused {first.group(1) if first else code}", False
-    if kind == "played":
-        kind, _, rest = rest.partition(" ")
-        code, out, err = run([str(WAVE), "run", "--seed", "0", file], cwd)
-        return f"interpreted exit {code}", code == (0 if kind == "runs" else TRAPPED) and found(rest, out if kind == "runs" else err)
     if kind == "timed":
         ratio = timed(cwd, file)
         if ratio is None:
