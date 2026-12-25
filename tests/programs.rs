@@ -580,6 +580,8 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[p, second]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
     ("tests/run/writing", &[], "é one\ntwo.\n", 0),
+    ("examples/search", &["hello", "tests/hello.txt", "tests/people.json"], "", 1),
+    ("examples/search", &["-i", "MATHS", "tests/people.json", "/does/not/exist"], "tests/people.json:2:  {\"name\": \"Ann\", \"born\": 1815.0, \"tags\": [\"maths\", \"caf\\u00e9\"]},\n", 2),
     ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180\n", 0),
 ];
 
@@ -756,6 +758,52 @@ fn real_directories_are_read_alike() {
     }).flatten().collect();
     shut(0o755);
     drop(socket);
+    std::fs::remove_dir_all(&root).unwrap();
+    report(wrong);
+}
+
+/// `examples/search.wave` in a folder with much that a search may stumble over, and few files that it may have open.
+#[test]
+fn a_search_leaves_nothing_out_silently() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let built = build(&wave("examples/search"), "hard", &[]).unwrap();
+    let root = std::env::temp_dir().join(format!("wave-search-{}", std::process::id()));
+    let at = |name: &str| root.join(name);
+    for dir in ["inner", "many", "shut", ".dot"] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    // Longer than what `open` reads ahead, so that each stays open for a while.
+    let filler = "nothing here\n".repeat(6000);
+    let many: Vec<String> = (100..200).map(|i| format!("many/{i}")).collect();
+    many.iter().for_each(|name| std::fs::write(at(name), format!("{filler}needle")).unwrap());
+    let long = format!("{}needle", "a".repeat(700_000));
+    for (name, bytes) in [("a", &b"one needle\nneedle"[..]), ("binary", b"needle\0"), ("empty", b""), ("raw", b"\xffneedle\xfe\n"), ("long", long.as_bytes()), (".dot/x", b"needle"), ("unread", b"needle")] {
+        std::fs::write(at(name), bytes).unwrap();
+    }
+    symlink("..", at("inner/up")).unwrap();
+    symlink("a", at("linked")).unwrap();
+    assert!(Command::new("mkfifo").arg(at("pipe")).status().unwrap().success());
+    let mode = |name: &str, mode| std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    mode("shut", 0o000);
+    mode("unread", 0o000);
+    let shown = |names: &[&str], n: &dyn Fn(&str) -> &'static str| names.iter().map(|name| format!("{}{}\n", at(name).display(), n(name))).collect::<String>();
+    let names: Vec<&str> = [vec!["a", "long"], many.iter().map(String::as_str).collect(), vec!["raw"]].concat();
+    let (ways, wave) = ([("run", 0), ("built", 32), ("built", 20), ("built", 0)], wave("examples/search"));
+    let wrong = ways.iter().flat_map(|(way, files)| {
+        let asked = |args: &[&str]| {
+            let limit = if *files > 0 { format!("ulimit -n {files} && ") } else { String::new() };
+            let program: &[&std::ffi::OsStr] = if *way == "run" { &[env!("CARGO_BIN_EXE_wave").as_ref(), "run".as_ref(), wave.as_ref()] } else { &[built.as_ref()] };
+            let out = Command::new("sh").arg("-c").arg(format!("{limit}exec \"$0\" \"$@\"")).args(program).args(args).arg(&root).output().unwrap();
+            (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned(), out.status.code())
+        };
+        let refused = format!("search: {}: denied\nsearch: {}: denied\n", at("shut").display(), at("unread").display());
+        let counts = shown(&names, &|name| if name == "a" { ":2" } else { ":1" });
+        let hidden = shown(&[&[".dot/x"], &names[..]].concat(), &|_| "");
+        [("-c", asked(&["-c", "needle"]), counts), ("-.l", asked(&["-.l", "needle"]), hidden)].into_iter()
+            .filter(|(_, got, wanted)| *got != (wanted.clone(), refused.clone(), Some(2)))
+            .map(|(args, got, _)| format!("{way}, {files} files, {args}: {got:?}")).collect::<Vec<_>>()
+    }).collect();
+    mode("shut", 0o755);
     std::fs::remove_dir_all(&root).unwrap();
     report(wrong);
 }
