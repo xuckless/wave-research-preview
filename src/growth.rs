@@ -54,9 +54,11 @@ fn used(owner: &str, at: Span, callee: &str, generics: &[Generic], types: &[Ty],
 /// nothing here says which function that is.
 pub fn endless(w: &World, p: &Program, types: impl Iterator<Item = (String, Span)>) -> Vec<Step> {
     let mut steps = Vec::new();
+    let holds = |n: &str| emit::named(n).is_none();
+    let kept = w.kept(&holds);
     for (name, at) in types {
         // What a `handle` or an end of a channel stands for is elsewhere.
-        for ty in &w.held(&name, &|n| emit::named(n).is_none(), &mut Vec::new()) {
+        for ty in &w.held(&name, &holds, &kept) {
             let Ty::Named(n, args) = ty else { continue };
             if let Some(t) = w.types.get(n) {
                 used(&name, at, n, &t.generics, args, &mut steps);

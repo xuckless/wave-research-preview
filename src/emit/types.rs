@@ -349,16 +349,25 @@ impl<'a> Emit<'a> {
     // ---- what a type can do
 
     pub fn needs_drop(&self, ty: &Ty) -> bool {
-        match self.shape(ty) {
-            Shape::Text => ty.is("string"),
-            Shape::List(_, kept) => kept != Kept::Lent,
-            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) | Shape::End(_) => true,
-            Shape::Array(elem, _) => self.needs_drop(&elem),
-            Shape::Struct(fields) => fields.iter().any(|f| self.needs_drop(&f.1)),
-            Shape::Enum(variants) => variants.iter().any(|v| v.1.iter().any(|t| self.needs_drop(t))),
-            Shape::OneOf(tys) => tys.iter().any(|t| self.needs_drop(t)),
-            Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => false,
+        // Each type once, or the time would double with each type that holds two of the next.
+        let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
+        while let Some(ty) = todo.pop() {
+            if seen.contains(&ty) {
+                continue;
+            }
+            match self.shape(&ty) {
+                Shape::Text if ty.is("string") => return true,
+                Shape::List(_, kept) if kept != Kept::Lent => return true,
+                Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) | Shape::End(_) => return true,
+                Shape::Array(elem, _) => todo.push(elem),
+                Shape::Struct(fields) => todo.extend(fields.into_iter().map(|f| f.1)),
+                Shape::Enum(variants) => todo.extend(variants.into_iter().flat_map(|v| v.1)),
+                Shape::OneOf(tys) => todo.extend(tys),
+                Shape::Text | Shape::List(..) | Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => {}
+            }
+            seen.push(ty);
         }
+        false
     }
 
     /// Whether `ty` holds a type that `is` one somewhere below.

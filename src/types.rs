@@ -5,7 +5,7 @@ use crate::diag::{Class as Fixer, Diag, Edit, distance};
 use crate::export;
 use crate::headers;
 use crate::source::{Source, apart, short, whole};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -201,6 +201,9 @@ const IN_C: &[(&str, &[Meets])] = &[
     ("option of a view", &[Meets::Read]),
     ("unit", &[Meets::Result]),
 ];
+
+/// Type parameters, each with the type it belongs to.
+pub type Kept = HashSet<(String, String)>;
 
 #[derive(Debug)]
 pub struct TypeInfo {
@@ -732,7 +735,9 @@ impl World {
             }
         }
         // Sizes first: the class of a type that holds itself is never reached.
-        let endless: Vec<&&TypeDef> = defs.iter().filter(|t| self.holds_inline(&self.mine(&t.name), &self.mine(&t.name), &mut Vec::new())).collect();
+        let inline = |n: &str| ["option", "result", "array"].contains(&n);
+        let kept = self.kept(&inline);
+        let endless: Vec<&&TypeDef> = defs.iter().filter(|t| self.holds_itself(&self.mine(&t.name), &|n| self.held(n, &inline, &kept))).collect();
         for t in &endless {
             diags.push(Diag::new("E0104", t.name.at, format!("`{}` contains itself, so it has no size; put a `box` or an id in between", t.name.text)));
         }
@@ -757,26 +762,30 @@ impl World {
         self.types.get(name).map_or(Vec::new(), TypeInfo::parts)
     }
 
-    fn holds_inline(&self, name: &str, target: &str, seen: &mut Vec<String>) -> bool {
-        let inside = self.held(name, &|n| ["option", "result", "array"].contains(&n), &mut Vec::new());
-        inside.iter().any(|ty| {
-            let Ty::Named(n, _) = ty else { return false };
-            n == target || self.types.contains_key(n) && !seen.contains(n) && {
-                seen.push(n.clone());
-                self.holds_inline(n, target, seen)
+    /// Whether a value of this type is somewhere in itself, where `held` says what is directly in one.
+    fn holds_itself(&self, name: &str, held: &dyn Fn(&str) -> Vec<Ty>) -> bool {
+        let (mut todo, mut seen) = (held(name), Vec::new());
+        while let Some(ty) = todo.pop() {
+            let Ty::Named(n, _) = ty else { continue };
+            if n == name {
+                return true;
             }
-        })
+            if self.types.contains_key(&n) && !seen.contains(&n) {
+                todo.extend(held(&n));
+                seen.push(n);
+            }
+        }
+        false
     }
 
     /// The types of all that a value of the type `name` has inside, not looking into other types of the file. A type of the
-    /// library has its type arguments inside if it `holds` them, and one of the file those that its own parts use. `open`
-    /// are the types and parameters being asked about.
-    pub fn held(&self, name: &str, holds: &dyn Fn(&str) -> bool, open: &mut Vec<(String, String)>) -> Vec<Ty> {
+    /// library has its type arguments inside if it `holds` them, and one of the file those that are `kept`.
+    pub fn held(&self, name: &str, holds: &dyn Fn(&str) -> bool, kept: &Kept) -> Vec<Ty> {
         let (mut out, mut todo) = (Vec::new(), self.parts(name));
         while let Some(ty) = todo.pop() {
             match &ty {
                 Ty::Named(n, args) => todo.extend(args.iter().enumerate().filter(|(i, _)| match self.types.get(n) {
-                    Some(t) => self.keeps((n.clone(), t.generics[*i].name.text.clone()), holds, open),
+                    Some(t) => kept.contains(&(n.clone(), t.generics[*i].name.text.clone())),
                     None => holds(n),
                 }).map(|a| a.1.clone())),
                 Ty::Fn(f) if holds("fn") => todo.extend(f.params.iter().map(|p| &p.1).chain([&f.ret]).chain(&f.fails).cloned()),
@@ -787,15 +796,17 @@ impl World {
         out
     }
 
-    /// Whether a value of this type has something inside whose type is this parameter.
-    fn keeps(&self, param: (String, String), holds: &dyn Fn(&str) -> bool, open: &mut Vec<(String, String)>) -> bool {
-        if open.contains(&param) {
-            return false;
+    /// The type parameters of which a value has one inside. Each round finds those that lead to one found before.
+    pub fn kept(&self, holds: &dyn Fn(&str) -> bool) -> Kept {
+        let mut kept = Kept::new();
+        loop {
+            let all = self.types.iter().flat_map(|(n, t)| t.generics.iter().map(move |g| (n.clone(), g.name.text.clone())));
+            let more: Vec<_> = all.filter(|p| !kept.contains(p) && self.held(&p.0, holds, &kept).contains(&Ty::Param(p.1.clone()))).collect();
+            if more.is_empty() {
+                return kept;
+            }
+            kept.extend(more);
         }
-        open.push(param.clone());
-        let inside = self.held(&param.0, holds, open);
-        open.pop();
-        inside.contains(&Ty::Param(param.1))
     }
 
     /// The class inside a generic body, where a parameter with the bound `any` may turn out linear.
@@ -856,15 +867,26 @@ impl World {
 
     /// Whether a `Copy` type has an array inside. A slice of that must point at the original, so reading it lends it.
     pub fn holds_array(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Named(n, args) if n == "array" || n != "handle" && args.iter().chain(&self.parts(n)).any(|t| self.holds_array(t)))
+        let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
+        while let Some(ty) = todo.pop() {
+            match ty {
+                Ty::Named(n, _) if n == "array" => return true,
+                Ty::Named(n, args) if n != "handle" => {
+                    todo.extend(args);
+                    if !seen.contains(&n) {
+                        todo.extend(self.parts(&n));
+                        seen.push(n);
+                    }
+                }
+                Ty::Named(..) | Ty::Fn(_) | Ty::Param(_) | Ty::Int(_) | Ty::Never => {}
+            }
+        }
+        false
     }
 
+    /// A type of the program is what it is declared as, or worse where a type argument is. That its parts are no worse is
+    /// checked where it is declared, so nobody looks into it here: it may hold others without end.
     pub fn class(&self, ty: &Ty) -> Class {
-        self.class_within(ty, &mut Vec::new())
-    }
-
-    /// `open` holds the types being looked at, since a tree reaches itself through a box.
-    fn class_within(&self, ty: &Ty, open: &mut Vec<String>) -> Class {
         let Ty::Named(name, args) = ty else {
             return match ty {
                 Ty::Fn(f) if !f.pointer => Class::View,
@@ -872,7 +894,7 @@ impl World {
                 Ty::Fn(_) | Ty::Int(_) | Ty::Never | Ty::Named(..) => Class::Copy,
             };
         };
-        let of_args = args.iter().map(|a| self.class_within(a, open)).max().unwrap_or(Class::Copy);
+        let of_args = args.iter().map(|a| self.class(a)).max().unwrap_or(Class::Copy);
         // This is asked for each argument that the interpreter passes, and most names differ at their start.
         let start = name.as_bytes().first();
         if let Some((_, _, b)) = BUILTIN.iter().find(|b| b.0.as_bytes().first() == start && b.0 == name) {
@@ -883,21 +905,14 @@ impl World {
             };
         }
         let Some(info) = self.types.get(name) else { return Class::Owned };
-        if open.contains(name) {
-            return Class::Owned;
-        }
-        open.push(name.clone());
-        let least = match (info.kind, &info.shape) {
+        let declared = match (info.kind, &info.shape) {
             (_, ShapeTy::Id) | (Kind::Copy, _) => Class::Copy,
             (Kind::Linear | Kind::Extern { linear: true }, _) => Class::Linear,
             // Of an opaque one there are only pointers, and those are numbers.
             (Kind::Extern { linear: false }, ShapeTy::Struct(fields)) if fields.is_empty() => Class::Copy,
             (Kind::Plain | Kind::Extern { linear: false }, _) => Class::Owned,
         };
-        let inner = self.parts(name).iter().map(|p| self.class_within(p, open)).max().unwrap_or(Class::Copy);
-        open.pop();
-        // A second-class field was already reported where it is declared.
-        least.max(inner.min(Class::Linear)).max(of_args.min(Class::Linear))
+        declared.max(of_args.min(Class::Linear))
     }
 
     /// Whether `ty` is an `extern struct {}`: C knows what is in it, and nobody here does.

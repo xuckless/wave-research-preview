@@ -1966,6 +1966,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A function type that is kept and does not say what it `needs`, such as a field `run: fnptr(i64)` | Nothing could call it, and the error came only at the call | `E0501` |
 | `type a = struct { w: option[wrap[a]] }`, where a `wrap[t]` holds a `t` | The type has no size, and `wave build` did not end | `E0104` |
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
+| Sixty types that each hold two of the next | Nothing unsafe, but `wave check` did not end | Each type is looked into once |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
