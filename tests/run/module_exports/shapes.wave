@@ -1,0 +1,18 @@
+pub type square = struct { side: f64 }
+    invariant side > 0.0
+
+pub type place = extern struct { pub x: f64 }
+
+pub type wrong = copy enum { shrinks, too_large } derives eq, show
+
+pub extern fn unit() -> box[square] needs { alloc } { box square(side: 1.0) }
+
+pub extern fn grow(s: mut square, by: f64) fails wrong needs {}
+    changes s
+{
+    if by < 0.0 { fail shrinks }
+    if by > 100.0 { fail too_large }
+    s.side += by
+}
+
+pub extern fn size(s: square) -> f64 needs {} { s.side * s.side }

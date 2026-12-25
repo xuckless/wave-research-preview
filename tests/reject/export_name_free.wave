@@ -1,0 +1,6 @@
+// E0805 a `box[counter]` is freed by a function of that name
+type counter = struct { total: i64 }
+
+pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0) }
+
+pub extern fn counter_free(c: move box[counter]) -> i64 needs {} { c.total }

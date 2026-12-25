@@ -1,0 +1,6 @@
+// E0001 a `signal` serves the tasks of one call, and C would keep it for the next
+import signal
+
+type gate = struct { open: signal }
+
+pub extern fn gate_new() -> box[gate] needs { alloc } { box gate(open: signal.new()) }

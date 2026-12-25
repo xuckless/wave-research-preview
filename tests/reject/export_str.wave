@@ -1,0 +1,2 @@
+// E0804 C has no `str`: text arrives as bytes
+pub extern fn length(s: str) -> i64 needs {} { len(s) }

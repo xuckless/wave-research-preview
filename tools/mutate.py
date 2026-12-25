@@ -9,9 +9,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "check/par.rs", "flow.rs", "source.rs", "types.rs"]
+FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs"]
 REPORTERS = "say|bad|leak|outlives"
-# source.rs and types.rs have no `say`: they name the code where they make the diagnostic.
+# export.rs, source.rs and types.rs have no `say`: they name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")

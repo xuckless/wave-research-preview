@@ -1,0 +1,5 @@
+pub type square = struct { side: f64 }
+
+pub extern fn unit() -> box[square] needs { alloc } { box square(side: 1.0) }
+
+pub extern fn size(s: square) -> f64 needs {} { s.side * s.side }

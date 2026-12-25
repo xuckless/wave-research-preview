@@ -1,0 +1,29 @@
+// An export of another file is a function like all others, and this program could be a library too.
+import shapes
+import term
+
+// It may be private, since the header shows C all of it.
+type point = extern struct { x: f64, y: f64 }
+
+pub extern fn far(p: point) -> f64 needs {} { p.x * p.x + p.y * p.y }
+
+pub extern fn unit() -> box[shapes.square] needs { alloc } { shapes.unit() }
+
+pub extern fn widen(s: mut shapes.square, by: f64) fails shapes.wrong needs {}
+    changes s
+{ try grow(mut s, by) }
+
+pub extern fn area(s: shapes.square) -> f64 needs {} { size(s) }
+
+pub extern fn moved(p: mut shapes.place, by: shapes.place) needs {}
+    changes p
+{ p.x += by.x }
+
+fn main() needs { alloc, io.term } {
+    var s = unit()
+    widen(mut s, 3.0) catch e { term.print("{e}") }
+    widen(mut s, -1.0) catch e { term.print("{e}") }
+    var p = shapes.place(x: 1.0)
+    moved(mut p, copy p)
+    term.print("{area(s)} {p.x} {far(point(x: 3.0, y: 4.0))}")
+}

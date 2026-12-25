@@ -1,0 +1,5 @@
+pub type point = extern struct { pub x: f64, y: f64 } invariant y >= 0.0
+
+pub type square = extern struct { pub spot: point }
+
+pub fn size(p: point) -> f64 needs {} { p.x * p.y }

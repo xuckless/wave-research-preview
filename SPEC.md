@@ -1057,7 +1057,16 @@ void stats_counter_free(stats_counter *c);
 | `box[t]` | As a result: an opaque pointer that Wave owns, with a generated `_free` function. As a `move` parameter: Wave takes it back |
 | `t` or `mut t`, for a type returned in a `box` | The same opaque pointer, lent for the call. The function cannot free it. `mut box[t]` is not allowed |
 
-Nothing else may appear in an exported signature: no generics, closures, `str`, linear values or returned references. Text arrives as `slice[u8]` and is checked by the function.
+Nothing else may appear in an exported signature: no generics, closures, `str`, linear values or returned references. Text arrives as `slice[u8]` and is checked by the function. `E0804` names what C has no way to say, among it:
+
+- An `extern struct` as a result. The export takes a `mut` one and fills it in.
+- `cstr` and `cptr`, since nothing says how long what they point to lives.
+- A `box` of what needs none: a number, an `extern struct` or an error without data. Nor of a type with type parameters.
+- More than one error type, or one whose variants carry data.
+
+In a program of several files the library exports what the root does. A `pub extern fn` of any other file is an ordinary public function, though its signature follows the same rules. The types in an exported signature may come from any file, and have the name of its module in front in C as in Wave: a `box[shapes.square]` of the library `stats` is a `stats_shapes_square *`. A struct from another file, and what is in it, has only `pub` fields, since C sets them all and no invariant could be kept.
+
+A null pointer where a struct, an object or the place of the result should be traps, and so does a clause of the export that is false. Each of these traps names the export.
 
 - **Cost.** The call is an ordinary C call. The task context that Wave functions normally receive is a small value on the export's own stack, so two C threads never share one. An export that does not use it pays nothing.
 - **No setup.** The library has no start function and installs no signal handlers. The allocator and the hash seed start on first use.
@@ -1068,7 +1077,7 @@ Nothing else may appear in an exported signature: no generics, closures, `str`, 
 - **Traps** end the whole process after calling an optional hook with the record. The header marks each function that may trap. To survive a trap, the export runs the work in an isolate and returns an error code, which costs a copy of the data.
 - **The caller's duties.** C must pass valid pointers, must not overlap a `mut` argument with another, must not use a freed object, must not touch one object from two threads at once, must not call back into Wave with an object Wave is still using, and must not throw C++ exceptions through Wave. Builds with sanitizers catch many of these, and nothing catches them all.
 
-An `extern fn` without `pub` is the same thing for callbacks: C can call it only if it is passed to C.
+An `extern fn` without `pub` is the same thing for callbacks: C can call it only if it is passed to C. 0.3 refuses it with `E0001`.
 
 ### Backend obligations
 
@@ -1114,7 +1123,7 @@ fn main() needs { alloc, io.term } {
 - An `impl` in the module of its type adds to the namespace of that type. Any other, such as one for `i64`, gives its methods only to the module of the interface and to files that import that module (`E0101`). So no file changes what a call in another one means.
 - The variants of an enum are as public as the enum. Only those of the file's own types and of the language are written alone where nothing tells the type.
 - Imports in a circle are an error, which shows all of it (`E0901`).
-- `main` counts only in the root. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own, and its imports are then looked for from its own folder.
+- `main` counts only in the root, and a library exports only what the root does, see Calling Wave from C. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own, and its imports are then looked for from its own folder.
 - A finding and a trap name the file they are in. `check --fix` and `edit` change every file concerned or none.
 
 | Profile | Standard library |

@@ -1,0 +1,2 @@
+// E0804 a number goes back as the result, not through a `mut`
+pub extern fn next(n: mut i64) needs {} { n += 1 }

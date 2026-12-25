@@ -1,0 +1,6 @@
+// E0804 C has no list of strings
+pub extern fn total(names: slice[string]) -> i64 needs {} {
+    var n = 0
+    for s in names { n += len(s) }
+    n
+}

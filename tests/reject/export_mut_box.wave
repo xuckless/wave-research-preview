@@ -1,0 +1,6 @@
+// E0804 C lends what is in the box, and only `move` ends it
+type counter = struct { total: i64 }
+
+pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0) }
+
+pub extern fn counter_reset(c: mut box[counter]) needs { alloc } { c = box counter(total: 0) }

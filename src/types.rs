@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{Class as Fixer, Diag, Edit, distance};
+use crate::export;
 use crate::source::{Source, apart, short, whole};
 use std::collections::HashMap;
 use std::ffi;
@@ -165,7 +166,7 @@ const SEALED: &[&str] = &["fs.file", "fs.temp_file", "net.conn", "net.reading", 
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
-enum Meets {
+pub enum Meets {
     /// Given to C, to look at or to change.
     Read,
     Mut,
@@ -289,6 +290,8 @@ pub struct World {
     targets: Vec<(Vec<Generic>, Ty)>,
     /// The interfaces that a type's own module implements for it, by the type.
     given: HashMap<String, Vec<String>>,
+    /// What C is given in a `box` by some export of the first file, and lends back.
+    pub objects: Vec<Ty>,
 }
 
 pub fn unit() -> Ty {
@@ -449,6 +452,10 @@ pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
         }
     }
     w.derived(&files, &mut diags);
+    let objects: Vec<_> = files.iter().map(|f| export::objects(&w, f)).collect();
+    // One that is imported may be a library of its own, so its exports have to be right there.
+    diags.extend(files.iter().zip(&objects).flat_map(|(f, objects)| export::check(&w, f, objects)));
+    w.objects = objects.into_iter().next().unwrap_or_default();
     (w, diags)
 }
 
@@ -760,8 +767,8 @@ impl World {
         self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("fs.file"))).collect()))
     }
 
-    /// The rows of `SHARED` for what is in `ty`.
-    fn shared(&self, ty: &Ty) -> Vec<&'static (&'static str, bool, bool)> {
+    /// The names of all types in `ty`, however far inside.
+    pub fn inside(&self, ty: &Ty) -> Vec<String> {
         let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
         while let Some(ty) = todo.pop() {
             let Ty::Named(name, args) = ty else { continue };
@@ -771,7 +778,23 @@ impl World {
                 seen.push(name);
             }
         }
-        SHARED.iter().filter(|s| seen.iter().any(|n| n == s.0)).collect()
+        seen
+    }
+
+    /// The rows of `SHARED` for what is in `ty`.
+    fn shared(&self, ty: &Ty) -> Vec<&'static (&'static str, bool, bool)> {
+        let inside = self.inside(ty);
+        SHARED.iter().filter(|s| inside.iter().any(|n| n == s.0)).collect()
+    }
+
+    /// Whether there may be something in it that its type does not name.
+    pub fn holds_dyn(&self, ty: &Ty) -> bool {
+        self.inside(ty).iter().any(|n| n == "dyn")
+    }
+
+    /// Whether values of it may be inside each other without end, so that what goes through one needs any amount of stack.
+    pub fn nests(&self, ty: &Ty) -> bool {
+        self.inside(ty).iter().any(|n| n == "dyn" || self.parts(n).iter().any(|t| self.inside(t).contains(n)))
     }
 
     pub fn holds_shared(&self, ty: &Ty) -> bool {
@@ -848,7 +871,7 @@ impl World {
     }
 
     /// Whether `ty` has a type in C where it `meets` it.
-    fn in_c(&self, ty: &Ty, meets: Meets) -> bool {
+    pub fn in_c(&self, ty: &Ty, meets: Meets) -> bool {
         let Ty::Named(name, args) = ty else { return *ty == Ty::Never };
         let row = match self.types.get(name) {
             _ if is_number(ty) || name == "bool" => "a number",

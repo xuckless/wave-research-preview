@@ -1,0 +1,4 @@
+// E0804 no export gives C a `counter`, so it could not lend one
+type counter = struct { total: i64 }
+
+pub extern fn counter_total(c: counter) -> i64 needs {} { c.total }

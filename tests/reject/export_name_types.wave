@@ -1,0 +1,8 @@
+// E0805 the number of `level.low` and the type `level_low` would have one name
+type level = copy enum { low, high }
+type level_low = extern struct { n: i64 }
+
+pub extern fn check(l: level_low) -> i64 fails level needs {} {
+    if l.n < 0 { fail low }
+    l.n
+}

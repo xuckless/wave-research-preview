@@ -1,0 +1,4 @@
+// E0804 an `extern struct` is filled in through a `mut` one
+type point = extern struct { x: f64, y: f64 }
+
+pub extern fn origin() -> point needs {} { point(x: 0.0, y: 0.0) }

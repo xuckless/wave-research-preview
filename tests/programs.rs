@@ -154,6 +154,8 @@ const FIRST_ONLY: &[&str] = &[
     "allowed_input_breaks",
     // They compare the text of a type, which has the module in front.
     "generics", "library", "own_names", "shapes", "show_own", "text_in_place",
+    // Only the first file gives C anything, so only there names can clash, or an export reach what is not built yet.
+    "export_name_free", "export_name_trap", "export_name_types", "export_name_variant", "export_await_par", "export_keeps_dyn", "export_keeps_signal", "export_proc",
 ];
 
 /// Whatever is found in a program is found in the same words when another file imports it.
@@ -698,6 +700,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/par_errors", &[], "big 30\nsmall 40\nsmall 40\nbig(78)\n", 0),
     ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
     ("tests/run/modules/modules", &[], "point(x: 3, tag: own)\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),
+    ("tests/run/module_exports/module_exports", &[], "shrinks\n16.0 2.0 25.0\n", 0),
     ("tests/run/module_fields/module_fields", &[], "5 3 15 mine purse(cents: 15, label: mine) 15\nsmall 5\n", 0),
     ("tests/run/module_names/module_names", &[], "point(x: 1) main.point(x: 2) printf.point(x: 3)\n2 40 600\n1 10 100\n2 11 101 1001\ntrue false true\n[main.point(x: 2)] [printf.point(x: 3)]\n2\n", 0),
     ("tests/run/module_methods/module_methods", &[], "5 8 16 100\n", 0),

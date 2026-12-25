@@ -5,7 +5,7 @@
 //! gone from Clang's result cannot happen.
 
 use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
-use crate::check::{impl_types, peel};
+use crate::check::{self, impl_types, peel};
 use crate::defs::{self, Def};
 use crate::emit::{self, Emitted, Root};
 use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, StKind};
@@ -361,6 +361,39 @@ fn returns_to(steps: &[Step], f: &Func) -> bool {
         }
     }
     false
+}
+
+/// What a call of an export may come to.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Uses {
+    /// A check that may fail, memory that may run out, or a value that nests too deep for the stack.
+    Traps,
+    /// Calls without a known end, among them those of C, which may call an export again.
+    Stack,
+    /// The runtime of tasks.
+    Tasks,
+    /// Several threads that have tasks.
+    AwaitPar,
+    Children,
+}
+
+/// What a call of `f` may use. Where it goes through a value, that may be anything in the program.
+pub fn uses(w: &World, p: &Program, f: &Func) -> Vec<Uses> {
+    let steps = reached(w, p, f);
+    // C says of itself what it is. It may come back through an export, which counts its calls anew, but has less stack.
+    let hidden = steps.iter().any(|s| s.f.sig.kind != FnKind::C && !s.unknown.is_empty());
+    let fns: Vec<&Func> = if hidden { p.fns.iter().collect() } else { steps.iter().map(|s| s.f).collect() };
+    let calls = |f: &Func, is: &dyn Fn(&Ex) -> bool| f.body.exprs().into_iter().any(is);
+    let child = |e: &Ex| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == "proc");
+    let traps = steps.iter().any(|s| !s.unknown.is_empty() || s.uses.iter().any(|u| u.0 == "alloc")) || fns.iter().any(|f| !sites(w, p, f).is_empty() || f.locals.iter().map(|l| &l.ty).chain([&f.sig.ret]).any(|ty| w.nests(ty)));
+    let found = [
+        (Uses::Traps, traps),
+        (Uses::Stack, hidden || steps.iter().any(|s| s.f.sig.kind == FnKind::C || returns_to(&steps, s.f))),
+        (Uses::Tasks, fns.iter().any(|f| check::on_tasks(w, &f.locals, &f.body) || p.tasks && calls(f, &check::goes_out))),
+        (Uses::AwaitPar, fns.iter().any(|f| f.body.statements().iter().any(|s| matches!(s.kind, StKind::AwaitPar { .. })))),
+        (Uses::Children, fns.iter().any(|f| calls(f, &child))),
+    ];
+    found.into_iter().filter(|u| u.1).map(|u| u.0).collect()
 }
 
 fn function<'a>(p: &'a Program, module: &str, name: &str) -> Option<&'a Func> {

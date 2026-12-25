@@ -1,0 +1,5 @@
+type counter = struct { total: i64 }
+
+pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0) }
+
+pub extern fn counter_end(c: move box[counter]) -> i64 needs {} { c.total }

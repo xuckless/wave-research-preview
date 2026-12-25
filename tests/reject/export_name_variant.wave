@@ -1,0 +1,7 @@
+// E0805 the number of `level.low` has that name
+type level = copy enum { low, high }
+
+pub extern fn level_low(n: i64) -> i64 fails level needs {} {
+    if n < 0 { fail low }
+    n
+}

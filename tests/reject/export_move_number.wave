@@ -1,0 +1,2 @@
+// E0804 C keeps its own copy of a number, so there is nothing to `move`
+pub extern fn twice(n: move i64) -> i64 needs {} { 2 * n }

@@ -1,0 +1,6 @@
+// E0805 `shapes.square` is `NAME_shapes_square` in C, and so is the type of the first file
+import shapes
+
+type shapes_square = extern struct { a: f64 }
+
+pub extern fn both(s: shapes.square, t: shapes_square) -> f64 needs {} { s.side + t.a }

@@ -1,0 +1,7 @@
+// E0804 the variant holds a number of its own, which C would not get
+type bad = copy enum { at(i64) }
+
+pub extern fn checked(n: i64) -> i64 fails bad needs {} {
+    if n < 0 { fail at(n) }
+    n
+}

@@ -1,0 +1,9 @@
+// E0001 a child of the library would meet the signals of the program around it
+import proc
+
+pub extern fn run() -> i64 needs { alloc, io.proc, suspend } {
+    match catch await proc.run(proc.command("true", [])) {
+        ok(_) => 0,
+        err(_) => 1,
+    }
+}

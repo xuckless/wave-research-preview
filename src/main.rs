@@ -9,6 +9,7 @@ mod driver;
 mod edit;
 mod emit;
 mod explain;
+mod export;
 mod facts;
 mod flow;
 mod format;
@@ -466,12 +467,14 @@ fn check(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag>), 
     // A body with a type error hides its own later checks, and nobody else's.
     program.fns.retain(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| (t.1.start..t.1.end).contains(&d.at.start)));
+    diags.extend(export::clashes(&world, &program, export::ANY));
     diags.extend(flow::check(&world, &program));
     diags.extend(source.parts.iter().flat_map(|p| scope::unused(&source, p)));
     diags.sort_by_key(|d| d.at.start);
     if diags.iter().any(Diag::refuses) {
         return Err(refused(Stage::Bodies)(diags));
     }
+    unbuilt.extend(export::unbuilt(&world, &program));
     unbuilt.sort_by_key(|d| d.at.start);
     // One of them is enough to say why it does not run.
     if let Some(first) = unbuilt.into_iter().next() {

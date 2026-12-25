@@ -1,0 +1,2 @@
+// E0805 every library has a function of that name, which tells it of a trap
+pub extern fn on_trap(n: i64) -> i64 needs {} { n }

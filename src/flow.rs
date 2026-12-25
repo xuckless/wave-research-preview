@@ -878,7 +878,7 @@ impl<'a> Walk<'a> {
         match callee {
             Callee::Fn(_, _, sig) | Callee::Method(_, _, sig) => {
                 // The body of an `access fn` or `iter fn` is still running, with all its arguments, each in its own mode.
-                if sig.kind != FnKind::Plain {
+                if !matches!(sig.kind, FnKind::Plain | FnKind::Extern) {
                     return roots.concat();
                 }
                 // A plain call is over: what is left is its result, which holds in the result's own mode.

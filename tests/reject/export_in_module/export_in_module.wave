@@ -1,0 +1,5 @@
+// E0804 what an imported file exports is checked, though only the first file's is given to C
+import shapes
+import term
+
+fn main() needs { io.term } { term.print("{shapes.size("four")}") }

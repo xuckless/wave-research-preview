@@ -1,0 +1,3 @@
+import sea.shapes
+
+pub type boat = extern struct { pub a: f64, pub hull: shapes.size }

@@ -1,0 +1,1 @@
+pub extern fn size(name: str) -> i64 needs {} { len(name) }

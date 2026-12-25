@@ -1,0 +1,5 @@
+// E0805 one is of `geo.shapes` and one of `sea.shapes`, and both are `NAME_shapes_size` in C
+import geo.shapes
+import boats
+
+pub extern fn both(s: shapes.size, b: boats.boat) -> f64 needs {} { s.a + b.a }

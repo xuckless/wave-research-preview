@@ -1,0 +1,8 @@
+// E0001 the threads of an `await par for` serve one caller, and a library may have several
+import clock
+
+fn wait_all(n: i64) needs { alloc, io.clock, par, suspend } {
+    await par for _ in 0..n { await clock.sleep(ms(1)) }
+}
+
+pub extern fn rest(n: i64) needs { alloc, io.clock, par, suspend } { await wait_all(n) }

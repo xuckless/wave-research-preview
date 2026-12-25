@@ -1,0 +1,4 @@
+// E0804 C could forget what has to be used up
+import fs
+
+pub extern fn done(f: move fs.file) needs { io.fs.read } { fs.close(move f) }

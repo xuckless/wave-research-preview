@@ -1,0 +1,20 @@
+// E0001 in a program with tasks a `dyn` may hold the end of a channel
+import signal
+
+interface shape {
+    fn area(x: self) -> i64 needs {}
+}
+
+type square = struct { side: i64 }
+
+impl shape for square {
+    fn area(x: square) -> i64 needs {} { x.side * x.side }
+}
+
+type drawing = struct { first: dyn[shape] }
+
+pub extern fn drawing_new(side: i64) -> box[drawing] needs { alloc } {
+    let ready = signal.new()
+    signal.notify(ready)
+    box drawing(first: dyn[shape](square(side: side)))
+}

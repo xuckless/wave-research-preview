@@ -1,0 +1,2 @@
+// E0804 a `string` belongs to Wave, and C could not make one
+pub extern fn length(s: move string) -> i64 needs {} { len(s) }

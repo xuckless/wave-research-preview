@@ -1,0 +1,7 @@
+// E0804 C has no `option`
+pub extern fn or_zero(n: option[i64]) -> i64 needs {} {
+    match n {
+        some(x) => x,
+        none => 0,
+    }
+}

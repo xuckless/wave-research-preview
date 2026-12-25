@@ -1,0 +1,2 @@
+// E0804 a closure needs what is around it, which C has no place for
+pub extern fn twice(n: i64, f: fn(i64) -> i64 needs {}) -> i64 needs {} { f(f(n)) }

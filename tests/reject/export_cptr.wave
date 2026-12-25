@@ -1,0 +1,9 @@
+// E0804 what C points to belongs in an `extern "c"`
+type db = extern struct {}
+
+pub extern fn known(d: option[cptr[db]]) -> bool needs {} {
+    match d {
+        some(_) => true,
+        none => false,
+    }
+}

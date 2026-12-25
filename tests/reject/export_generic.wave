@@ -1,0 +1,2 @@
+// E0804 C could not say what `t` is
+pub extern fn count[t](v: slice[i64], n: i64) -> i64 needs {} { len(v) + n }

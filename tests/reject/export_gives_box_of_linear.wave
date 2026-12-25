@@ -1,0 +1,4 @@
+// E0804 the function that C frees it with could not use it up
+type ticket = linear struct { number: i64 }
+
+pub extern fn draw(n: i64) -> box[ticket] needs { alloc } { box ticket(number: n) }

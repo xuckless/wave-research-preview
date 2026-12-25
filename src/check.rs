@@ -484,7 +484,7 @@ fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
 }
 
 /// Whether `e` calls what blocks a thread, so that another one or the driver does it.
-fn goes_out(e: &Ex) -> bool {
+pub fn goes_out(e: &Ex) -> bool {
     match &e.kind {
         ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend"),
         _ => false,
@@ -492,13 +492,17 @@ fn goes_out(e: &Ex) -> bool {
 }
 
 fn has_tasks(w: &World, p: &Program) -> bool {
-    let mut locals = p.fns.iter().map(|f| &f.locals).chain(p.tests.iter().map(|t| &t.2)).flatten();
+    p.fns.iter().map(|f| (&f.locals, &f.body)).chain(p.tests.iter().map(|t| (&t.2, &t.3))).any(|(locals, body)| on_tasks(w, locals, body))
+}
+
+/// Whether this body needs the runtime of tasks by itself.
+pub fn on_tasks(w: &World, locals: &[Local], body: &hir::Block) -> bool {
     let starts = |e: &Ex| match &e.kind {
         ExKind::Nursery { .. } => true,
         ExKind::Call { callee: Callee::Fn(module, ..), .. } => ON_TASKS.contains(&module.as_str()),
         _ => false,
     };
-    locals.any(|l| w.on_tasks(&l.ty)) || bodies(p).any(|b| b.exprs().into_iter().any(starts))
+    locals.iter().any(|l| w.on_tasks(&l.ty)) || body.exprs().into_iter().any(starts)
 }
 
 /// The start of the plain `requires` or `ensures` around `at`.

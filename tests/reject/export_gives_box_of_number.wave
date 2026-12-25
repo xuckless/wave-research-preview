@@ -1,0 +1,2 @@
+// E0804 a number needs no box
+pub extern fn boxed(n: i64) -> box[i64] needs { alloc } { box n }

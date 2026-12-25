@@ -229,6 +229,10 @@ pub const ENTRIES: &[Entry] = entries! {
         "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be: `len(p)` alone is at least something C is told, or a number above zero. It says so in every case, so not under `or`, `not` or `if`.";
     "E0803", "reject/c_without_ffi", "explain/E0803",
         "An `extern \"c\"` says only what C can keep to: it needs `ffi`, and has no type parameters, `fails`, `from` or `changes`.";
+    "E0804", "reject/export_str", "explain/E0804",
+        "A `pub extern fn` says only what C can say: numbers, a `slice` of them, an `extern struct`, one `copy enum` to fail with whose variants hold nothing, and a `box` of a type of the program. A struct of another file has only `pub` fields, since C sets them all. What C got in a `box` it lends as `t` or `mut t`, and gives back as `move box[t]`.";
+    "E0805", "reject/export_name_free", "explain/E0805",
+        "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `ok` and a `_free` for each type that C gets in a `box`.";
     "E0901", "reject/module_circle" "module_circle" "land" "geo/units", "explain/E0901" "E0901" "land" "units",
         "Files do not import each other in a circle. What both need goes into a third.";
     "E0902", "reject/module_same_last_part" "module_same_last_part" "geo/units" "sea/units", "explain/E0902" "E0902" "geo/land" "geo/sea",

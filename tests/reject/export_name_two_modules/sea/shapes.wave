@@ -1,0 +1,1 @@
+pub type size = extern struct { pub a: f64 }

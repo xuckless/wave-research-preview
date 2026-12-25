@@ -1,0 +1,1 @@
+pub type square = extern struct { pub side: f64 }

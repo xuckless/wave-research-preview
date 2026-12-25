@@ -1,0 +1,4 @@
+// E0804 C would set a field that only the other file may
+import shapes
+
+pub extern fn area(s: shapes.square) -> f64 needs {} { shapes.size(s.spot) }

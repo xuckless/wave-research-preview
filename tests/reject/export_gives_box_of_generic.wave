@@ -1,0 +1,4 @@
+// E0804 C has one name for a type, and `pair[i64]` would share it with every other `pair`
+type pair[t] = struct { a: t, b: t }
+
+pub extern fn both(n: i64) -> box[pair[i64]] needs { alloc } { box pair(a: n, b: n) }

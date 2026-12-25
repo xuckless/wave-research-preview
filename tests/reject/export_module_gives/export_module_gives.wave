@@ -1,0 +1,4 @@
+// E0804 only an export of the first file could have given C a `shapes.square`
+import shapes
+
+pub extern fn area(s: shapes.square) -> f64 needs {} { shapes.size(s) }

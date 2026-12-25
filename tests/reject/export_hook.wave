@@ -1,0 +1,2 @@
+// E0001 `else` says what a `hook` answers when it is busy, and those come later
+pub extern fn wrote(n: i64) -> i64 needs {} else 0 { n }

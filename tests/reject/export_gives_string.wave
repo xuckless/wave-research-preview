@@ -1,0 +1,2 @@
+// E0804 a `string` is not a result that C could free
+pub extern fn name() -> string needs { alloc } { copy "wave" }
