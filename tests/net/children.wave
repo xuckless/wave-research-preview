@@ -34,7 +34,8 @@ fn ways_to_run() needs { suspend, io.proc, io.term, alloc } {
     append(mut c.stdin, bytes("given"))
     await say("input", c)
     let much = repeat("0123456789", 100_000)
-    var count = proc.command("wc", ["-c"])
+    // The `wc` of macOS puts a space in front.
+    var count = sh("wc -c | tr -d ' '")
     append(mut count.stdin, bytes(much))
     await say("much input", count)
     var early = sh("exec <&-; sleep 0.1; exit 4")

@@ -149,8 +149,12 @@ PAUSES = {"is_stopped": 10}
 ALONE = {"ways": False, "waits": True, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
 # What must not stay open, besides the first three files: sockets, and pipes to children.
 LEFT = ("IPv4", "IPv6", "PIPE")
-# Whoever starts such a program may ignore how children end, leave a file open, and have a PATH that means any folder.
-CARELESS = ["sh", "-c", "trap '' CHLD; PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
+# Whoever starts such a program may leave a file open and have a PATH that means any folder.
+CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
+# They may ignore how children end as well. Only programs that start some change that, and the search for leaks on Linux has
+# a child of its own whose end it wants to know.
+STARTS = {"children", "quiet", "crowd"}
+IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
 # The most seconds of the processor that it may need. Its children say nothing for four, and whoever asks again and again
 # whether they do needs as many.
 MOST_WORK = {"quiet": 0.7}
@@ -281,7 +285,7 @@ def alone(command, name):
     with open(os.path.join(folder, "here"), "w", opener=lambda *a: os.open(*a, 0o755)) as f:
         f.write("#!/bin/sh\necho here\n")
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    server = Server([*CARELESS, *command], [], cwd=folder)
+    server = Server([*(IGNORES if name in STARTS else []), *CARELESS, *command], [], cwd=folder)
     try:
         said = server.until("over")
         left = [kind for fd, kind in server.open_files() if int(fd) > 2 and kind in LEFT]

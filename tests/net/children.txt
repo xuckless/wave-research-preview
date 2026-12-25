@@ -10,7 +10,7 @@ a folder: denied
 no program: denied
 a zero byte: bad_text
 input: exited(0), out 5, error 0: given|
-much input: exited(0), out 9, error 0: 1000000|
+much input: exited(0), out 8, error 0: 1000000|
 input that nobody wants: exited(4), out 0, error 0: |
 both ways at once: true and 300000
 a folder and variables: exited(0), out 6, error 0: /
