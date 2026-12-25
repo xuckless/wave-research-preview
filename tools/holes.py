@@ -12,8 +12,11 @@ does one more in four, whose tasks say what they do: `turns.py` knows what each 
 
 The last one in four hands functions on in every way there is and says whenever something is done. `signs.py` compares that
 with the signatures. Such a program that lies nowhere must also be accepted.
+
+One program in three of each kind is read again with its declarations in another order, imports included. That may change
+where things are, and which test, example or constant comes first. The errors are the same, and so is all that `main` says.
 """
-import os, random, subprocess, sys, tempfile, time
+import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -521,6 +524,53 @@ def broken(model, path):
             return f"seed {seed}: line {at + 1} is {said[at:at + 1]} and must be {must[0][at:at + 1]}, and it ends with {trap!r} and must with {must[1]!r}"
 
 
+ITEM = re.compile(r"(import|pub|type|const|interface|impl|access|iter|fn|extern|test)\b")
+
+
+def shuffled(source, seed):
+    """The same declarations in another order. Each starts with its word at the start of a line, outside all braces."""
+    parts, deep = [""], 0
+    for line in source.splitlines(keepends=True):
+        if deep == 0 and ITEM.match(line):
+            parts.append("")
+        parts[-1] += line
+        # The braces of a value in a text come in pairs too.
+        deep += line.count("{") - line.count("}")
+    random.Random(seed).shuffle(parts)
+    return "\n".join(parts)
+
+
+def codes_in(text):
+    return [l.split(": ", 1)[1].split()[0] for l in text.split("\n") if ": E" in l]
+
+
+def said(path, model):
+    """What a run says, without the places in the source."""
+    ran = subprocess.run([WAVE, "run", "--seed", "1", path], capture_output=True, text=True, timeout=60)
+    err = re.sub(r"\b\d+:\d+\b", "", ran.stderr.replace(str(path), ""))
+    if isinstance(model, signs.Program):
+        # Constants, examples and tried inputs come before `main`, one declaration after the other.
+        err = err[err.index(f": +{model.main}\n"):]
+    return ran.returncode, ran.stdout, err
+
+
+def ordered(source, path, seed, errors, model):
+    """What another order of the declarations changes, if anything."""
+    other = path.with_name(f"{seed}-shuffled.wave")
+    other.write_text(shuffled(source, seed))
+    out = subprocess.run([WAVE, "check", other], capture_output=True, text=True, timeout=60)
+    codes = codes_in(out.stdout + out.stderr)
+    if sorted(codes) != sorted(errors):
+        return f"{other}: in another order it is refused with {codes}, and not with {errors}"
+    try:
+        if model and not errors and (a := said(path, model)) != (b := said(other, model)):
+            at = len(os.path.commonprefix([str(a), str(b)]))
+            return f"{other}: in another order it says {str(b)[at:at + 300]!r}, and not {str(a)[at:at + 300]!r}"
+    except subprocess.TimeoutExpired:
+        pass  # As in `broken`.
+    other.unlink()
+
+
 def attempt(seed, folder):
     model = {1: turns.Program, 2: signs.Program, 3: tasks.Program}.get(seed % 4, lambda _: None)(seed)
     source = model.text if model else Writer(seed).program()
@@ -529,12 +579,14 @@ def attempt(seed, folder):
     out = subprocess.run([WAVE, "check", path], capture_output=True, text=True, timeout=60)
     text = out.stdout + out.stderr
     hole = "internal error" in text or "panicked" in text or "assertion is false" in text
-    errors = [l.split(": ", 1)[1].split()[0] for l in text.split("\n") if ": E" in l]
+    errors = codes_in(text)
     passed = bool(model) and out.returncode == 0
     if passed and (wrong := broken(model, path)):
         hole, text = True, wrong
     if errors and isinstance(model, signs.Program) and model.honest():
         hole = True
+    if not hole and seed // 4 % 3 == 0 and (wrong := ordered(source, path, seed, errors, model)):
+        hole, text = True, wrong
     if not hole:
         path.unlink()
     return seed, hole, out.returncode == 0, passed, errors, text

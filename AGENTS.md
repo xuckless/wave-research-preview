@@ -16,7 +16,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
-| `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
+| `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. One in three is read again with its declarations in another order, which must change nothing. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
 | `tools/tasks.py`, `tools/turns.py` | Programs with tasks for `holes.py` and `fuzz.py`: one plays through every order, the other knows what each seed must print |
 | `tools/frames.py` | Programs for `fuzz.py` that give functions that wait to each other. A checked build stops when a frame comes from the heap and no signature says `alloc` |
 | `tools/loops.py` | Loops over numbers for `fuzz.py`, which go wrong about where a block of `src/emit/quick.rs` ends |
