@@ -1,0 +1,130 @@
+// Where the value of an `if` or a `match` leaves the function, each arm leaves by itself: what one moves, another drops.
+import term
+
+type shape = enum { round(string), flat(string, string), empty }
+type err = enum { bad } derives eq, show
+type token = linear struct { n: i64 }
+
+fn end(t: move token) -> i64 needs {} {
+    let token(n) = move t
+    n
+}
+
+fn tail(c: bool, s: move string) -> string needs { alloc } { if c { s } else { "not {s}" } }
+
+fn back(c: bool, s: move string) -> string needs { alloc } {
+    var out = move s
+    append(mut out, "!")
+    return if c { out } else { "not {out}" }
+}
+
+// A block may end with one, and an arm may hold the next.
+fn nested(n: i64, a: move string, b: move string) -> string needs { alloc } {
+    match n {
+        0 => a,
+        1 => { if len(b) > 1 { b } else { a } },
+        2 => {
+            let both = "{a}{b}"
+            both
+        },
+        _ => { return if n > 3 { b } else { "none" } },
+    }
+}
+
+fn inner(s: move shape) -> string needs { alloc } {
+    match move s { round(a) => a, flat(a, b) => if len(a) > len(b) { a } else { b }, empty => "" }
+}
+
+fn may_fail(n: i64) -> i64 fails err needs {} { if n < 0 { fail bad } else { n } }
+
+fn in_catch(n: i64, spare: move string) -> string needs { alloc } {
+    let got = may_fail(n) catch e { return if n < 0 - 5 { spare } else { "{e}" } }
+    "{got}"
+}
+
+fn text(n: i64) -> string fails err needs { alloc } { "{try may_fail(n)}" }
+
+// The call gives its own value, and only the block has arms.
+fn of_catch(n: i64, spare: move string) -> string needs { alloc } {
+    text(n) catch _e { if n < 0 - 5 { spare } else { "none" } }
+}
+
+fn use_once(f: move fn(bool) -> string needs { alloc }, c: bool) -> string needs { alloc, f } { f(c) }
+
+fn in_closure(c: bool, s: move string) -> string needs { alloc } {
+    use_once(fn[move s](x: bool) { if x { s } else { "not {s}" } }, c)
+}
+
+access fn first(v: mut vec[string]) -> mut string? from v needs { alloc } {
+    if len(v) == 0 { return none }
+    yield some(mut v[0])
+    append(mut v[0], ".")
+}
+
+// The rest of `first` runs before the function is left.
+fn in_with(c: bool, v: mut vec[string], s: move string) -> string needs { alloc } {
+    with mut x = first(mut v) {
+        append(mut x, "+")
+        if c { s } else { copy x }
+    } else { s }
+}
+
+// What is deferred may look at what the arms leave alone.
+fn deferred(c: bool, log: mut string) -> string needs { alloc } {
+    let name = "d"
+    let out = "out"
+    defer append(mut log, name)
+    if c { out } else { "x" }
+}
+
+fn checked(c: bool, v: move vec[i64], old_len: i64) -> vec[i64] needs { alloc }
+    requires len(v) == old_len and old_len > 0
+    ensures len(result) == if c { old_len } else { 0 }
+{
+    if c { v } else { vec.new[i64]() }
+}
+
+fn longer(a: str, b: str) -> str from a, b needs {} { if len(a) > len(b) { a } else { b } }
+
+// Something linear is still used up in every arm.
+fn used_up(c: bool, a: move token, b: move token) -> token needs {} {
+    if c {
+        _ = end(move b)
+        a
+    } else {
+        _ = end(move a)
+        b
+    }
+}
+
+test "what one arm moves, another drops" {
+    assert tail(true, "a") == "a" and tail(false, "a") == "not a"
+    assert back(true, "a") == "a!" and back(false, "a") == "not a!"
+}
+
+test "arms in arms" {
+    var got = ""
+    for n in 0..5 { append(mut got, "{nested(n, "a", "bb")} {nested(n, "a", "b")} ") }
+    assert got == "a a bb a abb ab none none bb b "
+    assert inner(round("r")) == "r" and inner(flat("ab", "c")) == "ab" and inner(flat("a", "bc")) == "bc" and inner(empty) == ""
+}
+
+test "in a catch, a closure and a with" {
+    assert in_catch(3, "s") == "3" and in_catch(0 - 1, "s") == "bad" and in_catch(0 - 9, "s") == "s"
+    assert of_catch(3, "s") == "3" and of_catch(0 - 1, "s") == "none" and of_catch(0 - 9, "s") == "s"
+    assert in_closure(true, "c") == "c" and in_closure(false, "c") == "not c"
+    var v = vec.new[string]()
+    assert in_with(true, mut v, "s") == "s"
+    push(mut v, "v")
+    assert in_with(true, mut v, "s") == "s" and v[0] == "v+."
+    assert in_with(false, mut v, "s") == "v+.+" and v[0] == "v+.+."
+}
+
+test "what runs when the function is left" {
+    var log = ""
+    assert deferred(true, mut log) == "out" and deferred(false, mut log) == "x" and log == "dd"
+    assert longer("ab", "c") == "ab" and longer("a", "bc") == "bc"
+    assert end(used_up(true, token(n: 1), token(n: 2))) == 1 and end(used_up(false, token(n: 1), token(n: 2))) == 2
+}
+
+fn main() needs { io.term, alloc } { term.print(tail(false, "s")) }

@@ -1,0 +1,7 @@
+// E0402 Each arm leaves by itself, so each has to use up what is linear.
+type token = linear struct { n: i64 }
+fn end(t: move token) -> i64 needs {} {
+    let token(n) = move t
+    n
+}
+fn either(c: bool, a: move token) -> i64 needs {} { if c { end(move a) } else { 2 } }

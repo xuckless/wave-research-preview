@@ -1,0 +1,86 @@
+// Arms that leave the function may wait first, and a task that is cancelled there drops what it has.
+import clock
+import fs
+
+fn chosen(c: bool, s: move string) -> string needs { suspend, io.clock, alloc } {
+    let other = "other"
+    if c {
+        await clock.sleep(ms(1))
+        s
+    } else {
+        await clock.sleep(ms(2))
+        other
+    }
+}
+
+// What stays open is given back, and the other file is closed.
+fn one_of(c: bool, a: move file, b: move file) -> file needs { suspend } {
+    if c {
+        defer await fs.close(move b)
+        a
+    } else {
+        defer await fs.close(move a)
+        b
+    }
+}
+
+fn save(path: str) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes(path))
+    try await fs.persist(move tmp, path)
+}
+
+fn read(c: bool) -> string fails fs_err needs { suspend, io.fs, alloc } {
+    try await save("a")
+    try await save("b")
+    let first = try await fs.open("a")
+    errdefer await fs.close(move first)
+    let second = try await fs.open("b")
+    var f = await one_of(c, move first, move second)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+// Here the arms leave the nursery as well, which waits for its task with what they give already chosen.
+fn from_inside(c: bool, s: move string, log: mut string) -> string needs { suspend, io.clock, alloc } {
+    await nursery n {
+        spawn(n, fn[mut log]() {
+            await clock.sleep(ms(1))
+            append(mut log, "task ")
+        })
+        return if c { s } else { "none" }
+    }
+}
+
+test "out of a nursery" {
+    var log = ""
+    assert await from_inside(true, "s", mut log) == "s" and await from_inside(false, "s", mut log) == "none"
+    assert log == "task task "
+}
+
+test "the arms wait" {
+    var a = ""
+    var b = ""
+    await nursery n {
+        spawn(n, fn[mut a]() { a = await chosen(true, "a") })
+        spawn(n, fn[mut b]() { b = await chosen(false, "b") })
+    }
+    assert a == "a" and b == "other"
+}
+
+test "a task ends in an arm" {
+    var got = "none"
+    await nursery n within ms(1) {
+        spawn(n, fn[mut got]() { got = await chosen(false, "b") })
+    } catch _ { }
+    assert got == "none"
+}
+
+test "files" {
+    let a = await read(true) catch e { "{e}" }
+    let b = await read(false) catch e { "{e}" }
+    assert a == "a" and b == "b"
+}
+
+fn main() needs { suspend, io, par, alloc } { }
