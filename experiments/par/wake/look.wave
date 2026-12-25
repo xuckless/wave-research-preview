@@ -1,0 +1,48 @@
+// Trials of a wake between threads: small messages back and forth, and a relay whose stages do some work.
+import channel
+import clock
+import term
+fn give(tx: sender[i64], x: i64) needs { suspend } { with slot = await reserve(tx) catch _ { return } { put(move slot, x) } }
+fn work(x: i64, n: i64) -> i64 needs {} {
+    var s = x
+    for i in 0..n { s = (s *% 31) ^ i }
+    s
+}
+fn back(rounds: i64, n: i64) needs { par, suspend, alloc } {
+    let channel(a, ra) = channel.new[i64](1)
+    let channel(b, rb) = channel.new[i64](1)
+    await par for i in 0..2 {
+        for r in 0..rounds {
+            if i == 0 {
+                await give(a, work(r, n))
+                _ = await recv(rb)
+            } else {
+                _ = await recv(ra)
+                await give(b, work(r, n))
+            }
+        }
+    }
+}
+fn stages(rounds: i64, n: i64) needs { par, suspend, alloc } {
+    let channel(a, ra) = channel.new[i64](16)
+    let channel(b, rb) = channel.new[i64](16)
+    await par for i in 0..3 {
+        for r in 0..rounds {
+            match i {
+                0 => { await give(a, work(r, n)) },
+                1 => { match await recv(ra) { some(x) => { await give(b, work(x, n)) }, none => { } } },
+                _ => { _ = work(unwrap_or(await recv(rb), 0), n) },
+            }
+        }
+    }
+}
+fn main() needs { par, suspend, alloc, io.clock, io.term } {
+    for n in [0, 1000, 10000] {
+        let t0 = clock.now()
+        await back(20000, n)
+        let t1 = clock.now()
+        await stages(20000, n)
+        let t2 = clock.now()
+        term.print("work {n}: back and forth {(t1 - t0) / 20000} ns a round, stages {(t2 - t1) / 20000} ns an item")
+    }
+}
