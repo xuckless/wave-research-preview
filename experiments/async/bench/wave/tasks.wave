@@ -1,0 +1,81 @@
+// The two tests without io of the table in ../README.md. There is no clock to read yet, so `run.py` takes the time.
+import channel
+import signal
+import term
+
+const total: i64 = 1_000_000
+const at_once: i64 = 10_000
+
+// A task gives nothing back, so each sends its number, and there is room for all of them.
+fn spawned() -> i64 needs { suspend, par, alloc } {
+    let channel(tx, rx) = channel.new[i64](at_once)
+    var sum = 0
+    for round in 0..total / at_once {
+        await nursery n {
+            for k in 0..at_once {
+                let i = round * at_once + k
+                spawn(n, fn[move i]() { assert offer(tx, i) })
+            }
+        }
+        for _ in 0..at_once {
+            match await recv(rx) {
+                some(i) => { sum += i },
+                none => { },
+            }
+        }
+    }
+    sum
+}
+
+// Not in the table: 100,000 tasks that each wait once, 400 at a time, since a task that waits has a thread of its own.
+fn waited() -> i64 needs { suspend, alloc } {
+    let s = signal.new()
+    var sum = 0
+    for _ in 0..250 {
+        await nursery n {
+            for _ in 0..400 {
+                spawn(n, fn() {
+                    await wait(s)
+                    notify(s)
+                })
+            }
+            spawn(n, fn() { notify(s) })
+        }
+        sum += 400
+    }
+    sum
+}
+
+fn sent() -> i64 fails closed needs { suspend, par, alloc } {
+    let channel(tx, rx) = channel.new[i64](128)
+    var sum = 0
+    try await nursery n {
+        spawn(n, fn[mut sum, move rx]() {
+            while true {
+                match await recv(rx) {
+                    some(i) => { sum += i },
+                    none => { break },
+                }
+            }
+        })
+        spawn(n, fn[move tx]() {
+            for i in 0..total {
+                with slot = try await reserve(tx) { put(move slot, i) }
+            }
+        })
+    }
+    sum
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.term, alloc } {
+    let mode = if len(args) == 3 { copy args[1] } else { "" }
+    if mode == "spawn" {
+        term.print("{await spawned()}")
+    } else if mode == "channel" {
+        term.print("{await sent() catch _ { 0 }}")
+    } else if mode == "wait" {
+        term.print("{await waited()}")
+    } else {
+        term.print("usage: tasks spawn|channel|wait one")
+    }
+}

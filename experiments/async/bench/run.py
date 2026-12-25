@@ -2,7 +2,7 @@
 """Measures the rivals of Wave's tasks: TCP echo, a small HTTP server, and tasks without io. Each number is the median
 of several runs, taken in turn so that a slow spell of the computer falls on all of them. macOS only. See README.md.
 
-    python3 experiments/async/bench/run.py [--full] [--wave BINARY] > experiments/async/bench/run.out
+    python3 experiments/async/bench/run.py [--full] [--tasks] [--wave BINARY] > experiments/async/bench/run.out
 """
 import argparse, json, os, platform, re, resource, select, shutil, signal, statistics, subprocess, sys, time
 from pathlib import Path
@@ -23,6 +23,7 @@ BINARIES = {"load": BUILD / "load", "c": BUILD / "server-c", "go": BUILD / "serv
 SERVERS = [("c", "one"), ("go", "one"), ("tokio", "one"), ("wave", "one"), ("c", "all"), ("go", "all"), ("tokio", "all")]
 TASKS = [("spawn", "spawn and join 1,000,000 tasks, 10,000 at a time"),
          ("channel", "1,000,000 numbers through a channel of 128, from one task to another")]
+WITH_TASKS = ("go", "tokio", "wave")
 TASK_SUM = 1_000_000 * 999_999 // 2
 FORMS = {  # runs, warm up ms, measured ms, connections, sizes in bytes
     False: (3, 50, 150, [1, 64, 256], [64, 4096, 65536]),
@@ -91,25 +92,30 @@ def exchange(binary, serve, setting, load, size, connections, threads, warm, mea
 
 
 def task(binary, mode):
+    started = time.monotonic()
     process = subprocess.Popen([binary, mode, "one"], stdout=subprocess.PIPE, text=True)
     usage = None
     try:
-        seconds, total = line(process).split()
+        # Wave has no clock yet and says the sum alone: its time is that of the whole process, start and all.
+        *seconds, total = line(process).split()
+        seconds = seconds or [time.monotonic() - started]
         _, status, usage = os.wait4(process.pid, 0)
         process.returncode = status
         if status or int(total) != TASK_SUM:
             raise RuntimeError(f"wrong sum {total}")
-        return {"ns": float(seconds) * 1e3, "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1e3, "peak_mib": usage.ru_maxrss / 2**20}
+        return {"ns": float(seconds[0]) * 1e3, "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1e3, "peak_mib": usage.ru_maxrss / 2**20}
     finally:
         if usage is None and process.returncode is None:
             stop(process)
 
 
-def build(wave):
+def build(wave, wanted):
     """The programs that can be run, and prints why the others cannot."""
     BUILD.mkdir(exist_ok=True)
     ready = {}
     for name, tool, command, folder, _ in PROGRAMS:
+        if name not in wanted:
+            continue
         if not shutil.which(tool):
             print(f"{name}: skipped, {tool} is not installed")
             continue
@@ -173,6 +179,7 @@ def spread(results, key):
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--full", action="store_true", help="more runs, longer windows, and 1,000 connections")
+    options.add_argument("--tasks", action="store_true", help="only the two tests without io, which leave the network alone")
     options.add_argument("--wave", metavar="BINARY", help="Wave's program, run as the others are")
     options = options.parse_args()
     runs, warm, window, connections, sizes = FORMS[options.full]
@@ -183,12 +190,12 @@ def main():
         resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard) if hard != resource.RLIM_INFINITY else 4096, hard))
 
     started, before = time.monotonic(), os.getloadavg()
-    print(f"{'full' if options.full else 'quick'} form: median of {runs} runs, {window} ms measured after {warm} ms of warm up")
+    print(f"{'full' if options.full else 'quick'} form: median of {runs} runs" + ("" if options.tasks else f", {window} ms measured after {warm} ms of warm up"))
     print(f"load before: {before[0]:.1f} {before[1]:.1f} {before[2]:.1f}")
     if before[0] > os.cpu_count() / 4:
         print("MEASURED ON A BUSY COMPUTER. A trial only: repeat on an idle one before quoting any number.")
     describe()
-    ready = build(options.wave)
+    ready = build(options.wave, WITH_TASKS if options.tasks else BINARIES)
     servers = [(name, setting) for name, setting in SERVERS if name in ready]
     failed, retries = [], 0
 
@@ -249,7 +256,7 @@ def main():
 
     for mode, what in TASKS:
         print(f"\n{what}, one core")
-        names = [name for name in ("go", "tokio", "wave") if name in ready]
+        names = [name for name in WITH_TASKS if name in ready]
         results = measure(names, runs, lambda name: task(ready[name], mode))
         rows = []
         for name in names:

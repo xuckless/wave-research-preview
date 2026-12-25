@@ -1,12 +1,13 @@
 # The rivals of Wave's tasks
 
-Wave's servers do not exist yet. This folder holds what they will be measured against, the load generator and the
-harness.
+Wave's servers do not exist yet; its two tests without io do, in `wave/`. This folder holds what they are measured
+against, the load generator and the harness.
 
 ```sh
 python3 experiments/async/bench/run.py > experiments/async/bench/run.out          # a few minutes
 python3 experiments/async/bench/run.py --full                                     # about half an hour, 1,000 connections too
 python3 experiments/async/bench/run.py --wave BINARY                              # adds Wave's rows
+python3 experiments/async/bench/run.py --tasks --full --wave BINARY               # only the tests without io, 20 seconds
 ```
 
 It needs macOS, Clang, Python 3, and for their rows Go and Cargo. A rival whose tool is missing is skipped. The
@@ -71,6 +72,24 @@ listener at the same time, so it is not one server's fault. The generator theref
 apart, sends one small exchange on each, and tries again if no answer comes. All of this is before the warm up.
 `run.out` counts the retries. No system setting is changed.
 
+## Wave's tasks so far
+
+```sh
+wave build experiments/async/bench/wave/tasks.wave -o BINARY
+```
+
+`wave/tasks.out` holds a run of the tests without io, on a computer that others used as well. Each task still has a
+thread of its own as soon as it waits, and only one of them runs at any time. Read the rows with that in mind:
+
+- **`spawn` flatters Wave.** Its tasks never wait, so one thread runs them all, one after the other, and none is ever
+  switched. A task gives nothing back in Wave, so each sends its number through a channel that has room for it.
+- **What a wait costs is not in the table.** `BINARY wait one` starts 100,000 tasks, 400 at a time, that each wait once.
+  It took 1.0 s, so 10 us for a task, with 16 MiB at the peak. 10,000 waiting tasks at a time would take as many
+  threads, which was not tried.
+- **`channel`** switches threads only when the channel is full or empty, so 128 numbers share the cost of a switch.
+- **The time is that of the whole process.** Wave has no clock to read yet, so `run.py` measures from the start of the
+  program to its answer, where Go and Tokio time only the work.
+
 ## Adding Wave
 
 `--wave BINARY` adds the rows. The binary is run as the Go and Rust ones are:
@@ -79,8 +98,8 @@ apart, sends one small exchange on each, and tries again if no answer comes. All
 |---|---|
 | `BINARY echo one` | listen on a free port of `127.0.0.1`, print the port and a newline, flush, and echo until stopped |
 | `BINARY http one` | the same, and answer every request with `200`, `Content-Length: 13` and `Hello, World!`, keeping the connection |
-| `BINARY spawn one` | spawn and join 1,000,000 tasks, at most 10,000 at a time, task `i` returning `i`; print seconds and the sum |
-| `BINARY channel one` | send 0 to 999,999 through a channel of 128 from one task to another; print seconds and the sum |
+| `BINARY spawn one` | spawn and join 1,000,000 tasks, at most 10,000 at a time, task `i` returning `i`; print seconds and the sum, or the sum alone |
+| `BINARY channel one` | send 0 to 999,999 through a channel of 128 from one task to another; print the same |
 
 It should read 16 KiB at a time and set `TCP_NODELAY`, or say here that it does not. A mode that the binary does not
 have shows as failed.
