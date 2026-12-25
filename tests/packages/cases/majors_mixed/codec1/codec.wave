@@ -1,0 +1,7 @@
+import table
+
+pub type codec = struct { pub n: i64 }
+pub type wide = struct { pub n: i64 }
+
+pub fn made() -> codec needs {} { codec(n: table.size()) }
+pub fn told(c: codec) -> i64 needs {} { c.n }

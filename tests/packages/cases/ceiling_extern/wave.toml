@@ -1,0 +1,6 @@
+# E0550 only a package that may use `ffi` declares C
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = []

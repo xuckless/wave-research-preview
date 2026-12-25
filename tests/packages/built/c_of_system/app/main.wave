@@ -1,0 +1,5 @@
+import one
+import three
+import term
+
+fn main() needs { alloc, ffi, io.term } { term.print("{one.one_of(1.5)} {three.three_of(3.5)}") }

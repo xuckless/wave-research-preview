@@ -1,0 +1,9 @@
+# E0110 an error in a dependency is told, and nothing is changed there
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+say = { path = "../say", version = "1.0", needs = [] }

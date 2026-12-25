@@ -1,0 +1,8 @@
+[package]
+name = "one"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+
+[deps]
+two = { path = "../two", version = "1", needs = [] }

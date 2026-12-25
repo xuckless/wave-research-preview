@@ -23,6 +23,9 @@ macro_rules! files {
     ($only:literal toml) => {
         &[($only, include_str!(concat!("../tests/", $only, ".toml")))]
     };
+    ($folder:literal toml $($file:literal)+) => {
+        &[("wave.toml", include_str!(concat!("../tests/", $folder, "/wave.toml"))), $(($file, include_str!(concat!("../tests/", $folder, "/", $file, ".wave")))),+]
+    };
     ($folder:literal $($file:literal)+) => {
         &[$(($file, include_str!(concat!("../tests/", $folder, "/", $file, ".wave")))),+]
     };
@@ -31,12 +34,12 @@ macro_rules! files {
 /// Code, a file under `tests/` that shows it, one that is fine, and the rule. Most show a program; one of several files is
 /// its folder and their names.
 macro_rules! entries {
-    ($($code:literal, $($refused:literal)+ $($what:ident)?, $($accepted:literal)+ $($other:ident)?, $rule:literal;)*) => {
+    ($($code:literal, $($refused:literal)+ $($what:ident $($more:literal)*)?, $($accepted:literal)+ $($other:ident $($rest:literal)*)?, $rule:literal;)*) => {
         &[$(Entry {
             code: $code,
             rule: $rule,
-            refused: files!($($refused)+ $($what)?),
-            accepted: files!($($accepted)+ $($other)?),
+            refused: files!($($refused)+ $($what $($more)*)?),
+            accepted: files!($($accepted)+ $($other $($rest)*)?),
         }),*]
     };
 }
@@ -102,6 +105,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "Only what is `pub` can be used from another file: types, functions, constants, interfaces, and each field by itself. Whoever builds a struct or takes it apart needs all of its fields. Write `pub` in front of it there, or call a function that does it.";
     "E0128", "reject/impl_of_neither" "impl_of_neither" "shapes" "units", "explain/E0128" "E0128" "shapes",
         "An interface is implemented once for a type, in the file of the type or of the interface. Anywhere else, another file could do it too.";
+    "E0129", "packages/cases/shows_hidden" toml "say" "inner", "explain/E0129" toml "say" "words",
+        "What a public signature of a package names comes from a module that others can import too: the front, or one that `public` lists. Otherwise they get values of a type that they cannot name.";
     "E0190", "reject/hole", "explain/E0190",
         "A `?` stands for code that is not written yet. The message says what type goes there and which names fit.";
     "E0201", "reject/view_in_field", "explain/E0201",
@@ -170,6 +175,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "A function declares every effect of its body in `needs`. Adding one to a public function is for the owner of the program to decide.";
     "E0503", "reject/effect_not_allowed", "explain/E0503",
         "A function passed as an argument may do what the parameter's type allows, and may pause only where `needs` says `await f`. A call that pauses takes its frame from the heap when tasks may call the function at the same time, or when it comes as a `fnptr` from a variable; its type then says `alloc`. An `impl` may do less than its interface says, and never more.";
+    "E0550", "packages/cases/ceiling_own" toml "main" "load", "explain/E0550" toml "main",
+        "No function of a package needs more than `needs` in its `wave.toml` allows, and only the owner raises that. A dependency has two ceilings, its own and what `[deps]` of whoever uses it allows, and the smaller one holds, also for all that it brings along.";
     "E0601", "reject/clause_empty", "explain/E0601",
         "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing, and neither does a part that is true for every value of its types, such as `len(x) >= 0`.";
     "E0602", "reject/clause_loops", "explain/E0602",
@@ -237,7 +244,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0805", "reject/export_name_free", "explain/E0805",
         "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `ok` and a `_free` for each type that C gets in a `box`.";
     "E0810", "settings/source_leaves" toml, "explain/E0810" toml,
-        "In `wave.toml` stands `[c]` with the C library that a program calls: its `library`, its `headers`, and either its `sources` or `system = true`. Every path stays below the folder of the file. A word that has no meaning there is an error, and so is C that would run before `main`.";
+        "`wave.toml` says of a package its `name`, `version`, `toolchain` and `needs`, and may list what is `public` and what is `withdrawn`. Under `[deps]` stands for each package that it uses where it is, the lowest `version` that will do, and what it `needs` at most. `[c]` has the C library that is called: its `library`, its `headers`, and either its `sources` or `system = true`; those paths stay below the folder of the file, and none of that C runs before `main`. A word without a meaning is an error.";
     "E0811", "headers/number_kind", "explain/E0811",
         "A build compares each `extern \"c\"`, each `extern struct` and each constant of a `c_` type with the headers of C, which are those that `wave.toml` lists and those of C and POSIX. Numbers are alike in kind, size and sign, a read parameter is `const` in C and a `mut` one is not, and a struct has the name, the fields and the layout that it has there. What C gives back is declared even if nobody needs it.";
     "E0812", "headers/name_missing", "explain/E0812",

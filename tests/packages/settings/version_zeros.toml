@@ -1,0 +1,6 @@
+# E0810 one version has one spelling
+[package]
+name = "kit"
+version = "1.04.0"
+toolchain = "0.3"
+needs = []

@@ -4,6 +4,8 @@
 mod json;
 #[path = "c/mod.rs"]
 mod c;
+#[path = "packages/mod.rs"]
+mod packages;
 
 use json::{Json, list, map, text};
 use std::io::Write;
@@ -649,7 +651,7 @@ fn first_words(dir: &str) -> Vec<String> {
 /// An error code nobody can trigger is either untested or dead.
 #[test]
 fn every_code_has_a_bad_program() {
-    let tested = [first_words("tests/reject"), c::codes()].concat();
+    let tested = [first_words("tests/reject"), c::codes(), packages::codes()].concat();
     report(codes().into_iter().filter(|c| !tested.contains(c)).map(|c| format!("{c} has no program in tests/reject")).collect());
 }
 
@@ -658,10 +660,10 @@ fn every_code_has_a_bad_program() {
 fn every_code_is_explained() {
     let remarks = first_words("tests/remark").into_iter().filter(|w| w != "nothing");
     let options = OPTIONS.iter().flat_map(|o| o.3).map(|w| w.to_string());
-    let accepted: Vec<PathBuf> = programs("tests/explain").into_iter().chain(c::listed("tests/explain", "toml")).collect();
+    let accepted: Vec<PathBuf> = programs("tests/explain").into_iter().chain(c::listed("tests/explain", "toml")).chain(packages::explained()).collect();
     let wrong = codes().into_iter().chain(remarks).chain(options).filter_map(|c| {
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", &c]));
-        let shown = !c.starts_with('E') || ["//", "#"].iter().any(|mark| text.contains(&format!("\n{mark} {c} "))) && accepted.iter().find(|p| p.file_stem().unwrap() == &*c).is_some_and(|p| files(p).iter().all(|f| text.contains(&std::fs::read_to_string(f).unwrap())));
+        let shown = !c.starts_with('E') || ["//", "#"].iter().any(|mark| text.contains(&format!("\n{mark} {c} "))) && accepted.iter().find(|p| p.file_stem().unwrap() == &*c || p.ends_with(format!("{c}/wave.toml"))).is_some_and(|p| files(p).iter().all(|f| text.contains(&std::fs::read_to_string(f).unwrap())));
         (!ok || !shown).then(|| format!("{c}: {text}"))
     });
     report(wrong.collect());

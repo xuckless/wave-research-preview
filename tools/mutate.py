@@ -10,9 +10,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs"]
+FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs", "package.rs", "project.rs", "ceiling.rs"]
 # What is wrong here shows with one of these, and with nothing else.
-BUILT = {"settings.rs": "settings", "native.rs": "settings", "headers.rs": "checked headers settings libraries"}
+BUILT = {"settings.rs": "settings packages", "native.rs": "settings", "headers.rs": "checked headers settings libraries",
+         "source.rs": "checked packages", "package.rs": "packages", "project.rs": "packages", "ceiling.rs": "packages"}
 REPORTERS = "say|bad|leak|outlives|ask|count|put"
 # Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
@@ -85,6 +86,22 @@ def beside(toml):
     return folder / "main.wave"
 
 
+def packages():
+    """Each folder of tests/packages with `check` or `build`, and its `wave.toml` alone among other packages, as in its mod.rs."""
+    here = ROOT / "tests" / "packages"
+    app = lambda p: p / "app" if (p / "app").is_dir() else p
+    found = [(["check"], app(p)) for p in sorted((here / "cases").iterdir())]
+    found += [(["build", "-o", COPY / "package"], app(p)) for p in sorted((here / "built").iterdir())]
+    for toml in sorted((here / "settings").glob("*.toml")):
+        folder = COPY / "packages" / toml.stem
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.copytree(here / "settings" / "around", folder)
+        shutil.copy(toml, folder / "folder" / "wave.toml")
+        found.append((["check"], folder / "folder"))
+    first = lambda p: (p / "wave.toml").read_text().split()[1]
+    return [(words, first(p), p) for words, p in found if first(p) not in SKIP_CODES]
+
+
 def main():
     wave = build()
     programs = [(p, p.read_text(errors="replace").split()[1]) for d in ("reject", "remark") for p in roots(ROOT / "tests" / d) if p.stem not in SKIP]
@@ -97,12 +114,12 @@ def main():
     refused = [(p, p.read_text().split()[1]) for p in roots(ROOT / "tests" / "lib" / "refused")]
     (COPY / "refused").mkdir(exist_ok=True)
     libraries = [(["build", "--lib", p, "-o", COPY / "refused" / p.stem], code) for p, code in refused if code.startswith("E")]
-    programs = {"checked": checked, "settings": settings, "headers": headers, "libraries": libraries}
+    programs = {"checked": checked, "settings": settings, "headers": headers, "libraries": libraries, "packages": packages()}
 
     def noticed(site, of):
-        for words, code in sum(map(programs.get, of.split()), []):
+        for words, code, *folder in sum(map(programs.get, of.split()), []):
             try:
-                r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, timeout=60 if of != "checked" else 10)
+                r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, cwd=folder[0] if folder else None, timeout=60 if of != "checked" else 10)
             except subprocess.TimeoutExpired:
                 return True
             if f": {code} " not in r.stdout + r.stderr:

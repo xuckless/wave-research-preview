@@ -15,7 +15,8 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
 | `src/export.rs`, `src/emit/export.rs`, `src/library.h`, `src/library.rs` | `pub extern fn` and `build --lib`: which signatures C can call, and the header; the functions that C sees; what a library's runtime has in the place of a start; and how both libraries are linked. `tests/lib.py` tests it |
-| `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `settings/` holds one `wave.toml` each, and `lib/` the C that they name; `headers/` is compared with `real.h`; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random; `lib/` are libraries and their callers in C and Rust, for `tests/lib.py`, and `lib/refused/` those that are not built. A program of several files is a folder, and its root has the folder's name: `run/modules/modules.wave` |
+| `src/settings.rs`, `src/package.rs`, `src/project.rs`, `src/ceiling.rs`, `src/new.rs` | `wave.toml`; what a package says of itself; which packages a program is made of; what each may do and show; `wave new` |
+| `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `settings/` holds one `wave.toml` each, and `lib/` the C that they name; `headers/` is compared with `real.h`; `packages/` holds packages, whose `wave.toml` names the code in its first line: `cases/` are checked, `built/` have C, and each of `settings/` stands alone among those of `around/`; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random; `lib/` are libraries and their callers in C and Rust, for `tests/lib.py`, and `lib/refused/` those that are not built. A program of several files is a folder, and its root has the folder's name: `run/modules/modules.wave` |
 | `examples/` | Programs written from the spec |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. One in three is read again with its declarations in another order, which must change nothing. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
@@ -35,7 +36,9 @@ Wave (working name) is a programming language for agents to write and people to 
 ```sh
 cargo test                          # everything
 cargo run -- check FILE             # check, then run its examples and tests
-cargo run -- run FILE [ARGS]        # check, then run main
+cargo run -- check                   # the whole package around this folder, with its examples
+cargo run -- run FILE [ARGS]        # check, then run main; without FILE that of the package
+cargo run -- new NAME [--lib]       # a new package; `--from FOLDER` begins with an example of one
 cargo run -- run --seed N FILE      # tasks on simulated time, in the order that N gives; `check --seed N` does so in tests, and WAVE_SEED=N in a program built with `--sanitize`
 cargo run -- check --json FILE      # one record per finding; --fix applies the mechanical fixes
 cargo run -- explain CODE           # the rule, a refused program and an accepted one

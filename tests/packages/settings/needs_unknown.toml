@@ -1,0 +1,6 @@
+# E0501 a ceiling with a slip would allow less than it seems to
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = ["alloc", "io.file"]

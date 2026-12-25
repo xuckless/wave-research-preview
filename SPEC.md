@@ -880,7 +880,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
  "omitted": 0}
 ```
 
-- `display` has a `file` too where that is not the root.
+- `display` has a `file` too where that is not the root, and for every finding of a whole package. A finding in a dependency has a `package`, such as `"png 1.5.0"`: what is quoted there is text of somebody else.
 - As plain text, an error shows its line, and each fix that is an edit shows the line it would leave.
 - One record per root cause, for every definition. A definition that fails to type-check hides only its own later phases, never another definition's.
 - A type mismatch shows both types in full. A trap shows operand values.
@@ -1138,7 +1138,7 @@ An `extern fn` without `pub` is the same thing for callbacks: C can call it only
 ## Modules, packages and builds
 
 - A file is a module and a directory with a manifest is a package. Importing runs no code. Imports have no cycles.
-- `import geo.shapes` reads `geo/shapes.wave`, see Programs of several files. Packages and manifests are not built yet.
+- `import geo.shapes` reads `geo/shapes.wave`, see Programs of several files. A package is found from any file in it: it is the nearest folder above with a `wave.toml` that has a `[package]`.
 - A constant is a literal, an aggregate, or a call that is evaluated at compile time. The source is ASCII outside strings and comments, and direction-control characters are rejected.
 - Dependencies are pinned by content hash. A manifest states minimum versions, and the build uses the smallest set that satisfies all of them. There is no solver, and a new release changes nothing until someone asks.
 - An unknown package name is an error. The tool never suggests a similar name or installs one, because agents invent names and attackers register them.
@@ -1158,7 +1158,7 @@ fn main() needs { alloc, io.term } {
 }
 ```
 
-- `import a.b` names the file `a/b.wave`, from the folder of the root, also where an imported file says it. The file must lie in that folder when links are followed, and be named with the same letters (`E0903`). A file that is not there is `E0101`, with the path that was tried.
+- `import a.b` names the file `a/b.wave`, from the folder of the root, or in a package from the folder of the package, also where an imported file says it. The file must lie in that folder when links are followed, and be named with the same letters (`E0903`). A file that is not there is `E0101`, with the path that was tried.
 - The importing file calls the module `b`. So two imports with the same last part are an error, and so is a file called like a module of the library, whichever was meant (`E0902`). A variable called `b` hides the module.
 - The program's modules follow the rules of the library's, see Types of a module: `shapes.square` for a type, `area(s)` for a function whose first argument has a type of that module, `shapes.unit()` for every other. A type or an interface called like its module has nothing in front: the `tree` of `tree.wave` is `tree`, and the importing file has no other `tree` (`E0102`). Constants are written with their module too.
 - A name that a file uses with a module in front needs that import. A call through the type of its argument does not.
@@ -1166,7 +1166,7 @@ fn main() needs { alloc, io.term } {
 - An `impl` in the module of its type adds to the namespace of that type. Any other, such as one for `i64`, gives its methods only to the module of the interface and to files that import that module (`E0101`). So no file changes what a call in another one means.
 - The variants of an enum are as public as the enum. Only those of the file's own types and of the language are written alone where nothing tells the type.
 - Imports in a circle are an error, which shows all of it (`E0901`).
-- `main` counts only in the root, and a library exports only what the root does, see Calling Wave from C. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own, and its imports are then looked for from its own folder.
+- `main` counts only in the root, and a library exports only what the root does, see Calling Wave from C. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own. Outside of a package its imports are then looked for from its own folder.
 - A finding and a trap name the file they are in. `check --fix` and `edit` change every file concerned or none.
 
 | Profile | Standard library |
@@ -1183,8 +1183,10 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 
 | Command | Does |
 |---|---|
-| `wave new`, `wave run`, `wave build`, `wave test` | Start, run, build and test a project. `wave new shop --from web` starts with an example of the package `web` |
-| `wave check` | Every check in this spec, without running Clang on the program |
+| `wave new NAME`, and with `--lib` | A folder with a program, or with a package for others |
+| `wave new shop --from ../web` | Starts with an example of the package in that folder; `--example` says which, if there are several |
+| `wave run`, `wave build` | Run and build. Without a file they take the `main.wave` of the package. `wave run -- ARGS` hands arguments to it |
+| `wave check` | Every check in this spec, without running Clang on the program. Without a file it checks the package: `main.wave`, the front, every file that these do not reach, each as a root of its own, and `examples/` |
 | `wave add`, `wave remove`, `wave update` | Change dependencies; new effects are shown before anything is accepted |
 | `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew |
 | `wave vendor`, `wave cache` | Copy the dependencies into the project; show or empty what is cached |
@@ -1226,18 +1228,24 @@ png/
   examples/        programs that use the package as any other user would
 ```
 
+- **`[package]` says** the `name`, the `version` with three numbers, the `toolchain`, which is the version of `wave` that it is written for, and `needs`, the ceiling. All four have to be there. An older `wave` refuses it, and a newer one takes it, since versions add. The name follows the rules for a module's, and none is called `main`.
+- **The ceiling** holds for every function, private ones too, and for every `extern`. What is above it is `E0550`, with the calls that lead there. Tests have no ceiling, since they run without the world, and neither have examples, which nobody gets with the package. `io` allows all that begins so.
 - **The front** is the module with the package's name. A program has `main.wave`. A package may have both, and then it is a tool that can also be imported.
-- **Three kinds of import look the same.** `import fs` is the library, `import chunk` a file of the package, `import png` a dependency. If one name could mean two of them, it is an error, and the file or the dependency is renamed. No order decides.
-- **Others see the front only,** and the modules that `public` lists, as `import png.chunk`. What such a module shows in a public signature must come from a module that others can import too, so nobody gets a value of a type that they cannot name.
-- **Tests stand beside the code.** `wave check` also checks `examples/`. An example cannot reach what is private, so it shows whether the package can be used at all.
+- **Three kinds of import look the same.** `import fs` is the library, `import chunk` a file of the package, `import png` a dependency. If one name could mean two of them, it is an error, and the file or the dependency is renamed. No order decides (`E0902`).
+- **Others see the front only,** and the modules that `public` lists, as `import png.chunk`. What such a module shows in a public signature must come from a module that others can import too, so nobody gets a value of a type that they cannot name (`E0129`). What `public` does not list is private to the package (`E0127`).
+- **Tests stand beside the code.** `wave check` also checks `examples/`. An example cannot reach what is private, so it shows whether the package can be used at all. It may import whatever the package depends on.
 - There is no folder that must be there, no list of files, and no setting that changes what the code means.
 
 ### Dependencies
 
+- **A dependency has two ceilings:** its own `needs`, and those that `[deps]` of its user lists. It is held to both, so the smaller one counts. What is allowed there holds for all that it brings along as well, so a program sees everything that comes in through the packages it chose. Its own ceiling does not hold for those: what they need more shows in their signatures, and it cannot call them without needing it itself.
+- **Each says where it is and what it may do:** `bytes = { path = "../bytes", version = "1.4", needs = ["alloc"] }`. The name is that of the package. `version` is the lowest that will do.
+- **A dependency is not changed from here.** `--fix` and `edit` leave it as it is, its remarks are not shown, and its examples and tests are not run: its author did that. An error in it is shown, since nothing can be built with it.
+- **Packages do not use each other in a circle** (`E0901`).
 - **`wave add` shows, then asks.** It fetches the package, and shows its version, its size, what it brings along and the effects of each. Accepting writes the ceiling into `wave.toml`. This is an `authority` change, so an agent can prepare it and not accept it.
 - **There is no install step.** `wave check` and `wave build` fetch what `wave.lock` names and nothing else, compare the content hash, and keep it once per machine. After that they need no network. They never change `wave.lock`: where it does not fit `wave.toml`, they stop and say which command brings it up to date.
-- **Two packages side by side.** A dependency may have a `path` next to its `git`. The path counts while the package is built itself, and is ignored where it is somebody's dependency. No further file describes a group of packages.
-- **Major versions are different packages.** 1 and 2 of one package may be in a program together, and their types do not mix. This does not hold for a C library, of which a program has one.
+- **Two packages side by side.** A dependency may have a `path` next to its `git`. The path counts while the package is built itself, and is ignored where it is somebody's dependency. One with only a `path` is for packages that lie side by side, and nobody can fetch such a package. No further file describes a group of packages.
+- **Major versions are different packages.** 1 and 2 of one package may be in a program together, and their types do not mix: messages call them `png@1.image` and `png@2.image`. Before 1.0 the second number begins a new line, as the major one does later, so 0.3 and 0.4 are two packages. Both come in through different dependencies, since one `wave.toml` has each name once. This does not hold for a C library, of which a program has one.
 
 ### Where things live
 
@@ -1317,12 +1325,13 @@ A package brings in a C library in one of three ways:
 | Prebuilt, not built yet | One file and content hash per target | Only a binary is available |
 | System | `system = true` | The operating system must supply it. The build then depends on that machine, and reports say so |
 
-- **What `[c]` says.** `library` and `headers` have to be there, and either `sources` or `system = true`. With both, the files are linked with a library of the system, which is how a small C file stands between a program and SQLite. The file of settings is that in the folder of the root, and one beside an imported file is not read. Nothing in it is passed over: what `wave` does not know is `E0810`.
+- **What `[c]` says.** `library` and `headers` have to be there, and either `sources` or `system = true`. With both, the files are linked with a library of the system, which is how a small C file stands between a program and SQLite. The file of settings is that of the package, or without one that in the folder of the root. A dependency brings its own. Nothing in it is passed over: what `wave` does not know is `E0810`.
 - **Paths** start at the folder of `wave.toml` and stay below it, links included, and so does what a C file includes. One `*` may stand in the name of a file in `sources`. A header is looked for in the folder. If it is not there and `system = true`, it is the system's.
 - **No options for Clang.** A library that wants a `-D` gets a small C file or header that defines it. `system = true` finds only what Clang finds by itself: no `pkg-config` is asked, and no framework of macOS can be named yet.
 - A `[c]` section needs `ffi` in the package's ceiling.
 - **C files that would run code before `main`** are refused. `wave build` looks for that in the objects that Clang made of them, so it does not matter how the C asks for it. A library of the system is not looked at.
-- `library` names the C library. Two packages in one program may not supply the same one, because C has a single space of names.
+- `library` names the C library. Two packages in one program may not supply the same one, because C has a single space of names. Nor may the C files of two packages have a function of the same name. Two may use the same library of the system.
+- Two packages that declare the same function of C have to say the same of it (`E0813`), as two files of one do. Where they differ, one of them has to change.
 - Wave packages are always built from source and linked into one file.
 - A module may have one file per platform, such as `clock.linux` and `clock.macos`. All must have the same signatures, and `check` reads all of them on any machine. Their public functions must need some effect other than `alloc`, because an effect-free function has to give the same answer everywhere.
 - Building for macOS needs Apple's SDK, which `wave` cannot ship.

@@ -20,18 +20,23 @@ pub fn people(source: &Source, d: &Diag) {
     let (from, to) = lines(src, d.at.start, d.at.start);
     let gap: String = src[from..d.at.start].chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
     if from < to {
-        println!("    | {}\n    | {gap}^", &src[from..to]);
+        println!("    | {}\n    | {gap}^", harmless(&src[from..to]));
     }
     for fix in &d.fixes {
         println!("    fix: {}", fix.note);
         for line in changed(src, &fix.edits).lines() {
-            println!("    > {line}");
+            println!("    > {}", harmless(line));
         }
     }
     for (at, why) in &d.because {
         let (from, to) = lines(src, at.start, at.start);
-        println!("    {}:{}:{}: {why}\n    | {}", source.path(*at), at.line, at.col, &src[from..to]);
+        println!("    {}:{}:{}: {why}\n    | {}", source.path(*at), at.line, at.col, harmless(&src[from..to]));
     }
+}
+
+/// Source as it can be printed. A file may come from anybody, and a terminal obeys some characters.
+fn harmless(line: &str) -> String {
+    line.chars().map(|c| if c.is_control() && c != '\t' { '\u{fffd}' } else { c }).collect()
 }
 
 /// Grows a range to whole lines, without the last line end.
@@ -48,13 +53,15 @@ fn changed(src: &str, edits: &[Edit]) -> String {
     new[from..new.len() - (src.len() - to)].to_string()
 }
 
-/// One record, on one line.
-pub fn json(source: &Source, defs: &[Def], d: &Diag) -> Json {
+/// One record, on one line. Without `files` a place in the first file does not name it.
+pub fn json(source: &Source, defs: &[Def], d: &Diag, files: bool) -> Json {
     let (def, src) = (defs::around(defs, d.at), source.text.as_str());
     let (quoted, nth) = anchor(source, def, d.at);
-    let file = (source.number(d.at) > 0).then(|| ("file", text(source.path(d.at))));
+    let file = (files || source.number(d.at) > 0).then(|| ("file", text(source.path(d.at))));
+    // What is quoted from there is data of somebody else.
+    let package = source.part(d.at).filter(|p| p.package > 0).map(|p| ("package".to_string(), text(source.project.packages[p.package].title())));
     let because = |(at, why): &(Span, String)| map([("def", named(defs::around(defs, *at))), ("text", text(quote(src, *at))), ("why", text(why.as_str()))]);
-    map([
+    let record = map([
         ("schema", Json::Int(1)),
         ("code", text(d.code)),
         ("phase", text(PHASES.iter().find(|p| d.code.starts_with(p.0)).map_or("contract", |p| p.1))),
@@ -66,7 +73,8 @@ pub fn json(source: &Source, defs: &[Def], d: &Diag) -> Json {
         ("because", Json::List(d.because.iter().map(because).collect())),
         ("fixes", Json::List(d.fixes.iter().map(|f| fix(source, defs, def, f)).collect())),
         ("omitted", Json::Int(0)),
-    ])
+    ]);
+    if let Json::Map(entries) = record { Json::Map(entries.into_iter().chain(package).collect()) } else { record }
 }
 
 /// What stands at `at`, and which of the places in its definition with that text it is.

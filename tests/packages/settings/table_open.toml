@@ -1,0 +1,9 @@
+# E0810 a table ends on its line
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+one = { path = "../one",
+  needs = [] }

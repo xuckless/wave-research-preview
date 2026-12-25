@@ -1,0 +1,12 @@
+import env
+import kit
+import kit.part
+import helper
+
+// It is a program of its own, and has no ceiling.
+fn main() needs { alloc, io.env } {
+    let p: part.piece = part.piece_of(kit.whole() + helper.one())
+    _ = env.get("{p.n}") catch _ { return }
+}
+
+test "what others see" { assert kit.whole() == 42 }

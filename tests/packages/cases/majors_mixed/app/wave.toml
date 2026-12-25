@@ -1,0 +1,10 @@
+# E0110 the types of two major versions are two types
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+left = { path = "../left", version = "1.0", needs = ["alloc"] }
+right = { path = "../right", version = "0.3", needs = ["alloc"] }

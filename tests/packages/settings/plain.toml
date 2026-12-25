@@ -1,0 +1,16 @@
+# nothing all that a package can say
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi", "io.fs"]
+public = ["kit", "kit.part"]
+withdrawn = ["1.2.0", "1.3.1"]
+
+[deps]
+one = { path = "../one", version = "1.2", needs = ["alloc"], }
+
+[c]
+library = "m"
+headers = ["math.h"]
+system = true

@@ -80,10 +80,10 @@ fn settings_are_read_by_every_command() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings-read");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("main.wave"), "fn main() needs {} { }\n").unwrap();
-    std::fs::write(folder.join("wave.toml"), "[deps]\n").unwrap();
+    std::fs::write(folder.join("wave.toml"), "[target.board]\n").unwrap();
     for words in [&["check"][..], &["check", "--json"], &["run"]] {
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(words).arg(folder.join("main.wave")));
-        assert!(!ok && text.contains("E0001") && text.contains("wave.toml") && text.contains("not in 0.3: `[deps]`"), "{words:?}: {text}");
+        assert!(!ok && text.contains("E0001") && text.contains("wave.toml") && text.contains("not in 0.3: `[target.board]`"), "{words:?}: {text}");
     }
 }
 

@@ -1,0 +1,8 @@
+# E0810 a program has nothing to import
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+tool = { path = "../tool", needs = [] }

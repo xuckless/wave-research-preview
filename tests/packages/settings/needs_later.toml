@@ -1,0 +1,6 @@
+# E0001 locks come with a later version
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = ["lock"]

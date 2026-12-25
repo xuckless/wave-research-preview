@@ -1,0 +1,3 @@
+import inner
+
+pub fn two() -> i64 needs {} { inner.two() }

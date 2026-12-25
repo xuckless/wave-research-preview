@@ -1,0 +1,6 @@
+# E0810 versions are numbers
+[package]
+name = "kit"
+version = "1.4.0-beta"
+toolchain = "0.3"
+needs = []

@@ -1,0 +1,9 @@
+# E0902 a file has the name of a dependency
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+say = { path = "../say", version = "1.0", needs = [] }

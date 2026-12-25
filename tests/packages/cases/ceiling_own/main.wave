@@ -1,0 +1,3 @@
+import load
+
+fn main() needs { io.term } { load.told() }

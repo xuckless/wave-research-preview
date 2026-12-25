@@ -1,0 +1,5 @@
+[package]
+name = "say"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []

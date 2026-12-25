@@ -1,0 +1,9 @@
+# E0550 a dependency does more than it says of itself, whatever this program allows
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+say = { path = "../say", version = "1.0", needs = ["io"] }

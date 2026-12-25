@@ -1,0 +1,6 @@
+# E0810 it would hide a module of the library
+[package]
+name = "fs"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []

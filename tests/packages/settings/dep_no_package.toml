@@ -1,0 +1,8 @@
+# E0810 what is there is no package
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+bare = { path = "../bare", needs = [] }

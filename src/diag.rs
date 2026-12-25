@@ -121,6 +121,11 @@ impl Diag {
         self.fix(Class::Semantic, note, Vec::new())
     }
 
+    /// What the owner of the program would have to do, and nobody for him.
+    pub fn owner(&mut self, note: impl Into<String>) -> &mut Diag {
+        self.fix(Class::Authority, note, Vec::new())
+    }
+
     /// Something to write in front.
     pub fn put(&mut self, at: Span, word: &str, note: impl Into<String>) -> &mut Diag {
         self.fix(Class::Semantic, note, vec![Edit::before(at, word)])

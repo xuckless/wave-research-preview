@@ -1,0 +1,6 @@
+# E0129 others get a value of a type that they cannot name
+[package]
+name = "say"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []

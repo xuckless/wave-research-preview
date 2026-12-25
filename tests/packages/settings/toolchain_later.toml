@@ -1,0 +1,6 @@
+# E0810 an older `wave` would misunderstand it
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "7.1"
+needs = []

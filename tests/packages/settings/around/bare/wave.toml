@@ -1,0 +1,4 @@
+[c]
+library = "m"
+headers = ["math.h"]
+system = true

@@ -1,0 +1,3 @@
+import say
+
+fn main() needs {} { _ = say.two() }

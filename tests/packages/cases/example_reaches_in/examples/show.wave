@@ -1,0 +1,3 @@
+import say.inner
+
+fn main() needs {} { _ = inner.two() }

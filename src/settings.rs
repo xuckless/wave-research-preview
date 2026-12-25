@@ -1,4 +1,5 @@
-//! `wave.toml`, which holds facts and no logic. Of it 0.3 knows the section `[c]`: the C library that a program calls.
+//! `wave.toml`, which holds facts and no logic, as sections of settings. What `[c]` says of the C library that a program calls
+//! is read here, and what a package says of itself in `package.rs`.
 //!
 //! What this does not know is an error and never passed over, since a setting without effect looks like one that works.
 
@@ -8,27 +9,60 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "wave.toml";
 
-/// Sections that say something of a package.
-const OF_PACKAGES: &[&str] = &["package", "deps", "target"];
+/// Sections of a later version.
+const LATER: &[&str] = &["target"];
 
-/// The settings of `[c]`, and what each is.
-const SETTINGS: &[(&str, Kind)] = &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag)];
+/// Every section, and what each setting in it is. In `deps` each name is a package, whose own settings are those of `dep`.
+const SETTINGS: &[(&str, &[(&str, Kind)])] = &[
+    ("package", &[
+        ("name", Kind::Text), ("version", Kind::Text), ("toolchain", Kind::Text), ("needs", Kind::List), ("public", Kind::List), ("withdrawn", Kind::List),
+    ]),
+    ("deps", &[]),
+    ("dep", &[("path", Kind::Text), ("git", Kind::Text), ("version", Kind::Text), ("needs", Kind::List)]),
+    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag)]),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Text,
     List,
     Flag,
+    Table,
+}
+
+impl Kind {
+    fn told(self) -> &'static str {
+        match self {
+            Kind::Text => "a text in quotes",
+            Kind::List => "a list of texts, such as `[\"one\"]`",
+            Kind::Flag => "`true` or `false`",
+            Kind::Table => "a table, such as `{ path = \"../one\", needs = [] }`",
+        }
+    }
 }
 
 enum Value {
     Text(String),
     List(Vec<(String, Span)>),
     Flag(bool),
+    Table(Section),
+}
+
+impl Value {
+    fn kind(&self) -> Kind {
+        match self {
+            Value::Text(_) => Kind::Text,
+            Value::List(_) => Kind::List,
+            Value::Flag(_) => Kind::Flag,
+            Value::Table(_) => Kind::Table,
+        }
+    }
 }
 
 /// The C that a program is built with.
 pub struct C {
+    /// Where the section begins.
+    pub at: Span,
     file: (String, String),
     /// Where `wave.toml` lies, without links.
     pub folder: PathBuf,
@@ -59,74 +93,117 @@ pub struct Refused {
     pub diags: Vec<Diag>,
 }
 
-/// What the `wave.toml` beside `program` says of C, if there is one.
-pub fn beside(program: &str) -> Result<Option<C>, Refused> {
-    let path = Path::new(program).with_file_name(FILE);
-    let refused = |text: &str, diags| Refused { path: path.display().to_string(), text: text.into(), diags };
-    let unread = |e: std::io::Error| refused("", vec![Diag::new("E0810", Span { line: 1, col: 1, start: 0, end: 0 }, format!("this cannot be read: {e}"))]);
-    let text = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        text => text.map_err(unread)?,
-    };
-    let folder = path.canonicalize().map_err(unread)?.parent().unwrap().to_path_buf();
-    let mut diags = Vec::new();
-    let c = match Reader::new(&text).file() {
-        Ok(section) => section.and_then(|s| s.c(&folder, (path.display().to_string(), text.clone()), &mut diags)),
-        Err(d) => return Err(refused(&text, vec![d])),
-    };
-    if diags.is_empty() { Ok(c) } else { Err(refused(&text, diags)) }
+/// A text whose settings were read, and where it lies.
+pub struct Read {
+    pub path: String,
+    pub text: String,
+    /// Without links.
+    pub folder: PathBuf,
+    pub sections: Vec<Section>,
 }
 
-fn unknown(section: &str, at: Span) -> Diag {
-    let whole = section.split('.').next().unwrap();
-    if OF_PACKAGES.contains(&whole) {
-        return Diag::new("E0001", at, format!("not in 0.3: `[{section}]`, which belongs to packages"));
+impl Read {
+    /// The file `path`, if it is there.
+    pub fn file(path: &Path) -> Result<Option<Read>, Refused> {
+        let refused = |text: &str, d| Refused { path: path.display().to_string(), text: text.into(), diags: vec![d] };
+        let unread = |e: std::io::Error| refused("", Diag::new("E0810", Span { line: 1, col: 1, start: 0, end: 0 }, format!("this cannot be read: {e}")));
+        let text = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            text => text.map_err(unread)?,
+        };
+        let folder = path.canonicalize().map_err(unread)?.parent().unwrap().to_path_buf();
+        let sections = Reader::new(&text).file().map_err(|d| refused(&text, d))?;
+        Ok(Some(Read { path: path.display().to_string(), text, folder, sections }))
     }
-    let mut d = Diag::new("E0810", at, format!("there is no section `[{section}]`"));
-    d.hint("the only one so far is `[c]`, with the C library that the program calls");
-    d
-}
 
-/// What stands under `[c]`.
-struct Section {
-    at: Span,
-    settings: Vec<(String, Span, Value, Span)>,
-}
+    pub fn section(&self, name: &str) -> Option<&Section> {
+        self.sections.iter().find(|s| s.name == name)
+    }
 
-impl Section {
-    fn c(&self, folder: &Path, file: (String, String), diags: &mut Vec<Diag>) -> Option<C> {
-        let before = diags.len();
-        for (key, at, value, on) in &self.settings {
-            let Some((_, kind)) = SETTINGS.iter().find(|s| s.0 == key) else {
-                let near = SETTINGS.iter().min_by_key(|s| distance(s.0, key)).unwrap().0;
-                diags.push(Diag::new("E0810", *at, format!("`[c]` has no setting `{key}`")));
-                diags.last_mut().unwrap().hint(format!("there are `library`, `headers`, `sources` and `system`, and the nearest is `{near}`"));
-                continue;
-            };
-            let (is, wants) = match value {
-                Value::Text(_) => (Kind::Text, "a text in quotes"),
-                Value::List(_) => (Kind::List, "a list of texts"),
-                Value::Flag(_) => (Kind::Flag, "`true` or `false`"),
-            };
-            if is != *kind {
-                let kind = match kind { Kind::Text => "a text in quotes", Kind::List => "a list of texts, such as `[\"one.h\"]`", Kind::Flag => "`true` or `false`" };
-                diags.push(Diag::new("E0810", *on, format!("`{key}` is {kind}, and this is {wants}")));
+    pub fn refused(&self, diags: Vec<Diag>) -> Refused {
+        Refused { path: self.path.clone(), text: self.text.clone(), diags }
+    }
+
+    /// The C library, if there is one and all is right with it.
+    pub fn c(&self, diags: &mut Vec<Diag>) -> Option<C> {
+        self.section("c")?.c(&self.folder, (self.path.clone(), self.text.clone()), diags)
+    }
+
+    /// Says of each section and setting that nobody knows it, or that it is of another kind.
+    pub fn known(&self, diags: &mut Vec<Diag>) {
+        for s in &self.sections {
+            if LATER.contains(&s.name.split('.').next().unwrap()) {
+                diags.push(Diag::new("E0001", s.at, format!("not in 0.3: `[{}]`, for targets other than this machine", s.name)));
+            } else if s.name == "dep" || !SETTINGS.iter().any(|known| known.0 == s.name) {
+                let mut d = Diag::new("E0810", s.at, format!("there is no section `[{}]`", s.name));
+                d.hint("there are `[package]`, `[deps]` and `[c]`");
+                diags.push(d);
+            } else {
+                s.known(diags);
             }
         }
-        if diags.len() > before {
-            return None;
+    }
+}
+
+/// What stands under a name in brackets, or in a table.
+pub struct Section {
+    pub name: String,
+    pub at: Span,
+    settings: Vec<Setting>,
+}
+
+/// Its name, its value, and the place of each.
+type Setting = (String, Span, Value, Span);
+
+impl Section {
+    pub fn text(&self, key: &str) -> Option<(&str, Span)> {
+        self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::Text(text) = &s.2 { Some((text.as_str(), s.3)) } else { None })
+    }
+
+    pub fn list(&self, key: &str) -> Option<&[(String, Span)]> {
+        self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::List(all) = &s.2 { Some(all.as_slice()) } else { None })
+    }
+
+    /// Each setting that is a table, with the place of its name.
+    pub fn tables(&self) -> impl Iterator<Item = (&str, Span, &Section)> {
+        self.settings.iter().filter_map(|s| if let Value::Table(table) = &s.2 { Some((s.0.as_str(), s.1, table)) } else { None })
+    }
+
+    fn known(&self, diags: &mut Vec<Diag>) {
+        let known = SETTINGS.iter().find(|s| s.0 == self.name).unwrap().1;
+        for (key, at, value, on) in &self.settings {
+            let kind = match known.iter().find(|s| s.0 == key) {
+                Some((_, kind)) => *kind,
+                None if self.name == "deps" => Kind::Table,
+                None => {
+                    let near = known.iter().min_by_key(|s| distance(s.0, key)).unwrap().0;
+                    let all: Vec<String> = known.iter().map(|s| format!("`{}`", s.0)).collect();
+                    let of = if self.name == "dep" { "a dependency".into() } else { format!("`[{}]`", self.name) };
+                    diags.push(Diag::new("E0810", *at, format!("{of} has no setting `{key}`")));
+                    diags.last_mut().unwrap().hint(format!("there are {}, and the nearest is `{near}`", all.join(", ")));
+                    continue;
+                }
+            };
+            if value.kind() != kind {
+                diags.push(Diag::new("E0810", *on, format!("`{key}` is {}, and this is {}", kind.told(), value.kind().told())));
+            } else if let Value::Table(table) = value {
+                table.known(diags);
+            }
         }
-        let find = |key: &str| self.settings.iter().find(|s| s.0 == key).map(|s| (&s.2, s.3));
-        let list = |key: &str| match find(key) { Some((Value::List(all), _)) => all.as_slice(), _ => &[] };
-        let system = matches!(find("system"), Some((Value::Flag(true), _)));
-        let library = match find("library") {
-            Some((Value::Text(name), at)) => {
+    }
+
+    fn c(&self, folder: &Path, file: (String, String), diags: &mut Vec<Diag>) -> Option<C> {
+        let before = diags.len();
+        let list = |key: &str| self.list(key).unwrap_or_default();
+        let system = self.settings.iter().any(|s| s.0 == "system" && matches!(s.2, Value::Flag(true)));
+        let library = match self.text("library") {
+            Some((name, at)) => {
                 if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_+-.".contains(c)) {
                     diags.push(Diag::new("E0810", at, format!("`{name}` is no name of a library: `library = \"z\"` is what `-lz` is to a linker")));
                 }
-                name.clone()
+                name.to_string()
             }
-            _ => {
+            None => {
                 diags.push(Diag::new("E0810", self.at, "`[c]` has to name its `library`, since a program has each only once".into()));
                 String::new()
             }
@@ -155,7 +232,7 @@ impl Section {
         }
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         sources.dedup_by(|a, b| a.0 == b.0);
-        (diags.len() == before).then(|| C { file, folder: folder.into(), library, headers, sources, system })
+        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system })
     }
 }
 
@@ -212,13 +289,14 @@ fn matching(folder: &Path, pattern: &str) -> Result<Vec<String>, String> {
     if found.is_empty() { Err(format!("no file is called `{pattern}`")) } else { Ok(found) }
 }
 
-/// Reads the part of TOML that settings need: sections, texts without escapes, lists of them, `true` and `false`.
+/// Reads the part of TOML that settings need: sections, texts without escapes, lists of them, `true` and `false`, and tables
+/// of all these on one line.
 struct Reader<'a> {
     src: &'a str,
     at: usize,
 }
 
-type Read<T> = Result<T, Diag>;
+type Parsed<T> = Result<T, Diag>;
 
 impl<'a> Reader<'a> {
     fn new(src: &'a str) -> Reader<'a> {
@@ -237,7 +315,7 @@ impl<'a> Reader<'a> {
         Span { line, col, start, end: self.at }
     }
 
-    fn wants<T>(&self, what: &str) -> Read<T> {
+    fn wants<T>(&self, what: &str) -> Parsed<T> {
         let found = self.rest().chars().next().map_or("the end of the file".into(), |c| if c == '\n' { "the end of the line".into() } else { format!("`{c}`") });
         Err(Diag::new("E0810", self.since(self.at), format!("expected {what}, found {found}")))
     }
@@ -261,14 +339,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn word(&mut self, what: &str) -> Read<(String, Span)> {
+    fn word(&mut self, what: &str) -> Parsed<(String, Span)> {
         let start = self.at;
         let rest = self.rest();
         self.at += rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).unwrap_or(rest.len());
         if self.at == start { self.wants(what) } else { Ok((self.src[start..self.at].into(), self.since(start))) }
     }
 
-    fn text(&mut self) -> Read<(String, Span)> {
+    fn text(&mut self) -> Parsed<(String, Span)> {
         let start = self.at;
         if !self.opt('"') {
             return self.wants("a text in quotes");
@@ -279,7 +357,7 @@ impl<'a> Reader<'a> {
         if self.opt('"') { Ok((text, self.since(start))) } else { self.wants("`\"`, since a text here has no escapes and ends on its line") }
     }
 
-    fn value(&mut self) -> Read<(Value, Span)> {
+    fn value(&mut self) -> Parsed<(Value, Span)> {
         let start = self.at;
         if self.rest().starts_with('"') {
             return self.text().map(|(text, at)| (Value::Text(text), at));
@@ -298,65 +376,92 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        if self.opt('{') {
+            let mut settings = Vec::new();
+            loop {
+                self.skip(false);
+                if self.opt('}') {
+                    let at = self.since(start);
+                    return Ok((Value::Table(Section { name: "dep".into(), at, settings }), at));
+                }
+                self.setting(&mut settings, "a setting or `}`")?;
+                self.skip(false);
+                if !self.opt(',') && !self.rest().starts_with('}') {
+                    return self.wants("`,` or `}`");
+                }
+            }
+        }
         for (word, flag) in [("true", true), ("false", false)] {
             if self.rest().starts_with(word) {
                 self.at += word.len();
                 return Ok((Value::Flag(flag), self.since(start)));
             }
         }
-        self.wants("a text in quotes, a list of them, `true` or `false`")
+        self.wants("a text in quotes, a list of them, a table, `true` or `false`")
     }
 
-    fn ends(&mut self) -> Read<()> {
+    fn ends(&mut self) -> Parsed<()> {
         self.skip(false);
         if self.at == self.src.len() || self.opt('\n') { Ok(()) } else { self.wants("the end of the line") }
     }
 
-    fn file(&mut self) -> Read<Option<Section>> {
-        let mut c: Option<Section> = None;
-        let twice = |what: String, at| Err(Diag::new("E0810", at, format!("{what} is there twice")));
+    /// `key = value`, once for each key.
+    fn setting(&mut self, settings: &mut Vec<Setting>, what: &str) -> Parsed<()> {
+        let (key, at) = self.word(what)?;
+        self.skip(false);
+        if !self.opt('=') {
+            return self.wants("`=`");
+        }
+        self.skip(false);
+        let (value, on) = self.value()?;
+        if settings.iter().any(|s| s.0 == key) {
+            return Err(Diag::new("E0810", at, format!("`{key}` is there twice")));
+        }
+        settings.push((key, at, value, on));
+        Ok(())
+    }
+
+    fn file(&mut self) -> Parsed<Vec<Section>> {
+        let mut all: Vec<Section> = Vec::new();
         loop {
             self.skip(true);
             let start = self.at;
             if self.at == self.src.len() {
-                return Ok(c);
+                return Ok(all);
             }
             if self.opt('[') {
                 self.skip(false);
-                let (mut name, _) = self.word("the name of a section")?;
-                while self.opt('.') {
-                    name = format!("{name}.{}", self.word("the rest of the name")?.0);
-                }
+                let name = self.name()?;
                 self.skip(false);
                 if !self.opt(']') {
                     return self.wants("`]`");
                 }
                 let at = self.since(start);
                 self.ends()?;
-                if name != "c" {
-                    return Err(unknown(&name, at));
+                if all.iter().any(|s| s.name == name) {
+                    return Err(Diag::new("E0810", at, format!("`[{name}]` is there twice")));
                 }
-                if c.is_some() {
-                    return twice("`[c]`".into(), at);
-                }
-                c = Some(Section { at, settings: Vec::new() });
+                all.push(Section { name, at, settings: Vec::new() });
                 continue;
             }
-            let (key, at) = self.word("a setting or a section")?;
-            self.skip(false);
-            if !self.opt('=') {
-                return self.wants("`=`");
-            }
-            self.skip(false);
-            let (value, on) = self.value()?;
-            self.ends()?;
-            let Some(section) = &mut c else {
-                return Err(Diag::new("E0810", at, format!("`{key}` stands in no section; begin with `[c]`")));
+            let Some(section) = all.last_mut() else {
+                let (key, at) = self.word("a setting or a section")?;
+                return Err(Diag::new("E0810", at, format!("`{key}` stands in no section; begin with `[package]` or `[c]`")));
             };
-            if section.settings.iter().any(|s| s.0 == key) {
-                return twice(format!("`{key}`"), at);
-            }
-            section.settings.push((key, at, value, on));
+            self.setting(&mut section.settings, "a setting or a section")?;
+            self.ends()?;
         }
+    }
+
+    /// What stands in brackets: words with dots, or anything in quotes.
+    fn name(&mut self) -> Parsed<String> {
+        if self.rest().starts_with('"') {
+            return self.text().map(|t| t.0);
+        }
+        let (mut name, _) = self.word("the name of a section")?;
+        while self.opt('.') {
+            name = format!("{name}.{}", self.word("the rest of the name")?.0);
+        }
+        Ok(name)
     }
 }

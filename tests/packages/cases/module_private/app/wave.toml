@@ -1,0 +1,9 @@
+# E0127 the package does not show this module
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+say = { path = "../say", version = "1.0", needs = [] }

@@ -130,7 +130,7 @@ const OPENED: &[(&str, &str)] = &[("channel", "reserve")];
 
 /// What 0.2 does with an effect.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Has {
+pub enum Has {
     Runs,
     Refuses,
 }
@@ -151,6 +151,11 @@ const EFFECTS: &[(&str, Has)] = &[
     ("io.proc", Has::Runs),
     ("ffi", Has::Runs),
 ];
+
+/// What becomes of an effect with this name, if there is one. `io` stands for whatever of it there is.
+pub fn has(effect: &str) -> Option<Has> {
+    EFFECTS.iter().filter(|(e, _)| covers(effect, e)).map(|e| e.1).min()
+}
 
 const LATER_MODULES: &[&str] = &["board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
@@ -576,7 +581,8 @@ impl World {
         let mut all = self.source.parts.iter().filter(|p| !known && !p.module.is_empty() && short(&p.module) == module);
         let (Some(one), None) = (all.next(), all.next()) else { return None };
         let mut d = Diag::new("E0101", at, format!("`{module}` is not imported"));
-        d.fix(Fixer::Mechanical, format!("add `import {}`", one.module), vec![Edit::AddImport(at, one.module.clone())]);
+        let name = self.source.import_of(one, at)?;
+        d.fix(Fixer::Mechanical, format!("add `import {name}`"), vec![Edit::AddImport(at, name)]);
         Some(d)
     }
 
@@ -1094,8 +1100,7 @@ impl World {
             diags.push(Diag::new("E0501", p.at, format!("`await` in `needs` goes in front of a function that is passed in, and `{name}` is none")));
             return None;
         }
-        // `io` stands for whatever of it there is.
-        match EFFECTS.iter().filter(|(e, _)| covers(&name, e)).map(|e| e.1).min() {
+        match has(&name) {
             Some(Has::Runs) => Some(name),
             None => {
                 diags.push(Diag::new("E0501", p.at, format!("there is no effect `{name}`")));

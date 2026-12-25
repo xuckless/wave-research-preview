@@ -1,0 +1,9 @@
+# E0550 a dependency says that it prints, and this program does not allow it
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+say = { path = "../say", version = "1.0", needs = ["alloc"] }

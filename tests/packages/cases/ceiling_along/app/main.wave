@@ -1,0 +1,3 @@
+import greet
+
+fn main() needs {} { _ = greet.two() }

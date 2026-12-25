@@ -1,0 +1,6 @@
+# E0810 a program starts in `main.wave`
+[package]
+name = "main"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []

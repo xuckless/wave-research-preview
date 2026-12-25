@@ -1,4 +1,5 @@
 mod ast;
+mod ceiling;
 mod check;
 mod clause;
 mod context;
@@ -22,7 +23,10 @@ mod lex;
 mod library;
 mod mutants;
 mod native;
+mod new;
+mod package;
 mod parse;
+mod project;
 mod report;
 mod scope;
 mod settings;
@@ -34,22 +38,28 @@ use diag::{Class, Diag};
 use interp::tasks::{Order, played};
 use interp::{Files, Interp, Trap, Value};
 use json::Json;
-use std::collections::HashMap;
+use project::Project;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use source::{Source, Texts};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::rc::Rc;
 
-const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--seed N] FILE
-       wave run [--seed N] FILE [ARGS]
-       wave build FILE [-o OUT] [--cpu NAMES] [--sanitize] [--tests]
-       wave build --lib FILE [-o NAME] [--cpu NAME] [--sanitize]
+const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--seed N] [FILE]
+       wave run [--seed N] FILE [ARGS], or without FILE: wave run [--seed N] [-- ARGS]
+       wave build [FILE] [-o OUT] [--cpu NAMES] [--sanitize] [--tests]
+       wave build --lib [FILE] [-o NAME] [--cpu NAME] [--sanitize]
+       wave new NAME [--lib]
+       wave new NAME --from PACKAGE [--example EXAMPLE]
        wave explain CODE
        wave fmt FILE
        wave edit FILE
        wave context FILE DEF [--budget TOKENS]
        wave facts FILE DEF
 
+Without FILE it is the package around this folder: `check` looks at all of its files and at `examples/`, `run` and `build`
+start in `main.wave`, `build --lib` takes the file with the package's name, and what is built goes to `out/`.
+`new` makes the folder NAME with a program, with a package for others, or with an example of the package in a folder.
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
 `--seed` chooses the inputs of `--fuzz`, and which of the tasks that are ready goes on in a `test`; 0 keeps them in order.
 `run --seed` does so for the whole program, and time passes only while every task waits.
@@ -85,61 +95,160 @@ fn command() -> ExitCode {
     if let ["explain", code] = words[..] {
         return explained(code);
     }
+    if let ["new", rest @ ..] = &words[..] && let Some(wanted) = new::New::read(rest) {
+        return told(new::new(&wanted));
+    }
     let Some((todo, path)) = Todo::read(&words) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let src = match std::fs::read_to_string(path) {
-        Ok(src) => src,
-        Err(e) => {
-            eprintln!("cannot read {path}: {e}");
+    let Some(path) = path else { return whole(todo) };
+    match todo {
+        Todo::Fmt => laid_out(path),
+        todo => {
+            let from = if let Todo::Run(Some(_)) = todo { 3 } else { 1 };
+            with_program(path, args.get(from..).unwrap_or_default(), todo)
+        }
+    }
+}
+
+/// Says what a command did, or why it did nothing.
+fn told(done: Result<String, String>) -> ExitCode {
+    match done {
+        Ok(what) => {
+            println!("{what}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Does it with the package around this folder.
+fn whole(todo: Todo) -> ExitCode {
+    let project = match Project::here() {
+        Ok(Some(project)) => project,
+        Ok(None) => {
+            eprintln!("this folder is in no package: there is no `{}` with a `[package]` here or above. Name a FILE, or make a package with `wave new NAME`", settings::FILE);
             return ExitCode::from(2);
         }
+        Err(refused) => return unsettled(refused, todo.json()),
     };
-    if let Todo::Fmt = todo {
-        return match format::format(&src) {
-            Ok(done) if done == src => ExitCode::SUCCESS,
-            Ok(done) => written(std::fs::write(path, done), path),
-            Err(d) => {
-                report::people(&Source::alone(path, src), &d);
-                ExitCode::FAILURE
-            }
+    if let Todo::Check(_) = todo {
+        let (mut told, mut read, mut fine) = (HashSet::new(), HashSet::new(), true);
+        let programs = match project.programs() {
+            Ok(programs) => programs,
+            Err((path, e)) => return written(Err(e), &path),
         };
+        for path in programs {
+            if !path.canonicalize().is_ok_and(|p| read.contains(&p)) {
+                let (ok, files) = checked(&path.display().to_string(), &todo, Some(&mut told));
+                fine &= ok;
+                read.extend(files);
+            }
+        }
+        return if fine { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
-    let mut source = Rc::new(Source::load(path, &HashMap::from([(String::new(), src)])));
-    if let Todo::Edit = todo {
-        return edit(&source);
+    let library = matches!(&todo, Todo::Build(b) if b.kind == Made::Library);
+    let Some(path) = project.start(library) else {
+        eprintln!("`{}` has no `{}.wave`, so there is nothing to start", project.packages[0].name, if library { &project.packages[0].name } else { package::MAIN });
+        return ExitCode::from(2);
+    };
+    let path = path.display().to_string();
+    let mut todo = todo;
+    if let Todo::Build(build) = &mut todo && build.out.is_empty() {
+        let out = project.out();
+        if let Err(e) = std::fs::create_dir_all(&out) {
+            return written(Err(e), &out.display().to_string());
+        }
+        build.out = out.join(&project.packages[0].name).display().to_string();
     }
-    if let Todo::Facts(def) = &todo {
-        return answered(def, facts(source, def));
+    let args: Vec<String> = [path.clone()].into_iter().chain(std::env::args().skip_while(|a| a != "--").skip(1)).collect();
+    with_program(&path, &args, todo)
+}
+
+fn read(path: &str) -> Result<String, ExitCode> {
+    std::fs::read_to_string(path).map_err(|e| {
+        eprintln!("cannot read {path}: {e}");
+        ExitCode::from(2)
+    })
+}
+
+/// Reads the program that starts in `path`, and the settings around it.
+fn load(path: &str, json: bool) -> Result<Rc<Source>, ExitCode> {
+    let src = read(path)?;
+    let project = Project::around(std::path::Path::new(path)).map_err(|refused| unsettled(refused, json))?;
+    Ok(Rc::new(Source::load(path, &HashMap::from([(String::new(), src)]), Rc::new(project))))
+}
+
+fn laid_out(path: &str) -> ExitCode {
+    let src = match read(path) {
+        Ok(src) => src,
+        Err(code) => return code,
+    };
+    match format::format(&src) {
+        Ok(done) if done == src => ExitCode::SUCCESS,
+        Ok(done) => written(std::fs::write(path, done), path),
+        Err(d) => {
+            report::people(&Source::alone(path, src), &d);
+            ExitCode::FAILURE
+        }
     }
-    if let Todo::Context(def, budget) = &todo {
-        return answered(def, context(source, def, *budget));
-    }
-    let options = if let Todo::Check(options) = &todo { options.as_slice() } else { &[] };
-    let c = match settings::beside(path) {
-        Ok(c) => c,
-        Err(refused) => return unsettled(refused, options.contains(&Extra::Json)),
+}
+
+/// Checks one program and says what is wrong. Where it is one of several, that is without what was `told` before. Gives the files that were looked at.
+fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool, Vec<std::path::PathBuf>) {
+    let Todo::Check(options) = todo else { unreachable!("only `check` looks at several programs") };
+    let mut source = match load(path, todo.json()) {
+        Ok(source) => source,
+        Err(_) => return (false, vec![]),
     };
     if options.contains(&Extra::Fix) {
         let fixed = fixed(source.clone());
         if let Err((path, e)) = replaced(&source, &fixed.texts()) {
-            return written(Err(e), &path);
+            written(Err(e), &path);
+            return (false, vec![]);
         }
         source = fixed;
     }
-    let (checked, mut diags) = examined(source.clone(), &todo);
-    if options.contains(&Extra::Json) {
+    let (checked, mut diags) = examined(source.clone(), todo);
+    let several = told.is_some();
+    if let Some(told) = told {
+        diags.retain(|d| told.insert(format!("{}:{}:{} {} {}", source.path(d.at), d.at.line, d.at.col, d.code, d.message)));
+    }
+    if todo.json() {
         settle(&source, &mut diags);
         let defs = if source.slips.is_empty() { source.defs() } else { Vec::new() };
-        diags.iter().for_each(|d| println!("{}", report::json(&source, &defs, d)));
-    } else if checked.is_none() || matches!(todo, Todo::Check(_)) {
+        diags.iter().for_each(|d| println!("{}", report::json(&source, &defs, d, several)));
+    } else {
         diags.iter().for_each(|d| report::people(&source, d));
     }
-    let Some((world, mut program)) = checked else { return ExitCode::FAILURE };
-    if matches!(todo, Todo::Check(_)) {
-        return ExitCode::SUCCESS;
+    let files = source.parts.iter().filter(|p| p.package == 0).filter_map(|p| std::path::Path::new(&p.path).canonicalize().ok());
+    (checked.is_some(), files.collect())
+}
+
+/// Does it with the program that starts in `path`, which `args` name with what it is given.
+fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
+    if let Todo::Check(_) = todo {
+        return if checked(path, &todo, None).0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
+    let source = match load(path, todo.json()) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    match &todo {
+        Todo::Edit => return edit(&source),
+        Todo::Facts(def) => return answered(def, facts(source, def)),
+        Todo::Context(def, budget) => return answered(def, context(source, def, *budget)),
+        Todo::Check(_) | Todo::Run(_) | Todo::Build(_) | Todo::Fmt => {}
+    }
+    let (checked, diags) = examined(source.clone(), &todo);
+    let Some((world, mut program)) = checked else {
+        diags.iter().for_each(|d| report::people(&source, d));
+        return ExitCode::FAILURE;
+    };
     let starts = !matches!(&todo, Todo::Build(b) if b.kind != Made::Program);
     if starts && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
         eprintln!("{path} has no `fn main`");
@@ -147,20 +256,26 @@ fn command() -> ExitCode {
     }
     if let Todo::Build(build) = todo {
         let shown = build.library_name().map_or(Vec::new(), |name| export::seen(&world, &program, name));
-        match headers::compare(&world, &program, &shown, c.as_ref()) {
-            Ok(Ok(symbols)) => program.symbols = symbols,
-            Ok(Err(headers::Wrong::Program(diags))) => {
-                diags.iter().for_each(|d| report::people(&source, d));
-                return ExitCode::FAILURE;
+        let c = match source.c() {
+            Ok(c) => c,
+            Err(refused) => return unsettled(refused, false),
+        };
+        for package in source.packages() {
+            match headers::compare(&world, &program, &shown, package) {
+                Ok(Ok(symbols)) => program.symbols.extend(symbols),
+                Ok(Err(headers::Wrong::Program(diags))) => {
+                    diags.iter().for_each(|d| report::people(&source, d));
+                    return ExitCode::FAILURE;
+                }
+                Ok(Err(headers::Wrong::Settings(d))) => return unsettled(source.project.packages[package].c.as_ref().unwrap().refused(d), false),
+                Err(e) => return written(Err(e), "clang"),
             }
-            Ok(Err(headers::Wrong::Settings(d))) => return unsettled(c.unwrap().refused(d), false),
-            Err(e) => return written(Err(e), "clang"),
         }
-        return build.compile(&world, &program, path, c.as_ref());
+        return build.compile(&world, &program, path, &c);
     }
     // The program's own name comes first, as everywhere.
-    let (order, from) = if let Todo::Run(Some(seed)) = todo { (Order::Played(seed), 3) } else { (Order::Real, 1) };
-    match played(&world, &program, Files::Real, order, |cx| cx.main(args[from..].to_vec()).map(|code| cx.over(path, code))) {
+    let order = if let Todo::Run(Some(seed)) = todo { Order::Played(seed) } else { Order::Real };
+    match played(&world, &program, Files::Real, order, |cx| cx.main(args.to_vec()).map(|code| cx.over(path, code))) {
         Ok(code) => ExitCode::from(code),
         Err(t) => {
             eprintln!("{}:{}:{}: trap: {}", source.path(t.at), t.at.line, t.at.col, t.message);
@@ -175,7 +290,7 @@ fn unsettled(wrong: settings::Refused, json: bool) -> ExitCode {
     let file = Source::alone(&wrong.path, wrong.text);
     for d in &wrong.diags {
         if json {
-            println!("{}", report::json(&file, &[], &Diag { message: format!("{}: {}", settings::FILE, d.message), ..d.clone() }));
+            println!("{}", report::json(&file, &[], &Diag { message: format!("{}: {}", settings::FILE, d.message), ..d.clone() }, false));
         } else {
             report::people(&file, d);
         }
@@ -305,18 +420,25 @@ enum Extra {
 }
 
 impl Todo {
-    /// What to do, and the path of the program.
-    fn read<'a>(words: &[&'a str]) -> Option<(Todo, &'a str)> {
+    fn json(&self) -> bool {
+        matches!(self, Todo::Check(options) if options.contains(&Extra::Json))
+    }
+
+    /// What to do, and the path of the program. Without one it is the package around this folder.
+    fn read<'a>(words: &[&'a str]) -> Option<(Todo, Option<&'a str>)> {
         let mut rest = match words {
-            ["fmt", path] => return Some((Todo::Fmt, path)),
-            ["facts", path, def] => return Some((Todo::Facts(def.to_string()), path)),
-            ["context", path, def] => return Some((Todo::Context(def.to_string(), BUDGET), path)),
-            ["context", path, def, "--budget", n] => return Some((Todo::Context(def.to_string(), n.parse().ok()?), path)),
-            ["edit", path] => return Some((Todo::Edit, path)),
-            ["run", "--seed", n, path, ..] => return Some((Todo::Run(Some(n.parse().ok()?)), path)),
-            ["run", path, ..] => return Some((Todo::Run(None), path)),
-            ["build", "--lib", path, rest @ ..] => return Some((Todo::Build(Build::read(path, &[&["--lib"][..], rest].concat())?), path)),
-            ["build", path, rest @ ..] => return Some((Todo::Build(Build::read(path, rest)?), path)),
+            ["fmt", path] => return Some((Todo::Fmt, Some(path))),
+            ["facts", path, def] => return Some((Todo::Facts(def.to_string()), Some(path))),
+            ["context", path, def] => return Some((Todo::Context(def.to_string(), BUDGET), Some(path))),
+            ["context", path, def, "--budget", n] => return Some((Todo::Context(def.to_string(), n.parse().ok()?), Some(path))),
+            ["edit", path] => return Some((Todo::Edit, Some(path))),
+            ["run"] | ["run", "--", ..] => return Some((Todo::Run(None), None)),
+            ["run", "--seed", n] | ["run", "--seed", n, "--", ..] => return Some((Todo::Run(Some(n.parse().ok()?)), None)),
+            ["run", "--seed", n, path, ..] => return Some((Todo::Run(Some(n.parse().ok()?)), Some(path))),
+            ["run", path, ..] => return Some((Todo::Run(None), Some(path))),
+            ["build", "--lib", path, rest @ ..] if !path.starts_with('-') => return Some((Todo::Build(Build::read(path, &[&["--lib"][..], rest].concat())?), Some(path))),
+            ["build", path, rest @ ..] if !path.starts_with('-') => return Some((Todo::Build(Build::read(path, rest)?), Some(path))),
+            ["build", rest @ ..] => return Some((Todo::Build(Build::read("", rest)?), None)),
             ["check", rest @ ..] => rest,
             _ => return None,
         };
@@ -343,7 +465,8 @@ impl Todo {
                     extra.push(Extra::Seed(n.parse().ok()?));
                     rest
                 }
-                [path] if !path.starts_with('-') => return Some((Todo::Check(extra), path)),
+                [path] if !path.starts_with('-') => return Some((Todo::Check(extra), Some(path))),
+                [] => return Some((Todo::Check(extra), None)),
                 _ => return None,
             }
         }
@@ -361,6 +484,7 @@ enum Made {
 }
 
 struct Build {
+    /// "" where nobody named it and the package decides.
     out: String,
     /// The processors to hold code for, where somebody named them.
     cpu: Option<String>,
@@ -381,7 +505,7 @@ enum Built {
 
 impl Build {
     fn read(path: &str, mut words: &[&str]) -> Option<Build> {
-        let stem = std::path::Path::new(path).file_stem()?.to_str()?;
+        let stem = std::path::Path::new(path).file_stem().map_or(Some(""), |s| s.to_str())?;
         let mut build = Build { out: stem.into(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines };
         while let [word, rest @ ..] = words {
             words = rest;
@@ -405,7 +529,7 @@ impl Build {
     }
 
     /// Writes the header, and beside it the libraries, or the C of them.
-    fn library(&self, world: &types::World, program: &hir::Program, path: &str, lib: Option<&settings::C>) -> Result<(), ExitCode> {
+    fn library(&self, world: &types::World, program: &hir::Program, path: &str, lib: &[&settings::C]) -> Result<(), ExitCode> {
         let said = |why: String| {
             eprintln!("{path}: {why}");
             ExitCode::from(2)
@@ -436,9 +560,9 @@ impl Build {
         }
         let failed = |e| said(format!("{out}: {e}"));
         let seen = export::seen(world, program, name);
-        let system = lib.and_then(settings::C::linked);
+        let system = linked(lib);
         let from = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
-        let header = || std::fs::write(format!("{out}.h"), export::header(world, program, name, &from, system.as_deref()));
+        let header = || std::fs::write(format!("{out}.h"), export::header(world, program, name, &from, (!system.is_empty()).then(|| system.join(" ")).as_deref()));
         if out != self.out {
             return header().and_then(|()| std::fs::write(&self.out, by_hand(lib) + &c.c)).map_err(failed);
         }
@@ -460,7 +584,7 @@ impl Build {
                 return Ok(Ok(Built::No));
             }
             objects.push(own);
-            let linked: Vec<&str> = system.as_deref().into_iter().collect();
+            let linked: Vec<&str> = system.iter().map(String::as_str).collect();
             let names: Vec<String> = seen.iter().map(|s| s.0.clone()).collect();
             let parts = library::Parts { objects: &objects, seen: &names, system: &linked };
             let flags = [&cpu, self.checks()].concat();
@@ -470,13 +594,13 @@ impl Build {
         if code != ExitCode::SUCCESS {
             return Err(code);
         }
-        if let Some(also) = &system {
-            println!("a program with lib{name}.a is linked with {also} as well");
+        if !system.is_empty() {
+            println!("a program with lib{name}.a is linked with {} as well", system.join(" "));
         }
         header().map_err(failed)
     }
 
-    fn compile(&self, world: &types::World, program: &hir::Program, path: &str, c: Option<&settings::C>) -> ExitCode {
+    fn compile(&self, world: &types::World, program: &hir::Program, path: &str, c: &[&settings::C]) -> ExitCode {
         if self.kind == Made::Library {
             return self.library(world, program, path, c).err().unwrap_or(ExitCode::SUCCESS);
         }
@@ -510,13 +634,13 @@ impl Build {
     }
 
     /// Compiles and links. Code for several processors is compiled at the same time.
-    fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str, c: Option<&settings::C>) -> std::io::Result<Built> {
+    fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str, c: &[&settings::C]) -> std::io::Result<Built> {
         // Every processor can run the last row of a list, and with it the driver and what stands before the choice.
         let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
         let link = [&base, &["-o", &self.out][..]].concat();
         // It stands behind all that uses it, for linkers that read once from left to right.
-        let library = c.and_then(settings::C::linked);
-        if !program.driver && c.is_none_or(|c| c.sources.is_empty()) {
+        let library = linked(c);
+        if !program.driver && c.iter().all(|c| c.sources.is_empty()) {
             return self.linked(&program.c, &link, library, cpus, path);
         }
         with_folder(&self.out, |dir| match self.parts(program, dir, &base, c)? {
@@ -529,13 +653,11 @@ impl Build {
     }
 
     /// The objects that the program is linked with, made in the empty folder `dir`.
-    fn parts(&self, program: &emit::Emitted, dir: &str, base: &[&str], c: Option<&settings::C>) -> std::io::Result<Result<Vec<String>, Built>> {
+    fn parts(&self, program: &emit::Emitted, dir: &str, base: &[&str], c: &[&settings::C]) -> std::io::Result<Result<Vec<String>, Built>> {
         let mut objects = Vec::new();
-        if let Some(c) = c {
-            match native::compile(c, dir, base, self.checks())? {
-                Ok(all) => objects.extend(all),
-                Err(refused) => return Ok(Err(Built::Refused(refused))),
-            }
+        match native::all(c, dir, base, self.checks())? {
+            Ok(all) => objects.extend(all),
+            Err(refused) => return Ok(Err(Built::Refused(refused))),
         }
         if program.driver {
             match driver::compile(dir, &[base, self.checks()].concat())? {
@@ -555,7 +677,7 @@ impl Build {
     }
 
     /// `link` says how the last step goes.
-    fn linked(&self, c: &str, link: &[&str], library: Option<String>, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<Built> {
+    fn linked(&self, c: &str, link: &[&str], library: Vec<String>, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<Built> {
         let library: Vec<&str> = library.iter().map(String::as_str).collect();
         if cpus.is_empty() {
             return Ok(if self.start(c, &[link, &library].concat())?.wait()?.success() { Built::Yes } else { Built::No });
@@ -587,10 +709,20 @@ fn with_folder<T>(out: &str, make: impl FnOnce(&str) -> std::io::Result<T>) -> s
 }
 
 /// What stands above C that somebody else is to compile, if it needs more than itself.
-fn by_hand(c: Option<&settings::C>) -> String {
-    let Some(c) = c else { return String::new() };
-    let all: Vec<String> = c.sources.iter().map(|s| s.0.clone()).chain(c.linked()).collect();
+fn by_hand(c: &[&settings::C]) -> String {
+    if c.is_empty() {
+        return String::new();
+    }
+    let all: Vec<String> = c.iter().flat_map(|c| c.sources.iter().map(|s| s.0.clone())).chain(linked(c)).collect();
     format!("// To compile this C by hand, link it with these of `{}`: {}\n", settings::FILE, all.join(" "))
+}
+
+/// What a linker is told of the libraries of the system, each once.
+fn linked(c: &[&settings::C]) -> Vec<String> {
+    let mut all: Vec<String> = c.iter().filter_map(|c| c.linked()).collect();
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Tells how a build of `path` ended.
@@ -636,8 +768,36 @@ struct Refused {
     diags: Vec<Diag>,
 }
 
-/// The checked program, with the remarks that refuse nothing.
+/// The checked program, with the remarks that refuse nothing. Nobody here changes the files of another package.
 fn check(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> {
+    let tidy = |mut diags: Vec<Diag>| {
+        diags.retain(|d| d.refuses() || source.own(d.at));
+        for d in &mut diags {
+            if !source.own(d.at) {
+                // What is said of a ceiling can be done here.
+                if d.code == "E0550" {
+                    continue;
+                }
+                d.fixes.clear();
+                let package = &source.project.packages[source.part(d.at).unwrap().package];
+                d.hint(format!("this is in the package `{}`, which is not changed from here", package.name));
+            }
+            d.fixes.iter_mut().filter(|f| f.edits.iter().any(|e| !source.own(e.at()))).for_each(|f| (f.class, f.edits) = (Class::Semantic, vec![]));
+        }
+        diags
+    };
+    match check_all(source.clone()) {
+        Ok((world, mut program, diags)) => {
+            // Its author has tried them. Here they would only take time, and be somebody else's code that runs.
+            program.fns.iter_mut().filter(|f| !source.own(f.at)).for_each(|f| f.examples.clear());
+            program.tests.retain(|t| source.own(t.1));
+            Ok((world, program, tidy(diags)))
+        }
+        Err(refused) => Err(Refused { diags: tidy(refused.diags), ..refused }),
+    }
+}
+
+fn check_all(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag>), Refused> {
     let refused = |stage| move |diags| Refused { stage, diags };
     let later = source.parts.iter().flat_map(|p| scope::later(&p.toks)).collect();
     // What a file that is not there would hold is missed everywhere.
@@ -660,6 +820,8 @@ fn check(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag>), 
     program.tests.retain(|t| !diags.iter().any(|d| (t.1.start..t.1.end).contains(&d.at.start)));
     diags.extend(export::clashes(&world, &program, export::ANY));
     diags.extend(flow::check(&world, &program));
+    diags.extend(ceiling::above(&world, &program));
+    diags.extend(ceiling::hidden(&world));
     diags.extend(source.parts.iter().flat_map(|p| scope::unused(&source, p)));
     diags.sort_by_key(|d| d.at.start);
     if diags.iter().any(Diag::refuses) {
@@ -759,12 +921,18 @@ fn fixed(mut source: Rc<Source>) -> Rc<Source> {
         let mut diags = check(source.clone()).map_or_else(|r| r.diags, |(_, _, diags)| diags);
         settle(&source, &mut diags);
         let fix = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical);
-        let texts = fix.map_or_else(|| source.texts().into_iter().map(|(m, text)| (m, format::format(&text).unwrap_or(text))).collect(), |f| source.applied(&f.edits));
+        let texts = fix.map_or_else(|| laid(&source), |f| source.applied(&f.edits));
         source = Rc::new(source.with(&texts));
         if fix.is_none() {
             return source;
         }
     }
+}
+
+/// The text of each file, with those of the package in the one layout.
+fn laid(source: &Source) -> Texts {
+    let own = |module: &String| source.parts.iter().any(|p| p.module == *module && p.package == 0);
+    source.texts().into_iter().map(|(m, text)| if own(&m) { (m, format::format(&text).unwrap_or(text)) } else { (m, text) }).collect()
 }
 
 /// Computes every constant, used or not, and tells of those that cannot be.

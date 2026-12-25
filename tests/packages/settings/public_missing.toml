@@ -1,0 +1,7 @@
+# E0810 there is no such file
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+public = ["kit.parts"]

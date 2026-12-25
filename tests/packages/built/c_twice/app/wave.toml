@@ -1,0 +1,10 @@
+# E0810 a program has a C library once
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi", "io.term"]
+
+[deps]
+one = { path = "../one", needs = ["ffi"] }
+three = { path = "../three", needs = ["ffi"] }

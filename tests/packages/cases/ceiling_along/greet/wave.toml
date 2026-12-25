@@ -1,0 +1,8 @@
+[package]
+name = "greet"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc"]
+
+[deps]
+say = { path = "../say", version = "1.0", needs = ["io.term"] }

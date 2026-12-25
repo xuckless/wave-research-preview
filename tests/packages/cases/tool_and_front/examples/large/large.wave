@@ -1,0 +1,3 @@
+import small
+
+fn main() needs {} { _ = small.two() }

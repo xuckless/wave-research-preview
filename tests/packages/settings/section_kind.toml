@@ -1,0 +1,8 @@
+# E0810 there is no section for one dependency
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[dep]
+path = "../one"

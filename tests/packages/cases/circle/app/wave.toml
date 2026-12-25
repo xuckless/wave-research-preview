@@ -1,0 +1,9 @@
+# E0901 packages use each other in a circle
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = []
+
+[deps]
+one = { path = "../one", version = "1", needs = [] }

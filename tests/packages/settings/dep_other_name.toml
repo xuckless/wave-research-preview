@@ -1,0 +1,8 @@
+# E0810 the package there is called otherwise
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+uno = { path = "../one", needs = [] }

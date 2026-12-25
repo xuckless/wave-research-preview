@@ -1,0 +1,5 @@
+[package]
+name = "greet"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["io.term"]

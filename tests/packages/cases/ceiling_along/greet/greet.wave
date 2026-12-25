@@ -1,0 +1,3 @@
+import say
+
+pub fn two() -> i64 needs {} { say.two() }

@@ -1,0 +1,8 @@
+# E0810 a package does not use itself
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+kit = { path = "../one", needs = [] }

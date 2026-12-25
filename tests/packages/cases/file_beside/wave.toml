@@ -1,0 +1,6 @@
+# E0110 a file that nothing imports is checked too
+[package]
+name = "say"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []

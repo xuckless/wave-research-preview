@@ -1,0 +1,6 @@
+# E0127 an example sees no more than any other user
+[package]
+name = "say"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []

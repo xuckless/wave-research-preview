@@ -1,0 +1,6 @@
+# E0101 neither a file nor a dependency
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = []

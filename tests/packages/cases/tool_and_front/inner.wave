@@ -1,0 +1,3 @@
+pub fn half() -> i64 needs {} { 21 }
+
+test "half" { assert half() == 21 }

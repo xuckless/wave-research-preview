@@ -45,7 +45,7 @@ pub fn unused(source: &Source, Part { file, toks, names, .. }: &Part) -> Vec<Dia
     let own = |p: &Path| names.contains_key(short(&p.text()));
     // A call of a method does not name the module of its interface.
     let calls = |p: &Path| {
-        let items = source.parts.iter().filter(|m| own(p) && m.module == p.text()).flat_map(|m| &m.file.items);
+        let items = source.parts.iter().filter(|m| own(p) && Some(&m.module) == names.get(short(&p.text()))).flat_map(|m| &m.file.items);
         let mut heads = items.filter_map(|i| if let ItemKind::Interface(_, heads) = &i.kind { Some(heads) } else { None }).flatten();
         heads.any(|h| toks.iter().any(|t| t.tok == Tok::Name(h.name.text.clone())))
     };

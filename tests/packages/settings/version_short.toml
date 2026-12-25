@@ -1,0 +1,6 @@
+# E0810 a package has one version, and not a line of them
+[package]
+name = "kit"
+version = "1.4"
+toolchain = "0.3"
+needs = []

@@ -1,0 +1,4 @@
+import kit
+import term
+
+fn main() needs { alloc, io.term } { term.print("{kit.whole()}") }

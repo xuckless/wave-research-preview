@@ -1,0 +1,6 @@
+# E0550 a function does more than its package may
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc"]

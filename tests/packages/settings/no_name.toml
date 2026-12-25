@@ -1,0 +1,5 @@
+# E0810 a package has a name
+[package]
+version = "1.4.0"
+toolchain = "0.3"
+needs = []

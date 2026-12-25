@@ -127,16 +127,8 @@ fn of_function(w: &World, p: &Program, defs: &[Def], def: &Def, f: &Func) -> Vec
     let measured = measure(w, p, f);
     let left = |s: &Site| measured.as_ref().map_or(true, |m| m.places.contains(&emit::place(s.at)));
     let sites: Vec<Vec<Site>> = steps.iter().map(|s| sites(w, p, s.f).into_iter().filter(left).collect()).collect();
-    let path = |i: usize, last: Option<&str>| {
-        let mut out: Vec<String> = last.iter().map(|l| l.to_string()).collect();
-        let mut at = Some(i);
-        while let Some(i) = at {
-            out.push(name_at(defs, steps[i].f).into());
-            at = steps[i].from;
-        }
-        list(out.into_iter().rev().map(text))
-    };
-    let first_use = |effect: &str| steps.iter().enumerate().find_map(|(i, s)| Some((i, s.uses.iter().find(|u| covers(effect, &u.0))?.1.as_deref())));
+    let path = |i: usize, last: Option<&str>| list(way(&steps, i).iter().map(|f| name_at(defs, f)).chain(last).map(text));
+    let first_use = |effect: &str| first_use(&steps, effect);
 
     let effects = f.sig.needs.iter().map(|e| map([("effect", text(e.as_str())), ("path", first_use(e).map_or(Json::Null, |(i, last)| path(i, last)))]));
     let mut traps: Vec<(String, Json)> = Vec::new();
@@ -345,6 +337,25 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
         i += 1;
     }
     steps
+}
+
+/// The first step that uses `effect` by itself, and the library function that needs it.
+fn first_use<'s>(steps: &'s [Step], effect: &str) -> Option<(usize, Option<&'s str>)> {
+    steps.iter().enumerate().find_map(|(i, s)| Some((i, s.uses.iter().find(|u| covers(effect, &u.0))?.1.as_deref())))
+}
+
+/// The calls that lead to step `i`.
+fn way<'a>(steps: &[Step<'a>], i: usize) -> Vec<&'a Func> {
+    let mut out: Vec<&Func> = std::iter::successors(Some(i), |i| steps[*i].from).map(|i| steps[i].f).collect();
+    out.reverse();
+    out
+}
+
+/// Through whom `f` uses `effect`: the functions of the program from `f` on, and that of the library. Only `f` where it does
+/// not use what it asks for.
+pub fn path_to<'a>(w: &'a World, p: &'a Program, f: &'a Func, effect: &str) -> (Vec<&'a Func>, Option<String>) {
+    let steps = reached(w, p, f);
+    first_use(&steps, effect).map_or((vec![f], None), |(i, last)| (way(&steps, i), last.map(String::from)))
 }
 
 /// Whether calling `f` may lead back to it.

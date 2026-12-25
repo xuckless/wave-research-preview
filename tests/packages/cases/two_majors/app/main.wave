@@ -1,0 +1,8 @@
+import left
+import right
+import table
+import term
+
+fn main() needs { alloc, io.term } {
+    term.print("{left.tell(left.make())} {right.tell(right.make())} {table.size()}")
+}

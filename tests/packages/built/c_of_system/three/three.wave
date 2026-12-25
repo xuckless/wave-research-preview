@@ -1,0 +1,3 @@
+extern "c" fn floor(x: f64) -> f64 needs { ffi }
+
+pub fn three_of(x: f64) -> f64 needs { ffi } { floor(x) }

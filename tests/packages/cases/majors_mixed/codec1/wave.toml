@@ -1,0 +1,6 @@
+[package]
+name = "codec"
+version = "1.4.0"
+toolchain = "0.3"
+needs = ["alloc"]
+public = ["codec.table"]

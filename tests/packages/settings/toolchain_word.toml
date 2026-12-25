@@ -1,0 +1,6 @@
+# E0810 that is no version of `wave`
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "new"
+needs = []

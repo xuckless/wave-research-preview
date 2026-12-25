@@ -1,0 +1,10 @@
+[package]
+name = "three"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["ffi"]
+
+[c]
+library = "second"
+headers = ["second.h"]
+sources = ["second.c"]

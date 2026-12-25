@@ -1,0 +1,7 @@
+# E0810 others write the name of the package in front
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+public = ["part"]

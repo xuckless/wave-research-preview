@@ -1,0 +1,7 @@
+# E0810 only a version can be withdrawn
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+withdrawn = ["1.4"]

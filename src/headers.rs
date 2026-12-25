@@ -135,9 +135,12 @@ fn words<'a>(w: &'a World, part: &Part, at: Span) -> Vec<&'a str> {
 }
 
 /// Compares every extern, every extern struct and every constant with a number of C. Gives what the linker calls each
-/// function. No header may have one of the names in `shown`, which are those of a library that is made here.
-pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], c: Option<&C>) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
-    let items = || w.source.parts.iter().flat_map(|p| &p.file.items);
+/// function. No header may have one of the names in `shown`, which are those of a library that is made here. Each package has
+/// headers of its own, so this is done for the files of one.
+pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize) -> std::io::Result<Result<HashMap<String, String>, Wrong>> {
+    let c = w.source.project.packages[package].c.as_ref();
+    let here = |at: Span| w.source.part(at).is_some_and(|p| p.package == package);
+    let items = || w.source.parts.iter().filter(|p| p.package == package).flat_map(|p| &p.file.items);
     let externs: Vec<(&Sig, &FnDef)> = items().filter_map(|i| if let ItemKind::ExternC(_, f) = &i.kind { Some((&*w.fns[&w.function_key(&f.head.name)], f)) } else { None }).collect();
     let reached = |kind: FnKind| -> HashSet<String> {
         let sigs = w.fns.values().filter(|sig| sig.kind == kind);
@@ -170,7 +173,7 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], c: Option<&C>) 
         asked.line(format!("typedef {n} wave_type_{i};")), asked.line(format!("void wave_union_{i}(union {n} *);")), asked.line(format!("void wave_struct_{i}(struct {n} *);")),
     ]).collect();
     // Most of them have a name that no header has, which is nothing to refuse.
-    let constants: Vec<(usize, String, Span)> = p.consts.iter().filter(|k| varies(&k.2.ty)).filter_map(|(name, _, value)| {
+    let constants: Vec<(usize, String, Span)> = p.consts.iter().filter(|k| varies(&k.2.ty) && here(k.2.at)).filter_map(|(name, _, value)| {
         let Ok(Value::Int(n, _)) = Interp::new(w, p, Files::Memory(HashMap::new())).known(name) else { return None };
         let number = if n < 0 { format!("(-{}LL - 1)", -(n + 1)) } else { format!("{n}ULL") };
         Some((asked.line(format!("_Static_assert(({}) == ({}){number}, \"\");", in_c(name), in_number(&value.ty).unwrap())), name.clone(), value.at))
@@ -204,7 +207,7 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], c: Option<&C>) 
     }
     let mut all: Vec<&Ex> = p.fns.iter().map(|f| &f.body).chain(p.tests.iter().map(|t| &t.3)).flat_map(|body| body.exprs()).collect();
     p.fns.iter().flat_map(|f| f.clauses()).for_each(|c| c.walk(&mut |e| all.push(e)));
-    for e in all {
+    for e in all.into_iter().filter(|e| here(e.at)) {
         if let ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } = &e.kind && (module.as_str(), name.as_str()) == ("string", "from_c") {
             second.text(&types[0], e.at);
         }

@@ -1,0 +1,9 @@
+# nothing `io` allows all of it, also for a dependency
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io"]
+
+[deps]
+say = { path = "say", version = "1.0", needs = ["io.term"] }

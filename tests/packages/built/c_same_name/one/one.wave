@@ -1,0 +1,3 @@
+extern "c" fn c_one() -> c_int needs { ffi }
+
+pub fn one_of() -> i64 needs { ffi } { i64(c_one()) }

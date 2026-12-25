@@ -1,0 +1,10 @@
+[package]
+name = "one"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["ffi"]
+
+[c]
+library = "both"
+headers = ["both.h"]
+sources = ["both.c"]

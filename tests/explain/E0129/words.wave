@@ -1,0 +1,3 @@
+pub type word = struct { n: i64 }
+
+pub fn word_of(n: i64) -> word needs {} { word(n: n) }

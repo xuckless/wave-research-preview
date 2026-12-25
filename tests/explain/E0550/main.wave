@@ -1,0 +1,4 @@
+import term
+
+fn greet() needs { io.term } { term.print("hello") }
+fn main() needs { io.term } { greet() }

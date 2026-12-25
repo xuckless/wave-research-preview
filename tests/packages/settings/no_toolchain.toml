@@ -1,0 +1,5 @@
+# E0810 a package says for which `wave` it is written
+[package]
+name = "kit"
+version = "1.4.0"
+needs = []

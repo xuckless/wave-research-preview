@@ -1,0 +1,3 @@
+import words
+
+pub fn first() -> words.word needs {} { words.word_of(1) }

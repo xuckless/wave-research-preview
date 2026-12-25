@@ -1,0 +1,5 @@
+# E0810 nobody sees what a package without a ceiling may do
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"

@@ -89,6 +89,9 @@ fn change(source: &Source, defs: &[Def], op: &Json) -> Result<(Edit, Option<usiz
             let (name, add) = (field("name")?, kind == "add_import");
             let module = op.str("in").unwrap_or("");
             let part = source.parts.iter().find(|p| p.module == module).ok_or(format!("there is no module `{module}` in this program"))?;
+            if part.package > 0 {
+                return Err(format!("`{module}` is in another package, which is not changed from here"));
+            }
             if part.file.imports.iter().any(|i| i.text() == name) == add {
                 return Err(format!("`{name}` is {} imported", if add { "already" } else { "not" }));
             }
@@ -99,6 +102,9 @@ fn change(source: &Source, defs: &[Def], op: &Json) -> Result<(Edit, Option<usiz
             let name = field("def")?;
             let def = defs::named(defs, name)?;
             let whole = def.source(src);
+            if !source.own(def.at) {
+                return Err(format!("`{name}` is in another package, which is not changed from here"));
+            }
             if field("expect")? != defs::hash(whole) {
                 return Err(format!("`{name}` has changed since; look at it again"));
             }

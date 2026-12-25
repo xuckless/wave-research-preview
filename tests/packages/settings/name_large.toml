@@ -1,0 +1,6 @@
+# E0810 no import could name it
+[package]
+name = "Kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []

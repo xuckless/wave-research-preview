@@ -1,0 +1,7 @@
+# E0810 nobody withdraws a version with itself
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+withdrawn = ["1.4.0"]

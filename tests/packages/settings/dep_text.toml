@@ -1,0 +1,8 @@
+# E0810 a dependency has several settings
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+one = "1.2"

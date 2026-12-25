@@ -1,0 +1,9 @@
+# E0550 what a dependency brings along is held to what the dependency may do
+[package]
+name = "app"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+
+[deps]
+greet = { path = "../greet", version = "1.0", needs = ["alloc"] }

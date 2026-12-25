@@ -18,7 +18,7 @@ const PER_MUTANT: usize = 24;
 const FUZZED: usize = 5_000;
 
 pub fn vacuity(w: &World, p: &Program) -> Vec<Diag> {
-    let promising = (0..p.fns.len()).filter(|i| pure(&p.fns[*i]) && p.fns[*i].clauses().next().is_some());
+    let promising = (0..p.fns.len()).filter(|i| w.source.own(p.fns[*i].at) && pure(&p.fns[*i]) && p.fns[*i].clauses().next().is_some());
     let mut broken = None;
     promising.flat_map(|i| try_clauses(w, p, i, &mut broken)).collect()
 }
@@ -148,7 +148,7 @@ fn try_clauses(w: &World, p: &Program, i: usize, broken: &mut Option<Program>) -
 /// `check --mutate`: which clauses and examples notice that a body was broken.
 pub fn mutate(w: &World, p: &Program) -> Vec<Diag> {
     let mut out = Vec::new();
-    for (i, f) in p.fns.iter().enumerate().filter(|(_, f)| f.public || f.clauses().next().is_some() || !f.examples.is_empty()) {
+    for (i, f) in p.fns.iter().enumerate().filter(|(_, f)| w.source.own(f.at)).filter(|(_, f)| f.public || f.clauses().next().is_some() || !f.examples.is_empty()) {
         let (inputs, wrong) = tried(w, p, f, INPUTS, Rng(seed(f)));
         if let (true, true, Some(d)) = (inputs.is_empty(), f.examples.is_empty(), wrong) {
             out.push(d);
@@ -189,5 +189,5 @@ pub fn fuzz(w: &World, p: &Program, chosen: u64) -> Vec<Diag> {
         }
         d
     };
-    p.fns.iter().filter_map(|f| tried(w, p, f, FUZZED, Rng(seed(f) ^ chosen)).1.map(say)).collect()
+    p.fns.iter().filter(|f| w.source.own(f.at)).filter_map(|f| tried(w, p, f, FUZZED, Rng(seed(f) ^ chosen)).1.map(say)).collect()
 }

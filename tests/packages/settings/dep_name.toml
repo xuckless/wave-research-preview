@@ -1,0 +1,8 @@
+# E0810 no import could name it
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+One = { path = "../one", needs = [] }

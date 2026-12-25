@@ -1,0 +1,7 @@
+# nothing a tool that can also be imported, with a module that others see and one that they do not
+[package]
+name = "kit"
+version = "1.2.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+public = ["kit.part"]

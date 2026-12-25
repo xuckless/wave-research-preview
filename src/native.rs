@@ -4,11 +4,34 @@ use crate::CLANG;
 use crate::diag::Diag;
 use crate::driver;
 use crate::settings::{C, Refused};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+/// Compiles the C of every package in the empty folder `dir`, and gives the objects.
+pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
+    let mut objects: Vec<String> = Vec::new();
+    let mut taken: HashMap<String, &C> = HashMap::new();
+    for (i, c) in c.iter().enumerate().filter(|(_, c)| !c.sources.is_empty()) {
+        let own = format!("{dir}/{i}");
+        std::fs::create_dir(&own)?;
+        let made = match compile(c, &own, flags, checks)? {
+            Ok(made) => made,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        for name in made.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?.iter().filter_map(|o| shown(o)).flatten() {
+            // Twice in one package, the linker says it.
+            if let Some(other) = taken.insert(name.clone(), c).filter(|other| !std::ptr::eq(*other, *c)) {
+                return Ok(Err(c.refused(Diag::new("E0810", c.at, format!("the C of `{}` and that of `{}` both have something called `{name}`, and C has a single space of names", c.library, other.library)))));
+            }
+        }
+        objects.extend(made);
+    }
+    Ok(Ok(objects))
+}
+
 /// Compiles them in the empty folder `dir`, and gives the objects.
-pub fn compile(c: &C, dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
+fn compile(c: &C, dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
     let dir = Path::new(dir).canonicalize()?;
     let named = |i: usize, end: &str| dir.join(format!("{i}.{end}")).display().to_string();
     let one = |i: usize, checks: &[&str], end: &str| {

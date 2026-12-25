@@ -1,0 +1,3 @@
+import term
+
+pub fn told() needs { io.term } { term.print("x") }

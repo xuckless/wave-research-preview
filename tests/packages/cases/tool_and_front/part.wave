@@ -1,0 +1,3 @@
+pub type piece = struct { pub n: i64 }
+
+pub fn piece_of(n: i64) -> piece needs {} { piece(n: n) }

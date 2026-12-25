@@ -1,0 +1,4 @@
+import term
+
+pub fn hello() needs { io.term } { term.print("hello") }
+pub fn two() -> i64 needs {} { 2 }

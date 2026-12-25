@@ -1,0 +1,8 @@
+# E0810 the package there is older than what is asked for
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+[deps]
+one = { path = "../one", version = "1.3", needs = [] }
