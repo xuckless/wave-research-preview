@@ -16,7 +16,7 @@ BUILDS = {"plain": [], "address": ["-fsanitize=address,undefined", "-fno-sanitiz
 CHECKED = [*BUILDS["address"], "-DWAVE_CHECKED"]
 MEMORY = "t: trap: out of memory\n"
 # The rows of alloc.c, what each exits with and what it says.
-ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("returns", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
+ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("gaps", 0, ""), ("returns", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
 
 # What it is, the text of alloc.h, that with the mistake, and the build that notices it.
 IN_THE_ALLOCATOR = [
@@ -27,7 +27,7 @@ IN_THE_ALLOCATOR = [
     ("slabs are shared without the lock", "  pthread_mutex_lock(&wave_slabs.lock);\n  while", "  while", "thread"),
     ("shelves are shared by all threads", "static _Thread_local wave_shelves *wave_mine", "static wave_shelves *wave_mine", "thread"),
     ("the shelves of a thread that ends are lost", "for (int c = 0; c < CLASSES; c++) wave_shelf_clear(&((wave_shelves *)all)->of[c], c, true);", "", "plain"),
-    ("a full shelf keeps what it has", "  if (!mine->room) wave_shelf_clear(mine, c, false);\n", "", "plain"),
+    ("a full shelf keeps what it has", "  if (!mine->room) wave_shelf_clear(mine, c, false), wave_shelf_grow(mine, c);\n", "", "plain"),
     ("empty slabs are never given back", "wave_slabs.spare > SPARE &&", "wave_slabs.spare < SPARE &&", "plain"),
     ("nobody looks whether the system had memory", "if (got == MAP_FAILED) return false;", "", "plain"),
     ("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"),

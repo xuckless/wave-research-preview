@@ -146,7 +146,7 @@ static void one_way(void) {
   }
   pthread_join(maker, NULL);
   // 1,000 on their way and two shelves.
-  CHECK(most <= 1 + (QUEUE + 4 * wave_handful(wave_class(100))) / (SLAB / 128));
+  CHECK(most <= 1 + (QUEUE + 4 * MANY / wave_class_size(wave_class(100))) / (SLAB / 128));
   nothing_is_out();
 }
 
@@ -184,14 +184,30 @@ static void late(void) {
   nothing_is_out();
 }
 
+/// Slabs that the shelf of one class may hold on to.
+enum { SHELF = 2 * MANY / SLAB };
+/// The gaps in slabs that were full are filled before another slab is opened.
+static void gaps(void) {
+  enum { COUNT = 200000 };
+  void **all = malloc(COUNT * sizeof *all);
+  for (int i = 0; i < COUNT; i++) all[i] = wave_alloc(1, 64);
+  int64_t full = wave_slabs.used;
+  for (int i = 0; i < COUNT; i += 2) wave_free(all[i], 1, 64);
+  for (int i = 0; i < COUNT; i += 2) all[i] = wave_alloc(1, 64);
+  CHECK(wave_slabs.used <= full + SHELF);
+  for (int i = 0; i < COUNT; i++) wave_free(all[i], 1, 64);
+  nothing_is_out();
+  free(all);
+}
+
 /// What a program no longer has goes back, but for as much as it has and SPARE.
 static void returns(void) {
-  enum { COUNT = 1000000 };
+  enum { COUNT = 1000000, MOST = 100 + SHELF };
   void **all = malloc(COUNT * sizeof *all);
   for (int i = 0; i < COUNT; i++) all[i] = wave_alloc(1, 64);
   CHECK(wave_slabs.used > 900);
   for (int i = COUNT; i-- > COUNT / 10;) wave_free(all[i], 1, 64);
-  CHECK(wave_slabs.used < 100 && wave_slabs.spare <= 100);
+  CHECK(wave_slabs.used < MOST && wave_slabs.spare <= MOST);
   for (int i = COUNT / 10; i--;) wave_free(all[i], 1, 64);
   nothing_is_out();
   CHECK(wave_slabs.spare <= SPARE);
@@ -206,7 +222,7 @@ static void too_much(void) { wave_alloc(INT64_MAX, 16); }
 static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1)); }
 
 static const struct { const char *name; void (*run)(void); } rows[] = {
-  {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
+  {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"gaps", gaps}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
 };
 int main(int count, char **args) {
   wave_file = "t";

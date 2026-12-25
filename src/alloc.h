@@ -129,8 +129,9 @@ static void wave_slab_close(wave_slab *s, int c) {
 
 // ---- shelves, of which each thread has its own
 
-/// `room` is for so many more. Without any and without a free block, the thread has no shelves yet.
-typedef struct { wave_block *free; uint32_t room; } wave_shelf;
+/// `room` is for so many more. Without any and without a free block, the thread has no shelves yet. A shelf has room for
+/// two handfuls.
+typedef struct { wave_block *free; uint32_t room, handful; } wave_shelf;
 typedef struct { wave_shelf of[CLASSES]; } wave_shelves;
 
 static wave_shelves wave_no_shelves;
@@ -138,8 +139,12 @@ static _Thread_local wave_shelves *wave_mine = &wave_no_shelves;
 static pthread_key_t wave_shelves_key;
 static pthread_once_t wave_shelves_once = PTHREAD_ONCE_INIT;
 
-/// A shelf has room for two of them.
-static inline uint32_t wave_handful(int c) { return 4096 / wave_class_size(c); }
+/// Bytes in the first handful of a class, and in the largest. A thread that comes back takes twice as many: with 4 KB at a
+/// time, ten threads that grow trees wait for the lock most of the time, and take four times as long as one.
+enum { FEW = 1 << 12, MANY = 1 << 17 };
+static void wave_shelf_grow(wave_shelf *mine, int c) {
+  if (mine->handful * wave_class_size(c) <= MANY / 2) mine->room += 2 * mine->handful, mine->handful *= 2;
+}
 
 static inline void *wave_shelf_take(wave_shelf *mine) {
   wave_block *b = mine->free;
@@ -152,7 +157,7 @@ static inline void wave_shelf_put(wave_shelf *mine, void *p) {
 }
 /// Gives a handful back, or all there is.
 static void wave_shelf_clear(wave_shelf *mine, int c, bool all) {
-  uint32_t size = wave_class_size(c), most = all ? UINT32_MAX : wave_handful(c);
+  uint32_t size = wave_class_size(c), most = all ? UINT32_MAX : mine->handful;
   pthread_mutex_lock(&wave_slabs.lock);
   for (; mine->free && most--; mine->room++) {
     wave_block *b = mine->free;
@@ -178,7 +183,7 @@ static void wave_shelves_begin(void) {
   if (wave_mine) return;
   wave_mine = malloc(sizeof *wave_mine);
   if (!wave_mine || pthread_setspecific(wave_shelves_key, wave_mine)) wave_trap(0, "out of memory");
-  for (int c = 0; c < CLASSES; c++) wave_mine->of[c] = (wave_shelf){.room = 2 * wave_handful(c)};
+  for (int c = 0; c < CLASSES; c++) wave_mine->of[c] = (wave_shelf){.room = 2 * (FEW / wave_class_size(c)), .handful = FEW / wave_class_size(c)};
 }
 
 /// Takes a block, and a handful for the shelf, unless it is not empty after all.
@@ -186,7 +191,8 @@ __attribute__((noinline)) static void *wave_shelf_fill(int c) {
   if (wave_mine == &wave_no_shelves) wave_shelves_begin();
   wave_shelf *mine = &wave_mine->of[c];
   if (mine->free) return wave_shelf_take(mine);
-  uint32_t size = wave_class_size(c), want = wave_handful(c) + 1, got = 0;
+  wave_shelf_grow(mine, c);
+  uint32_t size = wave_class_size(c), want = mine->handful + 1, got = 0;
   wave_block *first = NULL, **end = &first;
   pthread_mutex_lock(&wave_slabs.lock);
   while (got < want) {
@@ -209,7 +215,7 @@ __attribute__((noinline)) static void *wave_shelf_fill(int c) {
 __attribute__((noinline)) static void wave_shelf_full(void *p, int c) {
   if (wave_mine == &wave_no_shelves) wave_shelves_begin();
   wave_shelf *mine = &wave_mine->of[c];
-  if (!mine->room) wave_shelf_clear(mine, c, false);
+  if (!mine->room) wave_shelf_clear(mine, c, false), wave_shelf_grow(mine, c);
   wave_shelf_put(mine, p);
 }
 
