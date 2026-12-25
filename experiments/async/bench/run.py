@@ -131,7 +131,7 @@ def describe():
     def first(*command):
         return subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT).stdout.split("\n")[0] if shutil.which(command[0]) else "not installed"
 
-    memory = int(first("sysctl", "-n", "hw.memsize")) / 2**30
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
     print(f"macOS {platform.mac_ver()[0]}, {platform.machine()}, {os.cpu_count()} cores, {memory:.0f} GiB")
     print(f"{first('clang', '--version')}; {first('go', 'version')}; {first('rustc', '--version')}")
     locked = dict(re.findall(r'name = "(tokio|hyper)"\nversion = "([^"]+)"', (HERE / "rust/Cargo.lock").read_text()))
