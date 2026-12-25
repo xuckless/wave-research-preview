@@ -39,12 +39,19 @@ fn twice(f: mut fn()) fails f needs { f } {
 fn through(f: fnptr(str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc }, path: str) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } {
     try await box f(path)
 }
-// The closure given to `once` lies in the frame that is on the heap, so it holds no frame of its own size.
+// The frame of `down` has room for the one of the closure, so that one cannot hold another of `down`.
 fn down(n: i64) needs { suspend, alloc } {
     if n == 0 { return }
-    await box once(fn() { await down(n - 1) })
+    await once(fn() { await box down(n - 1) })
 }
 fn once(f: fn()) needs { await f } { await f() }
+// Nobody lends room to a function that is given by its name to a call in a box.
+fn again(n: mut i64) needs { suspend, alloc } {
+    if n == 0 { return }
+    n -= 1
+    await box once_with(again, mut n)
+}
+fn once_with(f: fn(mut i64), n: mut i64) needs { await f } { await f(mut n) }
 
 interface source { fn get(s: self) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } }
 type on_disk = struct { path: string }
@@ -65,6 +72,9 @@ fn checks() fails fs_err needs { suspend, io.fs, alloc } {
     assert try await doubled(on_disk(path: "a")) == 8
     assert doubled(known(n: 3)) == 6
     await down(3)
+    var n = 3
+    await again(mut n)
+    assert n == 0
 }
 
 test "everything that may pause" { await checks() catch e { assert false } }

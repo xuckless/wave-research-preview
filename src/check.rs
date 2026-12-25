@@ -236,7 +236,8 @@ fn awaited(e: &Expr) -> (Wait, &Expr) {
     }
 }
 
-/// Every function whose frame lies inside the one that `e` runs in, with the call that puts it there.
+/// Every function whose frame lies inside the one that `e` runs in, with the call that puts it there. Whoever writes a
+/// closure lends it room, also where it is given to a call whose own frame is on the heap.
 fn inside(p: &Program, e: &Ex, out: &mut Vec<(usize, Span)>) {
     let mut parts = Vec::new();
     e.parts(&mut parts);
@@ -245,15 +246,13 @@ fn inside(p: &Program, e: &Ex, out: &mut Vec<(usize, Span)>) {
         let named = |x: &(Mode, Ex)| if let ExKind::FnName(n) = &x.1.kind { Some(n.clone()) } else { None };
         let passed: Vec<String> = args.iter().filter_map(named).collect();
         match wait {
-            Wait::No => {}
+            Wait::No | Wait::Boxed => {}
             Wait::Inside => out.extend(p.fns.iter().enumerate().filter(|(_, f)| match callee {
                 Callee::Fn(module, name, _) => is(f, module, name),
                 // Any of its implementations may be the one.
                 Callee::Method(interface, name, _) => f.name == *name && f.module.starts_with(&format!("{interface} for ")),
                 Callee::Value(_) => false,
             } || passed.iter().any(|n| is(f, "", n))).map(|(i, _)| (i, e.at))),
-            // Closures run inside the frame that is on the heap.
-            Wait::Boxed => parts.retain(|x| !matches!(x.kind, ExKind::Closure { .. })),
         }
     }
     parts.into_iter().for_each(|x| inside(p, x, out));

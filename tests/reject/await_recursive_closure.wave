@@ -1,8 +1,6 @@
-// E0703 the closure runs inside f, and holds a frame of f
-import fs
-fn f(a: move file, again: bool) needs { suspend, io.fs.read } {
-    if again { await run(fn() { let b = await fs.open("a") catch e { return }
-        await f(move b, false) }) }
-    await fs.close(move a)
+// E0703 the frame of down has room for the one of the closure, which would hold another frame of down
+fn down(n: i64) needs { suspend, alloc } {
+    if n == 0 { return }
+    await box once(fn() { await down(n - 1) })
 }
-fn run(g: fn()) needs { await g } { await g() }
+fn once(f: fn()) needs { await f } { await f() }
