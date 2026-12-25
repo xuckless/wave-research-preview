@@ -12,8 +12,6 @@
 //
 // tests/c/across.py plays these notes through in every order.
 
-#include <sys/resource.h>
-
 typedef struct wave_across wave_across;
 typedef enum { OFFER, ACCEPTED, WITHDRAWN } wave_offered;
 typedef struct wave_part {
@@ -200,9 +198,7 @@ static int wave_threads_for(int64_t count, int *all) {
   if (!most) {
     long cores = wave_cores();
     most = cores < 1 ? 1 : cores > MOST_HELPERS ? MOST_HELPERS + 1 : (int)cores;
-    // Each holds up to two open files, and all of them at most a quarter of what the program may have: it wants some too.
-    struct rlimit files;
-    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur != RLIM_INFINITY && files.rlim_cur / 8 < (rlim_t)most) most = files.rlim_cur < 8 ? 1 : (int)(files.rlim_cur / 8);
+    most = (int)WAVE_LEAST(most, wave_files(FOR_THREADS));
     // The first loop begins on the main thread, or in a task of it.
     wave_threads.all[0] = wave_here;
   }
@@ -250,7 +246,8 @@ static void wave_threads_close(void) {
 // ---- the loop
 
 /// So many items may be under way on each thread: experiments/par/hands.out has what other numbers do. In simulated time
-/// there are no more than SPEC.md promises, so that a test shows a program that counts on more.
+/// there are no more than SPEC.md promises, so that a test shows a program that counts on more. And
+/// `wave_files` says how many all threads have together.
 enum { HANDS = 16, PROMISED = 4 };
 
 /// Shares `count` items out. `room` is what a hand keeps. The nursery has room for that and for a `wave_waiter`.
@@ -260,9 +257,11 @@ static void wave_share_out(task *t, wave_across *l, nursery *n, void (*hire)(tas
   if (t->x->clock == VIRTUAL) return hire(t, n, env, PROMISED);
   if (count < 1) return;
   int all, threads = wave_threads_for(count, &all);
-  // One on each thread before any has two. So either all items are under way at once, or HANDS on every thread.
+  int64_t files = wave_files(FOR_ITEMS);
+  if (files < HANDS * threads) l->hands = files < PROMISED ? PROMISED : (int)(files / threads);
+  // One on each thread before any has two. So either all items are under way at once, or as many as there may be.
   int64_t each = (count + threads - 1) / threads;
-  if (each < HANDS) l->hands = (int)each;
+  if (each < l->hands) l->hands = (int)each;
   if (threads > 1) {
     wave_waiter *w = wave_spawn(t, n, wave_wait_for_parts, at);
     *w = (wave_waiter){.of = l};

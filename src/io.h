@@ -12,11 +12,21 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 
 // ---- calls that block
 
-/// So many run at once. The rest stand in line.
+/// How the files that the program may have open are shared out: an eighth is the most threads that have tasks, each with up
+/// to two for its driver. A half is for the items of a loop, so that each can hold one, and a quarter for calls that open one.
+typedef enum { FOR_CALLS = 4, FOR_ITEMS = 2, FOR_THREADS = 8 } wave_files_for;
+static int64_t wave_files(wave_files_for part) {
+  struct rlimit files;
+  if (getrlimit(RLIMIT_NOFILE, &files) || files.rlim_cur > INT32_MAX) return INT32_MAX;
+  return files.rlim_cur < part ? 1 : (int64_t)files.rlim_cur / part;
+}
+
+/// At most so many run at once, or as many as `wave_files` has for them. The rest stand in line.
 enum { HELPERS = 64 };
 #define WAVE_HELPER_STACK ((size_t)8 << 20)
 
@@ -49,7 +59,7 @@ static struct {
   pthread_cond_t more;
   wave_line line;
   int64_t waiting;          // in the line
-  int64_t threads, idle;
+  int64_t threads, idle, most;
   struct { wave_line over; int64_t driver; } homes[HOMES]; // whose thread is told when a call is over
 } wave_helpers = {.lock = PTHREAD_MUTEX_INITIALIZER, .more = PTHREAD_COND_INITIALIZER};
 
@@ -93,7 +103,8 @@ static void wave_call_begin(wave_call *c, void (*run)(void *), void *with, void 
 #endif
   pthread_mutex_lock(&wave_helpers.lock);
   wave_line_add(&wave_helpers.line, c);
-  bool another = ++wave_helpers.waiting > wave_helpers.idle && wave_helpers.threads < HELPERS;
+  if (!wave_helpers.most) wave_helpers.most = WAVE_LEAST(HELPERS, wave_files(FOR_CALLS));
+  bool another = ++wave_helpers.waiting > wave_helpers.idle && wave_helpers.threads < wave_helpers.most;
   if (another) wave_helpers.threads++;
   else pthread_cond_signal(&wave_helpers.more);
   pthread_mutex_unlock(&wave_helpers.lock);
