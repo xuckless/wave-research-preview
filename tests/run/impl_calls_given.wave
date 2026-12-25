@@ -1,0 +1,16 @@
+// An implementation says of what it is given what the interface says, also if it does not call it.
+type late = enum { too_late }
+type nothing = struct { n: i64 }
+interface part { fn each(p: self, f: fn(i64)) fails f needs { await f } }
+impl part for i64 { fn each(p: i64, f: fn(i64)) fails f needs { await f } { try await f(p) } }
+impl part for nothing { fn each(_p: nothing, f: fn(i64)) fails f needs { await f } { } }
+fn go[p: part](x: p) -> i64 needs { p.each } {
+    each(x, fn(n: i64) { if n > 1 { fail too_late } }) catch _ { return 1 }
+    0
+}
+
+test "the failure arrives if the function is called" {
+    assert go(1) == 0
+    assert go(2) == 1
+    assert go(nothing(n: 2)) == 0
+}

@@ -2,9 +2,8 @@
 import fs
 
 interface part { fn each(p: self, f: mut fn(i64)) needs { await f } }
-impl part for i64 { fn each(p: i64, f: mut fn(i64)) needs { f } { f(p) } }
+impl part for i64 { fn each(p: i64, f: mut fn(i64)) needs { await f } { await f(p) } }
 
-// Whether `each` pauses depends on the type, so here it may.
 fn go[p: part](x: p, f: mut fn(i64)) needs { await p.each, await f } { await each(x, fn[mut f](n: i64) { await f(n) }) }
 
 fn quiet(f: mut fn(i64)) needs { f } { loud(mut f) }

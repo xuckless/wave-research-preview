@@ -1,0 +1,3 @@
+// E0503 whoever calls `each` by the interface may give it a function that pauses, and here is no `await`
+interface part { fn each(p: self, f: fn(i64)) needs { await f } }
+impl part for i64 { fn each(p: i64, f: fn(i64)) needs { f } { f(p) } }

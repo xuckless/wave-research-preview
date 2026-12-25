@@ -882,6 +882,16 @@ impl World {
             for n in sig.needs.iter().filter(|n| !want.needs.iter().any(|w| covers(w, n))) {
                 diags.push(Diag::new("E0503", def.head.name.at, format!("`{}` needs `{n}`, which `{name}` does not allow", want.name)));
             }
+            // Who calls it by the interface may give it a function that pauses or fails, where the interface says so.
+            for ((mine, ..), (theirs, ..)) in sig.params.iter().zip(&want.params) {
+                let says = |s: &Sig, name: &str| s.needs.iter().any(|n| n.strip_prefix(WAITS) == Some(name));
+                if says(want, theirs) && !says(&sig, mine) {
+                    diags.push(Diag::new("E0503", def.head.name.at, format!("`{name}` lets `{theirs}` pause, so this has to say `needs {{ await {theirs} }}` too")));
+                }
+                if want.fails_like.contains(theirs) && !sig.fails_like.contains(mine) {
+                    diags.push(Diag::new("E0122", def.head.name.at, format!("`{name}` lets `{theirs}` fail, so this has to say `fails {theirs}` too")));
+                }
+            }
             self.fns.insert((impl_module(&name, type_name), want.name.clone()), Rc::new(sig));
         }
         for f in fns.iter().filter(|f| !wanted.iter().any(|w| w.name == f.head.name.text)) {

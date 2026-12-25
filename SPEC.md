@@ -403,7 +403,7 @@ What is already open is a permission in itself. Whoever is given a `file`, a `te
 - A name in `needs` or `fails` has one meaning. A function or type parameter that is called like an effect cannot stand there, and neither can a function and a type parameter of one name. `s.get` means nothing where two interfaces of `s` have a `get`.
 - What is passed in may not pause, unless the function says `needs { await f }`. It then calls `await f(x)`, and its own callers write `await` only when what they pass can pause. `fails f` does the same for failure and `try`.
 - A method is named as its interface declares it: `needs { await s.get }` if `get` may pause, `needs { s.get }` if not.
-- Interface methods carry effect sets. An implementation may declare less, never more.
+- Interface methods carry effect sets. An implementation may declare less, never more. What it is given is another matter: callers go by the interface, so an implementation says `await f` and `fails f` where the interface does.
 
 ```lang
 fn each[t](v: slice[t], f: fn(t)) fails f needs { await f } {
@@ -1557,6 +1557,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `interface eq`, or `hash`, `order`, `show`, `int` or `number`, with methods of its own | `derives eq` counted as an `impl` of it. A call of such a method stopped the interpreter with an internal error, and callers did not see its effects | `E0102` |
 | The same `needs { s.draw }` or `fails s.draw` in a function above the two interfaces | The rule of `E0118` did not see them, so the effect was hidden after all | `E0118` |
 | `impl shape for square { }` above `interface shape` | Its methods were not asked for, and the interpreter stopped with an internal error when one was called. One with its methods was refused | `E0108`, and the order says nothing |
+| An `impl` with `needs { f }`, or without `fails f`, for a method that says `needs { await f }` or `fails f` | `f` paused or failed where no `await` or `try` stood. The interpreter or the compiler stopped, or Clang refused the C | `E0503`, `E0122` |
 
 ### What each version holds
 
