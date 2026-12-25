@@ -263,7 +263,7 @@ static void wave_net_tell(wave_tasks *x, wave_net *n) {
     if (!io->slots_free) {
       int64_t cap = io->slots_cap ? 2 * io->slots_cap : 64;
       if (cap > RATEV_MAX_HELD) wave_trap(n->w.at, "too many operations of `net` at once");
-      io->slots = io->slots_cap ? wave_check(realloc(io->slots, wave_bytes(cap, sizeof *io->slots))) : wave_alloc(cap, sizeof *io->slots);
+      io->slots = io->slots_cap ? wave_resize(io->slots, io->slots_cap, cap, sizeof *io->slots) : wave_alloc(cap, sizeof *io->slots);
       // The driver keeps number 0 for itself.
       for (int64_t k = cap - 1; k >= (io->slots_cap ? io->slots_cap : 1); k--) io->slots[k] = (struct wave_asked){.next = io->slots_free}, io->slots_free = (uint32_t)k;
       io->slots_cap = cap;
@@ -432,7 +432,7 @@ static void wave_io_close(wave_tasks *x) {
   x->io.patience = 0;
   wave_io_work(x);
   ratev_driver_close(x->io.driver);
-  if (x->io.slots_cap) wave_free(x->io.slots);
+  if (x->io.slots_cap) wave_free(x->io.slots, x->io.slots_cap, sizeof *x->io.slots);
   pthread_mutex_destroy(&x->io.lock);
   pthread_cond_destroy(&x->io.answer);
 }

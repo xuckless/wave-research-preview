@@ -305,7 +305,7 @@ impl<'a> Emit<'a> {
                     let (ret, params) = self.fn_parts(&f);
                     rows.push_str(&format!(" {ret} (*m_{method}[2])({params});"));
                 }
-                format!("struct {name}_table {{ void (*drop)(void *); void *(*copy)(const void *);{rows} }};\nstruct {name} {{ void *self; const struct {name}_table *of; }};\n")
+                format!("struct {name}_table {{ size_t size; void (*drop)(void *); void *(*copy)(const void *);{rows} }};\nstruct {name} {{ void *self; const struct {name}_table *of; }};\n")
             }
         };
         self.definitions.push_str(&text);
@@ -432,11 +432,11 @@ impl<'a> Emit<'a> {
     fn drop_body(&mut self, ty: &Ty) -> String {
         match self.shape(ty) {
             Shape::Text => "string_drop(x);".into(),
-            Shape::List(_, Kept::Shared) => "if (x->copies && !--*x->copies) wave_free(x->copies);".into(),
+            Shape::List(_, Kept::Shared) => "if (x->copies && !--*x->copies) wave_free(x->copies, 8 + x->len, 1);".into(),
             Shape::List(elem, _) => {
                 let each = self.drop_of(&elem, "x->data[i]");
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
-                format!("{each}if (x->cap) wave_free(x->data);")
+                format!("{each}if (x->cap) wave_free(x->data, x->cap, sizeof *x->data);")
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
@@ -445,21 +445,21 @@ impl<'a> Emit<'a> {
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
                 Self::switch(&variants, |i, _, tys| self.drop_of(&tys[0], &format!("x->as.e{i}")))
             }
-            Shape::Box(inner) if self.reaches(&inner, &|t| *t == inner, &mut vec![]) => format!("wave_drop_box(*x, {});", self.glue(Glue::Drop, &inner)),
+            Shape::Box(inner) if self.reaches(&inner, &|t| *t == inner, &mut vec![]) => format!("wave_drop_box(*x, {}, sizeof **x);", self.glue(Glue::Drop, &inner)),
             Shape::Box(inner) => {
                 let inside = self.drop_of(&inner, "**x");
-                format!("if (*x) {{ {inside} wave_free(*x); }}")
+                format!("if (*x) {{ {inside} wave_free(*x, 1, sizeof **x); }}")
             }
             // It may hold anything, also another one of these.
-            Shape::Dyn(_) => "if (x->self) wave_drop_box(x->self, x->of->drop);".into(),
+            Shape::Dyn(_) => "if (x->self) wave_drop_box(x->self, x->of->drop, x->of->size);".into(),
             Shape::End(drop) => drop.into(),
             Shape::Map(k, v) => {
                 let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data), wave_free(x->places);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data, x->cap, sizeof *x->data), wave_free(x->places, 2 * x->cap, sizeof *x->places);")
             }
             Shape::Pool(elem) => {
                 let each = self.drop_of(&elem, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data); if (x->free.cap) wave_free(x->free.data);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data, x->cap, sizeof *x->data); if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);")
             }
             Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => unreachable!("nothing to drop"),
         }
@@ -737,7 +737,7 @@ impl<'a> Emit<'a> {
         let one = self.copy_of(ty, &format!("(const {c} *)x"));
         self.function(&format!("static void *{copy}(const void *x)"), &format!("{c} *y = wave_alloc(1, sizeof *y);\n*y = {one};\nreturn y;\n"));
         let drop = if self.needs_drop(ty) { self.glue(Glue::Drop, ty) } else { "wave_nothing".into() };
-        let mut row = format!("{drop}, {copy}");
+        let mut row = format!("sizeof({c}), {drop}, {copy}");
         // The function that first needs the table may be one where contracts rest.
         let rests = std::mem::take(&mut self.bare);
         for (sig, (method, to)) in self.w.interfaces[&interface].clone().iter().zip(self.slots(&interface)) {
@@ -755,7 +755,7 @@ impl<'a> Emit<'a> {
         let (name, sig) = self.implementation(declared, f, std::slice::from_ref(ty), &[], bare, span)?;
         let (c, mode) = (self.c(ty), sig.params[0].0);
         let (first, value) = match mode {
-            Mode::Move => (format!("{c} x = *({c} *)env; wave_free(env); "), "x".to_string()),
+            Mode::Move => (format!("{c} x = *({c} *)env; wave_free(env, 1, sizeof({c})); "), "x".to_string()),
             Mode::Read | Mode::Mut if self.by_pointer(ty, mode == Mode::Mut) => (String::new(), format!("({c} *)env")),
             Mode::Read | Mode::Mut => (String::new(), format!("*({c} *)env")),
         };

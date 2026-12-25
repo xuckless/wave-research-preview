@@ -51,7 +51,7 @@ type Row = (&'static str, &'static str, On, &'static str);
 const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
 
 /// The elements go one by one, and then the room they were in.
-const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data);";
+const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data);";
 
 const ROWS: &[Row] = &[
     ("core", "min", Any, "min_$N($0, $1)"),
@@ -102,7 +102,7 @@ const ROWS: &[Row] = &[
     ("buf", "drain", Any, DRAIN),
     ("store", "drain", Any, DRAIN),
     ("pool", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) |$0.data[$t].value} \
-        if ($0.cap) wave_free($0.data); if ($0.free.cap) wave_free($0.free.data);"),
+        if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data); if ($0.free.cap) wave_free($0.free.data, $0.free.cap, sizeof *$0.free.data);"),
     ("array", "drain", Any, "$each{for (int64_t $t = 0; $t < $n; $t++) |$0.at[$t]}"),
     ("map", "new", Any, "$R_new()"),
     ("map", "len", Any, "$0->live"),
@@ -196,7 +196,7 @@ const ROWS: &[Row] = &[
     ("fs", "size", Any, "int $t = file_size($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; int $t_code = dir_read($0, &$t); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $t.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.data[$t_i].name, {$t.data[$t_i].kind}}); \
-        if ($t.cap) wave_free($t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
+        if ($t.cap) wave_free($t.data, $t.cap, sizeof *$t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
 ];
 
 /// The steps of a row that wait: how one begins, the C type that `$w` has in it, and which room for callees it takes in a
@@ -215,7 +215,7 @@ const IO_ROWS: &[Row] = &[
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.size; }"),
     ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_list, &$w, $at))} if (!t->gone) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $w.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$w.names.data[$t_i].name, {$w.names.data[$t_i].kind}}); \
-        if ($w.names.cap) wave_free($w.names.data); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
+        if ($w.names.cap) wave_free($w.names.data, $w.names.cap, sizeof *$w.names.data); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
 ];
 
 pub(super) fn row(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Option<&'static str> {

@@ -9,14 +9,6 @@
 // Like everything in runtime.h, a value of all zero bytes is one that has not begun and owns nothing.
 #include <stddef.h>
 #include <time.h>
-#if defined(WAVE_CHECKED) && __has_feature(address_sanitizer)
-#include <sanitizer/asan_interface.h>
-#define WAVE_HIDE(p, n) __asan_poison_memory_region(p, n)
-#define WAVE_REVEAL(p, n) __asan_unpoison_memory_region(p, n)
-#else
-#define WAVE_HIDE(p, n) ((void)0)
-#define WAVE_REVEAL(p, n) ((void)0)
-#endif
 
 /// CALLS: another frame of the same task goes on first. GONE: the task was cancelled. The caller runs its `defer`s and
 /// hands GONE on.
@@ -109,7 +101,7 @@ struct wave_wait {
   void *into;               // where `recv` puts the item
 };
 
-typedef struct wave_segment { struct wave_segment *next; _Alignas(16) char slots[]; } wave_segment;
+typedef struct wave_segment { struct wave_segment *next; size_t bytes; _Alignas(16) char slots[]; } wave_segment;
 typedef struct nursery {
   scope s;                  // comes first, so a scope of this kind is one
   enum { OPEN, FAILED, TIMED_OUT } end;
@@ -252,6 +244,7 @@ static void wave_call_leaves(wave_wait *w);
 #ifdef WAVE_NET
 static bool wave_try_all(wave_tasks *x);
 static void wave_net_call_back(wave_wait *w);
+static void wave_loop_close(wave_loop *l);
 
 /// Whether the network is that of simulated time, which only a program made to be checked can have.
 static bool wave_on_loop(const wave_tasks *x) {
@@ -524,9 +517,9 @@ static void wave_within(nursery *n, int64_t time) { wave_timer_set(n->s.owner->x
 
 __attribute__((noinline)) static void wave_more_slots(nursery *n) {
   int64_t count = n->slots < 8 ? 8 : n->slots < 1024 ? n->slots : 1024;
-  size_t size = sizeof(task) + n->room;
-  wave_segment *g = wave_alloc(1, sizeof *g + wave_bytes(count, size));
-  g->next = n->segments;
+  size_t size = sizeof(task) + n->room, bytes = sizeof(wave_segment) + wave_bytes(count, size);
+  wave_segment *g = wave_alloc(1, bytes);
+  g->next = n->segments, g->bytes = bytes;
   n->segments = g;
   n->slots += count;
   while (count--) {
@@ -562,7 +555,7 @@ static bool wave_fail(nursery *n) {
 static int wave_nursery_over(nursery *n) {
   wave_timer_unset(n->s.owner->x, &n->timer);
   wave_leave(&n->s);
-  for (wave_segment *g = n->segments, *next; g; g = next) next = g->next, wave_free(g);
+  for (wave_segment *g = n->segments, *next; g; g = next) next = g->next, wave_free(g, 1, g->bytes);
   return n->end == OPEN && n->s.cancelled ? CALLED_OFF : HAPPENED;
 }
 /// The end of the block, however it ended. DONE leaves in `end` whether the nursery failed.
@@ -628,13 +621,13 @@ static void wave_sender_hold(wave_sender *s, uint64_t holder) { if (s) s->holder
 /// The task whose captures begin at `frame`, as the holder of what moved there.
 static uint64_t wave_task_of(const void *frame) { return ((const task *)frame - 1)->id; }
 
-static void wave_channel_ends(wave_channel *c) { if (!c->first && c->state == SHUT) wave_free(c); }
+static void wave_channel_ends(wave_channel *c) { if (!c->first && c->state == SHUT) wave_free(c, 1, sizeof *c + (size_t)c->cap * c->size); }
 static void wave_sender_drop(wave_sender *s) {
   if (!s) return;
   wave_channel *c = s->to;
   if (s->prev) s->prev->next = s->next; else c->first = s->next;
   if (s->next) s->next->prev = s->prev; else c->last = s->prev;
-  wave_free(s);
+  wave_free(s, 1, sizeof *s);
   if (!c->first && c->state == TAKES) while (wave_serve(&c->receivers, REFUSED));
   wave_channel_ends(c);
 }
@@ -877,20 +870,23 @@ struct wave_box {
   bool told;
 } __attribute__((aligned(16)));
 
+/// A frame may be 8 bytes long, and what stands before it wants to lie on a multiple of 16.
+static size_t wave_box_bytes(const wave_code *code) { return sizeof(wave_box) + ((code->size + 15) & ~(size_t)15); }
+
 /// A frame for `code`, which goes on as soon as the caller has filled it in and answered CALLS.
 static void *wave_box_open(task *t, const wave_code *code, wave_box *lent, bool told) {
   bool here = lent && lent->place == FREE;
 #ifdef WAVE_CHECKED
   if (!here && !told) wave_trap(0, "a mistake in `wave`: this call waits in a frame from the heap, and no signature says `alloc`");
 #endif
-  wave_box *b = here ? lent : wave_alloc(1, sizeof *b + code->size);
+  wave_box *b = here ? lent : wave_alloc(1, wave_box_bytes(code));
   *b = (wave_box){.code = code, .up = t->box, .place = here ? TAKEN : HEAP, .told = told};
   return (t->box = b) + 1;
 }
 /// The call has ended, and the caller has its result.
 static void wave_box_close(void *frame) {
   wave_box *b = (wave_box *)frame - 1;
-  if (b->place == HEAP) wave_free(b); else b->place = FREE;
+  if (b->place == HEAP) wave_free(b, 1, wave_box_bytes(b->code)); else b->place = FREE;
 }
 
 /// Runs all tasks until the main one, which has not begun yet, has ended.
@@ -946,7 +942,7 @@ static void wave_tasks_close(wave_tasks *x) {
   wave_io_close(x);
 #endif
 #ifdef WAVE_NET
-  if (x->loop.sockets.cap) wave_free(x->loop.sockets.data);
+  wave_loop_close(&x->loop);
 #endif
   for (wave_baton *b = x->idle, *next; b; b = next) {
     next = b->next;
@@ -955,9 +951,9 @@ static void wave_tasks_close(wave_tasks *x) {
     pthread_mutex_destroy(&b->lock);
     pthread_cond_destroy(&b->turn);
     munmap(b->stack, WAVE_TASK_STACK);
-    wave_free(b);
+    wave_free(b, 1, sizeof *b);
   }
   pthread_mutex_destroy(&x->own.lock);
   pthread_cond_destroy(&x->own.turn);
-  if (x->timers.cap) wave_free(x->timers.data);
+  if (x->timers.cap) wave_free(x->timers.data, x->timers.cap, sizeof *x->timers.data);
 }

@@ -270,7 +270,7 @@ impl<'a> Emit<'a> {
                     (How::Own, Form::Owned) => {
                         self.take(&got.c);
                         let v = self.owned(inner, &format!("*{}", got.c));
-                        self.line(format!("wave_free({});", got.c));
+                        self.line(format!("wave_free({0}, 1, sizeof *{0});", got.c));
                         v
                     }
                     (_, form) => {
@@ -973,7 +973,7 @@ impl<'a> Emit<'a> {
             let (mut found, mut boxes) = (vec![], vec![]);
             cx.split(p, mode, place, ty, &mut found, &mut boxes);
             // A box is freed after what it held was taken, and an inner one before the outer.
-            (found, boxes.iter().rev().map(|b| format!("wave_free({b});\n")).collect::<String>())
+            (found, boxes.iter().rev().map(|b| format!("wave_free({b}, 1, sizeof *{b});\n")).collect::<String>())
         };
         if let [p] = patterns {
             let (found, frees) = split(self, p);

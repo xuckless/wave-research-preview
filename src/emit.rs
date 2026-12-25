@@ -23,6 +23,7 @@ mod text;
 mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
+const ALLOC: &str = include_str!("alloc.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
 /// Only one whose tasks wait for what is outside of it has these. A `test` never does, so it has the first alone, and no
@@ -430,6 +431,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, path: &str, root: Root<'a>, loweri
         (true, false) => fitted(&[RUNTIME, TASKS].concat(), &[]),
         (true, true) => [crate::driver::HEADER, &fitted(&[RUNTIME, TASKS, NET].concat(), &["WAVE_NET", "WAVE_IO"]), IO].concat(),
     };
+    let runtime = runtime.replacen("#include \"alloc.h\"\n", ALLOC, 1);
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
     let sections = [defines, calls_c, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
@@ -495,7 +497,7 @@ impl<'a> Emit<'a> {
                  {c}_push(&all, (string){{(uint8_t *)args[i], n, 0}}); }} "
             );
             args = ", &all".into();
-            after = "if (all.cap) wave_free(all.data); ";
+            after = "if (all.cap) wave_free(all.data, all.cap, sizeof *all.data); ";
         }
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);
