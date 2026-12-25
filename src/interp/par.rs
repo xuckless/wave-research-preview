@@ -8,6 +8,7 @@ use super::*;
 const RUN: usize = 8;
 
 pub(super) struct Loop {
+    at: Span,
     next: i128,
     count: i128,
     /// What an item is given.
@@ -30,7 +31,7 @@ impl Interp<'_> {
         };
         let l = self.tasks.loops.len();
         let body = Value::Closure(self.base, item, vec![]);
-        self.tasks.loops.push(Loop { next: 0, count, item: given, body, failed: None, hands: 0 });
+        self.tasks.loops.push(Loop { at: seq.at, next: 0, count, item: given, body, failed: None, hands: 0 });
         if count > 1 && self.has_hands() {
             for _ in 0..self.some_hands() {
                 self.tasks.loops[l].hands += 1;
@@ -65,7 +66,8 @@ impl Interp<'_> {
                 if all.failed.as_ref().is_some_and(|f| f.0 < i) {
                     break;
                 }
-                let (body, given) = (all.body.clone(), (all.item)(i));
+                let (at, body, given) = (all.at, all.body.clone(), (all.item)(i));
+                self.spend(1, at)?;
                 let mark = self.slots.len();
                 let out = self.apply(&body, given)?;
                 self.slots.truncate(mark);
@@ -112,6 +114,7 @@ impl Interp<'_> {
             if mine >= count {
                 break;
             }
+            self.spend(1, seq.at)?;
             for (b, v) in binds.iter().zip(given(mine)) {
                 self.slots[self.base + b] = Some(v);
             }

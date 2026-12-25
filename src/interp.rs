@@ -1288,6 +1288,8 @@ impl<'a> Interp<'a> {
                     let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!() };
                     let mut i = a;
                     while i < b {
+                        // The body may do nothing, and then nothing else would end so long a loop.
+                        self.spend(1, seq.at)?;
                         self.slots[self.base + binds[0]] = Some(Value::Int(i, k));
                         if self.round(body)? {
                             break;

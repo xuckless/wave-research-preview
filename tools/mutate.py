@@ -16,9 +16,9 @@ NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
 FORWARDERS = re.compile(r"fn (bad|leak|outlives)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rsplit(\'/\').next().unwrap(), place.1))')
-# The endless example would only cost time.
+# The endless ones would only cost time.
 SKIP_CODES = {"nothing"}
-SKIP = {"example_endless"}
+SKIP = {"example_endless", "example_idle", "par_idle", "await_par_idle"}
 
 
 def instrument(text):

@@ -1,0 +1,7 @@
+// E0611 a loop that does nothing takes steps as well
+fn f(n: i64) -> i64 needs {}
+    example f(9_000_000_000_000) == 1
+{
+    for _ in 0..n { }
+    1
+}

@@ -1,0 +1,4 @@
+// E0613 an item that does nothing takes a step as well
+test "no end in sight" {
+    par for _i in 0..9_000_000_000_000 { }
+}
