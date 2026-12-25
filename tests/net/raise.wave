@@ -15,16 +15,6 @@ fn known(c: mut proc.child) needs { suspend, io.term, alloc } {
 
 fn deeper(n: i64) -> i64 needs {} { if n < 0 { 0 } else { 1 + deeper(n + 1) } }
 
-// Items start programs that end at once, and one of them traps while the next start some that go on for as long as `time`
-// says. No earlier, since three items may be all that are under way.
-fn amid_starts(time: str) needs { suspend, io.proc, io.term, par, alloc } {
-    await par for i in 0..3000 {
-        let short = i <= 1000
-        _ = await proc.run(proc.command(if short { "true" } else { "sleep" }, if short { [] } else { [copy time] })) catch _ { continue }
-        if i == 1000 { term.print("{1 / (i - 1000)}") }
-    }
-}
-
 fn raise(how: str) fails proc_err needs { suspend, io.proc, io.term, alloc } {
     var c = sleeper()
     if how == "most" { c.most = -1 }
@@ -36,6 +26,16 @@ fn raise(how: str) fails proc_err needs { suspend, io.proc, io.term, alloc } {
     await known(mut two)
     if how == "trap" { term.print("{1 / (len(how) - 4)}") }
     if how == "calls" { term.print("{deeper(0)}") }
+}
+
+// Items start programs that end at once, and one of them traps while the next start some that go on for as long as `time`
+// says. No earlier, since three items may be all that are under way.
+fn amid_starts(time: str) needs { suspend, io.proc, io.term, par, alloc } {
+    await par for i in 0..3000 {
+        let short = i <= 1000
+        _ = await proc.run(proc.command(if short { "true" } else { "sleep" }, if short { [] } else { [copy time] })) catch _ { continue }
+        if i == 1000 { term.print("{1 / (i - 1000)}") }
+    }
 }
 
 fn main(args: vec[string]) needs { suspend, io, par, alloc } {
