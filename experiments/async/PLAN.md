@@ -78,7 +78,8 @@ static step produce(task *t, void *frame_) {
 - **Function values.** Whoever makes a function value lends room for one call of it, since only it knows the size, and says so in the value. If several tasks use the value at once, the others take their frames from the heap. A name in a call that is written `await box` lends nothing, because it may lead back to the function it is in.
 - **Deep chains.** Such a call, and each `await box`, has a `wave_box` in front of its frame. The task keeps a chain of them and `wave_drive` goes on in the innermost, so a chain of any depth takes no C stack, and coming back to it takes no longer than for the first call. Embedded frames are reached by calling down from there.
 - **Depth.** `depth` lies in the frame, so all three ways of running trap at the same call.
-- **C that waits** still blocks the thread, and so all tasks. Step 5 gives it a helper thread.
+- **Sockets, files and C that waits.** What the driver or a helper thread holds a pointer to lies in the frame like any `wave_wait`: the operation itself, the path it was given, the arguments of the C function and room for its result. What was lent to the operation belongs to a caller, whose frame does not move or end before it is over. One thread runs the tasks, so it also talks to the driver.
+- **Time to compile [measured].** `wave build` of the two largest programs in `tests/tasks/`: 0.56 s and 0.61 s, against 0.47 s and 0.82 s with threads, each timed once on a busy computer.
 
 `tests/tasks/` runs in all three ways, and `tools/fuzz.py` compares them on random programs. Clang's address sanitizer runs there with `detect_stack_use_after_return`, which finds a pointer to a variable that should have been in the frame.
 

@@ -766,18 +766,21 @@ const NET_STOPS: &[(&str, Option<&str>, &str)] = &[
 
 #[test]
 fn what_stops_a_program_with_sockets_is_told() {
-    let runs: Vec<_> = NET_STOPS.iter().flat_map(|stop| [(stop, false), (stop, true)]).collect();
+    let runs: Vec<_> = NET_STOPS.iter().flat_map(|stop| [(stop, None), (stop, Some(LOWERINGS[0])), (stop, Some(LOWERINGS[1]))]).collect();
     all_of(&runs, |((name, seed, wanted), compiled)| {
         let program = wave(&format!("tests/net/{name}"));
-        let mut command = if *compiled { Command::new(build(&program, "stops", &[]).unwrap()) } else { Command::new(env!("CARGO_BIN_EXE_wave")) };
+        let mut command = match compiled {
+            Some((way, how)) => Command::new(build(&program, &format!("stops-{way}"), how).unwrap()),
+            None => Command::new(env!("CARGO_BIN_EXE_wave")),
+        };
         match (compiled, seed) {
-            (true, Some(seed)) => command.env("WAVE_SEED", seed),
-            (true, None) => &mut command,
-            (false, Some(seed)) => command.args(["run", "--seed", seed]).arg(&program),
-            (false, None) => command.arg("run").arg(&program),
+            (Some(_), Some(seed)) => command.env("WAVE_SEED", seed),
+            (Some(_), None) => &mut command,
+            (None, Some(seed)) => command.args(["run", "--seed", seed]).arg(&program),
+            (None, None) => command.arg("run").arg(&program),
         };
         let out = command.args(["1", "1"]).output().unwrap();
-        (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name}, compiled {compiled}: {}", why(&out)))
+        (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name}, compiled {compiled:?}: {}", why(&out)))
     });
 }
 
