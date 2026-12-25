@@ -234,15 +234,19 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0713", "reject/par_break", "explain/E0713",
         "`break` and `return` cannot leave a `par for`, since other items run at the same time. `continue` ends the item, and `fail` ends the loop.";
     "E0801", "reject/c_struct", "explain/E0801",
-        "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option`, also of `cstr`, a `slice` or an `extern struct`. With `type db = linear extern struct {}` a pointer has to be ended once, by a function that takes it by `move`.";
+        "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option`, also of `cstr`, a `slice` or an `extern struct`. With `type db = linear extern struct {}` a pointer has to be ended once, by a function that takes it by `move`. A function is a `fnptr`, which takes what C can give and gives back a number.";
     "E0802", "reject/c_no_length", "explain/E0802",
         "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be: `len(p)` alone is at least something C is told, or a number above zero. It says so in every case, so not under `or`, `not` or `if`.";
     "E0803", "reject/c_without_ffi", "explain/E0803",
-        "An `extern \"c\"` says only what C can keep to: it needs `ffi`, and has no type parameters, `fails`, `from` or `changes`.";
+        "An `extern \"c\"` says only what C can keep to: it needs `ffi`, and has no `fails`, `from` or `changes`. Its only type parameter may be the `s` that ties a function to what C hands back to it: `f: fnptr(hook.id[s], …)` and `ctx: hook.id[s]`, or `f: fnptr(mut s, …)` and `ctx: mut s`. What a function in it needs is left out, since whoever passes one needs the same.";
     "E0804", "reject/export_str", "explain/E0804",
         "A `pub extern fn` says only what C can say: numbers, a `slice` of them, an `extern struct`, one `copy enum` to fail with whose variants hold nothing, and a `box` of a type of the program. A struct of another file has only `pub` fields, since C sets them all. What C got in a `box` it lends as `t` or `mut t`, and gives back as `move box[t]`.";
     "E0805", "reject/export_name_free", "explain/E0805",
         "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `ok` and a `_free` for each type that C gets in a `box`.";
+    "E0806", "reject/callback_stored", "explain/E0806",
+        "An `extern fn` without `pub` is called by C. It takes and gives back what C can say, does not wait or fail, and its name is given to C right in a call, so that C has it for no longer. Its first parameter may be a `mut` context. With an `else` it is a handler of a `hook`, which C keeps: the first parameter is the state, and what stands behind the `else` is known beforehand.";
+    "E0807", "reject/hook_state_reference", "explain/E0807",
+        "C calls a handler from any thread, and whoever comes out of a closed hook last frees its state. So a state is a value of its own: no reference, nothing that must be used up, and nothing that belongs to the tasks of one thread. Its handler reaches a task through a `channel.sender`.";
     "E0810", "settings/source_leaves" toml, "explain/E0810" toml,
         "`wave.toml` says of a package its `name`, `version`, `toolchain` and `needs`, and may list what is `public` and what is `withdrawn`. Under `[deps]` stands for each package that it uses where it is, the lowest `version` that will do, and what it `needs` at most. `[c]` has the C library that is called: its `library`, its `headers`, and either its `sources` or `system = true`; those paths stay below the folder of the file, and none of that C runs before `main`. A word without a meaning is an error.";
     "E0811", "headers/number_kind", "explain/E0811",
@@ -257,6 +261,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "A file is called by the last part of its import, so two with the same last part cannot be told apart. No file is called like a module of the library, and none is imported twice.";
     "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",
         "`import geo.sea` reads the file `geo/sea.wave`, from the folder of the file that `wave` was given. It is a file of its own under exactly that name, which can be read and lies in that folder, also when links are followed.";
+    "lost", "remark/lost_event", "explain/lost",
+        "A handler that takes its state `mut` is not run while the state is in use, and one without a result has no way to say so. Such an event is lost. A `channel.sender` is only read, so all of them get through until the channel is full.";
     "unsaid", "remark/unsaid_field", "remark/nothing",
         "A public function changes something that none of its clauses mentions, so callers cannot tell.";
     "untested", "remark/untested_ensures", "remark/nothing",

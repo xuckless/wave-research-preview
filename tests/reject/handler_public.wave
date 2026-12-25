@@ -1,0 +1,2 @@
+// E0806 an export has nobody to give the other answer to
+pub extern fn add(n: i64) -> i64 needs {} else -1 { n + 1 }

@@ -1,0 +1,5 @@
+// E0205 several may read the state at the same time
+extern fn add(sum: i64, n: i64) -> i64 needs {} else -1 {
+    sum += n
+    sum
+}

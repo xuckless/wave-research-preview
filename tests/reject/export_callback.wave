@@ -1,2 +1,0 @@
-// E0001 a function that is only passed to C comes later
-extern fn compare(a: i64, b: i64) -> i64 needs {} { a - b }

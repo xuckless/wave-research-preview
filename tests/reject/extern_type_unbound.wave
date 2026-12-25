@@ -1,0 +1,2 @@
+// E0803 the function takes something else than the context
+extern "c" fn later_now[s](f: fnptr(hook.id[s], i64) -> i64, ctx: mut s) -> i64 needs { ffi }

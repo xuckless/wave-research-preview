@@ -1,0 +1,4 @@
+[c]
+library = "later"
+headers = ["later.h"]
+sources = ["later.c"]

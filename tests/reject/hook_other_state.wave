@@ -1,0 +1,7 @@
+// E0110 the handler takes another state
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else -1 { n }
+
+fn f() needs { alloc } {
+    let h = hook.new("text", add)
+    hook.close(move h)
+}

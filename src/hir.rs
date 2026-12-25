@@ -44,6 +44,8 @@ pub struct Func {
     pub examples: Vec<Example>,
     /// The parameter and field path of everything `changes` lists, or `None` without such a clause.
     pub changes: Option<Vec<(usize, Vec<usize>)>>,
+    /// What C gets of a handler that cannot have the state.
+    pub fallback: Option<Ex>,
     pub body: Block,
 }
 
@@ -207,10 +209,12 @@ pub struct Program {
     pub tasks: bool,
     /// Whether several threads may run it at the same time, in the items of a `par for`.
     pub par: bool,
-    /// Whether several threads may have tasks, in an `await par for`.
+    /// Whether several threads may have tasks, in an `await par for`, or wake those of another, from a handler that sends.
     pub across: bool,
     /// Whether its tasks may wait for what is outside of it: a socket, a file, or C that waits.
     pub io: bool,
+    /// Whether it has functions that C may call back, from any thread.
+    pub called_back: bool,
     /// Whether it calls anything of `proc`.
     pub proc: bool,
     /// How the C that is written names each C function for the linker, which may know it by another name than its header.

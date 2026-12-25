@@ -181,7 +181,7 @@ impl Parser<'_> {
             } else {
                 let at = self.at();
                 let public = self.opt("pub");
-                let kind = self.item()?;
+                let kind = self.item(public)?;
                 items.push(Item { at: self.since(at), public, kind });
             }
             if !matches!(self.toks[self.i].tok, Tok::Newline | Tok::End) {
@@ -192,7 +192,7 @@ impl Parser<'_> {
         Ok(File { lists: std::mem::take(&mut self.lists), imports, items })
     }
 
-    fn item(&mut self) -> Res<ItemKind> {
+    fn item(&mut self, public: bool) -> Res<ItemKind> {
         if self.opt("type") {
             return Ok(ItemKind::Type(self.type_def()?));
         }
@@ -234,7 +234,11 @@ impl Parser<'_> {
         if !self.is("fn") {
             return self.fail("a type, const, interface, impl, fn or test");
         }
-        Ok(ItemKind::Fn(self.fn_def(kind.unwrap_or(FnKind::Plain))?))
+        let mut f = self.fn_def(kind.unwrap_or(FnKind::Plain))?;
+        if f.kind == FnKind::Extern {
+            f.kind = if f.fallback.is_some() { FnKind::Handler } else if public { FnKind::Extern } else { FnKind::Callback };
+        }
+        Ok(ItemKind::Fn(f))
     }
 
     fn members<T>(&mut self, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {

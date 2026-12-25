@@ -229,6 +229,8 @@ struct wave_tasks {
   _Atomic(wave_note *) inbox; // the last note that came is the first
   /// RESTS: nothing of its own can wake it, neither a timer nor io.
   _Atomic int asleep;
+  /// Threads of C that are about to ring here. Until they have, this stays.
+  _Atomic int rings;
   /// Hands of loops on other threads. Their nursery stays open, and its owner never runs.
   scope kept;
   task keeper;
@@ -249,7 +251,8 @@ struct wave_tasks {
 // ---- turns
 
 static uint64_t wave_now(const wave_tasks *x) {
-  if (x->clock == VIRTUAL) return x->now;
+  // What C calls has no tasks around it.
+  if (x && x->clock == VIRTUAL) return x->now;
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
@@ -310,21 +313,30 @@ static struct {
   wave_tasks *all[MOST_HELPERS + 1];
 } wave_threads = {.lock = PTHREAD_MUTEX_INITIALIZER, .awake = 1, .count = 1};
 
+/// How many hooks have a state with an end of a channel. C may call their handlers from threads that nobody knows.
+static _Atomic int wave_outside;
+
+/// Simulated time has no driver, and looks by itself.
+static void wave_ring(wave_tasks *x) { if (x->clock == REAL) ratev_driver_notify(x->io.driver); }
+
 /// Whoever goes to sleep says so and then looks at its inbox. Whoever writes to it puts the note there and then looks
 /// whether it sleeps. All four are seq_cst, so at least one of the two sees what the other did. With anything less both may
 /// miss it, and the note lies there while its reader sleeps. No sanitizer finds that; tests/c/across.py does.
 static void wave_send(wave_tasks *to, wave_note *n) {
+  // The note may be all that the program waits for before it ends.
+  bool foreign = !wave_here;
+  if (foreign) atomic_fetch_add(&to->rings, 1);
   wave_note *first = atomic_load(&to->inbox);
   do n->next = first; while (!atomic_compare_exchange_weak(&to->inbox, &first, n));
   int asleep = atomic_load(&to->asleep);
-  if (asleep == AWAKE) return;
   if (asleep == RESTS) {
     // It counts as awake from now on, before this thread can rest.
     pthread_mutex_lock(&wave_threads.lock);
     if (atomic_load(&to->asleep) == RESTS) atomic_store(&to->asleep, AWAKE), wave_threads.awake++;
     pthread_mutex_unlock(&wave_threads.lock);
   }
-  ratev_driver_notify(to->io.driver);
+  if (asleep != AWAKE) wave_ring(to);
+  if (foreign) atomic_fetch_sub(&to->rings, 1);
 }
 /// Does what the notes say, the oldest first. Says whether there were any.
 static bool wave_read_notes(wave_tasks *x) {
@@ -392,13 +404,13 @@ static void wave_idle(wave_tasks *x) {
   if (wave_on_loop(x) && wave_try_all(x)) return wave_fire_due(x);
 #ifdef WAVE_ACROSS
   if (wave_read_notes(x)) return;
-  bool rests = !x->timers.len && !x->io.out;
+  bool rests = !x->timers.len && !x->io.out && !atomic_load(&wave_outside);
   if (rests) pthread_mutex_lock(&wave_threads.lock);
   // See `wave_send`.
   atomic_store(&x->asleep, rests ? RESTS : SLEEPS);
   bool more = atomic_load(&x->inbox);
   if (more) atomic_store(&x->asleep, AWAKE);
-  else if (rests && !--wave_threads.awake) wave_deadlock(wave_threads.all[0] ? wave_threads.all[0] : x);
+  else if (rests && !--wave_threads.awake) wave_deadlock(wave_threads.all[0]);
   if (rests) pthread_mutex_unlock(&wave_threads.lock);
   if (more) return;
 #else
@@ -412,6 +424,10 @@ static void wave_idle(wave_tasks *x) {
     if (x->clock == VIRTUAL) x->now = due;
     patience = due <= now ? 0 : due - now > INT64_MAX ? INT64_MAX : (int64_t)(due - now);
   }
+#ifdef WAVE_ACROSS
+  // Threads of C keep real time also then.
+  if (x->clock == VIRTUAL && patience < 0) nanosleep(&(struct timespec){0, 1000000}, NULL);
+#endif
   wave_look_for(x, patience);
 #ifdef WAVE_ACROSS
   if (rests) {
@@ -805,7 +821,7 @@ typedef struct { wave_channel *in; } wave_slot;
 #ifdef WAVE_ACROSS
 #define WAVE_WHO(C) wave_who()
 #else
-#define WAVE_WHO(C) (C)->x->runs->id
+#define WAVE_WHO(C) ((C)->x ? (C)->x->runs->id : NOBODY)
 #endif
 static wave_sender *wave_sender_new(wave_channel *c) {
   WAVE_SHARED;
@@ -822,7 +838,7 @@ static wave_channel *wave_channel_new(task *t, int64_t cap, size_t size, void (*
   size_t bytes = wave_bytes(cap, size);
   if (UNLIKELY(__builtin_add_overflow(bytes, sizeof(wave_channel), &bytes))) wave_trap(0, "out of memory");
   wave_channel *c = wave_alloc(1, bytes);
-  *c = (wave_channel){.x = t->x, .size = size, .cap = cap, .drop = drop, .hold = hold};
+  *c = (wave_channel){.x = t ? t->x : NULL, .size = size, .cap = cap, .drop = drop, .hold = hold};
   *sender = wave_sender_new(c);
   return c;
 }
@@ -1215,6 +1231,7 @@ static task *wave_tasks_open(wave_tasks *x, int clock, uint64_t seed) {
 static task *wave_tasks_begin(wave_tasks *x) {
 #ifdef WAVE_ACROSS
   x->number = 0;
+  wave_threads.all[0] = x;
 #endif
 #ifdef WAVE_CHECKED
   const char *seed = getenv("WAVE_SEED");
@@ -1229,14 +1246,21 @@ static task *wave_tasks_begin(wave_tasks *x) {
 /// The main task has ended, so every nursery is over and every thread is idle.
 static void wave_tasks_close(wave_tasks *x) {
 #ifdef WAVE_ACROSS
+  if (!x->number) {
+    // Whoever holds this lock and sees the main task may ring everyone. From here on nobody does, and all may go.
+    pthread_mutex_lock(&wave_threads.lock);
+    wave_threads.all[0] = NULL;
+    pthread_mutex_unlock(&wave_threads.lock);
 #ifndef WAVE_LIBRARY
 #ifndef WAVE_CHECKED
-  // The program ends, and the system ends idle threads sooner than they do it one by one. One of them may still look
-  // whether it has to ring this one, so nothing here is taken down.
-  if (!x->number && wave_threads.count > 1) return;
+    // The program ends, and the system ends idle threads sooner than they do it one by one. One of them, or one of C, may
+    // still look whether it has to ring this one, so nothing here is taken down.
+    if (wave_threads.count > 1) return;
 #endif
 #endif
-  if (!x->number) wave_threads_close();
+    wave_threads_close();
+  }
+  while (atomic_load(&x->rings)) sched_yield();
   // Offers that were withdrawn may still lie there.
   wave_read_notes(x);
   wave_nursery_over(&x->visits);

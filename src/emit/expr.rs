@@ -2,6 +2,7 @@
 //! the same for the rest of the statement, so the order of evaluation is the order of the lines.
 
 use super::*;
+use crate::callback::{Behind, behind};
 
 /// The value operands inside a place, evaluated before the place itself is looked at.
 pub(super) enum Key {
@@ -1595,7 +1596,13 @@ impl<'a> Emit<'a> {
         };
         // Value operands first, then places: the same order the checker assumes.
         let mut early: Vec<Result<String, Vec<Key>>> = vec![];
-        for ((mode, a), (_, ty)) in args.iter().zip(&sig.params) {
+        for (i, ((mode, a), (_, ty))) in args.iter().zip(&sig.params).enumerate() {
+            if let (ExKind::FnName(name), Callee::Fn(module, _, declared)) = (&a.kind, callee) && self.fns.get(&apart(name)).is_some_and(|f| f.sig.kind.called_back()) {
+                let context = matches!(&declared.params[i].2, Ty::Fn(f) if f.params.first().is_some_and(|p| behind(p.0, &p.1) == Some(Behind::Context)));
+                // A hook knows its state, and C is given the handler.
+                early.push(Ok(if module == "hook" { "0".into() } else { self.callback(name, ty, context) }));
+                continue;
+            }
             // The checker lets nothing lead back to here by its name, unless the call is written `await box`.
             self.lends = *wait != Wait::Boxed && matches!(a.kind, ExKind::FnName(_));
             let simple = self.w.class(&a.ty) == Class::Copy && !self.w.holds_array(&a.ty);
@@ -1709,9 +1716,17 @@ impl<'a> Emit<'a> {
 
     /// Calls C by the name it has there. The declaration is ours, so it is given a name that no header uses.
     pub(super) fn foreign(&mut self, f: &Func, sig: &Signature) -> String {
-        let (mut types, mut args) = (vec![], vec![]);
+        let (mut types, mut args, mut lent) = (vec![], vec![], None);
         for (i, (mode, ty)) in sig.params.iter().enumerate() {
             let v = self.bodies[0].vars[&i].clone();
+            if behind(*mode, &f.sig.params[i].2) == Some(Behind::Context) {
+                let (number, kind) = (self.name("lent"), self.kind(ty));
+                self.line(format!("void *{number} = wave_lent_open({v}, {kind});"));
+                types.push("void *".into());
+                args.push(number.clone());
+                lent = Some(number);
+                continue;
+            }
             // A pointer that has to be used up is lent as a reference to it, and C gets the pointer itself.
             let place = if *mode != Mode::Move && self.by_pointer(ty, *mode == Mode::Mut) { format!("(*{v})") } else { v.clone() };
             let pointer = |c: String| if *mode == Mode::Mut { format!("{c} *") } else { format!("const {c} *") };
@@ -1745,6 +1760,9 @@ impl<'a> Emit<'a> {
         } else {
             self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")))
         };
+        if let Some(number) = lent {
+            self.line(format!("wave_lent_close({number}, {});", self.at(f.at)));
+        }
         if *given != sig.ret {
             return format!("(({}){{.as.v1._0 = {out}}})", self.c(&sig.ret));
         }
@@ -1804,7 +1822,7 @@ impl<'a> Emit<'a> {
     }
 
     /// A value as a C initialiser, or `None` when it cannot be written down.
-    fn data_of(&mut self, v: &Value, ty: &Ty) -> Option<String> {
+    pub(super) fn data_of(&mut self, v: &Value, ty: &Ty) -> Option<String> {
         if let (Ty::Named(n, args), true) = (ty, matches!(ty, Ty::Named(n, _) if n == "box" || n == "vec")) {
             let (parts, inner) = match v {
                 Value::List(vs) if n == "vec" => (vs.iter().map(|v| self.data_of(v, &args[0])).collect::<Option<Vec<_>>>()?, &args[0]),

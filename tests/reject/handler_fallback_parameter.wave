@@ -1,0 +1,2 @@
+// E0101 nothing of the call is there for the other answer
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else n { sum }

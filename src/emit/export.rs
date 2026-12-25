@@ -5,6 +5,14 @@ use super::*;
 use crate::export::{self, Passes, c_name, free_of, passes};
 use crate::facts::{self, Uses};
 
+/// What C gives to a function: the parameters that it sees, what is checked of them, and what the function behind gets.
+#[derive(Default)]
+pub(super) struct FromC {
+    pub list: Vec<String>,
+    pub checks: String,
+    pub args: Vec<String>,
+}
+
 impl<'a> Emit<'a> {
     /// All that is seen from outside of the library `library`.
     pub(super) fn exports(&mut self, library: &str) -> String {
@@ -31,41 +39,13 @@ impl<'a> Emit<'a> {
     fn export(&mut self, f: &'a Func, library: &str) -> String {
         let (name, sig) = self.instance(f, &[], &[], false, false);
         let uses = facts::uses(self.w, self.p, f);
-        let at = self.at(f.at);
-        let (mut list, mut checks, mut args): (Vec<String>, String, Vec<String>) = (vec![], String::new(), vec![]);
-        let demand = |cond: String, why: &str| format!("if (UNLIKELY({cond})) wave_trap({at}, \"%s\", {});\n", quoted(&format!("`{}` was called by C with {why}", f.name)));
-        for (i, ((mode, ty), (own, ..))) in sig.params.iter().zip(&f.sig.params).enumerate() {
-            let p = format!("p{i}");
-            let read = if *mode == Mode::Read { "const " } else { "" };
-            match passes(self.w, &self.w.objects, *mode, ty).expect("the checker looked at it") {
-                Passes::Number => {
-                    list.push(format!("{} {p}", self.c(ty)));
-                    args.push(p);
-                }
-                Passes::List => {
-                    let Ty::Named(_, of) = ty else { unreachable!("a slice") };
-                    let elem = self.c(&of[0]);
-                    list.push(format!("{read}{elem} *{p}, int64_t {p}_len"));
-                    checks += &demand(format!("{p}_len < 0"), &format!("a negative length for `{own}`"));
-                    checks += &demand(format!("!{p} && {p}_len"), &format!("a null pointer for `{own}`"));
-                    // Nothing in here is ever null.
-                    checks += &format!("if (!{p}) {p} = (void *)wave_nowhere;\n");
-                    args.push(if *mode == Mode::Mut && !sig.waits { format!("{p}, {p}_len") } else { format!("({}){{({elem} *){p}, {p}_len}}", self.c(ty)) });
-                }
-                Passes::Struct | Passes::Object | Passes::Back => {
-                    let c = if *mode == Mode::Move { self.c(ty) } else { format!("{read}{} *", self.c(ty)) };
-                    list.push(format!("{c} {p}"));
-                    checks += &demand(format!("!{p}"), &format!("a null pointer for `{own}`"));
-                    let copied = *mode == Mode::Read && !self.by_pointer(ty, false);
-                    args.push(if copied { format!("*{p}") } else { p });
-                }
-            }
-        }
+        let how: Vec<Passes> = sig.params.iter().map(|(mode, ty)| passes(self.w, &self.w.objects, *mode, ty).expect("the checker looked at it")).collect();
+        let FromC { mut list, mut checks, args } = self.from_c(f, &sig, &how, 0);
         let fails = sig.err != Ty::Never;
         let gives = if sig.ret.is("unit") { "void".into() } else { self.c(&sig.ret) };
         if fails && gives != "void" {
             list.push(format!("{gives} *out"));
-            checks += &demand("!out".into(), "a null pointer for its result");
+            checks += &self.insist(f, "!out", "a null pointer for its result");
         }
 
         let depth = if uses.contains(&Uses::Stack) { "wave_depth_here()" } else { "0" };
@@ -95,5 +75,54 @@ impl<'a> Emit<'a> {
         };
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
         self.visible(if fails { "int32_t" } else { &gives }, &list, &c_name(library, &f.name), &format!("{checks}{open}{run}{close}\n{end}"))
+    }
+
+    /// A check of what C gave to `f`.
+    fn insist(&self, f: &Func, wrong: &str, why: &str) -> String {
+        format!("if (UNLIKELY({wrong})) wave_trap({}, \"%s\", {});\n", self.at(f.at), quoted(&format!("`{}` was called by C with {why}", f.name)))
+    }
+
+    /// How C gives the parameters of `f` from place `first` on.
+    pub(super) fn from_c(&mut self, f: &Func, sig: &Signature, how: &[Passes], first: usize) -> FromC {
+        let FromC { mut list, mut checks, mut args } = FromC::default();
+        for (i, (((mode, ty), (own, ..)), how)) in sig.params.iter().zip(&f.sig.params).skip(first).zip(how).enumerate() {
+            let p = format!("p{i}");
+            let read = if *mode == Mode::Read { "const " } else { "" };
+            match how {
+                Passes::Number => {
+                    list.push(format!("{} {p}", self.c(ty)));
+                    args.push(p);
+                }
+                Passes::Pointer => {
+                    let Ty::Named(name, of) = ty else { unreachable!("a pointer") };
+                    if name == "option" {
+                        list.push(format!("{} {p}", self.c(&of[0])));
+                        args.push(format!("(({}){{.as.v1._0 = {p}}})", self.c(ty)));
+                        continue;
+                    }
+                    list.push(format!("{} {p}", self.c(ty)));
+                    checks += &self.insist(f, &format!("!{p}"), &format!("a null pointer for `{own}`"));
+                    args.push(p);
+                }
+                Passes::List => {
+                    let Ty::Named(_, of) = ty else { unreachable!("a slice") };
+                    let elem = self.c(&of[0]);
+                    list.push(format!("{read}{elem} *{p}, int64_t {p}_len"));
+                    checks += &self.insist(f, &format!("{p}_len < 0"), &format!("a negative length for `{own}`"));
+                    checks += &self.insist(f, &format!("!{p} && {p}_len"), &format!("a null pointer for `{own}`"));
+                    // Nothing in here is ever null.
+                    checks += &format!("if (!{p}) {p} = (void *)wave_nowhere;\n");
+                    args.push(if *mode == Mode::Mut && !sig.waits { format!("{p}, {p}_len") } else { format!("({}){{({elem} *){p}, {p}_len}}", self.c(ty)) });
+                }
+                Passes::Struct | Passes::Object | Passes::Back => {
+                    let c = if *mode == Mode::Move { self.c(ty) } else { format!("{read}{} *", self.c(ty)) };
+                    list.push(format!("{c} {p}"));
+                    checks += &self.insist(f, &format!("!{p}"), &format!("a null pointer for `{own}`"));
+                    let copied = *mode == Mode::Read && !self.by_pointer(ty, false);
+                    args.push(if copied { format!("*{p}") } else { p });
+                }
+            }
+        }
+        FromC { list, checks, args }
     }
 }

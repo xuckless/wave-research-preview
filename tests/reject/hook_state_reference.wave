@@ -1,0 +1,2 @@
+// E0807 the state outlives what it would refer to
+extern fn length(s: str) -> i64 needs {} else -1 { len(s) }

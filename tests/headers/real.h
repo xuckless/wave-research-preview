@@ -82,3 +82,20 @@ static inline int in_the_header(int n) { return n; }
 extern int a_number;
 int type(int n);
 extern int renamed(int n) __asm__("renamed_for_the_linker");
+
+// What C calls back.
+typedef struct key { int32_t code; float at; } key;
+typedef int (*order)(const void *a, const void *b);
+void sorts(void *all, size_t n, size_t size, order by);
+int asks(int (*ask)(void *with, int n), void *with);
+int asks_const(int (*ask)(const void *with, int n), const void *with);
+void tells(void (*on)(void *with, const key *what, const uint8_t *text, size_t len, handle_of_c *of), void *with);
+void changes_it(void (*on)(key *what));
+void lists(void (*on)(const double *all, int64_t n));
+void lists_any(void (*on)(const void *all, size_t n));
+void lists_short(void (*on)(const double *all, int n));
+void with_text(void (*on)(const char *text));
+void open_ended(int (*on)(int n, ...));
+void says_nothing(void (*on)());
+void oddly(__attribute__((preserve_most)) void (*on)(int n));
+void behind(void (*on)(int n, void *with), void *with);

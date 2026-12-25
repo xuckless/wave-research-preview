@@ -61,7 +61,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Polling a stop flag on every loop iteration is too slow | Measured | A tight sum runs 4.4× slower in cache and 2.3× slower on 64 MB; polling every 1,024 iterations costs about 7% in cache (Apple M2 Pro) |
 | Four-byte append-only ids beat eight-byte handles on large data | Measured | 130 ms against 304 ms walking 4M nodes in random order |
 | One C file per definition is too slow | Measured | 2,000 functions: 7.36 s one per file, 0.10 s at 250 per file (`-O0`, 8 parallel jobs) |
-| A `hook` is safe whatever C does with its number: the state is never used after it is freed, never shared while it changes, and freed once | Proved for the protocol, for any number of threads; prototype | `proofs/Hook.lean`, theorem `safe`. `experiments/hook`: 1,000,000 hooks closed while four threads kept calling, with no error; shorter runs are clean under the address and thread sanitizers. Each of four planted bugs makes the test fail |
+| A `hook` is safe whatever C does with its number: the state is never used after it is freed, never shared while it changes, and freed once | Proved for the protocol, for any number of threads and hooks; tested | `proofs/Hook.lean`, theorems `safe` and `safe_all`. `src/hook.h` says which line is which step. `tests/c/hooks.py` closes 120,000 hooks while six threads call them, also with old numbers, and runs clean under the address and thread sanitizers. Each of 33 planted mistakes is noticed. Not proved: the list of free slots and the memory order |
 | Contracts with examples find as many bugs as Frama-C's prover does | Measured on 16 small functions, with the contracts translated to C by hand | 175 planted bugs: 170 found here; 156 by Frama-C's prover, and 171 when it is given the same examples (`experiments/framac`) |
 | Isolate transfer and `lock` guards are sound | Argued | No model yet |
 | `needs` on private functions shows effects that public clauses miss | Measured on Go code | 19% to 69% of planted effects, across ten programs, depending on how dynamic calls are resolved (`experiments/effhide`) |
@@ -685,7 +685,7 @@ fn at_once(urls: slice[string]) needs { suspend, io.net.connect, alloc } {
 - Tasks never change threads. Each thread that takes part has its own queue, timers and io, for which it holds two open files on Linux and one on macOS until the program ends. There are never more threads than an eighth of the files that the program may have open, so that most are left for the program. Only channels, signals and the end of the loop reach from one to another.
 - Items leave a channel in the order of their `put`. Takers on several threads may go on in another order than they took in.
 - What was put for a waiting task has arrived, also when the task is cancelled before it goes on. It then drops the item itself, and its next wait sees the cancel.
-- A deadlock is reported when every thread that takes part is idle and no timer, io or call into C is left, and it lists the tasks of all of them. A cleanup of more than five seconds lists those of its own thread.
+- A deadlock is reported when every thread that takes part is idle, no timer, io or call into C is left, and no `hook` is open that could send something, and it lists the tasks of all of them. A cleanup of more than five seconds lists those of its own thread.
 - To wake a thread that sleeps takes 2 to 3 µs on an Apple M2 Pro, measured on a busy machine. In Go it is 0.14 µs between goroutines, which then run on one thread, and 17 µs when each is bound to its own. So a channel between threads pays when an item is worth clearly more than that, or when the other side is awake, and not for small messages back and forth.
 
 ### Shared types
@@ -698,6 +698,7 @@ Only these can change through a read reference.
 | `mutex[t]` | `with mut g = lock(m) { }` | `lock` |
 | `atomic[t]` | Counters, flags and small state machines | `par` |
 | `signal` | `notify` it, `await wait` for it | `suspend` to wait; `notify` needs nothing |
+| `hook[s]` | `with mut g = hook.state(h) { } else { }`, and the handlers that C calls | Nothing |
 
 - `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender. Receivers and signals cannot be copied.
 - `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`. `recv` only reads the receiver, so several tasks may take from one channel, and each item goes to one of them.
@@ -967,6 +968,8 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `cptr[stmt]`, where `type stmt = linear extern struct {}` | A pointer to something that has to be ended once, by a function that takes it by `move` |
 | `mut option[cptr[db]]` | `db **`, a place where C puts a pointer |
 | `option[cstr]`, `option[slice[t]]` and `option` of an `extern struct`, read or for the last also `mut` | The pointer that it has without the `option`, or null for `none` |
+| `fnptr(…)`, only for the name of an `extern fn` that is not `pub` | A pointer to a function that C calls back, see Callbacks during a call |
+| `mut s` and `hook.id[s]`, where `s` is the extern's one type parameter | `void *`, which C hands back to the function |
 
 - **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
   - A number has the kind, the size and the sign that it has in C, so an enum is the number that Clang takes for it. `c_char` alone is a `char`, since its sign depends on the target, and `i8` is a `signed char`. In a slice, a `u8` is any byte.
@@ -1009,9 +1012,33 @@ extern "c" fn sqlite3_finalize(s: move option[cptr[sqlite3_stmt]]) -> c_int need
 - **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.
 - **Null is never hidden.** If C gives back null where the result is no `option`, the program stops.
 - **Text from C** is not a `string`: it may be null, may not be UTF-8, and belongs to C. `string.from_c(at, limit)` copies the text that `at` points to into an `option[string]`. It gives `none` if the bytes are no UTF-8, or if there is no end within `limit` bytes, and never reads past the first zero or more than one byte behind the limit. Null cannot get there, because a `cptr` is never null. That there is text at all, and that it is still there, is what C promises, so the call needs `ffi`. The build checks that the pointer leads to a `char` or `unsigned char` in C.
-- **What an extern may not say.** It has no type parameters, `fails`, `from` or `changes`, since nothing could check them.
+- **What an extern may not say.** It has no `fails`, `from` or `changes`, since nothing could check them. Its only type parameter is the `s` that ties a function to what C hands back to it, and it has no bound.
 - **C that waits.** An extern that needs `suspend` is called with `await` and runs on a helper thread, so it cannot stall other tasks. There are at most 64 of those, and further calls queue for one. A call that has begun cannot be cancelled: the task waits until it returns, and what it lent to C stays in place. The `core` profile has no spare thread, so such an extern is an error there.
 - **C that keeps a pointer** after the call breaks the rules. Nothing can detect that, so it is the binding author's duty.
+
+### Callbacks during a call
+
+An `extern fn` without `pub` is for C to call. Here it is called only until the C function that got it returns.
+
+```lang
+type timespec = extern struct { tv_sec: c_long, tv_nsec: c_long }
+
+extern "c" fn qsort(base: mut slice[timespec], count: c_size, size: c_size, order: fnptr(timespec, timespec) -> c_int) needs { ffi }
+    requires i64(count) <= len(base)
+    requires size == 16
+
+extern fn sooner(a: timespec, b: timespec) -> c_int needs {} {
+    if a.tv_sec < b.tv_sec { -1 } else if a.tv_sec == b.tv_sec { 0 } else { 1 }
+}
+```
+
+- **What C may give it.** Numbers, `bool`, an `extern struct` without a pointer inside, read or `mut`, a pointer of C as `cptr[t]` or `option[cptr[t]]`, and a `slice` of numbers or such structs, read or `mut`. In C a slice is a pointer and, right behind it, its length as a whole number of 64 bits. Null for a struct, null for a slice that is not empty and a negative length end the program. What C gives lasts for the call.
+- **What it gives back** is a number, a `bool` or nothing. It does not wait, fail or have type parameters, and its `requires` runs as in any call.
+- **A context.** With `[s]` an extern takes one `mut` value and a function whose first parameter is `mut s`: `extern "c" fn each[s](f: fnptr(mut s, i64), with_: mut s)`. The caller lends the value for the call. C gets a number for it and not its address, so it cannot reach it in any other way. The program ends if C uses that number after the call, while the value is in use by a callback further up the stack, or on another thread than that of the call. The function may call C with a context of its own. An extern that needs `suspend` runs on another thread, so it takes no context.
+- **Its name goes only to C.** `sooner` stands as the argument for a `fnptr` of an extern, or for `hook.new`, and nowhere else: not in a variable, a field, or an `if`. So it is there for no longer than the call, and nobody but C gets it. The program may still call it by its name. A function that is no `extern fn` cannot be passed to C.
+- **Effects.** The `fnptr` in an extern does not say what the function needs. Whoever passes `sooner` needs what it needs.
+- **C comes back the way it went.** It must not leave a callback with `longjmp` or an exception.
+- **The header is checked** for the function's type too. `void *` matches a slice only if its items are bytes, since nothing says what else a length counts. A callback that is variadic, that is called in a way of its own, or whose parameters C does not name is refused.
 
 ### Callbacks that C keeps
 
@@ -1047,15 +1074,20 @@ The hook owns the state. The first parameter of the handler is that state, and i
 | `mut` | Alone. If the state is in use, on another thread or further up the same stack, C gets the `else` value at once | Questions C needs answered now: hit tests, menu checks, filling an audio buffer |
 | By read | Together with other reads, on any thread | Events. The state is a `channel.sender`, and the event becomes data for the program's own loop |
 
-- **`else` is required.** It is what C gets when the hook is closed or its state is in use. Nothing waits, so nothing can deadlock.
-- **The program reaches the state** with `with mut ui = hook.state(h) { … } else { … }`. While that block runs, a `mut` handler answers with its `else` value.
-- **Closing.** `hook` is linear, and `hook.close(move h)` ends it. It never waits. If a callback is running, the last one out frees the state. C may keep the number for ever: every later call is refused.
-- **Numbers are not reused.** Each holds a slot and a generation. The table of slots is never returned to the system, so an old number reads a valid slot, finds a newer generation and is refused.
-- **Types.** `s` ties the function to the state in the extern's signature, so a handler cannot be registered with another handler's state. This is the only type parameter an extern may have.
-- **What the state may be.** Anything another thread could be given: no references, no linear values. A handler captures nothing, may not `suspend`, and touches only its state and arguments. A buffer that C passes in is a `slice` that lasts for the call.
+- **`else` is required.** It is what C gets when the hook is closed or its state is in use. Nothing waits, so nothing can deadlock. The value is known when the program is built: it may use constants, and no parameter and no call.
+- **The program reaches the state** with `with mut ui = hook.state(h) { … } else { … }`. While that block runs, every handler of this state answers with its `else` value, also one that only reads. The block may wait.
+- **Closing.** `hook` is linear, and `hook.close(move h)` ends it. It never waits. If a callback is running, the last one out frees the state. C may keep the number for ever: every later call is refused. When the program ends, it waits for handlers that are still inside. After 5 seconds it traps, since what they use is about to go.
+- **Numbers are not reused.** Each holds a slot and a generation. The table of slots is never returned to the system, so an old number reads a valid slot, finds a newer generation and is refused. A slot whose 2^40 generations are used up is not used again. There may be 16 million hooks open at once.
+- **Types.** `s` ties the function to the state in the extern's signature, so a handler cannot be registered with another handler's state. One hook may serve several handlers with the same state. If C mixes up two numbers all the same, the program ends.
+- **What the state may be.** Anything another thread could be given: no references, no linear values, no `dyn`, no `signal` and no `channel.receiver`. An `atomic` may be in it. A handler captures nothing, may not `suspend`, and touches only its state and arguments. It takes from C what a callback during a call takes, and gives back the same.
+- **Threads of C.** A handler may use the heap, print, and start a `par for` on whatever thread it is called. It knows where the stack of that thread ends, and traps before. A trap ends the process.
+- **Waking tasks.** What a handler offers wakes the task that waits for it, on whichever thread that runs. While a hook with a `channel.sender` in its state is open, or a handler is still in it, C may wake any task, so no deadlock is reported. A library refuses such a hook with `E0001`, since its tasks last only for the call of an export.
 - **Lost events.** An event that arrives while a `mut` state is in use is dropped. So `check` warns about a `mut` handler with no result, and suggests a `channel.sender`. `offer` never waits, and returns false when the channel is full.
 - **When an isolate ends,** its hooks are closed first, and its heap is freed after the last callback has left.
-- **Cost.** About 10 ns a call, for one atomic step on entry and one on exit.
+- **The first thread.** On macOS only the first thread of a process may use windows. So there `main` runs on that one in a program that C calls back, with a stack of 512 MiB that `wave build` asks for. In C that `-o FILE.c` wrote it is what the linker gives.
+- **`fork`.** A child has only the thread that forked. A state that another thread was in stays in use there and is never freed, and every other hook works.
+- **Tests.** Interpreted, there is no C to call back. A `test` calls a handler by its name, with a state of its own, and uses `hook.new`, `hook.state` and `hook.close` as the program does. In a test compiled with C a handler may be called back on the thread of the test. On any other thread it traps.
+- **Cost.** About 10 ns a call, for one atomic step on entry and one on exit. That is measured on an Apple M2 Pro with `experiments/hook/calls`: 10 to 14 ns for a hook as for a lent context, 1 ns for a function without either, 2 to 3 ns for a hook that is closed. Reads on four threads at once hinder each other, at about 100 ns.
 - **Left to the binding.** An API with no context argument, an Objective-C delegate or a block needs a small C file that stores the number. The `core` profile has no hooks, since interrupts do that job.
 
 Parallax, a user interface framework in Rust, does the same by hand: it takes each callback out of a lock, runs it, puts it back, and passes a display number instead of a pointer to a display link that cannot be stopped safely.
@@ -1128,7 +1160,7 @@ A null pointer where a struct, an object or the place of the result should be tr
 - **Traps** end the whole process with the exit code 101, after calling an optional hook with the record: `stats_on_trap` takes the hook, and `stats_trap` has the message, the file, the line and the column. A hook that traps ends the process at once. The header marks each function that may trap. To survive a trap, the export runs the work in an isolate and returns an error code, which costs a copy of the data.
 - **The caller's duties.** C must pass valid pointers, must not overlap a `mut` argument with another, must not use a freed object, must not touch one object from two threads at once, must not call an export from a signal handler, must not change the environment while an export reads it, must not call back into Wave with an object Wave is still using, and must not throw C++ exceptions through Wave. Builds with sanitizers catch many of these, and nothing catches them all.
 
-An `extern fn` without `pub` is the same thing for callbacks: C can call it only if it is passed to C. 0.3 refuses it with `E0001`.
+An `extern fn` without `pub` is for callbacks: C can call it only if it is passed to C, see Callbacks during a call and Callbacks that C keeps. A library may have both.
 
 ### Backend obligations
 
@@ -2038,7 +2070,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | Standard library names and signatures | Draft |
 | Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. The count of 64 turns and the five seconds are neither proved nor tried |
 | Isolates, locks and interrupts | Designed and reviewed, with no proof. Each waits for its version |
-| `hook` | Its protocol is proved and has a prototype. Not yet reviewed, or tried in a real framework |
+| `hook` | Built. Its protocol is proved, and one window of AppKit runs through it. Not yet reviewed, or tried in a whole framework |
 | The questions under Open | Undecided |
 
 ### Not in the language
@@ -2096,7 +2128,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | How large are the pieces of C that are compiled and cached apart? | Measure a change of one body in the JSON tool: one piece, one for each module, and many, with and without inlining at link time, and the speed of the program each time |
 | Can a package ship a rewrite, so that `check --fix` carries its users over a renamed function? | One of the ten changes under Upgrading was a new name, and `E0101` points at each place that has the old one. Only if real updates have many such. It must be data, never code |
 | How does a user hear of a hole whose author is gone, and who may withdraw a version then? | Before 1.0. A public list, such as OSV, is a candidate |
-| Do hooks cover a real user interface framework? | Bind one window, one hit test and one audio stream through hooks, and count the C written by hand |
+| Do hooks cover a real user interface framework? | One window, its painting and its clicks took 71 lines of C, `examples/window`, of which none is about hooks: they send messages to Objective-C. An audio stream is still to be tried |
 | Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
 | Does a nursery need a way to end its tasks that is no failure? | Count the errors that the HTTP server of 0.3 declares only for that |

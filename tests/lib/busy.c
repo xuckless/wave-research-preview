@@ -111,12 +111,18 @@ static void signals_stay(void) {
   CHECK(!wrong && right == 1);
 }
 
-static atomic_bool enough;
-static void *works(void *with) {
-  while (!atomic_load(&enough)) loops(with), tasks(with);
+static void *hooks(void *with) {
+  for (int i = 0; i < 20; i++) CHECK(busy_from_threads(50));
   return with;
 }
-static void child(void) { loops(NULL), tasks(NULL), loops(NULL); }
+static void many_hooks(void) { on_threads(4, 0, hooks); }
+
+static atomic_bool enough;
+static void *works(void *with) {
+  while (!atomic_load(&enough)) loops(with), tasks(with), hooks(with);
+  return with;
+}
+static void child(void) { loops(NULL), tasks(NULL), hooks(NULL), loops(NULL); }
 static void *forks(void *with) {
   if (with) return works(with);
   for (int i = 0; i < 25; i++) in_child(child);
@@ -152,7 +158,7 @@ static void come_and_go(void) {
 
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
-  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
+  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
   CASE(signals_stay), CASE(forked), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

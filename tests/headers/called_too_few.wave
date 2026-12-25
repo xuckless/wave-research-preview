@@ -1,0 +1,3 @@
+// E0811 C calls it with a number too
+extern "c" fn asks[s](ask: fnptr(mut s) -> c_int, with_: mut s) -> c_int needs { ffi }
+fn main() needs {} { }

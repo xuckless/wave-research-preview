@@ -1,0 +1,137 @@
+// C calls back: during a call with what it is lent, and later, from any thread, with the number of a hook.
+type tally = struct { sum: i64, seen: vec[string] }
+type later_event = extern struct { code: i32, thread: i32 }
+type later_threads = linear extern struct {}
+type news = struct { code: i64, text: string }
+
+extern "c" fn later_now[s](ask: fnptr(mut s, i64) -> i64, with_: mut s, n: i64, times: i64) -> i64 needs { ffi }
+extern "c" fn later_there[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) -> i64 needs { ffi }
+extern "c" fn later_keep[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s]) needs { ffi }
+extern "c" fn later_kept(n: i64) -> i64 needs { ffi }
+extern "c" fn later_start[s](on: fnptr(hook.id[s], later_event, slice[u8]), with_: hook.id[s], threads: c_int, times: i64) -> cptr[later_threads] needs { ffi }
+extern "c" fn later_end(every: move cptr[later_threads]) -> i64 needs { ffi }
+extern "c" fn later_hold[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) needs { ffi }
+extern "c" fn later_inside() needs { ffi }
+extern "c" fn later_let_go() -> i64 needs { ffi }
+
+extern fn note(t: mut tally, n: i64) -> i64 needs { alloc } {
+    t.sum += n
+    push(mut t.seen, "{n}")
+    len(t.seen)
+}
+
+// It calls C again, with a context of its own.
+extern fn nested(t: mut tally, n: i64) -> i64 needs { alloc, ffi } {
+    var inner = tally(sum: 0, seen: vec.new())
+    t.sum += later_now(note, mut inner, n, 3)
+    inner.sum
+}
+
+extern fn add(t: mut tally, n: i64) -> i64 needs { alloc } else -1 {
+    t.sum += n
+    push(mut t.seen, "{n}")
+    t.sum
+}
+
+// Its state is in use while C calls it again.
+extern fn again(t: mut tally, n: i64) -> i64 needs { ffi } else -1 {
+    t.sum += n
+    if n == 0 { 100 } else { later_kept(n - 1) }
+}
+
+extern fn read_again(t: tally, n: i64) -> i64 needs { ffi } else -1 {
+    if n == 0 { t.sum } else { later_kept(n - 1) + 1 }
+}
+
+extern fn stays(t: mut tally, n: i64) -> i64 needs { alloc, ffi } else -1 {
+    later_inside()
+    push(mut t.seen, "after")
+    n + len(t.seen)
+}
+
+extern fn on_event(out: channel.sender[news], what: later_event, text: slice[u8]) needs { alloc, par } else {} {
+    _ = offer(out, news(code: i64(what.code), text: unwrap_or(string.from_bytes(text), "?")))
+}
+
+fn empty() -> tally needs { alloc } { tally(sum: 0, seen: vec.new()) }
+
+fn during() -> i64 needs { alloc, ffi } {
+    var t = empty()
+    if later_now(note, mut t, 5, 4) != 10 or t.sum != 20 or len(t.seen) != 4 { return 1 }
+    if later_now(nested, mut t, 2, 2) != 12 or t.sum != 32 { return 2 }
+    0
+}
+
+fn later() -> i64 needs { alloc, ffi } {
+    let h = hook.new(empty(), add)
+    later_keep(add, hook.id(h))
+    let first = later_kept(3)
+    let there = later_there(add, hook.id(h), 4)
+    // The state is in use, on this thread and for another.
+    let busy = with t = hook.state(h) { later_kept(9) + later_there(add, hook.id(h), 9) + t.sum } else { 0 }
+    let id = hook.id(h)
+    hook.close(move h)
+    // C still has the number, and so has the program.
+    if first != 3 or there != 7 or busy != 5 { return 10 }
+    if later_kept(1) != -1 or later_there(add, id, 1) != -1 { return 11 }
+    // The next one gets the same place, and not the same number.
+    let next = hook.new(empty(), add)
+    let stale = later_kept(1)
+    let sum = with t = hook.state(next) { t.sum } else { -1 }
+    hook.close(move next)
+    if stale != -1 or sum != 0 { return 12 }
+    0
+}
+
+fn inside() -> i64 needs { alloc, ffi } {
+    let h = hook.new(empty(), again)
+    later_keep(again, hook.id(h))
+    let met = later_kept(2)
+    let sum = with t = hook.state(h) { t.sum } else { 0 }
+    hook.close(move h)
+    if met != -1 or sum != 2 { return 20 }
+    let r = hook.new(tally(sum: 7, seen: vec.new()), read_again)
+    later_keep(read_again, hook.id(r))
+    let read = later_kept(3)
+    hook.close(move r)
+    if read != 10 { 21 } else { 0 }
+}
+
+// Closed while a thread of C is inside. That one still has the state, and frees it.
+fn closed() -> i64 needs { alloc, ffi } {
+    let h = hook.new(empty(), stays)
+    later_hold(stays, hook.id(h), 40)
+    let busy = with _ = hook.state(h) { false } else { true }
+    hook.close(move h)
+    if later_let_go() != 41 or not busy { 30 } else { 0 }
+}
+
+// Nothing but a thread of C can wake the main task. There is room for all that the threads send.
+fn events() -> i64 needs { alloc, ffi, par, suspend } {
+    let channel(tx, rx) = channel.new[news](600)
+    let h = hook.new(move tx, on_event)
+    let id = hook.id(h)
+    let threads = later_start(on_event, id, 3, 200)
+    // The hook is closed first, and they may still be calling.
+    defer { _ = later_end(move threads) }
+    defer { hook.close(move h) }
+    var got = 0
+    var wrong = 0
+    while got < 600 {
+        match await recv(rx) {
+            some(e) => {
+                got += 1
+                if e.text != "event" or e.code >= 200 { wrong += 1 }
+            },
+            none => { break },
+        }
+    }
+    if got != 600 or wrong != 0 { 40 } else { 0 }
+}
+
+fn main() -> i64 needs { alloc, ffi, par, suspend } {
+    for code in [during(), later(), inside(), closed(), await events()] {
+        if code != 0 { return code }
+    }
+    0
+}

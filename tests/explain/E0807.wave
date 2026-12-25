@@ -1,0 +1,10 @@
+type cache = struct { names: vec[string], asked: i64 }
+
+extern fn length(c: cache, at: i64) -> i64 needs {} else -1 {
+    if at >= 0 and at < len(c.names) { len(c.names[at]) } else { 0 }
+}
+
+fn uses() needs { alloc } {
+    let h = hook.new(cache(names: vec.new(), asked: 0), length)
+    hook.close(move h)
+}

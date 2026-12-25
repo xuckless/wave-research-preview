@@ -1,0 +1,3 @@
+// E0811 the list is one of `double`
+extern "c" fn lists(on: fnptr(slice[i64])) needs { ffi }
+fn main() needs {} { }

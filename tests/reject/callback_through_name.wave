@@ -1,0 +1,4 @@
+// E0806 nothing here says what this function may do
+extern "c" fn later_now(f: fnptr(i64) -> i64) -> i64 needs { ffi }
+
+fn f(g: fnptr(i64) -> i64) -> i64 needs { ffi } { later_now(g) }

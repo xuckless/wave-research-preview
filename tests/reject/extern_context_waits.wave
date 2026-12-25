@@ -1,0 +1,2 @@
+// E0803 another thread would use the context
+extern "c" fn later_now[s](f: fnptr(mut s, i64) -> i64, ctx: mut s) -> i64 needs { ffi, suspend }

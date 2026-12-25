@@ -1,0 +1,2 @@
+// E0801 C cannot give a `str`
+extern "c" fn later_now(f: fnptr(str) -> i64) -> i64 needs { ffi }

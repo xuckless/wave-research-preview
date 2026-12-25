@@ -8,7 +8,7 @@ const NAMED: &[(&str, &str)] = &[
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
     ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("fs.file", "wave_source"), ("fs.temp_file", "string"), ("net.reading", "int32_t"), ("net.writing", "int32_t"), ("net.listener", "int32_t"),
     ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("channel.sender", "wave_tx"), ("channel.receiver", "wave_rx"), ("channel.slot", "wave_slot"),
-    ("clock.duration", "int64_t"), ("proc.child", "void *"),
+    ("clock.duration", "int64_t"), ("proc.child", "void *"), ("hook", "uint64_t"), ("hook.id", "void *"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"), ("c_size", "c_size"),
 ];
@@ -121,7 +121,7 @@ impl<'a> Emit<'a> {
         }
         match name {
             "string" | "str" => Shape::Text,
-            "fs.file" | "fs.temp_file" | "net.reading" | "net.writing" | "net.listener" | "cstr" | "signal" | "rand.repeatable" | "proc.child" => Shape::Opaque,
+            "fs.file" | "fs.temp_file" | "net.reading" | "net.writing" | "net.listener" | "cstr" | "signal" | "rand.repeatable" | "proc.child" | "hook" | "hook.id" => Shape::Opaque,
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),
@@ -390,10 +390,10 @@ impl<'a> Emit<'a> {
     }
 
     /// The first statement of a function that calls itself for what is inside a value. A program has room for a very long
-    /// chain of them, and the stack of whoever calls a library may be small.
+    /// chain of them, and the stack of C that calls may be small.
     fn goes_down(&self, ty: &Ty) -> &'static str {
         let again = |t: &Ty| t == ty || matches!(self.shape(t), Shape::Dyn(_));
-        let again = matches!(self.root, Root::Library(_)) && (matches!(self.shape(ty), Shape::Dyn(_)) || self.reaches(ty, &again, &mut vec![]));
+        let again = (matches!(self.root, Root::Library(_)) || self.p.called_back) && (matches!(self.shape(ty), Shape::Dyn(_)) || self.reaches(ty, &again, &mut vec![]));
         if again { "wave_go_down(); " } else { "" }
     }
 

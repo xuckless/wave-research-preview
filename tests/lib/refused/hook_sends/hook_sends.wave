@@ -1,0 +1,11 @@
+// E0001 the tasks of an export are gone when C calls the handler
+import channel
+
+extern fn on_key(out: channel.sender[i64], code: i64) needs { par } else {} { _ = offer(out, code) }
+
+pub extern fn listen() needs { alloc, suspend, par } {
+    let channel(tx, rx) = channel.new[i64](4)
+    let h = hook.new(move tx, on_key)
+    defer { hook.close(move h) }
+    _ = await recv(rx)
+}

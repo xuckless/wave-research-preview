@@ -1,0 +1,14 @@
+// E0502 whoever gives a function to C needs what it needs
+import term
+
+extern "c" fn later_now[s](f: fnptr(mut s, i64) -> i64, ctx: mut s) -> i64 needs { ffi }
+
+extern fn shout(sum: mut i64, n: i64) -> i64 needs { io.term } {
+    term.print("called")
+    n
+}
+
+fn f() -> i64 needs { ffi } {
+    var sum = 0
+    later_now(shout, mut sum)
+}

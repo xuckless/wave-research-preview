@@ -1,5 +1,4 @@
-// What a library has in the place of a program's start, copied into runtime.h: how it traps, how it knows where the stack
-// of its caller ends, and how it lives through a `fork`.
+// What a library has in the place of a program's start, copied into runtime.h: how it traps, and how it lives through a `fork`.
 //
 // The process belongs to somebody else. So nothing here runs before an export is called, no signal has a handler, and no
 // thread is known to be ours. What is kept for a thread goes when it ends.
@@ -8,7 +7,6 @@
 /// A shared library on macOS is not given the name.
 #define environ (*_NSGetEnviron())
 #else
-#include <sys/syscall.h>
 extern char **environ;
 #endif
 
@@ -42,52 +40,6 @@ __attribute__((no_sanitize("function"))) COLD static void wave_trap(wave_at at, 
   void (*hook)(const wave_trapped *) = atomic_load(&wave_on_trap);
   if (hook) hook(&trap);
   _Exit(TRAPPED);
-}
-
-/// `depth` of a call is a place on the stack, below which no call may begin, and the number of calls so far. The place is a
-/// multiple of DEEPEST, and is zero where nobody knows the stack. So each thread, and each call by C, has its own.
-enum { DEEPEST = 1 << 14 };
-_Static_assert(MAX_CALLS < DEEPEST, "the number of calls runs into the place");
-typedef int64_t wave_deep;
-#define WAVE_FULL(depth) (((depth) & (DEEPEST - 1)) >= MAX_CALLS || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))
-COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full, in `%s`", name); }
-
-/// What is left free for the C that a call needs, such as that which says why it traps. Small stacks leave an eighth.
-enum { SPARE_STACK = 1 << 16 };
-static _Thread_local struct { bool known; uintptr_t low; size_t size; } wave_stack;
-#ifndef __APPLE__
-extern int pthread_getattr_np(pthread_t, pthread_attr_t *);
-#endif
-__attribute__((noinline)) static void wave_stack_find(void) {
-  wave_stack.known = true;
-#ifdef __APPLE__
-  wave_stack.size = pthread_get_stacksize_np(pthread_self());
-  wave_stack.low = (uintptr_t)pthread_get_stackaddr_np(pthread_self()) - wave_stack.size;
-#else
-  pthread_attr_t how;
-  void *low;
-#ifndef __GLIBC__
-  // Others say of the first thread only how much of its stack was used so far.
-  if (getpid() == (pid_t)syscall(SYS_gettid)) return;
-#endif
-  if (pthread_getattr_np(pthread_self(), &how)) return;
-  if (!pthread_attr_getstack(&how, &low, &wave_stack.size)) wave_stack.low = (uintptr_t)low;
-  pthread_attr_destroy(&how);
-#endif
-}
-/// For a call that begins here, on the stack of whichever thread this is. One that C has made itself, for a fiber or a
-/// signal, is not known.
-static wave_deep wave_depth_here(void) {
-  if (UNLIKELY(!wave_stack.known)) wave_stack_find();
-  if ((uintptr_t)__builtin_frame_address(0) - wave_stack.low >= wave_stack.size) return 0;
-  size_t spare = wave_stack.size / 8 < SPARE_STACK ? wave_stack.size / 8 : SPARE_STACK;
-  return (wave_deep)((wave_stack.low + spare + DEEPEST - 1) & -(uintptr_t)DEEPEST);
-}
-/// The same number of calls, for one that goes on on this thread.
-#define WAVE_ON_THIS(depth) (((depth) & (DEEPEST - 1)) | wave_depth_here())
-/// For what goes down into a value that holds others of its type, and is given no `depth`.
-static inline void wave_go_down(void) {
-  if (UNLIKELY((uintptr_t)__builtin_frame_address(0) < (uintptr_t)wave_depth_here())) wave_trap(0, "the stack is full, in a value that is nested too deep");
 }
 
 /// A thread of ours. The signals of the process are for its own, except for those that say that this one went wrong.

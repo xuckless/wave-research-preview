@@ -1,0 +1,2 @@
+// E0806 C says no types
+extern fn same[t](n: i64) -> i64 needs {} { n }

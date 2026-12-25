@@ -198,6 +198,16 @@ interface atomic {
     // Puts `new` there if it finds `expected`.
     fn cas[t: atomic.value](a: atomic[t], expected: t, new: t) -> t needs { par }
 }
+// C keeps the number of a hook, and calls handlers with it later, from any thread. `f` is the first of them, and stands for
+// what C may set off from now on.
+interface hook {
+    fn new[s: any, f](state: move s, handler: f) -> hook[s] needs { alloc }
+    fn id[s: any](h: hook[s]) -> hook.id[s] needs {}
+    // Only `with` opens it. Nothing while a handler has the state, which never waits for it.
+    fn state[s: any](h: hook[s]) -> mut s? from h needs {}
+    // Never waits. The state is freed at once, or by the last handler that comes out.
+    fn close[s: any](h: move hook[s]) needs {}
+}
 interface signal {
     fn new() -> signal needs {}
     fn notify(s: signal) needs {}

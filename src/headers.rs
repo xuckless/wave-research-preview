@@ -5,6 +5,7 @@
 //! rule of C is known here a second time.
 
 use crate::ast::{FnDef, FnKind, ItemKind, Kind, Mode, Span, TypeDef};
+use crate::callback::behind;
 use crate::diag::{Class, Diag, Edit};
 use crate::hir::{Callee, Ex, ExKind, Program};
 use crate::interp::{Files, Interp, Value};
@@ -13,7 +14,7 @@ use crate::native;
 use crate::lex::{KEYWORDS, Tok};
 use crate::settings::C;
 use crate::source::{Part, apart};
-use crate::types::{Sig, Ty, World, varies};
+use crate::types::{FnTy, Sig, Ty, World, varies};
 use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
 
@@ -330,6 +331,37 @@ fn no_list(text: &str) -> bool {
     text.contains(" ()") || text.contains("*()")
 }
 
+/// What the function that a pointer of the type `text` leads to gives back and takes, as C writes both: `int (*)(void *, int)`.
+/// Nothing for what is no such pointer, or takes any number of arguments.
+fn pointed(text: &str) -> Option<(String, Vec<String>)> {
+    let (ret, rest) = text.split_once("(*")?;
+    let (qualifiers, rest) = rest.split_once(")(")?;
+    let list = rest.strip_suffix(')')?;
+    if qualifiers.contains('(') {
+        return None;
+    }
+    let (mut parts, mut deep) = (vec![String::new()], 0);
+    for c in list.chars() {
+        match c {
+            '(' | '[' | '{' => deep += 1,
+            ')' | ']' | '}' => deep -= 1,
+            _ => {}
+        }
+        match c {
+            ',' if deep == 0 => parts.push(String::new()),
+            c => parts.last_mut().unwrap().push(c),
+        }
+    }
+    let parts: Vec<String> = parts.iter().map(|p| p.trim().to_string()).collect();
+    match &parts[..] {
+        [one] if one == "void" => Some((ret.trim().into(), vec![])),
+        // Without a list it says nothing about what it takes.
+        [one] if one.is_empty() => None,
+        all if deep != 0 || all.iter().any(|p| p == "...") => None,
+        _ => Some((ret.trim().into(), parts)),
+    }
+}
+
 /// The type of a declaration as its header has it, and what that stands for.
 fn texts(decl: &Json) -> [String; 2] {
     let Some(ty) = decl.get("type") else { return Default::default() };
@@ -479,6 +511,66 @@ impl Second<'_> {
         self.ask(format!("SAID(!VOLATILE({h}));"), watched);
     }
 
+    /// Asks whether C calls a function that it is given, of the type `h` which is written `text`, in the way that `f` says.
+    fn called(&mut self, h: &str, text: &str, f: &FnTy, by: &str, diag: &Diag) {
+        let Some((ret, list)) = pointed(text) else {
+            let mut d = diag.clone();
+            d.hint(AROUND);
+            return self.diags.push(d);
+        };
+        let slice = |ty: &Ty| ty.is("slice");
+        let wants: usize = f.params.iter().map(|p| 1 + usize::from(slice(&p.1))).sum();
+        if list.len() != wants {
+            let mut d = diag.clone();
+            d.message.push_str(&format!(". C calls it with {}, and not with {wants}", list.len()));
+            d.hint("write its parameters as they stand there; a `slice` is a pointer and the number of its elements");
+            return self.diags.push(d);
+        }
+        let names: Vec<String> = list.iter().map(|p| self.name(p, diag)).collect();
+        let mut left = names.iter();
+        for (mode, ty) in &f.params {
+            let (h, void) = (left.next().unwrap(), "void".to_string());
+            if behind(*mode, ty).is_some() {
+                let mut first = diag.clone();
+                first.message.push_str(". What C hands back has to come first");
+                first.hint(AROUND);
+                self.ask(format!("SAID(VOID({h}));"), first);
+            } else if in_number(ty).is_some() {
+                self.number(h, ty, diag);
+            } else if ty.is("cptr") || ty.is("option") {
+                self.passed(h, *mode, ty, by, diag);
+            } else {
+                let element = if let Ty::Named(_, of) = ty && slice(ty) { &of[0] } else { ty };
+                let target = self.name(&format!("*({h})0"), diag);
+                // Where C has a `void *`, only the program knows what lies there. But the length of a list counts elements.
+                let any = !slice(ty) || ["u8", "i8", "c_char"].iter().any(|n| element.is(n));
+                let theirs = in_number(element).map(String::from).or_else(|| self.known.get(element.to_string().as_str()).cloned().flatten()).unwrap_or(void);
+                let same = if element.is("u8") { format!("BYTE({target})") } else { format!("SAME({target}, {theirs})") };
+                self.ask(format!("SAID({}{same});", if any { format!("VOID({h}) || ") } else { String::new() }), diag.clone());
+                if *mode == Mode::Mut {
+                    let mut keeps = diag.clone();
+                    keeps.message.push_str(". C says that the function only reads it");
+                    keeps.hint("leave the `mut` out");
+                    self.ask(format!("SAID(!CONST({h}));"), keeps);
+                }
+                self.ask(format!("SAID(!VOLATILE({h}));"), diag.clone());
+            }
+            if slice(ty) {
+                let n = left.next().unwrap();
+                self.ask(format!("SAID(WHOLE(int64_t, {n}) || WHOLE(uint64_t, {n}));"), diag.clone());
+            }
+        }
+        let given = self.name(&ret, diag);
+        if f.ret.is("unit") {
+            self.ask(format!("SAID(SAME({given}, void));"), diag.clone());
+        } else {
+            self.number(&given, &f.ret, diag);
+        }
+        // Put together again it has to be the same, or C calls it in another way.
+        let list = if names.is_empty() { "void".into() } else { names.join(", ") };
+        self.ask(format!("SAID(SAME({h}, {given} (*)({list})));"), diag.clone());
+    }
+
     fn function(&mut self, i: usize, name: &str, sig: &Sig, f: &FnDef, real: &Real) {
         let at = f.head.name.at;
         let mut not = |code, why: String, hint: &str| {
@@ -506,7 +598,12 @@ impl Second<'_> {
             let mut diag = Diag::new("E0811", param.ty.at, format!("`{name}` takes `{}` here in C, which is no `{word}{ty}`", theirs[0]));
             suggest(&mut diag, param.ty.at, theirs);
             let h = self.name(&theirs[0], &diag);
-            self.passed(&h, *mode, ty, name, &diag);
+            match ty {
+                Ty::Fn(f) => self.called(&h, &theirs[1], f, &format!("a function that `{name}` takes"), &diag),
+                // It is a number for the program, and C hands it back as it is.
+                ty if behind(*mode, ty).is_some() => self.ask(format!("SAID(VOID({h}));"), diag),
+                ty => self.passed(&h, *mode, ty, name, &diag),
+            }
             called.push(h);
         }
         let ret = f.head.ret.as_ref();

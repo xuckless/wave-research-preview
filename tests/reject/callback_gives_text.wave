@@ -1,0 +1,2 @@
+// E0806 C cannot free what Wave made
+extern fn named(n: i64) -> string needs { alloc } { "{n}" }

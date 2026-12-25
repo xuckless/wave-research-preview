@@ -31,6 +31,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("channel.receiver", &["channel"]),
     ("channel.slot", &["channel"]),
     ("signal", &["signal"]),
+    ("hook", &["hook"]),
     ("atomic", &["atomic"]),
     ("fs.file", &["fs"]),
     ("fs.temp_file", &["fs"]),
@@ -43,7 +44,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("proc.child", &["proc"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic", "hook"];
 
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
@@ -199,6 +200,8 @@ struct Cx<'a> {
     lets: HashMap<usize, Span>,
     /// Where a `move` would make a name in a pattern own its value: in front of what is matched.
     matched: HashMap<usize, Span>,
+    /// Whether the name that comes next is given to C, or to a `hook` for C.
+    for_c: bool,
     /// How many of the locals are parameters of the function being checked.
     params: usize,
     /// Where each type of the program is defined.
@@ -336,6 +339,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         fails_like: Vec::new(),
         lets: HashMap::new(),
         matched: HashMap::new(),
+        for_c: false,
         params: 0,
         types: items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), i.at)) } else { None }).collect(),
     };
@@ -463,7 +467,11 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })));
     p.par = par;
     let across = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::AwaitPar { .. })));
-    p.across = across;
+    p.called_back = p.fns.iter().any(|f| f.sig.kind.called_back());
+    // A thread of C that has a sender wakes the tasks of another.
+    let sends = bodies(&p).any(|b| b.exprs().into_iter().any(|e| hooks(e).is_some_and(|state| w.on_tasks(state))));
+    p.across = across || sends;
+    p.par |= sends;
     let proc = bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == "proc")));
     p.proc = proc;
     // The threads of such a loop wake each other through their drivers.
@@ -488,6 +496,14 @@ pub fn goes_out(e: &Ex) -> bool {
     match &e.kind {
         ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend"),
         _ => false,
+    }
+}
+
+/// The state, if this makes a hook.
+pub fn hooks(e: &Ex) -> Option<&Ty> {
+    match &e.kind {
+        ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if module == "hook" && name == "new" => types.first(),
+        _ => None,
     }
 }
 
@@ -700,6 +716,18 @@ impl Cx<'_> {
             }
         }
         self.in_audit = false;
+        let fallback = f.fallback.as_ref().map(|e| {
+            let inside = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+            let e = self.expr_as(e, &sig.ret);
+            self.scopes = inside;
+            // It is wanted while the state may be in use, on any thread, and as often as C likes.
+            let mut runs = None;
+            e.walk(&mut |x| runs = runs.or(matches!(x.kind, ExKind::Call { .. } | ExKind::With { .. } | ExKind::Nursery { .. } | ExKind::Return(_)).then_some(x.at)));
+            if let Some(at) = runs {
+                self.say("E0806", at, "what C gets without the handler is known beforehand, so nothing runs for it".into()).hint("write a number, a constant or `{}`");
+            }
+            e
+        });
         self.scopes.pop();
         self.locals.iter_mut().zip(origins).for_each(|(l, origin)| l.origin = origin);
         *self.frame() = mine;
@@ -719,7 +747,7 @@ impl Cx<'_> {
             Some((false, _)) => {}
         }
         body.value.iter_mut().for_each(|v| v.leaves_by_arms());
-        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, audit_requires, audit_ensures, result, examples, changes, body }
+        Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, audit_requires, audit_ensures, result, examples, changes, fallback, body }
     }
 
     /// The parameter and fields that one path of a `changes` clause names.
@@ -1540,10 +1568,25 @@ impl Cx<'_> {
     /// The function `n` of the program's `module` as a value, or why it is none.
     fn function(&mut self, module: &str, n: &str, at: Span) -> Option<Ex> {
         let sig = self.w.fns.get(&(module.into(), n.into()))?;
+        let for_c = std::mem::take(&mut self.for_c);
+        if sig.kind.called_back() && !for_c {
+            let d = self.bad("E0806", at, format!("`{n}` is for C to call, so its name is only given to C"));
+            self.diags.last_mut().unwrap().hint("pass it right in the call of an `extern \"c\"` or of `hook.new`; Wave can call it by its name, as any other function");
+            return Some(d);
+        }
+        if for_c && !sig.kind.called_back() {
+            let d = self.bad("E0806", at, format!("C cannot call `{n}`"));
+            self.diags.last_mut().unwrap().hint("C calls an `extern fn` without `pub`, which captures nothing and takes what C can give");
+            return Some(d);
+        }
         if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
             return Some(self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure")));
         }
-        let params = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
+        let mut params: Vec<_> = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
+        // C has the number of the hook where the handler has its state.
+        if let (FnKind::Handler, Some(state)) = (sig.kind, params.first_mut()) {
+            *state = (Mode::Read, Ty::of("hook.id", state.1.clone()));
+        }
         let ty = FnTy { pointer: true, mode: Mode::Read, params, ret: sig.ret.clone(), fails: sig.fails.clone(), needs: Some(sig.needs.clone()) };
         Some(Ex { at, ty: Ty::Fn(Rc::new(ty)), kind: ExKind::FnName(whole(module, n)) })
     }
@@ -2287,7 +2330,9 @@ impl Cx<'_> {
         }
         // The first argument's type opens its namespace.
         let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).map(|a| {
-            let own = self.w.fns.get(&(here.clone(), n.clone())).filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
+            let of = self.w.fns.get(&(here.clone(), n.clone()));
+            self.for_c = of.is_some_and(|s| gives_to_c(s, 0)) && named(&a.value);
+            let own = of.filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
             self.expr(&a.value, own.as_ref())
         });
         let mut found: Vec<(Rc<Sig>, Make)> = Vec::new();
@@ -2491,6 +2536,7 @@ impl Cx<'_> {
                     continue;
                 }
                 let param = sig.params[i].2.with(&fresh).with(&solved);
+                self.for_c = named(&a.value) && (gives_to_c(sig, i) || i == 1 && makes_hook(&make, name));
                 let e = self.expr(&a.value, Some(&param).filter(|p| !unsolved(p) || matches!(p, Ty::Fn(_))));
                 solve(&param, &e.ty, &mut solved);
                 done[i] = Some(e);
@@ -2580,6 +2626,7 @@ impl Cx<'_> {
                 e.ty = Ty::Never;
             }
             match (peel(&e.ty), &ty) {
+                (Ty::Fn(_), _) if sig.kind == FnKind::C || makes_hook(&make, name) => self.given_to_c(&e, solved.get("$s").filter(|_| makes_hook(&make, name))),
                 // The callee may put another function there, so what it may do has to be the same on both sides.
                 (got @ Ty::Fn(_), Ty::Fn(f)) if *mode == Mode::Mut && f.pointer && *got != ty => self.fit_exact(&e, &ty),
                 (Ty::Fn(_), Ty::Fn(declared)) => {
@@ -2647,6 +2694,29 @@ impl Cx<'_> {
             self.unsized_frame(&call, "this goes through a `dyn`");
         }
         call
+    }
+
+    /// C runs `e` during this call, or from now on for the hook that is made. Either way it does so in the name of whoever
+    /// allows it here, so that needs what `e` does.
+    fn given_to_c(&mut self, e: &Ex, state: Option<&Ty>) {
+        let (ExKind::FnName(f), Ty::Fn(ty)) = (&e.kind, &e.ty) else {
+            if e.ty != Ty::Never {
+                self.say("E0806", e.at, "C is given a function by its name, so that what it may do is known here".into()).hint("write the name of an `extern fn`");
+            }
+            return;
+        };
+        for n in ty.needs.iter().flatten() {
+            self.need(n, e.at, &format!("`{f}`, which C calls,"));
+        }
+        let Some(state) = state else { return };
+        match ty.params.first() {
+            Some((_, Ty::Named(id, of))) if id == "hook.id" && of[0] != *state => {
+                let of = of[0].clone();
+                _ = self.say("E0110", e.at, format!("`{f}` works on a `{of}`, and the state of this hook is a `{state}`"));
+            }
+            Some((_, Ty::Named(id, _))) if id == "hook.id" => {}
+            _ => _ = self.say("E0806", e.at, format!("`{f}` has no `else`, so it says nothing of what C gets when the hook is closed or in use")).hint("write `else` and the answer behind its head"),
+        }
     }
 
     /// What a function passed to this one may do here: `await f` if the signature lets it pause.
@@ -3227,6 +3297,20 @@ fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
         }
         _ => {}
     }
+}
+
+/// Whether an extern takes a function at place `i`.
+fn gives_to_c(sig: &Sig, i: usize) -> bool {
+    sig.kind == FnKind::C && matches!(sig.params.get(i), Some((_, _, Ty::Fn(_))))
+}
+
+fn makes_hook(make: &Make, name: &str) -> bool {
+    matches!(make, Make::Fn(module) if module == "hook") && name == "new"
+}
+
+/// Whether `e` is a name, which may have a module in front.
+fn named(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Name(_)) || matches!(&e.kind, ExprKind::Field(module, _) if matches!(module.kind, ExprKind::Name(_)))
 }
 
 /// What a function needs that is stored under a type without `needs`.

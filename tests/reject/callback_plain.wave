@@ -1,0 +1,6 @@
+// E0806 C cannot call an ordinary function
+extern "c" fn later_now(f: fnptr(i64) -> i64) -> i64 needs { ffi }
+
+fn twice(n: i64) -> i64 needs {} { n * 2 }
+
+fn f() -> i64 needs { ffi } { later_now(twice) }

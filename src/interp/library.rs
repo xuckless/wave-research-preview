@@ -272,6 +272,23 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             }
             if name == "store" { Value::Unit } else { found }
         }
+        // The state, and whether somebody has it. No C is here that could call a handler.
+        ("hook", "new") => Value::Struct("hook".into(), vec![own(cx, 0), Value::Bool(false)]),
+        ("hook", "id") => Value::Unit,
+        ("hook", "state") => {
+            let (state, used) = (place(0).then(Step::Part(0)), place(0).then(Step::Part(1)));
+            if let Value::Bool(true) = std::mem::replace(cx.at_mut(&used), Value::Bool(true)) {
+                Value::Nothing
+            } else {
+                cx.lend(Value::Ref(state))?;
+                *cx.at_mut(&used) = Value::Bool(false);
+                Value::Unit
+            }
+        }
+        ("hook", "close") => {
+            drop(args);
+            Value::Unit
+        }
         ("signal", "new") => cx.signal(),
         ("signal", "notify" | "wait") => {
             let Value::Signal(s) = own(cx, 0) else { unreachable!("a signal was asked for") };

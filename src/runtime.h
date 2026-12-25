@@ -76,8 +76,8 @@ static const char *const *wave_paths;
 
 enum { TRAPPED = 101, LEAKED = 99, LOST = 1, MAX_CALLS = 10000 };
 
-#ifdef WAVE_PAR
-/// Items on two threads may stop the program at the same time. Only the first gets to say why.
+#ifdef WAVE_THREADS
+/// Two threads may stop the program at the same time. Only the first gets to say why.
 static void wave_last_words(void) {
   static atomic_flag said = ATOMIC_FLAG_INIT;
   if (atomic_flag_test_and_set(&said)) while (true) pause();
@@ -120,15 +120,19 @@ COLD static void wave_trap(wave_at at, const char *message, ...) {
   _Exit(TRAPPED);
 }
 
+#define wave_thread_start pthread_create
+typedef pthread_once_t wave_first;
+#define WAVE_FIRST PTHREAD_ONCE_INIT
+#define wave_once pthread_once
+#endif
+#ifdef WAVE_BY_PLACE
+#include "stack.h"
+#else
 COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`", MAX_CALLS, name); }
 /// How many calls deep a function is.
 typedef int wave_deep;
 #define WAVE_FULL(depth) ((depth) >= MAX_CALLS)
 #define WAVE_ON_THIS(depth) (depth)
-#define wave_thread_start pthread_create
-typedef pthread_once_t wave_first;
-#define WAVE_FIRST PTHREAD_ONCE_INIT
-#define wave_once pthread_once
 #endif
 COLD static void wave_trap_text(wave_at at, string message) { wave_trap(at, "%.*s", (int)message.len, (const char *)message.data); }
 
@@ -1761,6 +1765,14 @@ static void wave_fault(int which, siginfo_t *info, void *context) {
 #ifdef WAVE_PROC
 static void wave_forget_roles(void);
 #endif
+#ifdef WAVE_HOOKS
+static void wave_hooks_end(void);
+#ifdef __APPLE__
+/// The window system of macOS takes calls from the first thread only, and calls back there. `wave build` has the linker give
+/// that one a large stack.
+#define WAVE_ON_FIRST
+#endif
+#endif
 static struct { int count; char **args; int (*run)(int, char **); int code; } wave_start;
 
 static void *wave_thread(void *unused) {
@@ -1791,10 +1803,15 @@ static int wave_main(const char *const *paths, int count, char **args, int (*run
   int fd = open("/dev/urandom", O_RDONLY);
   if (fd < 0 || read(fd, &wave_seed, sizeof wave_seed) != sizeof wave_seed) wave_trap(0, "no random seed");
   close(fd);
+  wave_start.count = count, wave_start.args = args, wave_start.run = run;
+#ifdef WAVE_ON_FIRST
+  wave_stack_find();
+  wave_stack_end = (uint8_t *)wave_stack.low;
+  wave_thread(0);
+#else
   uint8_t *stack = wave_stack_new();
   if (!stack) wave_trap(0, "no room for a stack");
   wave_stack_end = stack + GUARD;
-  wave_start.count = count, wave_start.args = args, wave_start.run = run;
 #ifdef WAVE_SWITCHES_STACK
   // Once there was a second thread, glibc locks its heap for many calls of `malloc` and `free`, which doubles their time.
   // glibc gives the end of its heap back at once and asks for it again, and each page is cleared anew. It may keep this much.
@@ -1811,6 +1828,10 @@ static int wave_main(const char *const *paths, int count, char **args, int (*run
   pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
   if (pthread_create(&thread, &how, wave_thread, 0) || pthread_join(thread, 0)) wave_trap(0, "the program could not start");
 #endif
+#endif
+#ifdef WAVE_HOOKS
+  wave_hooks_end();
+#endif
   wave_forget_files();
   wave_flush();
   if (wave_lost) {
@@ -1823,17 +1844,20 @@ static int wave_main(const char *const *paths, int count, char **args, int (*run
   return wave_start.code;
 }
 
+/// Files are in memory in a test, and time is simulated, all for this one thread.
+static pthread_t wave_tests_on;
 /// One `example`, `traps` or `test`: where it is, whether it must trap, and what runs it.
 typedef struct { wave_at at; const char *what; bool traps; bool (*run)(int64_t depth); } wave_case;
 
 /// Runs each case in a process of its own, since a trap ends one, and returns how many went wrong.
 static int wave_try(const wave_case *cases, int count) {
+  wave_tests_on = pthread_self();
   int wrong = 0;
   for (int i = 0; i < count; i++) {
     fflush(stdout);
     pid_t child = fork();
     if (!child) {
-      bool held = cases[i].run(1);
+      bool held = cases[i].run(WAVE_ON_THIS(1));
       wave_forget_files();
 #ifdef WAVE_PROC
       wave_forget_roles();

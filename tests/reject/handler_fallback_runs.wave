@@ -1,0 +1,4 @@
+// E0806 the state may be in use while the other answer is given
+fn other() -> i64 needs {} { 1 }
+
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else other() { n }

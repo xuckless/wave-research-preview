@@ -1,0 +1,4 @@
+// E0807 whoever is last out can only drop it
+import fs
+
+extern fn count(f: fs.file) -> i64 needs {} else -1 { 1 }

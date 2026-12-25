@@ -125,3 +125,19 @@ pub extern fn arch(x: f64, size: c_size) -> f64 needs { ffi } { cosh(x) * f64(i6
 
 /// C is never given null, whatever C gave.
 pub extern fn hand_on(p: slice[u8]) -> bool needs { ffi } { is_somewhere(p, len(p)) }
+
+extern "c" fn from_three[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) -> i64 needs { ffi }
+
+extern fn noted(p: mut pile, n: i64) -> i64 needs { alloc } else -1 {
+    push(mut p.lines, "{n}")
+    n
+}
+
+/// Threads that neither side knows of call a hook of the library. Each call is noted, or hears that it was not.
+pub extern fn from_threads(n: i64) -> bool needs { alloc, ffi } {
+    let h = hook.new(pile(lines: vec.new()), noted)
+    let went_in = from_three(noted, hook.id(h), n)
+    let lines = with p = hook.state(h) { len(p.lines) } else { -1 }
+    hook.close(move h)
+    went_in == lines and lines > 0
+}

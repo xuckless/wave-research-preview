@@ -91,7 +91,7 @@ fn settings_are_read_by_every_command() {
 /// passed.
 #[test]
 fn real_c_finds_what_it_expects() {
-    all_of(&["absent", "layout", "modules", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
+    all_of(&["absent", "hook", "layout", "modules", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", how.len()));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("tests/c/{name}/{name}"))).arg("-o").arg(&out).args(*how));
         if !ok {
@@ -100,6 +100,50 @@ fn real_c_finds_what_it_expects() {
         let done = Command::new(&out).output().unwrap();
         (done.status.code() != Some(0)).then(|| format!("{name} {how:?}: {done:?}"))
     });
+}
+
+/// What `tests/c/hook/wrong.wave` prints for each word, and how it traps.
+const HANDLERS: &[(&str, &str, &str)] = &[
+    ("after", "", "23:11: trap: C called this while its context was in use, or after the call was over that lent it"),
+    ("again", "", "28:11: trap: C called this while its context was in use, or after the call was over that lent it"),
+    ("there", "", "23:11: trap: C called this on another thread than that of the call that lent its context"),
+    ("mixed", "", "35:11: trap: C called this with the number of a hook that has another state"),
+    ("works", "so far 4950\n5\n", ""),
+    ("traps", "so far 4950\n", "54:5: trap: this assertion is false: the sides are 7 and 7"),
+    ("deep", "so far 4950\n", "42:4: trap: the stack is full, in `deeper`"),
+    // 34 from a child, and 255 is what is left of -1 there.
+    ("forks", "34255\n", ""),
+    ("stuck", "", "waits in `recv` at 100:15; senders are held by the main task"),
+    ("never", "", " trap: the program has ended, and C is still inside a handler of a closed `hook` after 5 seconds"),
+];
+
+/// Threads of C call handlers that print, start a loop on every core, trap and fill their stack, and C does what it may not.
+#[test]
+fn c_calls_back_as_it_may() {
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("called-back");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/hook/wrong")).arg("-o").arg(&program));
+    assert!(ok, "{text}");
+    all_of(HANDLERS, |(word, prints, says)| {
+        let done = Command::new(&program).arg(word).output().unwrap();
+        let (out, said) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        let right = done.status.code() == Some(if says.is_empty() { 0 } else { 101 }) && out == *prints && said.trim_end().ends_with(says) && says.is_empty() == said.is_empty();
+        (!right).then(|| format!("{word}: {done:?}"))
+    });
+}
+
+/// `src/hook.h` alone, with threads that call hooks while others close them, and mistakes that must be noticed.
+#[test]
+fn hooks_are_safe_whatever_c_does() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/hooks.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")));
+    assert!(ok, "{text}");
+}
+
+/// The lowering that gives all tasks one thread at a time has none for what C wakes from another.
+#[test]
+fn threads_of_c_need_tasks_of_their_own() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hook-threads");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/hook/hook")).arg("--threads").arg("-o").arg(out));
+    assert!(!ok && text.contains("not yet in the C backend: a `hook` with a `channel.sender` in its state"), "{text}");
 }
 
 /// The example finds in the system all that it calls, and has no C of its own.

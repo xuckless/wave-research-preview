@@ -1,0 +1,6 @@
+// lost C hears nothing when the state is in use
+type tally = struct { sum: i64 }
+
+extern fn on_key(t: mut tally, code: i64) needs {} else {} {
+    if code > 0 and code < 100 and t.sum < 1000 and t.sum >= 0 { t.sum += code }
+}

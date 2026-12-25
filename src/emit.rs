@@ -16,6 +16,7 @@ pub use types::{named, quoted};
 use frames::*;
 use types::*;
 
+mod callback;
 mod export;
 mod expr;
 mod frames;
@@ -29,6 +30,10 @@ const RUNTIME: &str = include_str!("runtime.h");
 const ALLOC: &str = include_str!("alloc.h");
 /// What a library has where a program has a start.
 const LIBRARY: &str = include_str!("library.h");
+/// How deep a stack is that somebody else made.
+const STACK: &str = include_str!("stack.h");
+/// What C is given of a `hook`.
+const HOOK: &str = include_str!("hook.h");
 /// Only a program with a `par for` has this.
 const PAR: &str = include_str!("par.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
@@ -252,6 +257,8 @@ pub struct Emit<'a> {
     /// The `await par for` that is being written.
     shared: Option<par::Shared>,
     copies: Vec<String>,
+    /// The types behind the numbers that C is given.
+    kinds: Vec<String>,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
     // Names given out so far, by what they stand for.
     types: HashMap<String, String>,
@@ -357,6 +364,8 @@ pub struct Emitted {
     pub copies: Vec<String>,
     /// Whether it is to be linked with the driver.
     pub driver: bool,
+    /// Whether C calls it back, for which macOS has `main` on the first thread.
+    pub called_back: bool,
 }
 
 /// A place of its own for each part of the source, also where two of them start together. Only `Root::Measured` uses it,
@@ -392,6 +401,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         across: p.across && !matches!(root, Root::Tests | Root::Library(_)) && lowering == Lowering::Machines,
         shared: None,
         copies: vec![],
+        kinds: vec![],
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
         types: HashMap::new(),
         defined: HashSet::new(),
@@ -454,25 +464,27 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
         format!("{names}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main(paths, count, args, start); }}\n")
     };
-    let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).as_str(), if p.par { PAR } else { "" }].concat();
+    let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
-    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if p.par || library { &["WAVE_THREADS"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
+    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if p.par || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
         (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
         (true, false) => fitted(&[&base, TASKS].concat(), &parts(&[])),
         (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
+    let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
-    let sections = [defines, calls_c, &runtime, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
-    Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io })
+    let sections = [defines, calls_c, &runtime, &hooks, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
+    Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io, called_back: p.called_back })
 }
 
 /// The parts of the runtime that `#ifdef` or `#ifndef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
 /// program. WAVE_NET: they do, or are tested as if they did. WAVE_PROC: it calls `proc`. WAVE_PAR: items of a `par for` run
 /// on several threads. WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks. WAVE_LIBRARY:
-/// C calls it, on threads of its own. WAVE_THREADS: several threads run the program, for whichever reason.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_THREADS"];
+/// C calls it, on threads of its own. WAVE_HOOKS: it has functions that C calls back. WAVE_BY_PLACE: so C chooses the stack,
+/// in both cases. WAVE_THREADS: several threads run the program, for whichever reason.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {
@@ -542,7 +554,7 @@ impl<'a> Emit<'a> {
         let (open, close) = self.playing();
         // Other threads may look at it until the program is gone.
         let open = open.replacen("wave_tasks tasks", "static wave_tasks tasks", 1);
-        let run = if sig.waits { Self::driven(&name, "0", &args) } else { format!("{ret} code = {name}({}); ", [vec![self.passed("0")], args].concat().join(", ")) };
+        let run = if sig.waits { Self::driven(&name, "WAVE_ON_THIS(0)", &args) } else { format!("{ret} code = {name}({}); ", [vec![self.passed("WAVE_ON_THIS(0)")], args].concat().join(", ")) };
         let result = if sig.waits { format!("{ret} code = frame.ret; ") } else { String::new() };
         format!("static int start(int count, char **args) {{ (void)count, (void)args; {open}{before}{run}{result}(void)code; {after}{close}return {code}; }}\n")
     }

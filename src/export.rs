@@ -1,6 +1,7 @@
 //! `pub extern fn`: what C can call, how each part of such a signature passes, and the header that says so.
 
 use crate::ast::{File, FnDef, FnKind, ItemKind, Kind, Mode, Span};
+use crate::check::hooks;
 use crate::diag::Diag;
 use crate::TRAPPED;
 use crate::facts::{self, Uses};
@@ -20,6 +21,8 @@ pub enum Passes {
     Object,
     /// The same, for good.
     Back,
+    /// A pointer of C, which only a callback gets. See `callback::given`.
+    Pointer,
 }
 
 /// `objects` is what the exports beside it give in a `box`.
@@ -28,7 +31,7 @@ pub fn passes(w: &World, objects: &[Ty], mode: Mode, ty: &Ty) -> Option<Passes> 
     // A name in C cannot say what a type parameter stands for, not even one that no field has.
     let plain = || w.inside(ty).iter().all(|n| w.types.get(n).is_none_or(|t| t.generics.is_empty()));
     // Nor how long what a pointer leads to stays there.
-    let laid_out = |meets| w.in_c(ty, meets) && !["cstr", "option"].contains(&name.as_str()) && !points(w, ty) && plain();
+    let laid_out = |meets| w.in_c(ty, meets) && !["cstr", "option", "hook.id"].contains(&name.as_str()) && !points(w, ty) && plain();
     match mode {
         Mode::Move => (name == "box" && objects.contains(&args[0])).then_some(Passes::Back),
         Mode::Read | Mode::Mut if objects.contains(ty) => Some(Passes::Object),
@@ -99,9 +102,6 @@ pub fn check(w: &World, file: &File, objects: &[Ty]) -> Vec<Diag> {
         for (at, why) in unsaid.into_iter().filter_map(|(at, why)| Some((at?, why))) {
             diags.push(Diag::new("E0804", at, format!("an export {why}")));
         }
-        if let Some(e) = &f.fallback {
-            diags.push(Diag::new("E0001", e.at, "not in 0.3: an `else` behind an `extern fn`, which is for a `hook`".into()));
-        }
     }
     diags
 }
@@ -143,6 +143,11 @@ const LATER: &[(Uses, &str)] = &[
 /// Exports that are right and that only a later version can run.
 pub fn unbuilt(w: &World, p: &Program) -> Vec<Diag> {
     let mut diags = Vec::new();
+    // Each call of an export has tasks of its own, and they are gone when C calls the handler.
+    if exports(p).next().is_some() {
+        let made = p.fns.iter().flat_map(|f| f.body.exprs()).filter(|e| hooks(e).is_some_and(|state| w.on_tasks(state)));
+        diags.extend(made.map(|e| Diag::unbuilt(e.at, "a `hook` with a `channel.sender` in its state, in a library")));
+    }
     for f in exports(p) {
         let uses = facts::uses(w, p, f);
         diags.extend(LATER.iter().filter(|l| uses.contains(&l.0)).map(|l| Diag::unbuilt(f.at, l.1)));
@@ -339,6 +344,7 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
         let of = if let Ty::Named(_, of) = ty { of.first() } else { None };
         list.push(match how {
             Passes::Number => format!("{} {own}", written(w, library, ty)),
+            Passes::Pointer => unreachable!("only a callback gets one"),
             Passes::Struct | Passes::Object => format!("{read}{} *{own}", written(w, library, ty)),
             Passes::Back => format!("{} *{own}", written(w, library, of.expect("a box"))),
             Passes::List => {

@@ -1,0 +1,10 @@
+// E0312 the block has the state
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else -1 { n }
+
+fn f() -> i64 needs { alloc } {
+    let h = hook.new(0, add)
+    with sum = hook.state(h) {
+        hook.close(move h)
+        sum
+    } else { 0 }
+}

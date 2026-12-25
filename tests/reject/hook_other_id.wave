@@ -1,0 +1,11 @@
+// E0110 the number leads to another state than the handler takes
+extern "c" fn later_keep[s](f: fnptr(hook.id[s], i64) -> i64, ctx: hook.id[s]) needs { ffi }
+
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else -1 { n }
+extern fn count(names: mut vec[string], n: i64) -> i64 needs {} else -1 { len(names) }
+
+fn f() needs { alloc, ffi } {
+    let h = hook.new(0, add)
+    later_keep(count, hook.id(h))
+    hook.close(move h)
+}

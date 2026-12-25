@@ -1,0 +1,2 @@
+// E0801 C has no room for what a closure captures
+extern "c" fn later_now(f: fn(i64) -> i64) -> i64 needs { ffi }

@@ -1,0 +1,119 @@
+// What a test sees of a hook. No C is there to call the handlers, but the program can, and its hold on the state is real.
+import clock
+
+type tally = struct { sum: i64, seen: vec[string] }
+type key_event = extern struct { code: i32, down: i32 }
+type stopped = copy enum { early } derives eq
+
+const nobody: i32 = 7
+
+extern fn add(t: mut tally, n: i64) -> i64 needs { alloc }
+    requires 0 <= n and n < 100 and 0 <= t.sum and t.sum < 1000
+    ensures result == t.sum
+else -1 {
+    t.sum += n
+    push(mut t.seen, "{n}")
+    t.sum
+}
+
+extern fn on_key(out: channel.sender[key_event], e: key_event) needs { par } else {} {
+    _ = offer(out, key_event(code: e.code, down: e.down))
+}
+
+extern fn who(names: vec[string], at: i32) -> i32 needs {} else -nobody * 2 + 1 { i32(len(names)) - at }
+
+fn empty() -> tally needs { alloc } { tally(sum: 0, seen: vec.new()) }
+
+test "a handler is a function" {
+    var t = empty()
+    assert add(mut t, 3) == 3 and add(mut t, 4) == 7 and len(t.seen) == 2
+    assert who(t.seen, 1) == 1
+}
+
+test "one has the state at a time" {
+    let h = hook.new(empty(), add)
+    let sum = with mut t = hook.state(h) {
+        t.sum = 5
+        let inner = with _ = hook.state(h) { 1 } else { 10 }
+        t.sum + inner
+    } else { 0 }
+    let again = with t = hook.state(h) { t.sum } else { 0 }
+    hook.close(move h)
+    assert sum == 15 and again == 5
+}
+
+// Whatever leaves the block gives the state back.
+fn leaves(h: hook[tally], how: i64) -> i64 fails stopped needs {} {
+    for i in 0..3 {
+        with mut t = hook.state(h) {
+            t.sum += 1
+            if how == 0 { return t.sum }
+            if how == 1 { fail early }
+            if how == 2 { break }
+            if i < 9 { continue }
+        } else { return -1 }
+    }
+    0
+}
+
+test "the block may leave" {
+    let h = hook.new(empty(), add)
+    var out = 0
+    for how in 0..4 { out = out * 10 + (leaves(h, how) catch _ { 9 }) }
+    let sum = with t = hook.state(h) { t.sum } else { 0 }
+    hook.close(move h)
+    // One round each, but three for the last.
+    assert out == 1900 and sum == 6
+}
+
+test "the state goes with the hook" {
+    let channel(tx, rx) = channel.new[key_event](2)
+    let h = hook.new(copy tx, on_key)
+    on_key(tx, key_event(code: 1, down: 1))
+    _ = move tx
+    with out = hook.state(h) { on_key(out, key_event(code: 2, down: 0)) } else { }
+    // It was the last sender.
+    hook.close(move h)
+    var sum = 0
+    while true {
+        match await recv(rx) {
+            some(e) => { sum = sum * 10 + i64(e.code) },
+            none => { break },
+        }
+    }
+    assert sum == 12
+}
+
+test "the block may wait" {
+    let h = hook.new(empty(), add)
+    defer { hook.close(move h) }
+    let met = await nursery n {
+        spawn(n, fn[h] {
+            with mut t = hook.state(h) {
+                await clock.sleep(ms(5))
+                t.sum += 1
+            } else { }
+        })
+        await clock.sleep(ms(1))
+        let busy = with _ = hook.state(h) { false } else { true }
+        await clock.sleep(ms(9))
+        let sum = with t = hook.state(h) { t.sum } else { 0 }
+        if busy { sum } else { -1 }
+    }
+    assert met == 1
+}
+
+test "and is called off" {
+    let h = hook.new(empty(), add)
+    defer { hook.close(move h) }
+    let late = await nursery n within ms(2) {
+        with mut t = hook.state(h) {
+            t.sum = 4
+            await clock.sleep(ms(5))
+            t.sum = 5
+        } else { }
+        false
+    } catch _ { true }
+    let sum = with t = hook.state(h) { t.sum } else { 0 }
+    assert late and sum == 4
+}

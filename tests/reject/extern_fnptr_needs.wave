@@ -1,0 +1,2 @@
+// E0803 C says nothing of what a function needs
+extern "c" fn later_now(f: fnptr(i64) -> i64 needs {}) -> i64 needs { ffi }

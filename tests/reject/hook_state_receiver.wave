@@ -1,0 +1,2 @@
+// E0807 C has no task that could wait for it
+extern fn count(from: channel.receiver[i64]) -> i64 needs {} else -1 { 1 }

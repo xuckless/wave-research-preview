@@ -1,0 +1,3 @@
+// E0811 C gives the context behind the number, which takes a small C function
+extern "c" fn behind[s](on: fnptr(hook.id[s], c_int), with_: hook.id[s]) needs { ffi }
+fn main() needs {} { }

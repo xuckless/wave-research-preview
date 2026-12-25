@@ -1,0 +1,2 @@
+// E0806 there is no state that could be in use
+extern fn add() -> i64 needs {} else -1 { 1 }

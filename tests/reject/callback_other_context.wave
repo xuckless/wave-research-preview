@@ -1,0 +1,9 @@
+// E0110 C would hand a number to a function that takes text
+extern "c" fn later_now[s](f: fnptr(mut s, i64) -> i64, ctx: mut s) -> i64 needs { ffi }
+
+extern fn add(t: mut string, n: i64) -> i64 needs {} { n + len(t) }
+
+fn f() -> i64 needs { ffi } {
+    var sum = 0
+    later_now(add, mut sum)
+}

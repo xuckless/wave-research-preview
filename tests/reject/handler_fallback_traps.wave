@@ -1,0 +1,4 @@
+// E0615 the other answer is no number
+const none_of: i64 = 0
+
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else 1 / none_of { n }

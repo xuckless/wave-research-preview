@@ -186,7 +186,12 @@ pub enum FnKind {
     Access,
     Iter,
     Interrupt,
+    /// `pub extern fn`: what a library shows to C.
     Extern,
+    /// `extern fn` without `pub`: C calls it while a call into C lasts that it was given to.
+    Callback,
+    /// The same with an `else`: C keeps it, and calls it with the number of a `hook`.
+    Handler,
     /// Declared by `extern "c"`: its body is elsewhere.
     C,
 }
@@ -196,8 +201,13 @@ impl FnKind {
     pub fn opens(self) -> bool {
         match self {
             FnKind::Access | FnKind::Iter => true,
-            FnKind::Plain | FnKind::Interrupt | FnKind::Extern | FnKind::C => false,
+            FnKind::Plain | FnKind::Interrupt | FnKind::Extern | FnKind::Callback | FnKind::Handler | FnKind::C => false,
         }
+    }
+
+    /// Whether C calls it back, so that its name is only good for being given to C.
+    pub fn called_back(self) -> bool {
+        matches!(self, FnKind::Callback | FnKind::Handler)
     }
 }
 

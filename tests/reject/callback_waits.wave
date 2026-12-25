@@ -1,0 +1,2 @@
+// E0806 a thread of C has no tasks
+extern fn rests(n: i64) -> i64 needs { suspend } { n }

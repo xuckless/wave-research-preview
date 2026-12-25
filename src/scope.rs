@@ -5,30 +5,13 @@ use crate::diag::{Class, Diag, Edit};
 use crate::lex::{Tok, Token};
 use crate::source::{Part, Source, short};
 
-enum Next {
-    Anything,
-    Sym(&'static str),
-}
-
-/// What stands in front of it does not count, except that a `pub extern fn` is here.
-const HERE: &str = "pub";
-
-/// A keyword, what must follow it to mean the later feature, and what to say.
-const LATER: &[(&str, Next, &str)] = &[
-    ("interrupt", Next::Anything, "interrupts"),
-    ("extern", Next::Sym("fn"), "an `extern fn` without `pub`, which is a function to pass to C"),
-];
+/// A keyword that no feature of today has, and what to say.
+const LATER: &[(&str, &str)] = &[("interrupt", "interrupts")];
 
 pub fn later(toks: &[Token]) -> Vec<Diag> {
-    let hit = |(word, next, what): &(&'static str, Next, &str)| {
-        let i = toks.windows(2).enumerate().position(|(i, w)| {
-            w[0].tok == Tok::Sym(word)
-                && match next {
-                    Next::Anything => true,
-                    Next::Sym(s) => w[1].tok == Tok::Sym(s) && (i == 0 || toks[i - 1].tok != Tok::Sym(HERE)),
-                }
-        })?;
-        Some(Diag::new("E0001", toks[i].at, format!("not in 0.3: {what}")))
+    let hit = |(word, what): &(&'static str, &str)| {
+        let first = toks.iter().find(|t| t.tok == Tok::Sym(word))?;
+        Some(Diag::new("E0001", first.at, format!("not in 0.3: {what}")))
     };
     LATER.iter().filter_map(hit).collect()
 }

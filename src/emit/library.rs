@@ -46,6 +46,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// `$N` the name of a number type, `$n` an array's length
 /// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
 /// `$dropper` `$holder` the first of these, and the one that gives its senders to a task, as pointers to functions
+/// `$sends` whether it has an end of a channel, `$kind` a number for the type
 /// `$tag0` the variant that the first argument is, `$mark(…)` says whether the `option` in the result is `some`
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
 /// `$sort` a function that sorts, by order or by the function given
@@ -163,7 +164,7 @@ const ROWS: &[Row] = &[
     ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
-    ("clock", "now", Any, "(int64_t)wave_now(t->x)"),
+    ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
     // One step each, as C has it. The one order of all of them is `__ATOMIC_SEQ_CST`.
     ("atomic", "new", Any, "{$0}"),
     ("atomic", "load", Any, "__atomic_load_n(&$0->f_value, __ATOMIC_SEQ_CST)"),
@@ -189,7 +190,12 @@ const ROWS: &[Row] = &[
     ("signal", "notify", Any, "wave_notify($0)"),
     ("signal", "wait", Any, "$wait{wave_wait_for(t, &$w, $0, $at)} (void)$r;"),
     ("channel", "new", Any, "$r.f_rx = wave_channel_new(t, $0, sizeof($T), $dropper, $holder, &$r.f_tx, $at);"),
-    // `$1` is the block, as for an `access fn`.
+    // The handler is for the checker: C is given it, and the hook knows its state alone.
+    ("hook", "new", Any, "wave_hook_new($p0, $dropper, sizeof($T), $kind, $sends)"),
+    ("hook", "id", Any, "(void *)*$p0"),
+    // `$1` is the block, as for an `access fn`. What is found before it may wait is not there afterwards, but the number is.
+    ("hook", "state", Any, "wave_hook *$t = wave_hook_enter(*$p0, ALONE); if ($t) { $each{|($T *)$t->state} wave_hook_give_back(*$p0); }"),
+    ("hook", "close", Any, "wave_hook_shut($0)"),
     ("channel", "reserve", Any, "$wait{wave_reserve(t, &$w, *$0, $at)} if (!t->gone) { \
         if ($w.state == REFUSED) $r.failed = true; else $each{|(wave_slot){(*$0)->to}} }"),
     ("channel", "put", Any, "wave_slot $t = $0; wave_put(&$t, $p1);"),
@@ -429,6 +435,10 @@ impl Emit<'_> {
                 "drop" => glue(self, Glue::Drop, 0),
                 "dropper" => if self.needs_drop(&types[0]) { self.glue(Glue::Drop, &types[0]) } else { "wave_nothing".into() },
                 "holder" => if self.sends(&types[0]) { self.glue(Glue::Hold, &types[0]) } else { "0".into() },
+                // Nobody else can wake a task then, or safely touch a channel.
+                "sends" if self.sends(&types[0]) && !self.across && !matches!(self.root, Root::Tests) => self.refuse(span, "a `hook` with a `channel.sender` in its state, where one thread has all tasks".into()),
+                "sends" => self.sends(&types[0]).to_string(),
+                "kind" => self.kind(&types[0]).to_string(),
                 "dropU" => glue(self, Glue::Drop, 1),
                 "copy" => glue(self, Glue::Copy, 0),
                 "eq" => glue(self, Glue::Eq, 0),

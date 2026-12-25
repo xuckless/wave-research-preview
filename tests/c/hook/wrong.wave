@@ -1,0 +1,123 @@
+// What a handler may do on a thread of C, and what C may not do: `wrong CASE`. The table in tests/c/mod.rs says how each ends.
+import channel
+import term
+
+type tally = struct { sum: i64 }
+type other = struct { sum: i64 }
+
+extern "c" fn later_keep[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s]) needs { ffi }
+extern "c" fn later_mix[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s]) needs { ffi }
+extern "c" fn later_kept(n: i64) -> i64 needs { ffi }
+extern "c" fn later_there[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) -> i64 needs { ffi }
+extern "c" fn later_small[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) -> i64 needs { ffi }
+extern "c" fn later_forked[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) -> i64 needs { ffi }
+extern "c" fn later_borrow[s](ask: fnptr(mut s, i64) -> i64, with_: mut s, n: i64, there: c_int) -> i64 needs { ffi }
+extern "c" fn later_hold[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s], n: i64) needs { ffi }
+type later_event = extern struct { code: i32, thread: i32 }
+type later_threads = linear extern struct {}
+extern "c" fn later_start[s](on: fnptr(hook.id[s], later_event, slice[u8]), with_: hook.id[s], threads: c_int, times: i64) -> cptr[later_threads] needs { ffi }
+extern "c" fn later_end(every: move cptr[later_threads]) -> i64 needs { ffi }
+extern "c" fn later_rest(millis: i64) needs { ffi }
+extern "c" fn later_inside() needs { ffi }
+
+extern fn note(t: mut tally, n: i64) -> i64 needs {} {
+    t.sum += n
+    t.sum
+}
+
+extern fn adds_again(t: mut tally, n: i64) -> i64 needs { ffi } {
+    t.sum += n
+    later_kept(n)
+}
+
+extern fn reads(t: tally, n: i64) -> i64 needs {} else -1 { t.sum + n }
+
+extern fn reads_other(o: other, n: i64) -> i64 needs {} else -1 { o.sum + n }
+
+extern fn stays(t: tally, n: i64) -> i64 needs { ffi } else -1 {
+    later_inside()
+    t.sum + n
+}
+
+fn deeper(a: array[i64, 100], n: i64) -> i64 needs {} {
+    var b = a
+    b[n % 100] = 1
+    if n == 0 { 0 } else { b[n % 100] + deeper(b, n - 1) }
+}
+
+// It prints, counts on every core, and goes down on whatever stack C gave it.
+extern fn works(t: mut tally, n: i64) -> i64 needs { alloc, par, io.term } else -1 {
+    let sum = atomic.new(0)
+    par for i in 0..100 { _ = add(sum, i) }
+    t.sum += load(sum)
+    term.print("so far {t.sum}")
+    assert n != 7
+    deeper(array.filled(0), n)
+}
+
+fn mixed() -> i64 needs { alloc, ffi } {
+    let a = hook.new(tally(sum: 1), reads)
+    defer { hook.close(move a) }
+    let b = hook.new(other(sum: 2), reads_other)
+    defer { hook.close(move b) }
+    later_keep(reads, hook.id(a))
+    later_mix(reads_other, hook.id(b))
+    later_kept(1)
+}
+
+fn work(n: i64, small: bool) -> i64 needs { alloc, par, io.term, ffi } {
+    let h = hook.new(tally(sum: 0), works)
+    defer { hook.close(move h) }
+    if small { later_small(works, hook.id(h), n) } else { later_there(works, hook.id(h), n) }
+}
+
+// The child has the state as it was, and what it does there is its own.
+fn forks() -> i64 needs { alloc, ffi } {
+    let h = hook.new(tally(sum: 30), reads)
+    defer { hook.close(move h) }
+    let busy = with _ = hook.state(h) { later_forked(reads, hook.id(h), 0) } else { 0 }
+    later_forked(reads, hook.id(h), 4) * 1000 + busy
+}
+
+fn never() needs { alloc, ffi } {
+    let h = hook.new(tally(sum: 0), stays)
+    later_hold(stays, hook.id(h), 0)
+    hook.close(move h)
+}
+
+extern fn slowly(out: channel.sender[i64], _what: later_event, _text: slice[u8]) needs { ffi } else {} { later_rest(200) }
+
+// The handler of a closed hook is the last that could wake anyone. Once it is out, nobody waits for ever.
+fn stuck() needs { alloc, par, ffi, suspend } {
+    let channel(tx, rx) = channel.new[i64](1)
+    let h = hook.new(copy tx, slowly)
+    let id = hook.id(h)
+    let threads = later_start(slowly, id, 1, 1)
+    defer { _ = later_end(move threads) }
+    // Meanwhile it has come in.
+    later_rest(100)
+    hook.close(move h)
+    _ = await recv(rx)
+    _ = offer(tx, 1)
+}
+
+fn main(args: vec[string]) -> i64 needs { alloc, par, ffi, suspend, io.term } {
+    var t = tally(sum: 0)
+    match args[1] {
+        "after" => {
+            _ = later_borrow(note, mut t, 1, 0)
+            _ = later_kept(1)
+        },
+        "again" => { _ = later_borrow(adds_again, mut t, 1, 0) },
+        "there" => { _ = later_borrow(note, mut t, 1, 1) },
+        "mixed" => { _ = mixed() },
+        "works" => { term.print("{work(5, false)}") },
+        "traps" => { _ = work(7, false) },
+        "deep" => { _ = work(9000, true) },
+        "forks" => { term.print("{forks()}") },
+        "never" => { never() },
+        "stuck" => { await stuck() },
+        _ => { return 1 },
+    }
+    0
+}

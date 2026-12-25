@@ -2,6 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{Class as Fixer, Diag, Edit, distance};
+use crate::callback;
 use crate::export;
 use crate::headers;
 use crate::source::{Source, apart, short, whole};
@@ -104,8 +105,9 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("channel.slot", 1, Builtin::Is(Class::View)),
     ("clock.duration", 0, Builtin::Is(Class::Copy)),
     ("mutex", 1, Builtin::Later),
-    ("hook", 1, Builtin::Later),
-    ("hook.id", 1, Builtin::Later),
+    // A number in the table of `hook.h`, and what C is given of it. Neither holds the state.
+    ("hook", 1, Builtin::Is(Class::Linear)),
+    ("hook.id", 1, Builtin::Is(Class::Copy)),
     // A number of C, whose range is in `INTS`.
     ("c_char", 0, Builtin::Is(Class::Copy)),
     ("c_short", 0, Builtin::Is(Class::Copy)),
@@ -123,10 +125,10 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 
 /// What can change through a read reference, whether `copy` makes another one of it, and whether it needs the runtime of
 /// tasks.
-const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false)];
+const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false)];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
-const OPENED: &[(&str, &str)] = &[("channel", "reserve")];
+const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state")];
 
 /// What 0.2 does with an effect.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -157,7 +159,7 @@ pub fn has(effect: &str) -> Option<Has> {
     EFFECTS.iter().filter(|(e, _)| covers(effect, e)).map(|e| e.1).min()
 }
 
-const LATER_MODULES: &[&str] = &["board", "isolate", "hook"];
+const LATER_MODULES: &[&str] = &["board", "isolate"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
@@ -199,6 +201,8 @@ const IN_C: &[(&str, &[Meets])] = &[
     ("option of a cptr", &[Meets::Read, Meets::Mut, Meets::Move, Meets::Result, Meets::Field]),
     ("option of an extern struct", &[Meets::Read, Meets::Mut]),
     ("option of a view", &[Meets::Read]),
+    // What C gives back as it got it.
+    ("hook.id", &[Meets::Read]),
     ("unit", &[Meets::Result]),
 ];
 
@@ -460,8 +464,10 @@ pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
                 if language.text != "c" {
                     diags.push(Diag::new("E0803", language.at, format!("there is no `extern \"{}\"`, only `extern \"c\"`", language.text)));
                 }
-                let sig = w.sig(FnKind::C, &f.head, &mut diags);
+                let mut sig = w.sig(FnKind::C, &f.head, &mut diags);
                 w.foreign(&sig, f, &mut diags);
+                // C has no way to copy, drop or store one.
+                sig.generics.iter_mut().for_each(|g| g.bounds.push(crate::ast::Path { at: g.name.at, parts: vec!["any".into()] }));
                 w.fns.insert(w.function_key(&f.head.name), Rc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
@@ -479,6 +485,7 @@ pub fn collect(source: Rc<Source>) -> (World, Vec<Diag>) {
     let objects: Vec<_> = files.iter().map(|f| export::objects(&w, f)).collect();
     // One that is imported may be a library of its own, so its exports have to be right there.
     diags.extend(files.iter().zip(&objects).flat_map(|(f, objects)| export::check(&w, f, objects)));
+    diags.extend(files.iter().flat_map(|f| callback::check(&w, f)));
     diags.extend(headers::differing(&w));
     w.objects = objects.into_iter().next().unwrap_or_default();
     (w, diags)
@@ -821,7 +828,10 @@ impl World {
         let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
         while let Some(ty) = todo.pop() {
             let Ty::Named(name, args) = ty else { continue };
-            todo.extend(args);
+            // A number says which hook it is, and has nothing of the state.
+            if name != "hook.id" {
+                todo.extend(args);
+            }
             if !seen.contains(&name) {
                 todo.extend(self.parts(&name));
                 seen.push(name);
@@ -964,9 +974,9 @@ impl World {
                 Mode::Mut => Meets::Mut,
                 Mode::Move => Meets::Move,
             };
-            if let Ty::Fn(_) = ty {
-                diags.push(Diag::new("E0001", p.ty.at, "not in 0.3: a function passed to C".into()));
-            } else if !self.in_c(ty, meets) {
+            if let Ty::Fn(f) = ty {
+                callback::taken(self, f, *mode, p.ty.at, diags);
+            } else if callback::behind(*mode, ty).is_none() && !self.in_c(ty, meets) {
                 let word = match mode { Mode::Read => "", Mode::Mut => "mut ", Mode::Move => "move " };
                 let mut d = Diag::new("E0801", p.ty.at, format!("C has no type for a `{word}{ty}` that it is given"));
                 if ty.is("string") && *mode == Mode::Read {
@@ -985,7 +995,6 @@ impl World {
             diags.push(Diag::new("E0801", r.ty.at, format!("C cannot give back a `{}`", sig.ret)));
         }
         let unsaid = [
-            (h.generics.first().map(|g| g.name.at), "has no type parameters"),
             (h.fails.first().map(|p| p.at), "does not fail as a Wave function does, so it has no `fails`; it gives back a number that says how it went"),
             (h.ret.as_ref().filter(|_| sig.lends.is_some()).map(|r| r.ty.at), "lends nothing that Wave could follow"),
             (f.clauses.iter().find(|c| matches!(c.kind, ClauseKind::Changes(_))).map(|c| c.at), "may change all it is given as `mut`, and nothing here could check a `changes`"),
@@ -993,6 +1002,7 @@ impl World {
         for (at, why) in unsaid.into_iter().filter_map(|(at, why)| Some((at?, why))) {
             diags.push(Diag::new("E0803", at, format!("a C function {why}")));
         }
+        callback::tied(sig, diags);
         if !sig.needs.iter().any(|n| covers(n, "ffi")) {
             let mut d = Diag::new("E0803", h.name.at, format!("`{}` is a C function, so calling it needs `ffi`", sig.name));
             d.fix(Fixer::Authority, "add `ffi` to its `needs`", Vec::new());

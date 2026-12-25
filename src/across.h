@@ -199,8 +199,6 @@ static int wave_threads_for(int64_t count, int *all) {
     long cores = wave_cores();
     most = cores < 1 ? 1 : cores > MOST_HELPERS ? MOST_HELPERS + 1 : (int)cores;
     most = (int)WAVE_LEAST(most, wave_files(FOR_THREADS));
-    // The first loop begins on the main thread, or in a task of it.
-    wave_threads.all[0] = wave_here;
   }
   // All at once, since each needs a while to open its driver.
   int from = wave_threads.count, to = from;

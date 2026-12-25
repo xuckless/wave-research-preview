@@ -1,4 +1,5 @@
 mod ast;
+mod callback;
 mod ceiling;
 mod check;
 mod clause;
@@ -692,7 +693,9 @@ impl Build {
     fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str, c: &[&settings::C]) -> std::io::Result<Built> {
         // Every processor can run the last row of a list, and with it the driver and what stands before the choice.
         let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
-        let link = [&base, &["-o", &self.out][..]].concat();
+        // The most that Apple's linker gives the first thread.
+        let stack: &[&str] = if cfg!(target_os = "macos") && program.called_back { &["-Wl,-stack_size,0x20000000"] } else { &[] };
+        let link = [&base, &["-o", &self.out][..], stack].concat();
         // It stands behind all that uses it, for linkers that read once from left to right.
         let library = linked(c);
         if !program.driver && c.iter().all(|c| c.sources.is_empty()) {
@@ -1004,6 +1007,12 @@ fn compute_constants(world: &types::World, program: &hir::Program) -> Vec<Diag> 
         let (name, at) = wrong.map_or((name, value.at), |k| (&k.0, k.2.at));
         let because = trap.calls.first().filter(|c| *c != name).map(|f| (trap.at, format!("it stops here, in `{f}`"))).into_iter().collect();
         out.push(Diag { def: name.clone(), because, ..Diag::new("E0615", at, format!("`{name}` cannot be computed: {}", trap.message)) });
+    }
+    // What C gets without a handler is as good as a constant.
+    for f in &program.fns {
+        let Some(e) = &f.fallback else { continue };
+        let Err(Some(trap)) = Interp::new(world, program, Files::Memory(HashMap::new())).alone(0, "else", |cx| cx.example(e)) else { continue };
+        out.push(Diag { def: f.name.clone(), ..Diag::new("E0615", e.at, format!("what C gets without `{}` cannot be computed: {}", f.name, trap.message)) });
     }
     out.sort_by_key(|d| d.at.start);
     out

@@ -1,0 +1,7 @@
+// E0806 C would not see the failure
+type broken = copy enum { by_c } derives eq
+
+extern fn tries(n: i64) -> i64 fails broken needs {} {
+    if n < 0 { fail by_c }
+    n
+}

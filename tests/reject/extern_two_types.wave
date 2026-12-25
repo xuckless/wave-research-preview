@@ -1,0 +1,2 @@
+// E0803 one type parameter ties one function to one context
+extern "c" fn later_now[s, t](f: fnptr(mut s, i64) -> i64, ctx: mut s, other: mut t) -> i64 needs { ffi }

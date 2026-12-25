@@ -1,0 +1,4 @@
+// E0806 C would keep a reference into the context
+type pair = struct { a: i64, b: i64 }
+
+extern fn first(p: mut pair) -> i64 from p needs {} { p.a }

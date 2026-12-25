@@ -1,0 +1,7 @@
+// E0806 C may call when the hook is closed
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} { n }
+
+fn f() needs { alloc } {
+    let h = hook.new(0, add)
+    hook.close(move h)
+}

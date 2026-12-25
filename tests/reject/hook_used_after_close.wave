@@ -1,0 +1,8 @@
+// E0214 the hook is gone
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else -1 { n }
+
+fn f() -> i64 needs { alloc } {
+    let h = hook.new(0, add)
+    hook.close(move h)
+    with sum = hook.state(h) { sum } else { 0 }
+}

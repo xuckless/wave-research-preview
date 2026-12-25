@@ -1,0 +1,6 @@
+// E0402 a hook has to be closed
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else -1 { n }
+
+fn f() needs { alloc } {
+    let h = hook.new(0, add)
+}

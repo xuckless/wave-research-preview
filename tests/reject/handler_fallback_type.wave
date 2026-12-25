@@ -1,0 +1,2 @@
+// E0110 the other answer is of the same type
+extern fn add(sum: mut i64, n: i64) -> i64 needs {} else "busy" { n }

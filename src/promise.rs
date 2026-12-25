@@ -279,7 +279,7 @@ impl Reader<'_> {
         };
         let from = if s.from.is_empty() { String::new() } else { format!(" from {}", s.from.join(", ")) };
         let kind = match s.kind {
-            FnKind::Plain => "fn", FnKind::Access => "access", FnKind::Iter => "iter", FnKind::Interrupt => "interrupt", FnKind::Extern => "extern fn", FnKind::C => "fn of c",
+            FnKind::Plain => "fn", FnKind::Access => "access", FnKind::Iter => "iter", FnKind::Interrupt => "interrupt", FnKind::Extern | FnKind::Callback | FnKind::Handler => "extern fn", FnKind::C => "fn of c",
         };
         lines.push((Kind::Is, format!("{kind}{name}{}({}) -> {lends}{}{from}", generics(&s.generics), params.collect::<Vec<_>>().join(", "), s.ret)));
         lines.extend(s.fails.iter().map(|f| f.to_string()).chain(s.fails_like.iter().cloned()).map(|f| (Kind::Fails, f)));

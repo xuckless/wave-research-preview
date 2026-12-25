@@ -1,0 +1,3 @@
+extern fn on_key(out: channel.sender[i64], code: i64) needs { par } else {} {
+    _ = offer(out, code)
+}
