@@ -142,13 +142,13 @@ PEERS = [
 ]
 
 # How often a server is stopped and goes on, as by Ctrl-Z and `fg`, while its peers are there.
-PAUSES = {"is_stopped": 10}
+PAUSES = {"is_stopped": 40}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
 ALONE = {"ways": False, "waits": True, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
 # What must not stay open, besides the first three files: sockets, and pipes to children.
-LEFT = ("IPv4", "IPv6", "PIPE")
+LEFT = ("IPv4", "IPv6", "PIPE", "FIFO")
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
 CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # They may ignore how children end as well. Only programs that start some change that, and the search for leaks on Linux has
@@ -260,7 +260,8 @@ def meet(command, row):
         for _ in range(PAUSES.get(name, 0)):
             for what in (signal.SIGSTOP, signal.SIGCONT):
                 server.p.send_signal(what)
-                time.sleep(0.01)
+                # Not long enough for each peer to say something, which would end the wait before the signal does.
+                time.sleep(0.001)
         for t in threads:
             t.join(2 * PATIENCE)
         # First, since a server that nobody reached waits for ever.
