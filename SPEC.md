@@ -1529,6 +1529,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Are locks and isolates sound with the joined model? | Extend `Joined.lean` with both, before either ships |
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
 | Does a nursery need a way to end its tasks that is no failure? | Count the errors that the HTTP server of 0.3 declares only for that |
+| Should a whole nursery be able to move to a core that has nothing to do? It could help where connections live long and grow busy later. It would have to share nothing with what is outside, and that would have to be checked | Only if a real server, with one isolate for each core and new connections given to the least busy one, still leaves cores idle while others are full |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### The evaluation that could kill it
