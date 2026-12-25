@@ -3,8 +3,12 @@
   ever given. The state is still never touched after it is freed, never shared while someone changes
   it, and freed at most once per generation.
 
-  The steps are the atomic steps of experiments/hook/hook.h, for one slot. Any number of threads take
-  them in any order. `calls` lists the callbacks that are inside, with the generation of their id.
+  The steps are the atomic steps of src/hook.h, for one slot, and each has its name there. Any number of
+  threads take them in any order. `calls` lists the callbacks that are inside, with the generation of
+  their id. `hook.state` is one of them too: the owner takes `enterW` and `leaveW` with the id it has.
+  A slot that is retired, and a handler that is refused though it could go in, only take fewer steps.
+  Not in here: how the list of free slots is kept, that a hook belongs to one type of state, and what
+  the memory of the machine may reorder. For these there are tests/c/hooks.py and the sanitizers.
 -/
 namespace Hook
 
@@ -128,6 +132,32 @@ theorem gen_mono {s t} (st : Step s t) : s.gen ≤ t.gen := by cases st <;> simp
 theorem draining : ∃ s, Reach s ∧ s.closed = true ∧ s.calls = [(0, true)] ∧ s.mem = some 0 :=
   ⟨_, .step (.step (.step (.step .start (.init rfl)) (.opens rfl)) (.enterW 0 rfl rfl rfl rfl)) (.close rfl), rfl, rfl, rfl⟩
 
+/-- A number is never used again: once its state is freed, no step makes that generation the current one. -/
+theorem never_again {s t} {g : Nat} (h : g < s.gen) (st : Step s t) : g < t.gen := Nat.lt_of_lt_of_le h (gen_mono st)
+
+/-- All slots. An id names its slot, so each step is one of that slot, and the others stay as they are.
+    In which order the program closes its hooks, and whether one handler calls into another, is not said. -/
+inductive Steps : (Nat → S) → (Nat → S) → Prop
+  | one {t : Nat → S} (i : Nat) {s} : Step (t i) s → Steps t (fun k => if k = i then s else t k)
+
+inductive Reached : (Nat → S) → Prop
+  | start : Reached (fun _ => start)
+  | step {t u} : Reached t → Steps t u → Reached u
+
+theorem safe_all {t} (r : Reached t) (i : Nat) : Safe (t i) := by
+  have : ∀ i, Reach (t i) := by
+    induction r with
+    | start => exact fun _ => .start
+    | step _ st ih =>
+      cases st with
+      | one j h =>
+        intro k
+        by_cases e : k = j
+        · subst e; simpa using Reach.step (ih k) h
+        · simpa [e] using ih k
+  exact safe (this i)
+
 end Hook
 #print axioms Hook.safe
+#print axioms Hook.safe_all
 #print axioms Hook.draining
