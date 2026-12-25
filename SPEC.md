@@ -414,7 +414,7 @@ A profile is the effect set `main` may declare.
 | `heap` | `core` and `alloc` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, isolates |
 | `os` | Everything | Threads, mutexes, files, sockets, terminal, clock, processes |
 
-Containers also offer `try_push` and similar, which fail with `out_of_memory` instead of trapping.
+Containers also offer `try_push` and similar, which fail with `out_of_memory` instead of trapping. The trap for running out of memory names no line in a compiled program, because telling every allocation where it stands would cost all of them.
 
 ## Errors, traps and cleanup
 
@@ -494,14 +494,16 @@ fn fetch_both(a: mut conn, b: mut conn, left: mut string, right: mut string)
 - `nursery n` grows on the heap, so its `spawn` needs `alloc`. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
 - A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
 - A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
+- `spawn` takes a closure written on the spot, not a function's name or a closure held in a variable. It may name an outer nursery, but not from a `defer`.
 - A task spawned inside a loop may not capture by `mut`. Its read captures are held for the whole loop, including the condition and the statements before the `spawn`.
 - A nursery's name is not a value. It cannot be passed, stored or captured by a closure.
 - A nursery's value may not be linear, and a linear value may not be returned from inside one.
 - Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task.
 - Leaving the block waits for the tasks, also by `return` or `break`. The block's own `defer`s run before that wait.
-- When a task ends in a failure, its siblings are cancelled and waited for, and the nursery fails with the first error. The block counts as a task here.
+- When a task ends in a failure, its siblings are cancelled and waited for, and the nursery fails with the first error. The block counts as a task here. A failure also wins over a `return` or `break` with which the block ended.
+- The block's `defer`s and `errdefer`s run when the block ends, before the wait for the tasks. A task that fails after that sets off no `errdefer` of the block.
 - Nothing else stops a nursery from inside. A task that should end the others fails with a declared error, and the caller catches it.
-- `within d` cancels the nursery, including code in its own block, after `d`, and needs `io.clock`. The nursery fails with `timed_out` if the timer fires before the last task has ended and before any has failed. One slow call needs no extra task: put it directly in the block.
+- `within d` cancels the nursery, including code in its own block, after `d`, and needs `io.clock`. `ms` and `sec` make a duration and need no import. The nursery fails with `timed_out` if the timer fires before the last task has ended and before any has failed. One slow call needs no extra task: put it directly in the block.
 
 ### Turns
 
@@ -555,10 +557,10 @@ Only these can change through a read reference.
 | `sender[t]`, `receiver[t]` | Bounded channel; each end is a value that can be moved to a task or isolate | `suspend`; `offer` needs only `par` |
 | `mutex[t]` | `with mut g = lock(m) { }` | `lock` |
 | `atomic[t]` | Counters, flags and small state machines | `par` |
-| `signal` | `notify` it, `await wait` for it | `suspend` to wait |
+| `signal` | `notify` it, `await wait` for it | `suspend` to wait; `notify` needs nothing |
 
-- `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender.
-- `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`.
+- `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender. Receivers and signals cannot be copied.
+- `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`. `recv` only reads the receiver, so several tasks may take from one channel, and each item goes to one of them.
 - A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
 - `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
 - Inside a `lock` block, `await`, `yield` and any call that needs `lock` are errors. So is a call to a function value or interface method whose effects are not spelled out, because it might do either. `with mut a, mut b = lock(m1, m2) { }` takes several in one global order, and traps if two are the same mutex. Mutexes therefore cannot deadlock.
@@ -1359,7 +1361,7 @@ There is one language, built in order. Every version is the same language with m
 ### Rules for every version
 
 1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.
-2. **Versions add.** A program that one version accepts means the same in the next. There are two exceptions. A hole in the checker is closed at once and listed. And a new library function may have the name and the first argument of one in the program. A call of either is then an error until the program renames its own, and never changes its meaning.
+2. **Versions add.** A program that one version accepts means the same in the next. There are two exceptions. A hole in the checker is closed at once and listed. And the library may add a name that the program has: a function with the same first argument, or a type. That is then an error until the program renames its own, and never changes its meaning.
 3. **One spelling from the start.** Where a later version changes how something runs, its final form is already required. File io is the case that matters: it is written with `await` and needs `suspend` in every version, and before 0.3 it simply never pauses.
 4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release.
 5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
