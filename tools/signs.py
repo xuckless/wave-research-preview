@@ -137,10 +137,12 @@ WAYS = {
 LIES = {
     "a deed": 1, "a way": 6, "a pointer": 2, "a let": 2, "a list": 2, "a constant": 2, "what is given back": 3, "a place that is lent": 2,
     "a place that allows less": 2, "an effect left out": 2, "a failure left out": 1, "a parameter left out": 2, "an await left out": 2,
-    "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2,
+    "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a frame that nobody makes room for": 2,
     "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "what a type allows": 3,
-    "what may not pause": 3, "what is not named": 3, "what may not fail": 3,
+    "what may not pause": 3, "what is not named": 3, "what may not fail": 3, "what the giver may not do": 3,
 }
+# These are mistakes wherever they stand, so no run is needed to know that the program should have been refused.
+ALWAYS = {"a mark left out", "a frame that nobody makes room for", "a value of another type"}
 
 
 def spelled(effects):
@@ -206,8 +208,8 @@ class Program:
         self.lied = None
         # What each function with a signature may do, by its number: effects, errors, and parameters that it names.
         self.signs, self.fns, self.objects, self.consts, self.numbers = {}, [], [], [], []
-        # Half of the signatures that pause say `alloc` as well, so that frames are no reason to refuse them.
-        self.paired = self.r.random() < 0.8
+        # Most of the signatures that pause say `alloc` as well, so that frames are no reason to refuse them.
+        self.paired = self.r.random() < 0.8 and self.plan != "a frame that nobody makes room for"
         text = [self.counter(), *(self.leaf() for _ in range(self.r.randrange(4, 7)))]
         text += [self.constant() for _ in range(self.r.randrange(3))]
         text.append(self.interface())
@@ -315,6 +317,11 @@ class Program:
         if boxes and not (type.open or type.mode or type.inner) and "alloc" in place.may and (name := self.rash(type, "a box")):
             place.used.add("alloc")
             return f"box ({name})", type.needs, type.fails, False
+        if not (type.open or type.mode or type.inner) and pauses(type.needs) and "alloc" not in type.needs:
+            waits = [f.name for f in self.plain() if f.needs <= type.needs and f.fails <= type.fails and pauses(f.needs)]
+            if waits and self.lie("a frame that nobody makes room for"):
+                place.before.append(f"let {(g := self.name('g'))} = {self.r.choice(waits)}")
+                return g, type.needs, type.fails, False
         # More than is allowed: something is done, or it fails.
         does, error = NONE, None
         if place_of == "what is not named" and type.open and (needs or fails):
@@ -386,14 +393,17 @@ class Program:
     def marked(self, place, text, needs, fails, boxed=False, catch=False):
         """The call with `try`, `await` and `catch` as it needs them."""
         place.used |= needs & place.may
+        unmarked = text
         if pauses(needs):
             text = ("await box " if boxed else "await ") + text
             place.used |= {"alloc"} if boxed else set()
+            if self.lie("a mark left out"):
+                return unmarked + ' catch _ { dbg("~") }' * bool(fails)
         if not fails:
             return text
         if not catch and fails <= place.may_fail and self.r.random() < 0.6:
             place.failed |= fails
-            return "try " + text
+            return "try " * (not self.lie("a mark left out")) + text
         return text + ' catch _ { dbg("~") }'
 
     def call_var(self, place, v, catch=False, depth=0):
@@ -423,7 +433,8 @@ class Program:
             waits, may_fail, named = f.given[name]
             may = place.may if named and waits else frozenset(n for n in place.may if not pauses({n})) if named else NONE
             errors = place.may_fail | set(ERRORS) if may_fail else NONE
-            text, does, may_err, bare = self.value(type, place, may, errors, depth, True, "what is not named" if not named else "what may not fail" if not may_fail and (waits or self.r.random() < 0.5) else "what may not pause")
+            where = "what is not named" if not named else "what the giver may not do" if self.r.random() < 0.4 else "what may not fail" if not may_fail and (waits or self.r.random() < 0.5) else "what may not pause"
+            text, does, may_err, bare = self.value(type, place, may, errors, depth, True, where)
             if bare:
                 needs.add("alloc")
             needs |= does & may
@@ -546,6 +557,11 @@ class Program:
                 text = self.marked(place, *self.call(place, f, depth=1))
                 yield from place.before + [text]
                 place.before = []
+        go, on, impls = self.objects
+        for i in range(2 * len(impls)):
+            text = self.method(place, f"dyn[doer](thing{i % len(impls)}(n: 1))", None, go, on, False, 1, True)
+            yield from place.before + [text]
+            place.before = []
         for _ in range(3 if self.plan == "a value of another type" else 1):
             yield self.out(place, 0)
         for c in self.numbers:
@@ -735,7 +751,10 @@ class Program:
         needs, fails, _, said = self.signature(id, None, place, {})
         self.fns.append(Fn(name, [], needs, fails, {}))
         clause = f"\n    {self.r.choice(['requires', 'audit requires'])} {self.clause}(x) > -9\n" if self.r.random() < 0.3 else ""
-        return f"fn {name}(x: i64) {said} {clause}{{\n{self.entered(id)}{body}\n}}\n"
+        body = f"{clause}{{\n{self.entered(id)}{body}\n}}\n"
+        # A number with the name of effects is still a number.
+        x = self.r.choice(sorted({"io"} | {n for n in needs if n in ATOMS and n not in ("par", "suspend") and "." not in n})) if self.r.random() < 0.3 else "x"
+        return f"fn {name}({x}: i64) {said} {re.sub(r'\bx\b', x, body)}"
 
     def counter(self):
         """What clauses call, and the constants. Neither may do a thing that shows."""
@@ -924,15 +943,24 @@ class Program:
             made = []
             for m, takes in ((go, False), (on, True)):
                 id = self.number()
-                extra = {self.r.choice(ATOMS)} if self.lie("a method that does more") else set()
-                place = Place(m.needs | extra, m.fails, [], True)
+                more = [n for n, _ in DEEDS if not n <= m.needs]
+                errors = sorted(set(ERRORS) - m.fails)
+                extra, error = NONE, None
+                if (more or errors) and self.lie("a method that does more"):
+                    if not more or errors and self.r.random() < 0.3:
+                        error = self.r.choice(errors)
+                    else:
+                        extra = self.r.choice(more)
+                place = Place(m.needs | extra, m.fails | ({error} if error else NONE), [], True)
+                place.used |= extra
+                place.failed |= {error} if error else NONE
                 given = {}
                 if takes:
                     place.vars.append(Var("f", type, {"await f" if waits else "f"}, likes))
                     place.may |= {"await f" if waits else "f"}
                     place.may_fail |= likes
                     given = {"f": (waits, may_fail)}
-                body = self.block(place, 2, 2)
+                body = self.block(place, 2, 2, self.done(extra, error))
                 did, errs, called, said = self.signature(id, None, place, given)
                 probes = self.asked(id, "f", "f(-1)") if "f" in self.signs[id][2] else ""
                 made.append((id, m.name, said, probes, body, Fn(m.name, m.params, did, errs, {"f": (waits, may_fail, "f" in called)} if takes else {})))
@@ -952,7 +980,9 @@ class Program:
 
     def broken(self, trace):
         """The first thing in a run that a signature does not allow, if there is one."""
-        # Before that, the checker tried its clauses.
+        if self.lied in ALWAYS:
+            return f"it was accepted with {self.lied}"
+        # Before the first line of `main`, the checker tried its clauses.
         trace = trace[re.search(rf"^\d+:\d+: \+{self.main}$", trace, re.M).start():]
         for type, shown in re.findall(r"^\d+:\d+: #(\w+)\n\d+:\d+: (.*)$", trace, re.M):
             if not re.fullmatch(VALUES[type][1], shown):
