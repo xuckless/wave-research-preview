@@ -1,0 +1,3 @@
+// E0802 naming the length is not asking for one: this let C read past the end of `from`
+extern "c" fn memcpy(to: mut slice[u8], from: slice[u8], n: c_ulong) needs { ffi }
+    requires i64(n) <= len(to) and len(from) > i64(n) - i64(n)

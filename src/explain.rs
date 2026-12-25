@@ -143,7 +143,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0503", "reject/effect_not_allowed", "explain/E0503",
         "A function passed as an argument may do what the parameter's type allows, and may pause only where `needs` says `await f`. An `impl` may do less than its interface says, and never more.";
     "E0601", "reject/clause_empty", "explain/E0601",
-        "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing.";
+        "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing, and neither does a part that is true for every value of its types, such as `len(x) >= 0`.";
     "E0602", "reject/clause_loops", "explain/E0602",
         "A plain clause runs on every call, so it takes the same short time for every input. Mark a slower one `audit`, and it runs in `check` and tests only.";
     "E0603", "reject/example_with_effects", "explain/E0603",
@@ -185,7 +185,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0801", "reject/c_struct", "explain/E0801",
         "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option[cptr[db]]`.";
     "E0802", "reject/c_no_length", "explain/E0802",
-        "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be.";
+        "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be: `len(p)` alone is at least something C is told, or a number above zero. It says so in every case, so not under `or`, `not` or `if`.";
     "E0803", "reject/c_without_ffi", "explain/E0803",
         "An `extern \"c\"` says only what C can keep to: it needs `ffi`, and has no type parameters, `fails`, `from` or `changes`.";
     "unsaid", "remark/unsaid_field", "remark/nothing",

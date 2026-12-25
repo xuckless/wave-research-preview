@@ -27,7 +27,7 @@ pub fn maybe(n: i64) -> option[bag] needs { alloc } {
     some(make(n))
 }
 fn tidy(v: mut vec[i64]) needs {}
-    ensures len(v) == old(len(v)) and min(len(v) * 9223372036854775807, 4) <= 4
+    ensures len(v) == old(len(v)) and min(len(v) * 9223372036854775807, len(v)) == old(len(v))
 { sort(mut v) }
 fn mean(a: i64, b: i64) -> i64 needs {}
     ensures result * 2 <= a + b and a + b - result * 2 < 2 and (a + b) >> 1 == result

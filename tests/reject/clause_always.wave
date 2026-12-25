@@ -1,0 +1,4 @@
+// E0601 no length is below zero, so this part of the clause says nothing
+fn first(v: slice[i64], n: i64) -> i64 needs {}
+    requires n > 0 and len(v) >= 0
+{ n }

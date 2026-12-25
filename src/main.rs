@@ -1,5 +1,6 @@
 mod ast;
 mod check;
+mod clause;
 mod context;
 mod cpu;
 mod defs;

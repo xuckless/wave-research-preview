@@ -1,6 +1,7 @@
 //! Bodies: names, types, failures and effects. Each body is checked alone, against signatures only.
 
 use crate::ast::{self, *};
+use crate::clause::{self, Shapes};
 use crate::diag::{Class as Fixer, Diag, Edit};
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
 use crate::types::*;
@@ -376,6 +377,20 @@ pub fn check(w: &World, file: &File) -> (Program, Vec<Diag>) {
             ItemKind::Interface(..) => {}
         }
     }
+    let shapes = Shapes::new(&p);
+    for f in &p.fns {
+        cx.def = f.name.clone();
+        for c in f.clauses().filter(|c| !cx.diags.iter().any(|d| d.code == "E0601" && d.at == c.at)).collect::<Vec<_>>() {
+            for part in clause::parts(c).into_iter().filter(|part| shapes.settled(part) == Some(true)) {
+                cx.say("E0601", part.at, "this is true for every value of its types, so it says nothing".into());
+            }
+        }
+        for i in shapes.unmeasured(f) {
+            let name = &f.sig.params[i].0;
+            cx.say("E0802", f.locals[i].at, format!("C gets no length with `{name}`, so a `requires` must say how long it is"))
+                .hint(format!("such as `requires i64(n) <= len({name})`: `len({name})` alone on one side, and on the other what C is told, or a number above zero"));
+        }
+    }
     for f in &p.fns {
         for c in f.requires.iter().chain(&f.ensures) {
             if let Some(why) = grows(w, &p, c, &mut Vec::new()) {
@@ -592,7 +607,6 @@ impl Cx<'_> {
         self.fails_like = sig.fails_like.iter().map(|n| Ty::Param(n.clone())).collect();
         let nothing = unit();
         let mut body = if sig.kind == FnKind::C {
-            self.lengths(f, &requires);
             hir::Block { at: f.body.at, end: f.body.end, stmts: vec![], value: None, ty: ret }
         } else {
             self.block(&f.body, Some(if yields { &nothing } else { &ret }))
@@ -603,19 +617,6 @@ impl Cx<'_> {
             Some((false, _)) => {}
         }
         Func { public, module, name: f.head.name.text.clone(), at: f.head.name.at, sig, locals: self.close(), requires, ensures, audit_requires, audit_ensures, result, examples, changes, body }
-    }
-
-    /// C gets a pointer, so what it may read there is for `requires` to say.
-    fn lengths(&mut self, f: &FnDef, requires: &[Ex]) {
-        let is_len = |x: &Ex, i: usize| matches!(&x.kind, ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if module == "slice" && name == "len" && matches!(args[0].1.kind, ExKind::Local(l) if l == i));
-        for (i, p) in f.head.params.iter().enumerate() {
-            let mut said = !self.locals[i].ty.is("slice");
-            requires.iter().for_each(|c| c.walk(&mut |x| said |= is_len(x, i)));
-            if !said {
-                let name = &p.name.text;
-                self.say("E0802", p.name.at, format!("C gets no length with `{name}`, so a `requires` must say how long it is")).hint(format!("such as `requires i64(n) <= len({name})`"));
-            }
-        }
     }
 
     /// The parameter and fields that one path of a `changes` clause names.

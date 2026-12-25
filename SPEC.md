@@ -694,7 +694,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 
 A contract that says nothing is an error, not a comfort. No tool can decide this in general, so `check` does two bounded things.
 
-- It rejects by shape: a constant clause, a clause that compares a thing with itself, and an `ensures` that mentions neither `result` nor a `mut` parameter.
+- It rejects by shape: a constant clause, a clause that compares a thing with itself, an `ensures` that mentions neither `result` nor a `mut` parameter, and a clause that is true for every value of its types, such as `len(x) >= 0` or `n >= 0` for an unsigned `n`. Each part of an `and` is a clause here. The last shape is found from the smallest and the largest value that each side can have, so `n < 5 or n >= 5` passes.
 - For functions that need at most `alloc`, it tries a fixed number of inputs, seeded by the definition's hash. A trap other than exhaustion, on inputs that `requires` allows, is an error. If no input satisfies `requires`, or none makes a clause false on a mutated body, the clause is reported as `untested`. It is never reported as good.
 
 `check --mutate` breaks the body in small ways and reports which clauses and examples notice. A public function whose mutants all survive is reported as unspecified.
@@ -828,7 +828,11 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `option[cptr[db]]` | A pointer that may be null |
 
 - **Headers are checked.** The emitted C includes the real header and compares every declaration and struct layout with it. A wrong type or layout is a compile error. A wrong length is not, because C headers do not state lengths.
-- **Lengths must be stated.** An extern that takes a slice needs a `requires` about its length, such as `len(fds) >= 2` for `pipe`. Without one it is an error.
+- **Lengths must be stated.** An extern that takes a slice needs a `requires` that asks for length, such as `len(fds) >= 2` for `pipe`. Without one it is an error. Naming the length is not enough:
+  - `len(p)` stands alone on the side of `>=`, `>` or `==` that must be larger, or in a conversion such as `c_ulong(len(p))`.
+  - On the other side stands a constant above zero, or something that grows with what C is given: a whole-number parameter, such a field of a struct, or the length of another slice that is itself measured. `+` and `*`, division by a constant, taking away a constant, `min`, `max` and `abs` keep that. Nothing else does, and no parameter is taken away: `n - m` asks for nothing when `n <= m`.
+  - The comparison is a whole plain clause or a part of an `and`. One under `or`, `not` or `if` need not hold, and an `audit` does not run in a release.
+  - This shows that a length is asked for, not that it is the right one. `i64(n) / 1000 <= len(p)` passes.
 - **C integer sizes** differ between targets. Converting to or from `c_ulong` and the like therefore needs `ffi`. A clause may do it when its function needs `ffi`.
 - **What still costs.** A `requires` clause and a checked conversion such as `c_uint(…)` run before the call, unless Clang can see they hold.
 - **Null is never hidden.** If C gives back null where the result is no `option`, the program stops. Text from C is not a `string`: it may be null, may not be UTF-8, and belongs to C.

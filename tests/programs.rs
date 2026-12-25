@@ -145,6 +145,41 @@ fn mechanical_fixes_cure_what_they_are_for() {
     assert!(cured > 9, "only {cured} programs have a mechanical fix");
 }
 
+/// A `requires` of a C function that takes `p` and `q`, where `q` is measured already, and the code that refuses it, if one
+/// does. `n` is unsigned, `i` signed and `h` a struct with a `size`.
+const MEASURES: &[(&str, &str)] = &[
+    ("i64(n) <= len(p)", ""), ("len(p) > i64(n)", ""), ("i64(n) == len(p)", ""), ("n <= c_ulong(len(p))", ""), ("len(p) >= three", ""), ("len(p) > 0", ""),
+    ("len(p) == len(q)", ""), ("i64(h.size) + i64(n) <= len(p)", ""), ("1 + (i64(n) - 1) * abs(i) <= len(p)", ""), ("(i64(n) + 7) / 8 <= len(p)", ""),
+    ("min(i64(n), 16) <= len(p)", ""), ("max(i, 0) <= len(p)", ""), ("i >= 0 and i <= len(p)", ""),
+    // True whatever the values are.
+    ("len(p) >= 0", "E0601"), ("len(p) > -1", "E0601"), ("len(p) >= three - 3", "E0601"), ("len(p) >= i64(n) * 0", "E0601"), ("len(p) >= i64(n) % 1", "E0601"),
+    ("len(p) >= i64(n) & 0", "E0601"), ("len(p) >= min(i64(n), 0)", "E0601"), ("len(p) >= -i64(n)", "E0601"), ("i64(n) - 9223372036854775807 <= len(p)", "E0601"),
+    ("i64(n) <= len(p) or true", "E0601"), ("not (len(p) < 0)", "E0601"), ("if i > 0 { len(p) >= 0 } else { true }", "E0601"),
+    // Not always true, and yet no demand on `p`, or one that need not hold.
+    ("len(p) <= i64(n)", "E0802"), ("len(p) != i64(n)", "E0802"), ("i64(n) <= len(p) or i > 5", "E0802"), ("if i > 0 { i64(n) <= len(p) } else { false }", "E0802"),
+    ("not (i64(n) > len(p))", "E0802"), ("len(p) >= i64(n) - i64(n)", "E0802"), ("i64(n) - i <= len(p)", "E0802"), ("len(p) >= 1 - i64(n)", "E0802"),
+    ("len(p) >= i64(n) - len(q)", "E0802"), ("len(p) >= len(p) - 1", "E0802"), ("len(p) + i64(n) >= i64(n)", "E0802"), ("i64(n) <= len(p) * 1000", "E0802"),
+    ("len(p) >= zero(i64(n))", "E0802"), ("len(p) >= round", "E0802"), ("trunc[u8](len(p)) >= 1", "E0802"), ("len(q) >= len(p)", "E0802"),
+];
+
+#[test]
+fn c_is_told_every_length() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("measures");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("one.wave");
+    let wrong = MEASURES.iter().filter_map(|(clause, code)| {
+        let program = format!("type head = extern struct {{ size: c_uint }}\nconst three: i64 = 1 + 2\nconst round: i64 = again\nconst again: i64 = round\n\
+            fn zero(n: i64) -> i64 needs {{}} {{ 0 * n }}\n\
+            extern \"c\" fn f(p: mut slice[u8], q: slice[u8], n: c_ulong, i: i64, h: head) needs {{ ffi }}\n    requires i64(n) <= len(q)\n    requires {clause}\n");
+        std::fs::write(&path, program).unwrap();
+        let (ok, text) = check(&path);
+        // Both codes name a clause that is always true.
+        let right = if code.is_empty() { ok } else { !ok && text.contains(&format!(": {code} ")) && text.contains(": E0802 ") };
+        (!right).then(|| format!("{clause}: wanted {code:?}, got: {text}"))
+    });
+    report(wrong.collect());
+}
+
 /// A copy of a program that a test may change.
 fn copy(of: &Path, purpose: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose);
