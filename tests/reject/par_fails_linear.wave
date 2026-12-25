@@ -1,0 +1,9 @@
+// E0402 when an item fails the function ends, and `h` would be lost
+type held = linear struct { n: i64 }
+fn done(h: move held) needs {} { let held(n) = move h
+    _ = n }
+fn f(v: slice[i64]) fails string needs { par, alloc } {
+    let h = held(n: 1)
+    par for x in v { if x > 1 { fail "no" } }
+    done(move h)
+}

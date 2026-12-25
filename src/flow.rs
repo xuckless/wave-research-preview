@@ -969,6 +969,12 @@ impl<'a> Walk<'a> {
                 let roots = if seq.ty.is("range") { self.value(seq, false) } else { self.lent(seq, mutable) };
                 self.hold(&roots, seq.at);
                 self.closure(item, Runs::Items);
+                let Ty::Fn(f) = &item.ty else { unreachable!("a closure is a function") };
+                // An item that fails ends the function, or the nursery around the loop.
+                if !f.fails.is_empty() {
+                    self.may_still("fail", s.at);
+                    self.exit(Exit::Error, self.fails_to(), &[], s.at);
+                }
                 self.holds.truncate(mark);
             }
             StKind::While(cond, body) => {

@@ -198,6 +198,26 @@ test "the first failure" {
     assert failure([2, -1, 101], seen) == some(low)
 }
 
+// What has to be used up is, whether an item fails or not.
+type held = linear struct { by: atomic[i64] }
+fn done(h: move held) needs { par } {
+    let held(by) = move h
+    _ = add(by, 1)
+}
+fn holding(v: slice[i64]) fails string needs { par, alloc } {
+    let h = held(by: atomic.new(0))
+    defer done(move h)
+    par for x in v { if x > 1 { fail "{x}" } }
+}
+
+test "a failure leaves nothing behind" {
+    for n in 1..4 {
+        var said = ""
+        holding(numbers(n)) catch e { said = move e }
+        assert said == if n > 2 { "2" } else { "" }
+    }
+}
+
 test "deferred" {
     let left = atomic.new(0)
     par for i in 0..50 {

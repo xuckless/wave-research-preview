@@ -1,0 +1,6 @@
+// E0408 an `access fn` has lent its place once it yields, and an item could still fail
+type pair = struct { a: i64, b: i64 }
+access fn first(p: pair, v: slice[i64]) -> i64 from p fails string needs { par, alloc } {
+    yield p.a
+    par for x in v { if x > 1 { fail "no" } }
+}
