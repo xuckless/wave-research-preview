@@ -37,6 +37,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("reading", &["net"]),
     ("writing", &["net"]),
     ("listener", &["net"]),
+    ("repeatable", &["rand"]),
 ];
 /// These hold types and need no import.
 const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic"];
@@ -53,6 +54,7 @@ const GROWS: &[(&str, &str)] = &[
     ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
+    ("rand", "shuffle"), ("rand", "secret_bytes"),
     ("string", "append"), ("string", "from_bytes"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 

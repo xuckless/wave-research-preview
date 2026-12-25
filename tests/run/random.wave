@@ -1,0 +1,83 @@
+// Random numbers. `main` prints those that tests/c/rand.c works out without the library.
+import rand
+import term
+
+const STEPS: f64 = 9007199254740992.0
+const FIXED: repeatable = rand.repeatable(7)
+
+type player = struct { luck: repeatable, points: i64 }
+
+fn roll(p: mut player) needs {} { p.points += rand.range(mut p.luck, 1, 7) }
+
+fn shown(r: mut repeatable, from: i64, to: i64) needs { io.term, alloc } {
+    var line = "{from} {to}:"
+    for _i in 0..40 { append(mut line, " {rand.range(mut r, from, to)}") }
+    term.print(line)
+}
+
+fn main() needs { io.term, alloc } {
+    let least = -9223372036854775807 - 1
+    for seed in [0, 1, 7, -1, least] {
+        var r = rand.repeatable(seed)
+        shown(mut r, 0, 1 << 62)
+        shown(mut r, 0, 6)
+        shown(mut r, -10, 10)
+        shown(mut r, least, 9223372036854775807)
+        shown(mut r, 0, 3 << 61)
+        shown(mut r, 5, 6)
+        for _i in 0..10 { term.print("{i64(rand.fraction(mut r) * STEPS)}") }
+        var v = vec.new[i64]()
+        for i in 0..20 { push(mut v, i) }
+        rand.shuffle(mut r, mut v)
+        var line = ""
+        for x in v { append(mut line, if len(line) == 0 { "{x}" } else { " {x}" }) }
+        term.print(line)
+    }
+}
+
+test "the same seed gives the same numbers, and a copy goes on from there" {
+    var a = rand.repeatable(7)
+    var b = copy FIXED
+    for _i in 0..100 { assert rand.range(mut a, 0, 1000) == rand.range(mut b, 0, 1000) }
+    var c = copy a
+    let next = rand.range(mut a, 0, 1000000)
+    assert rand.range(mut c, 0, 1000000) == next
+    var p = player(luck: move c, points: 0)
+    for _i in 0..10 { roll(mut p) }
+    assert p.points >= 10 and p.points <= 60
+}
+
+test "a range is even and keeps its ends" {
+    var r = rand.repeatable(1)
+    var seen = array.filled[i64, 6](0)
+    for _i in 0..6000 { seen[rand.range(mut r, 0, 6)] += 1 }
+    for n in seen { assert n > 850 and n < 1150 }
+    // With a remainder in place of throwing numbers away, two thirds would lie in the lower half.
+    var low = 0
+    for _i in 0..3000 { if rand.range(mut r, 0, 3 << 61) < 3 << 60 { low += 1 } }
+    assert low > 1350 and low < 1650
+}
+
+test "a fraction is below one, and shuffling keeps everything" {
+    var r = rand.repeatable(3)
+    for _i in 0..1000 {
+        let x = rand.fraction(mut r)
+        assert x >= 0.0 and x < 1.0
+    }
+    var words = ["a", "b", "c", "d"]
+    shuffle(mut r, mut words)
+    sort(mut words)
+    assert join(words, "") == "abcd"
+    var none_yet = vec.new[string]()
+    shuffle(mut r, mut none_yet)
+    assert len(none_yet) == 0
+}
+
+test "secret numbers" {
+    assert len(rand.secret_bytes(0)) == 0 and len(rand.secret_bytes(33)) == 33
+    assert not same_bytes(rand.secret_bytes(32), rand.secret_bytes(32))
+    for _i in 0..100 {
+        let n = rand.secret_range(-3, 3)
+        assert n >= -3 and n < 3
+    }
+}

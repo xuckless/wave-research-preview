@@ -428,6 +428,9 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("pool_remove", &[("stale", "remove(mut p, h)")]),
     // With an `else`, the same element twice is no trap.
     ("pool_pair", &[("stale", "pair(mut p, h, g)")]),
+    ("rand_range", &[("length", "rand.range(mut r, 0, to)")]),
+    ("rand_secret_range", &[("length", "rand.secret_range(0, to)")]),
+    ("rand_secret_bytes", &[("length", "rand.secret_bytes(n)")]),
     ("fractions", &[("length", "dot(a, b)")]),
     ("own", &[("assertion", "assert a != 3"), ("shift", "a << by"), ("conversion", "i32(a)"), ("overflow", "a / by + n"), ("division", "a / by"), ("index", "v[a]"), ("stale", "p[h]")]),
 ];
@@ -833,6 +836,40 @@ fn real_c_finds_what_it_expects() {
     }
 }
 
+/// What a mistake in `src/runtime.h` would look like.
+const WRONG_NUMBERS: &[(&str, &str)] = &[
+    ("s[2] ^= s[0], s[3] ^= s[1],", "s[3] ^= s[1], s[2] ^= s[0], s[2] ^= 0 * s[3], s[1] ^= 1,"),
+    ("wave_rotate(s[3], 45)", "wave_rotate(s[3], 44)"),
+    ("z ^ z >> 31", "z ^ z >> 30"),
+    ("(uint64_t)product < over;", "false;"),
+    ("-count % count", "-count % count / 2"),
+    (">> 11) * 0x1p-53", ">> 12) * 0x1p-52"),
+];
+
+/// `tests/c/rand.c` works the numbers out by itself.
+#[test]
+fn random_numbers_are_those_of_the_reference() {
+    let (path, dir) = (wave("tests/run/random"), Path::new(env!("CARGO_TARGET_TMPDIR")));
+    let compile = |from: &Path, to: &Path| {
+        let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-O2", "-w"]).arg(from).arg("-lm").arg("-o").arg(to));
+        assert!(ok, "{text}");
+        output(&mut Command::new(to))
+    };
+    let (right, want) = compile(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/rand.c")), &dir.join("rand-reference"));
+    assert!(right && want.lines().count() == 85, "{want}");
+    assert!(output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)) == (true, want.clone()), "the interpreter gives other numbers");
+    let c = dir.join("random.c");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
+    assert!(ok, "{text}");
+    assert!(compile(&c, &dir.join("random")) == (true, want.clone()), "the compiled program gives other numbers");
+    let source = std::fs::read_to_string(&c).unwrap();
+    report(WRONG_NUMBERS.iter().filter_map(|(is, wrong)| {
+        assert!(source.contains(is), "`{is}` is not there");
+        std::fs::write(&c, source.replace(is, wrong)).unwrap();
+        (compile(&c, &dir.join("random-wrong")).1 == want).then(|| format!("nobody noticed `{wrong}`"))
+    }).collect());
+}
+
 /// The allocator alone, and what frees a block in a program.
 #[test]
 fn memory_is_given_out_once_and_taken_back() {
@@ -1039,6 +1076,30 @@ fn a_seed_always_gives_the_same_run() {
         (once != said(seed)).then(|| format!("seed {seed} gives two runs"))
     });
     assert!(others.into_inner() > 0, "no seed changes the order");
+}
+
+/// On simulated time a secret is the seed's, and otherwise nobody's. Why a run stops is the same in every way.
+#[test]
+fn secret_numbers_are_the_seeds_or_nobodys() {
+    let (path, program) = (wave("tests/options/secrets"), build(&wave("tests/options/secrets"), "secrets", &[]).unwrap());
+    let run = |seed: Option<&str>, args: &[&str]| {
+        let options = seed.map_or(vec!["run"], |n| vec!["run", "--seed", n]);
+        let mut compiled = Command::new(&program);
+        seed.map(|n| compiled.env("WAVE_SEED", n));
+        let first = |(ok, text): (bool, String)| (ok, text.lines().next().unwrap().to_string());
+        [first(output(Command::new(env!("CARGO_BIN_EXE_wave")).args(options).arg(&path).args(args))), first(output(compiled.args(args)))]
+    };
+    for args in [["bytes", "11"], ["range", "1000000000000"]] {
+        let [a, b] = run(Some("9"), &args);
+        assert!(a.0 && a == b, "{a:?} and {b:?}");
+        assert_eq!([a.clone(), b], run(Some("9"), &args));
+        assert_ne!(a, run(Some("10"), &args)[0]);
+        let real = [run(None, &args), run(None, &args)].concat();
+        assert!(real.iter().enumerate().all(|(i, x)| x.0 && *x != a && !real[..i].contains(x)), "{real:?}");
+    }
+    for (args, why) in [(["bytes", "-1"], "there are no -1 bytes"), (["range", "0"], "no number is at least 0 and less than 0")] {
+        assert!([None, Some("9")].iter().flat_map(|seed| run(*seed, &args)).all(|x| !x.0 && x.1.ends_with(&format!(": trap: {why}"))), "{args:?}");
+    }
 }
 
 /// Frames so large that the stack ends before the 10,000th call. The sanitizers have an answer of their own to that, so

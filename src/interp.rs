@@ -13,6 +13,7 @@ pub mod inputs;
 mod library;
 mod loopback;
 mod net;
+pub mod rand;
 mod stack;
 mod par;
 pub mod tasks;
@@ -37,6 +38,8 @@ pub enum Value {
     Signal(usize),
     /// A place in `Interp::atomics`.
     Atomic(usize),
+    /// A `repeatable`.
+    Numbers(rand::Numbers),
     End(End),
     /// Also arrays, stores and blobs. A box is not seen here at all.
     List(Vec<Value>),
@@ -193,6 +196,8 @@ pub struct Interp<'a> {
     steps_left: u64,
     files: Files,
     open: Vec<Open>,
+    /// Where secret numbers come from on simulated time. Otherwise the system has them.
+    secrets: Option<rand::Numbers>,
     tasks: Tasks<'a>,
     /// What each `atomic` holds.
     atomics: Vec<Value>,
@@ -213,7 +218,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0, files: Files::Real, open: vec![], secrets: None, tasks: Tasks::default(), atomics: vec![], shares: p.tasks }
     }
 
     /// Runs `main` and returns the exit code.
@@ -1135,7 +1140,7 @@ impl<'a> Interp<'a> {
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
                 Value::OneOf(_, v) => self.show(v),
-                Value::File(_) | Value::Signal(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
+                Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
@@ -1466,6 +1471,7 @@ impl<'a> Interp<'a> {
             Value::File(_) => ["file", "temp_file", "reading", "writing", "listener"].contains(&name),
             Value::Signal(_) => name == "signal",
             Value::Atomic(_) => name == "atomic",
+            Value::Numbers(_) => name == "repeatable",
             Value::End(end) => end.name() == name,
             Value::Id(_) => matches!(self.w.types.get(name), Some(t) if matches!(t.shape, ShapeTy::Id)),
             Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) | Value::Closure(..) => false,

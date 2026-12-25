@@ -1788,6 +1788,7 @@ impl<'a> Emit<'a> {
                 let parts = types.iter().zip(vs).map(|(t, v)| self.data_of(v, &self.plain(t))).collect::<Option<Vec<_>>>()?;
                 Some(self.variant_of(ty, *i, &parts))
             }
+            Value::Numbers(n) => Some(format!("{{{{{}}}}}", n.0.map(|x| format!("UINT64_C({x})")).join(", "))),
             Value::Fn(name) => self.named(name, ty).filter(|_| matches!(ty, Ty::Fn(f) if f.pointer)),
             Value::OneOf(..) | Value::Buf(..) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::Atomic(_) | Value::End(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(..)
             | Value::Nothing | Value::Closure(..) => None,

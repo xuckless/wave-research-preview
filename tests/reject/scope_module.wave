@@ -1,2 +1,2 @@
-// E0001 rand comes later
-import rand
+// E0001 isolates come later
+import isolate

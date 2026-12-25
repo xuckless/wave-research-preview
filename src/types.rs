@@ -140,14 +140,14 @@ const EFFECTS: &[(&str, Has)] = &[
     ("io.net.connect", Has::Runs),
     ("io.net.listen", Has::Runs),
     ("io.clock", Has::Runs),
-    ("io.rand", Has::Refuses),
+    ("io.rand", Has::Runs),
     ("io.env", Has::Refuses),
     ("io.term", Has::Runs),
     ("io.proc", Has::Refuses),
     ("ffi", Has::Runs),
 ];
 
-const LATER_MODULES: &[&str] = &["rand", "env", "proc", "board", "isolate", "hook"];
+const LATER_MODULES: &[&str] = &["env", "proc", "board", "isolate", "hook"];
 const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
@@ -159,7 +159,7 @@ const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.writes", &["conn", "writing"], "only a `conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net")];
+const SEALED: &[(&str, &str)] = &[("file", "fs"), ("temp_file", "fs"), ("conn", "net"), ("reading", "net"), ("writing", "net"), ("listener", "net"), ("repeatable", "rand")];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]

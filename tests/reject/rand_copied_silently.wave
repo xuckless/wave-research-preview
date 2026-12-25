@@ -1,0 +1,7 @@
+// E0212 two generators that give the same numbers are asked for with `copy`
+import rand
+fn f() -> bool needs {} {
+    var a = rand.repeatable(7)
+    var b = a
+    rand.range(mut a, 0, 9) == rand.range(mut b, 0, 9)
+}

@@ -66,7 +66,11 @@ pub fn played<T>(w: &World, p: &Program, files: Files, order: Order, run: impl f
         cx.tasks.crew = Some(threads);
         match order {
             Order::Real => cx.tasks.clock = Clock::Real(Instant::now()),
-            Order::Played(seed) => cx.tasks.seed = (seed > 0).then_some(seed),
+            Order::Played(seed) => {
+                cx.tasks.seed = (seed > 0).then_some(seed);
+                // Of its own, so that asking for one does not change whose turn it is.
+                cx.secrets = Some(rand::Numbers::new(seed));
+            }
         }
         alone_or_out(|| run(&mut cx))
     })
@@ -1043,7 +1047,7 @@ pub fn holds(v: &Value, like: &dyn Fn(&End) -> bool) -> bool {
         Value::OneOf(_, v) => holds(v, like),
         Value::Map(m) => m.entries.iter().flatten().any(|(_, v)| holds(v, like)),
         Value::Pool(vs) => vs.iter().flat_map(|s| &s.1).any(|v| holds(v, like)),
-        Value::Unit | Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Str(_) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::Atomic(_)
+        Value::Unit | Value::Int(..) | Value::Float(..) | Value::Bool(_) | Value::Str(_) | Value::Id(_) | Value::Handle(..) | Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_)
         | Value::Range(..) | Value::Ref(_) | Value::Two(..) | Value::Nothing | Value::Fn(_) => false,
     }
 }

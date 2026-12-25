@@ -169,6 +169,14 @@ const ROWS: &[Row] = &[
     ("atomic", "bit_or", Any, "__atomic_fetch_or(WAVE_BITS(&$0->f_value), $1, __ATOMIC_SEQ_CST)"),
     ("atomic", "bit_and", Any, "__atomic_fetch_and(WAVE_BITS(&$0->f_value), $1, __ATOMIC_SEQ_CST)"),
     ("atomic", "cas", Any, "$r = $1; __atomic_compare_exchange_n(&$0->f_value, &$r, $2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);"),
+    ("rand", "repeatable", Any, "wave_repeatable_of((uint64_t)$0)"),
+    ("rand", "range", Any, "$r = (int64_t)((uint64_t)$1 + wave_below($0, wave_count_in($1, $2, $at), $at));"),
+    ("rand", "fraction", Any, "(double)(wave_number($0) >> 11) * 0x1p-53"),
+    ("rand", "shuffle", Any, "for (int64_t $t = $1.len; $t > 1; $t--) { int64_t $t_j = (int64_t)wave_below($0, (uint64_t)$t, 0); \
+        $T $t_x = $1.data[$t - 1]; $1.data[$t - 1] = $1.data[$t_j]; $1.data[$t_j] = $t_x; } (void)$r;"),
+    ("rand", "secret_range", Any, "$r = (int64_t)((uint64_t)$0 + wave_below(NULL, wave_count_in($0, $1, $at), $at));"),
+    ("rand", "secret_bytes", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"there are no %lld bytes\", (long long)$0); \
+        $r.data = (void *)wave_nowhere; $r.len = $r.cap = $0; if ($0) wave_secret($r.data = wave_alloc($0, 1), $0, $at);"),
     ("signal", "new", Any, "{0}"),
     ("signal", "notify", Any, "wave_notify($0)"),
     ("signal", "wait", Any, "$wait{wave_wait_for(t, &$w, $0, $at)} (void)$r;"),

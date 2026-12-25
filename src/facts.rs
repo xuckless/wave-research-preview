@@ -43,6 +43,9 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("pool", "add", "length"),
     ("pool", "remove", "stale"),
     ("pool", "pair", "stale"),
+    ("rand", "range", "length"),
+    ("rand", "secret_range", "length"),
+    ("rand", "secret_bytes", "length"),
     // In cleanup it may be what takes more than five seconds.
     ("clock", "sleep", "cleanup"),
     ("net", "listen", "cleanup"),

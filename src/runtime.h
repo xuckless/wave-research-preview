@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -795,6 +796,64 @@ COLD static void wave_trap_whole(double x, const char *type, wave_at at) {
   wave_trap(at, "%s is not a whole number that fits in `%s`; use `floor` or `round` first", (const char *)shown.data, type);
 }
 
+// ---- random numbers
+
+/// The state of xoshiro256** 1.0 by David Blackman and Sebastiano Vigna. SPEC.md fixes every number.
+typedef struct { uint64_t s[4]; } wave_repeatable;
+
+/// Seeded by SplitMix64, as the authors of xoshiro advise.
+static wave_repeatable wave_repeatable_of(uint64_t seed) {
+  wave_repeatable r;
+  for (int i = 0; i < 4; i++) {
+    uint64_t z = seed += 0x9e3779b97f4a7c15u;
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ z >> 27) * 0x94d049bb133111ebu;
+    r.s[i] = z ^ z >> 31;
+  }
+  return r;
+}
+static inline uint64_t wave_rotate(uint64_t x, int by) { return x << by | x >> (64 - by); }
+static inline uint64_t wave_number(wave_repeatable *r) {
+  uint64_t *s = r->s, number = wave_rotate(s[1] * 5, 7) * 9, t = s[1] << 17;
+  s[2] ^= s[0], s[3] ^= s[1], s[1] ^= s[2], s[0] ^= s[3], s[2] ^= t;
+  s[3] = wave_rotate(s[3], 45);
+  return number;
+}
+
+/// Where secret numbers come from on simulated time.
+static struct { bool on; wave_repeatable from; } wave_played;
+/// Eight bytes at a time, the lowest first, so that they are the same on every system.
+static void wave_secret(uint8_t *to, int64_t len, wave_at at) {
+  while (len > 0) {
+    size_t part = len < (wave_played.on ? 8 : 256) ? (size_t)len : wave_played.on ? 8 : 256;
+    if (wave_played.on) {
+      uint64_t number = wave_number(&wave_played.from);
+      for (size_t i = 0; i < part; i++) to[i] = (uint8_t)(number >> 8 * i);
+    } else if (UNLIKELY(getentropy(to, part))) wave_trap(at, "the system has no random numbers");
+    to += part, len -= (int64_t)part;
+  }
+}
+/// The next number, or a secret one without `r`.
+static inline uint64_t wave_number_of(wave_repeatable *r, wave_at at) {
+  if (r) return wave_number(r);
+  uint8_t bytes[8];
+  uint64_t number = 0;
+  wave_secret(bytes, 8, at);
+  for (int i = 0; i < 8; i++) number |= (uint64_t)bytes[i] << 8 * i;
+  return number;
+}
+/// Daniel Lemire's way: a number below `count`, each as likely as the others.
+static inline uint64_t wave_below(wave_repeatable *r, uint64_t count, wave_at at) {
+  ubig product = (ubig)wave_number_of(r, at) * count;
+  if (UNLIKELY((uint64_t)product < count))
+    for (uint64_t over = -count % count; (uint64_t)product < over;) product = (ubig)wave_number_of(r, at) * count;
+  return (uint64_t)(product >> 64);
+}
+static inline uint64_t wave_count_in(int64_t from, int64_t to, wave_at at) {
+  if (UNLIKELY(from >= to)) wave_trap(at, "no number is at least %lld and less than %lld", (long long)from, (long long)to);
+  return (uint64_t)to - (uint64_t)from;
+}
+
 // ---- hashing
 
 static uint64_t wave_seed;
@@ -1444,6 +1503,14 @@ static void *wave_thread(void *unused) {
 static int wave_main(const char *file, int count, char **args, int (*run)(int, char **)) {
   wave_file = file;
   signal(SIGPIPE, SIG_IGN);
+#ifdef WAVE_CHECKED
+  const char *seed = getenv("WAVE_SEED");
+  if (seed) wave_played.on = true, wave_played.from = wave_repeatable_of(strtoull(seed, NULL, 10));
+#endif
+#ifdef WAVE_TESTS
+  // Each test runs in a process of its own, and so begins with these again.
+  if (!wave_played.on) wave_played.on = true, wave_played.from = wave_repeatable_of(0);
+#endif
   int fd = open("/dev/urandom", O_RDONLY);
   if (fd < 0 || read(fd, &wave_seed, sizeof wave_seed) != sizeof wave_seed) wave_trap(0, "no random seed");
   close(fd);
