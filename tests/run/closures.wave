@@ -1,4 +1,6 @@
 // Closures that run inside each other, and what each kind may do.
+import term
+
 fn again(f: mut fn(i64)) needs { f } {
     f(1)
     each_of(2, fn[mut f](x: i64) { f(x) })
@@ -81,3 +83,13 @@ test "whoever gets a function as mut can put another one there" {
     put_odd(mut f)
     assert (f(1) catch _ { 9 }) == 9
 }
+
+fn noted(x: i64) needs { io.term, alloc } { term.print("{x}") }
+
+test "the order in which a type names its effects says nothing" {
+    var f: fnptr(i64) needs { alloc, io.term } = noted
+    replaced(mut f)
+    let both: array[fnptr(i64) needs { io.term, alloc }, 2] = [noted, f]
+    assert len(both) == 2
+}
+fn replaced(f: mut fnptr(i64) needs { io.term, alloc }) needs {} { f = noted }

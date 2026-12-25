@@ -17,7 +17,7 @@ pub enum Ty {
     Never,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct FnTy {
     pub pointer: bool,
     pub mode: Mode,
@@ -26,6 +26,19 @@ pub struct FnTy {
     pub fails: Vec<Ty>,
     /// `None` when the type leaves it open.
     pub needs: Option<Vec<String>>,
+}
+
+impl PartialEq for FnTy {
+    /// In what order effects are written says nothing.
+    fn eq(&self, other: &FnTy) -> bool {
+        let FnTy { pointer, mode, params, ret, fails, needs } = self;
+        let within = |a: &[String], b: &[String]| a.iter().all(|n| b.contains(n));
+        let needs = match (needs, &other.needs) {
+            (Some(a), Some(b)) => within(a, b) && within(b, a),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        needs && (pointer, mode, params, ret, fails) == (&other.pointer, &other.mode, &other.params, &other.ret, &other.fails)
+    }
 }
 
 /// How a value may be kept. Later is stricter, and a type is as strict as its strictest part.
