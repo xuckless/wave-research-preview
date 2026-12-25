@@ -136,7 +136,8 @@ static void quiet_signals(void) {
 static atomic_bool enough;
 static void *busy(void *with) {
   while (!atomic_load(&enough)) {
-    static _Thread_local kit_counter *some[20000];
+    // Not of the thread, or glibc takes it from every stack, and small ones have no room for it.
+    kit_counter *some[20000];
     for (int i = 0; i < 20000; i++) some[i] = kit_counter_new();
     for (int i = 0; i < 20000; i++) kit_counter_free(some[i]);
   }

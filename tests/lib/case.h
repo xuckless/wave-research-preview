@@ -64,11 +64,19 @@ static inline void same_signals(const signals *a, const signals *b) {
 
 /// The most memory that this process had so far, in bytes.
 static inline long most_memory(void) {
+#ifdef __APPLE__
   struct rusage used;
   getrusage(RUSAGE_SELF, &used);
-#ifdef __APPLE__
   return used.ru_maxrss;
 #else
-  return used.ru_maxrss * 1024;
+  // Linux counts what the program that started this one had into `ru_maxrss`.
+  char line[256];
+  long most = -1;
+  FILE *status = fopen("/proc/self/status", "r");
+  CHECK(status);
+  while (most < 0 && fgets(line, sizeof line, status)) sscanf(line, "VmHWM: %ld", &most);
+  fclose(status);
+  CHECK(most >= 0);
+  return most * 1024;
 #endif
 }

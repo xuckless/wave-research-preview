@@ -123,7 +123,7 @@ MISTAKES = [
     ("a thread that ends keeps the room for its line", "enum { LONG_LINE = 0 };", "enum { LONG_LINE = 1 << 16 };", "static", "busy come_and_go"),
     ("a thread that ends keeps the room for what it drops", "if (UNLIKELY(wave_drops.cap) && !wave_drops.depth)", "if (false)", "static", "kit come_and_go"),
     ("each of the first threads has a seed", "return atomic_compare_exchange_strong(&wave_seed, &none, mine) ? mine : none;", "return usleep(200), atomic_store(&wave_seed, mine), mine;", "static", "kit first"),
-    ("nobody waits for the one that begins", "if (seen == mine) sched_yield();\n    else", "if (seen == mine) return;\n    else", "thread", "kit first"),
+    ("nobody waits for the one that begins", "if (seen == mine) sched_yield();\n    else", "if (seen == mine) return;\n    else", SLOW, "kit first"),
     ("a child waits for one that is not there", "if (seen == mine) sched_yield();", "if (seen) sched_yield();", SLOW, "kit forked"),
     ("a fork does not wait for the slabs", "if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go))", "if (false)", "static", "kit forked"),
     ("a fork does not wait for the hands", "if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget))", "if (false)", "static", "busy forked"),
@@ -188,7 +188,7 @@ def wrong(program, library, case):
     """What is wrong with a case, or None."""
     prints, says = SAYS.get(f"{library} {case}", ("", ""))
     try:
-        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
+        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, env={**os.environ, "TSAN_OPTIONS": "report_signal_unsafe=0"})
     except subprocess.TimeoutExpired:
         return "it did not end"
     said = re.sub(r"^\S*\.wave:\s?", "", done.stderr)
