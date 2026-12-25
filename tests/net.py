@@ -144,6 +144,7 @@ class Server:
         self.errors = tempfile.TemporaryFile()
         self.p = subprocess.Popen([*command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, preexec_fn=limit, env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1", "MallocScribble": "1"})
         self.lines, self.more = [], threading.Condition()
+        self.exhausted = threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -151,6 +152,8 @@ class Server:
             with self.more:
                 self.lines.append(line.decode().rstrip("\n"))
                 self.more.notify()
+            if line == b"exhausted\n":
+                self.exhausted.set()
         with self.more:
             self.lines.append(None)
             self.more.notify()
@@ -201,6 +204,8 @@ def meet(command, row):
             for again in reversed(range(50 if files else 1)):
                 try:
                     with dial(port) as s:
+                        # Nobody leaves before the files have run out, however slowly the others come.
+                        assert not files or server.exhausted.wait(PATIENCE), "it never ran out of files"
                         return peer(s)
                 except (ConnectionError, AssertionError):
                     # macOS turns away whoever it has no file for. One may ask again.
@@ -226,7 +231,7 @@ def meet(command, row):
             t.join(PATIENCE)
         said = Counter(server.until("over"))
         if files:
-            assert said.pop("exhausted", 0), "it never ran out of files"
+            said.pop("exhausted")
         assert not problems, Counter(problems)
         # Whether one that leaves or resets is seen by a read or by a write is up to the system.
         assert said == Counter({says: count}), dict(said)
