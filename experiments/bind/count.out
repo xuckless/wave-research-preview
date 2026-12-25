@@ -1,0 +1,92 @@
+## Every declaration
+
+| Kind | zlib: all / done / to decide / not in Wave | SQLite: all / done / to decide / not in Wave | SDL: all / done / to decide / not in Wave |
+| --- | --- | --- | --- |
+| function | 81 / 23 / 20 / 38 | 291 / 112 / 99 / 80 | 1246 / 550 / 518 / 178 |
+| macro | 43 / 39 / 0 / 4 | 513 / 509 / 0 / 4 | 1086 / 1065 / 0 / 21 |
+| macro with arguments | 8 / 0 / 0 / 8 | 0 / 0 / 0 / 0 | 145 / 0 / 0 / 145 |
+| opaque struct | 1 / 1 / 0 / 0 | 12 / 12 / 0 / 0 | 42 / 42 / 0 / 0 |
+| struct | 3 / 0 / 0 / 3 | 20 / 1 / 0 / 19 | 120 / 75 / 0 / 45 |
+| function type | 4 / 0 / 0 / 4 | 4 / 0 / 0 / 4 | 35 / 0 / 0 / 35 |
+| variable | 0 / 0 / 0 / 0 | 3 / 0 / 0 / 3 | 0 / 0 / 0 / 0 |
+| enum constant | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 1164 / 1164 / 0 / 0 |
+| union | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 3 / 0 / 0 / 3 |
+| all | 140 / 63 / 20 / 57 | 843 / 634 / 99 / 110 | 3841 / 2896 / 518 / 427 |
+
+## Why a function cannot be said (one may have several reasons)
+
+| Reason | zlib | SQLite | SDL |
+| --- | --- | --- | --- |
+| callback | 1 | 45 | 48 |
+| inline | 0 | 0 | 15 |
+| pointer to pointer | 0 | 21 | 51 |
+| struct | 36 | 6 | 16 |
+| struct by value | 0 | 0 | 8 |
+| struct of pointers | 0 | 0 | 14 |
+| union | 0 | 0 | 11 |
+| va_list | 1 | 3 | 7 |
+| variadic | 1 | 8 | 16 |
+
+## Why a struct has no layout
+
+| Reason | zlib | SQLite | SDL |
+| --- | --- | --- | --- |
+| opaque field | 1 | 1 | 19 |
+| pointer field | 3 | 12 | 27 |
+| function field | 1 | 13 | 3 |
+| union | 0 | 0 | 1 |
+| bit field | 0 | 0 | 0 |
+| flexible array | 0 | 0 | 0 |
+
+## What has to be decided, in functions that can be said
+
+| Question | zlib: functions / places | SQLite: functions / places | SDL: functions / places |
+| --- | --- | --- | --- |
+| text | 3 / 4 | 38 / 46 | 113 / 143 |
+| bytes | 5 / 5 | 12 / 12 | 54 / 62 |
+| length | 9 / 18 | 7 / 12 | 137 / 213 |
+| struct | 0 / 0 | 3 / 4 | 106 / 151 |
+| owner | 7 / 7 | 58 / 58 | 230 / 230 |
+| only the owner of the result | 3 | 44 | 142 |
+| the header's words speak of freeing or owning the result | 0 | 6 | 97 |
+| the header's words allow NULL for one that is asked about | 0 | 0 | 85 |
+
+## What an addition alone would open: functions that then can be said
+
+| Addition | zlib | SQLite | SDL | all |
+| --- | --- | --- | --- | --- |
+| callbacks: `fnptr` and `hook`, planned for 0.4 | 0 | 43 | 42 | 85 |
+| a place for C to put a pointer: `mut option[cptr[t]]` | 0 | 19 | 45 | 64 |
+| `cptr` in an `extern struct` | 0 | 0 | 14 | 14 |
+| pointers to data in an `extern struct` | 35 | 4 | 28 | 67 |
+| variadic functions | 2 | 11 | 21 | 34 |
+| a small C file written by the tool for `static inline` | 0 | 0 | 15 | 15 |
+| structs by value | 0 | 0 | 8 | 8 |
+| unions | 0 | 0 | 11 | 11 |
+
+## Of all functions
+
+|  | zlib | SQLite | SDL |
+| --- | --- | --- | --- |
+| take a pointer to an opaque type | 26 | 219 | 606 |
+| done, and take one: nothing says whether the call ends it | 17 | 95 | 323 |
+| take or give a `size_t` or the like by value | 4 | 0 | 65 |
+| give a pointer to text or numbers, which Wave cannot read | 5 | 59 | 125 |
+
+## Checks
+
+zlib, ready: 0 objections of `wave check`, 0 of Clang to 69 questions
+zlib, first: 0 objections of `wave check`, 0 of Clang to 129 questions
+zlib, second: 0 objections of `wave check`, 0 of Clang to 129 questions
+zlib, planted `extern "c" fn adler32_combine(a0: c_uint`: static assertion failed due to requirement 'wave<unsigned long, unsigned int, unsigned long, long>::params(&::adler32_combine)': adler32_combine: its params
+zlib, planted `fn compressBound(sourceLen: c_ulong, more: c_int)`: static assertion failed due to requirement 'wave<unsigned long, unsigned long, int>::count(&::compressBound)': compressBound: its count
+SQLite, ready: 0 objections of `wave check`, 0 of Clang to 339 questions
+SQLite, first: 0 objections of `wave check`, 0 of Clang to 636 questions
+SQLite, second: 0 objections of `wave check`, 0 of Clang to 636 questions
+SQLite, planted `fn sqlite3_changes(a0: cptr[sqlite3_stmt])`: static assertion failed due to requirement 'wave<int, opaque<sqlite3_stmt>>::params(&::sqlite3_changes)': sqlite3_changes: its params
+SQLite, planted `fn sqlite3_changes64(a0: cptr[sqlite3]) -> c_int`: static assertion failed due to requirement 'wave<int, opaque<sqlite3>>::result(&::sqlite3_changes64)': sqlite3_changes64: its result
+SDL, ready: 0 objections of `wave check`, 0 of Clang to 2723 questions
+SDL, first: 0 objections of `wave check`, 0 of Clang to 4277 questions
+SDL, second: 0 objections of `wave check`, 0 of Clang to 4277 questions
+SDL, planted `extern struct { x: c_int, y: c_int, h: c_int, w: c_int }`: static assertion failed due to requirement '__builtin_offsetof(mirror_SDL_Rect, h) == __builtin_offsetof(SDL_Rect, h)': SDL_Rect.h: its place; static assertion failed due to requirement '__builtin_offsetof(mirror_SDL_Rect, w) == __builtin_offsetof(SDL_Rect, w)': SDL_Rect.w: its place
+SDL, planted `extern struct { x: c_int, y: f32 }`: static assertion failed due to requirement 'number<int, float>()': SDL_FPoint.x: its type

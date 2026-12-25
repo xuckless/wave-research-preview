@@ -1,0 +1,134 @@
+// Counts the words that arrive on the input in an SQLite database, and prints the most frequent ones.
+//     words FILE.db < TEXT
+import term
+
+// ---- drafted by bind.py; the lines marked `by hand` had an `undecided` in them
+
+type sqlite3 = extern struct {}
+type sqlite3_stmt = extern struct {}
+type c_bytes = extern struct {}
+
+const SQLITE_OK: c_int = 0
+const SQLITE_ROW: c_int = 100
+const SQLITE_DONE: c_int = 101
+
+extern "c" fn sqlite3_close(a0: cptr[sqlite3]) -> c_int needs { ffi }
+extern "c" fn sqlite3_step(a0: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+extern "c" fn sqlite3_reset(pStmt: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+extern "c" fn sqlite3_column_int64(a0: cptr[sqlite3_stmt], iCol: c_int) -> c_longlong needs { ffi }
+extern "c" fn sqlite3_column_text(a0: cptr[sqlite3_stmt], iCol: c_int) -> option[cptr[c_bytes]] needs { ffi } // by hand: until the next step
+extern "c" fn sqlite3_column_bytes(a0: cptr[sqlite3_stmt], iCol: c_int) -> c_int needs { ffi }
+extern "c" fn sqlite3_finalize(pStmt: cptr[sqlite3_stmt]) -> c_int needs { ffi }
+
+extern "c" fn glue_open(path: cstr) -> option[cptr[sqlite3]] needs { ffi } // by hand: `path`, and ours to close
+extern "c" fn glue_prepare(db: cptr[sqlite3], sql: cstr) -> option[cptr[sqlite3_stmt]] needs { ffi } // by hand: `sql`, and ours to finalize
+extern "c" fn glue_bind_text(stmt: cptr[sqlite3_stmt], at: c_int, text: slice[u8], bytes: c_int) -> c_int needs { ffi } // by hand: `text`
+    requires i64(bytes) <= len(text) // by hand
+
+// ---- by hand: what the declarations cannot say, which is who closes what and how to read a text of C
+
+extern "c" fn memcpy(to: mut slice[u8], from_: cptr[c_bytes], n: c_ulong) -> cptr[c_bytes] needs { ffi }
+    requires i64(n) <= len(to)
+
+type db = linear struct { at: cptr[sqlite3] }
+type query = linear struct { at: cptr[sqlite3_stmt] }
+type db_err = enum { no_file, refused(string), failed(i64) } derives show
+
+fn open(path: string) -> db fails db_err needs { ffi } {
+    match glue_open(path) {
+        some(at) => db(at: at),
+        none => { fail no_file },
+    }
+}
+
+fn close(d: move db) needs { ffi } {
+    let db(at) = move d
+    _ = sqlite3_close(at)
+}
+
+fn prepare(d: db, sql: string) -> query fails db_err needs { ffi, alloc } {
+    match glue_prepare(d.at, sql) {
+        some(at) => query(at: at),
+        none => { fail refused(copy sql) },
+    }
+}
+
+fn finalize(q: move query) needs { ffi } {
+    let query(at) = move q
+    _ = sqlite3_finalize(at)
+}
+
+/// Whether there is a row.
+fn step(q: mut query) -> bool fails db_err needs { ffi } {
+    let code = sqlite3_step(q.at)
+    if code != SQLITE_ROW and code != SQLITE_DONE { fail failed(i64(code)) }
+    code == SQLITE_ROW
+}
+
+fn text(q: query, column: c_int) -> string needs { ffi, alloc } {
+    var out = vec.new[u8]()
+    match sqlite3_column_text(q.at, column) {
+        some(at) => {
+            let n = i64(sqlite3_column_bytes(q.at, column))
+            for _ in 0..n { push(mut out, 0) }
+            _ = memcpy(mut out, at, c_ulong(n))
+        },
+        none => { },
+    }
+    unwrap_or(string.from_bytes(out), "not text")
+}
+
+fn run(d: db, sql: string) fails db_err needs { ffi, alloc } {
+    var q = try prepare(d, sql)
+    defer finalize(move q)
+    _ = try step(mut q)
+}
+
+// ---- the program
+
+fn count(d: db) fails db_err needs { ffi, alloc, io.term } {
+    try run(d, "create table if not exists words (word text primary key, n integer not null)")
+    try run(d, "begin")
+    var add = try prepare(d, "insert into words values (lower(?), 1) on conflict (word) do update set n = n + 1")
+    defer finalize(move add)
+    while true {
+        let line = match term.read_line() {
+            some(line) => move line,
+            none => { break },
+        }
+        for word in words(line) {
+            let code = glue_bind_text(add.at, 1, bytes(word), c_int(len(word)))
+            if code != SQLITE_OK { fail failed(i64(code)) }
+            _ = try step(mut add)
+            _ = sqlite3_reset(add.at)
+        }
+    }
+    try run(d, "commit")
+}
+
+fn show_most(d: db) fails db_err needs { ffi, alloc, io.term } {
+    var most = try prepare(d, "select word, n from words order by n desc, word limit 5")
+    defer finalize(move most)
+    while try step(mut most) {
+        term.print("{text(most, 0)}: {i64(sqlite3_column_int64(most.at, 1))}")
+    }
+}
+
+fn work(path: string) fails db_err needs { ffi, alloc, io.term } {
+    let d = try open(path)
+    defer close(move d)
+    try count(d)
+    try show_most(d)
+}
+
+pub fn main(args: vec[string]) -> u8 needs { ffi, alloc, io.term } {
+    if len(args) != 2 {
+        term.print_error("usage: words FILE.db < TEXT")
+        return 2
+    }
+    work(args[1]) catch e {
+        term.print_error("{e}")
+        return 1
+    }
+    0
+}
