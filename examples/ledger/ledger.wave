@@ -1,0 +1,38 @@
+// Adds up a journal of money spent and earned: what each account comes to, or one account line by line.
+// Its lines look like `2026-03-01 food -12.50 lunch with Sam`.
+import fs
+import journal
+import report
+import term
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    if len(args) < 2 or len(args) > 3 {
+        term.print_error("usage: ledger <journal> [<account>]")
+        return 2
+    }
+    let src = await load(args[1]) catch e {
+        term.print_error("cannot read {args[1]}: {e}")
+        return 2
+    }
+    let entries = journal.read(src) catch e {
+        term.print_error("{args[1]}:{e}")
+        return 1
+    }
+    let out = if len(args) == 3 { report.account(entries, args[2]) } else { report.totals(entries) }
+    for line in out { term.print(line) }
+    0
+}
+
+const sample: str = "2026-03-01 work 2100 March\n\n2026-03-02 food -12.50 lunch with Sam\n2026-03-04 food -7.05\n"
+
+test "a journal and what it comes to" {
+    let entries = journal.read(sample) catch _ { vec.new() }
+    assert "{report.totals(entries)}" == "[work     2100.00, food      -19.55,          2080.45]"
+    assert "{report.account(entries, "food")}" == "[2026-03-02      -12.50  lunch with Sam, 2026-03-04       -7.05,                 -19.55]"
+}

@@ -1,0 +1,39 @@
+// What is printed about a journal.
+import journal
+import money
+
+// What each account comes to, in the order in which they turn up, and below it the sum of all.
+pub fn totals(entries: slice[journal.entry]) -> vec[string] needs { alloc } {
+    var sums = map.new[string, money]()
+    var total = copy money.nothing
+    var wide = 0
+    for e in entries {
+        with mut sum = entry(mut sums, e.account, copy money.nothing) { sum = plus(sum, e.amount) }
+        total = plus(total, e.amount)
+        wide = max(wide, len(e.account))
+    }
+    var out = vec.new[string]()
+    for account, sum in sums { push(mut out, "{account}{spaces(wide - len(account))}{column(sum)}") }
+    push(mut out, "{spaces(wide)}{column(total)}")
+    out
+}
+
+// The lines of one account and their sum.
+pub fn account(entries: slice[journal.entry], name: str) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    var sum = copy money.nothing
+    for e in entries {
+        if e.account != name { continue }
+        sum = plus(sum, e.amount)
+        push(mut out, "{e.day}{column(e.amount)}{if len(e.note) > 0 { "  " } else { "" }}{e.note}")
+    }
+    push(mut out, "{spaces(10)}{column(sum)}")
+    out
+}
+
+fn column(m: money) -> string needs { alloc } {
+    let text = "{m}"
+    "{spaces(12 - len(text))}{text}"
+}
+
+fn spaces(n: i64) -> string needs { alloc } { repeat(" ", max(n, 0)) }

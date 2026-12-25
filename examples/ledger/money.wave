@@ -1,0 +1,75 @@
+// An amount of money. It is kept in cents, and no other file can tell.
+
+pub type money = struct { cents: i64 } derives eq, order
+
+pub const nothing: money = money(cents: 0)
+
+// No amount is larger than this, so that a few billion of them can be added.
+const limit: i64 = 1000000000
+
+// `12`, `-12.5` or `12.50`, and nothing else.
+pub fn parse(s: str) -> option[money] needs {}
+    example parse("12") == some(money(cents: 1200))
+    example parse("-12.5") == some(money(cents: -1250))
+    example parse("0.05") == some(money(cents: 5))
+    example parse("-0.05") == some(money(cents: -5))
+    example parse("1.234") == none
+    example parse(".5") == none
+    example parse("5.") == none
+    example parse("--5") == none
+    example parse("") == none
+{
+    let negative = starts_with(s, "-")
+    let digits = if negative { s[1..len(s)] } else { s }
+    let point = unwrap_or(find(digits, "."), len(digits))
+    let whole = if point > 0 { number(digits[0..point]) } else { none }
+    let part = match len(digits) - point {
+        0 => some(0),
+        2 => match number(digits[point + 1..len(digits)]) { some(n) => some(n * 10), none => none },
+        3 => number(digits[point + 1..len(digits)]),
+        _ => none,
+    }
+    match whole {
+        some(w) => match part {
+            some(p) => {
+                let cents = w * 100 + p
+                some(money(cents: if negative { -cents } else { cents }))
+            },
+            none => none,
+        },
+        none => none,
+    }
+}
+
+fn number(digits: str) -> option[i64] needs {}
+    example number("1000000000") == some(limit)
+    example number("1000000001") == none
+    example number("1x") == none
+{
+    var n = 0
+    for d in bytes(digits) {
+        if d < '0' or d > '9' { return none }
+        n = n * 10 + i64(d - '0')
+        if n > limit { return none }
+    }
+    some(n)
+}
+
+pub fn plus(a: money, b: money) -> money needs {}
+    requires abs(a.cents) <= 1 << 61 and abs(b.cents) <= 1 << 61
+    ensures result.cents == a.cents + b.cents
+{
+    money(cents: a.cents + b.cents)
+}
+
+impl show for money {
+    fn show(m: money, out: mut string) needs { alloc } {
+        if m.cents < 0 { append(mut out, "-") }
+        let cents = u64(abs(m.cents))
+        append(mut out, "{cents / 100}.{cents / 10 % 10}{cents % 10}")
+    }
+}
+
+test "an amount is written with both its digits" {
+    assert "{money(cents: 5)} {money(cents: -1250)} {nothing}" == "0.05 -12.50 0.00"
+}

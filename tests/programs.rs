@@ -687,6 +687,8 @@ fn options_report_what_they_should() {
 
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
 
+const JOURNAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/journal.txt");
+
 const SIZES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sizes.txt");
 
 const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
@@ -705,6 +707,9 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),
     ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", 0),
     ("tests/tasks/sorted", &[], "5 true\n399 true\n400 true\n3001 true\n", 0),
+    ("examples/ledger/ledger", &[JOURNAL], "work      2100.00\nfood       -19.55\nbooks      -30.10\n          2050.35\n", 0),
+    ("examples/ledger/ledger", &[JOURNAL, "food"], "2026-03-02      -12.50  lunch with Sam\n2026-03-04       -7.05\n                -19.55\n", 0),
+    ("examples/ledger/ledger", &[HELLO], "", 1),
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
     ("examples/calc", &["2 + 3 * (4 - 1)"], "11\n", 0),
     ("examples/calc", &["-(8 / 2) - -1"], "-3\n", 0),

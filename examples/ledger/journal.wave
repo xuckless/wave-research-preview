@@ -1,0 +1,70 @@
+// The lines of a journal.
+import money
+
+pub type entry = struct { pub day: string, pub account: string, pub amount: money, pub note: string }
+
+// Each with the number of its line.
+pub type journal_err = enum { no_day(i64), no_account(i64), no_amount(i64) } derives eq
+
+impl show for journal_err {
+    fn show(e: journal_err, out: mut string) needs { alloc } {
+        match e {
+            no_day(at) => append(mut out, "{at}: a line begins with a day, such as 2026-03-01"),
+            no_account(at) => append(mut out, "{at}: after the day comes the name of an account"),
+            no_amount(at) => append(mut out, "{at}: after the account comes an amount, such as -12.50"),
+        }
+    }
+}
+
+// Every line that is not empty.
+pub fn read(src: str) -> vec[entry] fails journal_err needs { alloc } {
+    var out = vec.new[entry]()
+    var at = 0
+    for line in lines(src) {
+        at += 1
+        if len(trim(line)) > 0 { push(mut out, try read_line(line, at)) }
+    }
+    out
+}
+
+fn read_line(line: str, at: i64) -> entry fails journal_err needs { alloc } {
+    let parts = collect(words(line))
+    if not is_day(parts[0]) { fail no_day(at) }
+    if len(parts) < 2 { fail no_account(at) }
+    let amount = if len(parts) > 2 { money.parse(parts[2]) } else { none }
+    match amount {
+        some(m) => {
+            var note = ""
+            for word in parts[3..len(parts)] {
+                if len(note) > 0 { append(mut note, " ") }
+                append(mut note, word)
+            }
+            entry(day: copy parts[0], account: copy parts[1], amount: copy m, note: move note)
+        },
+        none => fail no_amount(at),
+    }
+}
+
+fn is_day(s: str) -> bool needs {}
+    example is_day("2026-03-01")
+    example not is_day("2026-3-1")
+    example not is_day("20260-3-01")
+{
+    if len(s) != 10 { return false }
+    for i in 0..10 {
+        let dash = i == 4 or i == 7
+        if dash != (s[i] == '-') or not dash and (s[i] < '0' or s[i] > '9') { return false }
+    }
+    true
+}
+
+fn failure(src: str) -> string needs { alloc } {
+    _ = read(src) catch e { return "{e}" }
+    "none"
+}
+
+test "a line that is not understood is named" {
+    assert starts_with(failure("2026-03-01 food 1\nfood 1"), "2: a line begins")
+    assert starts_with(failure("2026-03-01"), "1: after the day")
+    assert starts_with(failure("\n2026-03-01 food much"), "2: after the account")
+}
