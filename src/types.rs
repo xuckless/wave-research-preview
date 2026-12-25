@@ -503,23 +503,44 @@ impl World {
     }
 
     fn holds_inline(&self, name: &str, target: &str, seen: &mut Vec<String>) -> bool {
-        const INLINE: &[&str] = &["option", "result", "array"];
-        let mut todo = self.parts(name);
-        while let Some(ty) = todo.pop() {
-            let Ty::Named(n, args) = ty else { continue };
-            if n == target {
-                return true;
-            }
-            if INLINE.contains(&n.as_str()) {
-                todo.extend(args);
-            } else if self.types.contains_key(&n) && !seen.contains(&n) {
+        let inside = self.held(name, &|n| ["option", "result", "array"].contains(&n), &mut Vec::new());
+        inside.iter().any(|ty| {
+            let Ty::Named(n, _) = ty else { return false };
+            n == target || self.types.contains_key(n) && !seen.contains(n) && {
                 seen.push(n.clone());
-                if self.holds_inline(&n, target, seen) {
-                    return true;
-                }
+                self.holds_inline(n, target, seen)
             }
+        })
+    }
+
+    /// The types of all that a value of the type `name` has inside, not looking into other types of the file. A type of the
+    /// library has its type arguments inside if it `holds` them, and one of the file those that its own parts use. `open`
+    /// are the types and parameters being asked about.
+    pub fn held(&self, name: &str, holds: &dyn Fn(&str) -> bool, open: &mut Vec<(String, String)>) -> Vec<Ty> {
+        let (mut out, mut todo) = (Vec::new(), self.parts(name));
+        while let Some(ty) = todo.pop() {
+            match &ty {
+                Ty::Named(n, args) => todo.extend(args.iter().enumerate().filter(|(i, _)| match self.types.get(n) {
+                    Some(t) => self.keeps((n.clone(), t.generics[*i].name.text.clone()), holds, open),
+                    None => holds(n),
+                }).map(|a| a.1.clone())),
+                Ty::Fn(f) if holds("fn") => todo.extend(f.params.iter().map(|p| &p.1).chain([&f.ret]).chain(&f.fails).cloned()),
+                Ty::Fn(_) | Ty::Param(_) | Ty::Int(_) | Ty::Never => {}
+            }
+            out.push(ty);
         }
-        false
+        out
+    }
+
+    /// Whether a value of this type has something inside whose type is this parameter.
+    fn keeps(&self, param: (String, String), holds: &dyn Fn(&str) -> bool, open: &mut Vec<(String, String)>) -> bool {
+        if open.contains(&param) {
+            return false;
+        }
+        open.push(param.clone());
+        let inside = self.held(&param.0, holds, open);
+        open.pop();
+        inside.contains(&Ty::Param(param.1))
     }
 
     /// The class inside a generic body, where a parameter with the bound `any` may turn out linear.

@@ -1,0 +1,14 @@
+// Types that lead back to themselves through a type argument, and have a size.
+import term
+
+type tag[t] = copy enum { on, off } derives show
+type wrap[t] = struct { v: t } derives show
+
+// A `tag` has nothing of its argument inside, and a `vec` holds its elements elsewhere.
+type part = struct { n: i64, t: tag[part], more: wrap[vec[part]] } derives show
+
+fn main() needs { io.term, alloc } {
+    var p = part(n: 1, t: on, more: wrap(v: vec.new()))
+    push(mut p.more.v, part(n: 2, t: off, more: wrap(v: vec.new())))
+    term.print("{p}")
+}

@@ -1602,6 +1602,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | An `impl` with `needs { f }`, or without `fails f`, for a method that says `needs { await f }` or `fails f` | `f` paused or failed where no `await` or `try` stood. The interpreter or the compiler stopped, or Clang refused the C | `E0503`, `E0122` |
 | `needs { s.draw }` or `fails s.draw`, where no interface of `s` has a `draw` | It counted as nothing, so a clause promised what does not exist | `E0101` |
 | A function type that is kept and does not say what it `needs`, such as a field `run: fnptr(i64)` | Nothing could call it, and the error came only at the call | `E0501` |
+| `type a = struct { w: option[wrap[a]] }`, where a `wrap[t]` holds a `t` | The type has no size, and `wave build` did not end | `E0104` |
 
 ### What each version holds
 
