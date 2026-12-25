@@ -11,7 +11,7 @@ KEYWORDS = set("""import pub type const interface impl for test struct enum copy
 invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
 return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
 catch and or not true false fnptr""".split())
-TOK = re.compile(r"""(?P<ws>[ \t]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<raw>r\#*")|(?P<name>[A-Za-z_]\w*)
+TOK = re.compile(r"""(?P<ws>[ \t\r]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<raw>r\#*")|(?P<name>[^\W\d]\w*)
 |(?P<str>")|(?P<chr>'(?:\\u\{[^}\n]*\}|\\.|[^'\\\n])')
 |(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
 ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "<<=", ">>="}
@@ -63,6 +63,14 @@ def value_end(src, i, line):
     raise SyntaxErr(f"line {line}: `{{` in a string is never closed")
 
 
+def number(s):
+    """Whether it has digits, and fits in the 128 bits that clauses are worked out in."""
+    base = {"0x": 16, "0b": 2}.get(s[:2], 10)
+    digits = s.replace("_", "")[2 * (base != 10):]
+    if base == 10 and re.search("[.eE]", s): return True
+    return len(digits) < 130 and digits != "" and int(digits, base) < 2 ** 127
+
+
 def lex(src, base=1):
     toks, line, i, depth = [], base, 0, []
     while i < len(src):
@@ -73,6 +81,7 @@ def lex(src, base=1):
         if kind == "raw": i = raw_end(src, m.start(), line); s = src[m.start():i]
         if kind == "ws": continue
         if kind == "chr" and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
+        if kind == "num" and not number(s): raise SyntaxErr(f"line {line}: no number is written like this, or is so large: {s[:40]}")
         if kind == "nl":
             line += 1
             if not (depth and depth[-1] in "([") and toks and toks[-1][0] != "nl": toks.append(("nl", "\n", line - 1))
