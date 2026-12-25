@@ -546,7 +546,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/jq", &[".[", PEOPLE], "", 3),
     ("examples/jq", &[".", "/does/not/exist"], "", 2),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
-    ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n", 0),
+    ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[p, second]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
 ];
 
@@ -721,7 +721,7 @@ fn text_is_made_only_where_it_must_be() {
     assert!(ok, "{text}");
     let c = std::fs::read_to_string(&out).unwrap();
     let source = std::fs::read_to_string(wave("tests/run/text_in_place")).unwrap();
-    let names = source.split("\nfn ").skip(1).filter(|f| f.split("\n\n").next().unwrap().contains("append(mut ")).map(|f| f.split('(').next().unwrap());
+    let names = source.split("\nfn ").skip(1).filter(|f| ["append(mut ", "term.print("].iter().any(|call| f.split("\n\n").next().unwrap().contains(call))).map(|f| f.split('(').next().unwrap()).filter(|name| *name != "main");
     let wrong = names.filter(|name| {
         let body = c.split(&format!(" {name}$")).find(|part| part.lines().next().unwrap().ends_with(") {")).unwrap_or_else(|| panic!("no C for `{name}`"));
         body.split("\n}\n").next().unwrap().contains(" kept$") != name.starts_with("made_")

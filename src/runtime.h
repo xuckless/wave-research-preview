@@ -914,6 +914,18 @@ static void term_print(str s) {
   fputc('\n', stdout);
 #endif
 }
+/// A line is put together here from its pieces, with nothing else running from the first to the last, so that it takes no
+/// memory of its own. The room is kept for the next line, unless this one was long.
+static string wave_printed = {wave_nowhere, 0, 0};
+enum { LONG_LINE = 1 << 16 };
+static void term_print_line(void) {
+#ifndef WAVE_TESTS
+  string_add(&wave_printed, "\n", 1);
+  fwrite(wave_printed.data, 1, (size_t)wave_printed.len, stdout);
+#endif
+  wave_printed.len = 0;
+  if (wave_printed.cap > LONG_LINE) string_drop(&wave_printed), wave_printed = string_empty;
+}
 static void term_print_error(str s) {
 #ifndef WAVE_TESTS
   fflush(stdout);
@@ -1259,6 +1271,7 @@ static int wave_main(const char *file, int count, char **args, int (*run)(int, c
   wave_start.count = count, wave_start.args = args, wave_start.run = run;
   if (pthread_create(&thread, &how, wave_thread, 0) || pthread_join(thread, 0)) wave_trap(0, "the program could not start");
   wave_forget_files();
+  string_drop(&wave_printed);
   fflush(stdout);
 #ifdef WAVE_CHECKED
   if (wave_live) return fprintf(stderr, "%s: %lld allocations were never freed\n", wave_file, (long long)wave_live), LEAKED;
@@ -1278,6 +1291,7 @@ static int wave_try(const wave_case *cases, int count) {
     if (!child) {
       bool held = cases[i].run(1);
       wave_forget_files();
+      string_drop(&wave_printed);
       if (wave_live) fprintf(stderr, "%lld allocations were never freed\n", (long long)wave_live);
       _Exit(wave_live ? LEAKED : held ? 0 : 1);
     }

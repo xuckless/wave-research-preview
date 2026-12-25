@@ -1,4 +1,4 @@
-"""Programs that add texts to texts, whose pieces fail, leave, wait, stop, look at the text itself and change each other:
+"""Programs that add texts to texts and print them, whose pieces fail, leave, wait, stop, look at the text itself and change each other:
 the compiler writes such a piece straight into its place where nobody can tell (src/emit/text.rs). Everything there is to
 see is printed after each step, and by what runs when a function is left.
 """
@@ -128,6 +128,8 @@ class Program:
 {pad}}}\n{cut}\n{show}"""
         if k == 4:
             return f"{pad}{r.choice(['s', 'a', 'r.name'])} = {self.joined()}\n{cut}\n{show}"
+        if k == 6:
+            return f"{pad}term.print({self.joined()})\n{cut}\n{show}"
         if k == 5:
             return f"{pad}let y{pad.count(' ')}{r.randrange(10**6)} = {{\n{pad}    let c = \"c{{s}}\"\n{pad}    {self.add('a')}\n{pad}    append(mut s, \"{{c}}{{eaten(move c)}}\")\n{pad}    1\n{pad}}}\n{cut}\n{show}"
         return f"{pad}{self.add(self.text_in(True) if r.random() < .5 else 's')}\n{cut}\n{show}"

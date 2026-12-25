@@ -1466,8 +1466,8 @@ impl<'a> Emit<'a> {
         if let ExKind::Nursery { .. } = e.kind {
             return self.nursery(e);
         }
-        if let Some((to, parts)) = self.adds_text(e) {
-            self.add_text(to, parts);
+        if let Some((goes, parts)) = self.text_goes(e) {
+            self.write_text(goes, parts);
             return Done { got: Got { c: "0".into(), ty: unit(), form: Form::Value }, failed: None, ends: true };
         }
         self.call_with(e, false, |_, _| Given::Plain(String::new()))

@@ -1,4 +1,4 @@
-// `append(mut s, "…{x}…")` writes its pieces into `s` where nothing can tell. A function called `made_…` needs a text of its
+// `append(mut s, "…{x}…")` writes its pieces into `s`, and `term.print("…{x}…")` into a line, where nothing can tell. A function called `made_…` needs a text of its
 // own for that, and no other function here may make one; tests/programs.rs looks at the C.
 import term
 
@@ -76,6 +76,17 @@ fn made_then_moved(s: mut string) needs { alloc } {
     append(mut s, "{a}{eaten(move a)}")
 }
 
+fn made_then_captured(s: mut string) needs { alloc } {
+    let a = "abcdefghijklmnopqrstuvwxyz{len(s)}"
+    append(mut s, "{a}{once(fn[move a]() { len(a) })}")
+}
+fn once(f: move fn() -> i64) -> i64 needs { f } { f() }
+
+fn made_then_opened(s: mut string) needs { alloc } {
+    var a = some("abcdefghijklmnopqrstuvwxyz{len(s)}")
+    append(mut s, "{a}{match move a { some(x) => eaten(move x), none => 0 }}")
+}
+
 fn made_then_moved_on(s: mut string) needs { alloc } {
     var p = point(x: 1, at: [1, 2, 3])
     append(mut s, "{p}{moved(mut p)}{p}")
@@ -85,6 +96,30 @@ fn made_then_moved_on(s: mut string) needs { alloc } {
 fn after_the_pieces(s: mut vec[string]) needs { alloc } {
     var i = 0
     append(mut s[i], "{bump(mut i)}{i}{change(mut s[0])}")
+}
+
+// ---- printed
+
+fn said(n: i64) -> i64 needs { alloc, io.term } {
+    term.print("  said {n}{if n > 0 { said(n - 1) } else { 0 }}")
+    n
+}
+
+fn printed(p: page, n: i64) fails wrong needs { alloc, io.term } {
+    term.print("{p.title}{p.lines}{said(2)}{p.body}{said(0)}{try checked(n)}")
+    term.print("{n}")
+}
+
+fn made_then_printed(k: i64) needs { alloc, io.term } {
+    var a = "a{k}"
+    term.print("{a}{change(mut a)}{a}")
+}
+
+fn printed_long(a: str, n: i64) needs { alloc, io.term } {
+    var s = ""
+    for i in 0..n { append(mut s, "{a}{i}") }
+    term.print("{len(s)}{s[0..3]}{if n > 0 { s } else { "" }}" )
+    term.print("short{n}")
 }
 
 // ---- pieces that leave halfway
@@ -163,6 +198,10 @@ test "pieces that look at the text or change each other" {
     made_then_moved(mut s)
     assert s == "abcdefghijklmnopqrstuvwxyz027"
     s = ""
+    made_then_captured(mut s)
+    made_then_opened(mut s)
+    assert s == "abcdefghijklmnopqrstuvwxyz027some(abcdefghijklmnopqrstuvwxyz29)28"
+    s = ""
     made_then_moved_on(mut s)
     assert s == "point(x: 1, at: [1, 2, 3])2point(x: 1, at: [2, 2, 3])"
     var p = page_of("a")
@@ -174,6 +213,12 @@ test "the place comes after the pieces" {
     var v = collect(split("a,b", ","))
     after_the_pieces(mut v)
     assert v == collect(split("a!112,b", ",")) or v == collect(split("a!,b112", ","))
+}
+
+test "printed" {
+    printed(page_of("p"), 1) catch e { assert e == odd(1) }
+    made_then_printed(7)
+    printed_long("a piece that makes the line a long one", 3000)
 }
 
 test "pieces that leave" {
@@ -192,4 +237,7 @@ test "pieces that leave" {
 
 fn main() needs { alloc, io.term } {
     for n in [3, 2, 4, 8] { term.print(log_of(n)) }
+    for n in 1..3 { printed(page_of("p"), n) catch e { term.print("{e}{n}") } }
+    made_then_printed(7)
+    printed_long("", 3)
 }

@@ -1,9 +1,11 @@
 //! Text that is written where it is wanted: `append(mut s, "…{x}…")` puts its pieces into `s`, and makes no text of its own.
+//! `term.print("…{x}…")` puts them into the one line that the runtime keeps.
 //!
 //! First every value between the braces is worked out, left to right, then the place `s` is looked at, and only then is
-//! anything written. So what fails, leaves, waits or traps in a piece does so while `s` is as it was. That the values are
-//! shown later than they would be for a text of their own cannot be seen: `show` is always derived, and does nothing but
-//! write. It is another matter what a value that is only lent looks like by then, so such a text is made first
+//! anything written. So what fails, leaves, waits or traps in a piece does so while `s` is as it was, and nobody else
+//! prints while the line is put together. That the values are shown later than they would be for a text of their own
+//! cannot be seen: `show` is always derived, and does nothing but write. It is another matter what a value that is only
+//! lent looks like by then, so such a text is made first
 //!
 //! - when a piece may lie in `s`: `append(mut s, "{s}{s}")` is allowed, since the text is an operand and `s` is not yet held
 //! - when a later piece may change or take what an earlier one refers to: `"{x}{pop(mut x)}"`.
@@ -49,32 +51,54 @@ fn changes(e: &Ex) -> bool {
     found
 }
 
+/// Where a text goes.
+pub(super) enum Goes<'a> {
+    Into(&'a Ex),
+    Printed,
+}
+
 impl<'a> Emit<'a> {
-    /// The place and the pieces, when `e` adds a text to a place that can be written there.
-    pub(super) fn adds_text(&self, e: &'a Ex) -> Option<(&'a Ex, &'a [Ex])> {
+    /// Where the text that `e` makes goes, and its pieces, when they can be written there.
+    pub(super) fn text_goes(&self, e: &'a Ex) -> Option<(Goes<'a>, &'a [Ex])> {
         let ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } = &e.kind else { return None };
-        let ([(Mode::Mut, to), (Mode::Read, Ex { kind: ExKind::Join(parts), .. })], "string", "append") = (&args[..], module.as_str(), name.as_str()) else { return None };
-        let target = root(to)?;
+        let (goes, text) = match (module.as_str(), name.as_str(), &args[..]) {
+            ("string", "append", [(_, to), (_, text)]) => (Goes::Into(to), text),
+            ("term", "print", [(_, text)]) => (Goes::Printed, text),
+            _ => return None,
+        };
+        let ExKind::Join(parts) = &text.kind else { return None };
+        let target = match goes {
+            Goes::Into(to) => Some(root(to)?),
+            Goes::Printed => None,
+        };
         let lent = |p: &Ex| {
             let ty = self.real(&p.ty);
             self.is_view(&ty) || self.by_pointer(&ty, false)
         };
         let safe = |(i, p): (usize, &Ex)| {
             let known = names(p);
-            !known.contains(&target) && !parts[i + 1..].iter().any(|q| changes(q) && !known.is_disjoint(&names(q)))
+            target.is_none_or(|t| !known.contains(&t)) && !parts[i + 1..].iter().any(|q| changes(q) && !known.is_disjoint(&names(q)))
         };
-        parts.iter().enumerate().filter(|(_, p)| !matches!(p.kind, ExKind::Str(_)) && lent(p)).all(safe).then_some((to, parts))
+        parts.iter().enumerate().filter(|(_, p)| !matches!(p.kind, ExKind::Str(_)) && lent(p)).all(safe).then_some((goes, parts))
     }
 
-    pub(super) fn add_text(&mut self, to: &'a Ex, parts: &'a [Ex]) {
+    pub(super) fn write_text(&mut self, goes: Goes<'a>, parts: &'a [Ex]) {
         let mut keys = vec![];
-        self.keys(to, true, &mut keys);
-        let values: Vec<Option<String>> = parts.iter().map(|p| self.piece(p)).collect();
-        let (place, ty) = self.resolve(to, &mut keys.into_iter());
-        let out = self.temp(&ty, How::Lend(true), &format!("&{place}"));
-        for (p, v) in parts.iter().zip(values) {
-            self.write_piece(&format!("(*{out})"), p, v);
+        if let Goes::Into(to) = goes {
+            self.keys(to, true, &mut keys);
         }
+        let values: Vec<Option<String>> = parts.iter().map(|p| self.piece(p)).collect();
+        let (out, last) = match goes {
+            Goes::Into(to) => {
+                let (place, ty) = self.resolve(to, &mut keys.into_iter());
+                (format!("(*{})", self.temp(&ty, How::Lend(true), &format!("&{place}"))), "")
+            }
+            Goes::Printed => ("wave_printed".into(), "term_print_line();"),
+        };
+        for (p, v) in parts.iter().zip(values) {
+            self.write_piece(&out, p, v);
+        }
+        self.line(last.into());
     }
 
     /// The value of a piece between braces.
