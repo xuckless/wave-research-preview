@@ -222,6 +222,19 @@ pub struct Sig {
     pub needs: Vec<String>,
 }
 
+impl Sig {
+    /// Whether `need` stands for what something does that this is given: a function `f`, or the method `t.get` of a type.
+    pub fn given(&self, need: &str) -> bool {
+        let first = passed(need).split('.').next().unwrap();
+        self.params.iter().any(|p| p.0 == first) || self.generics.iter().any(|g| g.name.text == first)
+    }
+
+    /// The effects this needs whatever it is given.
+    pub fn own_needs(&self) -> impl Iterator<Item = &String> {
+        self.needs.iter().filter(|n| !self.given(n))
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     pub types: HashMap<String, TypeInfo>,

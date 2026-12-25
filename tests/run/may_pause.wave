@@ -18,3 +18,15 @@ test "the mark follows what is passed" {
     await loud(fn(_x: i64) { await fs.close(await fs.open("a") catch e { return }) })
     assert n == 7
 }
+
+fn add_to[p: part](x: p, sum: mut i64) needs {} { each(x, fn[mut sum](n: i64) { sum += n }) }
+fn reopened[p: part](x: p) needs { suspend, io.fs.read } {
+    await each(x, fn(_x: i64) { await fs.close(await fs.open("a") catch e { return }) })
+}
+
+test "what a method is given counts by itself" {
+    var sum = 0
+    add_to(5, mut sum)
+    await reopened(5)
+    assert sum == 5
+}

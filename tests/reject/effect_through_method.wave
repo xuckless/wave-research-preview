@@ -1,0 +1,5 @@
+// E0502 what the method is given prints, whatever `s` is
+import term
+interface shape { fn draw(x: self, f: fn(i64)) needs { f } }
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn silent[s: shape](x: s) needs { s.draw } { draw(x, loud) }

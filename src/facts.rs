@@ -264,7 +264,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                             Some(f) => found.push((f, bind_args(&f.sig.generics, &types))),
                             None => {
                                 let shown = format!("{module}.{name}");
-                                s.uses.extend(own_needs(sig).map(|n| (n.clone(), Some(shown.clone()))));
+                                s.uses.extend(sig.own_needs().map(|n| (n.clone(), Some(shown.clone()))));
                             }
                         },
                         Callee::Method(interface, name, sig) => match types.last() {
@@ -276,7 +276,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                                 s.unknown.push(format!("`{own}.{name}`"));
                             }
                             _ => {
-                                s.uses.extend(own_needs(sig).map(|n| (n.clone(), Some(format!("{interface}.{name}")))));
+                                s.uses.extend(sig.own_needs().map(|n| (n.clone(), Some(format!("{interface}.{name}")))));
                                 s.unknown.push(format!("`{name}` of a `dyn[{interface}]`"));
                             }
                         },
@@ -325,11 +325,6 @@ fn returns_to(steps: &[Step], f: &Func) -> bool {
 
 fn function<'a>(p: &'a Program, module: &str, name: &str) -> Option<&'a Func> {
     p.fns.iter().find(|f| f.module == module && f.name == name)
-}
-
-/// The effects a signature needs whatever it is given.
-fn own_needs(sig: &Sig) -> impl Iterator<Item = &String> {
-    sig.needs.iter().filter(|n| !sig.params.iter().any(|p| p.0 == passed(n)))
 }
 
 /// What a release build checks around the body of `f`: its plain clauses, and the invariants of what it hands back. Each

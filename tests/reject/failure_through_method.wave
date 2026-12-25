@@ -1,0 +1,5 @@
+// E0122 what the method is given fails, whatever `s` is
+type bad = enum { bad }
+interface shape { fn draw(x: self, f: fn(i64)) fails f needs { f } }
+fn no(x: i64) fails bad needs {} { if x > 0 { fail bad } }
+fn silent[s: shape](x: s) fails s.draw needs { s.draw } { try draw(x, no) }

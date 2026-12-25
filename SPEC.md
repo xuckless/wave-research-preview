@@ -375,7 +375,7 @@ What is already open is a permission in itself. Whoever is given a `file`, a `te
 
 - Every named function writes `needs { … }`, public or private, even when empty. A private clause is where a new effect shows up when the public callers already hold it.
 - A body's effects must be a subset of its declaration.
-- A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing.
+- A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing. `s.get` stands for what the method does by itself. A function that it is given counts where it is given, whatever `s` is.
 - What is passed in may not pause, unless the function says `needs { await f }`. It then calls `await f(x)`, and its own callers write `await` only when what they pass can pause. `fails f` does the same for failure and `try`.
 - A method is named as its interface declares it: `needs { await s.get }` if `get` may pause, `needs { s.get }` if not.
 - Interface methods carry effect sets. An implementation may declare less, never more.
@@ -1458,6 +1458,7 @@ Each of these was accepted and is refused now.
 | A variable that holds a function, lent as `mut` to a parameter whose type allows more | The callee put a function there that does more than the variable's type says | `E0110` |
 | A function that does more than its type says, given back by `return`, chosen by `if` or `match`, or named by a `let` with a type | The same | `E0503`, `E0122` |
 | A function in a `box`, handed on to a parameter whose type says less | The same | `E0503`, `E0122` |
+| A function given to a method of a type parameter, `draw(x, f)`, in a function that says `needs { s.draw }` or `fails s.draw` | The name of the method hid what `f` does | `E0502`, `E0122` |
 
 ### What each version holds
 

@@ -850,7 +850,7 @@ impl<'a> Emit<'a> {
             Ty::Named(n, of) if n == "dyn" => self.w.interfaces[&of[0].to_string()].iter().find(|s| s.name == method),
             _ => self.w.impls.iter().filter(|i| ty.is(&i.1)).find_map(|(i, t)| self.w.fns.get(&(impl_module(i, t), method.to_string()))),
         };
-        found.is_some_and(|s| s.needs.iter().any(|n| pauses(n)))
+        found.is_some_and(|s| s.own_needs().any(|n| pauses(n)))
     }
 
     fn enter(&mut self, map: HashMap<String, Ty>, locals: &'a [Local], param_types: Vec<Ty>) {

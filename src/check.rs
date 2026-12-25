@@ -2169,19 +2169,26 @@ impl Cx<'_> {
             }
         }
         let mut fails: Vec<Ty> = sig.fails.iter().map(|f| f.with(&fresh).with(&solved)).collect();
-        let mut needs = Vec::new();
+        let mut needs: Vec<String> = sig.own_needs().cloned().collect();
+        // Through a type parameter, `s.area` stands for whatever the real type does. What this call hands over does what
+        // it does wherever it goes, so that is counted below.
+        if let (Make::Method(_), Some(Ty::Param(p))) = (&make, solved.get("$self")) {
+            let like = Ty::Param(format!("{p}.{name}"));
+            if !fails.is_empty() && self.fails_like.contains(&like) {
+                fails = vec![like];
+            }
+            if !needs.iter().all(|n| self.frames[0].needs.iter().any(|have| covers(have, n))) {
+                needs = vec![self.as_declared(p, name)];
+            }
+        }
         // A function that needs no `alloc` starts no task, nor does anything it calls.
         let mut shares = sig.needs.iter().any(|n| n == "alloc");
-        for n in &sig.needs {
+        for n in sig.needs.iter().filter(|n| sig.given(n)) {
             let like = passed(n);
-            if sig.params.iter().any(|p| p.0 == like.split('.').next().unwrap()) || like.split_once('.').is_some_and(|(g, _)| sig.generics.iter().any(|x| x.name.text == g)) {
-                // One that may not pause here is reported where it is passed.
-                let does = self.borrowed(sig, like, &done, &solved).1;
-                shares |= like.contains('.') && does.iter().any(|x| x == "alloc" || passed(x).ends_with(&like[like.find('.').unwrap()..]));
-                needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || !pauses(x)));
-            } else {
-                needs.push(n.clone());
-            }
+            // One that may not pause here is reported where it is passed.
+            let does = self.borrowed(sig, like, &done, &solved).1;
+            shares |= like.contains('.') && does.iter().any(|x| x == "alloc" || passed(x).ends_with(&like[like.find('.').unwrap()..]));
+            needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || !pauses(x)));
         }
         for n in &sig.fails_like {
             for f in self.borrowed(sig, n, &done, &solved).0 {
@@ -2201,17 +2208,6 @@ impl Cx<'_> {
             }
             (true, Wait::Boxed) => self.need("alloc", at, "`await box`"),
             (true, Wait::Inside) | (false, Wait::No) => {}
-        }
-        // Through a type parameter, `s.area` stands for whatever the real type does.
-        if let (Make::Method(_), Some(Ty::Param(p))) = (&make, solved.get("$self")) {
-            let like = format!("{p}.{name}");
-            let f = &self.frames[0];
-            if !fails.is_empty() && self.fails_like.contains(&Ty::Param(like.clone())) {
-                fails = vec![Ty::Param(like.clone())];
-            }
-            if !needs.iter().all(|n| f.needs.iter().any(|have| covers(have, n))) {
-                needs = vec![if needs.iter().any(|n| pauses(n)) { format!("{WAITS}{like}") } else { like }];
-            }
         }
         for n in &needs {
             self.need(n, at, &if n == name { format!("calling `{name}`") } else { format!("`{name}`") });
@@ -2301,7 +2297,7 @@ impl Cx<'_> {
     /// What a method of a type parameter may do: whether it pauses is up to its interface, not to who calls it.
     fn as_declared(&self, param: &str, method: &str) -> String {
         let mut bounds = self.generics.iter().filter(|g| g.name.text == param).flat_map(|g| &g.bounds);
-        let waits = bounds.any(|b| self.w.interfaces.get(&b.text()).into_iter().flatten().any(|s| s.name == method && s.needs.iter().any(|n| pauses(n))));
+        let waits = bounds.any(|b| self.w.interfaces.get(&b.text()).into_iter().flatten().any(|s| s.name == method && s.own_needs().any(|n| pauses(n))));
         format!("{}{param}.{method}", if waits { WAITS } else { "" })
     }
 
@@ -2326,13 +2322,13 @@ impl Cx<'_> {
                 // What is inside is not known, so it counts as doing all that the interface allows.
                 Some(Ty::Named(t, of)) if t == "dyn" => {
                     let hit = self.w.interfaces.get(&of[0].to_string()).and_then(|sigs| sigs.iter().find(|s| s.name == method));
-                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.needs.clone()))
+                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.own_needs().cloned().collect()))
                 }
                 Some(Ty::Named(t, _)) => {
                     // Another interface of the same type may have a method of this name too.
                     let asked = |i: &str| sig.generics.iter().filter(|x| x.name.text == g).flat_map(|x| &x.bounds).any(|b| b.text() == i);
                     let hit = self.w.impls.iter().filter(|i| i.1 == *t && asked(&i.0)).find_map(|(i, _)| self.w.fns.get(&(impl_module(i, t), method.to_string())));
-                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.needs.clone()))
+                    hit.map_or((vec![], vec![]), |s| (s.fails.clone(), s.own_needs().cloned().collect()))
                 }
                 _ => (vec![], vec![]),
             };
