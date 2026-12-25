@@ -31,6 +31,14 @@
   Left out of both: channels, locks, `par for`, a nursery with a fixed number of slots, isolates, traps, contracts,
   loops, linear values and holds, and when a call that waits needs `alloc`. That a `defer` runs exactly once and that
   cleanup is shielded is in Cancel.lean.
+
+  Written in another way: every function has two parameters, and a closure or a function value has none.
+  Failures pass on by themselves, a missing `await` is no error, and a condition is not looked at.
+
+  `tools/core.py --tasks` has random programs judged by `accepted {}` and by `wave check`. The checker refuses more:
+  an `fnptr` where another is wanted that does less; a pattern for an error that cannot come, and a
+  `catch` where nothing can fail; what the rules on holds refuse; and any function that does something, for
+  a parameter that no clause names. Nothing is known that only the core refuses.
 -/
 namespace Tasks
 
@@ -276,13 +284,15 @@ def Ty.le : Ty → Ty → Bool
 
 def Fn.par (F : Fn) : Nat → Param
   | 0 => F.p | _ => F.q
-/-- How a clause names the `i`th parameter, if it does. -/
+/-- How `fails` names the `i`th parameter, if it does. -/
 def named (cl : List Item) (i : Nat) : List Item :=
   if cl.contains (.par i true) then [.par i true] else if cl.contains (.par i false) then [.par i false] else []
+/-- Whether a function given as the `i`th parameter may wait. If no clause names it, the body cannot call it, and it may do anything. -/
+def Fn.wait (F : Fn) (i : Nat) : Bool := F.needs.contains (.par i true) || !F.needs.contains (.par i false)
 /-- What the body of `F` knows of its `i`th parameter. -/
 def Fn.inside (F : Fn) (i : Nat) : Ty :=
   match (F.par i).ty with
-  | .fn r ns fs => .fn r (if (F.par i).open_ then named F.needs i else ns) (named F.fails i ++ fs)
+  | .fn r ns fs => .fn r (if (F.par i).open_ then [.par i (F.wait i)] else ns) (named F.fails i ++ fs)
   | t => t
 /-- A function that is used as a value: nothing in its clauses depends on who calls it. -/
 def Fn.plain (F : Fn) : Bool := F.p.ty == .int && F.q.ty == .int && F.needs.all (·.known) && F.fails.all (·.known)
@@ -300,7 +310,7 @@ def Fits (cl own : List Item) (i : Nat) (ns : List Item) : Prop :=
 def Fn.Takes (F : Fn) (i : Nat) (t : Ty) : Prop :=
   match (F.par i).ty, t with
   | .int, .int => True
-  | .fn r ns fs, .fn r' ns' fs' => r'.le r = true ∧ Fits (if (F.par i).open_ then F.needs else []) (if (F.par i).open_ then [] else ns) i ns' ∧ Fits F.fails fs i fs'
+  | .fn r ns fs, .fn r' ns' fs' => r'.le r = true ∧ (∀ n ∈ ns', if (F.par i).open_ then n.waits = true → F.wait i = true else n ∈ ns) ∧ Fits F.fails fs i fs'
   | _, _ => False
 /-- What a clause stands for, where the arguments do `g`. -/
 def Allowed (N : Item → Prop) (g : Nat → List Item) (cl : List Item) : Prop :=
@@ -565,11 +575,13 @@ theorem Fn.Takes.at {H : Fn} {i t} (h : H.Takes i t) (hk : (H.par i).ty.known = 
   case int => trivial
   case fn r ns fs r' ns' fs' =>
     simp only [e, Ty.known, Bool.and_eq_true, List.all_eq_true] at hk
-    refine ⟨?_, h.2.1.at (fun n hn => ?_) u, h.2.2.at hk.2 u⟩
+    refine ⟨?_, fun m hm => ?_, h.2.2.at hk.2 u⟩
     · have := Ty.at_le u h.1; rwa [Ty.at_known hk.1.1] at this
-    · split at hn
-      · cases hn
-      · exact hk.1.2 n hn
+    · obtain ⟨n, hn, rfl⟩ := List.mem_map.1 hm
+      have := h.2.1 n hn
+      split at this <;> rename_i o <;> simp only [o, ite_true, Bool.false_eq_true, ite_false]
+      · rwa [Item.at_waits]
+      · exact (n.at_known (hk.1.2 n this) u).symm ▸ this
 theorem Allowed.at {N N' : Item → Prop} {u : Nat} (h : ∀ n, N n → N' (n.at u)) {g g' : Nat → List Item} {cl} (hg : ∀ i, g' i = (g i).map (·.at u))
     (a : Allowed N g cl) : Allowed N' g' cl := by
   intro n hn
@@ -688,15 +700,10 @@ theorem marked {H : Fn} {G N F D R a s u i g} (h : H.Takes i s) (ha : Has P S T 
     simp only [Fn.inside, e, Ty.at, Ty.at_known hk.1.1]
     simp only [Ty.does] at hg
     refine .given hu hv (hg ▸ hc.value hv) hr ?_ ?_ <;> rw [hg] <;> intro n h
-    · rcases hn n h with k | ⟨w, k, l⟩
-      · split at k
-        · cases k
-        · rename_i o
-          exact .inl (by simp only [o]; exact List.mem_map.2 ⟨n, k, n.at_known (hk.1.2 n k) u⟩)
-      · split at k
-        · rename_i o
-          simp only [o, ite_true]; exact .inr (named_through k l)
-        · cases k
+    · have k := hn n h
+      split at k <;> rename_i o <;> simp only [o, ite_true, Bool.false_eq_true, ite_false]
+      · exact .inr ⟨H.wait i, List.mem_map.2 ⟨_, List.mem_singleton.2 rfl, rfl⟩, k⟩
+      · exact .inl (List.mem_map.2 ⟨n, k, n.at_known (hk.1.2 n k) u⟩)
     · rcases hf n h with k | ⟨w, k, l⟩
       · exact .inl (List.mem_map.2 ⟨n, List.mem_append_right _ k, n.at_known (hk.2 n k) u⟩)
       · obtain ⟨w, a, b⟩ := named_through (u := u) k l
@@ -1214,13 +1221,13 @@ def Did.and (a b : Did) : Did := ⟨a.ns ++ b.ns, a.fs ++ b.fs, a.js ++ b.js⟩
 def join (a b : Ty) : Option Ty := if a.le b then some b else if b.le a then some a else none
 /-- The type that is written, or else the one that was found. -/
 def as (o : Option Ty) (t : Ty) : Option Ty := match o with | none => some t | some u => if t.le u then some u else none
-def fits (r : Rules) (cl own : List Item) (i : Nat) (ns : List Item) : Bool :=
-  ns.all fun n => own.contains n || cl.contains (.par i true) || (cl.contains (.par i false) && (!r.waits || !n.waits))
+def fits (cl own : List Item) (i : Nat) (ns : List Item) : Bool :=
+  ns.all fun n => own.contains n || cl.contains (.par i true) || (cl.contains (.par i false) && !n.waits)
 def Fn.takes (r : Rules) (F : Fn) (i : Nat) (t : Ty) : Bool :=
   match (F.par i).ty, t with
   | .int, .int => true
-  | .fn q ns fs, .fn q' ns' fs' => q'.le q && (!r.hands ||
-      fits r (if (F.par i).open_ then F.needs else []) (if (F.par i).open_ then [] else ns) i ns') && fits r F.fails fs i fs'
+  | .fn q ns fs, .fn q' ns' fs' => q'.le q && fits F.fails fs i fs' &&
+      if (F.par i).open_ then !r.waits || ns'.all (fun n => !n.waits || F.wait i) else !r.hands || fewer ns' ns
   | _, _ => false
 /-- What a clause of the called function stands for here. -/
 def allow (g : Nat → List Item) (cl : List Item) : List Item :=
@@ -1324,10 +1331,10 @@ theorem allowed_of {N : Item → Prop} {g cl} (h : cl.all (·.written) = true) (
   | one a => exact k _ (List.mem_flatMap.2 ⟨_, hn, by simp⟩)
   | par i w => exact fun m hm => k _ (List.mem_flatMap.2 ⟨_, hn, hm⟩)
   | use => simp [Item.written] at w
-theorem fits_ok {cl own i ns} (h : fits {} cl own i ns = true) : Fits cl own i ns := by
+theorem fits_ok {cl own i ns} (h : fits cl own i ns = true) : Fits cl own i ns := by
   intro n hn
   have := List.all_eq_true.1 h n hn
-  simp only [Bool.or_eq_true, Bool.and_eq_true, List.contains_iff_mem, Bool.not_true, Bool.false_or, Bool.not_eq_true'] at this
+  simp only [Bool.or_eq_true, Bool.and_eq_true, List.contains_iff_mem, Bool.not_eq_true'] at this
   rcases this with (h | h) | ⟨h, k⟩
   · exact .inl h
   · exact .inr ⟨true, h, fun _ => rfl⟩
@@ -1336,7 +1343,11 @@ theorem takes_ok {H : Fn} {i t} (h : H.takes {} i t = true) : H.Takes i t := by
   simp only [Fn.takes, Fn.Takes] at h ⊢
   cases e : (H.par i).ty <;> cases t <;> simp only [e, Bool.false_eq_true] at h ⊢
   simp only [Bool.and_eq_true, Bool.not_true, Bool.false_or] at h
-  exact ⟨h.1.1, fits_ok h.1.2, fits_ok h.2⟩
+  refine ⟨h.1.1, fun n hn => ?_, fits_ok h.1.2⟩
+  have k := h.2
+  split at k <;> rename_i o <;> simp only [o, ite_true, Bool.false_eq_true, ite_false]
+  · intro w; simpa [w] using List.all_eq_true.1 k n hn
+  · exact fewer_iff.1 k n hn
 theorem join_ok {a b c} (h : join a b = some c) : a.le c = true ∧ b.le c = true := by
   simp only [join] at h
   split at h

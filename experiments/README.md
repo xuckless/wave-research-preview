@@ -10,6 +10,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `proofs/Joined.lean` | Both together: nurseries, calls and returned references in every interleaving |
 | `proofs/Cancel.lean` | Linear values with tasks: cancelled at any moment, in every interleaving |
 | `proofs/Signs.lean` | `needs` and `fails`: no call does more than its signature says |
+| `proofs/Tasks.lean` | The same for nurseries: a function answers for the tasks it starts, in every interleaving |
 | `proofs/Blocks.lean` | One overflow check per block of a sum misses nothing |
 | `proofs/Hook.lean` | A callback that C keeps never touches freed or shared state |
 | `experiments/` | Benchmarks, two random-program checkers, the Go effect measurement and the Dafny runs; output in `experiments/out/` |

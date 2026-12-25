@@ -25,7 +25,7 @@
   number: that `io` covers `io.term` is left out. Type arguments are written, not inferred. Functions,
   interfaces and `impl`s are found by number, so the order of declarations plays no part.
 
-  Left out: contracts, traps, tasks, foreign calls, loops, `defer`, linear values and holds, `iter fn`
+  Left out: contracts, traps, tasks (see Tasks.lean), foreign calls, loops, `defer`, linear values and holds, `iter fn`
   and `access fn`, constants, the rule on frames that makes a call need `alloc`, a parameter that is
   named like an effect, `needs { s }`, and patterns that are not written with their enum. A function
   value that is looked at counts as one of any function type.
