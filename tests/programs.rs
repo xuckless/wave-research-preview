@@ -266,7 +266,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // What Clang can prove is not listed, and what stands in a type's invariant names the type.
     ("shop", &["facts", "shop.half"], &[r#""checks": [{"trap": "overflow", "text": "n / 2 + 1 + n", "nth": [1]}]"#]),
     ("shop", &["facts", "shop.share"], &[r#""traps": [{"trap": "contract", "path": ["shop.share"]}]"#, r#""checks": [{"trap": "contract", "text": "of > 0 and of < limit", "nth": [1]}]"#]),
-    ("shop", &["facts", "shop.sell"], &[r#"{"trap": "contract", "def": "shop.item", "text": "count >= 0", "nth": [1]}"#]),
+    ("shop", &["facts", "shop.restock"], &[r#"{"trap": "contract", "def": "shop.item", "text": "count >= 0", "nth": [1]}"#]),
     ("shop", &["facts", "shop.shuffle"], &[r#"{"trap": "index", "text": "swap(mut b, i, 0)", "nth": [1]}"#, r#"{"trap": "overlap", "text": "pair(mut b, i, 1)", "nth": [1]}"#]),
     ("shop", &["facts", "shop.steps"], &[r#"{"trap": "stack", "path": ["shop.steps"]}"#, r#""stack": {"why": "`steps` calls itself"}"#]),
     ("shop", &["facts", "shop.nested"], &[r#""stack": {"why": "copying, comparing"#]),

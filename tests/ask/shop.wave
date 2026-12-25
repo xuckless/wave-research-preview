@@ -133,6 +133,13 @@ pub fn sell(i: mut item) fails shop_err needs { alloc }
     i.count -= 1
 }
 
+pub fn restock(i: mut item, by: i64) needs {}
+    requires by > 0 and by < 1000
+    ensures i.count == old(i.count) + by
+{
+    i.count += by
+}
+
 fn sell_all(s: mut shop) fails shop_err needs { alloc } {
     for mut i in s.items { try sell(mut i) }
 }

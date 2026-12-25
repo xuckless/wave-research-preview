@@ -1078,8 +1078,9 @@ impl<'a> Emit<'a> {
 
     fn give(&mut self, v: &str) {
         self.take(v);
-        let (ret, out) = self.returned();
-        self.line(if self.bodies.last().unwrap().sig.err == Ty::Never { format!("{ret} = {v};") } else { format!("{ret} = ({out}){{.ok = {v}}};") });
+        let ret = self.returned().0;
+        // The failure stays unwritten: nothing reads it unless `failed` is set.
+        self.line(if self.bodies.last().unwrap().sig.err == Ty::Never { format!("{ret} = {v};") } else { format!("({ret}).ok = {v}; ({ret}).failed = false;") });
     }
 
     fn fail_with(&mut self, v: &str, from: &Ty) {
