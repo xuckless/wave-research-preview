@@ -268,7 +268,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                         }
                     }
                 }
-                ExKind::Box(_) | ExKind::Dyn(_) => alloc(),
+                ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Spawn { .. } => alloc(),
                 ExKind::Copy(e) if !w.copies_at_once(&e.ty) => alloc(),
                 ExKind::FnName(name) => found.extend(function(p, "", name).map(|f| (f, HashMap::new()))),
                 // Its calls are done by now, but it may hold functions.
