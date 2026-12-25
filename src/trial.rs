@@ -19,7 +19,8 @@ const FUZZED: usize = 5_000;
 
 pub fn vacuity(w: &World, p: &Program) -> Vec<Diag> {
     let promising = (0..p.fns.len()).filter(|i| pure(&p.fns[*i]) && p.fns[*i].clauses().next().is_some());
-    promising.flat_map(|i| try_clauses(w, p, i)).collect()
+    let mut broken = None;
+    promising.flat_map(|i| try_clauses(w, p, i, &mut broken)).collect()
 }
 
 /// Only what needs at most `alloc` gives the same answer for the same input.
@@ -104,20 +105,26 @@ fn literal(w: &World, ty: &Ty) -> bool {
 /// The clauses that come out false when function `i` runs on `inputs`. Each makes way for those after it.
 fn notice(w: &World, p: &mut Program, i: usize, inputs: &[Vec<Value>]) -> Vec<Span> {
     let mut out = Vec::new();
-    for args in inputs {
-        loop {
-            let ended = interp(w, p).trial(&p.fns[i], args, STEPS);
-            let Outcome::Trapped(t) = ended else { break };
-            let f = &mut p.fns[i];
-            let Some(at) = f.clauses().map(|c| c.at).find(|at| t.clause.is_some_and(|c| c.0 == *at)) else { break };
-            [&mut f.requires, &mut f.ensures, &mut f.audit_requires, &mut f.audit_ensures].into_iter().for_each(|cs| cs.retain(|c| c.at != at));
-            out.push(at);
-        }
+    let mut from = 0;
+    loop {
+        // One interpreter for all inputs up to the next clause that goes: it takes longer to set up than most of them run.
+        let mut cx = interp(w, p);
+        let broken = inputs.iter().enumerate().skip(from).find_map(|(n, args)| {
+            let Outcome::Trapped(t) = cx.trial(&p.fns[i], args, STEPS) else { return None };
+            let at = p.fns[i].clauses().map(|c| c.at).find(|at| t.clause.is_some_and(|c| c.0 == *at))?;
+            Some((n, at))
+        });
+        drop(cx);
+        let Some((n, at)) = broken else { return out };
+        let f = &mut p.fns[i];
+        [&mut f.requires, &mut f.ensures, &mut f.audit_requires, &mut f.audit_ensures].into_iter().for_each(|cs| cs.retain(|c| c.at != at));
+        out.push(at);
+        from = n;
     }
-    out
 }
 
-fn try_clauses(w: &World, p: &Program, i: usize) -> Vec<Diag> {
+/// `broken` is a copy of the program, made for the first function that needs one, and left as it was.
+fn try_clauses(w: &World, p: &Program, i: usize, broken: &mut Option<Program>) -> Vec<Diag> {
     let f = &p.fns[i];
     let (mut inputs, wrong) = tried(w, p, f, INPUTS, Rng(seed(f)));
     if let Some(d) = wrong {
@@ -125,15 +132,16 @@ fn try_clauses(w: &World, p: &Program, i: usize) -> Vec<Diag> {
     }
     inputs.truncate(PER_MUTANT);
     let mut open: Vec<Span> = f.all_ensures().map(|c| c.at).collect();
-    let mut broken = p.clone();
+    let broken = broken.get_or_insert_with(|| p.clone());
     for Mutant { func, .. } in mutants(w, f) {
         if open.is_empty() {
             break;
         }
         broken.fns[i] = func;
-        let found = notice(w, &mut broken, i, &inputs);
+        let found = notice(w, broken, i, &inputs);
         open.retain(|at| !found.contains(at));
     }
+    broken.fns[i] = f.clone();
     open.into_iter().map(|at| remark(f, "untested", at, "no small change to the body made this clause false".into())).collect()
 }
 
