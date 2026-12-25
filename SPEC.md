@@ -1389,10 +1389,12 @@ The aim is the C++ one: a feature you do not use costs nothing, and one you use 
 | `for` over an `iter fn` | The iterator's body is expanded into the loop | None when it does not recurse |
 | Views, modes, holds, effects | Exist only in the checker | None |
 | `box`, `vec`, `defer` | The calls you would write in C | None |
+| `append(mut s, "…{x}…")` and `term.print("…{x}…")` | The pieces are written into `s`, or into one line that the runtime keeps | None, but see below |
 | Bounds, overflow and stack checks | See Vector code | Small, and listed by `facts` |
 | `dyn`, tasks, isolates | At run time | Paid by the code that uses them |
 
 - **It is tested.** Each abstraction in the library has a hand-written C twin. A release fails if the library version is more than 5% slower than the twin with the same safety checks.
+- **A text that is only passed on is not made.** In `append(mut s, "…{x}…")` and `term.print("…{x}…")` every value between the braces is worked out first, left to right, then `s` is resolved, and only then is anything written. So a piece that fails, leaves, waits or traps does so while `s` is as it was. The one allocation left is for the room that `s`, or the line, has to grow by. A text of its own is still made when a value that is shown without a copy might look different by then: it comes from the variable that `s` is in, or a later piece may change it. Every other `"…{x}…"` is a `string` of its own.
 - **Clang chooses the instructions.** Branches, unrolling and registers are its job, guided by a recorded profile when there is one. The library contains no hand-placed branch hints unless a benchmark in the suite needs one.
 - **The library chooses the algorithms:** a pattern-aware sort, a map that probes groups of slots with vector instructions, branch-free binary search, and vector search over bytes.
 
@@ -1460,31 +1462,31 @@ What `wave build` makes, against the same algorithm in unchecked C with the same
 
 | Kernel | Before, alone | Wave / C | Alone |
 |---|---|---|---|
-| Sum of 1M `i64`, as a loop or `sum` | 1.02, 1.01 | 0.98, 1.01 | 0.98, 1.01 |
-| Dot product of 1M `f64`, as a loop | 1.00 | 1.01 | 1.00 |
-| Matrix product, 256 × 256 | 1.05 | 1.01 | 1.01 |
-| Prime sieve to 5M | 1.06 | 1.05 | 1.03 |
-| Heapsort, 300K | 1.22 | 1.19 | 1.21 |
+| Sum of 1M `i64`, as a loop or `sum` | 1.02, 1.01 | 1.01, 1.01 | 1.00, 1.01 |
+| Dot product of 1M `f64`, as a loop | 1.00 | 1.00 | 1.00 |
+| Matrix product, 256 × 256 | 1.05 | 1.02 | 1.02 |
+| Prime sieve to 5M | 1.06 | 1.08 | 1.06 |
+| Heapsort, 300K | 1.22 | 1.18 | 1.20 |
 | Merge sort of 1M `i64` | 1.01 | 1.01 | 1.01 |
-| N-body | 1.17 | 1.16 | 1.17 |
-| Integer map, 4M updates | 1.09 | 1.19 | 1.20 |
-| Counting 1M words in a map | 0.98 | 0.81 | 0.99 |
-| Build, walk and free trees of boxes | 1.37 | 1.25 | 1.27 |
-| The same trees in a `store` | 1.11 | 1.09 | 1.10 |
-| A text of 100K lines, `append(mut s, "row {i}…")` | 5.07 | 1.71 | 1.76 |
-| The same, one piece at a time | 5.47 | 2.72 | 2.82 |
+| N-body | 1.17 | 1.14 | 1.15 |
+| Integer map, 4M updates | 1.09 | 1.01 | 1.01 |
+| Counting 1M words in a map | 0.98 | 0.73 | 0.98 |
+| Build, walk and free trees of boxes | 1.37 | 1.23 | 1.24 |
+| The same trees in a `store` | 1.11 | 1.10 | 1.11 |
+| A text of 100K lines, `append(mut s, "row {i}…")` | 5.07 | 0.75 | 0.73 |
+| The same, one piece at a time | 5.47 | 0.75 | 0.74 |
 | A calculator: tokens, tree, value | 1.06 | 1.06 | 1.06 |
 
 Three rows compare vector code with vector code. C without it takes 5.6 times as long to add the arrays, 2.3 times to count and 3.3 times to sum.
 
 | Kernel, vector code | Before, alone | Wave / C | Alone |
 |---|---|---|---|
-| Add two `i32` arrays of 16K | 8.03 | 1.56 | 1.62 |
-| Count a byte in 1M, as a loop | 3.11 | 1.10 | 1.10 |
-| Count a byte in 1M, as `count` | 1.05 | 1.04 | 1.05 |
+| Add two `i32` arrays of 16K | 8.03 | 1.58 | 1.65 |
+| Count a byte in 1M, as a loop | 3.11 | 1.06 | 1.06 |
+| Count a byte in 1M, as `count` | 1.05 | 1.06 | 1.06 |
 
-- **What changed.** A simple loop over numbers runs without its checks first, one block at a time. Short pieces of text are copied without a call, digits are written in pairs, and a text whose size can be guessed grows once. Boxes in boxes are freed where they are found, up to sixteen deep. In a JSON query tool the work on texts and boxes saves 1 to 11%, by query, and `check` of that tool takes 0.34 s of processor time where it took 0.51, because the interpreter no longer copies a text to look at its bytes. Compiling it takes Clang 7% more instructions. An HTTP server takes 9.6 µs of processor time for a request, and the same in C 7.7. Before it was 9.7, which is no difference: nine tenths of it are spent in the system.
-- **Where Wave loses.** Every `"{x}"` that is only passed on is a text of its own, which is allocated and freed: that is most of what is left in the two text rows. The map does the same work as before, and its two numbers show how far such a ratio moves on a busy computer. Heapsort and N-body keep checks that no loop bound covers. A box of the tree takes 24 bytes and in C 16.
+- **What changed.** A simple loop over numbers runs without its checks first, one block at a time. Short pieces of text are copied without a call, digits are written in pairs, and a text whose size can be guessed grows once. The pieces of a text that is only appended or printed are written where they belong, which takes 46% off the processor time of a program that only prints lines. A search in a map no longer looks whether an entry is still there. Boxes in boxes are freed where they are found, up to sixteen deep. In a JSON query tool the work on texts and boxes saves 1 to 11%, by query, and `check` of that tool takes 0.34 s of processor time where it took 0.51, because the interpreter no longer copies a text to look at its bytes. Compiling it takes Clang 7% more instructions. An HTTP server takes 9.6 µs of processor time for a request, and the same in C 7.7. Before it was 9.7, which is no difference: nine tenths of it are spent in the system.
+- **Where Wave loses.** The map goes through two tables, one by hash and one in the order of insertion, where the C has a single one that keeps no order. That takes about 1.7 times as many instructions, most of which overlap: about 4% more cycles. Its ratio moves between 1.01 and 1.06 on a busy computer. Heapsort keeps checks that no loop bound covers: its four indexes cost 2 to 5% each, and its sums 5% together. In N-body it is one test of `pair`, that the two indexes differ. It stands before the loads, so Clang cannot take them out of the inner loop; bounds and overflow cost nothing there. A box of the tree takes 24 bytes and in C 16.
 - **One step of Clang is left out.** Apple's Clang 21 computes wrong numbers when it eliminates constraints, so Wave turns that step off (`tests/run/clang_umin.wave`). It would take the calculator to about 1.02. Clang 22 gives the right numbers for that test.
 - **Short sums cost more.** With the numbers in the first cache, C adds as fast as the chip can and the check has nowhere to hide: 1.06× for 10,000 numbers, 1.2× for 1,000 and 1.5× for 300.
 - **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip. x86-64 is not measured.
