@@ -1,0 +1,12 @@
+[package]
+name = "cmp"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "net", "time", "io-util", "macros"] }
+
+[profile.release]
+opt-level = 3
+
+[workspace]

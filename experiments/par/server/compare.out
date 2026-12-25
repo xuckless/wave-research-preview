@@ -1,0 +1,90 @@
+`await par for` against Go 1.26.12, tokio 1.55.0 and C with epoll, by compare.py. Fedora 44, Linux 7.3.10, i7-14700F, Clang
+22.1.8. The servers have CPU 0, then 4 and 8 fast cores with one thread each, then CPUs 0-19: the 8 fast cores with both
+threads and 4 efficient ones. The visitors have 8 threads on the other 8 efficient cores. Wave is that of 2bfa703.
+
+Even requests: Wave is level with C, and its 99th in 100 is the lowest on 4, 8 and 20 threads. Uneven ones: it gives as many
+answers as the best, and there it loses the wait. A task of Wave stays on its thread, so a short request waits behind a long
+one while other threads are free. On 20 threads the 99th in 100 of the short ones is 2,987 us, and 741 with tokio, whose tasks
+move. The slowest of all takes 11.5 ms against 6.5. C, which gives its connections out once, and Go are no better than Wave in
+the 99th of the short ones.
+
+What it does not say:
+- C is written plainly and gives its connections out in turn. Better C could move them too.
+- The work is computing alone, 40 us or 2 ms, with no waits in between. Even requests of the same size suit whoever shares
+  connections out once.
+- One client program on the same machine and no real network, 64 connections, two seconds a round.
+- tokio takes twice as long for naps, which we believe is its timer: it counts whole ms. That is not looked up.
+- C starts its threads in each loop of naps, so its first loop is slow. The others keep theirs.
+
+load 4.4, 28 threads of the machine
+4,000 naps of 1 ms, 16 at once for each thread. ms: the best of 5 loops, and the first
+1 threads, at best 250.0
+  Wave           250.7   250.8
+  Wave, epoll    263.0   263.0
+  Go             264.2   264.4
+  tokio          514.0   514.8
+  C              251.1   251.3
+4 threads, at best 62.5
+  Wave            63.2    63.5
+  Wave, epoll     66.3    66.5
+  Go              67.2    67.3
+  tokio          128.7   131.2
+  C               63.4    67.3
+8 threads, at best 31.2
+  Wave            32.1    32.7
+  Wave, epoll     33.6    34.1
+  Go              34.4    35.4
+  tokio           65.4    66.9
+  C               32.3    45.5
+20 threads, at best 12.5
+  Wave            13.1    14.7
+  Wave, epoll     13.7    14.8
+  Go              14.4    15.7
+  tokio           26.8    28.0
+  C               13.3    45.1
+
+even: answers a second, the median, least and most of 5; medians of middle, 99th in us, and of the most memory in MiB
+1 threads
+  Wave            24452    24420    24902      2592    2927    2.8
+  Wave, epoll     24574    24420    24613      2581    2940    2.8
+  Go              24473    24346    24730      2625    5184    5.5
+  tokio           24622    24508    24893      2601    3008    3.4
+  C               24795    24666    24852      2507    4997    1.9
+4 threads
+  Wave            91582    91242    92283       694     801    3.3
+  Wave, epoll     91862    91456    92054       696     777    3.4
+  Go              85606    83338    87376       584    2900    7.0
+  tokio           91039    89870    91844       704    1266    3.6
+  C               92038    90481    92838       655    1368    2.0
+8 threads
+  Wave           162566   162136   169598       393     450    3.9
+  Wave, epoll    161580   161398   168444       396     488    3.8
+  Go             150212   148574   156615       332    1489    9.1
+  tokio          150105   148724   151122       415     913    3.6
+  C              161406   156930   161514       347     702    2.0
+20 threads
+  Wave           298432   297016   300916       198     375    5.7
+  Wave, epoll    298889   297093   299820       199     373    5.6
+  Go             254506   252824   257282       211     742   11.2
+  tokio          256226   251636   257023       229     705    4.0
+  C              300765   300259   303595       194     438    2.1
+
+one in 50 has 50 times the work: answers a second, the median, least and most of 5; medians of middle, 99th, slowest, 99th of the short in us, and of the most memory in MiB
+4 threads
+  Wave            49017    48676    49054       718    4764    9024    4733    3.6
+  Wave, epoll     48522    48236    49258       733    4767    8798    4738    3.7
+  Go              48699    47808    48914       767    6174   12259    6110    6.7
+  tokio           48698    48418    49588      1142    3609    6650    3332    3.8
+  C               48484    48334    49456       667    5030   11030    4919    2.0
+8 threads
+  Wave            89828    88804    89982       384    4533    7019    2590    4.4
+  Wave, epoll     89832    89412    90236       379    4515    6979    2628    4.3
+  Go              85986    85449    89586       386    4559   10210    3979    7.9
+  tokio           87674    87286    90431       645    2787    5049    1798    3.9
+  C               88233    87968    90002       339    4607    9275    2890    2.0
+20 threads
+  Wave           168250   165526   170598       193    3005   11534    2987    6.5
+  Wave, epoll    166822   166083   167942       194    3007   12506    2986    6.4
+  Go             156109   154048   156684       244    3305   10380    3041   11.2
+  tokio          163776   163320   164409       325    2983    6510     741    4.2
+  C              168277   167263   169172       203    3055   13527    3001    2.1

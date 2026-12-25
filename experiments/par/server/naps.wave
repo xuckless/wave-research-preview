@@ -1,0 +1,11 @@
+import clock
+import term
+
+// 4,000 items that sleep 1 ms, five times over.
+fn main() needs { par, suspend, alloc, io } {
+    for _ in 0..5 {
+        let start = clock.now()
+        await par for _i in 0..4000 { await clock.sleep(ms(1)) }
+        term.print("{(clock.now() - start) / 1000}")
+    }
+}
