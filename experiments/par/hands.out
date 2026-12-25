@@ -1,0 +1,11 @@
+How many items of an `await par for` a thread may have under way, tried with other values of HANDS in src/across.h.
+Trials on an Apple M2 Pro of 10 cores at a load of about 8, the least of 3 rounds; the server ran once.
+
+hands a thread                                                4        16        64
+4,000 items that sleep 1 ms                              124 ms     31 ms      8 ms
+400 items that sleep 1 ms and work 0.1 or 2 ms          22.7 ms   17.4 ms   20.4 ms
+memory of either at its most                             3.0 MB    3.2 MB    3.5 MB
+a server with one item for each of 64 connections      66,000/s  72,000/s  72,000/s
+
+An item stays with the thread that began it, so with many hands a thread may sit on work that others have time for: with
+64 the uneven items take longer again than with 16. With 4 hands only 40 of the 64 connections were served at all.

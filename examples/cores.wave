@@ -1,0 +1,102 @@
+// A server on several cores. One task accepts, and each core serves the connections that it takes. A request is a line, and
+// the answer is a hash of it that takes some work.
+import channel
+import net
+import term
+
+fn hash(line: slice[u8]) -> i64 needs {} {
+    var h = 7
+    for _ in 0..2000 {
+        for b in line { h = (h *% 31) ^ i64(b) }
+    }
+    h
+}
+
+fn answer(c: mut conn) fails net_err needs { suspend, alloc } {
+    var line: vec[u8] = vec.new()
+    while true {
+        let got = try await net.read(mut c, 4096)
+        if len(got) == 0 { return }
+        for b in got {
+            if b != 10 {
+                push(mut line, b)
+                continue
+            }
+            try await net.write(mut c, bytes("{hash(line)}\n"))
+            clear(mut line)
+        }
+    }
+}
+
+fn session(c: move conn) needs { suspend, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    // A visitor that goes away ends nothing else.
+    await answer(mut sock) catch _ { }
+}
+
+fn accepts(l: mut listener, out: move sender[conn]) fails net_err | closed needs { suspend, io.net.listen } {
+    while true {
+        with slot = try await reserve(out) { put(move slot, try await net.accept(mut l)) }
+    }
+}
+
+// Each item is on a thread of its own, if there are as many, and serves any number of visitors there.
+fn serve(l: mut listener, cores: i64) fails net_err | closed needs { suspend, io.net.listen, par, alloc } {
+    let channel(tx, rx) = channel.new[conn](16)
+    defer await drain(move rx, fn(c: move conn) { await net.close(move c) })
+    try await nursery n {
+        spawn(n, fn[mut l, move tx] { try await accepts(mut l, move tx) })
+        await par for _core in 0..cores {
+            await nursery visitors {
+                while true {
+                    match move await recv(rx) {
+                        some(c) => { spawn(visitors, fn[move c] { await session(move c) }) },
+                        none => { break },
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, io, par, alloc } {
+    let cores = if len(args) > 1 { unwrap_or(parse_i64(args[1]), 1) } else { 4 }
+    var l = await net.listen("127.0.0.1:0") catch e {
+        term.print("cannot listen: {e}")
+        return
+    }
+    defer await net.close(move l)
+    term.print("port {net.port(l)}")
+    await serve(mut l, cores) catch e { term.print("the server failed: {e}") }
+}
+
+// Asks for the hash of a line and gives the answer.
+fn visit(addr: str, line: str) -> string fails net_err needs { suspend, io.net.connect, alloc } {
+    var c = try await net.connect(addr)
+    defer await net.close(move c)
+    try await net.write(mut c, bytes("{line}\n"))
+    try await net.finish(mut c)
+    try await net.read_all(mut c)
+}
+
+// The server never ends by itself, so the nursery ends it once the visitors are gone.
+fn visited(right: atomic[i64]) fails net_err | closed | timed_out needs { suspend, io, par, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    let addr = "127.0.0.1:{net.port(l)}"
+    try await nursery n within ms(1000) {
+        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        for i in 0..20 {
+            spawn(n, fn[move i] {
+                if try await visit(addr, "line {i}") == "{hash(bytes("line {i}"))}\n" { _ = add(right, 1) }
+            })
+        }
+    }
+}
+
+test "every visitor gets its own answer" {
+    let right = atomic.new(0)
+    await visited(right) catch e { assert e == timed_out }
+    assert load(right) == 20
+}
