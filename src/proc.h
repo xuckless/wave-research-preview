@@ -221,7 +221,8 @@ static bool wave_pipe(int ends[2]) {
   // Between this and the next line another child may start. It still gets nothing: see POSIX_SPAWN_CLOEXEC_DEFAULT.
   if (pipe(ends)) return ends[0] = ends[1] = -1, false;
 #else
-  if (pipe2(ends, O_CLOEXEC)) return ends[0] = ends[1] = -1, false;
+  // The wrapper in glibc wants _GNU_SOURCE around everything.
+  if (syscall(SYS_pipe2, ends, O_CLOEXEC)) return ends[0] = ends[1] = -1, false;
 #endif
   for (int i = 0; i < 2; i++) ends[i] = wave_kept_from_children(ends[i]);
   return ends[0] >= 0 && ends[1] >= 0;

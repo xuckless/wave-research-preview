@@ -219,7 +219,7 @@ const ROWS: &[Row] = &[
     ("fs", "read_all", Any, "int $t = file_next($0, INT64_MAX, &$r.ok); if (!$t && !wave_is_utf8($r.ok.data, $r.ok.len)) string_drop(&$r.ok), $t = NO_TEXT; \
         if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "close", Any, "file_close($p0)"),
-    ("proc", "command", Any, "$r.f_program = string_copy($0); $r.f_args.data = $r.f_env.data = $r.f_stdin.data = (void *)wave_nowhere; \
+    ("proc", "command", Any, "$r.f_program = string_copy($0); $r.f_args.data = (void *)wave_nowhere; $r.f_env.data = (void *)wave_nowhere; $r.f_stdin.data = (void *)wave_nowhere; \
         wave_append((wave_list *)&$r.f_args, $1.data, $1.len, sizeof(string)); for (int64_t $t = 0; $t < $1.len; $t++) $r.f_args.data[$t] = string_copy(str_of($1.data[$t])); \
         $r.f_stdout.tag = $r.f_stderr.tag = STREAM_PIPE; $r.f_most = 64 << 20;"),
     ("proc", "run", Any, "WAVE_COMMAND($t, $0, $at) $net{wave_child_start(t, &$w, IN_RUN, wave_child_new(&$t), $at)} if (!t->gone) { \
