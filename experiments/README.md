@@ -9,6 +9,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `proofs/Roots.lean` | Roots, `from`, closures and `match`: no dangling reference across calls |
 | `proofs/Joined.lean` | Both together: nurseries, calls and returned references in every interleaving |
 | `proofs/Cancel.lean` | Linear values with tasks: cancelled at any moment, in every interleaving |
+| `proofs/Signs.lean` | `needs` and `fails`: no call does more than its signature says |
 | `proofs/Blocks.lean` | One overflow check per block of a sum misses nothing |
 | `proofs/Hook.lean` | A callback that C keeps never touches freed or shared state |
 | `experiments/` | Benchmarks, two random-program checkers, the Go effect measurement and the Dafny runs; output in `experiments/out/` |
@@ -24,7 +25,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 
 ```
-for f in Freeze Linear Roots Joined Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
+for f in Freeze Linear Roots Joined Cancel Signs Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 experiments/freeze_fuzz.py none 11 300000       # try coro, restore, scope or spawnfreeze to see a rule fail
 python3 experiments/roots_fuzz.py none 11 125000         # or the name of a rule, to switch it off
