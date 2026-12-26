@@ -1,6 +1,8 @@
-//! Opens a file below a folder, as `file_read_under` in `runtime.h` does, which says why it is done in this way. Rust's own
+//! Opens files as `runtime.h` does, which says why it is done in this way: at a path, and below a folder. Rust's own
 //! library opens by whole paths only, so the C functions that open inside an open folder are declared here.
 
+use super::net::{POLLIN, Polled, poll};
+use super::proc::{F_SETFL, fcntl};
 use std::ffi::{CString, OsString, c_char, c_int};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
@@ -33,6 +35,7 @@ const SYSTEM: System = System { nonblock: 0o4000, noctty: 0o400, cloexec: 0o200_
 const SYSTEM: System = System { nonblock: 0o4000, noctty: 0o400, cloexec: 0o200_0000, directory: 0o20_0000, nofollow: 0o40_0000, eloop: 40, eopnotsupp: 95 };
 
 const ENXIO: c_int = 6;
+const F_GETFL: c_int = 3;
 
 /// Whether each part of `name` names something directly inside the folder it is looked up in.
 pub fn goes_down(name: &[u8]) -> bool {
@@ -59,6 +62,32 @@ pub fn path(path: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(bytes(path).ok_or(ErrorKind::InvalidInput)?)))
 }
 
+/// Opens without waiting for a pipe's writer. On Linux another program may hold a lease on a file, as Samba does. Then only an
+/// `open` that waits gets the file, once it is given back.
+fn patiently(flags: c_int, open: impl Fn(c_int) -> Result<File>) -> Result<File> {
+    match open(flags) {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => open(flags & !SYSTEM.nonblock),
+        done => done,
+    }
+}
+
+/// The file at `path`. A pipe is waited for only when it is open, as `file_until_ready` in `runtime.h` does and says why.
+pub fn open_whole(path: PathBuf) -> Result<File> {
+    let file = patiently(SYSTEM.nonblock, |flags| OpenOptions::new().read(true).custom_flags(flags).open(&path))?;
+    if !file.metadata()?.is_file() {
+        let mut one = Polled { fd: file.as_raw_fd(), events: POLLIN, revents: 0 };
+        // SAFETY: the descriptor is open, and `poll` gets the one row that is named.
+        unsafe {
+            let flags = fcntl(one.fd, F_GETFL);
+            if flags & SYSTEM.nonblock != 0 {
+                fcntl(one.fd, F_SETFL, flags & !SYSTEM.nonblock);
+            }
+            while poll(&mut one, 1, -1) < 0 && Error::last_os_error().kind() == ErrorKind::Interrupted {}
+        }
+    }
+    Ok(file)
+}
+
 /// The file `name`, which `goes_down`, below `root`.
 pub fn open(root: &Path, name: &[u8]) -> Result<File> {
     let flags = SYSTEM.nonblock | SYSTEM.noctty | SYSTEM.cloexec;
@@ -66,7 +95,7 @@ pub fn open(root: &Path, name: &[u8]) -> Result<File> {
     let mut parts = name.split(|b| *b == b'/').peekable();
     while let Some(part) = parts.next() {
         let directory = if parts.peek().is_some() { SYSTEM.directory } else { 0 };
-        at = inside(&at, part, flags | SYSTEM.nofollow | directory)?;
+        at = patiently(flags | SYSTEM.nofollow | directory, |flags| inside(&at, part, flags))?;
     }
     if !at.metadata()?.is_file() {
         return Err(ErrorKind::PermissionDenied.into());

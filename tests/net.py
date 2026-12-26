@@ -157,7 +157,7 @@ PAUSES = {"is_stopped": 40}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "parts": True, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
+ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
@@ -372,7 +372,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "ways", "children", "quiet", "raise", "crowd")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd")
 
 
 def program(name):
@@ -470,8 +470,8 @@ MISTAKES = [
     *([
         ("a file that was opened at once stays open when it is called off", "    file_close(&f->file);\n", "    string_drop(&f->file.next);\n", COLD, ["parts"]),
     ] if sys.platform == "linux" else []),
-    ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["parts"]),
-    ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC | (pace == AT_ONCE ? O_NONBLOCK : 0), pace)", COLD, ["parts"]),
+    ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["pipe"]),
+    ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC | (pace == AT_ONCE ? O_NONBLOCK : 0), pace)", COLD, ["pipe"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),

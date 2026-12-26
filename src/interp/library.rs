@@ -727,7 +727,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
                 _ if name == "create_temp" => Ok(Open::Writing(vec![])),
                 (_, Some(below)) if under::bytes(below).is_none_or(|b| !under::goes_down(&b)) => Err(std::io::ErrorKind::PermissionDenied.into()),
                 (Files::Real, Some(below)) => under::path(path).and_then(|root| under::open(&root, &under::bytes(below).unwrap())).and_then(reading),
-                (Files::Real, None) => under::path(path).and_then(std::fs::File::open).and_then(reading),
+                (Files::Real, None) => under::path(path).and_then(under::open_whole).and_then(reading),
                 (Files::Memory(m), Some(below)) => kept_under(m, path, below).map(|bytes| in_memory(bytes.clone())),
                 (Files::Memory(m), None) => kept_at(m, path).map(|bytes| in_memory(bytes.clone())),
             };

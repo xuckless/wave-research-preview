@@ -1,7 +1,6 @@
 // Files that are read in parts, of which the system may have some in memory and some not. No byte is lost or comes twice,
-// also when a read is called off, and a pipe is waited for until somebody writes to it.
+// also when a read is called off.
 import fs
-import proc
 import term
 
 extern "c" fn usleep(n: c_uint) -> c_int needs { suspend, ffi }
@@ -65,38 +64,6 @@ fn called_off() -> i64 fails fs_err needs { suspend, ffi, io, alloc } {
     at
 }
 
-// The nursery would wait for the reader for ever, so a child that did not do its part stops the program.
-fn runs(command: move proc.command) needs { suspend, io, alloc } {
-    var loud = move command
-    loud.stderr = inherit
-    let done = await proc.run(loud) catch e {
-        term.print("{e}")
-        assert false
-        return
-    }
-    assert done.ending == exited(0)
-}
-
-// The writer writes and goes at once, but only when the pipe is open here. While `open` still waits, macOS may lose its end.
-const writer: str = r#"
-for _ in 1 2 3 4 5 6 7 8 9; do
-    if lsof -p $PPID | grep -q "/pipe$"; then echo late > pipe; exit; fi
-    sleep 0.1
-done
-echo nobody has it open > pipe
-"#
-
-fn through_a_pipe() needs { suspend, io, alloc } {
-    await runs(proc.command("mkfifo", ["pipe"]))
-    await nursery n {
-        spawn(n, fn { await runs(proc.command("sh", ["-c", copy writer])) })
-        var f = await fs.open("pipe") catch _ { return }
-        defer await fs.close(move f)
-        let text = catch await fs.read_all(mut f)
-        term.print("{text}")
-    }
-}
-
 fn main() needs { suspend, ffi, io, alloc } {
     await made() catch e { term.print("{e}") }
     let size = catch await fs.size("parts")
@@ -107,7 +74,6 @@ fn main() needs { suspend, ffi, io, alloc } {
     }
     let rest = catch await called_off()
     term.print("called off: {rest}")
-    await through_a_pipe()
     term.print("over")
     _ = term.read_line()
 }
