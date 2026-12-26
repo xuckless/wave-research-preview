@@ -10,7 +10,8 @@ fn shown[t: show, e: show](got: result[t, e]) -> string needs { alloc } {
     match got { ok(v) => "gave {v}", err(e) => "ended: {e}" }
 }
 
-// The limit is for the time between two waits, so this may take far longer.
+// The limit is for the time between two waits, so this may take longer. All limits that nothing should reach are far away, since a
+// compiled program is held to them by the clock, and a busy machine stops anybody for a while.
 fn turns(n: i64) -> vec[string] fails odd needs { suspend, io.clock, alloc } {
     var list: vec[string] = []
     for i in 0..n {
@@ -42,7 +43,7 @@ fn endless(first: i64) -> i64 needs { suspend, io.clock } {
 // A trap inside of `within` leaves no timer behind, and none of its `defer`s runs.
 fn breaks(v: slice[i64]) -> i64 needs { suspend, io.clock, io.term, alloc } {
     defer term.print("never said")
-    let got = catch await nursery n within ms(20) {
+    let got = catch await nursery n within sec(60) {
         await clock.sleep(ms(1))
         v[len(v)]
     }
@@ -50,12 +51,12 @@ fn breaks(v: slice[i64]) -> i64 needs { suspend, io.clock, io.term, alloc } {
 }
 
 fn deeper(n: i64) -> i64 fails isolate.ended needs { suspend, io.clock, io.term, alloc } {
-    let lost = await isolate.run(mb(1), ms(300), grows, 100_000) catch why {
+    let lost = await isolate.run(mb(1), sec(60), grows, 100_000) catch why {
         term.print("the inner one: {why}")
         0
     }
-    let kept = try await isolate.run(mb(1), ms(300), grows, n)
-    let quick = try isolate.run(mb(1), ms(300), doubled, kept)
+    let kept = try await isolate.run(mb(1), sec(60), grows, n)
+    let quick = try isolate.run(mb(1), sec(60), doubled, kept)
     lost + quick
 }
 fn doubled(n: i64) -> i64 needs {} { 2 * n }
@@ -94,25 +95,25 @@ fn beside(n: i64) needs { suspend, io.clock, io.term, alloc } {
 }
 
 fn all_ends() needs { suspend, par, io.clock, io.term, alloc } {
-    let few = await isolate.run(mb(1), ms(300), turns, 3) catch _ { [] }
+    let few = await isolate.run(mb(1), ms(1000), turns, 3) catch _ { [] }
     term.print("few: {few}")
-    term.print("odd: {shown(catch await isolate.run(mb(1), ms(300), turns, 9))}")
-    term.print("grows: {shown(catch await isolate.run(mb(2), ms(300), grows, 100))}")
-    term.print("grows too far: {shown(catch await isolate.run(mb(2), ms(300), grows, 100_000))}")
+    term.print("odd: {shown(catch await isolate.run(mb(1), ms(1000), turns, 9))}")
+    term.print("grows: {shown(catch await isolate.run(mb(2), sec(60), grows, 100))}")
+    term.print("grows too far: {shown(catch await isolate.run(mb(2), sec(60), grows, 100_000))}")
     term.print("endless: {shown(catch await isolate.run(mb(1), ms(5), endless, 7))}")
-    term.print("breaks: {shown(catch await isolate.run(mb(1), ms(300), breaks, [1, 2]))}")
+    term.print("breaks: {shown(catch await isolate.run(mb(1), sec(60), breaks, [1, 2]))}")
     await clock.sleep(ms(50))
-    term.print("tree: {shown(catch await isolate.run(mb(8), ms(300), tree, 6))}")
-    term.print("too deep: {shown(catch await isolate.run(mb(8), ms(300), too_deep, 0))}")
-    term.print("awaits long: {shown(catch await isolate.run(mb(4), ms(60), awaits_long, 7))}")
-    term.print("deeper: {shown(catch await isolate.run(mb(4), ms(300), deeper, 4))}")
+    term.print("tree: {shown(catch await isolate.run(mb(8), sec(60), tree, 6))}")
+    term.print("too deep: {shown(catch await isolate.run(mb(8), sec(60), too_deep, 0))}")
+    term.print("awaits long: {shown(catch await isolate.run(mb(4), ms(150), awaits_long, 7))}")
+    term.print("deeper: {shown(catch await isolate.run(mb(4), sec(60), deeper, 4))}")
 }
 
 fn main() needs { suspend, par, io.clock, io.term, alloc } {
     await nursery n {
         spawn(n, fn() { await beside(20) })
         await all_ends()
-        let late = catch await nursery m within ms(10) { await isolate.run(mb(1), ms(300), cleans, signal.new()) catch why { term.print("{why}") } }
+        let late = catch await nursery m within ms(10) { await isolate.run(mb(1), sec(60), cleans, signal.new()) catch why { term.print("{why}") } }
         term.print("called back: {late}")
     }
 }

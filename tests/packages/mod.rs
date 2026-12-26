@@ -122,11 +122,10 @@ fn packages_run_and_are_built() {
 /// the first file does not clash there.
 #[test]
 fn a_dependency_is_checked_like_a_program() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("as_package");
     let all: Vec<PathBuf> = ["tests/reject", "tests/run", "tests/tasks"].into_iter().flat_map(programs).filter(|p| !several(p) && !FIRST_ONLY.contains(&p.file_stem().unwrap().to_str().unwrap())).collect();
     all_of(&all, |p| {
         let name = p.file_stem().unwrap().to_str().unwrap();
-        let place = dir.join(format!("{}-{name}", p.parent().unwrap().file_name().unwrap().to_str().unwrap()));
+        let place = emptied("as_package", p);
         std::fs::create_dir_all(place.join("it")).unwrap();
         std::fs::create_dir_all(place.join("app")).unwrap();
         std::fs::copy(p, place.join("it").join(p.file_name().unwrap())).unwrap();

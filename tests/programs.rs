@@ -217,14 +217,10 @@ const FIRST_ONLY: &[&str] = &[
 /// Whatever is found in a program is found in the same words when another file imports it.
 #[test]
 fn a_module_is_checked_like_a_program() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("as_module");
     let all: Vec<PathBuf> = ["tests/reject", "tests/remark", "tests/run", "tests/tasks"].into_iter().flat_map(programs).filter(|p| !several(p) && !FIRST_ONLY.contains(&p.file_stem().unwrap().to_str().unwrap())).collect();
     all_of(&all, |p| {
         let name = p.file_stem().unwrap().to_str().unwrap();
-        let folder = dir.join(format!("{}-{name}", p.parent().unwrap().file_name().unwrap().to_str().unwrap()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::copy(p, folder.join(p.file_name().unwrap())).unwrap();
-        let first = folder.join("first_file.wave");
+        let first = copy(p, "as_module").with_file_name("first_file.wave");
         std::fs::write(&first, format!("import {name}\n")).unwrap();
         let found = |path: &Path| {
             let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(path));
@@ -330,10 +326,18 @@ fn c_is_told_every_length() {
     report(wrong.collect());
 }
 
-/// A copy of a program that a test may change.
-fn copy(of: &Path, purpose: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose);
+/// A folder for `of` that has nothing from an earlier run in it.
+fn emptied(purpose: &str, of: &Path) -> PathBuf {
+    let kind = if several(of) { of.parent().unwrap() } else { of }.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose).join(format!("{kind}-{}", of.file_stem().unwrap().to_str().unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A copy of a program that a test may change. No two tests may take the same one for the same purpose.
+fn copy(of: &Path, purpose: &str) -> PathBuf {
+    let dir = emptied(purpose, of);
     if several(of) {
         let to = dir.join(of.file_stem().unwrap());
         copy_all(of.parent().unwrap(), &to);
@@ -1642,10 +1646,10 @@ fn a_test_ends_with_its_program() {
 }
 
 /// A copy of a program with a function that waits.
-fn with_a_task(program: &Path) -> PathBuf {
+fn with_a_task(program: &Path, purpose: &str) -> PathBuf {
     let source = std::fs::read_to_string(program).unwrap();
     let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
-    let path = copy(program, "waits");
+    let path = copy(program, purpose);
     std::fs::write(&path, format!("{import}{source}\nfn waits_a_while() needs {{ suspend, io.clock }} {{ await clock.sleep(ms(1)) }}\n")).unwrap();
     path
 }
@@ -1654,7 +1658,7 @@ fn with_a_task(program: &Path) -> PathBuf {
 #[test]
 fn standard_input_is_read_alike() {
     let path = wave("tests/run/input");
-    let built = [("alone", path.clone()), ("tasks", with_a_task(&path))].map(|(how, path)| build(&path, &format!("input-{how}"), &[]).unwrap());
+    let built = [("alone", path.clone()), ("tasks", with_a_task(&path, "input"))].map(|(how, path)| build(&path, &format!("input-{how}"), &[]).unwrap());
     let ways = [(Path::new(env!("CARGO_BIN_EXE_wave")), vec!["run", path.to_str().unwrap()]), (&built[0], vec![]), (&built[1], vec![])];
     let long = "é".repeat(100_000);
     let cases = [("", "no line\n"), ("one\ntwo\nth\u{0}ree", "one|two\nth\u{0}ree|\n"), ("one\r\n", "one||\n"), ("one", "one||\n"), (&format!("{long}\n{long}\n"), &format!("{long}|{long}\n|\n"))];
@@ -1713,7 +1717,7 @@ fn a_real_folder_refuses_what_a_test_refuses() {
     let mut wrong = vec![];
     for (program, says) in [("tests/run/paths", "\n"), ("tests/run/files_kept_open", "as it should\n")] {
         let path = wave(program);
-        let built = [("alone", path.clone()), ("tasks", with_a_task(&path))].map(|(how, path)| build(&path, how, &[]).unwrap());
+        let built = [("alone", path.clone()), ("tasks", with_a_task(&path, "beside"))].map(|(how, path)| build(&path, how, &[]).unwrap());
         let ways = [(Path::new(env!("CARGO_BIN_EXE_wave")), vec!["run", path.to_str().unwrap()]), (&built[0], vec![]), (&built[1], vec![])];
         for (tool, before) in ways {
             let mut run = |args: &[&str], says: &str| {
@@ -1742,7 +1746,7 @@ fn a_real_folder_refuses_what_a_test_refuses() {
 fn programs_hold_with_a_task_in_them() {
     let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p) && !has_library(p)).collect();
     all_of(&all, |p| {
-        let path = with_a_task(p);
+        let path = with_a_task(p, "waits");
         let runs = RUNS.iter().chain(BUILT).filter(|run| wave(run.0) == *p);
         let wrong = match build(&path, "tested", &["--tests"]) {
             Ok(program) => Some(output(&mut sanitized(&program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
