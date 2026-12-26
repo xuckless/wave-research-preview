@@ -68,7 +68,7 @@ SAYS = {
     "parts trap_here": ("parts.wave:11:15: `area` was called from outside with a null pointer for `s`\n", from_outside(11, "area", "a null pointer for `s`")),
     "kit trap_lost": ("", SPOILED + from_outside(93, "counter_total", "an object for `c` that a trap left half changed")), "kit trap_after": ("", SPOILED + "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
     "kit hook_in_call": ("5 + 9223372036854775807 does not fit in `i64`|87|5\n", SPOILED, 0), "kit hook_in_call_traps": ("hook\n", SPOILED),
-    "kit survives": ("", None, 0), "kit survive_together": ("", None, 0), "busy item_stops": ("", None, 0), "busy within_c": ("", None, 0),
+    "kit survives": ("", None, 0), "kit survive_together": ("", None, 0), "busy item_stops": ("", None, 0), "busy within_c": ("", None, 0), "busy hook_lost": ("", None, 0),
     "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
 }
 # What the header says of a function, above it.

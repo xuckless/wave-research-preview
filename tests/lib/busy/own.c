@@ -30,3 +30,7 @@ int64_t from_three(int64_t (*ask)(void *, int64_t), void *with, int64_t n) {
   for (int i = 0; i < 2; i++) pthread_join(two[i], NULL);
   return of[0].got + of[1].got + of[2].got;
 }
+
+static struct { int64_t (*ask)(void *, int64_t); void *with; } kept;
+int64_t asks_again(void) { return kept.ask(kept.with, 5); }
+int64_t keeps(int64_t (*ask)(void *, int64_t), void *with) { return kept.ask = ask, kept.with = with, asks_again(); }

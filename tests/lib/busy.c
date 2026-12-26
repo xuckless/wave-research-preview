@@ -49,6 +49,13 @@ static void within_c(void) {
   int64_t got = 0;
   CHECK(busy_through(0, &got) == busy_ok && got == busy_trapped);
 }
+/// A state that a call was using when it trapped is never seen again, half changed as it may be. Nor does C wait for it.
+static void hook_lost(void) {
+  int64_t got = 0;
+  CHECK(busy_holds_state(1, &got) == busy_trapped && got == 0 && busy_asks_kept() == -1);
+  // The next one is as good as new, until it is closed.
+  CHECK(busy_holds_state(2, &got) == busy_ok && got == 5 && busy_asks_kept() == -1);
+}
 static void trap_within(void) { int64_t got; busy_through(1, &got); }
 static void trap_called_back(void) { int64_t got; busy_through(2, &got); }
 /// The caller has room for so much, and a hand has not. Meanwhile it has taken the other item.
@@ -185,7 +192,7 @@ static void come_and_go(void) {
 
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
-  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(item_stops), CASE(within_c), CASE(trap_within), CASE(trap_called_back), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
+  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(item_stops), CASE(within_c), CASE(hook_lost), CASE(trap_within), CASE(trap_called_back), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
   CASE(signals_stay), CASE(forked), CASE(hands_of_child), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }
