@@ -258,6 +258,7 @@ all three chats), and `suspend` that spreads.
 - Go's compiler errors are not counted: the reader of the records only knows the form of Wave's.
 - The Go programs come from a model that has seen much Go. That is the point of the comparison, and also its bias.
 - Which change did what cannot be told apart; they were measured together.
-- All three later chats give up their turn by hand, with a sleep of at most a millisecond, and two say that messages which are ready kept the hub
-  running. Whether the 64 turns of the rule are too many was not looked into.
+- All three later chats let their hub sleep for a millisecond now and then, and two say that it kept the turn. It did not: the others go on after 64
+  turns, as the rule says. The queue of a member fills up because its writer makes a call of the system for each line. The chats in Go throw that
+  member out as well. `../async/turns/` has the measurements.
 - The 81 sessions took 4.4 million input tokens, 3.2 million output tokens and 106 million from the cache. Two more, to try the harness, are not in it.

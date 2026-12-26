@@ -1,0 +1,74 @@
+import channel
+import net
+import term
+
+// Every line that the second client says goes to the first one, which has room for 1,000 that wait.
+fn hub(lines: channel.receiver[string], out: move channel.sender[string]) needs { suspend, alloc, par, io.term } {
+    var passed = 0
+    while true {
+        match await recv(lines) {
+            some(line) => {
+                if not offer(out, move line) {
+                    term.print("full after {passed}")
+                    return
+                }
+                passed += 1
+            },
+            none => { break },
+        }
+    }
+    term.print("all {passed}")
+}
+
+fn talks(from: mut net.reading, lines: move channel.sender[string]) needs { suspend, alloc } {
+    var rest = ""
+    while true {
+        let got = await net.read(mut from, 4096) catch _ { return }
+        if len(got) == 0 { return }
+        for b in got {
+            append(mut rest, if b == '\n' { "\n" } else { "x" })
+            if b == '\n' { await send(lines, replace(mut rest, "")) catch _ { return } }
+        }
+    }
+}
+
+fn next(out: channel.receiver[string]) -> option[string] needs { suspend, io.clock } {
+    var got: option[string] = none
+    await nursery _n within ms(0) { got = await recv(out) } catch _ { }
+    got
+}
+
+fn writer(to: mut net.writing, out: channel.receiver[string]) needs { suspend, alloc, io.clock } {
+    while true {
+        match await recv(out) {
+            some(line) => {
+                var text = move line
+                while true {
+                    match await next(out) {
+                        some(more) => { append(mut text, more) },
+                        none => { break },
+                    }
+                }
+                await net.write(mut to, bytes(text)) catch _ { return }
+            },
+            none => { return },
+        }
+    }
+}
+
+pub fn main() needs { suspend, io, alloc, par } {
+    var l = await net.listen("127.0.0.1:0") catch _ { return }
+    defer await net.close(move l)
+    term.print("{net.port(l)}")
+    var member = await net.accept(mut l) catch _ { return }
+    defer await net.close(move member)
+    var talker = await net.accept(mut l) catch _ { return }
+    defer await net.close(move talker)
+    let channel(lines_tx, lines_rx) = channel.new[string](1024)
+    let channel(out_tx, out_rx) = channel.new[string](1000)
+    await nursery n {
+        spawn(n, fn[mut talker, move lines_tx] { await talks(mut talker.incoming, move lines_tx) })
+        spawn(n, fn[move lines_rx, move out_tx] { await hub(lines_rx, move out_tx) })
+        spawn(n, fn[mut member, move out_rx] { await writer(mut member.outgoing, out_rx) })
+    }
+}
