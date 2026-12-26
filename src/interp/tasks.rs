@@ -214,12 +214,14 @@ pub enum Part {
     Slot,
 }
 
+/// What ended since the last `settle`, each with its channel, in that order.
+type Lost = VecDeque<(Part, usize)>;
+
 struct Ends {
     channel: usize,
-    /// How many of each part there are.
+    /// How many of each part there are. One that ended counts until `settle` comes to it.
     live: [Cell<usize>; 3],
-    /// Channels that lost an end, for `settle`.
-    changed: Rc<RefCell<VecDeque<usize>>>,
+    lost: Rc<RefCell<Lost>>,
 }
 
 /// One end of a channel, or a slot in it. It counts for as long as the value exists.
@@ -253,9 +255,7 @@ impl Clone for End {
 
 impl Drop for End {
     fn drop(&mut self) {
-        let count = &self.ends.live[self.part as usize];
-        count.set(count.get() - 1);
-        self.ends.changed.borrow_mut().push_back(self.ends.channel);
+        self.ends.lost.borrow_mut().push_back((self.part, self.ends.channel));
     }
 }
 
@@ -325,7 +325,7 @@ pub struct Tasks<'a> {
     set: u64,
     nurseries: Vec<Nursery>,
     channels: Vec<Channel>,
-    changed: Rc<RefCell<VecDeque<usize>>>,
+    lost: Rc<RefCell<Lost>>,
     signals: Vec<Signal>,
     /// What tasks wait for in `net`.
     pub(super) asked: Vec<Asked>,
@@ -497,17 +497,28 @@ impl Tasks<'_> {
         if self.nurseries[n].error.is_none() && self.is_cancelled(owner) { Given::Cancelled } else { Given::Value(Value::Unit) }
     }
 
-    /// Passes on what became possible in channels since the last time.
+    /// Takes note of the ends that are gone since the last time, one after the other: what one of them makes possible
+    /// happens before the next one counts.
     fn settle(&mut self) {
-        while let Some(c) = { let next = self.changed.borrow_mut().pop_front(); next } {
-            while let Some((task, given)) = self.next_in(c) {
-                self.wake(task, given);
-            }
-            let channel = &mut self.channels[c];
-            if channel.live(Part::Receiver) == 0 {
-                // Nobody will take them. They may be ends of channels themselves.
-                drop(std::mem::take(&mut channel.items));
-            }
+        while let Some((part, c)) = { let next = self.lost.borrow_mut().pop_front(); next } {
+            let count = &self.channels[c].ends.live[part as usize];
+            count.set(count.get() - 1);
+            self.pass_on(c);
+        }
+    }
+
+    /// Passes on what became possible in channel `c`.
+    fn pass_on(&mut self, c: usize) {
+        while let Some((task, given)) = self.next_in(c) {
+            self.wake(task, given);
+        }
+        let channel = &mut self.channels[c];
+        if channel.live(Part::Receiver) == 0 {
+            // Nobody will take them. They may be ends of channels themselves, and go with the receiver, before what
+            // ended after it.
+            let later = self.lost.take();
+            channel.items.clear();
+            self.lost.borrow_mut().extend(later);
         }
     }
 
@@ -962,7 +973,7 @@ impl<'a> Interp<'a> {
 
     /// Both ends of a new channel.
     pub(super) fn channel(&mut self, room: usize) -> [Value; 2] {
-        let ends = Rc::new(Ends { channel: self.tasks.channels.len(), live: Default::default(), changed: self.tasks.changed.clone() });
+        let ends = Rc::new(Ends { channel: self.tasks.channels.len(), live: Default::default(), lost: self.tasks.lost.clone() });
         let both = [Part::Sender, Part::Receiver].map(|part| Value::End(End::new(part, &ends)));
         self.tasks.channels.push(Channel { room, items: VecDeque::new(), ends, closed: false, takers: VecDeque::new(), askers: VecDeque::new(), drainer: None });
         both
@@ -1018,7 +1029,7 @@ impl<'a> Interp<'a> {
         let channel = &mut self.tasks.channels[c];
         let item = channel.items.pop_front();
         if item.is_some() || channel.live(Part::Sender) == 0 {
-            self.tasks.changed.borrow_mut().push_back(c);
+            self.tasks.pass_on(c);
             self.turn()?;
             return Ok(library::option(item));
         }
@@ -1031,10 +1042,10 @@ impl<'a> Interp<'a> {
 
     /// Closes a channel, and hands `f` what is in it once nobody can put in more.
     pub(super) fn drain(&mut self, rx: &Value, f: &Value, at: Span) -> Run<()> {
+        self.tasks.settle();
         let c = self.channel_of(rx);
         self.tasks.channels[c].closed = true;
-        self.tasks.changed.borrow_mut().push_back(c);
-        self.tasks.settle();
+        self.tasks.pass_on(c);
         if self.tasks.channels[c].live(Part::Slot) > 0 {
             self.tasks.channels[c].drainer = Some(self.tasks.me);
             self.wait(Wait::Drain(c), at)?;
