@@ -39,12 +39,13 @@ DEEP = "a small stack"
 # As many threads as that, where the others have eight.
 CORES = {f"{n} at once": n for n in (1, 2, 3)}
 CHECKS = {**SANITIZERS, **{how: [*SANITIZERS["thread"], "-UWAVE_CORES", f"-DWAVE_CORES={n}"] for how, n in CORES.items()}, DEEP: [*SANITIZERS["address,undefined"], "-DWAVE_STACK=((size_t)128<<20)"], **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED", "-DWAVE_STACK=((size_t)32<<20)"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], "run/pieces": [*SANITIZERS, *CORES], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": [DEEP]}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["run/pieces", "run/joined"], [*SANITIZERS, *CORES]), **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": [DEEP]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
     "run/par_for": ([], "0 256000\n10 17\n14984\nodd 201\n", ""),
     "run/pieces": ([], "20000: -2124686.6758065904\n2858: -2124686.6758065904\n20: -2124686.6758065876\n1: -2124686.675806582\n1: -2124686.675806582\ntrue A NAME THAT LIES ON THE HEAP, 999\n50 pieces\n2999 first\n699 first\n[]\n", ""),
+    "run/joined": ([], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", ""),
     "tasks/par": ([], "1124750\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", ""),
@@ -160,6 +161,9 @@ MISTAKES = [
     ("the error of a later item is not freed", "} else { drop$string(&ret.err); }", "}", "address,undefined", "run/par_for"),
     ("the error that makes room for an earlier one is not freed", "{ drop$string(&(*(string *)loop->error)); }", "{ }", "address,undefined", "run/par_for"),
     ("nobody is told when a helper is done", "if (!--l->inside) pthread_cond_broadcast(&wave_hands.fewer);", "--l->inside;", "address,undefined", "random"),
+    ("a piece of joined lists begins with a whole list", "each[low].data + (at - j->from[low]), ", "each[low].data, ", "address,undefined", "run/joined"),
+    ("lists are joined and freed at once", "  if (j.from[count] < WAVE_WORTH) wave_joins_copy(&copies, 0, copies.count); else wave_par(&copies);\n  wave_joins_free(each, count, size);\n", "  wave_joins_free(each, count, size);\n  wave_par(&copies);\n", "address,undefined", "run/joined"),
+    ("the only list with elements is freed too", ", each[only].cap = 0;", ";", "address,undefined", "run/joined"),
     ("tasks share without a lock", SHARED, "#define WAVE_SHARED ((void)0)", "thread", "tasks/par"),
     ("the copies of a blob are counted without care", "((void)__atomic_fetch_add(n, 1, __ATOMIC_RELAXED))", "((void)++*(n))", "thread", "run/par_for"),
     ("allocations are counted without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", "random"),
