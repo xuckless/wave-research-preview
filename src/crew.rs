@@ -54,6 +54,13 @@ impl Turn {
         TURN.with_borrow(Clone::clone)
     }
 
+    /// The same for whoever may be a job or not.
+    pub fn to_print() {
+        if let Some(turn) = Turn::mine() {
+            turn.comes();
+        }
+    }
+
     /// Waits until every job before this one is over. From then on it may print.
     pub fn comes(&self) {
         let stand = self.line.stand.lock().unwrap();
@@ -94,9 +101,10 @@ pub fn all<S, R: Send>(jobs: usize, start: impl Fn() -> S + Sync, one: impl Fn(&
         let (mut own, mut done) = (start(), Vec::new());
         while let Some(turn) = Turn::next(&line, jobs, before) {
             let job = turn.job;
-            TURN.set(Some(turn.clone()));
+            // A job may have jobs of its own, and does the first of them itself.
+            let outer = TURN.replace(Some(turn.clone()));
             done.push((job, alone_or_out(|| one(&mut own, job))));
-            TURN.set(None);
+            TURN.set(outer);
             turn.over();
         }
         done
