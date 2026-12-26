@@ -1,0 +1,781 @@
+// Archives as `tar` makes them, read and written from the front in parts of any size. Most of them are packed as a whole, so
+// `deflate` stands between them and the file.
+//
+//     var r = tar.new_reader(tar.limits(entries: 1000, each: 1 << 26, all_together: 1 << 28))
+//     while true {
+//         match try tar.next(mut r) {
+//             more => tar.give(mut r, try await fs.read(mut f, 65536)),
+//             begins => { … tar.current(r).name … },
+//             part => { … tar.data(r) … },
+//             over => break,
+//         }
+//     }
+//
+// It reads what is made today: `ustar`, with the records of pax for what has no room in it, and the long names of GNU. What
+// two programs could understand in two ways is refused, and so are names and links that lead out of the folder. Nothing is
+// written to a disk here: what to do with a link, a device or a pipe is up to the program, which is only told of them.
+import paths
+import text
+
+// How much an archive may hold. An entry that says it is larger is refused before any of it is read.
+pub type limits = copy struct { pub entries: i64, pub each: i64, pub all_together: i64 }
+
+pub type tar_err = enum {
+    // The archive itself, by the number of the byte where that shows.
+    broken(i64, fault),
+    unsafe_name(string), unsafe_link(string, string), same_file(string), not_supported(string, string), too_many(i64), too_large(string, i64),
+} derives eq
+
+pub type fault = copy enum { cut_short, no_tar, wrong_number, wrong_record, not_text, said_twice, no_entry, more_behind_the_end, data_where_none_is, too_long } derives eq
+
+impl show for tar_err {
+    fn show(x: tar_err, out: mut string) needs { alloc } {
+        match x {
+            broken(at, what) => append(mut out, "byte {at}: {described(what)}"),
+            unsafe_name(name) => append(mut out, "{text.quoted(name)} could be a file somewhere else"),
+            unsafe_link(name, target) => append(mut out, "{text.quoted(name)} leads to {text.quoted(target)}, which is no place in this archive"),
+            same_file(name) => append(mut out, "{text.quoted(name)} would be the same file as another entry, or lie in one that is no folder"),
+            not_supported(name, what) => append(mut out, "{text.quoted(name)} is {what}, which is not supported"),
+            too_many(most) => append(mut out, "it has more than {most} entries"),
+            too_large(name, most) => append(mut out, "with {text.quoted(name)} it is more than {most} bytes"),
+        }
+    }
+}
+
+fn described(f: fault) -> str from f needs {} {
+    match f {
+        cut_short => "the archive ends too early",
+        no_tar => "no head of an entry is here, or it is broken",
+        wrong_number => "this is no number",
+        wrong_record => "this record is broken",
+        not_text => "this name is no UTF-8",
+        said_twice => "this was said already",
+        no_entry => "no entry follows what was said for it",
+        more_behind_the_end => "something follows the end",
+        data_where_none_is => "only a file has data",
+        too_long => "this is longer than names and records may be",
+    }
+}
+
+// `device` is any of a Unix system. A `hard_link` is one more name for a file that came before.
+pub type kind = copy enum { regular, directory, symlink, hard_link, device, pipe } derives eq, show
+
+pub type entry = struct {
+    // Without a `./` in front and without a `/` behind it.
+    pub name: string,
+    pub kind: kind,
+    pub size: i64,
+    // Seconds since the beginning of 1970 in UTC.
+    pub time: i64,
+    // Who may do what, as in `chmod`: 0x1a4 is 644, and 0x1ed is 755.
+    pub mode: i64,
+    // Where a link leads: a `symlink` from its own folder, and a `hard_link` from that of the archive. Otherwise empty.
+    pub link: string,
+} derives eq, show
+
+pub type step = copy enum { more, begins, part, over } derives eq, show
+
+const BLOCK: i64 = 512
+
+// Names cannot be longer on a disk, and the records of one entry hold little else.
+const LONGEST_NAME: i64 = 4096
+const LONGEST_RECORDS: i64 = 1 << 20
+
+// ---- Reading
+
+// Of what the bytes are that come next.
+type stage = copy enum { heads, inside, records, records_for_all, long_name, long_link, behind_the_end } derives eq
+
+// What is said of an entry in front of its head, and goes before what the head says.
+type said = struct { name: option[string], link: option[string], size: option[i64], time: option[i64], by_records: bool }
+
+pub type reader = struct {
+    most: limits,
+    any_names: bool,
+    src: vec[u8],
+    at: i64,
+    // How many bytes were given before `src`.
+    passed: i64,
+    ended: bool,
+    stage: stage,
+    // Bytes that fill up a block, then those of the data or the records that are still to come.
+    fill: i64,
+    left: i64,
+    collected: vec[u8],
+    // How much of `collected` counts; the rest fills up its block.
+    counts: i64,
+    said: said,
+    time_for_all: option[i64],
+    current: entry,
+    // The last part of the data, in `src`.
+    from: i64,
+    to: i64,
+    empty_blocks: i64,
+    entries: i64,
+    total: i64,
+    names: names,
+    failure: option[tar_err],
+}
+    invariant at >= 0 and at <= len(src) and from >= 0 and from <= to and to <= len(src) and fill >= 0 and left >= 0 and counts >= 0
+
+pub fn new_reader(most: limits) -> reader needs { alloc } { reader_of(most, false) }
+
+// The same, whatever the names and links are, and as they are written. For a program that shows them, and makes no files of
+// them.
+pub fn new_reader_any_names(most: limits) -> reader needs { alloc } { reader_of(most, true) }
+
+fn reader_of(most: limits, any_names: bool) -> reader needs { alloc } {
+    reader(
+        most: most, any_names: any_names, src: [], at: 0, passed: 0, ended: false, stage: heads, fill: 0, left: 0, collected: [], counts: 0, said: nothing_said(), time_for_all: none,
+        current: entry(name: "", kind: regular, size: 0, time: 0, mode: 0, link: ""), from: 0, to: 0, empty_blocks: 0, entries: 0, total: 0, names: new_names(), failure: none,
+    )
+}
+
+fn nothing_said() -> said needs {} { said(name: none, link: none, size: none, time: none, by_records: false) }
+
+// The next bytes, cut anywhere. None at all says that there are no more, which is what a `read` gives at the end.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r
+{
+    if r.ended { return }
+    if len(part) == 0 {
+        r.ended = true
+        return
+    }
+    let left = copy r.src[r.at..len(r.src)]
+    r.passed += r.at
+    r.at = 0
+    r.from = 0
+    r.to = 0
+    r.src = move left
+    append(mut r.src, part)
+}
+
+// `begins` is a new entry, for `current`, and each `part` some of its data, for `data`. Who does not want it goes on to the
+// next `begins`. Only with `over` the archive is known to be whole. After a failure it fails in the same way again.
+pub fn next(r: mut reader) -> step fails tar_err needs { alloc }
+    changes r
+{
+    match r.failure { some(why) => { fail copy why }, none => { } }
+    r.from = r.to
+    match catch go_on(mut r) {
+        ok(found) => found,
+        err(why) => {
+            r.from = r.to
+            r.failure = some(copy why)
+            fail move why
+        },
+    }
+}
+
+// The entry that began last.
+pub fn current(r: reader) -> entry from r needs {} { r.current }
+
+// What the last `part` found, until the next call.
+pub fn data(r: reader) -> slice[u8] from r needs {} { r.src[r.from..r.to] }
+
+fn wrong(r: reader, what: fault) -> tar_err needs {} { broken(r.passed + r.at, what) }
+
+// Takes up to `n` of the bytes that are there.
+fn pass_over(r: mut reader, n: i64) -> i64 needs {} {
+    let taken = min(n, len(r.src) - r.at)
+    r.at += taken
+    taken
+}
+
+fn go_on(r: mut reader) -> step fails tar_err needs { alloc } {
+    while true {
+        r.fill -= pass_over(mut r, r.fill)
+        let here = len(r.src) - r.at
+        // Each stage needs some bytes, but the last one ends with them.
+        let wanted = match r.stage {
+            heads => BLOCK,
+            inside | records | records_for_all | long_name | long_link => min(r.left, 1),
+            behind_the_end => 1,
+        }
+        if r.fill > 0 or here < wanted {
+            if not r.ended { return more }
+            // One empty block is an end, if not a tidy one.
+            if here == 0 and r.fill == 0 and (r.stage == behind_the_end or r.stage == heads and r.empty_blocks > 0) { return over }
+            fail wrong(r, cut_short)
+        }
+        match r.stage {
+            heads => if try read_head(mut r) { return begins },
+            inside => {
+                if r.left == 0 {
+                    r.fill = fill_of(r.current.size)
+                    r.stage = heads
+                    continue
+                }
+                let from = r.at
+                r.left -= pass_over(mut r, r.left)
+                r.to = r.at
+                r.from = from
+                return part
+            },
+            records | records_for_all | long_name | long_link => {
+                let from = r.at
+                r.left -= pass_over(mut r, r.left)
+                append(mut r.collected, r.src[from..r.at])
+                if r.left == 0 {
+                    try read_collected(mut r)
+                    r.stage = heads
+                }
+            },
+            behind_the_end => {
+                while r.at < len(r.src) and r.src[r.at] == 0 { r.at += 1 }
+                if r.at < len(r.src) { fail wrong(r, more_behind_the_end) }
+            },
+        }
+    }
+}
+
+fn is_empty(v: slice[u8]) -> bool needs {} {
+    for b in v { if b != 0 { return false } }
+    true
+}
+
+// How many bytes are missing to a whole block behind `size` of them.
+fn fill_of(size: i64) -> i64 needs {}
+    requires size >= 0
+    example fill_of(0) == 0 and fill_of(1) == 511 and fill_of(512) == 0
+{
+    (BLOCK - size % BLOCK) % BLOCK
+}
+
+// The number in a field: digits in base eight, or for what has no room so, all bits behind a first byte that is no letter.
+fn number(field: slice[u8]) -> option[i64] needs {}
+    requires len(field) > 0
+    example number(bytes("0000644\u{0}")) == some(420) and number(bytes("  17 ")) == some(15) and number(bytes("     ")) == some(0)
+    example number(bytes("12x")) == none and number(bytes("1 2")) == none and number(bytes("-1")) == none
+    example number([0x80, 1, 0]) == some(256) and number([0xff, 0xff]) == some(-1) and number([0x81, 0]) == none
+{
+    if field[0] >= 0x80 {
+        var x = if field[0] == 0x80 { 0 } else if field[0] == 0xff { -1 } else { return none }
+        for b in field[1..len(field)] {
+            if x >= 1 << 54 or x < -(1 << 54) { return none }
+            x = x * 256 + i64(b)
+        }
+        return some(x)
+    }
+    var i = 0
+    while i < len(field) and field[i] == ' ' { i += 1 }
+    var x = 0
+    while i < len(field) and field[i] >= '0' and field[i] <= '7' {
+        if x >= 1 << 59 { return none }
+        x = x * 8 + i64(field[i] - '0')
+        i += 1
+    }
+    for b in field[i..len(field)] { if b != ' ' and b != 0 { return none } }
+    some(x)
+}
+
+// What stands in front of the first zero.
+fn until_zero(v: slice[u8]) -> slice[u8] from v needs {} {
+    for i in 0..len(v) { if v[i] == 0 { return v[0..i] } }
+    v
+}
+
+fn sum_of(head: slice[u8]) -> i64 needs {}
+    requires len(head) == BLOCK
+{
+    // Its own field counts as blanks.
+    var sum = 8 * 32
+    for i in 0..BLOCK { if i < 148 or i >= 156 { sum += i64(head[i]) } }
+    sum
+}
+
+// Whether an entry begins with this block.
+fn read_head(r: mut reader) -> bool fails tar_err needs { alloc } {
+    let head = copy r.src[r.at..r.at + BLOCK]
+    let speaks = is_some(r.said.name) or is_some(r.said.link) or r.said.by_records
+    if is_empty(head) {
+        if speaks { fail wrong(r, no_entry) }
+        r.at += BLOCK
+        r.empty_blocks += 1
+        if r.empty_blocks == 2 { r.stage = behind_the_end }
+        return false
+    }
+    if r.empty_blocks > 0 { fail wrong(r, more_behind_the_end) }
+    if number(head[148..156]) != some(sum_of(head)) { fail wrong(r, no_tar) }
+    // The last one is of GNU, and older ones have nothing there.
+    let magic = head[257..263]
+    if magic != bytes("ustar\u{0}") and magic != bytes("ustar ") and not is_empty(magic) { fail wrong(r, no_tar) }
+    let in_head = match number(head[124..136]) { some(x) => x, none => { fail wrong(r, wrong_number) } }
+    if in_head < 0 { fail wrong(r, wrong_number) }
+    // Also who owns it, and which device it is. Nobody is told that, but where it is broken the rest may be as well.
+    for field in [head[100..108], head[136..148], head[108..116], head[116..124], head[329..337], head[337..345]] { if number(field) == none { fail wrong(r, wrong_number) } }
+    // What these say is for the entry behind them.
+    let before = match head[156] {
+        'x' => records,
+        'g' => records_for_all,
+        'L' => long_name,
+        'K' => long_link,
+        _ => heads,
+    }
+    if before != heads {
+        let again = match before {
+            records => r.said.by_records,
+            long_name => is_some(r.said.name),
+            long_link => is_some(r.said.link),
+            records_for_all | heads | inside | behind_the_end => false,
+        }
+        if again { fail wrong(r, said_twice) }
+        if in_head > LONGEST_RECORDS { fail wrong(r, too_long) }
+        r.at += BLOCK
+        r.stage = before
+        r.counts = in_head
+        r.left = in_head + fill_of(in_head)
+        clear(mut r.collected)
+        return false
+    }
+    try read_entry(mut r, head, in_head)
+}
+
+fn read_entry(r: mut reader, head: slice[u8], in_head: i64) -> bool fails tar_err needs { alloc } {
+    let said(name, link, size, time, _) = replace(mut r.said, nothing_said())
+    let is_own = not is_some(name)
+    var full = match move name {
+        some(s) => s,
+        none => {
+            let own = until_zero(head[0..100])
+            // GNU has other things where `ustar` has the front of a long name.
+            let front = if head[257..263] == bytes("ustar\u{0}") { until_zero(head[345..500]) } else { head[0..0] }
+            var v = copy front
+            if len(front) > 0 { push(mut v, '/') }
+            append(mut v, own)
+            try name_of(r, v)
+        },
+    }
+    var target = match move link { some(s) => s, none => try name_of(r, until_zero(head[157..257])) }
+    let what = match head[156] {
+        '0' | '7' => regular,
+        // Before `ustar` there was no other way to say it. With a long name in front, readers do not agree.
+        0 => if is_own and ends_with(full, "/") { directory } else { regular },
+        '1' => hard_link,
+        '2' => symlink,
+        '3' | '4' => device,
+        '5' => directory,
+        '6' => pipe,
+        'S' => { fail not_supported(move full, "a file with holes") },
+        c => { fail not_supported(move full, "of the kind {text.quoted(unwrap_or(string.from_code(u32(c)), "?"))}") },
+    }
+    let bytes_of = unwrap_or(size, in_head)
+    if what != regular and bytes_of > 0 { fail wrong(r, data_where_none_is) }
+    if what != symlink and what != hard_link { target = "" }
+    r.entries += 1
+    if r.entries > r.most.entries { fail too_many(r.most.entries) }
+    if bytes_of > r.most.each { fail too_large(move full, r.most.each) }
+    if bytes_of > r.most.all_together - r.total { fail too_large(move full, r.most.all_together) }
+    let in_field = match number(head[136..148]) { some(x) => x, none => { fail wrong(r, wrong_number) } }
+    let mode = match number(head[100..108]) { some(x) => x & 0xfff, none => { fail wrong(r, wrong_number) } }
+    r.at += BLOCK
+    r.total += bytes_of
+    if not r.any_names {
+        full = short_form(full, what == directory)
+        if what == hard_link { target = short_form(target, false) }
+        // `tar -c .` begins with the folder itself, which is not in it.
+        if full == "" and what == directory { return false }
+        try check(mut r.names, full, what, target)
+    }
+    r.current = entry(name: move full, kind: what, size: bytes_of, time: unwrap_or(time, unwrap_or(r.time_for_all, in_field)), mode: mode, link: move target)
+    r.stage = inside
+    r.left = bytes_of
+    r.fill = 0
+    true
+}
+
+fn name_of(r: reader, v: slice[u8]) -> string fails tar_err needs { alloc } {
+    if len(v) > LONGEST_NAME { fail wrong(r, too_long) }
+    match string.from_bytes(v) { some(s) => s, none => { fail wrong(r, not_text) } }
+}
+
+// GNU ends a long name with a zero. Without one, some readers go on up to the end of the block.
+fn long_of(r: reader, v: slice[u8]) -> string fails tar_err needs { alloc } {
+    let name = until_zero(v)
+    if len(name) == len(v) { fail wrong(r, wrong_record) }
+    try name_of(r, name)
+}
+
+// What was collected for the entry that follows, or for all of them.
+fn read_collected(r: mut reader) fails tar_err needs { alloc } {
+    let whole = replace(mut r.collected, [])
+    // Python reads on in what fills up the block, and would find other records there.
+    if not is_empty(whole[r.counts..len(whole)]) { fail wrong(r, wrong_record) }
+    let v = whole[0..r.counts]
+    match r.stage {
+        long_name => { r.said.name = some(try long_of(r, v)) },
+        long_link => { r.said.link = some(try long_of(r, v)) },
+        records => {
+            r.said.by_records = true
+            try read_records(mut r, v)
+        },
+        records_for_all => try read_records(mut r, v),
+        heads | inside | behind_the_end => { },
+    }
+}
+
+// Lines such as `30 mtime=1350244992.023960108`, where the first number is the length of all of it. Of those that are twice the last one counts.
+fn read_records(r: mut reader, v: slice[u8]) fails tar_err needs { alloc } {
+    let one = r.stage == records
+    let had_name = is_some(r.said.name)
+    let had_link = is_some(r.said.link)
+    var at = 0
+    while at < len(v) {
+        var i = at
+        var size = 0
+        while i < len(v) and v[i] >= '0' and v[i] <= '9' and size <= LONGEST_RECORDS {
+            size = size * 10 + i64(v[i] - '0')
+            i += 1
+        }
+        let end = at + size
+        if i == at or i == len(v) or v[i] != ' ' or end > len(v) or end <= i + 1 or v[end - 1] != '\n' { fail wrong(r, wrong_record) }
+        let line = v[i + 1..end - 1]
+        let mark = match bytes_before(line, '=') { some(k) => k, none => { fail wrong(r, wrong_record) } }
+        let value = line[mark + 1..len(line)]
+        let key = unwrap_or(string.from_bytes(line[0..mark]), "")
+        match key {
+            "path" => {
+                if had_name { fail wrong(r, said_twice) }
+                if not one { fail wrong(r, wrong_record) }
+                r.said.name = if len(value) == 0 { none } else { some(try name_of(r, value)) }
+            },
+            "linkpath" => {
+                if had_link { fail wrong(r, said_twice) }
+                if not one { fail wrong(r, wrong_record) }
+                r.said.link = if len(value) == 0 { none } else { some(try name_of(r, value)) }
+            },
+            "size" => {
+                if not one { fail wrong(r, wrong_record) }
+                r.said.size = if len(value) == 0 { none } else { some(try whole_number(r, value)) }
+            },
+            "mtime" => {
+                let time: option[i64] = if len(value) == 0 { none } else { some(try seconds(r, value)) }
+                if one { r.said.time = time } else { r.time_for_all = time }
+            },
+            _ => if starts_with(key, "GNU.sparse.") { fail not_supported(unwrap_or(copy r.said.name, "an entry"), "a file with holes") },
+        }
+        at = end
+    }
+}
+
+fn bytes_before(v: slice[u8], b: u8) -> option[i64] needs {} {
+    for i in 0..len(v) { if v[i] == b { return some(i) } }
+    none
+}
+
+fn whole_number(r: reader, v: slice[u8]) -> i64 fails tar_err needs {} {
+    if len(v) == 0 or len(v) > 18 { fail wrong(r, wrong_record) }
+    var x = 0
+    for b in v {
+        if b < '0' or b > '9' { fail wrong(r, wrong_record) }
+        x = x * 10 + i64(b - '0')
+    }
+    x
+}
+
+// Of a time such as `-1.5` the second in which it lies, here -2.
+fn seconds(r: reader, v: slice[u8]) -> i64 fails tar_err needs {} {
+    let is_before = v[0] == '-'
+    let digits = v[if is_before { 1 } else { 0 }..len(v)]
+    let point = unwrap_or(bytes_before(digits, '.'), len(digits))
+    let whole = try whole_number(r, digits[0..point])
+    var rest = false
+    for b in digits[min(point + 1, len(digits))..len(digits)] {
+        if b < '0' or b > '9' { fail wrong(r, wrong_record) }
+        if b != '0' { rest = true }
+    }
+    if is_before { if rest { -whole - 1 } else { -whole } } else { whole }
+}
+
+// ---- Names
+
+// The parts of all names so far as a tree, so that each letter of a name is kept once, whatever stands in the archive.
+type names = struct { places: map[named, i64], kinds: vec[kind] }
+    invariant len(kinds) > 0
+
+type named = struct { folder: i64, part: string } derives eq, hash
+
+fn new_names() -> names needs { alloc } { names(places: map.new(), kinds: [directory]) }
+
+// Without each `./` in front, as `tar -c .` writes, and for a folder without the `/` behind it.
+fn short_form(name: str, is_folder: bool) -> string needs { alloc }
+    example short_form("./a/", true) == "a" and short_form("./", true) == "" and short_form(".", true) == "" and short_form("a/", false) == "a/"
+{
+    var from = 0
+    while from + 1 < len(name) and name[from] == '.' and name[from + 1] == '/' { from += 2 }
+    let to = if is_folder and len(name) > from and name[len(name) - 1] == '/' { len(name) - 1 } else { len(name) }
+    let rest = name[from..to]
+    if is_folder and rest == "." { "" } else { copy rest }
+}
+
+// Whether a name, and where a link leads, may be taken: all below the folder, no file twice, and none in another. A folder may
+// come again.
+fn check(all_of: mut names, name: str, what: kind, target: str) fails tar_err needs { alloc } {
+    if not paths.stays_below(name) or ends_with(name, "/") { fail unsafe_name(copy name) }
+    let led = match what {
+        symlink => leads_inside(target, text.count_of(name, "/")),
+        hard_link => is_file(all_of, target),
+        regular | directory | device | pipe => true,
+    }
+    if not led { fail unsafe_link(copy name, copy target) }
+    var place = 0
+    var is_new = false
+    for part in split(name, "/") {
+        if all_of.kinds[place] != directory { fail same_file(copy name) }
+        let before = len(all_of.kinds)
+        place = find_or_add(mut all_of, place, part)
+        is_new = place == before
+    }
+    if not is_new and (what != directory or all_of.kinds[place] != directory) { fail same_file(copy name) }
+    all_of.kinds[place] = what
+}
+
+fn find_or_add(all_of: mut names, folder: i64, part: str) -> i64 needs { alloc } {
+    let key = named(folder: folder, part: ascii_lower(part))
+    with place = lookup(all_of.places, key) { return place } else { }
+    push(mut all_of.kinds, directory)
+    insert(mut all_of.places, move key, len(all_of.kinds) - 1)
+    len(all_of.kinds) - 1
+}
+
+fn is_file(all_of: names, name: str) -> bool needs { alloc } {
+    var place = 0
+    for part in split(name, "/") { place = with p = lookup(all_of.places, named(folder: place, part: ascii_lower(part))) { p } else { return false } }
+    all_of.kinds[place] == regular or all_of.kinds[place] == hard_link
+}
+
+// Whether a symlink in a folder so deep stays below the first one. A `..` may only stand in front: behind another part it could be
+// that of a link, and lead elsewhere than it looks.
+fn leads_inside(target: str, depth: i64) -> bool needs {}
+    example leads_inside("a", 0) and leads_inside("../a", 1) and leads_inside("./a/./b", 0) and leads_inside("..", 1)
+    example not leads_inside("..", 0) and not leads_inside("../../a", 1) and not leads_inside("a/../b", 1) and not leads_inside("/a", 3)
+    example not leads_inside("", 1) and not leads_inside("C:/a", 1) and not leads_inside("a\\b", 1) and not leads_inside("a\u{0}", 1)
+{
+    if target == "" or target[0] == '/' { return false }
+    var up = 0
+    var is_down = false
+    for part in split(target, "/") {
+        if part == ".." {
+            if is_down { return false }
+            up += 1
+        } else if part != "" and part != "." {
+            // This also knows the drives of Windows, its `\` and a zero.
+            if not paths.stays_below(part) { return false }
+            is_down = true
+        }
+    }
+    up <= depth
+}
+
+// ---- Writing
+
+// Makes an archive of the entries that are added, in that order. The same entries give the same bytes each time. `take` gives
+// what is there already, so nothing has to be kept.
+//
+//     var w = tar.new_writer()
+//     try tar.add(mut w, "notes/today.txt", text, 0)
+//     tar.finish(mut w)
+//     try await fs.write(mut to, tar.take(mut w))
+//
+// What has room in `ustar` is written so, and the rest by records of pax, which every `tar` of the last twenty years knows. Who
+// owns a file is not in it.
+pub type writer = struct {
+    out: vec[u8],
+    // Of the data of the last entry, how much is still to come, and what fills up its block.
+    left: i64,
+    fill: i64,
+    names: names,
+    finished: bool,
+}
+    invariant left >= 0 and fill >= 0 and fill < BLOCK
+
+pub fn new_writer() -> writer needs { alloc } { writer(out: [], left: 0, fill: 0, names: new_names(), finished: false) }
+
+// Begins an entry, and if it is a file, `write` gives its `size` bytes. It fails if a reader would refuse the name or the link,
+// and then nothing is written.
+pub fn begin(w: mut writer, e: entry) fails tar_err needs { alloc }
+    requires not w.finished and w.left == 0
+    requires e.size >= 0 and e.size < 1 << 60 and (e.kind == regular or e.size == 0)
+    requires e.mode >= 0 and e.mode <= 0xfff
+    requires e.kind != device and (e.kind == symlink or e.kind == hard_link or e.link == "")
+    changes w
+{
+    if len(e.name) >= LONGEST_NAME { fail unsafe_name(copy e.name) }
+    if len(e.link) > LONGEST_NAME { fail unsafe_link(copy e.name, copy e.link) }
+    try check(mut w.names, e.name, e.kind, e.link)
+    let name = if e.kind == directory { "{e.name}/" } else { copy e.name }
+    let cut = place_to_cut(name)
+    var records = vec.new[u8]()
+    if cut < 0 { put_record(mut records, "path", name) }
+    if len(e.link) > 100 or not is_ascii(e.link) { put_record(mut records, "linkpath", e.link) }
+    if e.size >= 1 << 33 { put_record(mut records, "size", "{e.size}") }
+    if e.time < 0 or e.time >= 1 << 33 { put_record(mut records, "mtime", "{e.time}") }
+    if len(records) > 0 {
+        put_head(mut w.out, "", "PaxHeaders/entry", "", 'x', len(records), 0, 0x1a4)
+        append(mut w.out, records)
+        put_zeros(mut w.out, fill_of(len(records)))
+    }
+    let letter = match e.kind { regular => '0', hard_link => '1', symlink => '2', directory => '5', pipe => '6', device => '3' }
+    let front = if cut > 0 { name[0..cut] } else { "" }
+    put_head(mut w.out, front, if cut > 0 { name[cut + 1..len(name)] } else { name }, e.link, letter, e.size, e.time, e.mode)
+    w.left = e.size
+    w.fill = fill_of(e.size)
+}
+
+// More of the data of the entry that began last.
+pub fn write(w: mut writer, part: slice[u8]) needs { alloc }
+    requires len(part) <= w.left
+    changes w.out, w.left, w.fill
+{
+    append(mut w.out, part)
+    w.left -= len(part)
+    if w.left == 0 {
+        put_zeros(mut w.out, w.fill)
+        w.fill = 0
+    }
+}
+
+// A whole file, which everybody may read and only its owner change.
+pub fn add(w: mut writer, name: str, data: slice[u8], time: i64) fails tar_err needs { alloc }
+    requires not w.finished and w.left == 0 and len(data) < 1 << 60
+    changes w
+{
+    try begin(mut w, entry(name: copy name, kind: regular, size: len(data), time: time, mode: 0x1a4, link: ""))
+    write(mut w, data)
+}
+
+// A folder. Those of files need not be added.
+pub fn add_folder(w: mut writer, name: str, time: i64) fails tar_err needs { alloc }
+    requires not w.finished and w.left == 0
+    changes w
+{
+    try begin(mut w, entry(name: copy name, kind: directory, size: 0, time: time, mode: 0x1ed, link: ""))
+}
+
+// Writes the end.
+pub fn finish(w: mut writer) needs { alloc }
+    requires not w.finished and w.left == 0
+    changes w
+{
+    w.finished = true
+    put_zeros(mut w.out, 2 * BLOCK)
+}
+
+// What was written so far, and lets go of it.
+pub fn take(w: mut writer) -> vec[u8] needs { alloc }
+    changes w.out
+{
+    replace(mut w.out, [])
+}
+
+fn is_ascii(s: str) -> bool needs {} {
+    for b in bytes(s) { if b >= 128 { return false } }
+    true
+}
+
+// At which `/` a name is cut in two so that both have room: 0 if it has room as it is, and -1 if there is no such place.
+fn place_to_cut(name: str) -> i64 needs { alloc }
+    example place_to_cut("a/b") == 0 and place_to_cut("é") == -1 and place_to_cut(repeat("a", 101)) == -1
+    example place_to_cut("ab/{repeat("a", 100)}") == 2 and place_to_cut("{repeat("a", 100)}/") == -1
+{
+    if not is_ascii(name) { return -1 }
+    if len(name) <= 100 { return 0 }
+    for i in max(1, len(name) - 101)..min(len(name) - 1, 156) { if name[i] == '/' { return i } }
+    -1
+}
+
+fn put_zeros(out: mut vec[u8], n: i64) needs { alloc } { for _ in 0..n { push(mut out, 0) } }
+
+// A line that says how long it is, that number included.
+fn put_record(out: mut vec[u8], key: str, value: str) needs { alloc } {
+    let rest = len(key) + len(value) + 3
+    var size = rest
+    while len("{size}") + rest != size { size = len("{size}") + rest }
+    append(mut out, bytes("{size} {key}={value}\n"))
+}
+
+// As many digits in base eight as there are, or zeros where a record has the number.
+fn put_number(head: mut slice[u8], x: i64) needs {} {
+    let fits = x >= 0 and x < 1 << (3 * len(head))
+    for i in 0..len(head) { head[i] = '0' + if fits { u8(x >> (3 * (len(head) - 1 - i)) & 7) } else { 0 } }
+}
+
+fn put_text(head: mut slice[u8], s: str) needs {} {
+    for i in 0..min(len(s), len(head)) { head[i] = s[i] }
+}
+
+fn put_head(out: mut vec[u8], front: str, name: str, link: str, letter: u8, size: i64, time: i64, mode: i64) needs { alloc } {
+    var head = array.filled[u8, 512](0)
+    put_text(mut head[0..100], name)
+    put_number(mut head[100..107], mode)
+    put_number(mut head[108..115], 0)
+    put_number(mut head[116..123], 0)
+    put_number(mut head[124..135], size)
+    put_number(mut head[136..147], time)
+    head[156] = letter
+    put_text(mut head[157..257], link)
+    put_text(mut head[257..265], "ustar\u{0}00")
+    put_text(mut head[345..500], front)
+    put_number(mut head[148..154], sum_of(head))
+    head[155] = ' '
+    append(mut out, head)
+}
+
+// ---- Tests. What Python and the `tar` of the system make and read, and archives made to deceive, are in `tests/tar/archives.py`.
+
+// Each entry with its data, of an archive that comes in parts of `size` bytes.
+fn told(archive: slice[u8], size: i64, most: limits) -> vec[string] fails tar_err needs { alloc } {
+    var r = new_reader(most)
+    var at = 0
+    var found = vec.new[string]()
+    while true {
+        match try next(mut r) {
+            more => {
+                let to = min(at + size, len(archive))
+                give(mut r, archive[at..to])
+                at = to
+            },
+            begins => push(mut found, "{current(r).name} {current(r).kind} {current(r).time} {current(r).link}:"),
+            part => append(mut found[len(found) - 1], unwrap_or(string.from_bytes(data(r)), "?")),
+            over => break,
+        }
+    }
+    found
+}
+
+const PLENTY: limits = limits(entries: 100, each: 1 << 20, all_together: 1 << 20)
+
+test "what is written is read, however it is cut" {
+    let long = "{repeat("folder/", 40)}é"
+    var w = new_writer()
+    written(mut w, long) catch why { assert "{why}" == "" }
+    let archive = take(mut w)
+    let wanted = ["a regular 5 :hello", "b directory -7 :", "{long} regular 8589934592 :{repeat("x", 512)}", "b/l symlink 0 ../a:", "h hard_link 0 {long}:"]
+    for size in [1, 511, 512, 1 << 20] { assert catch told(archive, size, PLENTY) == ok(copy wanted[0..5]) }
+    assert catch told(archive[0..len(archive) - 1024], 512, PLENTY) == err(broken(len(archive) - 1024, cut_short))
+    assert catch told(archive, 512, limits(entries: 4, each: 512, all_together: 517)) == err(too_many(4))
+    assert catch told(archive, 512, limits(entries: 5, each: 512, all_together: 516)) == err(too_large(copy long, 516))
+}
+
+fn written(w: mut writer, long: str) fails tar_err needs { alloc } {
+    try add(mut w, "a", bytes("hello"), 5)
+    try add_folder(mut w, "b", -7)
+    try begin(mut w, entry(name: copy long, kind: regular, size: 512, time: 1 << 33, mode: 0x1a4, link: ""))
+    write(mut w, bytes(repeat("x", 300)))
+    write(mut w, bytes(repeat("x", 212)))
+    try begin(mut w, entry(name: "b/l", kind: symlink, size: 0, time: 0, mode: 0x1ff, link: "../a"))
+    try begin(mut w, entry(name: "h", kind: hard_link, size: 0, time: 0, mode: 0x1a4, link: copy long))
+    finish(mut w)
+}
+
+test "a writer refuses what a reader would" {
+    var w = new_writer()
+    assert catch add(mut w, "../a", [], 0) == err(unsafe_name("../a"))
+    add(mut w, "a", [1], 0) catch why { assert "{why}" == "" }
+    assert catch add(mut w, "A/b", [], 0) == err(same_file("A/b"))
+    let out = entry(name: "l", kind: symlink, size: 0, time: 0, mode: 0x1ff, link: "../x")
+    assert catch begin(mut w, out) == err(unsafe_link("l", "../x"))
+    // What was refused is not there.
+    add_folder(mut w, "l", 0) catch why { assert "{why}" == "" }
+}

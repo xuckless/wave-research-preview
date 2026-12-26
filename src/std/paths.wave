@@ -113,6 +113,31 @@ fn parts_of(path: str) -> vec[string] needs { alloc } {
     parts
 }
 
+// Whether this is the name of something below any folder it is put in, written in the one way there is: no `..`, no `.`, no `//`,
+// no `/` in front, no drive such as `C:`, no `\` and no zero byte. A folder may have a `/` behind it. For names out of an archive.
+pub fn stays_below(name: str) -> bool needs {}
+    example stays_below("a/b.txt") and stays_below("a/") and stays_below("..a/b..") and stays_below("1:a") and stays_below("ab:c")
+    example not stays_below("") and not stays_below("/") and not stays_below("/a") and not stays_below("a//b") and not stays_below("a//")
+    example not stays_below("..") and not stays_below("a/../b") and not stays_below("a/..") and not stays_below("./a") and not stays_below("../")
+    example not stays_below("C:a") and not stays_below("c:/a") and not stays_below("a\\b") and not stays_below("a\u{0}b")
+{
+    let v = bytes(name)
+    if len(v) >= 2 and v[1] == 0x3a and (v[0] | 32) >= 0x61 and (v[0] | 32) <= 0x7a { return false }
+    // Where the part between two slashes began.
+    var from = 0
+    for i in 0..len(v) + 1 {
+        if i < len(v) and v[i] != 0x2f {
+            if v[i] == 0 or v[i] == 0x5c { return false }
+            continue
+        }
+        let size = i - from
+        if size == 0 and (i < len(v) or i == 0) { return false }
+        if size == 1 and v[from] == 0x2e or size == 2 and v[from] == 0x2e and v[from + 1] == 0x2e { return false }
+        from = i + 1
+    }
+    true
+}
+
 // Whether a path is the folder or lies somewhere below it, going by the text alone.
 pub fn is_within(folder: str, path: str) -> bool needs { alloc }
     example is_within("a", "a/b/../c")
