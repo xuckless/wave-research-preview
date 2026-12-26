@@ -278,10 +278,7 @@ pub fn remove(name: &str) -> Done {
 /// `wave update` without a name: brings `wave.lock` up to date with `wave.toml`, whoever changed that.
 pub fn relock(consent: &Consent) -> Done {
     let own = Own::here()?;
-    let rows = solve(own.draft(own.text().into())?, &own.store)?;
-    let new = rows.iter().filter(|r| !own.store.locked.contains(r)).map(|r| format!("+ {} {} {}\n", r.label, r.version, r.git.text()));
-    let old = own.store.locked.iter().filter(|r| !rows.contains(r)).map(|r| format!("- {} {} {}\n", r.label, r.version, r.git.text()));
-    let out: String = old.chain(new).collect();
+    let (rows, out) = stale(&own)?;
     if out.is_empty() {
         return Ok(format!("`{LOCK}` fits `{FILE}`"));
     }
@@ -290,6 +287,15 @@ pub fn relock(consent: &Consent) -> Done {
     }
     own.write(own.text(), rows)?;
     Ok(out + &format!("`{LOCK}` was written"))
+}
+
+/// What `wave.lock` has to hold for `wave.toml`, and a line for each row that would go or come.
+pub fn stale(own: &Own) -> Result<(Vec<Locked>, String), Not> {
+    let rows = solve(own.draft(own.text().into())?, &own.store)?;
+    let new = rows.iter().filter(|r| !own.store.locked.contains(r)).map(|r| format!("+ {} {} {}\n", r.label, r.version, r.git.text()));
+    let old = own.store.locked.iter().filter(|r| !rows.contains(r)).map(|r| format!("- {} {} {}\n", r.label, r.version, r.git.text()));
+    let lines = old.chain(new).collect();
+    Ok((rows, lines))
 }
 
 /// `wave vendor`: copies what is locked into the project.

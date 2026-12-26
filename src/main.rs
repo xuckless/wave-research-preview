@@ -51,6 +51,7 @@ mod types;
 mod unseen;
 mod update;
 
+use ast::Span;
 use diag::{Class, Diag};
 use interp::tasks::{Order, played};
 use interp::{Files, Interp, Trap, Value};
@@ -188,6 +189,67 @@ fn depends(words: &[&str]) -> Option<Result<String, deps::Not>> {
     }
 }
 
+/// Why something was not done.
+enum Fault {
+    /// By what is wrong in the program.
+    Program(Arc<Source>, Vec<Diag>),
+    /// By one thing at a place in it, and the code to end with.
+    At(Arc<Source>, Span, String, u8),
+    Settings(settings::Refused),
+    Said(String, u8),
+}
+
+impl Fault {
+    fn io(what: &str, e: std::io::Error) -> Fault {
+        Fault::Said(format!("{what}: {e}"), 2)
+    }
+
+    fn tell(self, json: bool) -> ExitCode {
+        match self {
+            Fault::Program(source, diags) => {
+                report::people(&source, &diags);
+                ExitCode::FAILURE
+            }
+            Fault::At(source, at, why, code) => {
+                eprintln!("{}:{}:{}: {why}", source.path(at), at.line, at.col);
+                ExitCode::from(code)
+            }
+            Fault::Settings(refused) => unsettled(refused, json),
+            Fault::Said(why, code) => {
+                eprintln!("{why}");
+                ExitCode::from(code)
+            }
+        }
+    }
+}
+
+impl From<deps::Not> for Fault {
+    fn from(not: deps::Not) -> Fault {
+        match not {
+            deps::Not::Settings(refused) => Fault::Settings(refused),
+            deps::Not::Said(why) => Fault::Said(why, 1),
+        }
+    }
+}
+
+/// Tells of all, and ends as the first says.
+fn told_all(faults: Vec<Fault>) -> ExitCode {
+    let codes: Vec<ExitCode> = faults.into_iter().map(|f| f.tell(false)).collect();
+    codes.into_iter().next().unwrap_or(ExitCode::SUCCESS)
+}
+
+/// Hands every program of the package to `one`, which gives the files that it looked at. None is a program that an earlier one
+/// imports.
+fn each_program(project: &Project, mut one: impl FnMut(&str) -> Vec<std::path::PathBuf>) -> Result<(), Fault> {
+    let mut read = HashSet::new();
+    for path in project.programs().map_err(|(path, e)| Fault::io(&path, e))? {
+        if !path.canonicalize().is_ok_and(|p| read.contains(&p)) {
+            read.extend(one(&path.display().to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// Does it with the package around this folder.
 fn whole(todo: Todo) -> ExitCode {
     let project = match Project::here() {
@@ -199,7 +261,7 @@ fn whole(todo: Todo) -> ExitCode {
         Err(refused) => return unsettled(refused, todo.json()),
     };
     if let Todo::Check(_) = todo {
-        let (mut told, mut read, mut fine) = (HashSet::new(), HashSet::new(), true);
+        let (mut told, mut fine) = (HashSet::new(), true);
         match publish::differs(&project) {
             Ok(changes) => for c in changes {
                 if todo.json() { println!("{}", publish::record(&c)) } else { println!("{}: {} {} {}", publish::PROMISES, c.class.word(), c.def, c.what) }
@@ -209,16 +271,13 @@ fn whole(todo: Todo) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        let programs = match project.programs() {
-            Ok(programs) => programs,
-            Err((path, e)) => return written(Err(e), &path),
-        };
-        for path in programs {
-            if !path.canonicalize().is_ok_and(|p| read.contains(&p)) {
-                let (ok, files) = checked(&path.display().to_string(), &todo, Some(&mut told));
-                fine &= ok;
-                read.extend(files);
-            }
+        let done = each_program(&project, |path| {
+            let (ok, files) = checked(path, &todo, Some(&mut told));
+            fine &= ok;
+            files
+        });
+        if let Err(fault) = done {
+            return fault.tell(todo.json());
         }
         return if fine { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
@@ -240,41 +299,76 @@ fn whole(todo: Todo) -> ExitCode {
     with_program(&path, &args, todo)
 }
 
-fn read(path: &str) -> Result<String, ExitCode> {
-    std::fs::read_to_string(path).map_err(|e| {
-        eprintln!("cannot read {path}: {e}");
-        ExitCode::from(2)
-    })
+fn read(path: &str) -> Result<String, Fault> {
+    std::fs::read_to_string(path).map_err(|e| Fault::Said(format!("cannot read {path}: {e}"), 2))
 }
 
 /// Reads the program that starts in `path`, and the settings around it.
-fn load(path: &str, json: bool) -> Result<Arc<Source>, ExitCode> {
+fn load(path: &str) -> Result<Arc<Source>, Fault> {
     let src = read(path)?;
-    let project = Project::around(std::path::Path::new(path)).map_err(|refused| unsettled(refused, json))?;
+    let project = Project::around(std::path::Path::new(path)).map_err(Fault::Settings)?;
     Ok(Arc::new(Source::load(path, &HashMap::from([(String::new(), src)]), Arc::new(project))))
 }
 
 fn laid_out(path: &str) -> ExitCode {
-    let src = match read(path) {
-        Ok(src) => src,
-        Err(code) => return code,
-    };
+    match layout(path) {
+        Ok((src, done)) if done == src => ExitCode::SUCCESS,
+        Ok((_, done)) => written(std::fs::write(path, done), path),
+        Err(fault) => fault.tell(false),
+    }
+}
+
+/// The text of a file, and the same in the one layout.
+fn layout(path: &str) -> Result<(String, String), Fault> {
+    let src = read(path)?;
     match format::format(&src) {
-        Ok(done) if done == src => ExitCode::SUCCESS,
-        Ok(done) => written(std::fs::write(path, done), path),
-        Err(d) => {
-            report::people(&Source::alone(path, src), &[d]);
-            ExitCode::FAILURE
+        Ok(done) => Ok((src, done)),
+        Err(d) => Err(Fault::Program(Arc::new(Source::alone(path, src)), vec![d])),
+    }
+}
+
+/// What `check` found in one program, which is there if nothing refuses it.
+struct Look {
+    source: Arc<Source>,
+    program: Option<(types::World, hir::Program)>,
+    diags: Vec<Diag>,
+}
+
+impl Look {
+    /// Where the program is one of several, that is without what was `told` before.
+    fn at(source: Arc<Source>, todo: &Todo, told: Option<&mut HashSet<String>>) -> Look {
+        let (program, mut diags) = examined(source.clone(), todo);
+        carry::effects(&source, &mut diags, found);
+        if let Some(told) = told {
+            diags.retain(|d| told.insert(format!("{}:{}:{} {} {}", source.path(d.at), d.at.line, d.at.col, d.code, d.message)));
         }
+        settle(&source, &mut diags);
+        Look { source, program, diags }
+    }
+
+    fn people(&self) {
+        report::people(&self.source, &self.diags);
+        let easy = self.diags.iter().filter(|d| d.fixes.iter().any(|f| f.class == Class::Mechanical)).count();
+        if easy > 0 {
+            println!("    fix: `wave check --fix` makes each change here that needs no decision, {easy} in all");
+        }
+    }
+
+    /// The files of the package that it is made of.
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        self.source.parts.iter().filter(|p| p.package == 0).filter_map(|p| std::path::Path::new(&p.path).canonicalize().ok()).collect()
     }
 }
 
 /// Checks one program and says what is wrong. Where it is one of several, that is without what was `told` before. Gives the files that were looked at.
 fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool, Vec<std::path::PathBuf>) {
     let Todo::Check(options) = todo else { unreachable!("only `check` looks at several programs") };
-    let mut source = match load(path, todo.json()) {
+    let mut source = match load(path) {
         Ok(source) => source,
-        Err(_) => return (false, vec![]),
+        Err(fault) => {
+            fault.tell(todo.json());
+            return (false, vec![]);
+        }
     };
     if options.contains(&Extra::Fix) {
         let fixed = fixed(source.clone());
@@ -284,25 +378,15 @@ fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool
         }
         source = fixed;
     }
-    let (checked, mut diags) = examined(source.clone(), todo);
-    carry::effects(&source, &mut diags, found);
     let several = told.is_some();
-    if let Some(told) = told {
-        diags.retain(|d| told.insert(format!("{}:{}:{} {} {}", source.path(d.at), d.at.line, d.at.col, d.code, d.message)));
-    }
-    settle(&source, &mut diags);
+    let look = Look::at(source, todo, told);
     if todo.json() {
-        let defs = if source.slips.is_empty() { source.defs() } else { Vec::new() };
-        diags.iter().for_each(|d| println!("{}", report::json(&source, &defs, d, several)));
+        let defs = if look.source.slips.is_empty() { look.source.defs() } else { Vec::new() };
+        look.diags.iter().for_each(|d| println!("{}", report::json(&look.source, &defs, d, several)));
     } else {
-        report::people(&source, &diags);
-        let easy = diags.iter().filter(|d| d.fixes.iter().any(|f| f.class == Class::Mechanical)).count();
-        if easy > 0 {
-            println!("    fix: `wave check --fix` makes each change here that needs no decision, {easy} in all");
-        }
+        look.people();
     }
-    let files = source.parts.iter().filter(|p| p.package == 0).filter_map(|p| std::path::Path::new(&p.path).canonicalize().ok());
-    (checked.is_some(), files.collect())
+    (look.program.is_some(), look.files())
 }
 
 /// Does it with the program that starts in `path`, which `args` name with what it is given.
@@ -310,9 +394,9 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
     if let Todo::Check(_) = todo {
         return if checked(path, &todo, None).0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
-    let source = match load(path, todo.json()) {
+    let source = match load(path) {
         Ok(source) => source,
-        Err(code) => return code,
+        Err(fault) => return fault.tell(todo.json()),
     };
     match &todo {
         Todo::Edit => return edit(&source),
@@ -325,29 +409,11 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
         report::people(&source, &diags);
         return ExitCode::FAILURE;
     };
-    let starts = !matches!(&todo, Todo::Build(b) if b.kind != Made::Program);
-    if starts && !program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain) {
-        eprintln!("{path} has no `fn main`");
-        return ExitCode::from(2);
-    }
     if let Todo::Build(build) = todo {
-        let shown = build.library_name().map_or(Vec::new(), |name| export::seen(&world, &program, name));
-        let c = match source.c() {
-            Ok(c) => c,
-            Err(refused) => return unsettled(refused, false),
-        };
-        for package in source.packages() {
-            match headers::compare(&world, &program, &shown, package) {
-                Ok(Ok(symbols)) => program.symbols.extend(symbols),
-                Ok(Err(headers::Wrong::Program(diags))) => {
-                    report::people(&source, &diags);
-                    return ExitCode::FAILURE;
-                }
-                Ok(Err(headers::Wrong::Settings(d))) => return unsettled(source.project.packages[package].c.as_ref().unwrap().refused(d), false),
-                Err(e) => return written(Err(e), "clang"),
-            }
-        }
-        return build.compile(&world, &program, path, &c);
+        return build.make(&world, &mut program, path).map_or_else(told_all, |()| ExitCode::SUCCESS);
+    }
+    if let Err(fault) = begins(&program, path) {
+        return fault.tell(false);
     }
     // The program's own name comes first, as everywhere.
     let order = if let Todo::Run(Some(seed)) = todo { Order::Played(seed) } else { Order::Real };
@@ -358,6 +424,12 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
             ExitCode::from(TRAPPED)
         }
     }
+}
+
+/// Whether there is something to start.
+fn begins(program: &hir::Program, path: &str) -> Result<(), Fault> {
+    let main = program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain);
+    if main { Ok(()) } else { Err(Fault::Said(format!("{path} has no `fn main`"), 2)) }
 }
 
 /// Tells what is wrong in a `wave.toml`. A record for agents names a file only beside the root's, so its message says it.
@@ -620,16 +692,29 @@ impl Build {
         library::name(self.out.strip_suffix(".c").unwrap_or(&self.out)).filter(|_| self.kind == Made::Library)
     }
 
+    /// Compares what the program says of C with its headers, and compiles all.
+    fn make(&self, world: &types::World, program: &mut hir::Program, path: &str) -> Result<(), Vec<Fault>> {
+        if self.kind == Made::Program {
+            begins(program, path).map_err(|f| vec![f])?;
+        }
+        let source = &world.source;
+        let shown = self.library_name().map_or(Vec::new(), |name| export::seen(world, program, name));
+        let c = source.c().map_err(|refused| vec![Fault::Settings(refused)])?;
+        for package in source.packages() {
+            match headers::compare(world, program, &shown, package) {
+                Ok(Ok(symbols)) => program.symbols.extend(symbols),
+                Ok(Err(headers::Wrong::Program(diags))) => return Err(vec![Fault::Program(source.clone(), diags)]),
+                Ok(Err(headers::Wrong::Settings(d))) => return Err(vec![Fault::Settings(source.project.packages[package].c.as_ref().unwrap().refused(d))]),
+                Err(e) => return Err(vec![Fault::io("clang", e)]),
+            }
+        }
+        self.compile(world, program, path, &c)
+    }
+
     /// Writes the header, and beside it the libraries, or the C of them.
-    fn library(&self, world: &types::World, program: &hir::Program, path: &str, lib: &[&settings::C]) -> Result<(), ExitCode> {
-        let said = |why: String| {
-            eprintln!("{path}: {why}");
-            ExitCode::from(2)
-        };
-        let at = |at: ast::Span, why| {
-            eprintln!("{}:{}:{}: {why}", world.source.path(at), at.line, at.col);
-            ExitCode::from(2)
-        };
+    fn library(&self, world: &types::World, program: &hir::Program, path: &str, lib: &[&settings::C]) -> Result<(), Vec<Fault>> {
+        let said = |why: String| vec![Fault::Said(format!("{path}: {why}"), 2)];
+        let at = |at: Span, why| vec![Fault::At(world.source.clone(), at, why, 2)];
         let out = self.out.strip_suffix(".c").unwrap_or(&self.out);
         let name = self.library_name().ok_or_else(|| said(format!("`{out}` is no name for a library: every name in its header begins with it, so it has only small letters, digits and `_`; `-o` gives another")))?;
         if export::exports(program).next().is_none() {
@@ -643,10 +728,7 @@ impl Build {
         if let Some(d) = clashes.first() {
             return Err(at(d.at, format!("{} {}", d.code, d.message)));
         }
-        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering, self.cut).map_err(|refused| {
-            refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));
-            ExitCode::FAILURE
-        })?;
+        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering, self.cut).map_err(|refused| not_yet(world, refused))?;
         if let Some((f, called)) = export::hides(program, name, &(c.c.clone() + &if c.driver { driver::text() } else { String::new() })) {
             return Err(at(f.at, format!("E0805 the export `{}` is called `{called}` in C, and the runtime has something of that name; `-o` gives the library another", f.name)));
         }
@@ -679,19 +761,16 @@ impl Build {
             let flags = [&cpu, self.checks()].concat();
             Ok(Ok(library::build(&parts, dir, out, name, &flags, self.sanitize)?.map_or(Built::Yes, |said| unlinked(&said, program, lib, dir))))
         });
-        let code = ended(built.map_err(failed)??, world, program, path);
-        if code != ExitCode::SUCCESS {
-            return Err(code);
-        }
+        ended(built.map_err(failed)??, world, program, path)?;
         if !system.is_empty() {
             println!("a program with lib{name}.a is linked with {} as well", system.join(" "));
         }
         header().map_err(failed)
     }
 
-    fn compile(&self, world: &types::World, program: &hir::Program, path: &str, c: &[&settings::C]) -> ExitCode {
+    fn compile(&self, world: &types::World, program: &hir::Program, path: &str, c: &[&settings::C]) -> Result<(), Vec<Fault>> {
         if self.kind == Made::Library {
-            return self.library(world, program, path, c).err().unwrap_or(ExitCode::SUCCESS);
+            return self.library(world, program, path, c);
         }
         let to_c = self.out.ends_with(".c");
         let cpus = match &self.cpu {
@@ -699,27 +778,14 @@ impl Build {
             Some(list) => cpu::named(list),
             None => Ok(cpu::usual()),
         };
-        let cpus = match cpus {
-            Ok(cpus) => cpus,
-            Err(why) => {
-                eprintln!("{why}");
-                return ExitCode::from(2);
-            }
-        };
-        let done = match emit::emit(world, program, if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main }, self.lowering, self.cut) {
-            Ok(done) => done,
-            Err(refused) => {
-                refused.iter().for_each(|(at, what)| eprintln!("{}:{}:{}: not yet in the C backend: {what}", world.source.path(*at), at.line, at.col));
-                return ExitCode::FAILURE;
-            }
-        };
+        let cpus = cpus.map_err(|why| vec![Fault::Said(why, 2)])?;
+        let root = if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main };
+        let done = emit::emit(world, program, root, self.lowering, self.cut).map_err(|refused| not_yet(world, refused))?;
         if to_c {
-            return written(std::fs::write(&self.out, by_hand(c) + &done.c), &self.out);
+            return std::fs::write(&self.out, by_hand(c) + &done.c).map_err(|e| vec![Fault::io(&self.out, e)]);
         }
-        match self.clang(&done, &cpus, path, program, c) {
-            Ok(built) => ended(built, world, program, path),
-            Err(e) => written(Err(e), "clang"),
-        }
+        let built = self.clang(&done, &cpus, path, program, c).map_err(|e| vec![Fault::io("clang", e)])?;
+        ended(built, world, program, path)
     }
 
     /// Compiles and links. Code for several processors is compiled at the same time.
@@ -785,6 +851,11 @@ impl Build {
     }
 }
 
+/// What the C backend does not have.
+fn not_yet(world: &types::World, refused: Vec<(Span, String)>) -> Vec<Fault> {
+    refused.into_iter().map(|(at, what)| Fault::At(world.source.clone(), at, format!("not yet in the C backend: {what}"), 1)).collect()
+}
+
 /// Gives `make` an empty folder beside `out`, which is gone when it is done.
 fn with_folder<T>(out: &str, make: impl FnOnce(&str) -> std::io::Result<T>) -> std::io::Result<T> {
     let dir = format!("{out}.{}.parts", std::process::id());
@@ -837,26 +908,22 @@ fn declares<'a>(program: &'a hir::Program, name: &str) -> Option<&'a hir::Func> 
     program.fns.iter().find(|f| f.sig.kind == ast::FnKind::C && has(f))
 }
 
-/// Tells how a build of `path` ended.
-fn ended(built: Built, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
+/// Why a build of `path` made nothing. What Clang said itself is told already.
+fn ended(built: Built, world: &types::World, program: &hir::Program, path: &str) -> Result<(), Vec<Fault>> {
     match built {
-        Built::Yes => ExitCode::SUCCESS,
+        Built::Yes => Ok(()),
         Built::Missed(ours, theirs) => {
-            for f in ours.iter().filter_map(|name| declares(program, name)) {
-                report::people(&world.source, &[missing(f.at, format!("nothing that the program is linked with has the C function `{}`, though a header declares it", headers::in_c(&f.name)))]);
-            }
-            theirs.into_iter().for_each(|d| _ = unsettled(d, false));
-            ExitCode::FAILURE
+            let ours = ours.iter().filter_map(|name| declares(program, name)).map(|f| {
+                let why = format!("nothing that the program is linked with has the C function `{}`, though a header declares it", headers::in_c(&f.name));
+                Fault::Program(world.source.clone(), vec![missing(f.at, why)])
+            });
+            Err(ours.chain(theirs.into_iter().map(Fault::Settings)).collect())
         }
         Built::No if program.fns.iter().any(|f| f.sig.kind == ast::FnKind::C) => {
-            eprintln!("{path} was not built. Where Clang names a C function above that it did not find, neither the C library nor `{}` has it", settings::FILE);
-            ExitCode::FAILURE
+            Err(vec![Fault::Said(format!("{path} was not built. Where Clang names a C function above that it did not find, neither the C library nor `{}` has it", settings::FILE), 1)])
         }
-        Built::No => {
-            eprintln!("clang refused the C for {path}, which is a mistake in `wave`");
-            ExitCode::from(2)
-        }
-        Built::Refused(why) => unsettled(why, false),
+        Built::No => Err(vec![Fault::Said(format!("clang refused the C for {path}, which is a mistake in `wave`"), 2)]),
+        Built::Refused(why) => Err(vec![Fault::Settings(why)]),
     }
 }
 
