@@ -1,5 +1,6 @@
 // Tasks that await work in isolates: on several threads, and with an argument in turns that a seed decides.
 import atomic
+import deque
 import isolate
 import term
 
@@ -7,17 +8,20 @@ type odd = enum { odd(i64) } derives eq, show
 
 type nest = struct { list: vec[nest] }
 
-// How many numbers a loop has put into a list. It drops lists in each other, deeper than they are dropped where they are found.
+// How many numbers a loop has put into a list, and into a queue that moves into a larger room now and then. It drops lists
+// in each other, deeper than they are dropped where they are found.
 fn filled(n: i64) -> i64 needs { alloc } {
     var inside = nest(list: [])
     var numbers: vec[i64] = []
+    var waiting = deque.new[i64]()
     for i in 0..n {
         var next = nest(list: [])
         push(mut next.list, move inside)
         inside = move next
         push(mut numbers, i)
+        deque.push_front(mut waiting, i)
     }
-    len(numbers) + len(inside.list)
+    if deque.at(waiting, n - 1) == 0 { len(numbers) + len(inside.list) } else { 0 }
 }
 
 // Some of it is long enough to begin again on a helper thread, wherever it was. The same thread then does it by itself.
