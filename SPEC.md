@@ -2864,6 +2864,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
 | Which vector types and operations does the library need beside those of `simd.u8x16`? | The map and a JSON reader are written with them. An operation is added when one of the two needs it, gives the same result on every chip, and loads from a list with a bounds check |
+| Does the library get a multiplication without carries, as in PMULL and PCLMULQDQ? | Open, and decided with SHA and AES, since each asks for which chip a program is built. CRC-32 without it takes 16% of the time in which a gzip of text is unpacked, and 28% with JSON |
 | Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
