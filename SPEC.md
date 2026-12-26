@@ -1334,7 +1334,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1872,7 +1872,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json` and `deflate` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate` and `zip` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1917,6 +1917,7 @@ pub fn main() needs { alloc, io.term } {
 | `encodings` | Bytes as text and back: `to_hex`, `from_hex`, and `to_base64`, `from_base64` with the usual alphabet or the one for URLs, filled up with `=` or `bare`. A text that is wrong is refused with the place, and no two texts give the same bytes in base64 | Grows with the length |
 | `json` | `parse` and `written` for a value of any shape, `at`, `text_at`, `i64_at` and others for what stands at a place such as `ops[2].text`, `member_called` for a name that is data; a `reader` and a `writer` for one piece at a time, see JSON below | Grows with the length. A reader keeps the piece it is at, and one level for each list and object around it |
 | `deflate` | Packs and unpacks by DEFLATE, `bare` or inside of `zlib` or `gzip`: `pack` and `unpack` for all of it at once, a `packer` and an `unpacker` for one part at a time, see DEFLATE below | Grows with the length, whatever the data. An unpacker keeps up to 128 KB of what came out, and the part it was given. A packer takes about 1 MB |
+| `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
 
@@ -1956,6 +1957,16 @@ fn main() needs { alloc, io.term } {
 - There is one level. What it packs is about as small as by level 6 of zlib. For each byte it looks at 32 places at most, so no data makes it slow without end.
 - What needs a dictionary is refused, and none can be given to a packer.
 
+**Zip.** An archive says everything twice, in a list at its end and at each entry, and programs that believe different halves see different files in it. `zip` believes neither alone.
+
+- **Reading.** `zip.list(data, most)` gives the entries, each with `name`, `kind`, `size` and `time`, and `zip.unpack(data, e)` what is in one. For what is too long to be kept there are `open_entry`, `next` and `unpacked`, which give it in parts. The archive itself is one slice, since its list stands at the end and `fs` reads from the front only.
+- **How much** is always said: `zip.limits(entries: 1000, each: 1 << 26, all_together: 1 << 28)`. The list is compared with that before anything is unpacked, and no entry gives more than the list says.
+- **Refused** is an archive whose list and entries do not agree, whose entries lie over each other, that has two possible ends, or bytes behind its end. Checksum and length are always compared.
+- **Names.** Each is the name of a file below some folder, written in one way only. `..`, `.`, `//`, a `/` in front, a drive such as `C:`, a backslash and a zero byte are refused, and so are two names that differ only in the size of letters from `a` to `z`, or a file that lies in another. Other letters are not compared like that, so on a Mac `É` and `é` can still meet. A name has to be UTF-8, whether the archive says so or not. `list_any_names` takes them all, to show them.
+- **Links** have the kind `symlink`, and what is in them is where they lead. Nothing is followed, and nothing is written to a disk. A program that unpacks to one does it below a folder, see Files below a folder.
+- **Writing.** `new_writer`, `add` with a name, the data, `stored` or `packed` and a time, `add_folder`, `finish`, and `take` as for a writer of JSON. The same entries give the same bytes, since the time is given: `zip.EARLIEST` where none matters.
+- Archives and entries over 4 GB are read and written. Encrypted ones, several parts, and other ways of packing are refused by name.
+
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
 | Go | Here already | To be written, or why not |
@@ -1972,6 +1983,7 @@ fn main() needs { alloc, io.term } {
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
+| `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
