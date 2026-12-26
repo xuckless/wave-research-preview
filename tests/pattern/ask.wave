@@ -10,7 +10,7 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     try await fs.read_all(mut f)
 }
 
-fn text_of(v: json) -> str from v needs {} { match v { text(s) => s, _ => "" } }
+fn part(d: json.doc, pair: json.place, way: str) -> str from d needs { alloc } { json.text_in(d, pair, way) catch _ { "" } }
 
 // Behind `|` is what never matches, but could begin with any character. So the second pattern is not one of those with one way,
 // and is searched by the other engine.
@@ -41,15 +41,10 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
         term.print_error("{e}")
         return 2
     }
-    let cases = json.parse(source) catch e {
+    let cases = json.parse(move source) catch e {
         term.print_error("{e}")
         return 2
     }
-    match cases {
-        list(pairs) => {
-            for pair in pairs { match pair { list(two) => term.print(said(text_of(two[0]), text_of(two[1]))), _ => { return 2 } } }
-        },
-        _ => { return 2 },
-    }
+    for pair in json.items(cases, json.top(cases)) { term.print(said(part(cases, pair, "[0]"), part(cases, pair, "[1]"))) }
     0
 }
