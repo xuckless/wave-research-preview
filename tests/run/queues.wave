@@ -42,7 +42,7 @@ fn main() needs { alloc, io.term } {
     var jobs = vec.new[job]()
     for name in ["wash", "cook", "sleep", "eat", "read"] { push(mut jobs, job(due: len(name) % 4, name: copy name)) }
     var queue = heap.from_vec(move jobs)
-    push(mut queue, job(due: 0, name: "rest"))
+    push(mut queue, job(due: ~5, name: "rest"))
     with next = first(queue) { term.print("{next}") } else { }
     work_off(move queue)
     var line = deque.new[string]()
@@ -51,6 +51,8 @@ fn main() needs { alloc, io.term } {
     _ = pop_back(mut line)
     let taken = [pop_front(mut line), pop_front(mut line)]
     term.print("{taken} {len(line)} {at(line, 2)}")
-    for s in each(line) { term.print(s) }
+    let same = copy line
+    _ = pop_back(mut line)
+    for s in each(same) { term.print(s) }
     term.print(numbers())
 }

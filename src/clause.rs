@@ -6,7 +6,7 @@ use crate::types::{Ty, int_range};
 
 /// The library's own counts, which are never below zero.
 const NATURAL: &[(&str, &str)] = &[
-    ("slice", "len"), ("slice", "count"), ("buf", "len"), ("buf", "cap"), ("map", "len"), ("store", "len"), ("pool", "len"), ("str", "len"), ("blob", "len"),
+    ("slice", "len"), ("slice", "count"), ("buf", "len"), ("buf", "cap"), ("buf", "before"), ("map", "len"), ("store", "len"), ("pool", "len"), ("str", "len"), ("blob", "len"),
 ];
 
 /// The clauses that `e` is made of: `a and b` says no more than two clauses.

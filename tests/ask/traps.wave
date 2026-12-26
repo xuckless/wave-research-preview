@@ -41,6 +41,12 @@ fn buf_push(b: mut buf[i64]) needs {} { push(mut b, 1) }
 
 fn buf_pop(b: mut buf[i64]) -> i64 needs {} { pop(mut b) }
 
+fn buf_push_front(b: mut buf[i64]) needs {} { push_front(mut b, 1) }
+
+fn buf_pop_front(b: mut buf[i64]) -> i64 needs {} { pop_front(mut b) }
+
+fn buf_shift(b: mut buf[i64], i: i64) needs {} { shift(mut b, i) }
+
 fn buf_swap(b: mut buf[i64], i: i64) needs {} { swap(mut b, i, 0) }
 
 fn buf_pair(b: mut buf[i64], i: i64) needs {} {

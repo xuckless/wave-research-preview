@@ -216,25 +216,32 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Unit
         }
         ("buf", "new") => match index_of(&args[0]) {
-            n @ 0.. => Value::Buf(vec![], n as usize),
+            n @ 0.. => Value::Buf(vec![], Room { all: n as usize, before: 0 }),
             n => return cx.trap(at, format!("a `buf` cannot hold {n} values")),
         },
-        ("buf", "push") => {
-            let x = own(cx, 1);
-            match cx.at_mut(&place(0)) {
-                Value::Buf(v, cap) if v.len() < *cap => v.push(x),
-                Value::Buf(_, cap) => {
-                    let message = format!("`push` on a full `buf` of {cap}");
-                    return cx.trap(at, message);
-                }
-                _ => unreachable!("a buf was asked for"),
+        ("buf", "push" | "push_front" | "pop_front" | "before" | "shift" | "cap") => {
+            let given = args.get(1).map(|_| own(cx, 1));
+            let Value::Buf(v, room) = cx.at_mut(&place(0)) else { unreachable!("a buf was asked for") };
+            let (all, free) = (room.all, room.all - v.len());
+            let done = match (name, given) {
+                ("push", Some(x)) if room.before < free => Ok({ v.push(x); Value::Unit }),
+                ("push", _) => Err(format!("`push` on a `buf` of {all} with no place left at its end")),
+                ("push_front", Some(x)) if room.before > 0 => Ok({ v.insert(0, x); room.before -= 1; Value::Unit }),
+                ("push_front", _) => Err(format!("`push_front` on a `buf` of {all} with no place left at its start")),
+                ("pop_front", _) if v.is_empty() => Err("`pop_front` on an empty buf".into()),
+                ("pop_front", _) => Ok({ room.before += 1; v.remove(0) }),
+                ("shift", Some(to)) => match usize::try_from(index_of(&to)).ok().filter(|to| *to <= free) {
+                    Some(to) => Ok({ room.before = to; Value::Unit }),
+                    None => Err(format!("{} places in front of what is in a `buf` with {free} free", index_of(&to))),
+                },
+                ("before", _) => Ok(whole(room.before as i128)),
+                _ => Ok(whole(all as i128)),
+            };
+            match done {
+                Ok(v) => v,
+                Err(why) => return cx.trap(at, why),
             }
-            Value::Unit
         }
-        ("buf", "cap") => match cx.seen(&args[0]) {
-            Look::Value(Value::Buf(_, cap)) => whole(*cap as i128),
-            _ => unreachable!("a buf was asked for"),
-        },
         ("vec" | "buf" | "store" | "pool" | "array", "drain") => {
             let [all, f] = <[Value; 2]>::try_from(args).unwrap();
             let all = match all {

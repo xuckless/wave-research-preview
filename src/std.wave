@@ -93,6 +93,13 @@ interface buf {
     fn new[t: any](cap: i64) -> buf[t] needs { alloc }
     fn push[t: any](b: mut buf[t], x: move t) needs {}
     fn pop[t: any](b: mut buf[t]) -> t needs {}
+    // Both ends give and take, and nothing in between moves. What is taken from the front leaves a place free there.
+    fn push_front[t: any](b: mut buf[t], x: move t) needs {}
+    fn pop_front[t: any](b: mut buf[t]) -> t needs {}
+    // How many places are free in front.
+    fn before[t: any](b: buf[t]) -> i64 needs {}
+    // Moves all of them at once, until so many are.
+    fn shift[t: any](b: mut buf[t], before: i64) needs {}
     fn swap[t: any](b: mut buf[t], i: i64, j: i64) needs {}
     fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut slice.two[t] from b needs {}
     fn len[t: any](b: buf[t]) -> i64 needs {}

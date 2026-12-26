@@ -68,8 +68,9 @@ impl Interp<'_> {
             "blob" => self.input(&Ty::of("vec", Ty::named("u8")), rng, depth),
             "buf" => {
                 let Value::List(vs) = self.input(&Ty::of("vec", args[0].clone()), rng, depth)? else { unreachable!() };
-                let room = rng.below(LONGEST);
-                Some(Value::Buf(vs.clone(), vs.len() + room))
+                let (before, behind) = (rng.below(LONGEST), rng.below(LONGEST));
+                let room = Room { all: before + vs.len() + behind, before };
+                Some(Value::Buf(vs, room))
             }
             "array" => {
                 let Ty::Int(n) = args[1] else { return None };
@@ -128,7 +129,7 @@ impl Interp<'_> {
                 format!("\"{}\"", escaped.collect::<String>())
             }
             Value::List(vs) => format!("[{}]", all(vs)),
-            Value::Buf(vs, cap) => format!("buf of {cap} [{}]", all(vs)),
+            Value::Buf(vs, room) => format!("buf of {}{} [{}]", room.all, if room.before > 0 { format!(", {} before", room.before) } else { String::new() }, all(vs)),
             Value::Struct(n, vs) => {
                 let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
                 let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.written(v, at))).collect();
@@ -277,9 +278,9 @@ fn smaller(v: &Value) -> Vec<Value> {
             let without = (0..vs.len()).map(|i| Value::List([&vs[..i], &vs[i + 1..]].concat()));
             without.chain(in_place(vs, &|vs| Value::List(vs))).collect()
         }
-        Value::Buf(vs, cap) => {
-            let shorter = vs.split_last().map(|(_, rest)| Value::Buf(rest.to_vec(), *cap));
-            shorter.into_iter().chain(in_place(vs, &|vs| Value::Buf(vs, *cap))).collect()
+        Value::Buf(vs, room) => {
+            let shorter = vs.split_last().map(|(_, rest)| Value::Buf(rest.to_vec(), *room));
+            shorter.into_iter().chain(in_place(vs, &|vs| Value::Buf(vs, *room))).collect()
         }
         Value::Struct(n, vs) => in_place(vs, &|vs| Value::Struct(n.clone(), vs)),
         Value::Variant(n, i, vs) => in_place(vs, &|vs| Value::Variant(n.clone(), *i, vs)),
