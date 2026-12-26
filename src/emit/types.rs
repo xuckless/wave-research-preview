@@ -527,9 +527,11 @@ impl<'a> Emit<'a> {
             Shape::Text => return "return string_copy(str_of(*x));".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies) COUNT_UP(x->copies);".into(),
             Shape::List(elem, kept) => {
-                let each = self.copy_of(&elem, "&x->data[i]");
+                let (plain, each) = (!self.needs_drop(&elem), self.copy_of(&elem, "&x->data[i]"));
                 let (elem, room) = (self.c(&elem), if kept == Kept::Fixed { "cap" } else { "len" });
-                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->{room}}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
+                // In a loop Clang would have to expect that each element changes `y`.
+                let all = if plain { format!("memcpy(y.data, x->data, (size_t)x->len * sizeof({elem}));") } else { format!("for (int64_t i = 0; i < x->len; i++) y.data[i] = {each};") };
+                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->{room}}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); {all} return y;");
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) y.at[i] = {};", self.copy_of(&elem, "&x->at[i]")),
             Shape::Struct(fields) => fields.iter().filter(|f| self.needs_drop(&f.1)).cloned().collect::<Vec<_>>().iter().map(|(n, t)| format!("y.f_{n} = {}; ", self.copy_of(t, &format!("&x->f_{n}")))).collect(),
