@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""What `await isolate.run` would cost, tried on examples/http.wave before the language has it.
+"""What `await isolate.run` costs on examples/http.wave, and what it would with more or less time for the first start.
 
-    cargo build && python3 experiments/away/trial.py [SECONDS]     PLACES is how many helpers there are, or one for each core
-
-The server is one thread of tasks. Work begins in an isolate there, and if that ends too late it begins again on another
-thread, through C that waits. So what is measured has a call back from C and a copy of the answer more than it would have.
+    cargo build && python3 experiments/away/trial.py [SECONDS]     PLACES is how many helpers there are, or one fewer than cores
 """
 import ctypes, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -15,10 +12,10 @@ sys.path.append(str(ROOT / "tools"))
 import cache
 WAVE = ROOT / "target" / "debug" / "wave"
 SECONDS = float((sys.argv[1:] or [4])[0])
-PLACES = int(os.environ.get("PLACES", os.cpu_count()))
+PLACES = int(os.environ.get("PLACES", max(1, os.cpu_count() - 1)))
 SHORT = 64  # connections
-# How long the work may take where it begins, in microseconds. None: all of its time, as today. 0: it begins on the other thread.
-WAYS = {"today": None, "always away": 0, "0.2 ms": 200, "1 ms": 1000, "5 ms": 5000}
+# How long the work may take where it begins, in microseconds. None: all of its time, as without `await`.
+WAYS = {"no await": None, "0.2 ms": 200, "1 ms": 1000, "5 ms": 5000}
 
 SPINS = '''
 // Work of so many rounds, or without an end for 0.
@@ -33,32 +30,10 @@ fn spins(rounds: i64) -> reply needs { alloc } {
     plain(fine, "{size}")
 }
 '''
-AWAY = '''
-extern "c" fn in_place(f: fnptr(slice[u8], mut slice[u8]) -> i64, path: slice[u8], n: i64, out: mut slice[u8], room: i64) -> i64 needs { suspend, ffi }
-    requires n <= len(path) and room <= len(out)
-
-extern fn elsewhere(path: slice[u8], out: mut slice[u8]) -> i64 needs { io.clock, alloc } {
-    let name = unwrap_or(string.from_bytes(path), "")
-    let r = request(method: "GET", path: move name, headers: [], body: [], stays: true)
-    let got = isolate.run(mb(16), ms(500), page, r, answer) catch _ { written(plain(broken, "a mistake of ours\\n"), true, true) }
-    for i in 0..len(got) { out[i] = got[i] }
-    len(got)
-}
-
-fn away(r: request) -> vec[u8] needs { suspend, io.clock, alloc, ffi } {
-    var out: vec[u8] = []
-    for _ in 0..512 { push(mut out, 0) }
-    let n = await in_place(elsewhere, bytes(r.path), len(r.path), mut out[0..512], 512)
-    copy out[0..n]
-}
-'''
-FIRST = "isolate.run(mb(16), {within}, page, r, how) catch e {{ if e == too_late {{ await away(r) }} else {{ written(plain(broken, \"a mistake of ours\\n\"), r.stays, true) }} }}"
-
-# Wave can only say whole milliseconds. What comes behind MARK is microseconds, which a `clang` in front of the real one sees to.
-MARK = "777777"
+# Puts another time in the place of FIRST_TRY in src/away.h, on the way to the real `clang`.
 CLANG = """#!/bin/sh
 case " $* " in
-*" - "*) sed 's/__builtin_mul_overflow(%s\\([0-9]*\\), INT64_C(1000000)/__builtin_mul_overflow(\\1, INT64_C(1000)/g' | exec %s "$@" ;;
+*" - "*) sed 's/FIRST_TRY = 1000000 /FIRST_TRY = %d /' | exec %s -DWAVE_CORES=%d "$@" ;;
 *) exec %s "$@" ;;
 esac
 """
@@ -80,16 +55,12 @@ def server(room, name, first):
     into.mkdir()
     text = (ROOT / "examples" / "http.wave").read_text().split("// ---- Tests")[0]
     text = once(text, "fn answer(r: request) -> reply needs { alloc } {\n", SPINS + "\nfn answer(r: request) -> reply needs { alloc } {\n    if starts_with(r.path, \"/spin/\") { return spins(unwrap_or(parse_i64(r.path[6..len(r.path)]), 0)) }\n")
-    if first is not None:
-        body = "await away(r)" if first == 0 else FIRST.format(within=f"ms({MARK}{first})")
-        text = re.sub(r"(-> vec\[u8\] needs \{) (io.clock, alloc \} \{\n)    isolate\.run\(.*\n", lambda m: f"{m[1]} suspend, ffi, {m[2]}    {body}\n", text, count=1)
-        text = once(text, "let out = answered(r, answer)", "let out = await answered(r, answer)")
-        for f in ["converse", "session", "serve", "main"]: text = re.sub(rf"(fn {f}\(.*needs \{{)", r"\1 ffi,", text)
-        text += AWAY
-        for f in ["own.c", "own.h"]: (into / f).write_text((HERE / f).read_text())
-        (into / "wave.toml").write_text('[c]\nlibrary = "c"\nheaders = ["own.h"]\nsources = ["own.c"]\n')
+    if first is None: text = once(text, "await isolate.run(", "isolate.run(")
+    clang = shutil.which("clang")
+    (into / "clang").write_text(CLANG % ((first or 0) * 1000, clang, PLACES + 1, clang))
+    (into / "clang").chmod(0o755)
     (into / "http.wave").write_text(text)
-    told([WAVE, "build", into / "http.wave", "-o", into / "http"], env={**os.environ, "PATH": f"{room}:{os.environ['PATH']}"})
+    told([WAVE, "build", into / "http.wave", "-o", into / "http"], env={**os.environ, "PATH": f"{into}:{os.environ['PATH']}"})
     return into / "http"
 
 
@@ -124,8 +95,6 @@ class Server:
 def main():
     room = Path(tempfile.mkdtemp(prefix="wave-away-"))
     try:
-        (room / "clang").write_text(CLANG % (MARK, shutil.which("clang"), shutil.which("clang")))
-        (room / "clang").chmod(0o755)
         load = room / "load"
         told(["clang", "-O2", HERE / "load.c", "-lpthread", "-o", load])
         made = {name: server(room, name, first) for name, first in WAYS.items()}
@@ -143,7 +112,7 @@ def main():
             best = max(rows)
             print(f"| {name} | {best[0]:,.0f} | {best[1]:,.0f} | {best[2]:.1%} | {best[3]:.2%} |", flush=True)
 
-        with Server(made["today"]) as s:
+        with Server(made["no await"]) as s:
             _, (_, _, one, *_) = s.asked(load, 0.3, 0, 0, 1, 0, "/spin/1000000")
         rounds = int(1_000_000 * 10 / one)
         print(f"\n## 5,000 short requests a second, and beside them long ones of 10 ms ({rounds:,} rounds)\n")
@@ -163,8 +132,6 @@ def main():
         print(f"\n## {PLACES} helpers, endless work on some connections, and 20 good requests of 10 ms a second\n")
         print("| Endless at once | Good ones: middle | Slowest hundredth | Slowest |\n|---|---|---|---|")
         for many in sorted({PLACES // 2, PLACES, PLACES + 1, 2 * PLACES, 3 * PLACES}):
-            # 64 threads wait for C, and those that wait for a place are among them.
-            if many > 48: continue
             with Server(made["1 ms"]) as s:
                 bad = subprocess.Popen([load, s.port, str(max(SECONDS, 3)), "0", "0", str(many), "0", "/spin/0"], stdout=subprocess.DEVNULL)
                 time.sleep(0.6)
