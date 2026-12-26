@@ -19,7 +19,9 @@ pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Res
             Ok(made) => made,
             Err(refused) => return Ok(Err(refused)),
         };
-        for name in made.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?.iter().filter_map(|o| shown(o)).flatten() {
+        // Sanitizers bring names of their own on some systems, the same into every object.
+        let plain = (0..c.sources.len()).map(|k| std::fs::read(format!("{own}/{k}.plain"))).collect::<std::io::Result<Vec<_>>>()?;
+        for name in plain.iter().filter_map(|o| shown(o)).flatten() {
             // Twice in one package, the linker says it.
             if let Some(other) = taken.insert(name.clone(), c).filter(|other| !std::ptr::eq(*other, *c)) {
                 return Ok(Err(c.refused(Diag::new("E0810", c.at, format!("the C of `{}` and that of `{}` both have something called `{name}`, and C has a single space of names", c.library, other.library)))));
