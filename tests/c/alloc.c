@@ -343,7 +343,9 @@ static void deadlines(void) {
   pid_t child = fork();
   if (!child) alarm(5), for_ever(MS, 2 * MS), _exit(0);
   int how;
-  CHECK(waitpid(child, &how, 0) == child && how == 0);
+  CHECK(waitpid(child, &how, 0) == child);
+  if (how) printf("the child ended with %d, where %d is its alarm\n", how, SIGALRM);
+  CHECK(!how);
   // The helper ends with nothing to do.
   for (int i = 0; i < 300; i++) {
     pthread_mutex_lock(&wave_watch.lock);
