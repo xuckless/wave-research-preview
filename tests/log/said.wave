@@ -5,27 +5,27 @@ import json
 import log
 import term
 
-fn pairs(v: json, way: str) -> vec[log.pair] fails json_err needs { alloc } {
+fn pairs(d: json.doc, way: str) -> vec[log.pair] fails json_err needs { alloc } {
     var out: vec[log.pair] = []
-    for f in try json.list_at(v, way) {
-        let name = try json.text_at(f, "name")
-        push(mut out, match try json.text_at(f, "kind") {
-            "text" => log.field(name, try json.text_at(f, "value")),
-            "number" => log.number(name, try json.i64_at(f, "value")),
-            "fraction" => log.fraction(name, try json.f64_at(f, "value")),
-            _ => log.truth(name, try json.truth_at(f, "value")),
+    for f in json.items(d, try json.list_at(d, way)) {
+        let name = try json.text_in(d, f, "name")
+        push(mut out, match try json.text_in(d, f, "kind") {
+            "text" => log.field(name, try json.text_in(d, f, "value")),
+            "number" => log.number(name, try json.i64_in(d, f, "value")),
+            "fraction" => log.fraction(name, try json.f64_in(d, f, "value")),
+            _ => log.truth(name, try json.truth_in(d, f, "value")),
         })
     }
     out
 }
 
 fn written(asked: str) -> string fails json_err needs { alloc } {
-    let v = try json.parse(asked)
-    let level = match try json.text_at(v, "level") { "DEBUG" => log.level.debug, "INFO" => log.level.info, "WARN" => log.level.warning, _ => log.level.error }
-    let l = log.new(level, if try json.text_at(v, "form") == "json" { log.form.json } else { log.form.text })
-    let more = log.with_fields(l, try pairs(v, "always"))
-    let millis = try json.i64_at(v, "millis")
-    log.line(more, level, try json.text_at(v, "message"), try pairs(v, "fields"), clock.moment(seconds: millis / 1000, nanos: millis % 1000 * 1_000_000))
+    let d = try json.parse(copy asked)
+    let level = match try json.text_at(d, "level") { "DEBUG" => log.level.debug, "INFO" => log.level.info, "WARN" => log.level.warning, _ => log.level.error }
+    let l = log.new(level, if try json.text_at(d, "form") == "json" { log.form.json } else { log.form.text })
+    let more = log.with_fields(l, try pairs(d, "always"))
+    let millis = try json.i64_at(d, "millis")
+    log.line(more, level, try json.text_at(d, "message"), try pairs(d, "fields"), clock.moment(seconds: millis / 1000, nanos: millis % 1000 * 1_000_000))
 }
 
 // 8,000 lines from items on several threads, and as many from tasks, each of another length.

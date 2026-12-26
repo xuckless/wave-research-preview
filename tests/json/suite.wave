@@ -19,15 +19,15 @@ const REFUSED: array[string, 23] = [
 // Of what JSON allows: a name that comes twice.
 const REFUSED_ANYWAY: array[string, 2] = ["y_object_duplicated_key", "y_object_duplicated_key_and_value"]
 
-fn in_parts(data: slice[u8]) -> json fails json_err needs { alloc } {
+fn in_parts(data: slice[u8]) -> json.doc fails json_err needs { alloc } {
     var r = json.new_reader()
     for i in 0..len(data) + 1 {
         match try json.next_value(mut r) {
-            some(v) => {
+            some(d) => {
                 json.give(mut r, data[i..len(data)])
                 json.give(mut r, [])
                 _ = try json.next(mut r)
-                return v
+                return d
             },
             none => json.give(mut r, data[i..min(i + 1, len(data))]),
         }
@@ -35,7 +35,7 @@ fn in_parts(data: slice[u8]) -> json fails json_err needs { alloc } {
     try json.read(mut r)
 }
 
-fn at_once(data: slice[u8]) -> json fails json_err needs { alloc } {
+fn at_once(data: slice[u8]) -> json.doc fails json_err needs { alloc } {
     var r = json.new_reader()
     json.give(mut r, data)
     json.give(mut r, [])
@@ -50,8 +50,10 @@ fn look(folder: str, name: str) -> string fails fs_err | json_err needs { suspen
     let parts = catch in_parts(data)
     assert "{whole}" == "{parts}"
     match whole {
-        ok(v) => {
-            for how in [json.layout.compact, json.layout.indented] { assert "{try json.parse(try json.written(v, how))}" == "{v}" }
+        ok(d) => {
+            for how in [json.layout.compact, json.layout.indented] {
+                assert "{try json.parse(try json.written(d, how))}" == "{d}" and try json.written_value(json.copied(d, json.top(d)), how) == try json.written(d, how)
+            }
         },
         err(_) => { },
     }
