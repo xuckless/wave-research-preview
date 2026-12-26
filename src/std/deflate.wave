@@ -1232,7 +1232,9 @@ fn forget(places: mut slice[u16], at: i64) -> i64 needs {}
 }
 
 // `x` begins with the four bytes at `at`.
-fn enter(places: mut slice[u16], x: u64, at: u16) -> last_places needs {} {
+fn enter(places: mut slice[u16], x: u64, at: u16) -> last_places needs {}
+    requires len(places) == PLACES
+{
     let four = hash_four(x)
     let three = THREES + hash_three(x)
     let last = last_places(three: at -% places[three], four: at -% places[four])
@@ -1290,7 +1292,9 @@ fn find(places: slice[u16], window: slice[u8], back: u16, at: i64, lowest: i64, 
 }
 
 // How many bytes are the same, up to `most`.
-fn same(a: slice[u8], b: slice[u8], most: i64) -> i64 needs {} {
+fn same(a: slice[u8], b: slice[u8], most: i64) -> i64 needs {}
+    requires len(a) == LOOKED_AT and len(b) == LOOKED_AT
+{
     var n = 0
     while n < most {
         let other = binary.u64_at(a, n & 511, little) ^ binary.u64_at(b, n & 511, little)
