@@ -31,17 +31,17 @@ pub type program = struct { pub name: string, pub version: string, pub about: st
 pub type row = enum {
     // An option without a value, for `has`.
     yes(string, string),
-    // An option or a place for `number`: the least, the greatest, and what it is if it is not there.
+    // An option or a place for `number_of`: the least, the greatest, and what it is if it is not there.
     number(string, string, i64, i64, i64),
-    // A place for `number` that has to be there: the least and the greatest.
+    // A place for `number_of` that has to be there: the least and the greatest.
     needed_number(string, string, i64, i64),
     // One of these words, for `text`. A place has to be there, and an option that is not is the first of them.
     choice(string, vec[string], string),
-    // An option with any value, for `maybe`.
+    // An option with any value, for `maybe_text`.
     value(string, string),
     // A place for `text` that has to be there.
     needed(string, string),
-    // A place for `maybe`.
+    // A place for `maybe_text`.
     maybe(string, string),
     // As many as there are, for `texts`, so it is the last place. The second asks for one at least.
     some_of(string, string),
@@ -185,11 +185,11 @@ pub fn tell(why: stop) -> u8 needs { io.term } {
 pub fn has(a: asked, name: str) -> bool needs { alloc } { len(a.answers[find_answer(a, name, by_has)].texts) > 0 }
 
 // What stands there, or what the row says for when nothing does. It is within the bounds of the row.
-pub fn number(a: asked, name: str) -> i64 needs { alloc } { a.answers[find_answer(a, name, by_number)].number }
+pub fn number_of(a: asked, name: str) -> i64 needs { alloc } { a.answers[find_answer(a, name, by_number)].number }
 
 pub fn text(a: asked, name: str) -> str from a needs { alloc } { a.answers[find_answer(a, name, by_text)].texts[0] }
 
-pub fn maybe(a: asked, name: str) -> option[string] needs { alloc } {
+pub fn maybe_text(a: asked, name: str) -> option[string] needs { alloc } {
     let all_of = a.answers[find_answer(a, name, by_maybe)].texts
     if len(all_of) == 0 { none } else { some(copy all_of[0]) }
 }

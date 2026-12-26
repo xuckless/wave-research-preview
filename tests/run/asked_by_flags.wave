@@ -25,9 +25,9 @@ pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
     let first = flags.text(asked, "TEXT")
     if first == "doubled" { _ = flags.read(doubled(), ["twice"]) catch why { return flags.tell(why) } }
     if first == "misspelt" { return if flags.has(asked, "ignore-csae") { 1 } else { 0 } }
-    if first == "other" { return u8(flags.number(asked, "show")) }
+    if first == "other" { return u8(flags.number_of(asked, "show")) }
     if first == "odd" { return flags.tell(flags.wrong(table(), "no text is odd")) }
-    term.print("{flags.has(asked, "ignore-case")} {flags.has(asked, "long")} {flags.number(asked, "jobs")} {flags.text(asked, "show")}")
-    term.print("{flags.maybe(asked, "out")} {first} {flags.maybe(asked, "KIND")} {flags.texts(asked, "PATH")}")
+    term.print("{flags.has(asked, "ignore-case")} {flags.has(asked, "long")} {flags.number_of(asked, "jobs")} {flags.text(asked, "show")}")
+    term.print("{flags.maybe_text(asked, "out")} {first} {flags.maybe_text(asked, "KIND")} {flags.texts(asked, "PATH")}")
     0
 }

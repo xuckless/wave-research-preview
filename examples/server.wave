@@ -71,15 +71,15 @@ fn program() -> flags.program needs { alloc } {
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
     let asked = flags.read(program(), args) catch why { return flags.tell(why) }
-    let said = settings(greeting: unwrap_or(flags.maybe(asked, "GREETING"), "Hello, World!"))
+    let said = settings(greeting: unwrap_or(flags.maybe_text(asked, "GREETING"), "Hello, World!"))
     // Port 0 asks for any that is free.
-    let l = await net.listen(unwrap_or(flags.maybe(asked, "ADDRESS"), "127.0.0.1:0")) catch e {
+    let l = await net.listen(unwrap_or(flags.maybe_text(asked, "ADDRESS"), "127.0.0.1:0")) catch e {
         term.print_error("cannot listen: {e}")
         return 1
     }
     term.print("port {net.port(l)}")
     var most = limits()
-    most.cores = flags.number(asked, "cores")
+    most.cores = flags.number_of(asked, "cores")
     await http.serve(move l, most, said, answer) catch e {
         term.print_error("server failed: {e}")
         return 1

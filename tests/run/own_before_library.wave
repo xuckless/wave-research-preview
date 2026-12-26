@@ -1,0 +1,40 @@
+// What a file calls like a variant of the library is its own, and the variant has its enum in front.
+import term
+
+const timed_out: i64 = 7
+
+// A struct and a variant may share a name: the wanted type decides.
+type circle = struct { radius: i64 } derives eq
+
+type shape = enum { circle(circle), nothing } derives eq
+
+type denied = struct { why: string }
+
+fn refused(name: str) -> bool needs {} { name == "nobody" }
+
+fn exhausted(e: move net_err) -> net_err needs {} { move e }
+
+fn reach(name: str) fails net_err needs {} {
+    if refused(name) { fail net_err.refused }
+    if name == "all" { fail exhausted(net_err.exhausted) }
+}
+
+// A pattern names only variants.
+fn told(name: str) -> str from name needs {} {
+    reach(name) catch e {
+        return match e {
+            refused => "refused",
+            exhausted => "exhausted",
+            _ => "another",
+        }
+    }
+    "reached"
+}
+
+pub fn main() needs { io.term, alloc } {
+    for name in ["nobody", "all", "me"] { term.print(told(name)) }
+    let d = denied(why: "no name")
+    term.print(d.why)
+    let s: shape = circle(circle(radius: timed_out))
+    term.print("{s == circle(circle(radius: 7))}")
+}

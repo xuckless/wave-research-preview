@@ -70,7 +70,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io, par, alloc } {
     }
     defer await net.close(move l)
     term.print("port {net.port(l)}")
-    await serve(mut l, flags.number(asked, "CORES")) catch e {
+    await serve(mut l, flags.number_of(asked, "CORES")) catch e {
         term.print_error("the server failed: {e}")
         return 1
     }

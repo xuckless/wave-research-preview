@@ -110,7 +110,7 @@ fn program() -> flags.program needs { alloc } {
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
     let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     let path = flags.text(asked, "LISTING")
-    let n = flags.number(asked, "N")
+    let n = flags.number_of(asked, "N")
     let wanted = if flags.text(asked, "BY") == "size" { dyn[filter](at_least(size: n)) } else { dyn[filter](no_deeper(depth: n)) }
     let text = await load(path) catch e {
         term.print_error("cannot read {path}: {e}")

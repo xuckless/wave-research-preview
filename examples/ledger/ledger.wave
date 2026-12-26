@@ -30,7 +30,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
         term.print_error("{path}:{e}")
         return 1
     }
-    let out = match flags.maybe(asked, "ACCOUNT") { some(name) => report.account(entries, name), none => report.totals(entries) }
+    let out = match flags.maybe_text(asked, "ACCOUNT") { some(name) => report.account(entries, name), none => report.totals(entries) }
     for line in out { term.print(line) }
     0
 }
