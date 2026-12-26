@@ -24,6 +24,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -2034,14 +2037,40 @@ static pthread_t wave_tests_on;
 /// One `example`, `traps` or `test`: where it is, whether it must trap, and what runs it.
 typedef struct { wave_at at; const char *what; bool traps; bool (*run)(int64_t depth); } wave_case;
 
+/// Ends this process with `parent`, however that ends. A case without an end would keep a core for ever.
+#ifdef __linux__
+static void wave_ends_with(pid_t parent) {
+  prctl(PR_SET_PDEATHSIG, SIGKILL);
+  // It may have ended before that.
+  if (getppid() != parent) _Exit(TRAPPED);
+}
+#else
+static void *wave_parent_watch(void *parent) {
+  while (getppid() == (pid_t)(intptr_t)parent) sleep(1);
+  _Exit(TRAPPED);
+}
+static void wave_ends_with(pid_t parent) {
+  // A thread, since a signal would cut short what C waits for. It takes none that are meant for the case.
+  sigset_t all, before;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &before);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, wave_parent_watch, (void *)(intptr_t)parent)) wave_trap(0, "the system has no thread left");
+  pthread_detach(thread);
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+}
+#endif
+
 /// Runs each case in a process of its own, since a trap ends one, and returns how many went wrong.
 static int wave_try(const wave_case *cases, int count) {
   wave_tests_on = pthread_self();
   int wrong = 0;
+  pid_t parent = getpid();
   for (int i = 0; i < count; i++) {
     fflush(stdout);
     pid_t child = fork();
     if (!child) {
+      wave_ends_with(parent);
       bool held = cases[i].run(WAVE_ON_THIS(1));
       wave_forget_files();
 #ifdef WAVE_PROC

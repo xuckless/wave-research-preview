@@ -1533,6 +1533,33 @@ fn examples_and_tests_hold_when_compiled() {
     });
 }
 
+/// Whoever ends a program of tests ends the test that runs, even with a signal that nobody hears.
+#[test]
+fn a_test_ends_with_its_program() {
+    let c = Path::new(env!("CARGO_TARGET_TMPDIR")).join("orphan.c");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/run/arms")).arg("--tests").arg("-o").arg(&c));
+    assert!(ok, "{text}");
+    // `check` stops a test without an end before it is compiled, so this one is put in behind it.
+    const RUNS: &str = "bool held = cases[i].run(";
+    let source = std::fs::read_to_string(&c).unwrap();
+    assert!(source.contains(RUNS));
+    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      {RUNS}"))).unwrap();
+    let program = c.with_extension("");
+    let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-w"]).arg(&c).arg("-lm").arg("-o").arg(&program));
+    assert!(ok, "{text}");
+    let mut parent = Command::new(program).stdout(Stdio::piped()).spawn().unwrap();
+    let runs = || Command::new("pgrep").arg("-P").arg(parent.id().to_string()).output().unwrap().status.success();
+    while !runs() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let start = std::time::Instant::now();
+    parent.kill().unwrap();
+    // Both hold it open, so it ends with the last of them.
+    parent.stdout.take().unwrap().read_to_end(&mut vec![]).unwrap();
+    parent.wait().unwrap();
+    assert!(start.elapsed().as_secs() < 10, "the test went on for {:?}", start.elapsed());
+}
+
 /// Where any function waits, each is handed the task it runs in, so the C of every program is another. A program that is
 /// right without such a function is right with one.
 #[test]
