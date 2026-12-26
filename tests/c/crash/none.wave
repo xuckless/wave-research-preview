@@ -1,0 +1,4 @@
+// No C is in here. crash.py puts a mistake into what `wave` makes of it.
+import term
+
+fn main() needs { io.term } { term.print("done") }

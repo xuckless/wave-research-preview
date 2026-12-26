@@ -164,6 +164,13 @@ fn what_the_linker_misses_has_a_place() {
     });
 }
 
+/// What a program says when C crashes it, and mistakes in saying it that must be noticed.
+#[test]
+fn crashes_name_the_c_that_was_called() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/crash.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")));
+    assert!(ok, "{text}");
+}
+
 /// `src/hook.h` alone, with threads that call hooks while others close them, and mistakes that must be noticed.
 #[test]
 fn hooks_are_safe_whatever_c_does() {

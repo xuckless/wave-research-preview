@@ -14,6 +14,7 @@ static void do_that(void) {
 #undef atomic_compare_exchange_weak_explicit
 #define atomic_compare_exchange_weak_explicit(at, was, now, good, bad) (do_that(), __c11_atomic_compare_exchange_weak(at, was, now, good, bad))
 #include "hook.h"
+#include "crash.h"
 
 #define CHECK(c) ((c) ? (void)0 : (printf("%s:%d: %s\n", __FILE__, __LINE__, #c), fflush(stdout), _Exit(3)))
 #if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)

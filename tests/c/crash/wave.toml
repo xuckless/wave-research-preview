@@ -1,0 +1,4 @@
+[c]
+library = "hurt"
+headers = ["hurt.h"]
+sources = ["hurt.c"]

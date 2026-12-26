@@ -58,13 +58,8 @@ static void wave_items_work(wave_items *l, int hands) {
   }
 }
 
-static void *wave_hand(void *unused) {
-#ifndef WAVE_LIBRARY
-#if !__has_feature(address_sanitizer)
-  void *room = malloc(1 << 16);
-  if (room) sigaltstack(&(stack_t){.ss_sp = room, .ss_size = 1 << 16}, 0);
-#endif
-#endif
+WAVE_CODE(wave_own_code) static void *wave_hand(void *unused) {
+  wave_listen_here();
   (void)unused;
   pthread_mutex_lock(&wave_hands.lock);
   while (true) {

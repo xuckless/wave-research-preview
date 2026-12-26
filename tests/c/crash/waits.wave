@@ -1,0 +1,10 @@
+// The same on a helper thread, which has a small stack: a program with tasks calls C there that may block.
+import clock
+
+extern "c" fn hurt(how: c_int) -> c_int needs { ffi, suspend }
+
+fn main(args: vec[string]) needs { ffi, suspend, io.clock } {
+    await clock.sleep(ms(1))
+    if args[1] == "inside" { _ = await hurt(0) }
+    if args[1] == "deep" { _ = await hurt(7) }
+}

@@ -10,7 +10,7 @@ use crate::interp::{Files, Interp, Value};
 use crate::size::Sizes;
 use crate::source::apart;
 use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 pub use library::traps as library_traps;
 pub use types::{named, quoted};
@@ -36,6 +36,8 @@ const STACK: &str = include_str!("stack.h");
 /// What C is given of a `hook`.
 const HOOK: &str = include_str!("hook.h");
 /// Only a program with a `par for` has this.
+/// What a program says when it crashes.
+const CRASH: &str = include_str!("crash.h");
 const PAR: &str = include_str!("par.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
@@ -256,6 +258,13 @@ pub struct Emit<'a> {
     copies: Vec<String>,
     /// The types behind the numbers that C is given.
     kinds: Vec<String>,
+    /// Each call of C, as a row of C for `crash.h`, and the C name of the function that makes it.
+    sites: Vec<String>,
+    marks: HashMap<String, usize>,
+    /// Those of `KNOWN` that it gives a pointer.
+    known: BTreeSet<String>,
+    /// The call that is being written. Each call of C has a copy of its own of what goes around it.
+    calling: Span,
     fns: HashMap<(&'a str, &'a str), &'a Func>,
     // Names given out so far, by what they stand for.
     types: HashMap<String, String>,
@@ -278,6 +287,7 @@ pub struct Emit<'a> {
     /// Which function has which C name, for a fault to find.
     names: String,
     // The function being written.
+    within: &'a str,
     map: HashMap<String, Ty>,
     locals: &'a [Local],
     /// Those that are never below zero.
@@ -391,6 +401,10 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         shared: None,
         copies: vec![],
         kinds: vec![],
+        sites: vec![],
+        marks: HashMap::new(),
+        known: BTreeSet::new(),
+        calling: Span::default(),
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
         types: HashMap::new(),
         defined: HashSet::new(),
@@ -408,6 +422,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         data: String::new(),
         functions: String::new(),
         names: String::new(),
+        within: "",
         map: HashMap::new(),
         locals: &[],
         naturals: HashSet::new(),
@@ -451,7 +466,13 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let paths = format!("static const char *const paths[] = {{{}}};\n", paths.join(", "));
     let main = if library { format!("{paths}static const char *const *wave_paths = paths;\n{start}") } else {
         let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
-        format!("{names}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; return wave_main(paths, count, args, start); }}\n")
+        let (mut tables, mut set) = (String::new(), String::new());
+        if cx.calls_c {
+            tables = format!("static const wave_site sites[] = {{\n{}  {{0}}\n}};\n", cx.sites.iter().map(|s| format!("  {{{s}}},\n")).collect::<String>());
+            let known: Vec<String> = cx.known.iter().map(|f| format!("`{f}`")).collect();
+            set = format!(" wave_sites = sites; wave_known = {};", quoted(&known.join(", ")));
+        }
+        format!("{names}{tables}{paths}{start}int main(int count, char **args) {{ wave_functions = functions;{set} return wave_main(paths, count, args, start); }}\n")
     };
     let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
@@ -463,10 +484,21 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
     let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
+    let crash = if library { String::new() } else { fitted(CRASH, &parts(&[])) };
     let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
-    let sections = [defines, calls_c, &runtime, &hooks, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
+    let sections = [defines, calls_c, &runtime, &hooks, &crash, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io, called_back: p.called_back })
 }
+
+/// The functions of C that Clang turns into instructions, or moves and drops because they do nothing but compute, copy or
+/// compare. Those for an `f32` have an `f` behind them.
+pub const KNOWN: &[&str] = &[
+    "abs", "labs", "llabs", "fabs", "sqrt", "cbrt", "floor", "ceil", "trunc", "round", "roundeven", "rint", "nearbyint", "lrint", "llrint", "lround", "llround",
+    "fmin", "fmax", "fdim", "fma", "fmod", "copysign", "ldexp", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+    "exp", "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "logb", "pow", "hypot",
+    "memcpy", "memmove", "memset", "memcmp", "memchr", "bcmp", "mempcpy", "memccpy", "strlen", "strnlen", "strcmp", "strncmp", "strchr", "strrchr", "strstr",
+    "strcpy", "strncpy", "stpcpy", "stpncpy", "strcat", "strncat", "strspn", "strcspn", "strpbrk",
+];
 
 /// The parts of the runtime that `#ifdef` or `#ifndef` surrounds with these names. WAVE_IO: tasks wait for what is outside of the
 /// program. WAVE_NET: they do, or are tested as if they did. WAVE_PROC: it calls `proc`. WAVE_PAR: items of a `par for` run
@@ -621,6 +653,7 @@ impl<'a> Emit<'a> {
     }
 
     fn case(&mut self, locals: &'a [Local], waits: bool, run: impl FnOnce(&mut Self)) -> String {
+        self.within = "";
         let name = self.name("case");
         self.enter(HashMap::new(), locals, vec![]);
         let waits = self.machine && waits;
@@ -660,6 +693,7 @@ impl<'a> Emit<'a> {
                     (Ty::Named(_, args), Some(info)) => crate::types::bind_args(&info.generics, args),
                     _ => HashMap::new(),
                 };
+                self.within = "";
                 self.enter(map, locals, vec![]);
                 let fields = self.w.fields(&ty).unwrap();
                 let code = self.body(Signature::plain(unit()), "depth", |cx| {
@@ -869,14 +903,25 @@ impl<'a> Emit<'a> {
         let bare = bare || self.bare;
         let mut sorted: Vec<_> = map.iter().collect();
         sorted.sort_by_key(|m| m.0);
-        let key = format!("{} {} {sorted:?} {bare} {}", f.module, f.name, sig.waits);
+        let site = self.site(f);
+        let key = format!("{} {} {sorted:?} {bare} {} {site:?}", f.module, f.name, sig.waits);
         if let Some(name) = self.instances.get(&key) {
             return (name.clone(), sig);
         }
         let name = self.name(&f.name);
         self.instances.insert(key, name.clone());
+        if let Some(row) = site {
+            self.sites.push(row);
+            self.marks.insert(name.clone(), self.sites.len() - 1);
+        }
         self.jobs.push_back(Job::Function { name: name.clone(), f, map, sig: sig.clone(), bare });
         (name, sig)
+    }
+
+    /// What a crash says of the call that is being written, if it calls C. Only a program says something.
+    fn site(&self, f: &Func) -> Option<String> {
+        let says = matches!(self.root, Root::Main | Root::Tests) && f.sig.kind == FnKind::C;
+        says.then(|| format!("{}, {}, {}", self.at(self.calling), quoted(self.within), quoted(crate::headers::in_c(&f.name))))
     }
 
     /// The implementation of a method for these types, by the function `f`.
@@ -934,6 +979,7 @@ impl<'a> Emit<'a> {
     }
 
     fn write(&mut self, name: &str, f: &'a Func, map: HashMap<String, Ty>, sig: Signature) {
+        self.within = &f.name;
         let (requires, ensures) = (self.requires(f), self.ensures(f));
         let mut parts: Vec<&Ex> = requires.iter().chain(&ensures).copied().collect();
         f.body.parts(&mut parts);
@@ -961,7 +1007,7 @@ impl<'a> Emit<'a> {
                 cx.clauses(&requires, "requires", &f.name);
                 before = cx.keep_olds(&ensures);
             }
-            let v = if f.sig.kind == FnKind::C { cx.foreign(f, &sig) } else { cx.block(&f.body, &sig.ret, sig.how) };
+            let v = if f.sig.kind == FnKind::C { cx.foreign(name, f, &sig) } else { cx.block(&f.body, &sig.ret, sig.how) };
             cx.give(&v);
         });
         if !self.bare {
