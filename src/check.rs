@@ -506,7 +506,9 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         cx.def = body_name(&p, i);
         cx.say("E0715", at, format!("the work of an isolate waits, and somewhere it comes to {what}, which a trap would leave running")).hint("start isolates in the tasks instead");
     }
-    p.tasks = has_tasks(w, &p);
+    let stays = bodies(&p).any(|b| b.exprs().into_iter().any(|e| isolates(e).is_some_and(|work| work.ty.waits())));
+    p.stays = stays;
+    p.tasks = p.stays || has_tasks(w, &p);
     let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })));
     p.par = par;
     let across = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::AwaitPar { .. })));

@@ -1,5 +1,3 @@
-// work of an isolate that waits
-//
 // Work in isolates that waits: what it gives, how it ends, and that all others go on beside it.
 import clock
 import isolate

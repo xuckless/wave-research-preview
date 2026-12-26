@@ -1,4 +1,4 @@
-// work of an isolate that waits
+// what an isolate takes along
 //
 // What is open goes into an isolate by `move`. It and what is opened there are closed when the work traps, and nothing else is.
 import clock

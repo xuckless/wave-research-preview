@@ -259,12 +259,13 @@ static _Atomic int woken;
 #define pthread_cond_signal(C) (woken++, pthread_cond_signal(C))
 #include "isolate.h"
 #undef pthread_cond_signal
+/// Opens `W`, and says whether its work begins or has ended in a trap.
+#define BEGINS(W, MOST, WITHIN) (wave_isolate_in(W, MOST, WITHIN), (W)->own.back = &(jmp_buf){0}, !_setjmp(*(W)->own.back))
 /// Works with blocks of all sizes until its isolate is full, or stops by itself with half of them in use. The isolates inside
 /// of it do the same.
 static void work(uint32_t *seed, int rounds, int deep) {
   wave_work own;
-  wave_isolate_in(&own, 1 + draw(seed) % 2000000, INT64_MAX);
-  if (!_setjmp(own.own.back)) {
+  if (BEGINS(&own, 1 + draw(seed) % 2000000, INT64_MAX)) {
     block held[HELD] = {{0}};
     for (int n = 0; n < rounds; n++) {
       block *b = &held[draw(seed) % HELD];
@@ -307,8 +308,7 @@ static void isolates(void) {
 static void rounds(uint32_t *seed, int deep) {
   wave_work own;
   int64_t may = draw(seed) % 2000 * 1000, takes = draw(seed) % 2000 * 1000, start = wave_moment();
-  wave_isolate_in(&own, 1, may);
-  if (!_setjmp(own.own.back)) {
+  if (BEGINS(&own, 1, may)) {
     if (deep) rounds(seed, deep - 1);
     while (wave_moment() - start < takes) WAVE_LOOK(0);
   } else {
@@ -320,10 +320,8 @@ static void rounds(uint32_t *seed, int deep) {
 /// Work without an end in two isolates. Whichever has less time ends it.
 static void for_ever(int64_t outer, int64_t inner) {
   wave_work a, b;
-  wave_isolate_in(&a, 1, outer);
-  if (!_setjmp(a.own.back)) {
-    wave_isolate_in(&b, 1, inner);
-    if (!_setjmp(b.own.back)) for (;;) WAVE_LOOK(0);
+  if (BEGINS(&a, 1, outer)) {
+    if (BEGINS(&b, 1, inner)) for (;;) WAVE_LOOK(0);
     CHECK(b.own.why == TOO_LATE);
     wave_isolate_out(&b);
     wave_isolate_over(&b);
@@ -341,8 +339,7 @@ static void *hurries(void *of) {
 /// Late for a third of a second before it looks, as in a long wait for a line.
 static void *waits(void *unused) {
   wave_work own;
-  wave_isolate_in(&own, 1, MS);
-  if (!_setjmp(own.own.back)) {
+  if (BEGINS(&own, 1, MS)) {
     nanosleep(&(struct timespec){0, 300 * MS}, NULL);
     for (;;) WAVE_LOOK(0);
   }
