@@ -1339,7 +1339,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `lines`, `http` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `pattern`, `lines`, `http` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1950,7 +1950,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `lines` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `pattern`, `lines` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -2001,6 +2001,7 @@ pub fn main() needs { alloc, io.term } {
 | `url` | Addresses of RFC 3986: `read`, or `read_with_user`; `scheme`, `user`, `host`, `port`, `authority`, `address` for `net.connect`, `path`, `query`, `fragment`, `target`, `segments` and `pairs` decoded, `same_origin`; `join` for one that is relative; `with_path`, `with_pairs`, `without_fragment`; `encode`, `decode`, `read_pairs`, `write_pairs`. See Addresses below | Grows with the length |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
+| `pattern` | Regular expressions: `new` and `new_within` make a `pattern`; `is_in`, `find`, `all_in` and `replaced` use it on a text; `part_of`, `place_of` and `count_parts` are for the parts of a match, and `quoted` makes a pattern of any text. See Patterns below | At most the text times the pattern, for one search |
 | `flags` | What a program is asked to do: a `program` with its `rows`, which are `yes`, `number`, `needed_number`, `choice`, `value`, `needed`, `maybe`, `some_of` and `at_least_one`; `read` the arguments, `tell` why the program stops, `wrong` for a mistake of its own; then `has`, `number`, `text`, `maybe` and `texts` by name. See Flags below | Looks through the rows for each argument and each question |
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
@@ -2197,6 +2198,30 @@ usage: find [options] TEXT [PATH...]       find: `--jobs` is a number from 1 to 
 - **A word first,** as in `squeeze pack --quality 9 FROM TO`, is two tables. The first is read with the program's name and the word alone, and the second with all from the word on. The example of `packages/brotli` does so.
 - `--help`, `-h` and, where the program has a `version`, `--version` are there anyway.
 
+**Patterns.** `pattern` has regular expressions, with the syntax of RE2 and Go, and of several matches at one place it takes the one that Go, Perl and Python take.
+
+```lang
+import pattern
+
+// "2025-11-30" becomes "30.11.2025", wherever it stands.
+fn turned(s: str) -> string fails pattern.pattern_err needs { alloc } {
+    let date = try pattern.new(r#"(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})"#)
+    pattern.replaced(date, s, fn[date, s](m: pattern.found) {
+        "{pattern.part_of(date, m, s, "day")}.{pattern.part_of(date, m, s, "month")}.{pattern.part_of(date, m, s, "year")}"
+    })
+}
+```
+
+- **Time.** One search looks at each step of the pattern at most once for each byte of the text, and once more over a match that has parts, so no text and no pattern makes it stand still, as `(a*)*b` does elsewhere. That is why `\1` and looking ahead or behind are `not_offered`. `all_in` and `replaced` are one search behind another: with a pattern such as `a.*z|a` each may look to the end, so a long text from a stranger is cut into lines first.
+- **Size.** `new` allows 2,000 steps and `new_within` as many as it is told. A letter is one step, `.` is eight, and `{n,m}` stands for its copies. Of 220 patterns in Go's own library the largest takes 125, and of 1,199 in installed modules 1,475, for all names of colours; an address on the web takes 542. More is `too_large`, and so are more than 1,000 times and groups deeper than 200.
+- **Written raw,** as in `r#"\d{4}"#`, a pattern needs no second `\` and no `\{`.
+- **Made once.** `new` takes far longer than a search in a line. A pattern is only read, so threads share one.
+- **Parts** are asked for by name or by number, `"year"` or `"1"`, counted by their `(`. `part_of` gives the empty text for a part that the match got by without, and `place_of` gives `none`. A name that is not in the pattern traps and says which there are. The checker does not see it, so a test should get there.
+- **Places** are in bytes, and a match never cuts a character in two. `.` and `[^a]` take a whole character.
+- **What is there:** `\d \w \s \b` and their opposites, in ASCII as in Go, `[[:alpha:]]` and its like, `\A \z`, `(?:…)`, `(?<name>…)` and `(?P<name>…)`, `(?i) (?m) (?s)` for the rest of a group and `(?i:…)` for one, `*? +? ?? {n,m}?`, `\x7f`, `\x{263a}`.
+- **Other than in Go:** `(?i)` knows only the letters of ASCII, and `\p{L}`, `\Q…\E`, `(?U)` and `\C` are `not_offered`. Of the patterns above 20 need one of these.
+- **Checked** by `tests/pattern/compare.py` against the answers of RE2 that Go ships, and random patterns against Go and Python.
+
 **Tables as text.** `csv` reads RFC 4180 out of parts, cut anywhere, and writes it.
 
 ```lang
@@ -2331,6 +2356,7 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
 | `time` | `clock`, `dates` | Forms by a pattern, names of months in other languages, weeks by their number |
+| `regexp` | `pattern` | Classes of Unicode such as `\p{L}`, capitals outside of ASCII under `(?i)`, several patterns at once, and texts that are no UTF-8 |
 | `flag` | `flags` | Values from the environment or a file, and kinds of values of the program: it reads those from the text and says `wrong` |
 | `log/slog` | `log` | Groups of fields, the place in the program, other levels, and lines that go elsewhere than to standard error: `line` gives them |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |

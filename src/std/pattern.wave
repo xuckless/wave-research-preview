@@ -1,0 +1,1047 @@
+// Regular expressions, with the syntax of RE2 and of Go. A search takes at most as long as the text times the size of the
+// pattern, whatever either of them is:
+//
+//     let date = try pattern.new(r#"(?<year>\d{4})-(?<month>\d{2})"#)
+//     match pattern.find(date, line, 0) {
+//         some(m) => term.print("{pattern.part_of(date, m, line, "year")}"),
+//         none => { },
+//     }
+//
+// `new` takes far longer than a search in a line, so a pattern is made once, in `main` or wherever a program begins, and handed on.
+// It is only read, so tasks and threads share one.
+//
+// Of several matches at one place it is the one that Perl, Python and Go take: the left side of a `|` goes first, and `*` takes as
+// much as it can. Back references and looking ahead or behind are not offered, since nobody knows how to do them in that time.
+import bytes
+import utf8
+
+// The first three say at which byte of the pattern. `not_offered` is what others have, such as `\1` and `(?=a)`.
+pub type pattern_err = enum { misplaced(i64), unclosed(i64), not_offered(i64), too_large } derives eq, show
+
+pub type pattern = struct {
+    steps: vec[step],
+    start: i64,
+    // Bytes that no step tells apart are of one kind. `next` has for each row and each kind the step to go on with, or 0.
+    kinds: vec[i64],
+    width: i64,
+    next: vec[i64],
+    // What each match begins with, letter by letter, and otherwise the bytes one can begin with, if it cannot be empty.
+    first: vec[u8],
+    begins: vec[bool],
+    may_be_empty: bool,
+    // Whether it can only be at the start of the text.
+    is_tied: bool,
+    // The names of its parts. The whole is the first, and has none.
+    names: vec[string],
+}
+    invariant len(kinds) == 256 and len(begins) == 256 and width > 0 and start > 0 and start < len(steps)
+
+// Where it stands in the text, in bytes, and where its parts do.
+pub type found = struct { pub start: i64, pub end: i64, places: vec[i64] } derives eq, show
+
+type spot = copy enum { text_start, text_end, line_start, line_end, edge, no_edge } derives eq
+
+// `take` is a row of `next`. `fork` tries the first before the second, and `keep` writes down where it stands.
+type step = copy enum { take(i64), fork(i64, i64), keep(i64, i64), only_at(spot, i64), done }
+
+// Characters from one to another.
+type span = copy struct { low: u32, high: u32 } derives eq
+
+// Bytes from one to another, and the row to go on with, or `out` behind the last byte of a character.
+type arc = copy struct { low: u8, high: u8, to: i64 }
+
+const out: i64 = -1
+
+type node = enum {
+    nothing,
+    // One character, as rows of bytes that begin with the first of them.
+    letter(vec[vec[arc]]),
+    follow(vec[i64]),
+    either(vec[i64]),
+    // How often at least and at most, or `endless`, and whether as few as possible go first.
+    again(i64, i64, i64, bool),
+    part(i64, i64),
+    look(spot),
+}
+
+const endless: i64 = -1
+
+// What `{n,m}` may say, how deep one group may be in another, and how many steps `new` allows.
+const most_times: i64 = 1000
+const deepest: i64 = 200
+const most_steps: i64 = 2000
+
+// ---- Reading a pattern
+
+type reader = struct { at: i64, depth: i64, nodes: vec[node], names: vec[string], any_case: bool, dot_is_all: bool, by_line: bool }
+
+// Fails with `too_large` where it would need more than 2,000 steps. None of 1,400 patterns in programs that were looked at does.
+// A letter is a step, `.` is eight, and `{n,m}` stands for all of its copies.
+pub fn new(p: str) -> pattern fails pattern_err needs { alloc } { try new_within(p, most_steps) }
+
+// Allows for that many steps, for patterns that a stranger writes or that are made by a program.
+pub fn new_within(p: str, most: i64) -> pattern fails pattern_err needs { alloc }
+    requires most > 0 and most <= 1 << 24
+{
+    var r = reader(at: 0, depth: 0, nodes: [], names: [""], any_case: false, dot_is_all: false, by_line: false)
+    let all_of = try read_either(p, mut r)
+    if r.at < len(p) { fail misplaced(r.at) }
+    let whole = push_node(mut r, part(all_of, 0))
+    if size_of(r.nodes, whole, most) > most { fail too_large }
+    var m = maker(steps: [done, done], rows: [])
+    let start = put(r.nodes, whole, 1, mut m)
+    finished(move m, start, replace(mut r.names, []))
+}
+
+fn push_node(r: mut reader, n: move node) -> i64 needs { alloc } {
+    push(mut r.nodes, move n)
+    len(r.nodes) - 1
+}
+
+fn next_is(p: str, r: reader, b: u8) -> bool needs {} { r.at < len(p) and p[r.at] == b }
+
+fn read_either(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
+    if r.depth > deepest { fail too_large }
+    r.depth += 1
+    var ways: vec[i64] = [try read_row(p, mut r)]
+    while next_is(p, r, '|') {
+        r.at += 1
+        push(mut ways, try read_row(p, mut r))
+    }
+    r.depth -= 1
+    if len(ways) == 1 { ways[0] } else { push_node(mut r, either(move ways)) }
+}
+
+fn read_row(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
+    var row = vec.new[i64]()
+    while r.at < len(p) and p[r.at] != '|' and p[r.at] != ')' {
+        let one = try read_one(p, mut r)
+        push(mut row, try read_times(p, mut r, one))
+    }
+    if len(row) == 1 { row[0] } else if len(row) == 0 { push_node(mut r, nothing) } else { push_node(mut r, follow(move row)) }
+}
+
+fn read_one(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
+    let from = r.at
+    let c = utf8.code_at(p, from)
+    r.at += utf8.length_of(c)
+    match c {
+        '(' => try read_group(p, mut r, from),
+        '[' => {
+            let spans = try read_set(p, mut r, from)
+            push_letter(mut r, spans)
+        },
+        '.' => {
+            let spans = if r.dot_is_all { others([]) } else { others([only('\n')]) }
+            push_letter(mut r, spans)
+        },
+        '^' => push_node(mut r, look(if r.by_line { line_start } else { text_start })),
+        '$' => push_node(mut r, look(if r.by_line { line_end } else { text_end })),
+        '*' | '+' | '?' => { fail misplaced(from) },
+        '\\' => {
+            if r.at < len(p) {
+                match spot_of(p[r.at]) {
+                    some(s) => {
+                        r.at += 1
+                        return push_node(mut r, look(s))
+                    },
+                    none => { },
+                }
+            }
+            let spans = try read_escape(p, mut r, from)
+            push_letter(mut r, spans)
+        },
+        _ => push_letter(mut r, [only(c)]),
+    }
+}
+
+fn spot_of(b: u8) -> option[spot] needs {} {
+    match b { 'A' => some(text_start), 'z' => some(text_end), 'b' => some(edge), 'B' => some(no_edge), _ => none }
+}
+
+fn push_letter(r: mut reader, spans: slice[span]) -> i64 needs { alloc } {
+    let kept = if r.any_case { sorted(both_cases(spans)) } else { sorted(spans) }
+    push_node(mut r, letter(rows_of(kept)))
+}
+
+fn is_flag(b: u8) -> bool needs {} { b == 'i' or b == 'm' or b == 's' }
+
+// Letters up to a `)` or `:`, and stays there.
+fn read_flags(p: str, r: mut reader, from: i64) fails pattern_err needs {} {
+    while r.at < len(p) {
+        match p[r.at] {
+            'i' => { r.any_case = true },
+            'm' => { r.by_line = true },
+            's' => { r.dot_is_all = true },
+            ')' | ':' => { return },
+            _ => { fail not_offered(r.at) },
+        }
+        r.at += 1
+    }
+    fail unclosed(from)
+}
+
+// Behind the `(` at `from`.
+fn read_group(p: str, r: mut reader, from: i64) -> i64 fails pattern_err needs { alloc } {
+    let any_case = r.any_case
+    let by_line = r.by_line
+    let dot_is_all = r.dot_is_all
+    var number = 0
+    if next_is(p, r, '?') {
+        r.at += 1
+        if r.at == len(p) { fail unclosed(from) }
+        let b = p[r.at]
+        if b == ':' or is_flag(b) {
+            try read_flags(p, mut r, from)
+            r.at += 1
+            if p[r.at - 1] == ')' {
+                // They hold until the group around this ends, which is where they are taken back.
+                if is_some(try times_at(p, mut r)) { fail misplaced(from) }
+                return push_node(mut r, nothing)
+            }
+        } else {
+            if b == 'P' { r.at += 1 }
+            if not next_is(p, r, '<') { fail not_offered(from) }
+            r.at += 1
+            number = len(r.names)
+            let name = try read_name(p, mut r, from)
+            push(mut r.names, move name)
+        }
+    } else {
+        number = len(r.names)
+        push(mut r.names, "")
+    }
+    let inner = try read_either(p, mut r)
+    if not next_is(p, r, ')') { fail unclosed(from) }
+    r.at += 1
+    r.any_case = any_case
+    r.by_line = by_line
+    r.dot_is_all = dot_is_all
+    if number == 0 { inner } else { push_node(mut r, part(inner, number)) }
+}
+
+// The group begins at `group`.
+fn read_name(p: str, r: mut reader, group: i64) -> string fails pattern_err needs { alloc } {
+    let from = r.at
+    while r.at < len(p) and is_word(p[r.at]) { r.at += 1 }
+    // `(?<=` and `(?<!` look behind.
+    if r.at < len(p) and r.at == from and (p[from] == '=' or p[from] == '!') { fail not_offered(group) }
+    if r.at == len(p) { fail unclosed(group) }
+    // No name begins with a digit: that is a number.
+    if r.at == from or p[from] <= '9' { fail misplaced(from) }
+    if p[r.at] != '>' { fail misplaced(r.at) }
+    let name = p[from..r.at]
+    for n in r.names { if n == name { fail misplaced(from) } }
+    r.at += 1
+    copy name
+}
+
+fn is_word(b: u8) -> bool needs {} { b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' }
+
+type times = copy struct { least: i64, most: i64 }
+
+// What follows a letter or a group: how often it may be there.
+fn read_times(p: str, r: mut reader, one: i64) -> i64 fails pattern_err needs { alloc } {
+    let from = r.at
+    let n = match try times_at(p, mut r) { some(n) => n, none => { return one } }
+    let least_first = next_is(p, r, '?')
+    if least_first { r.at += 1 }
+    if next_is(p, r, '+') { fail not_offered(r.at) }
+    let behind = r.at
+    if is_some(try times_at(p, mut r)) { fail misplaced(behind) }
+    if n.most != endless and n.least > n.most { fail misplaced(from) }
+    if n.least > most_times or n.most > most_times { fail too_large }
+    push_node(mut r, again(one, n.least, n.most, least_first))
+}
+
+// A `{` that does not begin such a thing is a letter like any other, as in RE2.
+fn times_at(p: str, r: mut reader) -> option[times] fails pattern_err needs {} {
+    if r.at == len(p) { return none }
+    let simple = match p[r.at] {
+        '*' => times(least: 0, most: endless),
+        '+' => times(least: 1, most: endless),
+        '?' => times(least: 0, most: 1),
+        '{' => {
+            let from = r.at
+            r.at += 1
+            let least = count_at(p, mut r)
+            var most = least
+            if next_is(p, r, ',') {
+                r.at += 1
+                most = if next_is(p, r, '}') { some(endless) } else { count_at(p, mut r) }
+            }
+            if next_is(p, r, '}') {
+                match least {
+                    some(a) => match most {
+                        some(b) => {
+                            r.at += 1
+                            return some(times(least: a, most: b))
+                        },
+                        none => { },
+                    },
+                    none => { },
+                }
+            }
+            r.at = from
+            return none
+        },
+        _ => { return none },
+    }
+    r.at += 1
+    some(simple)
+}
+
+// More than there may be stays at one more than that.
+fn count_at(p: str, r: mut reader) -> option[i64] needs {} {
+    let from = r.at
+    var n = 0
+    while r.at < len(p) and p[r.at] >= '0' and p[r.at] <= '9' {
+        n = min(10 * n + i64(p[r.at] - '0'), most_times + 1)
+        r.at += 1
+    }
+    if r.at == from { none } else { some(n) }
+}
+
+// ---- Sets of characters
+
+fn only(c: u32) -> span needs {} { span(low: c, high: c) }
+
+const digits: array[span, 1] = [span(low: '0', high: '9')]
+const words: array[span, 4] = [span(low: '0', high: '9'), span(low: 'A', high: 'Z'), span(low: '_', high: '_'), span(low: 'a', high: 'z')]
+const blanks: array[span, 3] = [span(low: '\t', high: '\n'), span(low: 0x0c, high: '\r'), span(low: ' ', high: ' ')]
+
+type class = struct { name: string, spans: array[span, 4] }
+
+// Those of POSIX, which stand inside of a set as `[:alpha:]`. What is empty ends before it begins.
+const classes: array[class, 14] = [
+    class(name: "alnum", spans: [span(low: '0', high: '9'), span(low: 'A', high: 'Z'), span(low: 'a', high: 'z'), span(low: 1, high: 0)]),
+    class(name: "alpha", spans: [span(low: 'A', high: 'Z'), span(low: 'a', high: 'z'), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "ascii", spans: [span(low: 0, high: 0x7f), span(low: 1, high: 0), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "blank", spans: [span(low: '\t', high: '\t'), span(low: ' ', high: ' '), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "cntrl", spans: [span(low: 0, high: 0x1f), span(low: 0x7f, high: 0x7f), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "digit", spans: [span(low: '0', high: '9'), span(low: 1, high: 0), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "graph", spans: [span(low: '!', high: '~'), span(low: 1, high: 0), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "lower", spans: [span(low: 'a', high: 'z'), span(low: 1, high: 0), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "print", spans: [span(low: ' ', high: '~'), span(low: 1, high: 0), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "punct", spans: [span(low: '!', high: '/'), span(low: ':', high: '@'), span(low: '[', high: '`'), span(low: '{', high: '~')]),
+    class(name: "space", spans: [span(low: '\t', high: '\r'), span(low: ' ', high: ' '), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "upper", spans: [span(low: 'A', high: 'Z'), span(low: 1, high: 0), span(low: 1, high: 0), span(low: 1, high: 0)]),
+    class(name: "word", spans: words),
+    class(name: "xdigit", spans: [span(low: '0', high: '9'), span(low: 'A', high: 'F'), span(low: 'a', high: 'f'), span(low: 1, high: 0)]),
+]
+
+// Behind the `\` at `from`.
+fn read_escape(p: str, r: mut reader, from: i64) -> vec[span] fails pattern_err needs { alloc } {
+    if r.at == len(p) { fail misplaced(from) }
+    let c = utf8.code_at(p, r.at)
+    r.at += utf8.length_of(c)
+    match c {
+        'd' => copy digits[0..1],
+        'w' => copy words[0..4],
+        's' => copy blanks[0..3],
+        'D' => others(digits),
+        'W' => others(words),
+        'S' => others(blanks),
+        'a' => [only(7)],
+        'f' => [only(12)],
+        't' => [only('\t')],
+        'n' => [only('\n')],
+        'r' => [only('\r')],
+        'v' => [only(11)],
+        // As in `\033`. With another digit in front it would be a back reference elsewhere.
+        '0' => {
+            var code: u32 = 0
+            for _ in 0..2 {
+                if r.at < len(p) and p[r.at] >= '0' and p[r.at] <= '7' {
+                    code = code * 8 + u32(p[r.at] - '0')
+                    r.at += 1
+                }
+            }
+            [only(code)]
+        },
+        'x' => [only(try read_hex(p, mut r, from))],
+        _ => {
+            // A mark stands for itself. Other letters and digits mean something elsewhere, such as `\1` and `\p{Greek}`.
+            if c >= 0x80 { fail misplaced(from) }
+            if is_word(u8(c)) and c != '_' { fail not_offered(from) }
+            [only(c)]
+        },
+    }
+}
+
+// `\x7f` or `\x{263a}`.
+fn read_hex(p: str, r: mut reader, from: i64) -> u32 fails pattern_err needs {} {
+    let braced = next_is(p, r, '{')
+    if braced { r.at += 1 }
+    let begin = r.at
+    var code: u32 = 0
+    while r.at < len(p) and (braced and code <= 0x10ffff or r.at < begin + 2) {
+        let b = p[r.at]
+        let digit = if b >= '0' and b <= '9' { b - '0' } else if b >= 'a' and b <= 'f' { b - 'a' + 10 } else if b >= 'A' and b <= 'F' { b - 'A' + 10 } else { break }
+        code = code << 4 | u32(digit)
+        r.at += 1
+    }
+    let enough = if braced { r.at > begin and next_is(p, r, '}') } else { r.at == begin + 2 }
+    if not enough or code > 0x10ffff or code >= 0xd800 and code < 0xe000 { fail misplaced(from) }
+    if braced { r.at += 1 }
+    code
+}
+
+// Behind the `[` at `from`.
+fn read_set(p: str, r: mut reader, from: i64) -> vec[span] fails pattern_err needs { alloc } {
+    let turned = next_is(p, r, '^')
+    if turned { r.at += 1 }
+    var spans = vec.new[span]()
+    let begin = r.at
+    while true {
+        if r.at == len(p) { fail unclosed(from) }
+        // At the beginning it is a letter like any other.
+        if p[r.at] == ']' and r.at > begin { break }
+        if starts_with(p[r.at..len(p)], "[:") {
+            append(mut spans, try read_class(p, mut r))
+            continue
+        }
+        let here = r.at
+        let one = try read_member(p, mut r)
+        if next_is(p, r, '-') and r.at + 1 < len(p) and p[r.at + 1] != ']' {
+            r.at += 1
+            let last = try read_member(p, mut r)
+            if len(one) != 1 or len(last) != 1 or one[0].low != one[0].high or last[0].low != last[0].high or one[0].low > last[0].low { fail misplaced(here) }
+            push(mut spans, span(low: one[0].low, high: last[0].low))
+        } else {
+            append(mut spans, one)
+        }
+    }
+    r.at += 1
+    // `[^k]` without looking at the size of letters is neither of both.
+    if turned { others(if r.any_case { both_cases(spans) } else { spans }) } else { spans }
+}
+
+fn read_member(p: str, r: mut reader) -> vec[span] fails pattern_err needs { alloc } {
+    let from = r.at
+    let c = utf8.code_at(p, from)
+    r.at += utf8.length_of(c)
+    if c == '\\' { try read_escape(p, mut r, from) } else { [only(c)] }
+}
+
+fn read_class(p: str, r: mut reader) -> vec[span] fails pattern_err needs { alloc } {
+    let from = r.at
+    let rest = p[from + 2..len(p)]
+    let end = match find(rest, ":]") { some(i) => i, none => { fail misplaced(from) } }
+    let turned = starts_with(rest, "^")
+    let name = rest[if turned { 1 } else { 0 }..end]
+    r.at = from + 2 + end + 2
+    for c in classes { if c.name == name { return if turned { others(c.spans) } else { copy c.spans[0..4] } } }
+    fail misplaced(from)
+}
+
+// In order, none touching another, and without the numbers that are no characters.
+fn sorted(spans: slice[span]) -> vec[span] needs { alloc } {
+    var v = copy spans
+    sort_by(mut v, fn(a: span, b: span) { a.low < b.low })
+    var joined = vec.new[span]()
+    for s in v {
+        if s.low > s.high { continue }
+        let n = len(joined)
+        if n > 0 and s.low <= joined[n - 1].high + 1 { joined[n - 1].high = max(joined[n - 1].high, s.high) } else { push(mut joined, s) }
+    }
+    var kept = vec.new[span]()
+    for s in joined {
+        if s.low < 0xd800 { push(mut kept, span(low: s.low, high: min(s.high, 0xd7ff))) }
+        if s.high > 0xdfff { push(mut kept, span(low: max(s.low, 0xe000), high: min(s.high, 0x10ffff))) }
+    }
+    kept
+}
+
+// All characters that are not among these.
+fn others(spans: slice[span]) -> vec[span] needs { alloc } {
+    var rest = vec.new[span]()
+    var from: u32 = 0
+    for s in sorted(spans) {
+        if s.low > from { push(mut rest, span(low: from, high: s.low - 1)) }
+        from = s.high + 1
+    }
+    if from <= 0x10ffff { push(mut rest, span(low: from, high: 0x10ffff)) }
+    sorted(rest)
+}
+
+// With the 26 letters of ASCII in both sizes where they are there in one.
+fn both_cases(spans: slice[span]) -> vec[span] needs { alloc } {
+    var v = copy spans
+    for s in spans {
+        let small = span(low: max(s.low, 'a'), high: min(s.high, 'z'))
+        if small.low <= small.high { push(mut v, span(low: small.low - 32, high: small.high - 32)) }
+        let large = span(low: max(s.low, 'A'), high: min(s.high, 'Z'))
+        if large.low <= large.high { push(mut v, span(low: large.low + 32, high: large.high + 32)) }
+    }
+    v
+}
+
+// ---- From characters to bytes
+
+// The first row takes the first byte. A text searched byte by byte needs no decoding, and one of broken bytes would not match.
+fn rows_of(spans: slice[span]) -> vec[vec[arc]] needs { alloc } {
+    var rows: vec[vec[arc]] = [[]]
+    // The rows for one, two and three more bytes of any kind.
+    var free: array[i64, 4] = [out, 0, 0, 0]
+    for s in spans { if s.low < 0x80 { put_arc(mut rows[0], u8(s.low), u8(min(s.high, 0x7f)), out) } }
+    if len(spans) == 0 or spans[len(spans) - 1].high < 0x80 { return rows }
+    for lead in 0xc2..0xf5 {
+        let more = if lead < 0xe0 { 1 } else if lead < 0xf0 { 2 } else { 3 }
+        // Only the shortest way to write a character counts.
+        let least: u32 = match more { 1 => 0x80, 2 => 0x800, _ => 0x10000 }
+        let begin = u32(lead & (0x3f >> more)) << u32(6 * more)
+        match row_for(spans, max(begin, least), begin, more, mut rows, mut free) {
+            some(to) => put_arc(mut rows[0], u8(lead), u8(lead), to),
+            none => { },
+        }
+    }
+    rows
+}
+
+// The row that takes the last `more` bytes of the characters in `spans` from `begin` on, of which there may be 64 for each byte. Those
+// below `least` do not count.
+fn row_for(spans: slice[span], least: u32, begin: u32, more: i64, rows: mut vec[vec[arc]], free: mut array[i64, 4]) -> option[i64] needs { alloc } {
+    let end = begin + (1 << u32(6 * more)) - 1
+    var some_of_them = false
+    for s in spans {
+        if s.low <= begin and s.high >= end and least <= begin { return some(free_row(more, mut rows, mut free)) }
+        if s.low <= end and s.high >= max(begin, least) { some_of_them = true }
+    }
+    if not some_of_them { return none }
+    push(mut rows, [])
+    let row = len(rows) - 1
+    let each: u32 = 1 << u32(6 * (more - 1))
+    for k in 0..64 {
+        let from = begin + u32(k) * each
+        if from + each <= least { continue }
+        let to = if more == 1 { if holds(spans, from) { some(out) } else { none } } else { row_for(spans, least, from, more - 1, mut rows, mut free) }
+        match to { some(next) => put_arc(mut rows[row], u8(0x80 + k), u8(0x80 + k), next), none => { } }
+    }
+    some(row)
+}
+
+fn holds(spans: slice[span], c: u32) -> bool needs {} {
+    for s in spans { if s.low <= c and c <= s.high { return true } }
+    false
+}
+
+fn free_row(more: i64, rows: mut vec[vec[arc]], free: mut array[i64, 4]) -> i64 needs { alloc } {
+    if more == 0 { return out }
+    if free[more] == 0 {
+        let to = free_row(more - 1, mut rows, mut free)
+        push(mut rows, [arc(low: 0x80, high: 0xbf, to: to)])
+        free[more] = len(rows) - 1
+    }
+    free[more]
+}
+
+fn put_arc(row: mut vec[arc], low: u8, high: u8, to: i64) needs { alloc } {
+    let n = len(row)
+    if n > 0 and row[n - 1].to == to and row[n - 1].high + 1 == low { row[n - 1].high = high } else { push(mut row, arc(low: low, high: high, to: to)) }
+}
+
+// ---- From nodes to steps
+
+type maker = struct { steps: vec[step], rows: vec[vec[arc]] }
+
+fn may_be_empty(nodes: slice[node], id: i64) -> bool needs {} {
+    match nodes[id] {
+        nothing | look(_) => true,
+        letter(_) => false,
+        follow(row) => {
+            for i in row { if not may_be_empty(nodes, i) { return false } }
+            true
+        },
+        either(ways) => {
+            for i in ways { if may_be_empty(nodes, i) { return true } }
+            false
+        },
+        again(inner, least, _, _) => least == 0 or may_be_empty(nodes, inner),
+        part(inner, _) => may_be_empty(nodes, inner),
+    }
+}
+
+// How many steps it needs, or `most + 1` for whatever is more.
+fn size_of(nodes: slice[node], id: i64, most: i64) -> i64 needs {} {
+    let n = match nodes[id] {
+        nothing => 0,
+        look(_) => 1,
+        letter(rows) => len(rows),
+        follow(row) => {
+            var sum = 0
+            for i in row { sum = min(sum + size_of(nodes, i, most), most + 1) }
+            sum
+        },
+        either(ways) => {
+            var sum = len(ways) - 1
+            for i in ways { sum = min(sum + size_of(nodes, i, most), most + 1) }
+            sum
+        },
+        again(inner, least, up_to, _) => {
+            let one = size_of(nodes, inner, most)
+            if up_to == endless { one * max(least, 1) + if least == 0 and may_be_empty(nodes, inner) { 2 } else { 1 } } else { one * up_to + up_to - least }
+        },
+        part(inner, _) => size_of(nodes, inner, most) + 2,
+    }
+    min(n, most + 1)
+}
+
+fn put_step(m: mut maker, s: step) -> i64 needs { alloc } {
+    push(mut m.steps, s)
+    len(m.steps) - 1
+}
+
+fn put_fork(m: mut maker, more: i64, enough: i64, least_first: bool) -> i64 needs { alloc } { put_step(mut m, if least_first { fork(enough, more) } else { fork(more, enough) }) }
+
+// Puts the steps for a node in front of the step `next`, and gives where they begin.
+fn put(nodes: slice[node], id: i64, next: i64, m: mut maker) -> i64 needs { alloc } {
+    match nodes[id] {
+        nothing => next,
+        look(s) => put_step(mut m, only_at(s, next)),
+        letter(rows) => {
+            let begin = len(m.steps)
+            for row in rows {
+                var mine = vec.new[arc]()
+                for a in row { push(mut mine, arc(low: a.low, high: a.high, to: if a.to == out { next } else { begin + a.to })) }
+                push(mut m.rows, move mine)
+                push(mut m.steps, take(len(m.rows) - 1))
+            }
+            begin
+        },
+        follow(row) => {
+            var to = next
+            for i in 0..len(row) { to = put(nodes, row[len(row) - 1 - i], to, mut m) }
+            to
+        },
+        either(ways) => {
+            var to = put(nodes, ways[len(ways) - 1], next, mut m)
+            for i in 1..len(ways) {
+                let way = put(nodes, ways[len(ways) - 1 - i], next, mut m)
+                to = put_step(mut m, fork(way, to))
+            }
+            to
+        },
+        part(inner, number) => {
+            let end = put_step(mut m, keep(2 * number + 1, next))
+            let begin = put(nodes, inner, end, mut m)
+            put_step(mut m, keep(2 * number, begin))
+        },
+        again(inner, least, most, least_first) => {
+            var to = next
+            var copies = least
+            if most == endless {
+                let back = put_step(mut m, done)
+                let begin = put(nodes, inner, back, mut m)
+                m.steps[back] = if least_first { fork(next, begin) } else { fork(begin, next) }
+                if least > 0 {
+                    to = begin
+                    copies -= 1
+                } else if may_be_empty(nodes, inner) {
+                    // Whoever goes round without a letter stops there, and then the round before it is what counts.
+                    to = put_fork(mut m, begin, next, least_first)
+                } else {
+                    to = back
+                }
+            } else {
+                for _ in least..most {
+                    let begin = put(nodes, inner, to, mut m)
+                    to = put_fork(mut m, begin, next, least_first)
+                }
+            }
+            for _ in 0..copies { to = put(nodes, inner, to, mut m) }
+            to
+        },
+    }
+}
+
+// What all searches need to know of the steps, worked out once.
+fn finished(made: move maker, start: i64, names: move vec[string]) -> pattern needs { alloc } {
+    let maker(steps, rows) = move made
+    // Where a kind of bytes begins.
+    var begins_kind: array[bool, 257] = array.filled(false)
+    for row in rows {
+        for a in row {
+            begins_kind[i64(a.low)] = true
+            begins_kind[i64(a.high) + 1] = true
+        }
+    }
+    var kinds = vec.new[i64]()
+    var kind = 0
+    for b in 0..256 {
+        if b > 0 and begins_kind[b] { kind += 1 }
+        push(mut kinds, kind)
+    }
+    let width = kind + 1
+    var next = vec.new[i64]()
+    for row in rows {
+        let from = len(next)
+        for _ in 0..width { push(mut next, 0) }
+        for a in row { for k in kinds[i64(a.low)]..kinds[i64(a.high)] + 1 { next[from + k] = a.to } }
+    }
+    var p = pattern(steps: move steps, start: start, kinds: move kinds, width: width, next: move next, first: [], begins: [], may_be_empty: false, is_tied: false, names: move names)
+    look_at_beginnings(mut p, rows)
+    p
+}
+
+fn look_at_beginnings(p: mut pattern, rows: slice[vec[arc]]) needs { alloc } {
+    var seen = vec.new[bool]()
+    for _ in p.steps { push(mut seen, false) }
+    var can: array[bool, 256] = array.filled(false)
+    var todo: vec[i64] = [p.start]
+    while len(todo) > 0 {
+        let at = pop(mut todo)
+        if seen[at] { continue }
+        seen[at] = true
+        match p.steps[at] {
+            take(row) => { for a in rows[row] { for b in i64(a.low)..i64(a.high) + 1 { can[b] = true } } },
+            fork(a, b) => {
+                push(mut todo, b)
+                push(mut todo, a)
+            },
+            keep(_, to) => push(mut todo, to),
+            only_at(_, to) => push(mut todo, to),
+            done => { p.may_be_empty = true },
+        }
+    }
+    p.begins = copy can[0..256]
+    // Along the only way there is, as long as there is one.
+    var at = p.start
+    while true {
+        match p.steps[at] {
+            keep(_, to) => { at = to },
+            only_at(where_, _) => {
+                if len(p.first) == 0 { p.is_tied = where_ == text_start }
+                break
+            },
+            take(row) => {
+                if len(rows[row]) != 1 or rows[row][0].low != rows[row][0].high { break }
+                push(mut p.first, rows[row][0].low)
+                at = rows[row][0].to
+            },
+            fork(_, _) | done => break,
+        }
+    }
+}
+
+// ---- Searching
+
+// The steps that a search is in at one place of the text, those that count more in front. Each has room for `width` places.
+type ways = struct { steps: vec[i64], places: vec[i64] }
+
+type todo = copy enum { visit(i64), put_back(i64, i64) }
+
+// What one search needs, and the next one can use again.
+type room = struct {
+    now: ways,
+    then: ways,
+    // At which round a step was last put into `then`.
+    seen: vec[i64],
+    round: i64,
+    todo: vec[todo],
+    // The places of the way that is followed, and those of the best match, whose end is apart.
+    held: vec[i64],
+    best: vec[i64],
+    end: i64,
+    // How many steps were looked at.
+    work: i64,
+}
+
+type aim = copy enum { whether, first_one, only_here } derives eq
+
+fn new_room(p: pattern) -> room needs { alloc } {
+    var seen = vec.new[i64]()
+    for _ in p.steps { push(mut seen, 0) }
+    room(now: ways(steps: [], places: []), then: ways(steps: [], places: []), seen: move seen, round: 0, todo: [], held: [], best: [], end: 0, work: 0)
+}
+
+// Whether the text has it, anywhere.
+pub fn is_in(p: pattern, s: str) -> bool needs { alloc } {
+    var r = new_room(p)
+    search(p, bytes(s), 0, 1, whether, mut r)
+}
+
+// The first match that begins at `from` or behind it. What stands in front of `from` counts for `^` and `\b`.
+pub fn find(p: pattern, s: str, from: i64) -> option[found] needs { alloc }
+    requires from >= 0 and from <= len(s)
+{
+    var r = new_room(p)
+    find_in(p, bytes(s), from, mut r)
+}
+
+fn find_in(p: pattern, v: slice[u8], from: i64, r: mut room) -> option[found] needs { alloc } {
+    // One that can only be at the start needs no search for where it is.
+    if p.is_tied and len(p.names) > 1 {
+        if from > 0 or not search(p, v, 0, 2 * len(p.names), only_here, mut r) { return none }
+        return some(found(start: 0, end: r.end, places: copy r.best))
+    }
+    if not search(p, v, from, 1, first_one, mut r) { return none }
+    let start = r.best[0]
+    let end = r.end
+    // Where the parts are is asked only once it is known where the whole is.
+    if len(p.names) == 1 { return some(found(start: start, end: end, places: [])) }
+    assert search(p, v, start, 2 * len(p.names), only_here, mut r)
+    some(found(start: start, end: end, places: copy r.best))
+}
+
+// All matches from left to right, none inside another. One that is empty does not come right behind another.
+//
+// Each of them is a search of its own, so many short ones that each look to the end of the text can take as long as the square of
+// its length: `a.*z|a` in a text of `a`. Whoever takes both from a stranger cuts the text into lines.
+pub iter fn all_in(p: pattern, s: str) -> found needs { alloc } {
+    let v = bytes(s)
+    var r = new_room(p)
+    var from = 0
+    var last = -1
+    while from <= len(v) {
+        let m = match find_in(p, v, from, mut r) { some(m) => m, none => break }
+        let follows = m.end == m.start and m.start == last
+        last = m.end
+        from = if m.end > from { m.end } else if from < len(v) { from + utf8.length_of(utf8.code_at(s, from)) } else { from + 1 }
+        if not follows { yield move m }
+    }
+}
+
+// The text with each match replaced by what `made` says.
+pub fn replaced(p: pattern, s: str, made: fn(found) -> string needs { alloc }) -> string needs { alloc } {
+    var text = ""
+    var from = 0
+    for m in all_in(p, s) {
+        append(mut text, s[from..m.start])
+        append(mut text, made(m))
+        from = m.end
+    }
+    append(mut text, s[from..len(s)])
+    text
+}
+
+// How many parts there are, with and without a name.
+pub fn count_parts(p: pattern) -> i64 needs {} { len(p.names) - 1 }
+
+// Where a part of a match stands.
+pub type place = copy struct { pub start: i64, pub end: i64 } derives eq, show
+
+// A part is asked for by its name, or by its number, which counts the `(` from "1" on. One that the pattern does not have traps.
+// Nothing if the match got by without it.
+pub fn place_of(p: pattern, m: found, name: str) -> option[place] needs { alloc } {
+    let k = number_of(p, name)
+    if m.places[2 * k] < 0 { none } else { some(place(start: m.places[2 * k], end: m.places[2 * k + 1])) }
+}
+
+// The text of a part, which is empty if the match got by without it.
+pub fn part_of(p: pattern, m: found, s: str, name: str) -> str from s needs { alloc } {
+    match place_of(p, m, name) { some(at) => s[at.start..at.end], none => s[0..0] }
+}
+
+type lookup = enum { there, not_in_the_pattern(string, vec[string]) } derives eq, show
+
+fn number_of(p: pattern, name: str) -> i64 needs { alloc } {
+    match parse_i64(name) { some(k) => if k > 0 and k < len(p.names) { return k }, none => { } }
+    for k in 1..len(p.names) { if name != "" and p.names[k] == name { return k } }
+    assert not_in_the_pattern(copy name, copy p.names[1..len(p.names)]) == there
+    0
+}
+
+// A pattern for just this text, whatever is in it.
+pub fn quoted(s: str) -> string needs { alloc }
+    example quoted("a.b*") == "a\\.b\\*"
+{
+    var text = ""
+    for i in 0..len(s) {
+        if s[i] < 0x80 and s[i] > ' ' and not is_word(s[i]) { append(mut text, "\\") }
+        // One byte at a time would cut a letter in two.
+        if s[i] & 0xc0 != 0x80 { append(mut text, s[i..i + utf8.length_of(utf8.code_at(s, i))]) }
+    }
+    text
+}
+
+fn is_word_at(v: slice[u8], at: i64) -> bool needs {} { at >= 0 and at < len(v) and is_word(v[at]) }
+
+fn is_spot(s: spot, v: slice[u8], at: i64) -> bool needs {} {
+    match s {
+        text_start => at == 0,
+        text_end => at == len(v),
+        line_start => at == 0 or v[at - 1] == '\n',
+        line_end => at == len(v) or v[at] == '\n',
+        edge => is_word_at(v, at - 1) != is_word_at(v, at),
+        no_edge => is_word_at(v, at - 1) == is_word_at(v, at),
+    }
+}
+
+// Puts the step `from` into `to`, or all those behind it that take a letter, in the order in which they count.
+fn put_way(p: pattern, v: slice[u8], at: i64, from: i64, to: mut ways, seen: mut slice[i64], round: i64, more: mut vec[todo], held: mut slice[i64], work: mut i64) needs { alloc } {
+    push(mut more, visit(from))
+    while len(more) > 0 {
+        match pop(mut more) {
+            put_back(k, old_place) => { held[k] = old_place },
+            visit(first) => {
+                var i = first
+                while seen[i] != round {
+                    seen[i] = round
+                    work += 1
+                    match p.steps[i] {
+                        take(_) | done => {
+                            push(mut to.steps, i)
+                            append(mut to.places, held)
+                            break
+                        },
+                        fork(a, b) => {
+                            push(mut more, visit(b))
+                            i = a
+                        },
+                        keep(k, next) => {
+                            if k < len(held) {
+                                push(mut more, put_back(k, held[k]))
+                                held[k] = at
+                            }
+                            i = next
+                        },
+                        only_at(s, next) => {
+                            if not is_spot(s, v, at) { break }
+                            i = next
+                        },
+                    }
+                }
+            },
+        }
+    }
+}
+
+// Follows all ways at once, so each step is looked at once for each byte. `width` is how many places each way writes down.
+fn search(p: pattern, v: slice[u8], from: i64, width: i64, aim: aim, r: mut room) -> bool needs { alloc } {
+    clear(mut r.now.steps)
+    clear(mut r.now.places)
+    clear(mut r.held)
+    for _ in 0..width { push(mut r.held, -1) }
+    var is_found = false
+    var at = from
+    r.round += 1
+    while true {
+        if len(r.now.steps) == 0 {
+            if is_found or aim == only_here and at > from or p.is_tied and at > 0 { break }
+            if aim != only_here and not p.may_be_empty {
+                at = match next_start(p, v, at) { some(i) => i, none => break }
+                // It is another place, so nothing was looked at here.
+                r.round += 1
+            }
+        }
+        let starts = if at == len(v) { p.may_be_empty } else { p.begins[i64(v[at])] or p.may_be_empty and v[at] & 0xc0 != 0x80 }
+        if starts and not is_found and (aim != only_here or at == from) {
+            for k in 0..width { r.held[k] = -1 }
+            put_way(p, v, at, p.start, mut r.now, mut r.seen, r.round, mut r.todo, mut r.held, mut r.work)
+        }
+        r.round += 1
+        clear(mut r.then.steps)
+        clear(mut r.then.places)
+        let kind = if at < len(v) { p.kinds[i64(v[at])] } else { -1 }
+        for i in 0..len(r.now.steps) {
+            match p.steps[r.now.steps[i]] {
+                take(row) => {
+                    if kind < 0 { continue }
+                    let next = p.next[row * p.width + kind]
+                    if next == 0 { continue }
+                    for k in 0..width { r.held[k] = r.now.places[i * width + k] }
+                    put_way(p, v, at + 1, next, mut r.then, mut r.seen, r.round, mut r.todo, mut r.held, mut r.work)
+                },
+                done => {
+                    is_found = true
+                    if aim == whether { return true }
+                    clear(mut r.best)
+                    append(mut r.best, r.now.places[i * width..(i + 1) * width])
+                    r.end = at
+                    // Those behind it count less.
+                    break
+                },
+                fork(_, _) | keep(_, _) | only_at(_, _) => { },
+            }
+        }
+        if at == len(v) { break }
+        swap_ways(mut r.now, mut r.then)
+        at += 1
+    }
+    is_found
+}
+
+fn swap_ways(a: mut ways, b: mut ways) needs { alloc } {
+    let kept = replace(mut a, ways(steps: [], places: []))
+    a = replace(mut b, move kept)
+}
+
+// Where a match could begin next.
+fn next_start(p: pattern, v: slice[u8], at: i64) -> option[i64] needs {} {
+    if len(p.first) > 0 { return match find_bytes(v[at..len(v)], p.first) { some(i) => some(at + i), none => none } }
+    for i in at..len(v) { if p.begins[i64(v[i])] { return some(i) } }
+    none
+}
+
+// ---- Tests
+
+fn why_not(p: str) -> option[pattern_err] needs { alloc } { match catch new(p) { ok(_) => none, err(e) => some(move e) } }
+
+test "what is no pattern" {
+    let rows = ["*a", "a**", "a\{2}\{3}", "a|+", "[b-a]", "[a-\\d]", "[[:letters:]]", "a)", "(?<a>x)(?<a>y)", "(?<1>x)", "\\x\{110000}", "\\x\{d800}", "\\x4", "\\", "(?i)*", "a\{3,2}", "(?<a b>x)"]
+    let places = [0, 2, 4, 2, 1, 1, 1, 1, 10, 3, 0, 0, 0, 0, 0, 1, 4]
+    for i in 0..len(rows) { assert why_not(rows[i]) == some(misplaced(places[i])) }
+    for p in ["(a", "[a", "[]", "[^]", "(?i", "(?<a", "(?"] { assert why_not(p) == some(unclosed(0)) }
+    for p in ["(a)\\1", "a(?=b)", "a(?!b)", "(?<=a)b", "(?<!a)b", "a*+", "(?>a)", "\\p\{L}", "(?U)a*", "\\Qa\\E", "\\Z", "(?P=a)"] {
+        assert match why_not(p) { some(e) => match e { not_offered(_) => true, _ => false }, none => false }
+    }
+}
+
+test "how large it may be" {
+    assert why_not("a\{1000}") == none and why_not("a\{1001}") == some(too_large)
+    assert why_not("(?:a\{1000})\{1000}") == some(too_large) and why_not("(?:(?:(?:a\{1000})\{1000})\{1000})\{1000}") == some(too_large)
+    assert why_not("{repeat("(", 200)}a{repeat(")", 200)}") == none and why_not("{repeat("(", 201)}a{repeat(")", 201)}") == some(too_large)
+    // It is told before a step is made, and exactly.
+    for p in ["", "a", "é", ".", "[^a]", "a*", "(a*)*", "(?:a|b*)+", "a\{2,5}", "(?:a?)\{0,3}", "a\{0}", "(a|bc|)\\b", "x\{3,}", "(?i)k", "[é-☺]"] {
+        let made = match catch new(p) { ok(made) => made, err(_) => { return } }
+        // The two in front are no part of it.
+        let n = len(made.steps) - 2
+        assert is_some(why_not_within(p, n - 1)) and why_not_within(p, n) == none
+    }
+}
+
+fn why_not_within(p: str, most: i64) -> option[pattern_err] needs { alloc } { match catch new_within(p, max(most, 1)) { ok(_) => none, err(e) => some(move e) } }
+
+test "parts by name and by number" {
+    parts_hold() catch e { assert "{e}" == "" }
+}
+
+fn parts_hold() fails pattern_err needs { alloc } {
+    let date = try new("(?<year>[0-9]\{4})-(?P<month>[0-9]\{2})(-([0-9]\{2}))?")
+    let line = "from 2024-02 to 2025-11-30"
+    match find(date, line, 0) {
+        some(m) => {
+            assert line[m.start..m.end] == "2024-02" and count_parts(date) == 4
+            assert part_of(date, m, line, "year") == "2024" and part_of(date, m, line, "2") == "02"
+            assert part_of(date, m, line, "4") == "" and place_of(date, m, "4") == none
+        },
+        none => { assert false },
+    }
+    assert find(date, line, 13) == some(found(start: 16, end: 26, places: [16, 26, 16, 20, 21, 23, 23, 26, 24, 26]))
+    assert replaced(date, line, fn[date, line](m: found) { "{part_of(date, m, line, "month")}/{part_of(date, m, line, "year")}" }) == "from 02/2024 to 11/2025"
+    assert replaced(try new("x*"), "axé", fn(_m: found) { "-" }) == "-a-é-"
+    // What stands in front of where it begins to look still counts.
+    assert find(try new("^b"), "ab", 1) == none and find(try new("\\bb"), "ab", 1) == none
+    // As text, whatever it is.
+    for s in ["a.b", "é*(☺) \n[^x]\{2}\\d$", ""] { assert find(try new(quoted(s)), "..{s}", 2) == some(found(start: 2, end: 2 + len(s), places: [])) }
+    for b in 0..128 { assert is_in(try new("^{quoted(unwrap_or(string.from_code(u32(b)), ""))}$"), unwrap_or(string.from_code(u32(b)), "")) }
+}
+
+// How many steps a search looks at.
+fn work(p: pattern, s: str) -> i64 needs { alloc } {
+    var r = new_room(p)
+    _ = find_in(p, bytes(s), 0, mut r)
+    r.work
+}
+
+test "a search takes no longer than the text times the pattern" {
+    let s = repeat("a", 60)
+    for p in ["(a*)*b", "(?:a|a)*b", "(?:a?)\{12}a\{12}b", "(a|aa)+$b", "(?:a*a*a*a*a*b|a*a*c)", "(?:(?:a+)+)+b", ".*.*.*=.*"] {
+        let made = match catch new(p) { ok(made) => made, err(_) => { return } }
+        assert work(made, s) <= (len(s) + 1) * len(made.steps)
+    }
+    // From a letter that each match begins with to the next, nothing is looked at.
+    let rare = match catch new("needle\\d+") { ok(made) => made, err(_) => { return } }
+    assert work(rare, "{s} needle7") < 20
+}
