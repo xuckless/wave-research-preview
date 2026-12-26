@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Asks `pattern` what others have answers to:
+"""Asks both engines of `pattern` what others have answers to:
 
 - the rows that RE2 made of its own answers, from `re2-search.txt`, or from another such file that is named, which may end in .bz2
 - random patterns and texts, against Python's `re`, and where there is a Go also against its `regexp`

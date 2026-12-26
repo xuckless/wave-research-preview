@@ -1,0 +1,46 @@
+// times HOW FILE PATTERN... prints for each pattern what it found, and the milliseconds of the best of five runs.
+// HOW is `all`, for all matches in the whole text, or `lines`, for the first in each line.
+import clock
+import fs
+import pattern
+import term
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+fn in_all(p: pattern, s: str) -> i64 needs { alloc } {
+    var n = 0
+    for m in pattern.all_in(p, s) { n += 1 + m.end - m.start }
+    n
+}
+
+fn in_lines(p: pattern, s: str) -> i64 needs { alloc } {
+    var n = 0
+    for l in lines(s) { match pattern.find(p, l, 0) { some(m) => { n += 1 + m.end - m.start }, none => { } } }
+    n
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.clock, alloc } {
+    let s = await load(args[2]) catch e {
+        term.print_error("{e}")
+        return 1
+    }
+    for i in 3..len(args) {
+        let p = pattern.new(args[i]) catch why {
+            term.print_error("{args[i]}: {why}")
+            return 1
+        }
+        var n = 0
+        var best = 1 << 62
+        for _ in 0..5 {
+            let from = clock.now()
+            n = if args[1] == "all" { in_all(p, s) } else { in_lines(p, s) }
+            best = min(best, clock.now() - from)
+        }
+        term.print("{n} {best / 1000}")
+    }
+    0
+}

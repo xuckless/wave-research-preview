@@ -31,6 +31,10 @@ pub type pattern = struct {
     may_be_empty: bool,
     // Whether it can only be at the start of the text.
     is_tied: bool,
+    // If each byte leaves one way open wherever a match is: for each place in the pattern and each kind the way on, or 0, and
+    // for each place how a match ends there, or 0. Otherwise both are empty.
+    ways: vec[u64],
+    ends: vec[u64],
     // The names of its parts. The whole is the first, and has none.
     names: vec[string],
 }
@@ -679,8 +683,9 @@ fn finished(made: move maker, start: i64, names: move vec[string]) -> pattern ne
         for _ in 0..width { push(mut next, 0) }
         for a in row { for k in kinds[i64(a.low)]..kinds[i64(a.high)] + 1 { next[from + k] = a.to } }
     }
-    var p = pattern(steps: move steps, start: start, kinds: move kinds, width: width, next: move next, first: [], begins: [], may_be_empty: false, is_tied: false, names: move names)
+    var p = pattern(steps: move steps, start: start, kinds: move kinds, width: width, next: move next, first: [], begins: [], may_be_empty: false, is_tied: false, ways: [], ends: [], names: move names)
     look_at_beginnings(mut p, rows)
+    look_for_one_way(mut p)
     p
 }
 
@@ -724,6 +729,171 @@ fn look_at_beginnings(p: mut pattern, rows: slice[vec[arc]]) needs { alloc } {
     }
 }
 
+// ---- Patterns with one way
+//
+// In `^(\w+)=(\d+)` each byte says how it goes on, so there is no list of ways to keep, and no places for each of them. This is
+// what RE2 and Go call one-pass. What such a pattern finds is what the other search finds.
+
+// How a way is written in 64 bits: which places are kept in front of the byte, where it may be gone, whether an end at the
+// same place counts more, and then where it leads.
+const keep_bits: i64 = 40
+const spot_bits: i64 = 6
+const kept_ways: u64 = (1 << 40) - 1
+const spot_ways: u64 = 63 << 40
+const end_first: u64 = 1 << 46
+const is_end: u64 = 1 << 47
+const to_bits: i64 = 48
+
+// Beyond this the table is too large to be worth it, and so is looking for it.
+const most_ways: i64 = 1 << 14
+const most_looks: i64 = 1 << 16
+
+type look_at = copy struct { step: i64, with_: u64 }
+
+fn spot_bit(s: spot) -> u64 needs {} {
+    let k: u64 = match s { text_start => 0, text_end => 1, line_start => 2, line_end => 3, edge => 4, no_edge => 5 }
+    1 << (u64(keep_bits) + k)
+}
+
+fn look_for_one_way(p: mut pattern) needs { alloc } {
+    // The places of the whole are known without being kept.
+    if 2 * (len(p.names) - 1) > keep_bits { return }
+    var ways = vec.new[u64]()
+    var ends = vec.new[u64]()
+    // The step at each place, and the place of each step.
+    var steps: vec[i64] = [p.start]
+    var places = vec.new[i64]()
+    for _ in p.steps { push(mut places, -1) }
+    places[p.start] = 0
+    // At which place a step was last looked at, and whether something had to hold for it.
+    var seen = vec.new[i64]()
+    var held = vec.new[bool]()
+    for _ in p.steps {
+        push(mut seen, -1)
+        push(mut held, false)
+    }
+    var looks = 0
+    var todo = vec.new[look_at]()
+    var at = 0
+    while at < len(steps) {
+        if (at + 1) * p.width > most_ways { return }
+        for _ in 0..p.width { push(mut ways, 0) }
+        push(mut ends, 0)
+        push(mut todo, look_at(step: steps[at], with_: 0))
+        while len(todo) > 0 {
+            let here = pop(mut todo)
+            looks += 1
+            if looks > most_looks { return }
+            if seen[here.step] == at {
+                // The first time counts more, unless it may not hold.
+                if held[here.step] { return }
+                continue
+            }
+            seen[here.step] = at
+            held[here.step] = here.with_ & spot_ways != 0
+            match p.steps[here.step] {
+                take(row) => {
+                    for kind in 0..p.width {
+                        let to = p.next[row * p.width + kind]
+                        if to == 0 { continue }
+                        if ways[at * p.width + kind] != 0 { return }
+                        if places[to] < 0 {
+                            places[to] = len(steps)
+                            push(mut steps, to)
+                        }
+                        ways[at * p.width + kind] = here.with_ | is_end | (u64(places[to]) << u64(to_bits)) | if ends[at] != 0 { end_first } else { 0 }
+                    }
+                },
+                fork(a, b) => {
+                    push(mut todo, look_at(step: b, with_: here.with_))
+                    push(mut todo, look_at(step: a, with_: here.with_))
+                },
+                keep(k, to) => push(mut todo, look_at(step: to, with_: if k < 2 { here.with_ } else { here.with_ | (1 << u64(k - 2)) })),
+                only_at(s, to) => push(mut todo, look_at(step: to, with_: here.with_ | spot_bit(s))),
+                done => {
+                    ends[at] = here.with_ | is_end
+                    // What counts less than an end that always holds is never gone.
+                    if here.with_ & spot_ways == 0 { clear(mut todo) }
+                },
+            }
+        }
+        at += 1
+    }
+    p.ways = move ways
+    p.ends = move ends
+}
+
+fn holds_there(way: u64, v: slice[u8], at: i64) -> bool needs {} {
+    if way & spot_ways == 0 { return true }
+    for s in [text_start, text_end, line_start, line_end, edge, no_edge] { if way & spot_bit(s) != 0 and not is_spot(s, v, at) { return false } }
+    true
+}
+
+fn keep_places(places: mut slice[i64], way: u64, at: i64) needs {} {
+    for k in 2..len(places) { if way & (1 << u64(k - 2)) != 0 { places[k] = at } }
+}
+
+// Whether a match begins at `from`. `r.end` is where it ends, and `r.best` has its places if `with_places`.
+fn walk(p: pattern, v: slice[u8], from: i64, with_places: bool, just_whether: bool, r: mut room) -> bool needs { alloc } {
+    clear(mut r.held)
+    if with_places { for _ in 0..2 * len(p.names) { push(mut r.held, -1) } }
+    var place = 0
+    var at = from
+    var end = -1
+    // The end that was seen last, as long as its places are still those in `held`.
+    var open: u64 = 0
+    while true {
+        let ends = p.ends[place]
+        let ends_here = ends != 0 and holds_there(ends, v, at)
+        if ends_here {
+            end = at
+            open = ends
+            if just_whether { break }
+        }
+        if at == len(v) { break }
+        let way = p.ways[place * p.width + p.kinds[i64(v[at])]]
+        if way == 0 or ends_here and way & end_first != 0 or not holds_there(way, v, at) { break }
+        if with_places and way & kept_ways != 0 {
+            if open != 0 {
+                take_places(mut r, open, from, end)
+                open = 0
+            }
+            keep_places(mut r.held, way, at)
+        }
+        place = i64(way >> u64(to_bits))
+        at += 1
+    }
+    r.work += at - from + 1
+    if end < 0 { return false }
+    if with_places and open != 0 { take_places(mut r, open, from, end) }
+    r.end = end
+    true
+}
+
+fn take_places(r: mut room, end_way: u64, from: i64, end: i64) needs { alloc } {
+    clear(mut r.best)
+    append(mut r.best, r.held)
+    keep_places(mut r.best, end_way, end)
+    r.best[0] = from
+    r.best[1] = end
+}
+
+type tried = copy enum { it_begins(i64), nowhere, too_long(i64) }
+
+// Tries one beginning after the other. Each may go far in vain, as `\w+=` does from each letter of a long word, so `too_long`
+// hands over to the search that follows all of them at once.
+fn try_walks(p: pattern, v: slice[u8], from: i64, with_places: bool, just_whether: bool, r: mut room) -> tried needs { alloc } {
+    let before = r.work
+    var at = from
+    while at <= len(v) and not (p.is_tied and at > 0) {
+        if not p.may_be_empty { at = match next_start(p, v, at) { some(i) => i, none => { return nowhere } } }
+        if r.work - before > 4 * (at - from) + 1000 { return too_long(at) }
+        if at == len(v) or v[at] & 0xc0 != 0x80 { if walk(p, v, at, with_places, just_whether, mut r) { return it_begins(at) } }
+        at += 1
+    }
+    nowhere
+}
+
 // ---- Searching
 
 // The steps that a search is in at one place of the text, those that count more in front. Each has room for `width` places.
@@ -735,7 +905,7 @@ type todo = copy enum { visit(i64), put_back(i64, i64) }
 type room = struct {
     now: ways,
     then: ways,
-    // At which round a step was last put into `then`.
+    // At which round a step was last put into `then`. It is empty until a search needs it.
     seen: vec[i64],
     round: i64,
     todo: vec[todo],
@@ -749,27 +919,41 @@ type room = struct {
 
 type aim = copy enum { whether, first_one, only_here } derives eq
 
-fn new_room(p: pattern) -> room needs { alloc } {
-    var seen = vec.new[i64]()
-    for _ in p.steps { push(mut seen, 0) }
-    room(now: ways(steps: [], places: []), then: ways(steps: [], places: []), seen: move seen, round: 0, todo: [], held: [], best: [], end: 0, work: 0)
+fn new_room() -> room needs { alloc } {
+    room(now: ways(steps: [], places: []), then: ways(steps: [], places: []), seen: [], round: 0, todo: [], held: [], best: [], end: 0, work: 0)
 }
 
 // Whether the text has it, anywhere.
 pub fn is_in(p: pattern, s: str) -> bool needs { alloc } {
-    var r = new_room(p)
-    search(p, bytes(s), 0, 1, whether, mut r)
+    var r = new_room()
+    var from = 0
+    if len(p.ends) > 0 {
+        match try_walks(p, bytes(s), 0, false, true, mut r) {
+            it_begins(_) => { return true },
+            nowhere => { return false },
+            too_long(at) => { from = at },
+        }
+    }
+    search(p, bytes(s), from, 1, whether, mut r)
 }
 
 // The first match that begins at `from` or behind it. What stands in front of `from` counts for `^` and `\b`.
 pub fn find(p: pattern, s: str, from: i64) -> option[found] needs { alloc }
     requires from >= 0 and from <= len(s)
 {
-    var r = new_room(p)
+    var r = new_room()
     find_in(p, bytes(s), from, mut r)
 }
 
-fn find_in(p: pattern, v: slice[u8], from: i64, r: mut room) -> option[found] needs { alloc } {
+fn find_in(p: pattern, v: slice[u8], begin: i64, r: mut room) -> option[found] needs { alloc } {
+    var from = begin
+    if len(p.ends) > 0 {
+        match try_walks(p, v, from, len(p.names) > 1, false, mut r) {
+            it_begins(at) => { return some(found(start: at, end: r.end, places: if len(p.names) > 1 { copy r.best } else { [] })) },
+            nowhere => { return none },
+            too_long(at) => { from = at },
+        }
+    }
     // One that can only be at the start needs no search for where it is.
     if p.is_tied and len(p.names) > 1 {
         if from > 0 or not search(p, v, 0, 2 * len(p.names), only_here, mut r) { return none }
@@ -790,7 +974,7 @@ fn find_in(p: pattern, v: slice[u8], from: i64, r: mut room) -> option[found] ne
 // its length: `a.*z|a` in a text of `a`. Whoever takes both from a stranger cuts the text into lines.
 pub iter fn all_in(p: pattern, s: str) -> found needs { alloc } {
     let v = bytes(s)
-    var r = new_room(p)
+    var r = new_room()
     var from = 0
     var last = -1
     while from <= len(v) {
@@ -909,6 +1093,7 @@ fn put_way(p: pattern, v: slice[u8], at: i64, from: i64, to: mut ways, seen: mut
 
 // Follows all ways at once, so each step is looked at once for each byte. `width` is how many places each way writes down.
 fn search(p: pattern, v: slice[u8], from: i64, width: i64, aim: aim, r: mut room) -> bool needs { alloc } {
+    if len(r.seen) == 0 { for _ in p.steps { push(mut r.seen, 0) } }
     clear(mut r.now.steps)
     clear(mut r.now.places)
     clear(mut r.held)
@@ -1030,18 +1215,36 @@ fn parts_hold() fails pattern_err needs { alloc } {
 
 // How many steps a search looks at.
 fn work(p: pattern, s: str) -> i64 needs { alloc } {
-    var r = new_room(p)
+    var r = new_room()
     _ = find_in(p, bytes(s), 0, mut r)
     r.work
 }
 
 test "a search takes no longer than the text times the pattern" {
     let s = repeat("a", 60)
-    for p in ["(a*)*b", "(?:a|a)*b", "(?:a?)\{12}a\{12}b", "(a|aa)+$b", "(?:a*a*a*a*a*b|a*a*c)", "(?:(?:a+)+)+b", ".*.*.*=.*"] {
+    for p in ["(a*)*ab", "(?:a|a)*b", "(?:a?)\{12}a\{12}b", "(a|aa)+$b", "(?:a*a*a*a*a*b|a*a*c)", "(?:(?:a+)+)+ab", ".*.*.*=.*"] {
         let made = match catch new(p) { ok(made) => made, err(_) => { return } }
         assert work(made, s) <= (len(s) + 1) * len(made.steps)
     }
     // From a letter that each match begins with to the next, nothing is looked at.
     let rare = match catch new("needle\\d+") { ok(made) => made, err(_) => { return } }
     assert work(rare, "{s} needle7") < 20
+}
+
+test "which patterns have one way" {
+    for p in ["^(\\w+)=(\\d+)$", "\\d\{4}-\\d\{2}-\\d\{2}", "(\\w+)\\[(\\d+)\\]:", "(?:a|b|cd)*z", "a*?b", "(a*)*b", "é+☺", "(?:|a)", "a$|b", "\\bx", ""] { assert ways_of(p) > 0 }
+    for p in ["a*ab", ".*x", "(?:a|ab)c", "(?:é|è)|é", "[a-z]+ing", "(a?)(a?)", "\\b\\w|x"] { assert ways_of(p) == 0 }
+    // Neither the table nor the search for it grows without an end.
+    assert ways_of("(?:\\w\{1000})\{4}") == 0 and ways_of("(?:|)\{1000}") >= 0
+}
+
+fn ways_of(p: str) -> i64 needs { alloc } { match catch new_within(p, 1 << 16) { ok(made) => len(made.ends), err(_) => -1 } }
+
+test "trying each beginning ends before it takes long" {
+    let s = repeat("a", 600)
+    for p in ["[a-z]+=", "(a*)*=", "\\w+(?:\\d|=)"] {
+        let made = match catch new(p) { ok(made) => made, err(_) => { return } }
+        if len(made.names) == 1 { assert find(made, "{s}{s}a=", 0) == some(found(start: 0, end: 1202, places: [])) }
+        assert work(made, s) <= (len(s) + 1) * (len(made.steps) + 4) + 2 * 1000
+    }
 }

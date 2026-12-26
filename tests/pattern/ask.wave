@@ -12,7 +12,15 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
 
 fn text_of(v: json) -> str from v needs {} { match v { text(s) => s, _ => "" } }
 
+// Behind `|` is what never matches, but could begin with any character. So the second pattern is not one of those with one way,
+// and is searched by the other engine.
 fn said(p: str, s: str) -> string needs { alloc } {
+    let one = matches(p, s)
+    let other = matches("(?:{p})|\\b\\B(?s:.)", s)
+    if one == other or starts_with(one, "refused") { one } else { "{one}, and the other engine says {other}" }
+}
+
+fn matches(p: str, s: str) -> string needs { alloc } {
     let made = pattern.new_within(p, 1 << 20) catch why { return "refused {why}" }
     var line = "{pattern.is_in(made, s)}"
     for m in pattern.all_in(made, s) {
