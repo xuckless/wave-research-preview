@@ -138,10 +138,24 @@ fn goes_along() fails fs_err | proc_err needs { suspend, io, alloc } {
     await isolate.run(mb(1), ms(200), takes, move f, move log, move c, move d) catch why { term.print("{why}") }
 }
 
-// Has no room for what it reads. Whoever reads after it is not held up, and misses nothing but that.
-fn typed() -> i64 needs { suspend, io.term, alloc } {
+// These have no room for what they read. Whoever reads after them is not held up, and misses nothing but that.
+fn typed() -> i64 needs { suspend, io, alloc } {
     let held = repeat("much", 12_000)
     len(await term.read(20_000)) + len(held)
+}
+
+fn a_line() -> i64 needs { suspend, io, alloc } {
+    let held = repeat("much", 12_000)
+    await clock.sleep(ms(0))
+    match term.read_line() { some(line) => len(line) + len(held), none => 0 }
+}
+
+fn reads(work: fnptr() -> i64 needs { suspend, io, alloc }) needs { suspend, io, alloc } {
+    _ = await isolate.run(1 << 16, ms(200), work) catch why {
+        term.print("{why}")
+        0
+    }
+    match term.read_line() { some(line) => term.print("{len(line)} typed"), none => { } }
 }
 
 fn main(args: vec[string]) needs { suspend, io, par, alloc } {
@@ -151,13 +165,10 @@ fn main(args: vec[string]) needs { suspend, io, par, alloc } {
         0
     }
     await goes_along() catch e { term.print("{e}") }
-    _ = await isolate.run(1 << 16, ms(200), typed) catch why {
-        term.print("{why}")
-        0
-    }
-    for _ in 0..2 { match term.read_line() { some(line) => term.print("{len(line)} typed"), none => { } } }
-    // Besides those there is one further in for each that goes deeper, and the last two.
-    term.print_error("{trapped + n / 7 + 2} traps")
+    await reads(typed)
+    await reads(a_line)
+    // Besides those there is one further in for each that goes deeper, and the last three.
+    term.print_error("{trapped + n / 7 + 3} traps")
     term.print("over")
     _ = term.read_line()
 }
