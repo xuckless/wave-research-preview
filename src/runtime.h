@@ -548,6 +548,16 @@ static inline void index_natural(int64_t i, int64_t len, wave_at at) {
   __builtin_assume(i >= 0);
   index_in(i, len, at);
 }
+/// At the start of a turn, for a number that `behind` in emit.rs has shown to lie from `start` to `i`, the loop's own: it is
+/// below `end` too. Then Clang drops the same checks for it. A tested build looks.
+static inline void wave_behind(int64_t n, int64_t start, int64_t i, int64_t end, wave_at at) {
+#ifdef WAVE_CHECKED
+  if (n < start || n > i) wave_trap(at, "a mistake in `wave`: this number was taken to stay behind the loop");
+#endif
+  __builtin_assume(n >= start && n < INT64_MAX);
+  __builtin_assume((uint64_t)n < (uint64_t)end);
+  __builtin_assume((uint64_t)(n - start) < (uint64_t)end);
+}
 static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
 static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
 static inline void range_in(big a, big b, int64_t len, wave_at at) { if (UNLIKELY(a < 0 || a > b || b > len)) trap_range(a, b, len, at); }
