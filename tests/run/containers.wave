@@ -180,3 +180,11 @@ fn close_some(files: move vec[fs.file], limit: i64) needs { suspend, alloc } {
         if limit == 0 { return }
     })
 }
+
+test "what is drained may go into something else" {
+    var into = ["a"]
+    var list = vec.new[string]()
+    drain(["b", "c"], fn[mut list](s: move string) { push(mut list, move s) })
+    drain(move list, fn[mut into](s: move string) { append(mut into[0], s) })
+    assert into[0] == "abc"
+}

@@ -64,7 +64,7 @@ interface vec {
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
     fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}
     fn clear[t](v: mut vec[t]) needs {}
-    fn drain[t: any](c: move vec[t], f: fn(move t)) needs { await f }
+    fn drain[t: any](c: move vec[t], f: mut fn(move t)) needs { await f }
 }
 interface slice {
     fn len[t: any](v: slice[t]) -> i64 needs {}
@@ -95,7 +95,7 @@ interface buf {
     fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut slice.two[t] from b needs {}
     fn len[t: any](b: buf[t]) -> i64 needs {}
     fn cap[t: any](b: buf[t]) -> i64 needs {}
-    fn drain[t: any](c: move buf[t], f: fn(move t)) needs { await f }
+    fn drain[t: any](c: move buf[t], f: mut fn(move t)) needs { await f }
 }
 interface map {
     fn new[k: hash + eq, v]() -> map[k, v] needs { alloc }
@@ -110,7 +110,7 @@ interface store {
     fn new[k: any, t: any]() -> store[k, t] needs { alloc }
     fn add[k: any, t: any](s: mut store[k, t], x: move t) -> k needs { alloc }
     fn len[k: any, t: any](s: store[k, t]) -> i64 needs {}
-    fn drain[k: any, t: any](c: move store[k, t], f: fn(move t)) needs { await f }
+    fn drain[k: any, t: any](c: move store[k, t], f: mut fn(move t)) needs { await f }
 }
 interface pool {
     fn new[t: any]() -> pool[t] needs { alloc }
@@ -118,7 +118,7 @@ interface pool {
     fn remove[t: any](p: mut pool[t], h: handle[t]) -> t needs {}
     fn is_live[t: any](p: pool[t], h: handle[t]) -> bool needs {}
     fn len[t: any](p: pool[t]) -> i64 needs {}
-    fn drain[t: any](c: move pool[t], f: fn(move t)) needs { await f }
+    fn drain[t: any](c: move pool[t], f: mut fn(move t)) needs { await f }
     fn pair[t: any](p: mut pool[t], a: handle[t], b: handle[t]) -> mut slice.two[t] from p needs {}
 }
 interface str {
@@ -159,7 +159,7 @@ interface string {
 interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}
     fn len[t: any, n: int](a: array[t, n]) -> i64 needs {}
-    fn drain[t: any, n: int](c: move array[t, n], f: fn(move t)) needs { await f }
+    fn drain[t: any, n: int](c: move array[t, n], f: mut fn(move t)) needs { await f }
 }
 interface math {
     fn sqrt(x: f64) -> f64 needs {}
@@ -191,7 +191,7 @@ interface channel {
     // Never waits. `empty` while a sender is left, and `over` from when `recv` would give nothing.
     fn poll[t: any](rx: channel.receiver[t]) -> channel.next[t] needs { par }
     // Closes the channel, waits for the room that is still reserved, and hands over what is left.
-    fn drain[t: any](c: move channel.receiver[t], f: fn(move t)) needs { suspend, await f }
+    fn drain[t: any](c: move channel.receiver[t], f: mut fn(move t)) needs { suspend, await f }
 }
 // Each is one step that no other thread sees half of, and all threads see all of them in one order.
 interface atomic {
