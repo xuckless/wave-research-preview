@@ -173,7 +173,7 @@ typedef struct {
 /// What a thread copies at once, and how much there has to be before other threads are asked. For less, waking them takes longer.
 enum { JOINED = 256 << 10 };
 #ifndef WAVE_WORTH
-#define WAVE_WORTH (4 << 20)
+#define WAVE_WORTH (2 << 20)
 #endif
 /// The piece `i` of the result, which may begin and end within a list.
 static void wave_joins_copy(wave_items *l, int64_t i, int64_t to) {
