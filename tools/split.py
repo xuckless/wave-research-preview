@@ -35,7 +35,7 @@ def pieces(text):
             while at < end:
                 if text[at] == "\\": at += 3 if text.startswith("\\u{", at) else 2
                 elif text[at] == "{":
-                    close = parse.value_end(text, at, 0)
+                    close = parse.value_end(text, at, 0, 0)
                     out += [("text", text[i:at + 1]), *pieces(text[at + 1:close - 1])]
                     i = at = close - 1
                     at += 1
