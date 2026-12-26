@@ -27,6 +27,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/bugs/` | Twenty-one documented bugs (Heartbleed, Binder, Log4Shell and others) in C and again in Wave: what the compiler refuses, what traps and what survives; `RESULTS.md` |
 | `experiments/search/` | `examples/search.wave` against the same steps in C, `rg` and `grep`, on 1 to all cores: time, work and memory; `compare.py`, output in `compare.out` for macOS and `compare-linux.out`, both from before `find` looked for two bytes; `race.py` adds `bgrep` of Blood, output in `race.out` |
 | `experiments/pattern/` | `pattern` against Go's `regexp` and Python's `re`, on a log made from a seed and on the files of this repository: `compare.py`, output in `compare.out` |
+| `experiments/words/` | What the library, the examples and the packages write again and again, and what a shorter form would save, for 0.7: `count.py` makes each change in memory and counts lines, words and tokens before and after, output in `count.out`; `repeated.py` finds repeated sequences of tokens, output in `repeated.out` |
 | `experiments/library/` | The modules of the library that are written in Wave, each against the same work in plain C: `compare.py` |
 | `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 

@@ -1,0 +1,121 @@
+ tokens  times  files  sequence
+    768     32      1  x ( given : "" , x : "" ) , x ( given : "" , x : "" ) , x (
+                       src/std/url.wave:531
+    765     51      3  ) , x ( x : "" , x : x , x : 0
+                       experiments/agent/change/reference.wave:688
+    660    110     19  len ( x . x )
+                       src/std/json.wave:1302
+    648     27      2  [ "" , "" , "" ] , [ "" , "" , "" ] , [ "" , "" , "" ] ,
+                       experiments/agent/change/reference.wave:1406
+    630     63     33  for x in 0 .. len ( x ) {
+                       src/std/deflate.wave:1473
+    620    155     49  x [ x ]
+                       src/std/checksums.wave:375
+    584     73     17  ( x : mut x , x :
+                       src/std/deflate.wave:1458
+    525     25     18  x ( name : "" , version : "" , x : "" , x : "" , x : [
+                       examples/sqlite/sqlite.wave:119
+    490     70     23  for x in 0 .. x {
+                       experiments/library/words.wave:29
+    483     69     15  fails x needs { alloc } {
+                       src/std/encodings.wave:62
+    476     68     35  for x in 0 .. 0 {
+                       src/std/checksums.wave:374
+    474     79     36  ( x [ 0 ] )
+                       experiments/par/joined.wave:29
+    472     59     24  needs { alloc } { var x =
+                       experiments/pattern/times.wave:14
+    455     65     23  ) -> x needs { } {
+                       src/std/flags.wave:283
+    455     65     16  ( mut x . x , x
+                       src/std/json.wave:1220
+    434     62     30  { 0 } else { 0 }
+                       src/std/deflate.wave:284
+    432     27     27  } pub fn x ( x : vec [ string ] ) -> u8 needs {
+                       examples/sqlite/sqlite.wave:122
+    432     36     19  needs { alloc } { var x = vec . new [
+                       experiments/backend/kernels.wave:247
+    429     39     20  ) { some ( x ) => x , none =>
+                       src/std/json.wave:1103
+    424    106     43  { let x =
+                       src/std/deflate.wave:1235
+    424    106     38  } let x =
+                       src/std/http.wave:165
+    420     30     30  } fn x ( ) needs { alloc , io . term } {
+                       experiments/bugs/libwebp/bug_vec.wave:11
+    420     60     43  type x = struct { x :
+                       experiments/bugs/dirtycow/fixed.wave:5
+    420    105     23  if x . x
+                       src/std/json.wave:195
+    420    105     30  x [ 0 ]
+                       src/std/deflate.wave:754
+    416     52     19  ) -> x needs { alloc } {
+                       src/std/json.wave:100
+    408     34     22  let channel ( x , x ) = channel . new [
+                       experiments/async/turns/gather.wave:62
+    408     34     10  ( x : mut x ) -> x fails x needs {
+                       src/std/http.wave:274
+    407     37      1  , x : x ) , x ( sent : ""
+                       src/std/http.wave:1142
+    399     57     35  ( mut x , x ) }
+                       src/std/csv.wave:184
+    396     99     28  ) } pub fn
+                       src/std/folders.wave:30
+    395     79     11  x . x = x
+                       src/std/json.wave:1734
+    390     65     51  term . print ( "" x
+                       experiments/bugs/deep_recursion/fixed.wave:23
+    390     78     30  len ( x ) {
+                       src/std/lists.wave:88
+    384     96     46  { var x =
+                       src/std/checksums.wave:433
+    380     38     11  ) -> x fails x needs { alloc } {
+                       experiments/backend/kernels.wave:85
+    377     29     23  needs { suspend , io . fs . read , alloc } {
+                       experiments/agent/waiting/answers/runner.wave:8
+    375     25      2  x , x , fn [ mut x ] ( x : x ) {
+                       experiments/agent/change/reference.wave:937
+    374     34     11  array . filled [ u8 , 0 ] ( 0 )
+                       src/std/checksums.wave:521
+    372     93     40  } fn x (
+                       experiments/agent/change/reference.wave:432
+    371     53     28  ) -> i64 needs { } {
+                       experiments/par/sorted.wave:92
+    364     91     19  x [ at ]
+                       src/std/dates.wave:677
+    355     71     23  append ( mut x ,
+                       src/std/dates.wave:52
+    352     88     17  x . x =
+                       src/std/http.wave:1239
+    352     88     34  needs { } {
+                       src/std/checksums.wave:185
+    351     39     14  : i64 , x : i64 , x :
+                       src/std/http.wave:204
+    350     50     26  ) } fn x ( x :
+                       experiments/agent/change/reference.wave:480
+    348     29     10  const x : i64 = 0 const x : i64 = 0
+                       src/std/deflate.wave:933
+    336     56     11  x . x [ x .
+                       src/std/mime.wave:465
+    333     37      4  { fail wrong ( x , x ) }
+                       src/std/tar.wave:323
+    330     66     61  term . print ( ""
+                       experiments/bugs/heartbleed/bug_ffi_weak.wave:20
+    329     47     47  } fn x ( ) needs {
+                       experiments/bugs/log4shell/bug_net.wave:12
+    328     41     32  , io . term , alloc } {
+                       experiments/agent/waiting/answers/queue.wave:33
+    325     65     34  for x in 0 ..
+                       experiments/par/work.wave:82
+    324     36     11  defer await net . close ( move x )
+                       examples/server.wave:197
+    324     54     28  len ( x ) - 0
+                       src/std/json.wave:645
+    324     81     29  ( x : mut
+                       src/std/deque.wave:44
+    320     32      4  'c' => append ( mut x , "" ) ,
+                       src/std/log.wave:152
+    319     29     18  type x = copy enum { x , x , x
+                       src/std/http.wave:175
+    315     35     11  [ 0 , 0 , 0 , 0 ]
+                       src/std/utf8.wave:117

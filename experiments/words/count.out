@@ -1,0 +1,95 @@
+library        32 files   12845 lines   95633 words  129400 tokens
+examples       26 files    3247 lines   20662 words   30398 tokens
+packages        3 files     385 lines    2495 words    3349 tokens
+experiments   124 files    5743 lines   33736 words   51419 tokens
+
+                         places  lines  words  tokens     %       library    examples    packages experiments
+needs_alloc                 714      8   2856    2856  1.33          1688         404          76         688   OUT
+mut_in_a_call              2368      0    358    2368  1.10          1301         317          52         698   OUT
+needs_nothing               652      0   1307    1956  0.91          1401         180          12         363
+empty_list                  213      0     56    1266  0.59           488         186          30         562   OUT
+field_with_nothing           91     38    515    1031  0.48           731         206          54          40   OUT
+needs_said_before            77      0    309     633  0.30           103         234          18         278   OUT
+reads_a_whole_file           11     55    319     613  0.29             0         270           0         343
+range_to_the_end            130      0      0     565  0.26           391          64          20          90
+between                     182      0    368     452  0.21           367          37           4          44
+option_or_leave              42     44    253     432  0.20           301          55           0          76
+match_of_one                 53    113    282     385  0.18           121          69           0         195
+fails_said_before           342      0    342     344  0.16           196          54           6          88   OUT
+move_in_a_call              299      0     73     299  0.14            74          75          14         136   OUT
+told_by_main_in_words        21     62    167     278  0.13             0         190          20          68   OUT
+catch_in_a_test              38      0    203     219  0.10           194          13           0          12
+function_for_a_field         10      8    111     196  0.09           196           0           0           0
+one_of                       91      1    343     177  0.08           127           9           0          41
+index_of_i64                 59      0      0     177  0.08           171           0           0           6
+range_from_the_start        172      0      0     172  0.08           145          14           4           9
+told_by_main                 15     30     78     168  0.08             0          24           0         144
+loop_of_a_reader              4     28     80     155  0.07            85           0          70           0   OUT
+copy_in_a_call              142      0     53     142  0.07            75          19           4          44   OUT
+return_some                  46      0      0     138  0.06            81          15           0          42   OUT
+field_named_twice           130      0    130     130  0.06            97          13           1          19
+match_to_truth                7      6     49      64  0.03            26           8           0          30
+option_or_value               6      3     37      50  0.02            35           0           0          15
+fields_let_go                 2      0     10      20  0.01             0           0          20           0
+
+What would stand there, and three places
+needs_alloc: nothing, for what allocates and does nothing else. It hides an allocation
+    experiments/agent/change/reference.wave:366  src/std/deflate.wave:1501  src/std/pattern.wave:692
+mut_in_a_call: f(x). It hides that x is changed
+    experiments/agent/change/reference.wave:736  src/std/dates.wave:760  src/std/pattern.wave:224
+needs_nothing: nothing: a function without `needs` needs nothing, and is refused if it does
+    experiments/agent/waiting/answers/web.wave:74  src/std/deflate.wave:370  src/std/pattern.wave:753
+empty_list: var v = [], with the type of what is put in first. It hides no effect, but the type, which one then has to look for
+    experiments/agent/change/reference.wave:549  experiments/library/words.wave:12  src/std/parallel.wave:71
+field_with_nothing: program(name: "x", ..), and the rest is empty. It hides that a field was forgotten, also one that is new
+    examples/search.wave:99  src/std/flags.wave:558  src/std/sorted_map.wave:80
+needs_said_before: needs files, with one line that says what `files` are. It hides effects, which then stand elsewhere
+    examples/search.wave:171  experiments/agent/waiting/answers/web.wave:84  src/std/folders.wave:85
+reads_a_whole_file: fs.read_text(path), a function of the library
+    examples/ledger/ledger.wave:9  experiments/agent/change/reference.wave:1317  experiments/bugs/path_traversal/bug.wave:6
+range_to_the_end: v[a..]
+    experiments/agent/change/reference.wave:1117  src/std/folders.wave:79  src/std/tar.wave:255
+between: a <= x < b
+    experiments/agent/haiku.wave:26  src/std/json.wave:375  src/std/tar.wave:599
+option_or_leave: let x = f() else { return }
+    experiments/agent/small/answers/ledger.wave:16  src/std/json.wave:1103  src/std/tar.wave:370
+match_of_one: if v is some(x) { … }
+    examples/jq.wave:651  experiments/agent/waiting/answers/chat.wave:73  src/std/mime.wave:565
+fails_said_before: fails, with the one error of the module. It hides which failure it is, though not that there is one
+    experiments/agent/change/reference.wave:168  src/std/dates.wave:610  src/std/pattern.wave:174
+move_in_a_call: f(x). It hides that x is gone afterwards; for a file or a lock also where it ends
+    examples/search.wave:146  experiments/async/bench/wave/tasks.wave:111  src/std/http.wave:914
+told_by_main_in_words: the same, with words in front of the error. It hides the words, so it stays as it is
+    examples/chat.wave:187  examples/merge.wave:129  experiments/agent/small/answers/ledger.wave:36
+catch_in_a_test: try f(), and the test fails with what is wrong
+    src/std/dates.wave:713  src/std/json.wave:1721  src/std/tar.wave:775
+function_for_a_field: read line: i64, a field that others may read and not change
+    src/std/http.wave:250  src/std/lines.wave:105  src/std/tar.wave:172
+one_of: c in ['a', 'b']
+    experiments/agent/haiku.wave:100  src/std/json.wave:369  src/std/tar.wave:365
+index_of_i64: v[n], for a whole number of any type
+    src/std/deflate.wave:572  src/std/encodings.wave:54  src/std/pattern.wave:854
+range_from_the_start: v[..b]
+    src/std/checksums.wave:204  src/std/flags.wave:460  src/std/tar.wave:482
+told_by_main: main … fails e, try f(): it prints the error and gives 1
+    experiments/agent/waiting/answers/chat.wave:157  experiments/agent/waiting/answers/runner.wave:83  experiments/bind/words/words.wave:129
+loop_of_a_reader: for step in csv.steps(mut r, mut f). It hides a wait and an exit, if nothing at the loop says `await` and `try`
+    packages/brotli/brotli.wave:267  src/std/mime.wave:676  src/std/tar.wave:732
+copy_in_a_call: f(x). It hides a copy and an allocation
+    experiments/agent/change/reference.wave:894  src/std/dates.wave:605  src/std/sorted_map.wave:260
+return_some: return x. It hides nothing, but `none` and an option in an option are then hard to tell
+    experiments/agent/haiku.wave:317  src/std/flags.wave:365  src/std/pattern.wave:1158
+field_named_twice: reader(most:, separator:)
+    experiments/agent/waiting/answers/runner.wave:29  src/std/deflate.wave:1341  src/std/sorted_map.wave:153
+match_to_truth: v is some(_)
+    experiments/agent/change/reference.wave:491  experiments/bugs/goto_fail/bug_swallowed.wave:14  src/std/http.wave:561
+option_or_value: f() else { 0 }
+    experiments/backend/kernels.wave:420  src/std/json.wave:768  src/std/tar.wave:350
+fields_let_go: let unpacker(state, ..) = move u
+    packages/brotli/brotli.wave:87  packages/brotli/brotli.wave:205
+
+All that hide nothing, one after the other: 269 lines of 22220 (1.2%), 3504 words of 152526 (2.3%), 5789 tokens of 214566 (2.7%)
+
+assert outside of tests: 74, with a comment right above that says why: 5  experiments/bugs/toctou_symlink/fixed.wave:24  src/std/folders.wave:104  src/std/json.wave:188
+invariants: 24; functions that only tests ask whether a value is whole: 1  src/std/sorted_map.wave:224 is_sound
+files that import json: 1  examples/jq.wave
