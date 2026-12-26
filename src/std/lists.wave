@@ -14,19 +14,17 @@ pub fn find_place[t: order](v: slice[t], x: t) -> i64 needs {}
     example find_place([10, 20, 20, 30], 20) == 1
     example find_place([10, 20, 20, 30], 40) == 4
 {
+    if len(v) == 0 { return 0 }
+    // The number of turns goes by the length alone, and which half it is by no jump, since nobody could foresee either.
     var from = 0
     var left = len(v)
-    while left > 0 {
-        // Both ways are worked out first: a jump that nobody can foresee costs more.
+    while left > 1 {
         let half = left / 2
         let middle = from + half
-        let below = v[middle] < x
-        let after = middle + 1
-        let rest = left - half - 1
-        from = if below { after } else { from }
-        left = if below { rest } else { half }
+        from = if v[middle] < x { middle } else { from }
+        left -= half
     }
-    from
+    if v[from] < x { from + 1 } else { from }
 }
 
 // One list in order out of two. Of equal ones, those of `a` come first.

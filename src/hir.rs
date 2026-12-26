@@ -453,7 +453,7 @@ impl Ex {
     }
 
     /// The blocks directly inside this one, and the body of a closure. The arms of a `match` are expressions.
-    fn blocks(&self) -> Vec<&Block> {
+    pub fn blocks(&self) -> Vec<&Block> {
         match &self.kind {
             ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Closure { body: b, .. } | ExKind::Nursery { body: b, .. } | ExKind::Quant { body: b, .. } | ExKind::If(_, b, _) => vec![b],
             ExKind::With { body, other, .. } => [body].into_iter().chain(other).collect(),
