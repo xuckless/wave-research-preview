@@ -175,6 +175,12 @@ const ROWS: &[Row] = &[
     ("atomic", "bit_or", Any, "__atomic_fetch_or(WAVE_BITS(&$0->f_value), $1, __ATOMIC_SEQ_CST)"),
     ("atomic", "bit_and", Any, "__atomic_fetch_and(WAVE_BITS(&$0->f_value), $1, __ATOMIC_SEQ_CST)"),
     ("atomic", "cas", Any, "$r = $1; __atomic_compare_exchange_n(&$0->f_value, &$r, $2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);"),
+    ("simd", "load", Any, "if (UNLIKELY($1 < 0 || $1 > $0.len - 16)) wave_trap($at, \"16 bytes from %lld are not all in a length of %lld\", (long long)$1, (long long)$0.len); memcpy(&$r, $0.data + $1, 16);"),
+    ("simd", "splat", Any, "$0 + (wave_u8x16){0}"),
+    ("simd", "equal", Any, "(wave_u8x16)($0 == $1)"),
+    ("simd", "either", Any, "$0 | $1"),
+    // Half of the lanes at a time, whose first one is in the lowest bits.
+    ("simd", "first", Any, "uint64_t $t[2]; memcpy($t, $p0, 16); $r = $t[0] ? __builtin_ctzll($t[0]) / 8 : $t[1] ? 8 + __builtin_ctzll($t[1]) / 8 : 16;"),
     ("rand", "repeatable", Any, "wave_repeatable_of((uint64_t)$0)"),
     ("rand", "range", Any, "$r = (int64_t)((uint64_t)$1 + wave_below($0, wave_count_in($1, $2, $at), $at));"),
     ("rand", "fraction", Any, "(double)(wave_number($0) >> 11) * 0x1p-53"),

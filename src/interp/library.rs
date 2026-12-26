@@ -669,6 +669,27 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.variables.insert(name, value);
             Value::Unit
         }
+        ("simd", "load") => {
+            let (v, from) = (cx.bytes(&args[0]), index_of(&args[1]));
+            match usize::try_from(from).ok().and_then(|from| v.get(from..from.checked_add(16)?)) {
+                Some(lanes) => Value::List(byte_values(lanes)),
+                None => return cx.trap(at, format!("16 bytes from {from} are not all in a length of {}", v.len())),
+            }
+        }
+        ("simd", "splat") => Value::List(vec![own(cx, 0); 16]),
+        ("simd", _) => {
+            let of = |i: usize| match own(cx, i) {
+                Value::List(lanes) => lanes.iter().map(|x| index_of(x) as u8).collect::<Vec<u8>>(),
+                _ => unreachable!("lanes were asked for"),
+            };
+            let each = |f: fn(u8, u8) -> u8| Value::List(byte_values(&of(0).iter().zip(of(1).iter()).map(|(a, b)| f(*a, *b)).collect::<Vec<u8>>()));
+            match name {
+                "equal" => each(|a, b| if a == b { 255 } else { 0 }),
+                "either" => each(|a, b| a | b),
+                "first" => whole(of(0).iter().position(|x| *x != 0).unwrap_or(16) as i128),
+                _ => unreachable!("simd.{name} is declared in std.wave but not written here"),
+            }
+        }
         ("rand", _) => cx.rand_call(name, &args, at)?,
         ("net", _) => return cx.net_call(name, &args, at),
         ("fs", "name_bytes") => option(under::bytes(cx.text(&args[0])).map(|b| Value::List(byte_values(&b)))),

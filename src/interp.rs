@@ -1637,7 +1637,7 @@ impl<'a> Interp<'a> {
             Value::Bool(_) => name == "bool",
             Value::Unit => name == "unit",
             Value::Str(_) => ["string", "str"].contains(&name),
-            Value::List(_) => ["vec", "array", "store", "slice", "blob"].contains(&name),
+            Value::List(_) => ["vec", "array", "store", "slice", "blob", "simd.u8x16"].contains(&name),
             Value::Buf(..) => name == "buf",
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",

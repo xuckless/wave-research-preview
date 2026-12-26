@@ -589,7 +589,9 @@ pub const NEAR: u64 = 16;
 /// The ranges of C's numbers were taken from this machine, and checks were left out by them.
 fn sizes() -> String {
     let rows = INTS.iter().filter(|i| varies(&Ty::named(i.0)));
-    format!("_Static_assert(NEAR == {NEAR}, \"`wave facts` counts so many\");\n") + &rows.map(|(name, lo, hi)| {
+    // Where it lies, nothing else than numbers of 8 bytes is counted on.
+    let lanes = "typedef uint8_t wave_u8x16 __attribute__((vector_size(16), aligned(8)));\n";
+    format!("{lanes}_Static_assert(NEAR == {NEAR}, \"`wave facts` counts so many\");\n") + &rows.map(|(name, lo, hi)| {
         let (c, sign) = (named(name).unwrap(), if *lo < 0 { "<" } else { ">" });
         format!("_Static_assert(sizeof({c}) * 8 == {} && ({c})-1 {sign} 0, \"this C is for another target\");\n", width((*lo, *hi)))
     }).collect::<String>()

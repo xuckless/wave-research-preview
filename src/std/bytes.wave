@@ -1,0 +1,43 @@
+// Searching through bytes, sixteen at a time.
+import simd
+
+// Where `b` stands for the first time.
+pub fn find_byte(v: slice[u8], b: u8) -> option[i64] needs {} {
+    find_any(v, [b])
+}
+
+// Where any of `set` stands for the first time. The time grows with the length of both, so `set` is a few bytes, such
+// as those that end a piece of text.
+pub fn find_any(v: slice[u8], set: slice[u8]) -> option[i64] needs {}
+    example find_any(bytes("name: value"), bytes(":=")) == some(4)
+{
+    var i = 0
+    // With the end worked out first, no load needs a check of its own.
+    let last = len(v) - 16
+    while i <= last {
+        let lanes = simd.load(v, i)
+        var hits = simd.splat(0)
+        for b in set { hits = simd.either(hits, simd.equal(lanes, simd.splat(b))) }
+        let at = simd.first(hits)
+        if at < 16 { return some(i + at) }
+        i += 16
+    }
+    while i < len(v) {
+        for b in set { if v[i] == b { return some(i) } }
+        i += 1
+    }
+    none
+}
+
+test "the first one is found wherever it stands, and at every length" {
+    for n in 0..40 {
+        var v = vec.new[u8]()
+        for i in 0..n { push(mut v, u8(100 + i)) }
+        for i in 0..n {
+            assert find_byte(v, u8(100 + i)) == some(i)
+            assert find_any(v, [139, u8(100 + i), 99]) == some(i)
+        }
+        assert find_any(v, [0, 99, 255]) == none
+        assert find_any(v, []) == none
+    }
+}

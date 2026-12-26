@@ -41,6 +41,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("net.writing", &["net"]),
     ("net.listener", &["net"]),
     ("rand.repeatable", &["rand"]),
+    ("simd.u8x16", &["simd"]),
     ("proc.command", &["proc"]),
     ("proc.child", &["proc"]),
 ];

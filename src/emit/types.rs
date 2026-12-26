@@ -7,7 +7,7 @@ const NAMED: &[(&str, &str)] = &[
     ("bool", "bool"), ("unit", "unit"), ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"), ("u8", "uint8_t"),
     ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"), ("f32", "float"), ("f64", "double"), ("handle", "handle"),
     ("string", "string"), ("str", "str"), ("items[str]", "pieces"), ("fs.file", "wave_source"), ("fs.temp_file", "string"), ("net.reading", "int32_t"), ("net.writing", "int32_t"), ("net.listener", "int32_t"),
-    ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("channel.sender", "wave_tx"), ("channel.receiver", "wave_rx"), ("channel.slot", "wave_slot"),
+    ("cstr", "str"), ("signal", "wave_signal"), ("rand.repeatable", "wave_repeatable"), ("simd.u8x16", "wave_u8x16"), ("channel.sender", "wave_tx"), ("channel.receiver", "wave_rx"), ("channel.slot", "wave_slot"),
     ("clock.duration", "int64_t"), ("proc.child", "void *"), ("hook", "uint64_t"), ("hook.id", "void *"),
     ("c_char", "c_char"), ("c_short", "c_short"), ("c_ushort", "c_ushort"), ("c_int", "c_int"), ("c_uint", "c_uint"),
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"), ("c_size", "c_size"),
@@ -121,7 +121,7 @@ impl<'a> Emit<'a> {
         }
         match name {
             "string" | "str" => Shape::Text,
-            "fs.file" | "fs.temp_file" | "net.reading" | "net.writing" | "net.listener" | "cstr" | "signal" | "rand.repeatable" | "proc.child" | "hook" | "hook.id" => Shape::Opaque,
+            "fs.file" | "fs.temp_file" | "net.reading" | "net.writing" | "net.listener" | "cstr" | "signal" | "rand.repeatable" | "simd.u8x16" | "proc.child" | "hook" | "hook.id" => Shape::Opaque,
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),

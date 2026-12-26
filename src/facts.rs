@@ -46,6 +46,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("pool", "remove", "stale"),
     ("pool", "pair", "stale"),
     ("env", "pretend", "conversion"),
+    ("simd", "load", "index"),
     ("rand", "range", "length"),
     ("rand", "secret_range", "length"),
     ("rand", "secret_bytes", "length"),

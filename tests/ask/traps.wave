@@ -1,5 +1,6 @@
 import proc
 import rand
+import simd
 
 type slot = id
 type row = struct { n: i64 }
@@ -55,6 +56,8 @@ fn pool_remove(p: mut pool[row], h: handle[row]) -> row needs {} { remove(mut p,
 fn pool_pair(p: mut pool[row], h: handle[row], g: handle[row]) needs {} {
     with mut a, mut b = pair(mut p, h, g) { a.n = b.n } else { return }
 }
+
+fn simd_load(v: slice[u8], at: i64) -> i64 needs {} { simd.first(simd.load(v, at)) }
 
 fn rand_range(r: mut rand.repeatable, to: i64) -> i64 needs {} { rand.range(mut r, 0, to) }
 

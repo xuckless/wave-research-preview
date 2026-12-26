@@ -26,7 +26,7 @@ const SIZES: &[(&str, u128, u128)] = &[
     ("string", 24, 8), ("vec", 24, 8), ("store", 24, 8), ("buf", 24, 8), ("blob", 24, 8), ("map", 48, 8), ("pool", 56, 8),
     ("box", 8, 8), ("cptr", 8, 8), ("dyn", 16, 8), ("str", 16, 8), ("cstr", 16, 8), ("slice", 16, 8),
     ("fs.file", 48, 8), ("fs.temp_file", 24, 8), ("net.reading", 4, 4), ("net.writing", 4, 4), ("net.listener", 4, 4),
-    ("rand.repeatable", 32, 8), ("proc.child", 8, 8), ("signal", 24, 8),
+    ("rand.repeatable", 32, 8), ("simd.u8x16", 16, 8), ("proc.child", 8, 8), ("signal", 24, 8),
     ("channel.sender", 8, 8), ("channel.receiver", 8, 8), ("channel.slot", 8, 8),
 ];
 /// `PADDED - 1` in the C.
