@@ -82,6 +82,7 @@ fn errors_show_the_line_and_its_repair() {
         ("field_unnamed", &["    > fn f() -> p needs {} { p(x: 1) }"]),
         ("syntax_missing_needs", &["    > fn f() needs {} { }"]),
         ("linear_early_return", &["    fix: hand it to `await fs.close(move …)`, or `defer` that call where it is made"]),
+        ("with_needs_else", &["    fix: say what happens then: `else { }` if that is nothing"]),
         ("loop_takes_array", &["    fix: leave `move` out, or take them out one by one with `drain(move c, fn(x: move t) { … })`"]),
         ("derive_part", &["    fix: an `f64` has its place in every order as an `ordered.float`, also where it is not a number: `import ordered`"]),
         ("match_only_looks", &["    fix: take what is matched apart with `match move …`", "    >     match move v {"]),

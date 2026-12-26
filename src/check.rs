@@ -2221,8 +2221,11 @@ impl Cx<'_> {
             self.say("E0114", at, format!("this `with` binds {} names, and here are {}", types.len(), binds.len()));
         }
         if value.ty != Ty::Never && may_miss != other.is_some() {
-            let what = if may_miss { "this may be absent, so `with` needs an `else`" } else { "this is always there, so `else` never runs" };
-            self.say("E0114", value.at, what.into());
+            if may_miss {
+                self.say("E0114", value.at, "this may be absent, so `with` needs an `else`".into()).hint("say what happens then: `else { }` if that is nothing");
+            } else {
+                self.say("E0114", value.at, "this is always there, so `else` never runs".into());
+            }
         }
         if binds.iter().any(|b| b.mutable) {
             self.writable(&value);
