@@ -1158,6 +1158,34 @@ theorem writer_rejected {S R} : ¬ Ok S 0 (fun _ => 0) (.own (.iso (.write 0))) 
     | iso o => cases o with
       | write h => exact absurd (Nat.le_trans h (Nat.min_le_right _ 1)) (by decide)
 
+/-! ## An isolate that begins twice
+
+  `await isolate.run(…)` gives up what takes too long and begins it again on another thread. What it is lent are views taken
+  once, before the first start. A view that is still good was not written through by anybody since, so by `program_safe` the
+  second start finds what the first one found, whatever other tasks did between any two of their steps. -/
+
+def twice (a : Expr) : Expr := .choice (.iso a) (.seq (.iso a) (.iso a))
+
+theorem twice_accepted {S n G a R} (o : Ok S n G (.iso a) R) : Ok S n G (twice a) [] := by
+  cases o with
+  | iso o => exact .choice (Ra := []) (Rb := []) (.iso o) (.seq (.iso o) (.iso o))
+
+/-- With the views `xs` of the caller's variables, in the same place, whatever stands around it. -/
+theorem lent_twice {S n G xs a R} (o : Ok S n G (.letE (.refs xs) (.iso a)) R) :
+    ∃ R', Ok S n G (.letE (.refs xs) (twice a)) R' := by
+  cases o with
+  | letE r o => exact ⟨_, .letE r (twice_accepted o)⟩
+
+/-- Another task that writes to what is lent meanwhile is refused. -/
+def meddler : Expr := .own (.par (.letE (.refs [(0, false)]) (twice (.read 1))) (.write 0))
+theorem meddler_rejected {S R} : ¬ Ok S 0 (fun _ => 0) meddler R := by
+  intro o; cases o with
+  | own o _ => cases o with
+    | par _ _ _ ba oa ob => cases ob with
+      | write h => cases oa with
+        | letE r _ => cases r with
+          | refs hp _ => have := hp (0, false) (by simp); rw [ba 0 h] at this; simp [lvl] at this
+
 end Joined
 
 #print axioms Joined.f_accepted
@@ -1165,3 +1193,5 @@ end Joined
 #print axioms Joined.program_safe
 #print axioms Joined.survivor_accepted
 #print axioms Joined.writer_rejected
+#print axioms Joined.lent_twice
+#print axioms Joined.meddler_rejected
