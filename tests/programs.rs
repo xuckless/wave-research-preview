@@ -1022,6 +1022,10 @@ fn pieces_share_what_can_change() {
     }
     for object in results(&cache) {
         let (_, text) = output(Command::new("nm").arg(object.join("object")));
+        // Only the piece with `main` tells of a crash, so what `crash.h` remembers is there alone.
+        if text.lines().any(|l| [" T main", " T _main", " T wave_x86_64_v3"].iter().any(|main| l.ends_with(main))) {
+            continue;
+        }
         for l in text.lines() {
             let [.., kind, name] = l.split(' ').collect::<Vec<_>>()[..] else { continue };
             let name = name.trim_start_matches('_');
@@ -1056,6 +1060,8 @@ const STEPS: &[Step] = &[
     ("a body", |program, _| edited(program, "r.steps > deepest", "deepest < r.steps"), 1),
     ("a short body, which another piece has as well", |program, _| edited(program, "code >= 0xd800", "code >= 0xd801"), 2),
     ("and back", |program, _| edited(program, "code >= 0xd801", "code >= 0xd800"), 0),
+    // The calls behind it stay as they are. Its place is in the first piece.
+    ("a call of C in a body, before another", |program, _| edited(program, "    let first = if", "    _ = toupper(98)\n    let first = if"), 2),
     // Each of these is found out by its checksum, and made again in its place.
     ("damage", |_, cache| results(cache).iter().for_each(|r| std::fs::write(r.join("object"), "no object").unwrap()), 0),
     ("half a result", |_, cache| results(cache).iter().for_each(|r| std::fs::remove_file(r.join("sum")).unwrap()), 0),
@@ -1078,6 +1084,8 @@ fn object_files_are_kept() {
     let (cache, none, program) = (dir.join("cache"), dir.join("none"), dir.join("jq.wave"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(wave("examples/jq"), &program).unwrap();
+    edited(&program, "pub fn main(args: vec[string]) -> u8 needs { ", "extern \"c\" fn toupper(c: c_int) -> c_int needs { ffi }\n\npub fn main(args: vec[string]) -> u8 needs { ffi, ");
+    edited(&program, "    let q = parse_query", "    _ = toupper(97)\n    let q = parse_query");
     let built = |cache: &Path| {
         let out = dir.join("jq");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", cache).arg("build").arg(&program).arg("-o").arg(&out));
