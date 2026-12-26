@@ -154,12 +154,31 @@ impl Parser<'_> {
         self.ids += 1;
         self.ids - 1
     }
+    /// Whether the line ends without the comma that it needs, because the next one is an arm of a `match` or a field.
+    fn forgot_comma(&mut self) -> bool {
+        let ahead = &self.toks[self.i..];
+        let next = ahead.iter().position(|t| t.tok != Tok::Newline).unwrap_or(0);
+        let mut line = ahead[next..].iter().take_while(|t| t.tok != Tok::Newline);
+        let field = matches!(ahead[next..], [Token { tok: Tok::Name(_), .. }, Token { tok: Tok::Sym(":"), .. }, ..]);
+        let forgot = next > 0 && (field || line.any(|t| t.tok == Tok::Sym("=>")));
+        if forgot {
+            let last = self.toks[self.i - 1].at;
+            let mut d = Diag::new("E0002", last, "a `,` is missing at the end of this line".into());
+            d.fix(Class::Mechanical, "put a `,` there", vec![Edit::after(last, ",")]);
+            self.slips.push(d);
+            self.newlines();
+        }
+        forgot
+    }
     /// Comma-separated, up to `close`; a trailing comma is allowed.
     fn list<T>(&mut self, close: &str, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
         let mut out = Vec::new();
         self.newlines();
         while !self.is(close) {
             out.push(one(self)?);
+            if self.forgot_comma() {
+                continue;
+            }
             self.newlines();
             if !self.opt(",") {
                 break;

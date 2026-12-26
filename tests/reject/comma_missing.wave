@@ -1,0 +1,15 @@
+// E0002 two arms and a field without the comma behind them
+type point = struct {
+    x: i64
+    y: i64,
+}
+
+fn f(p: point) -> i64 needs {} {
+    match p.x {
+        0 => 1
+        1 => {
+            2
+        }
+        _ => p.y,
+    }
+}
