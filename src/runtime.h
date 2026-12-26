@@ -1710,6 +1710,12 @@ static void path_unslashed(string *path) {
   while (path->len > 1 && path->data[path->len - 1] == '/') path->data[--path->len] = 0;
 }
 
+/// What is behind the last `/`.
+static str path_last(str path) {
+  int64_t from = path.len;
+  while (from && path.data[from - 1] != '/') from--;
+  return (str){path.data + from, path.len - from};
+}
 /// Whether each part of `name` names something directly inside the folder it is looked up in.
 static bool goes_down(str name) {
   for (int64_t at = 0; at <= name.len;) {
@@ -2052,13 +2058,34 @@ static int directory_make(str path) {
   string_drop(&name);
   return code;
 }
+/// Why nothing but a folder can be at a path that ends in `/`, `.` or `..`. Systems have different numbers for it.
+static int file_nowhere(const string *name) {
+  struct stat own;
+  return lstat((const char *)name->data, &own) ? errno : S_ISDIR(own.st_mode) ? EISDIR : ENOTDIR;
+}
+/// Opens a new file in the folder of `name`, under a name that nobody else has.
+static int file_beside(str name, string *out) {
+  static _Atomic uint32_t made;
+  for (;;) {
+    char own[64];
+    snprintf(own, sizeof own, ".wave-%lld-%u", (long long)getpid(), atomic_fetch_add(&made, 1));
+    *out = string_copy((str){name.data, name.len - path_last(name).len});
+    string_c(out, own);
+    int fd = file_at(AT_FDCWD, out->data, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, MAY_WAIT);
+    // Another program may have had this number, and left it there when it was killed.
+    if (fd >= 0 || errno != EEXIST) return fd;
+    string_drop(out);
+  }
+}
 /// Written beside the target and renamed, so nobody ever sees half a file.
 static int file_write(str path, str bytes) {
-  string name;
+  string name, beside;
   if (!path_bytes(path, &name)) return NO_CODE;
-  string beside = string_copy(str_of(name));
-  string_c(&beside, ".wave-tmp");
-  int fd = file_at(AT_FDCWD, beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, MAY_WAIT), code = fd < 0 ? errno : 0;
+  if (!goes_down(path_last(str_of(name)))) {
+    int code = file_nowhere(&name);
+    return string_drop(&name), code;
+  }
+  int fd = file_beside(str_of(name), &beside), code = fd < 0 ? errno : 0;
   while (!code && bytes.len) {
     ssize_t n = write(fd, bytes.data, (size_t)bytes.len);
     if (n >= 0) bytes.data += n, bytes.len -= n;

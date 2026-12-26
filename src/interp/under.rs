@@ -5,11 +5,12 @@ use super::net::{POLLIN, Polled, poll};
 use super::proc::{F_SETFL, fcntl};
 use std::ffi::{CString, OsString, c_char, c_int};
 use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 unsafe extern "C" {
@@ -67,6 +68,41 @@ pub fn path(path: &str) -> Result<PathBuf> {
 pub fn unslashed(path: &str) -> &str {
     let bare = path.trim_end_matches('/');
     if bare.is_empty() { &path[..path.len().min(1)] } else { bare }
+}
+
+/// Why nothing but a folder can be at a path that ends in `/`, `.` or `..`. Systems have different numbers for it.
+fn nowhere(path: &Path) -> Error {
+    match path.symlink_metadata() {
+        Ok(own) => if own.is_dir() { ErrorKind::IsADirectory } else { ErrorKind::NotADirectory }.into(),
+        Err(why) => why,
+    }
+}
+
+/// Opens a new file in the folder of `path`, under a name that nobody else has.
+fn beside(path: &Path) -> Result<(File, PathBuf)> {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let own = path.with_file_name(format!(".wave-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+        match OpenOptions::new().write(true).create_new(true).open(&own) {
+            // Another program may have had this number, and left it there when it was killed.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            opened => return opened.map(|file| (file, own)),
+        }
+    }
+}
+
+/// Written beside the target and renamed, so nobody ever sees half a file.
+pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let last = path.as_os_str().as_encoded_bytes().rsplit(|b| *b == b'/').next().unwrap();
+    if !goes_down(last) {
+        return Err(nowhere(path));
+    }
+    let (mut file, own) = beside(path)?;
+    let done = file.write_all(bytes).and_then(|()| std::fs::rename(&own, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&own);
+    }
+    done
 }
 
 /// Opens without waiting for a pipe's writer, but until a lease on a file is given back, as `file_at` in `runtime.h` does.
