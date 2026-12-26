@@ -1,0 +1,257 @@
+// Rows of a table as text, RFC 4180, out of what comes in parts, wherever it is cut:
+//
+//     var r = csv.new_reader(1 << 16, ',')
+//     while true {
+//         match try csv.next(mut r) {
+//             more => csv.give(mut r, try await fs.read(mut f, 65536)),
+//             row => use(csv.field(r, 0)),
+//             over => break,
+//         }
+//     }
+import lines
+import utf8
+
+// What `next` found: that it needs another part, a row, or the end.
+pub type step = copy enum { more, row, over } derives eq, show
+
+// A line and a byte in it, both counted from 1.
+pub type place = copy struct { line: i64, column: i64 } derives eq, show
+
+pub type csv_err = enum {
+    // A quote in a field that did not begin with one.
+    stray_quote(place),
+    // Something between the quote at the end of a field and the separator.
+    after_quote(place),
+    // The quote that no other one ends.
+    unclosed(place),
+    // A carriage return without a line feed, outside of quotes.
+    stray_return(place),
+    not_text(place),
+    // The row that begins there is longer than the reader takes.
+    too_long(place),
+} derives eq, show
+
+// Between two rows, in quotes that began there, or behind a mistake, after which nobody knows where a row begins.
+type state = enum { between, quoted(place), broken(csv_err) } derives eq
+
+pub type reader = struct {
+    lines: lines.reader,
+    separator: u8,
+    most: i64,
+    state: state,
+    // The row that was found last: where it began, its bytes up to now, its fields behind each other, and where each ends.
+    line: i64,
+    size: i64,
+    data: string,
+    ends: vec[i64],
+}
+
+// `most` is how many bytes a row may have, with its quotes and without its end. The reader keeps no more than a few times that,
+// and the last part.
+pub fn new_reader(most: i64, separator: u8) -> reader needs { alloc }
+    requires most >= 0
+    requires is_separator(separator)
+{
+    reader(lines: lines.new_reader(most), separator: separator, most: most, state: between, line: 0, size: 0, data: "", ends: [])
+}
+
+// One sign of ASCII that has no other meaning here: `,`, `;`, `\t` or `|`, for instance.
+pub fn is_separator(c: u8) -> bool needs {} { c < 0x80 and c != '"' and c != '\r' and c != '\n' }
+
+// Hands over the next part, which is copied. An empty one says that nothing more comes.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r.lines
+{
+    lines.give(mut r.lines, part)
+}
+
+// Goes on to the next row. It ends at a line feed, with a carriage return in front or without, and the last one needs no end.
+// After a mistake it fails in the same way again.
+pub fn next(r: mut reader) -> step fails csv_err needs { alloc }
+    changes r
+{
+    match catch go_on(mut r) {
+        ok(found) => found,
+        err(e) => {
+            r.state = broken(copy e)
+            fail e
+        },
+    }
+}
+
+// How many fields the row has that `next` found, at least one. Whether all rows have as many is for the caller to ask.
+pub fn count(r: reader) -> i64 needs {} { len(r.ends) }
+
+// Field `i` of that row, counted from 0, without the quotes around it. It traps where there is none.
+pub fn field(r: reader, i: i64) -> str from r needs {} {
+    r.data[if i == 0 { 0 } else { r.ends[i - 1] }..r.ends[i]]
+}
+
+// All of them.
+pub fn fields(r: reader) -> vec[string] needs { alloc } {
+    var out: vec[string] = []
+    for i in 0..count(r) { push(mut out, copy field(r, i)) }
+    out
+}
+
+// The line where that row begins, counted from 1. Quotes may have ends of lines in them, so it is not the number of the row.
+pub fn line(r: reader) -> i64 needs {} { r.line }
+
+fn go_on(r: mut reader) -> step fails csv_err needs { alloc } {
+    match r.state {
+        broken(e) => { fail copy e },
+        between => {
+            r.data = ""
+            clear(mut r.ends)
+            r.size = 0
+            r.line = lines.number(r.lines) + 1
+        },
+        quoted(_) => { },
+    }
+    while true {
+        match lines.next(mut r.lines) catch _ { fail too_long(place(line: r.line, column: 1)) } {
+            more => { return more },
+            over => {
+                match r.state { quoted(from) => { fail unclosed(from) }, _ => { return over } }
+            },
+            line => {
+                if r.size + len(lines.raw(r.lines)) > r.most { fail too_long(place(line: r.line, column: 1)) }
+                r.size += len(lines.raw_with_end(r.lines))
+                try take_line(mut r)
+                // There is none in a file that has the mark and nothing else.
+                if r.state == between and len(r.ends) > 0 { return row }
+            },
+        }
+    }
+}
+
+// The fields of a line, or what of them is in it.
+fn take_line(r: mut reader) fails csv_err needs { alloc } {
+    let number = lines.number(r.lines)
+    let raw = lines.raw_with_end(r.lines)
+    let whole = match string.from_bytes(copy raw) { some(s) => s, none => { fail not_text(place(line: number, column: utf8.valid_length(raw) + 1)) } }
+    let v = bytes(whole)
+    let end = len(lines.raw(r.lines))
+    // Some programs begin a file with this mark, which is no part of the first field.
+    var at = if number == 1 and starts_with(whole, "\u{feff}") { 3 } else { 0 }
+    if at > 0 and at == len(v) { return }
+    while true {
+        if r.state == between and at < end and v[at] == '"' {
+            r.state = quoted(place(line: number, column: at + 1))
+            at += 1
+        }
+        if r.state == between {
+            let from = at
+            while at < end and v[at] != r.separator {
+                if v[at] == '"' { fail stray_quote(place(line: number, column: at + 1)) }
+                if v[at] == '\r' { fail stray_return(place(line: number, column: at + 1)) }
+                at += 1
+            }
+            append(mut r.data, whole[from..at])
+        } else {
+            while true {
+                let from = at
+                while at < len(v) and v[at] != '"' { at += 1 }
+                append(mut r.data, whole[from..at])
+                // The field goes on in the next line.
+                if at == len(v) { return }
+                at += 1
+                if at == len(v) or v[at] != '"' { break }
+                append(mut r.data, "\"")
+                at += 1
+            }
+            r.state = between
+            if at < end and v[at] != r.separator { fail after_quote(place(line: number, column: at + 1)) }
+        }
+        push(mut r.ends, len(r.data))
+        if at == end { return }
+        at += 1
+    }
+}
+
+// Puts a row behind `out`, with its end. Quotes stand only around what needs them. A row with one empty field gets them too, or
+// it would be an empty line, which many programs pass over.
+//
+// A table that is opened by an office program may take a field that begins with `=` for something to work out. Here it is
+// written as it is.
+pub fn put(out: mut string, row: slice[string], separator: u8) needs { alloc }
+    requires len(row) > 0
+    requires is_separator(separator)
+    changes out
+{
+    for i, s in row {
+        if i > 0 { append(mut out, string_of(separator)) }
+        if needs_quotes(s, separator) or len(row) == 1 and len(s) == 0 { append(mut out, "\"{replace_all(s, "\"", "\"\"")}\"") } else { append(mut out, s) }
+    }
+    append(mut out, "\r\n")
+}
+
+// The mark at the beginning of a file is no part of it, so a field that begins with one says that it is.
+fn needs_quotes(s: str, separator: u8) -> bool needs {} {
+    for c in bytes(s) { if c == separator or c == '"' or c == '\r' or c == '\n' { return true } }
+    starts_with(s, "\u{feff}")
+}
+
+fn string_of(c: u8) -> string needs { alloc } { unwrap_or(string.from_code(u32(c)), "") }
+
+// All rows wherever it is cut, and what stopped it.
+fn cut(data: str, part: i64, most: i64) -> string needs { alloc } {
+    var out = ""
+    var r = new_reader(most, ',')
+    var at = 0
+    while true {
+        match catch next(mut r) {
+            ok(more) => {
+                let end = min(at + part, len(data))
+                give(mut r, bytes(data)[at..end])
+                at = end
+            },
+            ok(row) => append(mut out, "{line(r)}<{join(fields(r), "|")}>"),
+            ok(over) => { return out },
+            err(e) => {
+                assert (catch next(mut r)) == err(copy e)
+                return "{out}{e}"
+            },
+        }
+    }
+}
+
+test "the same rows wherever it is cut" {
+    for part in 1..30 {
+        assert cut("a,\"b \"\"c\"\"\r\nd\",\r\n\n,é\n\"\"", part, 99) == "1<a|b \"c\"\r\nd|>3<>4<|é>5<>"
+        assert cut("\u{feff}\"a\",\u{feff}b", part, 99) == "1<a|\u{feff}b>"
+        assert cut("\u{feff}", part, 9) == "" and cut("\u{feff}\n", part, 9) == "1<>"
+        assert cut("", part, 0) == ""
+    }
+}
+
+test "what is malformed is told by its place" {
+    for part in 1..12 {
+        assert cut("a\nb,c\"", part, 99) == "1<a>stray_quote(place(line: 2, column: 4))"
+        assert cut("a,\"b\nc\" ,", part, 99) == "after_quote(place(line: 2, column: 3))"
+        assert cut("a\n,\"b\n\n", part, 99) == "1<a>unclosed(place(line: 2, column: 2))"
+        assert cut("a\rb\n", part, 99) == "stray_return(place(line: 1, column: 2))"
+        assert cut("a\r", part, 99) == "stray_return(place(line: 1, column: 2))"
+        assert cut("abc\n\"a\nb", part, 3) == "1<abc>too_long(place(line: 2, column: 1))"
+        assert cut("abc\nabcd", part, 3) == "1<abc>too_long(place(line: 2, column: 1))"
+    }
+    var r = new_reader(9, ';')
+    give(mut r, ['a', ';', 0xff, '\n'])
+    assert (catch next(mut r)) == err(not_text(place(line: 1, column: 3)))
+}
+
+test "what is written is read again" {
+    let rows: vec[vec[string]] = [["a", "", "b;c"], [""], ["\u{feff}", "\"", "\r", "\n"], ["", ""]]
+    for separator in [';', '\t'] {
+        var out = ""
+        for row in rows { put(mut out, row, separator) }
+        var r = new_reader(20, separator)
+        give(mut r, bytes(out))
+        give(mut r, [])
+        for row in rows {
+            assert (catch next(mut r)) == ok(step.row)
+            assert fields(r) == row
+        }
+        assert (catch next(mut r)) == ok(over)
+    }
+}
