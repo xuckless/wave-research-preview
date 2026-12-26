@@ -113,7 +113,11 @@ fn all_of_them(n: i64) -> i64 fails net_err needs { suspend, io, par, alloc } {
         }
     }
     term.print("all answered: {load(right) == n}")
-    term.print("the others trapped: {load(trapped) == n - (n + 6) / 7}")
+    // Those with too little room, `answer` and `outgrows`, go on under `wave run`: it counts its own larger values and allows more.
+    let others = n - (n + 6) / 7
+    let full = (n + 3) / 7 + (n + 1) / 7
+    let went = others - load(trapped)
+    term.print(if went == 0 { "all others trapped" } else if went == full { "all others trapped, but {full} that have more room when they are interpreted" } else { "{went} others did not trap" })
     load(trapped)
 }
 

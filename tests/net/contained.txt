@@ -1,5 +1,5 @@
 all answered: true
-the others trapped: true
+all others trapped
 trapped
 too_much
 1000 typed
