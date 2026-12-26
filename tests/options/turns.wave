@@ -1,0 +1,4 @@
+// An item is a step or two. With a seed the hands take turns, and going from one to the next costs as many as it takes time.
+test "each item is cheap" {
+    par for _i in 0..2_000_000 { }
+}
