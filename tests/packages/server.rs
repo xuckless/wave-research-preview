@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 const STEPS: [&str; 6] = ["lock", "layout", "check", "compiled", "build", "promise"];
 
-const APP: &str = "import low\n\nextern \"c\" fn three() -> c_int needs { ffi }\n\nextern \"c\" fn four() -> c_int needs { ffi }\n\npub fn twice(n: i64) -> i64 needs {} {\n    return n * 2\n}\n\npub fn of_c() -> i64 needs { ffi } { i64(four()) + low.which() }\n\npub extern fn shown() -> i64 needs {} { 1 }\n\ntest \"twice\" { assert twice(2) == 4 }\n\ntest \"of C\" { assert three() == 3 }\n";
+const APP: &str = "import low\n\nextern \"c\" fn three() -> c_int needs { ffi }\n\nextern \"c\" fn four() -> c_int needs { ffi }\n\npub fn twice(n: i64) -> i64 needs {} {\n    return n * 2\n}\n\npub fn of_c() -> i64 needs { ffi } { i64(four()) + low.which() }\n\npub extern fn shown() -> i64 needs {} { 1 }\n\ntest \"twice\" { assert twice(2) == 4 }\n\ntest \"of C\" { assert three() == 3 }\n\ntest \"last\" { assert twice(3) == 6 }\n";
 const MAIN: &str = "import app\nimport term\n\nfn main() needs { alloc, io.term, ffi } { term.print(\"{app.of_c()}\") }\n";
-const C: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include \"own.h\"\nint three(void) { return 3; }\nint four(void) { return 4; }\n";
+const C: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <signal.h>\n#include <unistd.h>\n#include \"own.h\"\nint three(void) { return 3; }\nint four(void) { return 4; }\n";
 
 /// A package with a dependency, C of its own, a program, a library, an example and a `spec.lock`: all that `wave ci` looks at.
 fn full(name: &str) -> World {
@@ -50,10 +50,14 @@ const WRONG: &[(&str, &str, &str, &str, &[&str])] = &[
     ("app.wave", "return n * 2", "return n*2", "layout", &["app.wave:8: `wave fmt` would change this file"]),
     ("app.wave", "return n * 2", "return n * ", "layout check compiled build promise", &["app.wave:"]),
     // A program whose test fails can be built all the same, and the test fails there as well.
-    ("examples/one.wave", "== 2", "== 3", "check", &["examples/one.wave:3:1: E0613", "examples and tests: 3, with 1 that failed in `check` already"]),
+    ("examples/one.wave", "== 2", "== 3", "check", &["examples/one.wave:3:1: E0613", "examples and tests: 4, with 1 that failed in `check` already"]),
     ("app.wave", "three() == 3", "three() == 4", "compiled", &["trap: this assertion is false", "app.wave:17: test of C goes wrong when it is compiled: exit 101"]),
     // An array of 4 has no fifth, which only a sanitizer sees.
     ("own.c", "return 3;", "volatile int i = 4; char *a = malloc(4); a[i] = 3; int n = a[i]; free(a); return n;", "compiled", &["heap-buffer-overflow", "test of C goes wrong when it is compiled"]),
+    // Each test has a process of its own, so those around this one run.
+    ("own.c", "return 3;", "exit(0);", "compiled", &["app.wave:17: test of C ended the program with exit code 0 before it was through"]),
+    // One that ends the runner, too, has not passed, nor has the one behind it.
+    ("own.c", "return 3;", "kill(getppid(), 9); for (;;) sleep(1);", "compiled", &["app.wave:17: test of C was running when the program with the examples and tests ended with signal: 9", "not run, since", ": test last"]),
     // Only the program calls it.
     ("own.c", "int four(void) { return 4; }", "", "build", &["has the C function `four`"]),
     ("app.wave", "needs {} {\n    return n * 2", "needs { alloc } {\n    return n * 2", "promise", &["weakened app.twice needs `alloc` is new", "wave accept"]),
@@ -63,7 +67,7 @@ const WRONG: &[(&str, &str, &str, &str, &[&str])] = &[
 fn each_step_of_ci_fails_for_its_reason_and_changes_nothing() {
     let world = full("server");
     let right = world.wave("app", &["ci"]);
-    holds(&right, true, &["`wave.lock` has 1 package", "layout    fine: 3 files", "check     fine: examples and tests: 3", "compiled  fine: examples and tests: 3\n", "the program and the library"]);
+    holds(&right, true, &["`wave.lock` has 1 package", "layout    fine: 3 files", "check     fine: examples and tests: 4", "compiled  fine: examples and tests: 4\n", "the program and the library"]);
     assert!(end(&right.1).iter().zip(STEPS).all(|(line, step)| line.starts_with(&format!("{step:<8}  fine: "))), "{}", right.1);
     // It starts no C, and says so once for all programs.
     assert_eq!(world.wave("app", &["check"]), (true, "1 test calls C, `wave ci` runs it\n".into()));
@@ -104,6 +108,47 @@ fn ci_has_a_plain_answer_where_there_is_little() {
     holds(&world.wave("app", &["ci"]), false, &["wave.toml:1:", "lock      failed: 1 finding", "layout    fine: 1 file", "check     not run, since `lock` failed"]);
     holds(&world.wave("home", &["ci"]), false, &["in no package"]);
     holds(&world.wave("app", &["ci", "app.wave"]), false, &["usage: "]);
+}
+
+#[test]
+fn what_a_test_has_started_ends_with_it() {
+    let world = full("server_forks");
+    let file = world.0.join("forked");
+    let forks = |then: &str| {
+        let _ = std::fs::remove_file(&file);
+        let writes = format!("if (!fork()) {{ FILE *f = fopen(\"{0}~\", \"w\"); fprintf(f, \"%d\", getpid()); fclose(f); rename(\"{0}~\", \"{0}\"); for (;;) sleep(1); }} while (access(\"{0}\", 0)) usleep(1000); {then}", file.display());
+        world.write("app/own.c", &C.replace("return 3;", &writes));
+    };
+    let is_gone = || {
+        let pid = std::fs::read_to_string(&file).unwrap();
+        // Whoever adopts it needs a moment to notice.
+        (0..3000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            !super::output(std::process::Command::new("ps").args(["-p", &pid])).0
+        })
+    };
+    for (then, right) in [("return 3;", true), ("abort();", false)] {
+        forks(then);
+        holds(&world.wave("app", &["ci"]), right, &[]);
+        assert!(is_gone(), "{then}");
+    }
+    forks("for (;;) sleep(1);");
+    let mut ci = world.around(env!("CARGO_BIN_EXE_wave")).arg("ci").env("TMPDIR", &world.0).current_dir(world.0.join("app")).stdout(std::process::Stdio::null()).spawn().unwrap();
+    while !file.exists() {
+        assert!(ci.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(super::output(std::process::Command::new("kill").arg(ci.id().to_string())).0);
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ci.wait().unwrap()), Some(15));
+    assert!(is_gone());
+}
+
+#[test]
+fn a_test_that_c_ends_has_not_passed() {
+    let world = full("server_by_hand");
+    world.write("app/own.c", &C.replace("return 3;", "exit(0);"));
+    holds(&world.wave("app", &["build", "app.wave", "--tests", "-o", "tests"]), true, &[]);
+    holds(&super::output(world.around(world.0.join("app/tests").to_str().unwrap()).env_remove("WAVE_CASES")), false, &["app.wave:17: test of C ended the program with exit code 0 before it was through"]);
 }
 
 /// The word, what is printed while commands are off, and the commands after it.
