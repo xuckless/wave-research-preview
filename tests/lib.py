@@ -86,13 +86,26 @@ REFUSED = [
 ]
 
 
+def account(args, ended, out, err):
+    """All that there is to know of a command that went wrong. It may do so only now and then, on a busy machine."""
+    text = lambda t: t.decode(errors="replace") if isinstance(t, bytes) else t or ""
+    return f"{' '.join(map(str, args))}\n{ended}, at a load of {os.getloadavg()[0]:.1f}\n{text(out)[-4000:]}{text(err)[-4000:]}"
+
+
 def told(args, **more):
-    return subprocess.run(args, capture_output=True, text=True, timeout=600, **more)
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=600, **more)
+    except subprocess.TimeoutExpired as e:
+        raise AssertionError(account(args, "it did not end", e.stdout, e.stderr)) from None
+
+
+def right(args, **more):
+    done = told(args, **more)
+    assert done.returncode == 0, account(args, f"it ended with {done.returncode}", done.stdout, done.stderr)
 
 
 def clang(*args, **more):
-    done = told(["clang", *args], **more)
-    assert done.returncode == 0, f"clang {' '.join(args)[-200:]}: {done.stderr[:2000]}"
+    right(["clang", *args], **more)
 
 
 def cases(library):
@@ -100,8 +113,7 @@ def cases(library):
 
 
 def wave(*args):
-    done = told([WAVE, *args])
-    assert done.returncode == 0, done.stdout[:500] + done.stderr[:500]
+    right([WAVE, *args])
 
 
 @functools.cache
@@ -192,12 +204,12 @@ def wrong(program, library, case):
     prints, says = SAYS.get(f"{library} {case}", ("", ""))
     try:
         done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, env={**os.environ, "TSAN_OPTIONS": "report_signal_unsafe=0"})
-    except subprocess.TimeoutExpired:
-        return "it did not end"
+    except subprocess.TimeoutExpired as e:
+        return account([program, case], "it did not end", e.stdout, e.stderr)
     said = re.sub(r"^\S*\.wave:\s?", "", done.stderr)
     out = "".join(sorted(done.stdout.splitlines(True))) if case == "lines" else done.stdout
     if (done.returncode, out, said) != (101 if says else 0, prints, says):
-        return f"{done.returncode} {done.stdout[:200]!r} {done.stderr[:1500]}"
+        return account([program, case], f"it ended with {done.returncode}", done.stdout, done.stderr)
 
 
 # ---- what is made, and what is seen of it
