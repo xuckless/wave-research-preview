@@ -29,3 +29,8 @@ test "the first argument decides" {
     swap(mut g, 0, 2)
     assert g.cells[0] == 3 and g.width == 3
 }
+
+test "a plain number is no `stats`, and waits for the other argument" {
+    let w: u64 = 9
+    assert min(1, w) == 1 and max(1, w) == w
+}

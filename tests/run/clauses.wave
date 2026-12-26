@@ -148,3 +148,17 @@ test "a shifted literal has the type of what it is used as" {
     let same: i64 = alone
     assert same == 512
 }
+
+fn either_of[t](a: move t, b: move t, first: bool) -> t needs {} { if first { a } else { b } }
+
+test "a plain number waits for what the other arguments are" {
+    let w: u64 = 9
+    let s: u8 = 3
+    let f: f32 = 0.5
+    let sign: u32 = 'z'
+    assert max(1, w) == w and max(w, 1) == w and min(1 << s, w) == 8 and min(-1.5, f) == -1.5 and max('a', sign) == 'z'
+    assert either_of(7, w, true) == 7 and either_of(3 + 4 * 2, s, true) == 11
+    assert unwrap_or(checked_add(250, s), 0) == 253 and unwrap_or(checked_mul(250, s), 1) == 1
+    let wide: u64 = max(1, 0xffff_ffff_ffff_ffff)
+    assert wide > w and max(1, 2) == 2
+}

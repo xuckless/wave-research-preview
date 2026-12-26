@@ -1528,8 +1528,7 @@ impl Cx<'_> {
         match &e.kind {
             ExprKind::Int(n) => self.int(*n, want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named("i64")), at),
             ExprKind::Char(c) => {
-                let natural = if *c < 128 { "u8" } else { "u32" };
-                self.int((*c).into(), want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named(natural)), at)
+                self.int((*c).into(), want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| plain(e).unwrap()), at)
             }
             ExprKind::Float(x) => self.float(*x, want.filter(|w| is_float(w)).cloned().unwrap_or_else(|| Ty::named("f64")), at),
             ExprKind::Bool(b) => ex(Ty::named("bool"), ExKind::Bool(*b)),
@@ -2550,6 +2549,9 @@ impl Cx<'_> {
             ExprKind::Array(_) => "array",
             _ => "option",
         }, Ty::Never));
+        // So does a plain number, unless the function here says which number it takes. 
+        let number = args.first().filter(|_| of.and_then(|s| s.params.first()).is_none_or(|p| !is_number(&p.2))).and_then(|a| plain(&a.value));
+        let waiting = waiting.or(number.clone());
         let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).filter(|_| waiting.is_none()).map(|a| {
             self.for_c = of.is_some_and(|s| gives_to_c(s, 0)) && named(&a.value);
             let own = of.and_then(|s| outline(&s.params.first()?.2.with(&fresh(s))));
@@ -2600,8 +2602,8 @@ impl Cx<'_> {
             _ => {}
         }
         // The type found what is in its namespace. One from here or from `core` is only meant if it takes such a thing.
-        if let Some(e) = first.as_ref().filter(|_| found.len() > 1) {
-            let (mut meant, other): (Vec<_>, Vec<_>) = found.into_iter().partition(|(sig, m)| !matches!(m, Make::Fn(home) if *home == here || home == "core") || self.takes(sig, &e.ty));
+        if let Some(ty) = first.as_ref().map(|e| &e.ty).or(number.as_ref()).filter(|_| found.len() > 1) {
+            let (mut meant, other): (Vec<_>, Vec<_>) = found.into_iter().partition(|(sig, m)| !matches!(m, Make::Fn(home) if *home == here || home == "core") || self.takes(sig, ty));
             if meant.is_empty() {
                 meant.extend(other.into_iter().next());
             }
@@ -3561,6 +3563,18 @@ fn loose(e: &Expr) -> bool {
         ExprKind::Binary(BinOp::Shl | BinOp::Shr, a, _) => loose(a),
         ExprKind::Binary(op, a, b) => !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or) && loose(a) && loose(b),
         _ => false,
+    }
+}
+
+/// What a number that is written out is where nothing asks for another.
+fn plain(e: &Expr) -> Option<Ty> {
+    match &e.kind {
+        ExprKind::Int(_) => Some(Ty::named("i64")),
+        ExprKind::Float(_) => Some(Ty::named("f64")),
+        ExprKind::Char(c) => Some(Ty::named(if *c < 128 { "u8" } else { "u32" })),
+        ExprKind::Unary(UnOp::Neg | UnOp::BitNot, e) => plain(e),
+        ExprKind::Binary(_, a, _) if loose(e) => plain(a),
+        _ => None,
     }
 }
 

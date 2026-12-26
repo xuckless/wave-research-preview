@@ -301,7 +301,7 @@ Eight things happen without being written. There are no others.
 3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
 4. `try` widens an error into a declared union that contains it.
 5. `"{x}"` calls `show` on `x`, which needs `alloc` and can do nothing else but trap. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces. For text full of braces there is raw text, `r#"…"#`.
-6. Integer literals and lists in brackets take the type their context requires. In `1 << n` that is what the result is used as, never the type of `n`, and `i64` where nothing asks for another.
+6. Integer literals and lists in brackets take the type their context requires. In `1 << n` that is what the result is used as, never the type of `n`, and `i64` where nothing asks for another. In a call it waits for the other arguments, wherever it stands: with `w: u64`, `max(1, w)` compares two `u64`.
 7. `box[t]` passes where `t` is read or mutated. What takes a `t` apart, `match` or `let`, looks into the box too, and `match move b` or `let pair(x, y) = move b` ends the box.
 8. `string` passes to C as `cstr`.
 

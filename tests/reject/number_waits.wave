@@ -1,0 +1,2 @@
+// E0106 the other argument makes it a `u64`, and there it has no place
+fn f(w: u64) -> u64 needs {} { max(-1, w) }
