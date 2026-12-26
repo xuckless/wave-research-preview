@@ -699,8 +699,12 @@ static inline int wave_character(const uint8_t *s, int64_t n) {
   return more + 1;
 }
 static bool wave_is_utf8(const uint8_t *s, int64_t n) {
-  int size;
-  for (int64_t i = 0; i < n; i += size) if (!(size = wave_character(s + i, n - i))) return false;
+  // Most text is ASCII, of which eight bytes are looked at together, and one is no call.
+  for (int64_t i = 0, size; i < n; i += size) {
+    uint64_t eight;
+    if (n - i >= 8 && (memcpy(&eight, s + i, 8), !(eight & 0x8080808080808080))) size = 8;
+    else if (!(size = s[i] < 0x80 ? 1 : wave_character(s + i, n - i))) return false;
+  }
   return true;
 }
 /// Copies the text at `s`, which only C vouches for. Reads no byte behind its end, and at most one more than `limit`.
