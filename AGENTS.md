@@ -64,6 +64,7 @@ cargo run -- edit FILE              # definition edits, as JSON on stdin
 cargo run -- context FILE DEF       # what to know before changing DEF, such as `calc.eval`; --budget TOKENS, or 4000
 cargo run -- facts FILE DEF         # how it may trap, checks left, stack, loops, and through whom it uses each effect
 cargo run -- build FILE [-o OUT]    # check, then compile; OUT ending in .c keeps the C
+cargo run -- ci                     # in a package: all that a build server looks at; changes no file of it
 cargo run -- build --lib FILE [-o NAME] # libNAME.a, the shared library and NAME.h, from every `pub extern fn`
 cargo run -- cache [clean]           # what is kept of earlier builds, or away with it
 python3 tools/parse.py SPEC.md examples/*.wave
