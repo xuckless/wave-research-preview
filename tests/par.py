@@ -39,13 +39,14 @@ DEEP = "a small stack"
 # As many threads as that, where the others have eight.
 CORES = {f"{n} at once": n for n in (1, 2, 3)}
 CHECKS = {**SANITIZERS, **{how: [*SANITIZERS["thread"], "-UWAVE_CORES", f"-DWAVE_CORES={n}"] for how, n in CORES.items()}, DEEP: [*SANITIZERS["address,undefined"], "-DWAVE_STACK=((size_t)128<<20)"], **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED", "-DWAVE_STACK=((size_t)32<<20)"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["run/pieces", "run/joined"], [*SANITIZERS, *CORES]), **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": [DEEP]}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["run/pieces", "run/joined", "run/sorted"], [*SANITIZERS, *CORES]), **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": [DEEP]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
     "run/par_for": ([], "0 256000\n10 17\n14984\nodd 201\n", ""),
     "run/pieces": ([], "20000: -2124686.6758065904\n2858: -2124686.6758065904\n20: -2124686.6758065876\n1: -2124686.675806582\n1: -2124686.675806582\ntrue A NAME THAT LIES ON THE HEAP, 999\n50 pieces\n2999 first\n699 first\n[]\n", ""),
     "run/joined": ([], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", ""),
+    "run/sorted": ([], "40003 texts, true\ntrue true\ntrue true\ntrue\n6999 first\n", ""),
     "tasks/par": ([], "1124750\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\none of 6\none of 6\none of 6\none of 6\none of 6\none of 6\n", ""),

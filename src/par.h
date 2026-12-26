@@ -162,6 +162,15 @@ static void wave_par(wave_items *l) {
 #endif
 }
 
+/// `parallel.sorters` for what is compared. The items of a test take turns, so there more of them gain nothing.
+static int64_t wave_sorters(void) {
+#ifdef WAVE_TESTS
+  return 1;
+#else
+  return wave_cores();
+#endif
+}
+
 /// `parallel.joined`: lists behind each other in one block, whose pages each thread asks for where it writes. Nothing in here
 /// traps, and nobody else sees the block before all of it is written.
 typedef struct {

@@ -973,6 +973,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/array_from_fn", &[], "0 a name that lies on the heap, 0\n1 a name that lies on the heap, 1\n4 a name that lies on the heap, 2\nasked for 0\nasked for 1\nasked for 2\nno 2\nasked for 0\nno 0\nasked for 0\nasked for 1\nasked for 2\nasked for 3\na name that lies on the heap, 3\n[2, 4, 8, 16, 32, 64] [0, 3, 6, 9] 0\n[none, some(1)]\n", 0),
     ("tests/run/append_moved", &[], "true\n0 a 0\n1 b 1\n2 d 0\n2\n", 0),
     ("tests/run/joined", &[], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", 0),
+    ("tests/run/sorted", &[], "40003 texts, true\ntrue true\ntrue true\ntrue\n6999 first\n", 0),
     ("tests/run/pieces", &[], "20000: -2124686.6758065904\n2858: -2124686.6758065904\n20: -2124686.6758065876\n1: -2124686.675806582\n1: -2124686.675806582\ntrue A NAME THAT LIES ON THE HEAP, 999\n50 pieces\n2999 first\n699 first\n[]\n", 0),
     ("tests/run/pieces", &["x"], "20000: -2124686.6758065904\n2858: -2124686.6758065904\n20: -2124686.6758065876\n1: -2124686.675806582\n1: -2124686.675806582\ntrue A NAME THAT LIES ON THE HEAP, 999\n50 pieces\n2999 first\n699 first\n[]\n", 101),
     ("tests/run/filled_elsewhere", &[], "2\n4\n8\n-1: 4 4 [7, 0] 8 item 7\n2: 0 1 1 5\n", 0),

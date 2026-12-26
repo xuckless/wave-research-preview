@@ -1,5 +1,6 @@
 // Work on a list that several cores share. What comes out is the same on any number of them. These stand apart from `lists`,
 // since a program with threads pays for them wherever it counts and allocates.
+import parallel
 
 // Hands `v` to `f` in pieces, several at a time on other cores, and gives what came of each, in the order of the pieces. So
 // the same comes out on any number of cores, also of a sum of fractions. The first piece that fails, in that order, counts.
@@ -21,9 +22,141 @@ pub fn each_piece[t: any, u](v: slice[t], size: i64, f: fn(slice[t]) -> u needs 
     out
 }
 
+// What `f` makes of each element, in their order. `size` is as for `each_piece`.
+pub fn map[t: any, u](v: slice[t], size: i64, f: fn(t) -> u needs { alloc }) -> vec[u] fails f needs { par, alloc }
+    requires size > 0
+{
+    parallel.joined(try each_piece(v, size, fn(p: slice[t]) {
+        var out = vec.new[u]()
+        for x in p { push(mut out, try f(x)) }
+        out
+    }))
+}
+
+// A copy of those that fit, in their order. `size` is as for `each_piece`, and `lists.keep` leaves them in their list.
+pub fn keep[t](v: slice[t], size: i64, fits: fn(t) -> bool needs { alloc }) -> vec[t] fails fits needs { par, alloc }
+    requires size > 0
+{
+    parallel.joined(try each_piece(v, size, fn(p: slice[t]) {
+        var out = vec.new[t]()
+        for x in p { if try fits(x) { push(mut out, copy x) } }
+        out
+    }))
+}
+
+// From how many elements on other threads are asked, and in how many parts they sort.
+const many: i64 = 16_000
+const parts: i64 = 8
+
+// The same as `sort(mut v)`, on several cores. For numbers, for few elements and on one core it is that, since it is faster then.
+pub fn sort[t: order](v: mut slice[t]) needs { par, alloc }
+    audit ensures all i in 1..len(v): not (v[i] < v[i - 1])
+{
+    if len(v) < many or parallel.sorters[t]() == 1 { slice.sort(mut v) } else { sort_in_parts(mut v, (len(v) + parts - 1) / parts) }
+}
+
+// Each part is sorted, and then neighbours are joined until there is one. So that no thread has a long join to itself, both
+// runs are cut where the parts of the result end, and what belongs into one part is brought there. `slice.sort` finds two
+// runs in it then, and joins those.
+fn sort_in_parts[t: order](v: mut slice[t], size: i64) needs { par, alloc }
+    requires size > 0
+{
+    sort_each(mut v, size)
+    var run = size
+    while run < len(v) {
+        run *= 2
+        // `v` is in blocks of `wide`, and each has the end of one run and the beginning of another. `firsts` tells how long the
+        // first is in each.
+        var wide = run
+        var firsts: vec[i64] = []
+        for i in 0..(len(v) - 1) / wide + 1 { push(mut firsts, min(wide / 2, len(v) - i * wide)) }
+        while wide > size {
+            wide /= 2
+            var next: vec[i64] = []
+            for i, first in firsts {
+                let block = v[2 * wide * i..min(2 * wide * (i + 1), len(v))]
+                let here = if len(block) > wide { from_first(block[0..first], block[first..len(block)], wide) } else { first }
+                push(mut next, here)
+                if len(block) > wide { push(mut next, first - here) }
+            }
+            par for i, mut block in chunks(mut v, 2 * wide) {
+                if len(block) > wide {
+                    let here = next[2 * i]
+                    turn(mut block[here..firsts[i] + wide - here], firsts[i] - here)
+                }
+            }
+            firsts = move next
+        }
+        sort_each(mut v, size)
+    }
+}
+
+fn sort_each[t: order](v: mut slice[t], size: i64) needs { par } {
+    par for mut part in chunks(mut v, size) { slice.sort(mut part) }
+}
+
+// How many of the first `n` of two runs together are from `a`.
+fn from_first[t: order](a: slice[t], b: slice[t], n: i64) -> i64 needs {}
+    requires 0 <= n and n <= len(a) + len(b)
+{
+    var low = max(0, n - len(b))
+    var high = min(n, len(a))
+    while low < high {
+        let half = (low + high) / 2
+        if b[n - 1 - half] < a[half] { high = half } else { low = half + 1 }
+    }
+    low
+}
+
+// Puts the first `k` behind the rest.
+fn turn[t: any](v: mut slice[t], k: i64) needs {}
+    requires 0 <= k and k <= len(v)
+{
+    var from = 0
+    var left = k
+    var right = len(v) - k
+    // The shorter one changes places with as many at the far end of the other, and those are where they belong.
+    while left > 0 and right > 0 {
+        let both = min(left, right)
+        let there = if left <= right { from } else { from + left - both }
+        for i in 0..both { swap(mut v, there + i, from + left + i) }
+        if left <= right {
+            from += both
+            right -= both
+        } else { left -= both }
+    }
+}
+
 test "each piece is there once, and the last one is shorter" {
     let v = [1, 2, 3, 4, 5, 6, 7]
     let sums = each_piece(v, 3, fn(p: slice[i64]) { sum(p) })
     assert sums == [6, 15, 7]
     assert len(each_piece(v[0..0], 3, fn(p: slice[i64]) { sum(p) })) == 0
+}
+
+test "a map and what is kept are in the order of the list" {
+    let v = [1, 2, 3, 4, 5, 6, 7]
+    for size in 1..9 {
+        assert map(v, size, fn(x: i64) { "{x}" }) == ["1", "2", "3", "4", "5", "6", "7"]
+        assert keep(v, size, fn(x: i64) { x % 3 == 1 }) == [1, 4, 7]
+    }
+    assert len(map(v[0..0], 3, fn(x: i64) { x })) == 0
+}
+
+test "in parts of any size it is the same sort" {
+    var state = 7
+    for n in 0..40 {
+        var v: vec[string] = []
+        for _ in 0..n {
+            state = state * 75 % 65537
+            push(mut v, "{state % (1 + n / 2)}")
+        }
+        var sorted = copy v
+        slice.sort(mut sorted)
+        for size in 1..12 {
+            var again = copy v
+            sort_in_parts(mut again, size)
+            assert again == sorted
+        }
+    }
 }

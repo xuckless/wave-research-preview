@@ -1,0 +1,53 @@
+// `parallel.sort`, `parallel.map` and `parallel.keep` give what one thread gives, with enough elements for all of them.
+import lists
+import parallel
+import term
+
+type bad = copy enum { bad(i64) }
+
+fn small(x: i64) -> string fails bad needs { alloc } {
+    if x % 7000 == 6999 { fail bad(x) }
+    "{x}"
+}
+
+pub fn main() needs { alloc, par, io.term } {
+    var x: u64 = 1
+    var numbers: vec[i64] = []
+    // Some come often, and the last part of the list is shorter than the others.
+    for _ in 0..40_003 {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        push(mut numbers, i64(x >> 44))
+    }
+    var names = parallel.map(numbers, 1000, fn(n: i64) { "a name that lies on the heap, {n % 30_000}" })
+    var same = copy names
+    parallel.sort(mut names)
+    sort(mut same)
+    term.print("{len(names)} texts, {names == same}")
+    // What is in order already, and what is in order the other way round.
+    parallel.sort(mut names)
+    let again = names == same
+    lists.reverse(mut names)
+    parallel.sort(mut names)
+    term.print("{again} {names == same}")
+
+    let even = parallel.keep(names, 1000, fn(s: string) { ends_with(s, "2") })
+    var kept = 0
+    for s in same {
+        if ends_with(s, "2") {
+            assert even[kept] == s
+            kept += 1
+        }
+    }
+    term.print("{kept == len(even)} {kept > 0}")
+
+    var sorted = copy numbers
+    parallel.sort(mut sorted)
+    sort(mut numbers)
+    term.print("{sorted == numbers}")
+
+    for i in 0..len(numbers) { numbers[i] = i }
+    match catch parallel.map(numbers, 100, small) {
+        ok(all_of) => term.print("{len(all_of)}"),
+        err(bad(n)) => term.print("{n} first"),
+    }
+}
