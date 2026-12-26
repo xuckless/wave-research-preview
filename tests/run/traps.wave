@@ -1,4 +1,6 @@
 // Every way a program can stop. `main` is told which one, and both ways to run it must say the same.
+import deque
+import heap
 import term
 
 type cell_id = id
@@ -126,6 +128,15 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     if name == "buf_pop_front" {
         var b = buf.new[string](n)
         _ = pop_front(mut b)
+    }
+    if name == "heap_pop" {
+        var h = heap.new[i64]()
+        return pop(mut h)
+    }
+    if name == "deque_pop" {
+        var d = deque.new[i64]()
+        push_back(mut d, n)
+        return deque.pop_front(mut d) + deque.pop_back(mut d)
     }
     if name == "buf_shift" {
         var b = buf.new[i64](n + 1)

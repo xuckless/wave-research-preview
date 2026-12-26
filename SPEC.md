@@ -1815,9 +1815,9 @@ pub fn main() needs { alloc, io.term } {
     var jobs = heap.new[job]()
     push(mut jobs, job(due: 20, name: "wash"))
     push(mut jobs, job(due: 10, name: "cook"))
-    match pop(mut jobs) {
-        some(next) => { term.print(next.name) },     // cook
-        none => { },
+    while len(jobs) > 0 {
+        let next = pop(mut jobs)
+        term.print(next.name)     // cook, then wash
     }
 }
 ```
@@ -1825,6 +1825,7 @@ pub fn main() needs { alloc, io.term } {
 - A program that imports one has it among its files, so it is checked, compiled where it is used and cached like the rest. Whoever imports none pays nothing.
 - `wave explain heap` shows its public types and signatures with their contracts and what is written above them. `context` and `facts` answer about `heap.pop` as about any function, and a trap inside names `std/heap.wave` and the line.
 - Its examples and tests are run by whoever changes the library. It is not changed from a program, and no fix offers that.
+- Whatever gives one of its elements away traps when it is empty, as the `pop` of a `vec` does, so one asks for its `len` before.
 - What it promises about each call is an `audit` clause where a check would cost a good part of the call.
 
 | Module | What | Cost of a step |

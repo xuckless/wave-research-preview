@@ -19,10 +19,7 @@ pub fn main(args: vec[string]) needs { alloc, io.term, io.clock } {
     for i in 0..20000000 {
         x = x *% 6364136223846793005 +% 1442695040888963407
         push(mut h, make(x))
-        match pop(mut h) {
-            some(y) => { sum = (sum *% 31) +% y.due },
-            none => { },
-        }
+        sum = (sum *% 31) +% pop(mut h).due
     }
     let took = i64((clock.now() - start) / 1000)
     term.print("{sum} {len(h)} {took} us")
