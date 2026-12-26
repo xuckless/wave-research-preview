@@ -2401,10 +2401,7 @@ fn an_argument_that_is_no_text_ends_the_program() {
     use std::os::unix::ffi::OsStrExt;
     let path = wave("examples/words");
     let raw = std::ffi::OsStr::from_bytes(b"a\xff");
-    // Without Clang's checks, since such a program ends before it frees the arguments it has read.
-    let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join("raw-argument");
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&built));
-    assert!(ok, "{text}");
+    let built = build(&path, "raw", &[]).unwrap();
     let ways = [(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path).arg(raw).output(), 3), (Command::new(built).arg(raw).output(), 1)];
     for (out, place) in ways {
         let out = out.unwrap();
