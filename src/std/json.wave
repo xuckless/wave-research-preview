@@ -31,6 +31,8 @@
 import binary
 import bits
 import bytes
+import numbers
+import text
 import utf8
 
 // A value that a program makes. Its members are written in the order in which they stand.
@@ -556,13 +558,32 @@ fn way_there(r: reader) -> string needs { alloc } {
 fn add_name(way: mut string, name: str) needs { alloc } {
     var is_plain = len(name) > 0
     for c in bytes(name) { if c <= ' ' or c == '.' or c == '[' or c == ']' or c == '"' or c == '\\' { is_plain = false } }
-    if not is_plain {
-        append(mut way, "[\"{name}\"]")
+    let seen = with_seen(name)
+    if not is_plain or seen != name {
+        append(mut way, "[\"{seen}\"]")
     } else {
         if len(way) > 0 { append(mut way, ".") }
         append(mut way, name)
     }
 }
+
+// With an escape for each character that nobody sees or that moves a terminal, since errors go there and into logs.
+fn with_seen(name: str) -> string needs { alloc } {
+    var out = ""
+    for c in utf8.chars(name) {
+        if not text.is_unseen(c) {
+            append(mut out, unwrap_or(string.from_code(c), ""))
+        } else if c < 0x10000 {
+            put_code(mut out, c)
+        } else {
+            put_code(mut out, 0xd800 + ((c - 0x10000) >> 10))
+            put_code(mut out, 0xdc00 + (c & 0x3ff))
+        }
+    }
+    out
+}
+
+fn put_code(out: mut string, code: u32) needs { alloc } { append(mut out, "\\u{text.pad_start(numbers.in_base(u64(code), 16), 4, "0")}") }
 
 impl show for json_err {
     fn show(x: json_err, out: mut string) needs { alloc } {
@@ -1807,6 +1828,8 @@ test "what is wrong is told by its place, however the text is cut" {
     let rows: vec[array[string, 2]] = [
         ["[\"日é\", x", "line 1, column 8, at [1]: expected a value"], ["[\"日é\",\n\n \"é\", x", "line 3, column 7, at [2]: expected a value"],
         ["[1,\n\"é\", \"日\\né\\ü\"]", "line 2, column 11, at [2]: there is no such escape"], ["[\n", "line 2, column 1, at [0]: expected a value, and the text ends here"],
+        // A name moves no terminal, and stands there as `at` reads it.
+        ["\{\"a\u{9b}2J\u{7f}\": \{\"\u{e0041}\": x", "line 1, column 17, at [\"a\\u009b2J\\u007f\"][\"\\udb40\\udc41\"]: expected a value"],
     ]
     for row in rows { for size in [1, 2, 7, 100] { assert wrong_in_parts(row[0], size) == row[1] } }
 }
