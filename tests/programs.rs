@@ -1555,7 +1555,7 @@ fn a_shipped_program_takes_no_seed_for_its_secrets() {
 /// such frames touch all of it.
 #[test]
 fn a_full_stack_names_a_function() {
-    for (name, line) in [("large_frames", 6), ("par_large_frames", 5)] {
+    for (name, line, prints) in [("large_frames", 8, "so far\n"), ("par_large_frames", 5, "")] {
         let (path, out) = (wave(&format!("tests/run/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
         let c = out.with_extension("c");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
@@ -1566,7 +1566,7 @@ fn a_full_stack_names_a_function() {
         let ran = Command::new(&out).output().unwrap();
         let place = if cfg!(target_os = "macos") { (format!(":{line}:4"), ", in `deep`") } else { (String::new(), "") };
         let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
-        assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), want));
+        assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), prints, want));
     }
 }
 

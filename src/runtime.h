@@ -1790,6 +1790,8 @@ static void wave_fault(int which, siginfo_t *info, void *context) {
               : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
     (void)!write(2, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
 #ifdef WAVE_PROC
+    // Another thread may be printing, and not go on.
+    if (!ftrylockfile(stdout)) fflush(stdout);
     wave_children_end();
 #endif
     _Exit(TRAPPED);
