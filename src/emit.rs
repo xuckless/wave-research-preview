@@ -484,18 +484,25 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
     let away = p.away && cx.io;
     let parts = |more: &[&'static str]| [if p.par || away { &["WAVE_PAR"][..] } else { &[] }, if away { &["WAVE_AWAY"] } else { &[] }, if p.par || away || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if p.stays { &["WAVE_STAYS"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, more].concat();
-    let runtime = match (p.tasks, cx.io) {
-        (false, _) => fitted(&base, &parts(&[])),
-        (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
-        (true, false) => fitted(&[&base, TASKS].concat(), &parts(&[])),
-        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
+    // What the tasks of the program do besides taking turns.
+    let outside: &[&str] = match (p.tasks, cx.io) {
+        (true, true) => &["WAVE_NET", "WAVE_IO", with_proc],
+        (true, false) if p.io => &["WAVE_NET", with_proc],
+        _ => &[],
     };
-    let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
-    let isolates = if p.isolates { fitted(&[ISOLATE, if p.stays { STAY } else { "" }, if away { AWAY } else { "" }].concat(), &parts(&[])) } else { String::new() };
+    let parts = parts(outside);
+    let runtime = match (p.tasks, cx.io) {
+        (false, _) => fitted(&base, &parts),
+        (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts),
+        (true, false) => fitted(&[&base, TASKS].concat(), &parts),
+        (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts), if cx.across { ACROSS } else { "" }].concat(),
+    };
+    let hooks = if p.called_back { fitted(HOOK, &parts) } else { String::new() };
+    let isolates = if p.isolates { fitted(&[ISOLATE, if p.stays { STAY } else { "" }, if away { AWAY } else { "" }].concat(), &parts) } else { String::new() };
     let calls_c = [(cx.calls_c, "#define WAVE_CALLS_C\n"), (walks, "#define WAVE_WALKS\n")].iter().filter(|d| d.0).map(|d| d.1).collect::<String>();
     let runtime = [defines.as_str(), &calls_c, &runtime, &isolates, &hooks, if walks { MARKS } else { "" }, &sizes()].join("\n");
     // Only the first piece tells of a crash. All of them have marks.
-    let main = fitted(CRASH, &parts(&[])) + "\n" + &main;
+    let main = fitted(CRASH, &parts) + "\n" + &main;
     let all = pieces::Parts::new(&cx.items, &cx.made, &cx.places);
     let pieces = if matches!(root, Root::Main | Root::Tests) { all.pieces(w, cut, &runtime, &start, &main) } else { vec![] };
     Ok(Emitted { c: all.whole(w, &runtime, &main), pieces, copies: cx.copies, driver: cx.io, called_back: p.called_back })
