@@ -1955,6 +1955,20 @@ fn sockets_end_in_every_way() {
     assert!(ok, "{text}");
 }
 
+/// What a program came to, or nothing if a minute was not enough. Then it is ended.
+fn in_a_minute(command: &mut Command) -> Option<std::process::Output> {
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let pid = child.id().to_string();
+    let (says, hears) = std::sync::mpsc::channel();
+    let waits = std::thread::spawn(move || says.send(child.wait_with_output().unwrap()));
+    let out = hears.recv_timeout(std::time::Duration::from_secs(60)).ok();
+    if out.is_none() {
+        output(Command::new("kill").args(["-9", &pid]));
+    }
+    waits.join().unwrap().ok();
+    out
+}
+
 /// What `tests/net/PROGRAM.wave` says when it stops, by its argument, with a seed or on the real clock. Interpreted and
 /// compiled it is the same.
 const NET_STOPS: &[(&str, &str, Option<&str>, &str)] = &[
@@ -1992,7 +2006,8 @@ fn what_stops_a_program_with_sockets_is_told() {
             (None, Some(seed)) => command.args(["run", "--seed", seed]).arg(&program),
             (None, None) => command.arg("run").arg(&program),
         };
-        let out = command.arg(arg).output().unwrap();
+        // The system may drop a connection to this machine before anybody accepts it, and then nobody comes.
+        let Some(out) = in_a_minute(command.arg(arg)) else { return Some(format!("{name} {arg}, seed {seed:?}, compiled {compiled:?}: still there after a minute")) };
         (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name} {arg}, compiled {compiled:?}: {}", why(&out)))
     });
 }
