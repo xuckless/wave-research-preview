@@ -2748,6 +2748,10 @@ impl Cx<'_> {
             }
         }
         solved.extend(learned);
+        // A method is that of what is in the `box`, as with any function of it.
+        if let (Make::Method(_), Some(own)) = (&make, solved.get_mut("$self")) {
+            *own = peel(own).clone();
+        }
         for (name, ty) in asked {
             // It comes from the name of a type that was refused already.
             if ty.holds_never() && self.diags.iter().any(Diag::refuses) {

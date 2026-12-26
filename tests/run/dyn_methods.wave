@@ -107,3 +107,20 @@ test "a type parameter fails as the interface allows" {
     var out = vec.new[string]()
     assert catch stepped(mut p, mut out) == err(stuck)
 }
+
+fn twice[p: part](b: mut box[p]) -> i64 needs { alloc } {
+    with mut n = place(mut b) { n += 1 }
+    value(b) * 2
+}
+
+test "a method is found through a `box` around a `dyn` and around a type parameter" {
+    var hidden = box dyn[part](4)
+    with mut n = place(mut hidden) { n += 1 }
+    assert value(hidden) == 5
+    assert twice(mut hidden) == 12
+    var plain = box 7
+    assert twice(mut plain) == 16
+    var list: vec[box[dyn[part]]] = [move hidden, box dyn[part](1)]
+    for mut p in list { with mut n = place(mut p) { n += 10 } }
+    assert value(list[0]) + value(list[1]) == 27
+}
