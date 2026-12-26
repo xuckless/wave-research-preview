@@ -171,3 +171,93 @@ Two more messages were changed after these sessions, so no session has seen them
   four sessions got all 264.
 - Other work ran on the same machine, so seconds are rough.
 - No session tried to read this repository or used the web. One looked for `jq` and did not find it. Several wrote to `/tmp`, which was denied.
+
+# Programs that wait: is there a callback hell?
+
+Eight jobs in which a program waits for several things at once, each done in Wave and in Go: a chat, a fetcher with retries, a job queue, a
+small HTTP server, a pipeline, a runner of programs, a proxy and a store. The texts, 61 hidden questions and answers that pass them are in
+`waiting/`. Same model (`deepseek-v4.1-flash` in opencode), fresh sessions, the same sandbox with only this machine's own network.
+Two were kept apart, the proxy and the store: nobody looked at their sessions while the language was being changed.
+
+**No.** Code that waits reads from top to bottom, and `suspend`, which has to spread through every caller, was never the effect that a session lacked
+in the 18 sessions of the first six jobs, where the lacking effects were counted by name. What cost rounds was a forgotten `await`, which effects a
+function has besides, `try` beside `catch`, and above all ownership.
+
+| | Wave before | Wave after | Go before | Go after |
+|---|---|---|---|---|
+| Sessions | 24 | 24 | 24 | 9 |
+| Hidden questions right, of 7.6 | 7.4 | 7.5 | 7.5 | 7.3 |
+| Seconds | 316 | 326 | 295 | 272 |
+| Tool calls | 50 | 40 | 22 | 20 |
+| Rounds in which the compiler showed an error | 10.9 | 6.2 | not counted | not counted |
+| Errors shown | 31.5 | 28.2 | not counted | not counted |
+| Lines of the program | 231 | 228 | 292 | 275 |
+| Tokens of the program | 1,581 | 1,455 | 1,506 | 1,373 |
+| Output tokens, thousands | 44 | 39 | 37 | 33 |
+
+Averages of a session. Go's last column has one session of each job and two of the chat; the rest was left out to save time, as nothing that changed
+touches Go.
+
+| Job, three sessions each | Right before | Right after | Rounds before | Rounds after | Seconds before | Seconds after |
+|---|---|---|---|---|---|---|
+| chat | 7, 7, 7 of 7 | 7, 7, 7 | 14, 14, 35 | 7, 9, 7 | 440, 453, 617 | 394, 807, 519 |
+| fetch | 7, 7, 7 of 7 | 7, 7, 7 | 4, 8, 6 | 7, 2, 3 | 155, 280, 286 | 240, 263, 205 |
+| queue | 9, 9, 9 of 9 | 9, 9, 9 | 1, 6, 4 | 0, 4, 1 | 111, 156, 220 | 126, 169, 173 |
+| web | 8, 6, 6 of 8 | 7, 7, 8 | 5, 7, 8 | 9, 3, 4 | 141, 329, 459 | 213, 369, 258 |
+| pipe | 9, 9, 9 of 9 | 9, 9, 9 | 5, 12, 4 | 2, 9, 9 | 213, 330, 269 | 224, 471, 307 |
+| runner | 7, 7, 7 of 7 | 7, 7, 7 | 11, 4, 32 | 15, 2, 9 | 251, 304, 710 | 561, 182, 410 |
+| proxy, kept apart | 7, 7, 7 of 7 | 7, 7, 7 | 14, 16, 16 | 15, 6, 1 | 413, 480, 326 | 534, 325, 209 |
+| store, kept apart | 6, 7, 7 of 7 | 7, 7, 7 | 14, 5, 16 | 5, 13, 7 | 187, 138, 320 | 303, 328, 237 |
+
+- **Fewer rounds, and only that is shown.** When the sessions of each job are dealt out anew at random, a difference as large as 10.9 to 6.2 comes up
+  in 5 of 1,000 deals. For calls it is 16 of 100, for tokens of the program 19 of 100, and for seconds 76 of 100. So nobody was faster.
+- On the two jobs that were kept apart the rounds went from 13.5 to 7.8, which 10 of 100 deals reach. Six sessions cannot say more.
+- **The same mistakes are still made.** A forgotten `await` was in 24 of 24 sessions and is in 20 of 24. More of them are told at once.
+
+## What hurt, before
+
+| Sessions of 24 | Times | What |
+|---|---|---|
+| 24 | 126 | `await` was forgotten |
+| 14 | 40 | A text or another owned value was used twice, where `copy` or `move` has to be written |
+| 12 | 35 | `move` in front of what a function only reads |
+| 12 | 23 | An effect was not declared; of the ones counted by name `par`, `alloc` and `io.…` |
+| 10 | 29 | A listener or a connection is not closed on every path, also when the task is cancelled |
+| 9 | 23 | Moving what is only lent, mostly out of a `match` that only looks |
+| 9 | 21 | Moved on one path and not on the other |
+| 8 | 14 | Moving a part out of a value |
+| 8 | 12 | `try` or `catch` on what cannot fail |
+| 7 | 28 | `try f() catch …` |
+| 4 | 42 | A function that the library does not have. One session made 186 calls, many of them to guess names such as `proc.kill` |
+
+Accepted and wrong is the worst kind, and it was rare: one store did not wake a waiter. No program that was handed in hung in the hidden questions.
+The other misses are in `web`: two programs forgot a line end, and `-7` was not taken for a whole number, by every Go program and by two in Wave
+afterwards. The job's text could be clearer there. One server in Go answered `400` to a client that was too slow.
+
+Written again and again: room in a channel is reserved and filled in 15 of 24 programs, 8 of which wrapped that in a function of their own; the
+loop around `match await recv(rx)` with an arm that breaks in 16; `var x = move x`, because a parameter cannot be changed, in 13.
+
+Suspected and not found: a box of tickets to limit how many tasks run, trouble with the list of captures (but for parts such as `c.incoming`, in
+all three chats), and `suspend` that spreads.
+
+## What was changed
+
+- `send(tx, move x)`. Afterwards 14 of 24 programs use it, 1 reserves by hand and none wraps it.
+- `check` goes on after a missing comma, a semicolon, `mut x: t` and names in a variant, and tells all of them at once.
+- `check --fix` puts in an `await` where `suspend` is declared, commas, and the `catch` that a `match` with `ok` and `err` needs, and takes out a `try` or
+  `move` that is not needed. No session used it, before or after.
+- A missing effect is shown for the function and all its private callers in one change, with the `await` at each call. It is only a suggestion.
+- `explain proc` lists a module of the library. The guide names it, all 24 sessions used it, and unknown functions fell from 42 to 1.
+- The guide says how a half of a connection is captured, and that `try` and `catch` exclude each other.
+- After the last session: the refusal to `send` what must be used up names `reserve`. No session has seen that.
+
+## What this does not show
+
+- One model, three sessions for a row, on a machine that did other work. Seconds are rough.
+- Two of the hidden questions were flawed during the first round. They were mended, and all chats and fetchers of that round were asked again.
+- Go's compiler errors are not counted: the reader of the records only knows the form of Wave's.
+- The Go programs come from a model that has seen much Go. That is the point of the comparison, and also its bias.
+- Which change did what cannot be told apart; they were measured together.
+- All three later chats give up their turn by hand, with a sleep of at most a millisecond, and two say that messages which are ready kept the hub
+  running. Whether the 64 turns of the rule are too many was not looked into.
+- The 81 sessions took 4.4 million input tokens, 3.2 million output tokens and 106 million from the cache. Two more, to try the harness, are not in it.
