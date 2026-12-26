@@ -10,6 +10,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 unsafe extern "C" {
     fn openat(dir: c_int, name: *const c_char, flags: c_int, ...) -> c_int;
@@ -62,18 +63,19 @@ pub fn path(path: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(bytes(path).ok_or(ErrorKind::InvalidInput)?)))
 }
 
-/// Opens without waiting for a pipe's writer. On Linux another program may hold a lease on a file, as Samba does. Then only an
-/// `open` that waits gets the file, once it is given back.
-fn patiently(flags: c_int, open: impl Fn(c_int) -> Result<File>) -> Result<File> {
-    match open(flags) {
-        Err(e) if e.kind() == ErrorKind::WouldBlock => open(flags & !SYSTEM.nonblock),
-        done => done,
+/// Opens without waiting for a pipe's writer, but until a lease on a file is given back, as `file_at` in `runtime.h` does.
+fn patiently(open: impl Fn() -> Result<File>) -> Result<File> {
+    loop {
+        match open() {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+            done => return done,
+        }
     }
 }
 
 /// The file at `path`. A pipe is waited for only when it is open, as `file_until_ready` in `runtime.h` does and says why.
 pub fn open_whole(path: PathBuf) -> Result<File> {
-    let file = patiently(SYSTEM.nonblock, |flags| OpenOptions::new().read(true).custom_flags(flags).open(&path))?;
+    let file = patiently(|| OpenOptions::new().read(true).custom_flags(SYSTEM.nonblock).open(&path))?;
     if !file.metadata()?.is_file() {
         let mut one = Polled { fd: file.as_raw_fd(), events: POLLIN, revents: 0 };
         // SAFETY: the descriptor is open, and `poll` gets the one row that is named.
@@ -95,7 +97,7 @@ pub fn open(root: &Path, name: &[u8]) -> Result<File> {
     let mut parts = name.split(|b| *b == b'/').peekable();
     while let Some(part) = parts.next() {
         let directory = if parts.peek().is_some() { SYSTEM.directory } else { 0 };
-        at = patiently(flags | SYSTEM.nofollow | directory, |flags| inside(&at, part, flags))?;
+        at = patiently(|| inside(&at, part, flags | SYSTEM.nofollow | directory))?;
     }
     if !at.metadata()?.is_file() {
         return Err(ErrorKind::PermissionDenied.into());

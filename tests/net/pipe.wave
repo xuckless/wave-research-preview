@@ -17,10 +17,10 @@ fn runs(command: move proc.command) needs { suspend, io, alloc } {
 }
 
 // The writer writes and goes at once, but only when the pipe is open here. While `open` still waits, macOS may lose its end.
-// `lsof` names the program as well, so the pipe is not called like it.
+// Linux says in /proc what is open. `lsof` names the program as well, so the pipe is not called like it.
 const writer: str = r#"
 for _ in 1 2 3 4 5 6 7 8 9; do
-    if lsof -p $PPID | grep -q "/fifo$"; then echo late > fifo; exit; fi
+    if (ls -l /proc/$PPID/fd 2> /dev/null || lsof -p $PPID) | grep -q "/fifo$"; then echo late > fifo; exit; fi
     sleep 0.1
 done
 echo nobody has it open > fifo

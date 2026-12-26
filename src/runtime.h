@@ -1602,12 +1602,14 @@ static int file_begin(int fd, int code, wave_source *out, wave_pace pace) {
   if (code && code != WOULD_WAIT) file_stop(out), string_drop(&out->next);
   return code;
 }
-/// Below the open folder `at`. A signal may end the wait for a pipe's other end, or for a disk far away.
+/// Below the open folder `at`. A signal may end the wait for a disk far away. Another program may hold a lease on a file, as
+/// Samba does. Then Linux asks for it back, 45 s at most, and says EAGAIN to O_NONBLOCK until it has it. An `open` that waits
+/// would do so for ever if somebody put a pipe there meanwhile.
 static int file_at(int at, const uint8_t *name, int flags, wave_pace pace) {
   int fd;
   if (pace == AT_ONCE) return open_at_once(at, name, flags);
   do fd = openat(at, (const char *)name, flags, 0666);
-  while (fd < 0 && errno == EINTR);
+  while (fd < 0 && (errno == EINTR || (errno == EAGAIN && !usleep(1000))));
   return fd;
 }
 static int file_open(str path, wave_source *out, wave_pace pace) {

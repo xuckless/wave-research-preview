@@ -187,7 +187,7 @@ class Server:
             if files:
                 resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
         self.errors = tempfile.TemporaryFile()
-        self.p = subprocess.Popen([*command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, preexec_fn=limit, cwd=cwd, env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1", "MallocScribble": "1"})
+        self.p = subprocess.Popen([*command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, preexec_fn=limit, cwd=cwd, start_new_session=True, env={**os.environ, "TSAN_OPTIONS": "halt_on_error=1", "MallocScribble": "1"})
         self.lines, self.more = [], threading.Condition()
         self.exhausted = threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
@@ -233,9 +233,12 @@ class Server:
         assert self.p.returncode == 0 and why == "code 0, ", why
 
     def stop(self):
-        if self.p.poll() is None:
-            self.p.kill()
-            self.p.wait()
+        # Also what it has started, which may wait for it.
+        try:
+            os.killpg(self.p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        self.p.wait()
         self.errors.close()
 
 
@@ -317,6 +320,29 @@ def alone(command, name):
         shutil.rmtree(folder)
 
 
+def leased(command):
+    """A file server that has a lease on a file gives it back a little after it is asked. Until then `open` waits."""
+    import fcntl
+    folder, asked = tempfile.mkdtemp(dir=os.environ.get("TMPDIR")), threading.Event()
+    before = signal.signal(signal.SIGIO, lambda *_: asked.set())
+    try:
+        with open(os.path.join(folder, "leased"), "w+") as f:
+            f.write("x" * 1000)
+            f.flush()
+            for how in ["by path", "below"]:
+                asked.clear()
+                fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=folder) as p:
+                    there = asked.wait(PATIENCE)
+                    time.sleep(0.1)
+                    fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                    said = p.communicate(timeout=PATIENCE)[0]
+                assert there and (p.returncode, said) == (0, "ok(1000)\n"), f"{how}: code {p.returncode}, {said[:1500]}"
+    finally:
+        signal.signal(signal.SIGIO, before)
+        shutil.rmtree(folder)
+
+
 def leaves_nobody(command):
     """A trap ends all children first."""
     for how in STOPS:
@@ -362,7 +388,7 @@ def in_memory(command, name):
 def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
-    every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n])]
+    every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
     for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise")))]:
         if not only or name in only:
             try:
@@ -375,7 +401,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased")
 
 
 def program(name):
@@ -472,9 +498,10 @@ MISTAKES = [
     ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", COLD, ["parts"]),
     *([
         ("a file that was opened at once stays open when it is called off", "    file_close(&f->file);\n", "    string_drop(&f->file.next);\n", COLD, ["parts"]),
+        ("a file with a lease is refused", " || (errno == EAGAIN && !usleep(1000))", "", "address,undefined", ["leased"]),
     ] if sys.platform == "linux" else []),
     ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["pipe"]),
-    ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC | (pace == AT_ONCE ? O_NONBLOCK : 0), pace)", COLD, ["pipe"]),
+    ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC, pace)", COLD, ["pipe"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),
