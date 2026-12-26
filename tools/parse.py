@@ -104,7 +104,7 @@ def lex(src, base=1):
 class Parser:
     def __init__(self, src, line=1): self.t, self.i = lex(src, line), 0
     @property
-    def cur(self): return self.t[self.i]
+    def cur(self): return self.t[min(self.i, len(self.t) - 1)]  # the end stays, also for who took it
     def at(self, *ss): return self.cur[1] in ss and self.cur[0] in ("op", "kw")
     def err(self, want): raise SyntaxErr(f"line {self.cur[2]}: expected {want}, found {self.cur[1]!r}")
     def adv(self): self.i += 1; return self.t[self.i - 1]
