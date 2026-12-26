@@ -563,42 +563,40 @@ static void wave_child_end(task *t, wave_child *c) {
 
 /// The variants of `wish` in `std.wave`, in order.
 enum { WISH_STOP, WISH_KEY, WISH_HUNG_UP, WISHES };
-/// Tasks of the first thread, as SPEC.md has it. The others of an `await par for` look as well, and for them nobody waits.
-static _Thread_local wave_queue wave_wishers;
 
 /// All who wait get the same. `fd` says which it is.
-static void wave_wish_give(int wish) {
-  for (wave_wait *w; (w = wave_wishers.first);) {
+static void wave_wish_give(wave_tasks *x, int wish) {
+  for (wave_wait *w; (w = x->wishers.first);) {
 #ifndef WAVE_TESTS
-    w->who->x->io.out--;
+    x->io.out--;
 #endif
     ((wave_net *)w)->fd = wish;
-    wave_serve(&wave_wishers, HAPPENED);
+    wave_serve(&x->wishers, HAPPENED);
   }
 }
 
 #ifdef WAVE_TESTS
 /// What a test has made up. A timer stands for each signal.
-static struct wave_wish_made { struct wave_wish_made *next; wave_timer timer; int wish; wave_at at; } *wave_wishes_made;
+static struct wave_wish_made { struct wave_wish_made *next; wave_timer timer; wave_tasks *x; int wish; wave_at at; } *wave_wishes_made;
 static bool wave_wish_asked, wave_wish_kept;
 static void wave_pretend_asked(task *t, int64_t after, int wish, wave_at at) {
   struct wave_wish_made *m = wave_alloc(1, sizeof *m);
-  *m = (struct wave_wish_made){.next = wave_wishes_made, .wish = wish, .at = at};
+  *m = (struct wave_wish_made){.next = wave_wishes_made, .x = t->x, .wish = wish, .at = at};
   wave_wishes_made = m;
   wave_timer_set(t->x, &m->timer, WISH, wave_later(t->x, after));
 }
 static void wave_wish_due(wave_timer *t) {
   const struct wave_wish_made *m = (struct wave_wish_made *)((char *)t - offsetof(struct wave_wish_made, timer));
-  if (wave_wishers.first) return wave_wish_give(m->wish);
+  if (m->x->wishers.first) return wave_wish_give(m->x, m->wish);
   if (m->wish != WISH_HUNG_UP || !wave_wish_asked) wave_trap(m->at, "the program is asked to end while no task waits for that, which ends it at once");
   wave_wish_kept = true;
 }
 static void wave_forget_wishes(void) {
   for (struct wave_wish_made *m = wave_wishes_made, *next; m; m = next) next = m->next, wave_free(m, 1, sizeof *m);
 }
-static void wave_wish_begin(void) {
+static void wave_wish_begin(wave_wait *w) {
   wave_wish_asked = true;
-  if (wave_wish_kept) wave_wish_kept = false, wave_wish_give(WISH_HUNG_UP);
+  if (wave_wish_kept) wave_wish_kept = false, wave_wish_give(w->who->x, WISH_HUNG_UP);
 }
 static void wave_wish_end(wave_tasks *x) { (void)x; }
 #else
@@ -638,19 +636,19 @@ static void wave_wish_let_be(int count) {
     wave_wish_signals[i].ours = false;
   }
 }
-/// Hands out what came, if somebody waits. Otherwise a HUP stays noted, and of the others none can come.
-static void wave_wishes_settle(void) {
-  if (!wave_wishers.first) return;
+/// Hands out what came, if somebody waits. Otherwise a HUP stays noted, and of the others none can come. Every thread with
+/// tasks comes here, and only the first one has tasks that wait. The rest of this is its own.
+static void wave_wishes_settle(wave_tasks *x) {
+  if (!x->wishers.first) return;
   if (atomic_load(&wave_asked_by)) {
     // The next one ends the program, also while what it asked for is on its way.
     wave_wish_let_be(WISH_HUNG_UP);
-    return wave_wish_give(atomic_exchange(&wave_asked_by, 0) == SIGTERM ? WISH_STOP : WISH_KEY);
+    return wave_wish_give(x, atomic_exchange(&wave_asked_by, 0) == SIGTERM ? WISH_STOP : WISH_KEY);
   }
   if (atomic_exchange(&wave_hung_up, false)) {
     wave_wish_let_be(WISH_HUNG_UP);
-    return wave_wish_give(WISH_HUNG_UP);
+    return wave_wish_give(x, WISH_HUNG_UP);
   }
-  wave_tasks *x = wave_wishers.first->who->x;
   if (x->clock == VIRTUAL || wave_ear.state == DRIVER_READS) return;
   wave_ear.state = DRIVER_READS;
   wave_ear.net = (wave_net){.w = {.kind = IN_ASKED, .state = WAITING, .who = &x->main}, .fd = -1, .op = {.fd = wave_ear.ends[0]}};
@@ -662,8 +660,7 @@ static void wave_wish_heard(int result) {
   while (read(wave_ear.ends[0], all, sizeof all) > 0) {}
   wave_ear.state = NOBODY_READS;
 }
-static void wave_wish_begin(void) {
-  const wave_wait *w = wave_wishers.first;
+static void wave_wish_begin(const wave_wait *w) {
   if (wave_ear.state == NO_PIPE) {
     if (pipe(wave_ear.ends)) wave_trap(w->at, "the system has no room for the pipe that a signal needs: %s", strerror(errno));
     for (int i = 0; i < 2; i++) fcntl(wave_ear.ends[i], F_SETFL, O_NONBLOCK), fcntl(wave_ear.ends[i], F_SETFD, FD_CLOEXEC);
@@ -671,11 +668,11 @@ static void wave_wish_begin(void) {
   }
   w->who->x->io.out++;
   wave_wish_hear();
-  wave_wishes_settle();
+  wave_wishes_settle(w->who->x);
 }
 static void wave_wish_end(wave_tasks *x) {
   x->io.out--;
-  if (wave_wishers.first) return;
+  if (x->wishers.first) return;
   wave_wish_let_be(WISH_HUNG_UP);
   // One that came just now does what it would have done. Nobody else would hear of it.
   int by = atomic_exchange(&wave_asked_by, 0);
@@ -694,8 +691,8 @@ static step wave_wish_wait(task *t, wave_net *n, wave_at at) {
   *n = (wave_net){.fd = -1, .read = string_empty};
   if (!wave_begins(t, &n->w, IN_ASKED, at)) return GONE;
   wave_pause(&n->w);
-  wave_enqueue(&wave_wishers, &n->w);
-  wave_wish_begin();
+  wave_enqueue(&t->x->wishers, &n->w);
+  wave_wish_begin(&n->w);
   return PAUSED;
 }
 /// The task was cancelled.
