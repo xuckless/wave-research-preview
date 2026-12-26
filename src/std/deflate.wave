@@ -795,8 +795,12 @@ const TRIES: i64 = 32
 const GOOD: i64 = 32
 const ENOUGH: i64 = 64
 
+// Where nothing came before for so many bytes, a match is looked for at each eighth place only, until there is one. Most
+// such data cannot be packed at all, as pictures and what is packed already.
+const QUIET: i64 = 512
+
 const NOWHERE: i32 = -1
-const FOURS: i64 = 32768
+const FOURS: i64 = 65536
 const THREES: i64 = 8192
 // Three bytes from further away take more bits than by themselves.
 const NEAR: i64 = 4096
@@ -949,13 +953,15 @@ fn find_steps(
 {
     // What was found one byte before `at`, if its `size` is not 0.
     var held = match_found(size: 0, back: 0)
+    // Where the last match ended.
+    var since = from
     var at = from
     while at < end {
         let x = binary.u64_at(src, at, little)
         let four = hash_four(x)
         let three = hash_three(x)
         var found = match_found(size: 2, back: 0)
-        if held.size < GOOD {
+        if held.size < GOOD and (at - since < QUIET or at & 7 == 0 or held.size > 0) {
             let near = i64(threes[three])
             if near >= 0 and at - near <= NEAR {
                 let size = same(src, near, at, min(LONGEST_COPY, end - at))
@@ -979,6 +985,7 @@ fn find_steps(
             }
             held = match_found(size: 0, back: 0)
             at = after
+            since = after
             continue
         }
         if held.size > 0 or found.back == 0 {
@@ -992,7 +999,7 @@ fn find_steps(
 }
 
 fn hash_four(x: u64) -> i64 needs {} {
-    i64((x << 32) *% 0x9e37_79b1_85eb_ca87 >> 49)
+    i64((x << 32) *% 0x9e37_79b1_85eb_ca87 >> 48)
 }
 
 fn hash_three(x: u64) -> i64 needs {} {

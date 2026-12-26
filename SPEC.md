@@ -1981,7 +1981,7 @@ fn main() needs { alloc, io.term } {
 - **Refused** is all that is broken, with the number of the byte where that shows: `broken(at, what)`. The checksums and lengths that zlib and gzip put behind the data are always compared. Nothing may follow the data, but in gzip further members, whose data then belongs together, and zeros.
 - **In parts.** `deflate.new_unpacker(gzip, most)` works as the reader of JSON does: `next` gives `more` when it needs another part from `give`, `part` when `deflate.unpacked(u)` has some of the data, and `over` at the end. Until then what came out may still be wrong. After a failure `next` fails in the same way again.
 - **Packing in parts.** `deflate.new_packer(gzip)`, then `write` for each part and `finish`. `take` gives what is packed so far and lets go of it, as that of a writer of JSON does. Where the data is cut makes no difference to what comes out.
-- There is one level. What it packs is about as small as by level 6 of zlib. For each byte it looks at 32 places at most, so no data makes it slow without end.
+- There is one level. What it packs is about as small as by level 6 of zlib. For each byte it looks at 32 places at most, so no data makes it slow without end. Where nothing has come again for 512 bytes, it looks at every eighth byte only, until something does.
 - What needs a dictionary is refused, and none can be given to a packer.
 
 **Zip.** An archive says everything twice, in a list at its end and at each entry, and programs that believe different halves see different files in it. `zip` believes neither alone.
