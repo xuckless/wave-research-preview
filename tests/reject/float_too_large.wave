@@ -1,0 +1,2 @@
+// E0106 a number that becomes infinity is another one
+fn far() -> f64 needs {} { 1e999 }

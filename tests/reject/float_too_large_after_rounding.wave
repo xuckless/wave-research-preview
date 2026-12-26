@@ -1,0 +1,2 @@
+// E0106 the wanted type decides, also in a conversion
+fn far() -> f32 needs {} { f32(3.4028236e38) }

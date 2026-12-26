@@ -1,0 +1,2 @@
+// E0106 a number that is not zero does not become zero
+fn near() -> f32 needs {} { 1e-60 }

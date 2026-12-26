@@ -281,6 +281,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
 - Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
+- A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
 - `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
 - `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
 - `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.

@@ -924,9 +924,9 @@ impl Cx<'_> {
                 let fields = self.w.fields(of).unwrap_or_default();
                 if let Some(module) = self.w.sealed(of) {
                     self.say("E0117", path.at, format!("only `{module}` takes a `{}` apart", value.ty)).hint("close it");
-                } else if value.ty != Ty::Never && (self.w.whole(&path.text, path.at).is_none_or(|p| !value.ty.is(&p)) || fields.len() != names.len()) {
+                } else if value.ty != Ty::Never && (self.w.whole(&path.text, path.at).is_none_or(|p| !of.is(&p)) || fields.len() != names.len()) {
                     self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));
-                } else if let Ty::Named(name, _) = &value.ty {
+                } else if let Ty::Named(name, _) = of {
                     let private = fields.iter().find_map(|f| self.w.private_field(name, &f.0, path.at));
                     let _ = self.allowed(private);
                 }
@@ -1348,21 +1348,22 @@ impl Cx<'_> {
 
     // ---- expressions
 
+    /// Names keep types, so they could double with each statement. That ends here, before anyone has to look at them.
     fn expr(&mut self, e: &Expr, want: Option<&Ty>) -> Ex {
-        let at = e.at;
-        let ex = |ty: Ty, kind: ExKind| Ex { at, ty, kind };
         let x = self.expression(e, want);
         if count(&x.ty) > MOST_TYPES { self.bad("E0104", e.at, crate::size::why(self.w, &x.ty)) } else { x }
     }
 
     fn expression(&mut self, e: &Expr, want: Option<&Ty>) -> Ex {
+        let at = e.at;
+        let ex = |ty: Ty, kind: ExKind| Ex { at, ty, kind };
         match &e.kind {
             ExprKind::Int(n) => self.int(*n, want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named("i64")), at),
             ExprKind::Char(c) => {
                 let natural = if *c < 128 { "u8" } else { "u32" };
                 self.int((*c).into(), want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named(natural)), at)
             }
-            ExprKind::Float(x) => ex(want.filter(|w| is_float(w)).cloned().unwrap_or_else(|| Ty::named("f64")), ExKind::Float(*x)),
+            ExprKind::Float(x) => self.float(*x, want.filter(|w| is_float(w)).cloned().unwrap_or_else(|| Ty::named("f64")), at),
             ExprKind::Bool(b) => ex(Ty::named("bool"), ExKind::Bool(*b)),
             ExprKind::Str(parts) => self.string(parts, at),
             ExprKind::Hole => {
@@ -1517,6 +1518,17 @@ impl Cx<'_> {
             return self.bad("E0106", at, format!("{n} does not fit in `{ty}`, which holds {lo} to {hi}"));
         }
         Ex { at, ty, kind: ExKind::Int(n) }
+    }
+
+    /// A fraction becomes the nearest that its type has, but neither infinity nor zero.
+    fn float(&mut self, x: f64, ty: Ty, at: Span) -> Ex {
+        let (near, least, most) = if ty.is("f32") { (f64::from(x as f32), "1e-45", "3.4028235e38") } else { (x, "5e-324", "1.7976931348623157e308") };
+        let written = &self.w.source.text[at.start..at.end];
+        let digits = written.split(['e', 'E']).next().unwrap();
+        if near.is_infinite() || near == 0.0 && digits.contains(|c: char| ('1'..='9').contains(&c)) {
+            return self.bad("E0106", at, format!("this number does not fit in `{ty}`, whose numbers above zero go from {least} to {most}"));
+        }
+        Ex { at, ty, kind: ExKind::Float(x) }
     }
 
     fn string(&mut self, parts: &[Part], at: Span) -> Ex {
@@ -2316,6 +2328,9 @@ impl Cx<'_> {
                 }
                 if e.ty != to && (varies(&e.ty) || varies(&to)) {
                     self.sized(at);
+                }
+                if let ExKind::Float(x) = e.kind && is_float(&to) {
+                    return self.float(x, to, e.at);
                 }
                 let e = Box::new(e);
                 return Ex { at, ty: to, kind: if n == "trunc" { ExKind::Truncate(e) } else { ExKind::Convert(e) } };
