@@ -1550,12 +1550,17 @@ fn a_shipped_program_takes_no_seed_for_its_secrets() {
 }
 
 /// Frames so large that the stack ends before the 10,000th call. The sanitizers have an answer of their own to that, so
-/// this one goes without, and only macOS keeps the names that the fault is looked up by.
+/// this one goes without, and only macOS keeps the names that the fault is looked up by. The stack is a small one, since
+/// such frames touch all of it.
 #[test]
 fn a_full_stack_names_a_function() {
     for (name, line) in [("large_frames", 6), ("par_large_frames", 5)] {
         let (path, out) = (wave(&format!("tests/run/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
-        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
+        let c = out.with_extension("c");
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
+        assert!(ok, "{text}");
+        let how = ["-std=gnu11", "-O2", "-w", "-fstack-clash-protection", "-DWAVE_STACK=((size_t)32<<20)"];
+        let (ok, text) = output(Command::new("clang").args(how).arg(&c).arg("-lm").arg("-o").arg(&out));
         assert!(ok, "{text}");
         let ran = Command::new(&out).output().unwrap();
         let place = if cfg!(target_os = "macos") { (format!(":{line}:4"), ", in `deep`") } else { (String::new(), "") };
