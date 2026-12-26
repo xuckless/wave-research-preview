@@ -1,0 +1,8 @@
+{{inside layout}}
+{{fill title}}{{post.title}}{{end}}
+{{fill main}}<article id="{{post.id}}">
+<h1>{{post.title}}</h1>
+{{for p in post.paragraphs}}<p>{{p}}</p>
+{{end}}<p>{{for t in post.tags}}<a href="/tags?name={{t}}">{{t}}</a>{{between}}, {{end}}</p>
+</article>
+{{for c in comments}}{{include comment}}{{else}}<p>Nobody has said anything yet.</p>{{end}}{{end}}

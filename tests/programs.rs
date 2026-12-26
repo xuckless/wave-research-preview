@@ -962,6 +962,8 @@ fn what_dbg_says_comes_in_order() {
     assert!(ok && said == ["60000", "3", "50000", "1"], "{text}");
 }
 
+const PAGES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pages/templates");
+const PAGE_VALUES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pages/values.json");
 const HELLO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hello.txt");
 
 const JOURNAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/journal.txt");
@@ -1050,6 +1052,10 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/usage", &[SIZES, "depth", "1"], "/ 219\n  src 210\n  README.md 9\n", 0),
     ("examples/usage", &[HELLO, "depth", "1"], "", 1),
     ("examples/usage", &[SIZES, "breadth", "1"], "", 2),
+    ("examples/pages/pages", &[PAGES, "post", PAGE_VALUES], "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Tea &amp; &lt;biscuits&gt;</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<article id=\"tea\">\n<h1>Tea &amp; &lt;biscuits&gt;</h1>\n<p>Water first.</p>\n<p>Then &#34;tea&#34;.</p>\n<p><a href=\"/tags?name=food\">food</a>, <a href=\"/tags?name=a%26b%3Dc\">a&amp;b=c</a></p>\n</article>\n<div class=\"comment\">\n<b><a rel=\"nofollow\" href=\"https://ann.example/?a=1&amp;b=2\">Ann</a></b> &lt;b&gt;Good&lt;/b&gt;\n<div class=\"comment\">\n<b><a rel=\"nofollow\" href=\"about:invalid\">Bo</a></b> Better: &#39;coffee&#39;\n<div class=\"comment\">\n<b>Somebody</b> No.\n</div>\n</div>\n</div>\n<div class=\"comment\">\n<b>Cy</b> &lt;script&gt;alert(1)&lt;/script&gt;\n</div>\n\n<footer>Written by hand.</footer>\n</body>\n</html>\n\n", 0),
+    ("examples/pages/pages", &[PAGES, "search", PAGE_VALUES], "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>&#34;tea&#34; &amp; sugar - Search</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<form action=\"/search\"><input name=\"q\" value=\"&#34;tea&#34; &amp; sugar\" ></form>\n<p><a href=\"/notes/tea%2F1\">Tea</a></p>\n<a href=\"?q=%22tea%22%20%26%20sugar&amp;from=20\">More</a>\n<footer>Written by hand.</footer>\n</body>\n</html>\n\n", 0),
+    ("examples/pages/pages", &[PAGES, "visits", PAGE_VALUES], "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Visits</title>\n<link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body>\n<table>\n<tr title=\"1 May\"><td>1 May</td><td><i style=\"width: 80%\"></i>120</td></tr>\n<tr title=\"2 May\"><td>2 May</td><td><i style=\"width: 20.5%\"></i>30</td></tr>\n</table>\n<script>\nconst days =  [{\"day\":\"1 May\",\"visits\":120,\"share\":80},{\"day\":\"2 May\",\"visits\":30,\"share\":20.5}] ;\ndocument.title += \" \" + days.length;\n</script>\n<footer>Written by hand.</footer>\n</body>\n</html>\n\n", 0),
+    ("examples/pages/pages", &[PAGES, "gone", PAGE_VALUES], "", 1),
     ("examples/merge", &["/does/not/exist", HELLO], "", 1),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "", 1),
     ("tests/run/isolates", &[], "trapped\nat 1, 1000\nat 2, 500\n5 8\n[3, 3, 3, 0, 0, 3, 3, 3]\n", 0),
@@ -2157,6 +2163,13 @@ fn tar_archives_say_one_thing_to_all() {
 #[test]
 fn forms_say_one_thing_to_all() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mime/forms.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
+/// Values made to deceive in every place of a page, read by Python's `html.parser`, and random templates beside Go.
+#[test]
+fn no_value_changes_a_page() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/template/pages.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
     assert!(ok, "{text}");
 }
 

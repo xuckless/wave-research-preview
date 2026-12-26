@@ -1,0 +1,9 @@
+{{inside layout}}
+{{fill title}}Visits{{end}}
+{{fill main}}<table>
+{{for d in days}}<tr title="{{d.day}}"><td>{{d.day}}</td><td><i style="width: {{d.share}}%"></i>{{d.visits}}</td></tr>
+{{end}}</table>
+<script>
+const days = {{days}};
+document.title += " " + days.length;
+</script>{{end}}

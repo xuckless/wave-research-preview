@@ -1358,7 +1358,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines`, `http` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1970,7 +1970,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines`, `mime` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `mime` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -2027,6 +2027,7 @@ pub fn main() needs { alloc, io.term } {
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 | `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
+| `template` | Texts with places in them, for pages, mail and settings: `read` takes all sources at once and finds what is wrong, `fill` puts the values of a `json` into one of them; in HTML each is made safe by where it stands, see Templates below | `read` grows with the length of the sources with their layouts, `fill` with what comes out |
 | `mime` | What a file is: `of_path` by its ending, `read_type`, `parameter_of` and `write_type` for a `Content-Type`; forms with files by a `reader` with limits and `give`, `next`, `current` and `data`, and by a `writer` with `add`, `add_file` or `begin_file` and `write`, and `finish`; `safe_name` for the name of a file from elsewhere, see Mime below | Grows with the length. A reader keeps the part it was given, and at most the head of one entry |
 | `http` | HTTP/1.1: `serve` for a server, `get` and `ask` for a client, see HTTP below. Under them as bytes: a `reader` by `new_reader(side, limits)`, `give` and `next`, then its `head`, `part` and `stays`; a `writer` by `new_writer()`, `put_reply` or `put_request`, `put_body` and `put_end`, see Messages of HTTP below | Grows with the length. A head of 401 bytes took 0.6 µs, and 2 with Go's `ReadRequest`, which makes a map and a URL of it (a trial on a busy Mac) |
 
@@ -2126,6 +2127,43 @@ fn dial(link: str) -> net.conn fails url_err | net_err needs { suspend, io.net.c
 - **Names of files** have gone through `mime.safe_name`: folders and drives in front are taken off, of `/` and of `\`, each sign that nobody would see is a `_`, and `..` is no name at all. What is left is the name of a file below any folder. It may still be there already, or be one that a system keeps for itself, so whoever writes to a disk does best with names of its own.
 - **Refused** is what two readers would understand in two ways: a name or a type said twice, blanks around a `=`, a line without a carriage return, text in front of the first boundary or behind the last, and a boundary whose line goes on. `filename*`, with letters in UTF-8, goes before `filename`, as in Go.
 - **Writing a form.** `new_writer` with a boundary that nobody can guess, `add` for a field, `add_file`, or `begin_file` and `write` for what is too long to be kept, `finish` and `take`. `content_type(w)` is what the request says. A control sign in a name is refused, and so is a file whose name `safe_name` would change. `new_writer_by(boundary)` gives the same bytes each time.
+
+**Templates.** A text with places in it, which `template` fills with values. A template is data and may come from a file, and nothing in one calls the program.
+
+```lang
+fn hello(name: str) -> string fails template_err needs { alloc } {
+    let pages = try template.read(html, [template.source(name: "hello", text: "<h1 title=\"\{\{name}}\">Hello \{\{name}}</h1>")])
+    try template.fill(pages, "hello", object([json.member(name: "name", value: text(copy name))]))
+}
+```
+
+| | |
+|---|---|
+| `{{a.b}}` | The member `b` of `a`: a text, a number, or `true` or `false`. A value that is not there or `null` is a failure |
+| `{{a or "none"}}` | This text if `a` has nothing |
+| `{{if a}}…{{else if b}}…{{else}}…{{end}}` | `a` has to be `true` or `false`. `if has a` asks whether there is something: not `null`, an empty text or an empty list. `if a == "x"` compares a text, and `not` behind `if` turns any of them round |
+| `{{for x in a}}…{{between}}…{{else}}…{{end}}` | Each item of a list, what stands between two of them, and what there is for none. The name is `x` up to the `end`, also in what is included there |
+| `{{include name}}` | Another template, with the same values. It may include itself, such as for answers to answers, up to 64 in each other; one more is a failure |
+| `{{inside name}}` | First in a page: it goes into the holes of that layout. `{{hole main}}…{{end}}` is one with what stands there otherwise, and `{{fill main}}…{{end}}` is what the page puts there. A layout may be inside of another |
+| `{{"{{"}}` | A text as it is, here the two braces |
+
+- **When it is read** everything is found that is wrong with the templates themselves, with the name, the line and the column. `fill` fails where the values do not fit, and gives no half of a page. It never leaves out silently what is missing.
+- **`plain`** changes nothing. A value with the end of a line in it is a failure there, since in the head of a mail or in settings it would begin a line of its own. `{{lines a}}` takes one.
+- **`html`** makes a value safe by where it stands, which is known when the template is read. A page has to end between tags, and so does what is included. Both ways of an `if` have to end in the same surroundings, and so does each round of a `for`.
+
+| Where in HTML | What is written |
+|---|---|
+| Between tags, in a `title` or a `textarea`, in an attribute for text in quotes | `&`, `<`, `>` and both quotes as signs. `aria-…` and `data-…` are for text, unless the name has `url`, `uri`, `href`, `src`, `link` or `action` in it, which means an address |
+| At the beginning of an address | The whole address, if it is `http`, `https`, `mailto` or without a kind, and `about:invalid` for any other |
+| Further on in an address | Everything but letters, digits and `-._~` as `%2F`, also the `/`. For a path of several parts there is a `for` |
+| In a `script`, where an expression stands | The value as JSON, also a list or an object, with quotes of its own: `f({{name}})`. In a script of the type `application/json` the same |
+| In a `style` attribute | Only a number: `width: {{n}}%` |
+| Anywhere else | The template is refused: in an attribute without quotes, one that runs code such as `onclick`, or one that is not known, in the name of a tag or an attribute, in a remark, in a `style` element, in a text, a pattern or a remark of a script; and at the beginning of an address from where code is loaded, such as that of a script or a frame |
+
+- **`{{unsafe body}}`** writes a text as it is, for HTML that was made or cleaned elsewhere. It stands only between tags. It is the one word to search for in a review: without it, no value makes a tag, an attribute, code or an address of another kind.
+- **`about:invalid`** stands in a page where a value was no address that a page may lead to, such as `javascript:…`. The page is whole, and the link leads nowhere. Whoever wants to notice it checks the address where it comes in, with `url.read`.
+- **In a script** `template` follows the code only as far as is needed to tell where an expression stands. Where a `/` could begin a pattern or divide, behind `${` in backticks, and behind a name with other signs than those of ASCII, it does not know, and refuses each place from there on. A value on its own is always understood: `const values = {{values}};`.
+- **Whoever writes a template is trusted** with the page, though not with the program. A template from a stranger can put any script into a page. What a value may do is choose: with `/files/{{name}}` it can be `..`, and with `https://{{host}}/` any host.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
@@ -2438,6 +2476,7 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
 | `encoding/csv` | `csv` | Lines that begin with a sign for a remark, and quotes that are taken as they come |
 | `net/http` | `http` | Bodies in parts, and connections that are used again. Cookies, files and routes by a pattern come after it |
+| `html/template`, `text/template` | `template` | Calling functions, variables, and values inside of a text or a `style` element of a page. |
 | `mime`, `mime/multipart` | `mime` | The types that a system knows besides, other lines in the head of a part, all of a form at once with its files on the disk, and everything for mail |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |

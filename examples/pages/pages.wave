@@ -1,0 +1,52 @@
+// Fills a page from a folder of templates with values from a file, which may come from anybody: no value can add a tag or a script.
+//
+//     wave run examples/pages/pages.wave examples/pages/templates post examples/pages/values.json
+import flags
+import folders
+import fs
+import json
+import paths
+import template
+import term
+import text
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+// Each file with `.html` at its end is a template by its name without that.
+fn templates_in(folder: str) -> template fails folders_err | fs_err | template_err needs { suspend, io.fs.read, alloc } {
+    var sources: vec[template.source] = []
+    var w = folders.new_walk(folder)
+    while true {
+        let e = match try await folders.next(mut w) { some(e) => e, none => break }
+        if not ends_with(e.path, ".html") { continue }
+        push(mut sources, template.source(name: copy text.without_end(paths.name(e.path), ".html"), text: try await load(e.path)))
+    }
+    try template.read(html, sources)
+}
+
+fn page(folder: str, name: str, values: str) -> string fails folders_err | fs_err | template_err | json_err needs { suspend, io.fs.read, alloc } {
+    let pages = try await templates_in(folder)
+    try template.fill(pages, name, try json.parse(try await load(values)))
+}
+
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "pages", version: "", about: "Fills a page with values.", more: "", rows: [
+        needed("FOLDER", "where the templates are"),
+        needed("PAGE", "the name of one"),
+        needed("VALUES", "a file with JSON"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let said = await page(flags.text(asked, "FOLDER"), flags.text(asked, "PAGE"), flags.text(asked, "VALUES")) catch e {
+        term.print_error("{e}")
+        return 1
+    }
+    term.print(said)
+    0
+}
