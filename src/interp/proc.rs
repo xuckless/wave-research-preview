@@ -21,7 +21,7 @@ unsafe extern "C" {
     fn kill(pid: c_int, signal: c_int) -> c_int;
     fn signal(which: c_int, how: usize) -> usize;
     fn waitid(kind: c_int, id: c_int, info: *mut [u64; 32], options: c_int) -> c_int;
-    fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
+    pub(super) fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
     fn ioctl(fd: c_int, what: c_ulong, ...) -> c_int;
 }
 const SIGKILL: c_int = 9;
@@ -33,7 +33,7 @@ const WEXITED: c_int = 4;
 const WNOWAIT: c_int = if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
-const F_SETFL: c_int = 4;
+pub(super) const F_SETFL: c_int = 4;
 const O_NONBLOCK: c_int = if cfg!(target_os = "macos") { 4 } else { 0o4000 };
 /// How many bytes are in a pipe.
 const FIONREAD: c_ulong = if cfg!(target_os = "macos") { 0x4004_667f } else { 0x541b };

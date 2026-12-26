@@ -1,0 +1,42 @@
+// A pipe is waited for until somebody writes to it, and its end is seen although the writer writes and goes at once.
+import clock
+import fs
+import proc
+import term
+
+// The nursery would wait for the reader for ever, so a child that did not do its part stops the program.
+fn runs(command: move proc.command) needs { suspend, io, alloc } {
+    var loud = move command
+    loud.stderr = inherit
+    let done = await proc.run(loud) catch e {
+        term.print("{e}")
+        assert false
+        return
+    }
+    assert done.ending == exited(0)
+}
+
+// The writer writes and goes at once, but only when the pipe is open here. While `open` still waits, macOS may lose its end.
+// `lsof` names the program as well, so the pipe is not called like it.
+const writer: str = r#"
+for _ in 1 2 3 4 5 6 7 8 9; do
+    if lsof -p $PPID | grep -q "/fifo$"; then echo late > fifo; exit; fi
+    sleep 0.1
+done
+echo nobody has it open > fifo
+"#
+
+fn main() needs { suspend, io, alloc } {
+    await runs(proc.command("mkfifo", ["fifo"]))
+    await nursery n {
+        spawn(n, fn { await runs(proc.command("sh", ["-c", copy writer])) })
+        // When interpreted, an `open` that waits keeps the other tasks waiting, so the writer has to be there before.
+        await clock.sleep(ms(1))
+        var f = await fs.open("fifo") catch _ { return }
+        defer await fs.close(move f)
+        let text = catch await fs.read_all(mut f)
+        term.print("{text}")
+    }
+    term.print("over")
+    _ = term.read_line()
+}

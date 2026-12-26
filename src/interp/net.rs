@@ -14,10 +14,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 #[repr(C)]
-struct Polled {
-    fd: c_int,
-    events: c_short,
-    revents: c_short,
+pub(super) struct Polled {
+    pub fd: c_int,
+    pub events: c_short,
+    pub revents: c_short,
 }
 pub(super) const POLLIN: c_short = 1;
 pub(super) const POLLOUT: c_short = 4;
@@ -28,7 +28,7 @@ type Count = std::ffi::c_uint;
 type Count = std::ffi::c_ulong;
 
 unsafe extern "C" {
-    fn poll(all: *mut Polled, count: Count, milliseconds: c_int) -> c_int;
+    pub(super) fn poll(all: *mut Polled, count: Count, milliseconds: c_int) -> c_int;
 }
 
 /// As much as is read at once. A program may ask for less.
