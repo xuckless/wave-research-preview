@@ -157,7 +157,7 @@ fn reached<'a>(p: &'a Program, body: &'a hir::Block, see: &mut dyn FnMut(&'a hir
     let fns = by_name(p);
     let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
     // A pointer may be any of those that a program makes.
-    let named: Vec<&str> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some(&**f) } else { None }).collect();
+    let named: Vec<&str> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && may_start(&e.ty) { Some(&**f) } else { None }).collect();
     let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![body]);
     while let Some(b) = todo.pop() {
         let all = b.exprs();
@@ -173,6 +173,11 @@ fn reached<'a>(p: &'a Program, body: &'a hir::Block, see: &mut dyn FnMut(&'a hir
         todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| &p.fns[f].body));
         see(b, &all);
     }
+}
+
+/// Whether a function of this type may have something to do with tasks or threads. One that does not say what it needs may.
+fn may_start(ty: &Ty) -> bool {
+    matches!(peel(ty), Ty::Fn(f) if f.needs.as_ref().is_none_or(|needs| needs.iter().any(|n| n == "par" || pauses(n))))
 }
 
 fn is_asked(e: &Ex) -> bool {
