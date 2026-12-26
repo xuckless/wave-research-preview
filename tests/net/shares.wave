@@ -1,0 +1,21 @@
+// Asked to end while other threads have tasks. They look for what has happened as well, and only the first one waits for signals.
+import clock
+import proc
+import term
+
+type ends = enum { over }
+
+fn hears() fails ends needs { suspend, par, io.clock, io.proc, io.term, alloc } {
+    try await nursery n {
+        spawn(n, fn() { await par for _ in 0..64 { while true { await clock.sleep(ms(1)) } } })
+        // It has its turn once somebody waits for a signal.
+        spawn(n, fn() { term.print("waits") })
+        while true {
+            let wish = await proc.asked()
+            term.print("{wish}")
+            if wish != hung_up { fail over }
+        }
+    }
+}
+
+fn main(_: vec[string]) needs { suspend, par, io.clock, io.proc, io.term, alloc } { await hears() catch _ { } }

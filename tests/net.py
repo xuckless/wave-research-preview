@@ -199,6 +199,9 @@ ASKED = [
     # What `nohup` has a program ignore stays ignored.
     ("ends", [HUP], [("waits", [HUP, TERM])], 0, "waits stop"),
 ]
+# And tests/net/shares.wave. After each signal the driver is asked anew, by the thread that waits alone.
+AGAIN = 30
+SHARES = [("shares", [], [("waits", [HUP]), *[("hung_up", [HUP])] * AGAIN, ("hung_up", [TERM])], 0, " ".join(["waits", *["hung_up"] * (AGAIN + 1), "stop"]))]
 # Programs of tests/tasks that have the network of a test, or none.
 IN_MEMORY = ["loopback", "halves", "limits", "isolates_ask"]
 # Programs whose tests have children that are made up, and what stands in front of what the seeds may change.
@@ -414,8 +417,8 @@ def leaves_nobody(command):
         assert out.returncode == 101 and "div" in out.stderr and not left, f"starts: code {out.returncode}, {len(left)} children go on, {out.stderr[:1500]}"
 
 
-def asked(command):
-    for how, ignored, steps, code, said in ASKED:
+def asked(command, rows=ASKED):
+    for how, ignored, steps, code, said in rows:
         ready = lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (TERM, INT, HUP)]
         with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=ready) as p:
             timer = threading.Timer(HEARS, p.kill)
@@ -464,7 +467,7 @@ def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked")))]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES))]:
         if not only or name in only:
             try:
                 one()
@@ -476,7 +479,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "crowd", "leased", "ready", "away", "contained")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "shares", "crowd", "leased", "ready", "away", "contained")
 
 
 def program(name):
@@ -604,6 +607,7 @@ MISTAKES = [
     ("a kept signal is forgotten", "  wave_wish_hear();\n  wave_wishes_settle();\n", "  wave_wish_hear();\n  atomic_store(&wave_hung_up, false);\n  wave_wishes_settle();\n", "address,undefined", ["asked"]),
     ("whoever leaves keeps the signals", "  if (wave_wishers.first) return;\n  wave_wish_let_be(WISH_HUNG_UP);\n", "  if (wave_wishers.first) return;\n", "address,undefined", ["asked"]),
     ("a signal that is ignored is heard", "before->sa_handler == SIG_IGN) continue;", "before->sa_handler == SIG_IGN) {}", "address,undefined", ["asked"]),
+    ("every thread looks for a signal", "static _Thread_local wave_queue wave_wishers;", "static wave_queue wave_wishers;", "thread", ["shares"]),
     ("a signal wakes nobody", "  (void)!write(wave_ear.ends[1], \"\", 1);\n", "", "address,undefined", ["asked"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
