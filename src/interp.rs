@@ -9,6 +9,7 @@ use crate::types::{Class, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_
 use crate::memory::held;
 use crate::size::Sizes;
 use crate::source::apart;
+use crate::table::Table;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -207,7 +208,7 @@ pub struct Interp<'a> {
     most: isize,
     /// What the frames of all calls that run hold by their types, and what one of each function does.
     frames: usize,
-    frame_sizes: HashMap<(*const Func, String), usize>,
+    frame_sizes: Table<*const Func, Vec<(Vec<Ty>, usize)>>,
     sizes: Sizes<'a>,
     files: Files,
     open: Vec<Open>,
@@ -245,7 +246,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: HashMap::new(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
     }
 
     /// One that the checker saw.
@@ -1715,14 +1716,13 @@ impl<'a> Interp<'a> {
     }
 
     fn frame_size(&mut self, f: &'a Func, types: &[Ty]) -> usize {
-        let key = (f as *const Func, types.iter().map(|t| format!("{t},")).collect());
-        if let Some(size) = self.frame_sizes.get(&key) {
+        if let Some((_, size)) = self.frame_sizes.get(&(f as *const Func)).and_then(|known| known.iter().find(|k| k.0 == types)) {
             return *size;
         }
         let bound = bind_args(&f.sig.generics, types);
         let size = f.locals.iter().map(|l| self.sizes.layout(&l.ty.with(&bound)).0).fold(0, u128::saturating_add);
         let size = size.min(FRAMES as u128 + 1) as usize;
-        self.frame_sizes.insert(key, size);
+        self.frame_sizes.entry(f).or_default().push((types.to_vec(), size));
         size
     }
 
