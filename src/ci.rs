@@ -102,7 +102,7 @@ impl Finding {
             Fault::Settings(refused) => refused.diags.iter().map(|d| Finding::diag(&refused.path, d)).collect(),
             Fault::Said(why, _) => vec![Finding { at: None, what: why.clone(), refuses: true }],
         };
-        fault.tell(false);
+        _ = fault.tell(false);
         found
     }
 

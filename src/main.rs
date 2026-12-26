@@ -370,14 +370,14 @@ fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool
     let mut source = match load(path) {
         Ok(source) => source,
         Err(fault) => {
-            fault.tell(todo.json());
+            _ = fault.tell(todo.json());
             return (false, vec![]);
         }
     };
     if options.contains(&Extra::Fix) {
         let fixed = fixed(source.clone());
         if let Err((path, e)) = replaced(&source, &fixed.texts()) {
-            written(Err(e), &path);
+            _ = written(Err(e), &path);
             return (false, vec![]);
         }
         source = fixed;
