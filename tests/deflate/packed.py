@@ -1,5 +1,5 @@
 """What Python's zlib packs is unpacked by `deflate`: all at once and in parts, and with single bytes changed, where both
-have to take it and give the same, or both have to refuse it.
+have to take it and give the same, or both have to refuse it. What `deflate` packs is read by zlib.
 
   python3 tests/deflate/packed.py          this repository and the program `wave` itself, sound and broken, under the sanitizers
   python3 tests/deflate/packed.py SECONDS  more broken ones, for so long
@@ -84,15 +84,18 @@ def read(path, most=-1):
         return f.read(most)
 
 
+def files():
+    some = [read(p) for p in sorted(glob.glob(f"{ROOT}/tests/json/JSONTestSuite/test_parsing/*.json"))[::7]]
+    return some + [b"", read(f"{ROOT}/SPEC.md"), read(f"{ROOT}/src/check.rs"), read(WAVE, 1 << 21), bytes(300_000)]
+
+
 def sound():
     """Real files in each way of packing them, and heads and ends of all kinds."""
-    files = [read(p) for p in sorted(glob.glob(f"{ROOT}/tests/json/JSONTestSuite/test_parsing/*.json"))[::7]]
-    files += [b"", read(f"{ROOT}/SPEC.md"), read(f"{ROOT}/src/check.rs"), read(WAVE, 1 << 21), bytes(300_000)]
-    for i, data in enumerate(files):
+    for i, data in enumerate(files()):
         for j, (level, how) in enumerate(WAYS):
             wrap = (i + j) % 3
             yield wrap, packed(data, wrap, level, how), 7 if len(data) < 5000 else 4093
-    spec = files[-4][:3000]
+    spec = files()[-4][:3000]
     for flags in range(33):
         yield GZIP, with_head(flags, spec), 1
     head = with_head(30, spec)
@@ -124,8 +127,52 @@ def broken(chance):
             yield wrap, bytes(changed), chance.choice([1, 3, 50])
 
 
-def compare(program, folder, cases):
-    """How many of these both took, and what was not the same."""
+def to_pack(chance):
+    """Real files and pieces of them, and what lies at the ends of what a packer may do."""
+    yield from files()
+    spec, _, program, _ = files()[-4:]
+    # A block has 128 KB, and a piece that is not packed 65,535 bytes.
+    for size in (1, 2, 3, 4, 258, 259, 65535, 65536, 131071, 131072, 131073, 262144):
+        yield (spec * 2)[:size]
+        yield chance.randbytes(size)
+    # Each byte comes about as often as the two before it together, so the best codes would be too long.
+    often = [1, 1]
+    while sum(often) < 130_000:
+        often.append(often[-1] + often[-2])
+    fibonacci = [i for i, n in enumerate(often[:-1]) for _ in range(n)]
+    chance.shuffle(fibonacci)
+    yield bytes(fibonacci)
+    # Much that matches nearly, at every place.
+    yield (b"a" * 31 + b"b") * 5000 + (b"a" * 257 + b"c") * 300
+    yield b"".join(b"a" * chance.randrange(3, 40) + b"%c" % chance.randrange(98, 105) for _ in range(8000))
+    # The same again from as far back as it may be, and from one byte further.
+    for back in (32767, 32768, 32769):
+        far = chance.randbytes(back)
+        yield far + far[:1000]
+    for _ in range(600):
+        text = chance.choice([spec, program])
+        at = chance.randrange(len(text))
+        yield text[at:at + chance.choice([10, 100, 1000, 10_000])]
+
+
+def compare_packing(program, folder, chance):
+    """How large all of it was, how large zlib makes it, how large it is packed here, and what zlib does not read as it was."""
+    cases = [(3 + i % 3, data, 1 if len(data) < 50 else chance.choice([100, 4096, 1 << 20])) for i, data in enumerate(to_pack(chance))]
+    lines, wrong = run(program, folder, cases)
+    sizes = [0, 0, 0]
+    for (wrap, data, _), line in zip(cases, lines):
+        here = bytes.fromhex(line)
+        if of_python(here, wrap % 3) != data:
+            wrong.append(f"zlib does not read what became of {len(data)} bytes: {data[:100].hex()}")
+        for i, size in enumerate((data, packed(data, wrap % 3, 6, 0), here)):
+            sizes[i] += len(size)
+    if not wrong and sizes[2] > 1.003 * sizes[1]:
+        wrong.append(f"{sizes[2]} bytes, where zlib needs {sizes[1]}")
+    return sizes, wrong
+
+
+def run(program, folder, cases):
+    """What it prints for each of these, or what went wrong."""
     path = os.path.join(folder, "cases")
     with open(path, "wb") as f:
         for wrap, data, part in cases:
@@ -133,8 +180,14 @@ def compare(program, folder, cases):
     ran = subprocess.run([*program, path], capture_output=True, text=True)
     lines = ran.stdout.splitlines()
     if ran.returncode or len(lines) != len(cases):
-        return 0, [f"it ended with {ran.returncode} after {len(lines)} of {len(cases)}: {ran.stderr[:2000]}"]
-    wrong, taken = [], 0
+        return [], [f"it ended with {ran.returncode} after {len(lines)} of {len(cases)}: {ran.stderr[:2000]}"]
+    return lines, []
+
+
+def compare(program, folder, cases):
+    """How many of these both took, and what was not the same."""
+    lines, wrong = run(program, folder, cases)
+    taken = 0
     for (wrap, data, _), line in zip(cases, lines):
         out = of_python(data, wrap)
         taken += out is not None
@@ -150,6 +203,8 @@ def main(seconds):
         cases = list(sound())
         taken, wrong = compare([program], folder, cases)
         seed = random.randrange(10**9) if seconds else 0
+        sizes, badly = compare_packing([program], folder, random.Random(seed))
+        wrong += badly
         more, count, all_taken, end = broken(random.Random(seed)), 0, 0, time.time() + seconds
         while not wrong and (count == 0 or time.time() < end):
             some = [next(more) for _ in range(8000)]
@@ -158,7 +213,8 @@ def main(seconds):
         # Without these the numbers above would say nothing.
         if not wrong and not (taken > 250 and 0 < all_taken < count / 2):
             wrong = ["too many were taken or refused"]
-        print(f"{len(cases)} sound ones, of which {taken} are taken, and {count} broken ones from seed {seed}, of which {all_taken}; {len(wrong)} wrong", *wrong[:20], sep="\n")
+        print(f"{len(cases)} sound ones, of which {taken} are taken, and {count} broken ones from seed {seed}, of which {all_taken}. "
+              f"{sizes[0]} bytes are packed to {sizes[2]}, by zlib to {sizes[1]}. {len(wrong)} wrong", *wrong[:20], sep="\n")
         return bool(wrong)
 
 
