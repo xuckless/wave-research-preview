@@ -334,6 +334,8 @@ pub struct Emit<'a> {
     locals: &'a [Local],
     /// Those that are never below zero.
     naturals: HashSet<usize>,
+    /// How long a part of a list is that a `let` names as `v[at..at + 8]`.
+    lengths: HashMap<usize, i128>,
     /// By the number of a loop, those that stay behind it, and what each starts from.
     behind: HashMap<usize, Vec<(usize, i128)>>,
     /// By where a `push` stands, the flag that says that its list has the room.
@@ -550,6 +552,7 @@ fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering,
         map: HashMap::new(),
         locals: &[],
         naturals: HashSet::new(),
+        lengths: HashMap::new(),
         behind: HashMap::new(),
         sure: HashMap::new(),
         param_types: vec![],
@@ -1097,6 +1100,7 @@ impl<'a> Emit<'a> {
         self.map = map;
         self.locals = locals;
         self.naturals.clear();
+        self.lengths.clear();
         self.behind.clear();
         self.sure.clear();
         self.param_types = param_types;
@@ -1217,7 +1221,7 @@ impl<'a> Emit<'a> {
         let head = format!("{inline}static {apart}{ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else {
             let (most, ends) = if self.writer.looks { ("WAVE_MOST_CALLS", "wave_deep_or_late(depth, ") } else { ("MAX_CALLS", "trap_depth(") };
-            format!("if (UNLIKELY(WAVE_FULL(depth, {most}))) {ends}{}, {});\n", quoted(&f.name), self.at(f.at))
+            format!("DEEP({most}) {ends}{}, {});\n", quoted(&f.name), self.at(f.at))
         };
         let Some(frame) = body.frame else { return self.function(name, &head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
         let head = self.call_head(&sig.params, &ret, false) + &block.map_or(String::new(), |(_, c)| format!(" {c} block;"));
@@ -1534,6 +1538,19 @@ impl<'a> Emit<'a> {
         self.born(i, var, scope);
     }
 
+    /// Makes `T name = x;` out of `T v = x; T name = v;`, the last two lines, since nobody else knows `v`.
+    fn name_at_once(&mut self, v: &str) {
+        let Some(rest) = self.out.strip_suffix(&format!(" = {v};\n")) else { return };
+        let Some((before, declared)) = rest.rsplit_once('\n') else { return };
+        let start = before.rfind('\n').map_or(0, |n| n + 1);
+        let Some((ty, _)) = declared.rsplit_once(' ') else { return };
+        if let Some(x) = before[start..].strip_prefix(&format!("{ty} {v} = ")) {
+            let line = format!("{declared} = {x}\n");
+            self.out.truncate(start);
+            self.out.push_str(&line);
+        }
+    }
+
     fn bound(&self, i: usize) -> How {
         match self.locals[i].origin {
             Origin::Owned { .. } => How::Own,
@@ -1718,6 +1735,12 @@ impl<'a> Emit<'a> {
                 let v = self.stored(e, &ty, self.bound(*i));
                 self.take(&v);
                 self.bind(*i, &v, around);
+                if !self.needs_drop(&ty) {
+                    self.name_at_once(&v);
+                }
+                if let Some(n) = said_length(e) {
+                    self.lengths.insert(*i, n);
+                }
             }
             StKind::Destructure(names, e) => {
                 // Out of its box, if it is in one, which ends here.
@@ -1951,6 +1974,15 @@ fn natural(e: &Ex, known: &HashSet<usize>) -> bool {
         ExKind::If(_, then, other) => all(then) && other.as_deref().is_some_and(|e| natural(e, known)),
         _ => false,
     }
+}
+
+/// How many elements `v[at..at + 8]` has.
+fn said_length(e: &Ex) -> Option<i128> {
+    let ExKind::Index(_, k) = &e.kind else { return None };
+    let ExKind::Range(from, to) = &k.kind else { return None };
+    let ExKind::Binary(BinOp::Add, start, n) = &to.kind else { return None };
+    let ExKind::Int(n) = n.kind else { return None };
+    (e.ty.is("slice") && room::same(start, from)).then_some(n)
 }
 
 /// Whether a clause that holds says that the local `i` is not below zero.

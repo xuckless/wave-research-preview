@@ -200,6 +200,8 @@ typedef int wave_deep;
 #define WAVE_FULL(depth, most) ((depth) >= (most))
 #define WAVE_ON_THIS(depth) (depth)
 #endif
+/// How every function begins, so it is short.
+#define DEEP(most) if (UNLIKELY(WAVE_FULL(depth, most)))
 
 /// Room for the 39 digits, the sign and the end.
 typedef struct { char text[48]; } wave_digits;

@@ -130,6 +130,11 @@ pub fn hint(s: &str) -> String {
     words.join("_")
 }
 
+/// What a pointer leads to: of one to a place, as `lent` writes it, the place itself.
+pub(super) fn pointee(pointer: &str) -> String {
+    pointer.strip_prefix("(&").and_then(|p| p.strip_suffix(')')).map_or_else(|| format!("*{pointer}"), str::to_string)
+}
+
 impl<'a> Emit<'a> {
     fn shape(&self, ty: &Ty) -> Shape {
         let (name, args) = match ty {
@@ -618,7 +623,7 @@ impl<'a> Emit<'a> {
 
     /// A copy of the value at the pointer `from`.
     pub fn copy_of(&mut self, ty: &Ty, from: &str) -> String {
-        if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { format!("*{from}") }
+        if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { pointee(from) }
     }
 
     /// What the work gave, for the caller to own. A large list of plain values changes its owner, and all else is copied.

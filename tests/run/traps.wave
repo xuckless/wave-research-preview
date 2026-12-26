@@ -89,6 +89,12 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     push(mut v, 2)
     let text = "héllo"
     if name == "add" { return big + n }
+    // How long the part is stands there, and so does each place.
+    let two = [n, n]
+    let part = two[0..0 + 2]
+    if name == "part_below" { return part[1] + part[-1] }
+    if name == "part_above" { return part[1] + part[2] }
+    if name == "array_below" { return two[-1] }
     if name == "sub" { return -big - n - n }
     if name == "mul" { return big * (n + 1) }
     // The pieces of a text come before the place it is added to.

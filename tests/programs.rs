@@ -1054,6 +1054,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/jq", &[".[", PEOPLE], "", 3),
     ("examples/jq", &[".", "/does/not/exist"], "", 2),
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
+    ("tests/run/small_functions", &[], "513 1 72623859790382856 578437695752307201 18 3 4\n[4, 24, 32, 255, 7]\n", 0),
     ("tests/run/sorting", &[], "1 0\n2 1\n3 2\n4 3\n5 4\n6 5\n7 6\n8 7\n9 8\n10 9\n11 10\n12 11\n13 12\n14 13\n15 14\n16 15\n17 16\n18 17\n19 18\n20 19\n21 20\n21 19\n21 20\n22 19\n23 22\n23 19\n20 18\n20 0\n22 18\n20 1\n22 17\n20 2\n22 16\n21 2\n22 15\n21 3\n23 15\n21 4\n23 14\n21 5\n23 13\n21 6\n23 12\n21 7\n19 12\n19 7\n19 8\n19 9\n", 0),
     ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[p, second]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
@@ -1216,6 +1217,26 @@ fn pieces_share_what_can_change() {
         }
     }
     std::fs::remove_dir_all(&cache).unwrap();
+}
+
+/// The smallest functions of the library cost what is written in them, wherever they are called: each piece has a copy, and
+/// Clang builds it in.
+#[test]
+fn small_functions_of_the_library_are_built_in() {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("small-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave("tests/run/small_functions")).arg("--pieces").arg("-o").arg(cache.join("out")));
+    assert!(ok, "{text}");
+    let (mut own, mut called) = (0, vec![]);
+    for object in results(&cache) {
+        let (_, text) = output(Command::new("nm").arg(object.join("object")));
+        for name in ["u16_at", "u32_at", "u64_at", "ones", "trailing_zeros", "reverse_bytes"] {
+            own += text.lines().filter(|l| l.contains(&format!("{name}$")) && !l.contains(" U ")).count();
+            called.extend(text.lines().filter(|l| l.contains(&format!("{name}$")) && l.contains(" U ")).map(str::to_string));
+        }
+    }
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert!(own >= 6 && called.is_empty(), "{own} are there, and these are called: {called:?}");
 }
 
 /// The library is itself a program: what `check` tries of it holds when compiled too.

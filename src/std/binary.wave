@@ -4,6 +4,7 @@
 //
 // Whoever reads beyond the end traps, as with `v[at]`, so one asks for the `len` before. A signed number is
 // `trunc[i32](binary.u32_at(…))`, and `trunc[u32](n)` on the way back.
+import bits
 import math
 
 // Which byte of a number stands first: the lowest, as in most files, or the highest, as in most of what goes over a network.
@@ -23,20 +24,16 @@ pub fn u32_at(v: slice[u8], at: i64, first: endian) -> u32 needs {}
     example u32_at([1, 2, 3, 4], 0, big) == 0x01020304
 {
     let b = v[at..at + 4]
-    match first {
-        little => u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24,
-        big => u32(b[3]) | u32(b[2]) << 8 | u32(b[1]) << 16 | u32(b[0]) << 24,
-    }
+    let x = u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24
+    match first { little => x, big => u32(bits.reverse_bytes(u64(x)) >> 32) }
 }
 
 pub fn u64_at(v: slice[u8], at: i64, first: endian) -> u64 needs {}
     example u64_at([1, 0, 0, 0, 0, 0, 0, 128], 0, little) == 0x8000_0000_0000_0001
 {
     let b = v[at..at + 8]
-    match first {
-        little => u64(b[0]) | u64(b[1]) << 8 | u64(b[2]) << 16 | u64(b[3]) << 24 | u64(b[4]) << 32 | u64(b[5]) << 40 | u64(b[6]) << 48 | u64(b[7]) << 56,
-        big => u64(b[7]) | u64(b[6]) << 8 | u64(b[5]) << 16 | u64(b[4]) << 24 | u64(b[3]) << 32 | u64(b[2]) << 40 | u64(b[1]) << 48 | u64(b[0]) << 56,
-    }
+    let x = u64(b[0]) | u64(b[1]) << 8 | u64(b[2]) << 16 | u64(b[3]) << 24 | u64(b[4]) << 32 | u64(b[5]) << 40 | u64(b[6]) << 48 | u64(b[7]) << 56
+    match first { little => x, big => bits.reverse_bytes(x) }
 }
 
 // A fraction as IEEE 754 has it. What is not a number is written as `math.bits` gives it, whatever was read before.
