@@ -21,6 +21,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
 | `experiments/away/` | What `await isolate.run` costs on `examples/server.wave`, with several times for the first start; `trial.py` measures |
+| `experiments/outside/` | What a question by `isolate.outside` costs, alone and in a server with its connections outside; `compare.py` |
 | `experiments/bind/` | A prototype of `wave bind` on zlib, SQLite and SDL: what it drafts, what a person must decide and what Wave cannot say, and a program on SQLite; `README.md`, output in `count.out` |
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
 | `experiments/async/` | Tasks lowered to C by hand: an echo server on libratev, both lowerings compared, what a wait costs, and the plan for 0.3; `run.sh DIR` fetches libratev |
