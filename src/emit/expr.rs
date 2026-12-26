@@ -1744,7 +1744,15 @@ impl<'a> Emit<'a> {
                 };
                 let clause = self.clause;
                 self.clause = clause && wide;
-                let out = self.in_turn(if waits { turns } else { library::Turns::None }, e.at, |cx| cx.library(row, declared, &types, &sig, &values, &to, e.at));
+                let stays = crate::check::isolates(e).is_some_and(|work| work.ty.waits());
+                let turns = match (waits, stays) {
+                    (false, _) => library::Turns::None,
+                    (true, true) => library::Turns::Pauses,
+                    (true, false) => turns,
+                };
+                let out = self.in_turn(turns, e.at, |cx| {
+                    if stays { cx.stays(&sig, &values, e.at) } else { cx.library(row, declared, &types, &sig, &values, &to, e.at) }
+                });
                 self.clause = clause;
                 out
             }

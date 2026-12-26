@@ -35,18 +35,43 @@ static bool wave_was_cut(void) {
 /// Work prints, or begins an isolate that may say why it traps. Neither may happen twice.
 COLD static void wave_try_over(void) { wave_cut_off(); }
 
-/// Runs it here, for as long as a first try may take. False if it has to begin again.
+/// Runs it on the thread of its task, which may itself be in an isolate.
+static void wave_run_here(wave_away *w) {
+  WAVE_INSIDE(w->call.w.who);
+  wave_tried_in = wave_in;
+  w->run(w);
+  WAVE_OUTSIDE(w->call.w.who);
+}
+/// The same for as long as a first try may take. False if it has to begin again.
 static bool wave_try_here(wave_away *w) {
   if (UNLIKELY(!wave_mine_watched)) wave_watched_begins();
   int64_t until = wave_moment() + FIRST_TRY;
   atomic_store(&wave_mine_watched->off, until);
   if (UNLIKELY(until < atomic_load(&wave_watch.next))) wave_watch_call(FIRST_TRY);
   wave_tries_first = true;
-  w->run(w);
+  wave_run_here(w);
   wave_tries_first = false;
   atomic_store_explicit(&wave_mine_watched->off, INT64_MAX, memory_order_relaxed);
   return !wave_was_cut();
 }
+#ifdef WAVE_STAYS
+/// Runs it on a helper. The isolate around it pays for the memory, so its side goes along, and what is too much for that one
+/// ends here and is told where the task goes on.
+static void wave_run_with_side(wave_away *w) {
+  task *t = w->call.w.who;
+  if (!t->side) return w->run(w);
+  jmp_buf here;
+  for (wave_stay *s = t->stay; s; s = s->outer) s->here = s->work.own.back, s->work.own.back = &here;
+  wave_side_swap(t->side);
+  wave_tried_in = wave_in;
+  if (!_setjmp(here)) w->run(w);
+  wave_side_swap(t->side);
+  wave_tried_in = NULL;
+  for (wave_stay *s = t->stay; s; s = s->outer) s->work.own.back = s->here, s->here = NULL;
+}
+#else
+#define wave_run_with_side(w) (w)->run(w)
+#endif
 /// The same on a helper, for as long as nobody calls it off.
 static void wave_run_there(void *p) {
   wave_away *w = p;
@@ -55,7 +80,7 @@ static void wave_run_there(void *p) {
   bool off = w->off;
   if (!off) w->there = wave_mine_watched;
   pthread_mutex_unlock(&wave_helpers_lock);
-  if (!off) w->run(w);
+  if (!off) wave_run_with_side(w);
   pthread_mutex_lock(&wave_helpers_lock);
   w->there = NULL;
   atomic_store_explicit(&wave_mine_watched->off, INT64_MAX, memory_order_relaxed);
@@ -97,8 +122,11 @@ static step wave_go_away(task *t, wave_away *w, void (*run)(wave_away *), int64_
   if (!wave_begins(t, &w->call.w, IN_WORK, at)) return GONE;
   w->run = run, w->most = most, w->within = within, w->depth = depth, w->there = NULL, w->off = w->cut = w->no_place = false;
   // Simulated time stands still meanwhile. And work that may take no longer than the first try has only that.
-  if (t->x->clock == VIRTUAL || within <= FIRST_TRY) return run(w), wave_at_once(&w->call.w, HAPPENED);
+  if (t->x->clock == VIRTUAL || within <= FIRST_TRY) return wave_run_here(w), wave_at_once(&w->call.w, HAPPENED);
   if (wave_try_here(w)) return wave_at_once(&w->call.w, HAPPENED);
+#ifdef WAVE_STAYS
+  if (t->stay) wave_turn_ends(t);
+#endif
   t->x->io.out++;
   wave_timer_set(t->x, &w->call.w.timer, PLACE, wave_later(t->x, within));
   wave_call_begin(t->x, &wave_workers, &w->call, wave_run_there, w, wave_away_over, at);

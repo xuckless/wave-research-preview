@@ -24,6 +24,9 @@ typedef struct wave_tasks wave_tasks;
 typedef struct wave_wait wave_wait;
 typedef struct wave_baton wave_baton;
 typedef struct wave_box wave_box;
+#ifdef WAVE_STAYS
+typedef struct wave_side wave_side;
+#endif
 
 #ifdef WAVE_ACROSS
 // Several threads have tasks. Each touches only its own, and what crosses over is a note for the other's inbox. A channel
@@ -81,6 +84,10 @@ struct task {
     wave_baton *baton;    // when tasks are threads
     wave_box *box;        // when they are state machines: the innermost frame that lies by itself
   };
+#ifdef WAVE_STAYS
+  struct wave_stay *stay; // the innermost isolate whose work this is, see stay.h
+  wave_side *side;        // of the thread while the task goes on in there, and of the work while it waits
+#endif
   uint64_t id;
   wave_at at;
   bool begun;             // it had a turn
@@ -248,6 +255,9 @@ struct wave_tasks {
   nursery visits;
 #endif
   task *runs;
+#ifdef WAVE_STAYS
+  jmp_buf *landing;         // of `wave_drive`
+#endif
   scope top;
   task main;
   wave_baton own, *idle;
@@ -260,6 +270,18 @@ struct wave_tasks {
 };
 
 // ---- turns
+
+#ifdef WAVE_STAYS
+static void wave_step_out(task *t);
+static void wave_step_in(task *t);
+static task *wave_landed(wave_tasks *x);
+static void wave_turn_ends(task *t);
+static void wave_turn_begins(task *t);
+static string wave_taken_in(task *t, string text);
+static wave_names wave_names_taken_in(task *t, wave_names names);
+static int64_t wave_most_of(const task *t, int64_t most);
+static void wave_most_was(int64_t most, int64_t wanted);
+#endif
 
 static uint64_t wave_now(const wave_tasks *x) {
   // What C calls has no tasks around it.
@@ -494,6 +516,17 @@ static task *wave_next(wave_tasks *x) {
   t->begun = true;
   return x->runs = t;
 }
+#ifdef WAVE_STAYS
+/// The same for `t`, which has paused.
+static task *wave_next_after(task *t) {
+  if (t->stay) wave_turn_ends(t);
+  return wave_next(t->x);
+}
+static void wave_goes_on(task *t) { if (t->stay) wave_turn_begins(t); }
+#else
+#define wave_next_after(T) wave_next((T)->x)
+#define wave_goes_on(T) ((void)0)
+#endif
 
 // ---- waits
 
@@ -741,7 +774,12 @@ static void wave_nursery_open(task *t, nursery *n, size_t room, wave_at at) {
   *n = (nursery){.room = (room + 15) & ~(size_t)15, .at = at};
   wave_enter(t, &n->s, NURSERY);
 }
-static void wave_within(nursery *n, int64_t time) { wave_timer_set(n->s.owner->x, &n->timer, WITHIN, wave_later(n->s.owner->x, time)); }
+static void wave_within(nursery *n, int64_t time) {
+  task *t = n->s.owner;
+  WAVE_OUTSIDE(t);
+  wave_timer_set(t->x, &n->timer, WITHIN, wave_later(t->x, time));
+  WAVE_INSIDE(t);
+}
 
 __attribute__((noinline)) static void wave_more_slots(nursery *n) {
   int64_t count = n->slots < 8 ? 8 : n->slots < 1024 ? n->slots : 1024;
@@ -1164,13 +1202,14 @@ static wave_baton *wave_baton_new(wave_at at) {
 /// Every operation goes through here: `if (wave_await(&w, wave_recv(t, &w, …)) == GONE) …`.
 static step wave_await(wave_wait *w, step s) {
   if (s != PAUSED) return s;
-  task *t = w->who, *next = wave_next(t->x);
+  task *t = w->who, *next = wave_next_after(t);
   if (next != t) {
     wave_baton *me = t->baton;
     me->state = WAITS;
     wave_resume(next);
     wave_holds(me);
   }
+  wave_goes_on(t);
   return wave_waited(w);
 }
 /// Runs one operation, and answers whether it was cut off.
@@ -1214,16 +1253,22 @@ static void wave_box_close(void *frame) {
 static void wave_drive(task *main) {
   wave_tasks *x = main->x;
   main->box = 0;
-  for (task *t = main;;) {
+  task *t = main;
+#ifdef WAVE_STAYS
+  jmp_buf landing;
+  x->landing = &landing;
+  if (_setjmp(landing)) t = wave_landed(x);
+#endif
+  for (;;) {
     wave_box *b = t->box;
     switch (b ? b->code->run(t, b + 1) : t->run(t, t->frame)) {
-      case PAUSED: t = wave_next(x); break;
+      case PAUSED: t = wave_next_after(t), wave_goes_on(t); break;
       case CALLS: break;
       case DONE: case GONE:
         if (b) { t->box = b->up; break; }
         if (t == main) return;
         wave_ended(t);
-        t = wave_next(x);
+        t = wave_next(x), wave_goes_on(t);
     }
   }
 }

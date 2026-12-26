@@ -45,8 +45,7 @@ static int wave_variable_order(const void *a, const void *b) {
   int by = memcmp(x.data, y.data, (size_t)(x.len < y.len ? x.len : y.len));
   return by ? by : (x.len > y.len) - (x.len < y.len);
 }
-static wave_command wave_command_new(string program, const string *args, int64_t count, const string *folder, bool clean, str input, uint8_t out, uint8_t error, int64_t most, wave_at at) {
-  if (UNLIKELY(most < 0)) wave_trap(at, "`most` of a command is %lld bytes", (long long)most);
+static wave_command wave_command_new(string program, const string *args, int64_t count, const string *folder, bool clean, str input, uint8_t out, uint8_t error, int64_t most) {
   wave_command c = {.words = string_empty, .input = string_copy(input), .args = count, .most = most, .in_folder = folder, .clean = clean, .streams = {out, error}};
   wave_word(&c, str_of(program), 0);
   for (int64_t i = 0; i < count; i++) wave_word(&c, str_of(args[i]), 0);
@@ -66,15 +65,18 @@ static void wave_command_variables(wave_command *c, wave_variable *all, int64_t 
 }
 /// Declares `C` as what the `command` at `FROM` says.
 #define WAVE_COMMAND(C, FROM, AT) \
+  if (UNLIKELY((FROM)->f_most < 0)) wave_trap(AT, "`most` of a command is %lld bytes", (long long)(FROM)->f_most); \
+  WAVE_OUTSIDE(t); \
   wave_command C = wave_command_new((FROM)->f_program, (FROM)->f_args.data, (FROM)->f_args.len, (FROM)->f_dir.tag ? &(FROM)->f_dir.as.v1._0 : NULL, \
-                                    (FROM)->f_clean, (str){(FROM)->f_stdin.data, (FROM)->f_stdin.len}, (FROM)->f_stdout.tag, (FROM)->f_stderr.tag, (FROM)->f_most, AT); \
+                                    (FROM)->f_clean, (str){(FROM)->f_stdin.data, (FROM)->f_stdin.len}, (FROM)->f_stdout.tag, (FROM)->f_stderr.tag, (FROM)->f_most); \
   { \
     wave_variable *all = (FROM)->f_env.live ? wave_alloc((FROM)->f_env.live, sizeof *all) : NULL; \
     int64_t count = 0; \
     for (int64_t i = 0; i < (FROM)->f_env.len; i++) \
       if ((FROM)->f_env.data[i].live) all[count++] = (wave_variable){str_of((FROM)->f_env.data[i].key), str_of((FROM)->f_env.data[i].value)}; \
     wave_command_variables(&C, all, count); \
-  }
+  } \
+  WAVE_INSIDE(t);
 static void wave_command_drop(wave_command *c) { string_drop(&c->words), string_drop(&c->input); }
 
 // ---- a child
@@ -118,6 +120,12 @@ static void wave_child_free(wave_child *c) {
   string_drop(&c->got[0]), string_drop(&c->got[1]);
   wave_command_drop(&c->command);
   wave_free(c, 1, sizeof *c);
+}
+/// The same where a program goes on without it.
+static void wave_child_done(task *t, wave_child *c) {
+  WAVE_OUTSIDE(t);
+  wave_child_free(c);
+  WAVE_INSIDE(t);
 }
 /// The output whose turn it is among those with something in `got`, or -1.
 static int wave_child_says(const wave_child *c) {
@@ -563,6 +571,7 @@ static void wave_child_call_back(wave_net *n) {
 }
 /// Sets a `finished` in `R`.
 #define WAVE_FINISHED(R, C) \
+  for (int i = 0; i < 2; i++) (C)->got[i] = wave_taken_in(t, (C)->got[i]); \
   (R).f_ending.tag = (C)->ending.how, (R).f_ending.as.v0._0 = (C)->ending.with; \
   (R).f_out.data = (C)->got[0].data, (R).f_out.len = (C)->got[0].len, (R).f_out.cap = (C)->got[0].cap; \
   (R).f_error.data = (C)->got[1].data, (R).f_error.len = (C)->got[1].len, (R).f_error.cap = (C)->got[1].cap; \
