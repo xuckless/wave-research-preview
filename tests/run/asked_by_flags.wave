@@ -1,0 +1,33 @@
+// What `flags` gives a program, and where the program itself is wrong.
+import flags
+import term
+
+fn table() -> flags.program needs { alloc } {
+    flags.program(name: "find", version: "1.2", about: "Finds a text.", more: "", rows: [
+        yes("-i --ignore-case", "take capitals and small letters for the same"),
+        yes("-l --long", "say more"),
+        number("-j --jobs N", "how many files at once", 1, 64, 4),
+        choice("--show WHAT", ["lines", "names"], "what to print of a file"),
+        value("--out FILE", "where it is written"),
+        needed("TEXT", "what to look for"),
+        maybe("KIND", "which files"),
+        some_of("PATH", "where"),
+    ])
+}
+
+// Two rows for one option, which nobody types.
+fn doubled() -> flags.program needs { alloc } {
+    flags.program(name: "twice", version: "", about: "", more: "", rows: [yes("-a --all", ""), yes("-a --any", "")])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
+    let asked = flags.read(table(), args) catch why { return flags.tell(why) }
+    let first = flags.text(asked, "TEXT")
+    if first == "doubled" { _ = flags.read(doubled(), ["twice"]) catch why { return flags.tell(why) } }
+    if first == "misspelt" { return if flags.has(asked, "ignore-csae") { 1 } else { 0 } }
+    if first == "other" { return u8(flags.number(asked, "show")) }
+    if first == "odd" { return flags.tell(flags.wrong(table(), "no text is odd")) }
+    term.print("{flags.has(asked, "ignore-case")} {flags.has(asked, "long")} {flags.number(asked, "jobs")} {flags.text(asked, "show")}")
+    term.print("{flags.maybe(asked, "out")} {first} {flags.maybe(asked, "KIND")} {flags.texts(asked, "PATH")}")
+    0
+}

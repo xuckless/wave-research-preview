@@ -1338,7 +1338,7 @@ fn main() needs { alloc, io.term } {
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `url`, `lines` |
-| `os` | `fs`, `folders`, `dates`, `log`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
+| `os` | `fs`, `folders`, `dates`, `log`, `flags`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
 
@@ -1999,6 +1999,7 @@ pub fn main() needs { alloc, io.term } {
 | `url` | Addresses of RFC 3986: `read`, or `read_with_user`; `scheme`, `user`, `host`, `port`, `authority`, `address` for `net.connect`, `path`, `query`, `fragment`, `target`, `segments` and `pairs` decoded, `same_origin`; `join` for one that is relative; `with_path`, `with_pairs`, `without_fragment`; `encode`, `decode`, `read_pairs`, `write_pairs`. See Addresses below | Grows with the length |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
+| `flags` | What a program is asked to do: a `program` with its `rows`, which are `yes`, `number`, `needed_number`, `choice`, `value`, `needed`, `maybe`, `some_of` and `at_least_one`; `read` the arguments, `tell` why the program stops, `wrong` for a mistake of its own; then `has`, `number`, `text`, `maybe` and `texts` by name. See Flags below | Looks through the rows for each argument and each question |
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 
@@ -2154,6 +2155,44 @@ fn answer(l: log.logger, path: str, millis: i64) needs { io.term, io.clock, allo
 - **At once.** `say` only reads the logger, so tasks and the threads of a `par for` share one. Each line is written whole to standard error; which comes first is open.
 - **A level that is off.** `say` does not call the function, so no field is made and no clock is asked. That costs about 2 ns, for the call and the closure. Asking `is_on` before was not to be told from no log at all, which is for the innermost loops. A line that is made costs about 400 ns, without writing it.
 
+**Flags.** A program says in a table what it can be asked, and `flags` makes of that both the help and every mistake.
+
+```lang
+import flags
+import term
+
+fn finder() -> flags.program needs { alloc } {
+    flags.program(name: "find", version: "1.2", about: "Prints the lines that hold a text.", more: "", rows: [
+        yes("-i --ignore-case", "take capitals and small letters for the same"),
+        number("-j --jobs N", "how many files at once", 1, 64, 4),
+        choice("--show WHAT", ["lines", "names", "counts"], "what to print of a file"),
+        needed("TEXT", "what to look for"),
+        some_of("PATH", "where; without one, the folder it runs in"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
+    let asked = flags.read(finder(), args) catch why { return flags.tell(why) }
+    term.print("{flags.text(asked, "TEXT")} in {len(flags.texts(asked, "PATH"))} places, {flags.number(asked, "jobs")} at once")
+    0
+}
+```
+
+```
+$ find --help                              $ find --job 4 x
+Prints the lines that hold a text.         find: there is no option "--job"; `--jobs` is near. `find --help` shows all
+                                           $ find -j 99 x
+usage: find [options] TEXT [PATH...]       find: `--jobs` is a number from 1 to 64, and not 99. `find --help` shows all
+```
+
+- **How it ends.** `tell` prints the help or the version and gives 0. A mistake goes to standard error, and gives 2. What the program finds wrong itself, `flags.wrong(finder(), "a path is empty")`, looks and ends the same.
+- **What may be typed.** `-j4`, `-j 4`, `--jobs 4` and `--jobs=4` are the same, and `-il` is `-i -l`. Options may stand behind places, and `--` ends them. An option with a value takes what is behind it, whatever that looks like. `-` alone is a place, and so is `-5`, since no option is a digit. No long name may be cut short, or a new option could change what an old script means. An option with a value stands there once.
+- **What was typed** goes into a message through `text.quoted`, so nobody can move the terminal with it.
+- **Asking by name.** An option is asked for by its long name without the `--`, or by its letter if it has no other, and a place by its word. A name that is in no row, or that another function is for, traps and says which there are: `not_in_the_table(ignore-csae, [ignore-case, jobs, TEXT])`. The checker does not see it, so a test should get there.
+- **A table that contradicts itself** traps in `read`, whatever was typed: a name that is there twice, a place that has to be there behind one that may be missing, a place behind the last there can be, a number outside of its own bounds, a `choice` of nothing, and an option that is not well written.
+- **A word first,** as in `squeeze pack --quality 9 FROM TO`, is two tables. The first is read with the program's name and the word alone, and the second with all from the word on. The example of `packages/brotli` does so.
+- `--help`, `-h` and, where the program has a `version`, `--version` are there anyway.
+
 **Sorting on several cores.** `parallel.sort` cuts a list into eight parts, sorts each on a thread of its own, and joins neighbours until one is left. So that the last join is not the work of one thread, both runs are first cut where the parts of the result end. It needs no second list.
 
 - **It is `slice.sort` where that is faster:** below 16,000 elements, on one core, in a test, and for whole numbers and `ordered.float` at any length. Those are sorted without comparing, and with eight threads 8 million of them still took twice as long. `sorters[t]()` is 1 then.
@@ -2212,6 +2251,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
 | `time` | `clock`, `dates` | Forms by a pattern, names of months in other languages, weeks by their number |
+| `flag` | `flags` | Values from the environment or a file, and kinds of values of the program: it reads those from the text and says `wrong` |
 | `log/slog` | `log` | Groups of fields, the place in the program, other levels, and lines that go elsewhere than to standard error: `line` gives them |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
