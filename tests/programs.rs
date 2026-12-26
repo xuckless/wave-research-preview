@@ -1069,6 +1069,38 @@ fn object_files_are_kept() {
         assert!(output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &none).args(["cache", "clean"])).0);
         assert!(bytes == built(&none), "after {what} the program is another one than without the cache");
     }
+    // What stands around Clang counts too, and so do its options.
+    let system = dir.join("system");
+    std::fs::create_dir_all(&system).unwrap();
+    let around = |name: &str, value: &std::ffi::OsStr, how: &[&str]| {
+        output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).env(name, value).arg("build").arg(&program).args(how).arg("-o").arg(dir.join("around"))).0
+    };
+    let pieces = all - STEPS.iter().map(|s| s.2).sum::<usize>();
+    for (name, value, how) in [("CCC_OVERRIDE_OPTIONS", "#+-fno-vectorize".as_ref(), &[][..]), ("C_INCLUDE_PATH", system.as_os_str(), &[]), ("NOTHING", "".as_ref(), &["--sanitize"])] {
+        for new in [pieces, 0] {
+            assert!(around(name, value, how));
+            assert_eq!(kept(&cache), all + new, "with {name} {value:?} {how:?}");
+            all += new;
+        }
+    }
+    for (text, fine) in [("#include_next <stdio.h>\n", true), ("#error changed\n", false)] {
+        std::fs::write(system.join("stdio.h"), text).unwrap();
+        assert!(around("C_INCLUDE_PATH", system.as_os_str(), &[]) == fine, "a header of the system became {text}");
+    }
+    std::fs::remove_file(system.join("stdio.h")).unwrap();
+    assert!(around("C_INCLUDE_PATH", system.as_os_str(), &[]));
+    std::fs::write(system.join("stdio.h"), "#error new\n").unwrap();
+    assert!(!around("C_INCLUDE_PATH", system.as_os_str(), &[]), "a new header hides one of the system");
+    // The object of a library hides what is not to be seen, also when it is an old one.
+    let library = || {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg("--lib").arg(wave("tests/lib/kit")).arg("-o").arg(dir.join("kit")));
+        assert!(ok, "{text}");
+        std::fs::read(dir.join("libkit.a")).unwrap()
+    };
+    all = kept(&cache);
+    let new = library();
+    assert_eq!(kept(&cache), all + 1);
+    assert!(library() == new && kept(&cache) == all + 1);
     // Two at once make the same results, and none of them is in the way of the other.
     assert!(output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).args(["cache", "clean"])).0);
     assert_eq!(kept(&cache), 0);

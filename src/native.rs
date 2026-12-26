@@ -1,10 +1,12 @@
 //! The C files that `wave.toml` lists: compiled by the Clang that compiles the program, and looked at before they are linked.
 
 use crate::CLANG;
+use crate::cache::{self, From, Unit};
+use crate::crew;
 use crate::diag::Diag;
-use crate::driver;
 use crate::settings::{C, Refused};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
@@ -20,7 +22,7 @@ pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Res
             Err(refused) => return Ok(Err(refused)),
         };
         // Sanitizers bring names of their own on some systems, the same into every object.
-        let plain = (0..c.sources.len()).map(|k| std::fs::read(format!("{own}/{k}.plain"))).collect::<std::io::Result<Vec<_>>>()?;
+        let plain = (0..c.sources.len()).map(|k| std::fs::read(format!("{own}/{k}.plain.o"))).collect::<std::io::Result<Vec<_>>>()?;
         for name in plain.iter().filter_map(|o| shown(o)).flatten() {
             // Twice in one package, the linker says it.
             if let Some(other) = taken.insert(name.clone(), c).filter(|other| !std::ptr::eq(*other, *c)) {
@@ -34,35 +36,48 @@ pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Res
 
 /// Compiles them in the empty folder `dir`, and gives the objects.
 fn compile(c: &C, dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
-    let dir = Path::new(dir).canonicalize()?;
-    let named = |i: usize, end: &str| dir.join(format!("{i}.{end}")).display().to_string();
-    let one = |i: usize, checks: &[&str], end: &str| {
-        let mut clang = Command::new("clang");
-        // Text that `clang` reads from the input comes with `CLANG`, and here it reads a file.
-        clang.current_dir(&c.folder).args(CLANG.iter().filter(|a| !["-", "-lm"].contains(a))).args(flags).args(checks);
-        clang.args(["-iquote", ".", "-c", "-MMD", "-MF", &named(i, "d"), "-o", &named(i, end)]).arg(format!("./{}", c.sources[i].0));
-        clang
+    let made = |flags: &[&str], end| Ok::<_, std::io::Error>(objects(c, dir, flags, end)?.map_err(|(i, why)| refused(c, i, &why)));
+    let plain = match made(flags, "plain")? {
+        Ok(plain) => plain,
+        Err(refused) => return Ok(Err(refused)),
     };
-    let all = 0..c.sources.len();
-    let refused = |i: usize, why: String| Ok(Err(c.refused(Diag::new("E0810", c.sources[i].1, format!("`{}` {why}", c.sources[i].0)))));
     // What sanitizers put into an object runs early too, so the one without them is looked at.
-    if let Some(i) = driver::refused(all.clone().map(|i| one(i, &[], "plain")).collect())? {
-        return refused(i, "is refused by Clang, for what it says above".into());
-    }
-    for i in all.clone() {
-        if let Some(file) = outside(&c.folder, &std::fs::read_to_string(named(i, "d"))?) {
-            return refused(i, format!("includes `{file}`, which is outside of the folder of `wave.toml`"));
-        }
-        if let Some(what) = early(&std::fs::read(named(i, "plain"))?) {
-            return refused(i, what.into());
+    for (i, object) in plain.iter().enumerate() {
+        if let Some(what) = early(&std::fs::read(object)?) {
+            return Ok(Err(refused(c, i, what)));
         }
     }
-    let end = if checks.is_empty() { "plain" } else { "o" };
-    if !checks.is_empty() && let Some(i) = driver::refused(all.clone().map(|i| one(i, checks, end)).collect())? {
-        return refused(i, "is refused by Clang with its sanitizers, for what it says above".into());
-    }
-    Ok(Ok(all.map(|i| named(i, end)).collect()))
+    if checks.is_empty() { Ok(Ok(plain)) } else { made(&[flags, checks].concat(), "checked") }
 }
+
+fn refused(c: &C, i: usize, why: &str) -> Refused {
+    c.refused(Diag::new("E0810", c.sources[i].1, format!("`{}` {why}", c.sources[i].0)))
+}
+
+/// The objects of all sources, whose names end in `end`, or what is wrong with the first that Clang refuses or that reads
+/// what it may not. All that a source includes is put in first. Then the text says everything that its object depends on,
+/// also where a new header hides another one.
+fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Result<Vec<String>, (usize, String)>> {
+    let dir = Path::new(dir).canonicalize()?.display().to_string();
+    let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(["-iquote", "."]);
+    let rule = |i: usize| format!("{dir}/{i}.{end}.d");
+    let read = crew::all(c.sources.len(), || (), |(), i| Command::new("clang").current_dir(&c.folder).args(own("c")).args(["-E", "-MMD", "-MF", &rule(i)]).arg(format!("./{}", c.sources[i].0)).output());
+    let mut units = Vec::new();
+    for (i, read) in read.into_iter().enumerate() {
+        let read = read?;
+        if !read.status.success() {
+            std::io::stderr().write_all(&read.stderr)?;
+            return Ok(Err((i, REFUSED.into())));
+        }
+        if let Some(file) = outside(&c.folder, &std::fs::read_to_string(rule(i))?) {
+            return Ok(Err((i, format!("includes `{file}`, which is outside of the folder of `wave.toml`"))));
+        }
+        units.push(Unit { name: format!("{i}.{end}"), text: read.stdout, from: From::Folder(c.folder.clone()), flags: own("cpp-output").chain(["-"]).map(String::from).collect() });
+    }
+    Ok(cache::objects(&dir, &units)?.map_err(|i| (i, REFUSED.into())))
+}
+
+const REFUSED: &str = "is refused by Clang, for what it says above";
 
 /// What Clang from Apple reads by itself, and names with what the C asked for.
 const SDK: &str = "/SDKSettings.json";
@@ -108,7 +123,7 @@ fn number(object: &[u8], at: u64, bytes: u64) -> Option<u64> {
 
 /// The source of `c` that uses `name` of C without having it, by the objects that `all` left in `dir`.
 pub fn user<'a>(c: &[&'a C], dir: &str, name: &str) -> Option<(&'a C, usize)> {
-    let uses = |i: usize, k: usize| std::fs::read(format!("{dir}/{i}/{k}.plain")).ok().and_then(|o| named(&o, Has::Wants)).is_some_and(|all| all.iter().any(|n| n == name));
+    let uses = |i: usize, k: usize| std::fs::read(format!("{dir}/{i}/{k}.plain.o")).ok().and_then(|o| named(&o, Has::Wants)).is_some_and(|all| all.iter().any(|n| n == name));
     c.iter().enumerate().flat_map(|(i, c)| (0..c.sources.len()).map(move |k| (i, *c, k))).find(|&(i, _, k)| uses(i, k)).map(|(_, c, k)| (c, k))
 }
 

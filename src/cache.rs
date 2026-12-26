@@ -9,12 +9,12 @@ use std::fs;
 use std::io::{Error, Result, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-/// What else tells Clang how to compile.
-const SETTINGS: &[&str] = &["SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CCC_OVERRIDE_OPTIONS"];
+/// Assembly inside of C that reads a file which Clang does not name.
+const READS: &[&str] = &[".incbin", ".include"];
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a result stays that nobody uses, and how many bytes all of them may take.
@@ -35,74 +35,107 @@ const SWEPT: &str = "swept";
 pub struct Unit {
     /// What its object is called, without the ending.
     pub name: String,
-    pub text: String,
-    /// What it includes from the folder it is compiled in.
-    pub beside: String,
+    pub text: Vec<u8>,
+    pub from: From,
     pub flags: Vec<String>,
 }
 
-/// Compiles each of `units` in the folder `dir`, or finds what became of it before, and gives the objects. Nothing if Clang
-/// refused one. The first that it refuses is told, whichever ended first.
-pub fn objects(dir: &str, units: &[Unit]) -> Result<Option<Vec<String>>> {
+pub enum From {
+    /// `wave` itself has it. This is what it includes from the folder that the objects go to.
+    Wave(String),
+    /// The preprocessor has put in all that it includes. It is compiled in the folder it came from, whose name debuggers are told.
+    Folder(PathBuf),
+}
+
+/// Compiles each of `units`, or finds what became of it before, and gives the objects, which are in the folder `dir`. Or else
+/// the number of the first that Clang refused, whichever ended first, and what it said is told.
+pub fn objects(dir: &str, units: &[Unit]) -> Result<std::result::Result<Vec<String>, usize>> {
     let results = results();
     let done = crew::all(units.len(), || (), |(), i| object(dir, &units[i], results.as_deref()));
     if let Some(results) = &results {
         sweep(results);
     }
     let mut objects = vec![];
-    for one in done {
+    for (i, one) in done.into_iter().enumerate() {
         let (object, clang) = one?;
         if let Some(refused) = clang.filter(|c| !c.status.success()) {
             std::io::stderr().write_all(&refused.stderr)?;
-            return Ok(None);
+            return Ok(Err(i));
         }
         objects.push(object);
     }
-    Ok(Some(objects))
+    Ok(Ok(objects))
 }
 
 /// Writes one object, and gives its path and what Clang said if it had to be asked.
 fn object(dir: &str, unit: &Unit, results: Option<&Path>) -> Result<(String, Option<Output>)> {
     let path = format!("{dir}/{}.o", unit.name);
-    let place = match results {
-        Some(results) => Some(results.join(key(unit)?)),
-        None => None,
-    };
+    let place = results.and_then(|results| Some(results.join(key(unit)?)));
     if let Some(object) = place.as_deref().and_then(kept) {
         fs::write(&path, object)?;
         return Ok((path, None));
     }
-    let headers = format!("{}.d", unit.name);
+    // Clang may run in another folder.
+    let made = Path::new(dir).canonicalize()?.join(&unit.name);
+    let (out, headers) = (made.with_added_extension("o"), made.with_added_extension("d"));
+    let (folder, rule) = match &unit.from {
+        From::Wave(_) => (Path::new(dir), vec!["-MD".as_ref(), "-MT".as_ref(), OBJECT.as_ref(), "-MF".as_ref(), headers.as_os_str()]),
+        From::Folder(folder) => (folder.as_path(), vec![]),
+    };
     let mut clang = Command::new("clang")
-        .current_dir(dir)
+        .current_dir(folder)
         .args(&unit.flags)
-        .args(["-c", "-o", &format!("{}.o", unit.name), "-MD", "-MF", &headers])
+        .args(["-c", "-o"])
+        .arg(out)
+        .args(&rule)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     // Clang may end before it has read all, and then says why.
-    let _ = clang.stdin.take().unwrap().write_all(unit.text.as_bytes());
+    let _ = clang.stdin.take().unwrap().write_all(&unit.text);
     let said = clang.wait_with_output()?;
     if let (Some(place), true) = (place, said.status.success()) {
         // A build does not need the cache, so a full disk or a folder that nobody may write to is no reason to stop.
-        let _ = fs::read(&path).and_then(|object| keep(&place, &object, &fs::read_to_string(format!("{dir}/{headers}"))?));
+        let _ = fs::read(&path).and_then(|object| {
+            let rule = if rule.is_empty() { String::new() } else { fs::read_to_string(&headers)? };
+            keep(&place, &object, &rule)
+        });
     }
     Ok((path, Some(said)))
 }
 
-/// Everything that an object depends on, except for the system's headers, which only Clang can name.
-fn key(unit: &Unit) -> Result<String> {
-    let settings: String = SETTINGS.iter().map(|s| format!("{:?}", std::env::var_os(s))).collect();
-    let flags = unit.flags.join("\0");
-    let parts = [env!("CARGO_PKG_VERSION"), clang()?, &settings, &flags, &unit.beside, &unit.text];
-    Ok(sha256(parts.iter().map(|p| format!("{}:{p}", p.len())).collect::<String>().as_bytes()))
+/// Everything that an object depends on, except for the system's headers, which only Clang can name. Nothing if there may be more.
+fn key(unit: &Unit) -> Option<String> {
+    let from = match &unit.from {
+        From::Wave(beside) => beside.as_bytes(),
+        From::Folder(_) if READS.iter().any(|r| unit.text.windows(r.len()).any(|w| w == r.as_bytes())) => return None,
+        From::Folder(folder) => folder.as_os_str().as_encoded_bytes(),
+    };
+    let parts = [env!("CARGO_PKG_VERSION").as_bytes(), clang(&unit.flags)?.as_bytes(), from, &unit.text].map(|p| [format!("{}:", p.len()).as_bytes(), p].concat());
+    Some(sha256(&parts.concat()))
 }
 
-/// Which Clang this is, where it lives and for which system it compiles.
-fn clang() -> Result<&'static str> {
-    static CLANG: OnceLock<std::result::Result<String, String>> = OnceLock::new();
-    let ask = || Command::new("clang").arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).map_err(|e| e.to_string());
-    CLANG.get_or_init(ask).as_deref().map_err(|e| Error::other(e.as_str()))
+/// What Clang would do with these flags: which one it is, the target, and every option that it adds itself, reads in a file
+/// of its own or takes from the environment, among them the folders of the system's headers. Nothing if it does not say.
+fn clang(flags: &[String]) -> Option<String> {
+    static ASKED: Mutex<Vec<(Vec<String>, String)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap();
+    if let Some((_, plan)) = asked.iter().find(|a| a.0 == flags) {
+        return Some(plan.clone());
+    }
+    // It names the folder it runs in, which must not make a difference.
+    let done = Command::new("clang").current_dir("/").args(flags).args(["-c", "-o", OBJECT, "-###"]).stdin(Stdio::null()).output().ok()?;
+    let mut plan = String::from_utf8_lossy(&done.stderr).into_owned();
+    // That program may be built anew and still say that it is the same version, and a new header in one of the folders may hide
+    // one that is known.
+    let paths = plan.split('"').filter_map(|word| Some(&word[word.find('/')?..])).filter(|path| *path != "/");
+    let named: String = paths.filter_map(header).collect();
+    if named.is_empty() {
+        return None;
+    }
+    plan.push_str(&named);
+    asked.push((flags.to_vec(), plan.clone()));
+    Some(plan)
 }
 
 /// The object at `place`, if it is there, whole, and made with the headers that the system has now.
@@ -140,7 +173,7 @@ fn keep(place: &Path, object: &[u8], made_from: &str) -> Result<()> {
     done
 }
 
-/// What there is to know about a header without reading it.
+/// What there is to know about a file without reading it.
 fn header(path: &str) -> Option<String> {
     let file = fs::metadata(path).ok()?;
     let changed = file.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;

@@ -102,6 +102,66 @@ fn real_c_finds_what_it_expects() {
     });
 }
 
+/// What the C beside a program is made of, and around it: what is changed, and what the program prints from then on. Clang
+/// names a header, but not one that hides it, nor what assembly reads, nor what it is told by its surroundings.
+const MADE_OF: &[(&str, &str, &str, &str)] = &[
+    ("nothing", "wave.toml", TOML, "1 1 0 0\n"),
+    ("a source", "c/part.c", "#include \"part.h\"\nint part(void) { return PART + 1; }\n", "2 1 0 0\n"),
+    ("a header", "c/part.h", "#include \"inner.h\"\n#define PART (INNER * 10)\n", "11 1 0 0\n"),
+    ("a header of a header", "c/inner.h", "#define INNER 2\n", "21 1 0 0\n"),
+    ("a header that hides one of the system", "system.h", "#define SYSTEM 5\n", "21 5 0 0\n"),
+    ("a header that is asked for", "maybe.h", "", "21 5 1 0\n"),
+    ("what assembly reads", "data.bin", "\x07", "21 5 1 7\n"),
+];
+const DECLARED: &str = "int part(void);\nint of_system(void);\nint maybe(void);\nint of_data(void);\n";
+const TOML: &str = "[c]\nlibrary = \"part\"\nheaders = [\"c/part.h\"]\nsources = [\"c/part.c\", \"c/system.c\", \"c/maybe.c\", \"c/data.c\"]\n";
+
+/// Whatever a change is in, the next build has it. What Clang reads from the system and is told by it counts as well.
+#[test]
+fn changed_c_is_compiled_again() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("made-of-{}", std::process::id()));
+    let (folder, system) = (dir.join("folder"), dir.join("system"));
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(folder.join("wave.toml"), TOML);
+    write(folder.join("c/inner.h"), "#define INNER 1\n");
+    write(folder.join("c/part.h"), &("#include \"inner.h\"\n#define PART INNER\n".to_string() + DECLARED));
+    write(folder.join("c/part.c"), "#include \"part.h\"\nint part(void) { return PART; }\n");
+    write(folder.join("c/system.c"), "#include <stdint.h>\n#include \"system.h\"\n#ifdef MORE\nint of_system(void) { return MORE; }\n#else\nint of_system(void) { return SYSTEM; }\n#endif\n");
+    write(folder.join("c/maybe.c"), "#if __has_include(\"maybe.h\")\nint maybe(void) { return 1; }\n#else\nint maybe(void) { return 0; }\n#endif\n");
+    write(folder.join("c/data.c"), "__asm__(\".data\\n.globl \" NAME \"\\n\" NAME \":\\n.incbin \\\"data.bin\\\"\\n.text\\n\");\nextern const unsigned char data[];\nint of_data(void) { return data[0]; }\n".replace("NAME", if cfg!(target_os = "macos") { "\"_data\"" } else { "\"data\"" }).as_str());
+    write(folder.join("data.bin"), "\0");
+    write(system.join("system.h"), "#define SYSTEM 1\n");
+    let names = ["part", "of_system", "maybe", "of_data"];
+    let externs: String = names.iter().map(|n| format!("extern \"c\" fn {n}() -> c_int needs {{ ffi }}\n")).collect();
+    let calls: Vec<String> = names.iter().map(|n| format!("{{{n}()}}")).collect();
+    write(folder.join("main.wave"), &format!("import term\n{externs}fn main() needs {{ ffi, io.term, alloc }} {{ term.print(\"{}\") }}\n", calls.join(" ")));
+    let prints = |more: &[(&str, &str)], how: &[&str]| {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_wave"));
+        let (ok, text) = output(build.env("WAVE_CACHE", dir.join("cache")).env("C_INCLUDE_PATH", &system).envs(more.iter().copied()).arg("build").arg(folder.join("main.wave")).args(how).arg("-o").arg(folder.join("main")));
+        if ok { output(&mut Command::new(folder.join("main"))).1 } else { text }
+    };
+    // The program and three of the sources, each with and without the sanitizers. Nobody knows what the assembly of the fourth reads.
+    prints(&[], &["--sanitize"]);
+    prints(&[], &[]);
+    assert_eq!(kept(&dir.join("cache")), 8);
+    for (what, file, text, wanted) in MADE_OF {
+        write(folder.join(file), &if *file == "c/part.h" { text.to_string() + DECLARED } else { text.to_string() });
+        for how in [&[][..], &["--sanitize"]] {
+            assert_eq!(prints(&[], how), *wanted, "after a change of {what}, {how:?}");
+        }
+    }
+    std::fs::remove_file(folder.join("system.h")).unwrap();
+    assert_eq!(prints(&[], &[]), "21 1 1 7\n", "after the header that hid another one is gone");
+    write(system.join("system.h"), "#define SYSTEM 3\n");
+    assert_eq!(prints(&[], &[]), "21 3 1 7\n", "after a change of a header of the system");
+    assert_eq!(prints(&[("CCC_OVERRIDE_OPTIONS", "#+-DMORE=8")], &[]), "21 8 1 7\n", "after an option from around Clang");
+    assert_eq!(prints(&[], &[]), "21 3 1 7\n", "without that option");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What `tests/c/hook/wrong.wave` prints for each word, and how it traps.
 const HANDLERS: &[(&str, &str, &str)] = &[
     ("after", "", "24:11: trap: C called this while its context was in use, or after the call was over that lent it"),
