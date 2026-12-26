@@ -762,7 +762,7 @@ __attribute__((noinline)) static void string_grow(string *s, int64_t more) {
   int64_t cap = s->cap ? s->cap : 16;
   while (cap <= s->len + more) cap *= 2;
   uint8_t *data = s->cap ? wave_resize(s->data, s->cap, cap, 1) : wave_alloc(cap, 1);
-  if (!s->cap) memcpy(data, s->data, (size_t)s->len);
+  if (!s->cap && s->len) memcpy(data, s->data, (size_t)s->len);
   s->data = data;
   s->cap = cap;
 }
