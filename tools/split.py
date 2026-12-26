@@ -110,7 +110,8 @@ class Split:
         self.across = {u for i in self.items for u in i.uses if u in self.home and self.level[id(self.home[u])] != self.level[id(i)]}
         # Another file may read a field of what a function gives it, without ever naming the type.
         read = lambda i: any(i.fields & o.uses and self.level[id(o)] != self.level[id(i)] for o in self.items)
-        for i in self.items: i.pub = any(n in self.across for n in [i.name, *i.variants]) or r.random() < 0.5 or read(i)
+        # A call of what an interface has does not name it, so nothing here shows that another file needs it.
+        for i in self.items: i.pub = i.word == "interface" or any(n in self.across for n in [i.name, *i.variants]) or r.random() < 0.5 or read(i)
 
     def module(self, item):
         level = self.level[id(item)]
