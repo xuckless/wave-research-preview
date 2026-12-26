@@ -796,12 +796,20 @@ fn served(r: request) -> vec[u8] needs { suspend, par, io.clock, alloc } {
 }
 ```
 
-- **It may begin twice.** The work begins on the thread of its task. If it is not done after 1 ms it is thrown away there, without a word, and begins again from the start on a helper thread, while the other tasks go on. No task and no running work ever moves. An isolate changes nothing outside, so nobody can tell, but for the clock: `clock.now` in the work may be asked a second time, and then says a later time. What the first start comes to within its 1 ms is the outcome, a failure or a trap as well.
+- **It may begin twice.** The work begins on the thread of its task. If it is not done after 0.2 ms it is thrown away there, without a word, and begins again from the start on a helper thread, while the other tasks go on. No task and no running work ever moves. An isolate changes nothing outside, so nobody can tell, but for the clock: `clock.now` in the work may be asked a second time, and then says a later time. What the first start comes to within its 0.2 ms is the outcome, a failure or a trap as well.
 - **What can be heard begins once.** Work that is about to print, to read from the terminal or to begin an isolate of its own, whose trap would be told, goes to the helper before it does.
-- **Why 1 ms.** That is what one request can cost all others on its thread. Most work is done before a helper would have heard of it, so a short request costs what it costs without `await`. It was chosen in a trial, before it was built in, on a busy Mac with 2 helpers, 5,000 short requests a second and 500 more of 10 ms. The slowest hundredth of the short ones took 3,750 ms without `await`, 3,220 ms with 5 ms, 12 ms with 1 ms and 7 ms with 0.2 ms, but with 0.2 ms the thread that watches the deadlines took 1 to 2.5% of a core, and with 1 ms at most 1%. It has a limit: 500 long requests a second take half of a thread with 1 ms each, and a tenth of it with 0.2 ms. On a Mac with too much other work the same load was too much for 1 ms, and the slowest hundredth took 2,900 ms, against 310 ms with 0.2 ms. `experiments/away/` measures it. The number is the same in every program, and stands in `src/away.h` alone.
+- **Why 0.2 ms.** That is what one request can cost all others on its thread, and most work is done before a helper would have heard of it. `experiments/away/` measures it on `examples/http.wave`. The slowest hundredth of the short requests, in ms, on an i7-14700F with nothing else to do, with 5,000 of them a second, or 1,000 beside the endless ones:
+
+  | Beside the short requests | No `await` | 5 ms | 1 ms | 0.2 ms |
+  |---|---|---|---|---|
+  | 50 a second that take 10 ms | 10.1 | 4.96 | 0.93 | **0.18** |
+  | 500 a second that take 10 ms | 24,139 | 11,841 | 1.15 | **0.33** |
+  | 12 connections with work that never ends | 10,233 | 4.82 | 0.71 | **0.20** |
+
+  The thread that watches the deadlines takes 0.40% of a core with 0.2 ms, and nothing that shows with 1 ms. With short requests alone the server answers 272,200 a second with 0.2 ms and 272,400 with 1 ms, but 299,600 without `await`. So `await` itself costs a short request some 9%, whatever the first start has. The number is the same in every program, and stands in `src/away.h` alone.
 - **What is lent** stays lent until the `await` is over, as for any call.
 - **Helpers.** There is one fewer than the program has cores, at least one and at most 64. They are neither those of `par for` nor those for files and C that waits, and each has a stack as large as the program's. The count of open calls goes on there, so recursion without an end is the same trap. If the system has no thread for the first of them, `await isolate.run` traps, and with some it makes do.
-- **The limit** counts from the start on the helper, not from the first start or from the wait for a helper. If all helpers have work, more of it waits in line, for as long as its own limit says and no longer. Then it fails with `no_place`, and has never begun there. So a caller waits at most 1 ms, the time for a place and the time for the work, and a server can tell that it has too much to do from a mistake of its own. A limit of up to 1 ms never leaves its thread.
+- **The limit** counts from the start on the helper, not from the first start or from the wait for a helper. If all helpers have work, more of it waits in line, for as long as its own limit says and no longer. Then it fails with `no_place`, and has never begun there. So a caller waits at most 0.2 ms, the time for a place and the time for the work, and a server can tell that it has too much to do from a mistake of its own. A limit of up to 0.2 ms never leaves its thread.
 - **Cancelled** work ends as if it were late, without a word, and the task ends once it has. That takes as long as "How late" says. Work that comes to its end before it has looked is finished, and its result is delivered.
 - **In a test,** under `wave run` and with a seed the work runs in place, on one thread, and never fails with `no_place`. It gives the others one turn, as any operation does that is done at once. So a test does the same each time, and a `within` around it is only seen once the work is over.
 
@@ -835,7 +843,7 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
 - A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
-- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 1 ms.
+- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 0.2 ms.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts
