@@ -29,10 +29,6 @@ type event = enum {
 
 type member = struct { id: i64, out: channel.sender[blob] }
 
-fn tell(hub: channel.sender[event], e: move event) fails channel.closed needs { suspend } {
-    with place = try await reserve(hub) { put(move place, move e) }
-}
-
 fn line(text: str) -> blob needs { alloc } { blob.new(bytes("{text}\n")) }
 
 // ---- The hub
@@ -96,7 +92,7 @@ fn listen_to(r: mut net.reading, id: i64, hub: channel.sender[event]) -> string 
             }
             if len(now) > 0 and now[len(now) - 1] == '\r' { _ = pop(mut now) }
             match string.from_bytes(now) {
-                some(text) => { try await tell(hub, said(id, move text)) },
+                some(text) => { try await send(hub, said(id, move text)) },
                 none => { return "that is no text" },
             }
             clear(mut now)
@@ -107,7 +103,7 @@ fn listen_to(r: mut net.reading, id: i64, hub: channel.sender[event]) -> string 
 fn read_side(r: mut net.reading, id: i64, hub: channel.sender[event], ended: signal) fails net_err | channel.closed needs { suspend, alloc } {
     let why = try await listen_to(mut r, id, hub)
     let polite = why == ""
-    try await tell(hub, left(id, move why))
+    try await send(hub, left(id, move why))
     // Closing a connection with something unread in it can destroy the last lines on their way.
     if not polite { while len(try await net.read(mut r, 4096)) > 0 { } }
     notify(ended)
@@ -140,11 +136,11 @@ fn session(c: move net.conn, id: i64, hub: channel.sender[event]) needs { suspen
     var sock = move c
     defer await net.close(move sock)
     let channel(out, lines) = channel.new[blob](most_waiting)
-    await tell(hub, came(id, move out)) catch _ { return }
+    await send(hub, came(id, move out)) catch _ { return }
     // Why it ended is told to nobody.
     await converse(mut sock.incoming, mut sock.outgoing, id, hub, lines) catch _ { }
     // The hub does not know yet when it was the connection that failed.
-    await tell(hub, left(id, "")) catch _ { }
+    await send(hub, left(id, "")) catch _ { }
 }
 
 // The next connection. A system that has no room for one more gets some time.
