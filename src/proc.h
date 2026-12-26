@@ -678,13 +678,9 @@ static void wave_wish_end(wave_tasks *x) {
   int by = atomic_exchange(&wave_asked_by, 0);
   if (by) kill(getpid(), by);
 }
-/// The driver is closed already.
-static void wave_wishes_close(void) {
-  if (wave_ear.state == NO_PIPE) return;
-  wave_wish_let_be(WISHES);
-  close(wave_ear.ends[0]), close(wave_ear.ends[1]);
-  wave_ear.state = NO_PIPE;
-}
+/// The program ends. The pipe stays, since the handler may be at work on another thread, and would write into whatever file has
+/// that number next.
+static void wave_wishes_close(void) { wave_wish_let_be(WISHES); }
 #endif
 
 static step wave_wish_wait(task *t, wave_net *n, wave_at at) {
