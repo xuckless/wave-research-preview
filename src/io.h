@@ -164,7 +164,22 @@ static step wave_on_helper(task *t, wave_call *c, wave_wait_kind kind, void (*ru
 
 // ---- files
 
-typedef struct { wave_call call; str path, more; wave_source file, *from; const wave_source *lent; string text; int64_t size, place; int fd; wave_facts facts; wave_names names; int code; wave_pace pace; } wave_file_call;
+typedef struct {
+  wave_call call;
+  str path, more;
+  wave_source file, *from;
+  const wave_source *lent;
+#ifdef WAVE_STAYS
+  wave_source was;          // `from` before
+#endif
+  string text;
+  int64_t size, place;
+  int fd;
+  wave_facts facts;
+  wave_names names;
+  int code;
+  wave_pace pace;
+} wave_file_call;
 /// What was opened at once goes on from there.
 static bool wave_file_is_open(wave_file_call *f) {
   if (!f->file.more) return false;
@@ -189,6 +204,9 @@ static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size
 /// What is in memory costs less than the way to a helper and back, so that is asked for here first.
 static step wave_file_now(task *t, wave_file_call *f, void (*run)(void *), wave_at at) {
   if (!wave_begins(t, &f->call.w, IN_FILE, at)) return GONE;
+#ifdef WAVE_STAYS
+  if (f->from) f->was = *f->from;
+#endif
   f->pace = AT_ONCE, run(f);
   if (f->code != WOULD_WAIT) return wave_at_once(&f->call.w, HAPPENED);
   return f->pace = MAY_WAIT, wave_on_helper(t, &f->call, IN_FILE, run, f, at);
@@ -314,6 +332,7 @@ static void wave_net_found(wave_net *n) {
 static void wave_net_next(wave_net *n, int result) {
 #ifdef WAVE_PROC
   if (n->child) return wave_child_next(n, result);
+  if (n->w.kind == IN_ASKED) return wave_wish_heard(result);
 #endif
   switch (n->w.kind) {
     case IN_CONNECT:
@@ -342,7 +361,7 @@ static void wave_net_next(wave_net *n, int result) {
       break;
     case IN_READ: break;
 #ifdef WAVE_PROC
-    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: case IN_LISTEN:
 #ifdef WAVE_ACROSS
@@ -481,7 +500,7 @@ static void wave_net_begin(wave_net *n) {
       n->op.len = RATEV_SHUT_WRITE;
       return wave_net_ask(n, RATEV_SHUTDOWN);
 #ifdef WAVE_PROC
-    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE:
 #ifdef WAVE_ACROSS
@@ -612,6 +631,12 @@ static void wave_io_close(wave_tasks *x) {
   pthread_mutex_unlock(&wave_helpers_lock);
   if (last) free(x->io.home);
   ratev_driver_close(x->io.driver);
+#ifdef WAVE_PROC
+#ifdef WAVE_ACROSS
+  if (!x->number)
+#endif
+  wave_wishes_close();
+#endif
   if (x->io.slots_cap) wave_free(x->io.slots, x->io.slots_cap, sizeof *x->io.slots);
   pthread_mutex_destroy(&x->io.lock);
   pthread_cond_destroy(&x->io.answer);

@@ -100,6 +100,8 @@ pub enum Doing {
     Finishing(usize),
     /// A function of `proc`.
     Raising(proc::Raising),
+    /// For the program to be asked to end.
+    Asked,
 }
 
 pub struct Asked {
@@ -217,7 +219,10 @@ impl Interp<'_> {
         self.tasks.asked.push(Asked { task: self.tasks.me, doing });
         let name = ["listen", "connect", "accept", "read", "read_all", "write", "finish"].into_iter().find(|n| *n == name).unwrap();
         Ok(match self.wait(Wait::Net(name), at)? {
-            Given::Value(v) => Ok(v),
+            Given::Value(v) => {
+                self.takes_over(&v);
+                Ok(v)
+            }
             Given::Failed(e) => Err(e),
             Given::Closed | Given::Cancelled => unreachable!("only a channel closes, and `pass` ends a cancelled task"),
         })
@@ -267,6 +272,7 @@ impl Interp<'_> {
             let went = match doing {
                 doing if !happened => Err(doing),
                 Doing::Raising(r) => self.go_on_raising(r),
+                Doing::Asked => Err(Doing::Asked),
                 doing => self.go_on_with(doing).map(|done| done.map_or_else(|why| Given::Failed(net_error(why)), Given::Value)),
             };
             match went {
@@ -274,11 +280,13 @@ impl Interp<'_> {
                 Ok(given) => self.tasks.wake(task, given),
             }
         }
+        self.hear();
     }
 
     fn awaited(&self, doing: &Doing) -> Vec<(RawFd, c_short)> {
         let one = match doing {
             Doing::Raising(r) => return self.awaited_of(r),
+            Doing::Asked => return self.tasks.wishes.awaited(),
             Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
             Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
             Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
@@ -293,7 +301,7 @@ impl Interp<'_> {
         let later = |e: &Error| [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind());
         match doing {
             Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
-            Doing::Raising(_) => unreachable!("`poll` knows it"),
+            Doing::Raising(_) | Doing::Asked => unreachable!("`poll` knows it"),
             Doing::Opening(_, result) => Ok(result.recv().expect("it sends before it ends").map(|o| self.socket(o))),
             Doing::Accepting(i) => match self.listener(i).accept() {
                 // Whoever wanted to connect has left again. That is no failure of the listener.

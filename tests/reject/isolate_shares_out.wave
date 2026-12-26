@@ -1,0 +1,13 @@
+// E0715 the threads that do the items would go on, and the one that `f` stands for does the same as `doubled`
+import clock
+import isolate
+fn doubled(v: slice[i64]) needs { suspend, par, io.clock } {
+    await clock.sleep(ms(1))
+    par for x in v { _ = x }
+}
+type step = struct { does: fnptr(slice[i64]) needs { suspend, par, io.clock } }
+fn all_of(s: step) needs { suspend, par, io.clock } {
+    let does = s.does
+    await does([1, 2])
+}
+fn told() needs { suspend, par, io.clock, alloc } { await isolate.run(mb(1), ms(100), all_of, step(does: doubled)) catch _ { } }

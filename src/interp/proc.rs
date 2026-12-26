@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 unsafe extern "C" {
-    fn kill(pid: c_int, signal: c_int) -> c_int;
-    fn signal(which: c_int, how: usize) -> usize;
+    pub(super) fn kill(pid: c_int, signal: c_int) -> c_int;
+    pub(super) fn signal(which: c_int, how: usize) -> usize;
     fn waitid(kind: c_int, id: c_int, info: *mut [u64; 32], options: c_int) -> c_int;
     pub(super) fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
     fn ioctl(fd: c_int, what: c_ulong, ...) -> c_int;
@@ -31,10 +31,10 @@ const P_PID: c_int = 1;
 /// To wait for the end of a child, and to leave it uncollected.
 const WEXITED: c_int = 4;
 const WNOWAIT: c_int = if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
-const F_SETFD: c_int = 2;
-const FD_CLOEXEC: c_int = 1;
+pub(super) const F_SETFD: c_int = 2;
+pub(super) const FD_CLOEXEC: c_int = 1;
 pub(super) const F_SETFL: c_int = 4;
-const O_NONBLOCK: c_int = if cfg!(target_os = "macos") { 4 } else { 0o4000 };
+pub(super) const O_NONBLOCK: c_int = if cfg!(target_os = "macos") { 4 } else { 0o4000 };
 /// How many bytes are in a pipe.
 const FIONREAD: c_ulong = if cfg!(target_os = "macos") { 0x4004_667f } else { 0x541b };
 /// Too many processes for now.
@@ -351,6 +351,12 @@ impl Interp<'_> {
                 self.roles.push(Role { order, takes, ending: (*how as usize, with), out: [bytes(out), bytes(error)] });
                 Ok(Ok(Value::Unit))
             }
+            "asked" => self.asked(at).map(Ok),
+            "pretend_asked" => {
+                let (Value::Int(after, _), Value::Variant(_, wish, _)) = (self.own(args[0].clone()), self.own(args[1].clone())) else { unreachable!("a duration and a wish") };
+                self.tasks.wish_at(self.now() + after.max(0), wish as usize, at);
+                Ok(Ok(Value::Unit))
+            }
             "start" => {
                 let order = self.order_of(&args[0], at)?;
                 self.start()?;
@@ -464,7 +470,9 @@ impl Interp<'_> {
 
     fn child(&mut self, c: Child) -> Value {
         self.open.push(Open::Child(Box::new(c)));
-        Value::File(self.open.len() - 1)
+        let child = Value::File(self.open.len() - 1);
+        self.takes_over(&child);
+        child
     }
 
     fn child_at(&mut self, i: usize) -> &mut Child {

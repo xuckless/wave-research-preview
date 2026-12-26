@@ -1,0 +1,59 @@
+// The program is asked to end. In a `test` the block makes that up, and time passes only while everybody waits.
+import clock
+import proc
+
+type ends = enum { asked(proc.wish) } derives show
+
+fn beats(count: mut i64) needs { suspend, io.clock } {
+    while true {
+        await clock.sleep(sec(1))
+        count += 1
+    }
+}
+
+fn server(count: mut i64) -> string needs { suspend, io.clock, io.proc, alloc } {
+    await nursery n {
+        spawn(n, fn[mut count]() { await beats(mut count) })
+        fail asked(await proc.asked())
+    } catch why { return "{why}" }
+}
+
+test "a server ends when it is asked to" {
+    proc.pretend_asked(ms(3500), stop)
+    var count = 0
+    assert (await server(mut count)) == "asked(stop)"
+    assert count == 3
+}
+
+test "all who wait get the same" {
+    proc.pretend_asked(ms(10), key)
+    var one = proc.wish.stop
+    var two = one
+    await nursery n {
+        spawn(n, fn[mut one]() { one = await proc.asked() })
+        two = await proc.asked()
+    }
+    assert one == key and two == key
+}
+
+/// What comes in `ms(time)`, if anything does.
+fn soon(time: i64) -> string needs { suspend, io.clock, io.proc, alloc } {
+    let wish = await nursery n within ms(time) { await proc.asked() } catch why { return "{why}" }
+    "{wish}"
+}
+
+test "nobody hears of one after its wait was cut off" {
+    proc.pretend_asked(ms(50), stop)
+    assert (await soon(20)) == "timed_out"
+    assert (await soon(20)) == "timed_out"
+    assert (await soon(20)) == "stop"
+}
+
+test "whoever has asked before finds a hung_up that came since, and several are one" {
+    assert (await soon(1)) == "timed_out"
+    proc.pretend_asked(ms(1), hung_up)
+    proc.pretend_asked(ms(2), hung_up)
+    await clock.sleep(ms(5))
+    assert (await soon(1)) == "hung_up"
+    assert (await soon(1)) == "timed_out"
+}

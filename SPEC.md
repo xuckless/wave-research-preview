@@ -776,9 +776,9 @@ fn served(r: request) -> vec[u8] needs { io.clock, alloc } {
 }
 ```
 
-`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much`, `too_late` or `no_place`. The last comes only where it is awaited. So `check` insists on a `try` or a `catch`, and neither limit can be left out. The trap is printed as always, and `catch _` hides no bug.
+`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much`, `too_late` or `no_place`. The last comes only where it is awaited. So `check` insists on a `try` or a `catch`, and neither limit can be left out. For work that waits, `time` is the longest that it may go on without waiting, and `within` limits the whole. The trap is printed as always, and `catch _` hides no bug.
 
-- **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it.
+- **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it. Work that waits may take what is open along by `move`, see below.
 - **Out.** What the work gives, and what it fails with, is a value that can be copied, and is copied into the memory of the caller. A `string`, or a list of plain values, that takes more than 1 KB is handed over instead, with the room it has. Nothing is copied on the way in.
 - **Never across,** in either direction: channels, atomics, signals and hooks, which others can change; a `blob`, whose count a trap would make wrong; a `dyn`, a closure, a `cptr` or a value of an unknown type parameter, which may hold one of these. This is `E0714` too.
 - **The work** is the name of a function, or a `fnptr`. It may need `alloc`, `io.term` and `io.clock`, and anything else is refused with `E0715`. What it has printed stays printed. An isolate may hold others, and `par for` may start one for each item.
@@ -817,7 +817,22 @@ fn served(r: request) -> vec[u8] needs { suspend, par, io.clock, alloc } {
 - **Cancelled** work ends as if it were late, without a word, and the task ends once it has. That takes as long as "How late" says. Work that comes to its end before it has looked is finished, and its result is delivered.
 - **In a test,** under `wave run` and with a seed the work runs in place, on one thread, and never fails with `no_place`. It gives the others one turn, as any operation does that is done at once. So a test does the same each time, and a `within` around it is only seen once the work is over.
 
-Not built yet: work that waits itself, which is refused by name.
+**Work that waits,** such as a session with a client, goes into an isolate as a whole. Its `f` says `suspend`, and the `await` stands in front of `isolate.run`.
+
+```lang
+fn contained(c: move net.conn) needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(32), ms(100), session, move c) catch _ { }
+}
+```
+
+- **It stays** on the thread of its task, goes on there after each wait, and never begins twice. So it needs no `par`, and there is no wait for a place. Work in there that takes long and does not wait gets an `await isolate.run` of its own, whose memory counts for both.
+- **The time** begins again after each wait, so a session may last for days and still not hold up the others. `await nursery n within …` around it or in it limits the whole.
+- **It takes along** by `move` a `net.conn`, an `fs.file`, an `fs.appended` or a `proc.child`, and nothing else. It may need all of `io`, and `par`. What it takes along or opens belongs to it until it is closed or moved into an isolate further in.
+- **A trap** runs no `defer`. What belongs to the isolate is closed, and its children are ended, then its memory goes and the caller goes on. What it has sent or written stays so.
+- **Cancelled** from outside, it ends as any task does: its `defer`s run, with five seconds for them.
+- **It has one task.** A `spawn` or a `par for` in there, also far down, is refused with `E0715`, since a trap ends the task that it comes from and no other. Not built yet: tasks inside.
+- **Memory.** Its heap begins with 1 KB instead of 64, since many that wait hold little. What the runtime keeps for it, such as a timer, is not counted. An answer is counted as soon as the work has it, and one that is larger than what is left is refused before it is there.
+- **Cost.** `examples/http.wave` answers 4% fewer requests a second with each session in one, on top of each answer, and a connection that has asked once and waits holds 8.8 KB instead of 6.9 (an i7-14700F, the middle of seven runs in turns). A program without such work has nothing of this in it.
 
 ### Interrupts
 
@@ -845,9 +860,9 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 
 - Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
-- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out.
+- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out. To survive a mistake in what reads the requests, put the whole session into one.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
-- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 0.2 ms.
+- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 0.2 ms, unless its work waits.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts
@@ -1756,7 +1771,7 @@ const usage: str = r##"usage: raw FILE
 | `clock` | `now`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
-| `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
+| `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below; `asked`, and for a `test` `pretend_asked`, see Being asked to end. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
 **Types of a module.** This holds for the library and for the files of a program. A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one called like its module with `_err` behind it, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. For `proc.exited(0)`, without the type, `check` says how to write it. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
 
@@ -2179,25 +2194,33 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
-**Being asked to end.** Not built yet, and only designed. A system asks a program to end with a signal, and a server then wants to finish what it has begun. A task waits for that as for anything else:
+**Being asked to end.** A system asks a program to end with a signal, and a server then wants to finish what it has begun. A task waits for that as for anything else:
 
-```
-await nursery n {
-    spawn(n, fn { await serve(…) })
-    _ = await proc.asked()
-    fail stopping
+```lang
+import net
+import proc
+
+type ends = enum { asked(proc.wish) }
+
+fn until_asked(l: mut net.listener) fails ends needs { suspend, io.net.listen, io.proc, alloc } {
+    try await nursery n {
+        spawn(n, fn[mut l]() { while true { await net.close(await net.accept(mut l) catch _ { continue }) } })
+        fail asked(await proc.asked())
+    }
 }
 ```
 
 - `proc.asked()` gives a `proc.wish` and needs `suspend` and `io.proc`. A wish is `stop`, `key` or `hung_up`: the signals `TERM`, `INT` and `HUP`. No other signal is given to a program.
-- **There is no new way to end.** The block fails, the nursery cancels its tasks, and each runs its `defer` with the five seconds that a cancelled scope has. Whoever wants to finish requests first tells the tasks through a channel, and fails later. The exit code is up to `main`: other programs expect 143 after `stop` and 130 after `key`.
-- **Only while somebody waits.** Before the first `asked` and after a cancelled one, a signal does what it always does, which is to end the program. So a program that never asks is as before, and one that hangs before it asks can be ended.
-- **The second one ends the program at once.** When the first is delivered, the way of the system is back. A cleanup that hangs is then ended by asking again, as people do.
-- Several tasks that wait all get the same wish. Two signals before any of them runs count as the first.
-- The handler writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
+- **There is no new way to end.** The block fails, the nursery cancels its tasks, and each runs its `defer` with the five seconds that a cancelled scope has. The exit code is up to `main`: other programs expect 143 after `stop` and 130 after `key`. Whoever wants to finish requests first lets only the part fail that takes new ones, and waits for the others. `serve` in `examples/http.wave` does that: it closes the listener, gives all who are there five seconds, and cancels the rest.
+- **Only while somebody waits.** Before the first `asked` and after a cancelled one, `TERM` and `INT` do what they always do, which is to end the program. So a program that never asks is as before, and one that hangs before it asks can be ended.
+- **The second one ends the program at once.** When the first `TERM` or `INT` is delivered, both do again what the system has them do. A cleanup that hangs is then ended by asking again, as people do.
+- **`HUP` is kept.** Many programs read their settings again when it comes, and one that is still busy with that must not be ended by the next. So once a program has asked, `HUP` never ends it: one that comes between two `asked()` is given to the next, and several count as one.
+- What a program was started to ignore stays ignored, such as `HUP` under `nohup`.
+- Several tasks that wait all get the same wish. Of a `TERM` and an `INT` that come before any of them runs, the first counts.
+- The handler notes which it was, writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
 - A key at the terminal reaches the children of the program as well. What they do about it is theirs.
-- Refused where the process is not ours: in a library for other languages, and in an isolate. To begin with, only the first thread may wait, and not the items of an `await par for`.
-- In a `test` no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time. Under `wave run --seed` it is the real one.
+- **Refused** in a library for other languages, where the process is not ours, in an isolate (`E0715`), and in the items of an `await par for` (`E0712`), since only the first thread waits for signals. That goes for the functions they call too.
+- **In a `test`** no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time, and only the block of a `test` calls it (`E0616`). If it comes while nobody waits and would end the program, the test traps there. Under `wave run --seed` it is the real one.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 
@@ -2292,7 +2315,7 @@ A loop is written plainly, and the compiler shapes it so that Clang can vectoris
 - **Bounds.** One check covers the whole index range before the loop, when each index is a sum or a product of the loop's number and of what the loop leaves alone. If it fails, the loop runs with a check on every access, so the trap is the same.
 - **Which loops.** So far a `for` over a range of `i64` or over a list, or `while i < end { …; i += step }` with an `i64` where the body changes neither `end` nor `step`. Its body only reads and writes numbers in lists and variables and chooses with `if`. One that calls, leaves or loops keeps its checks. So does one with sums of whole numbers that writes to a list it reads, unless it writes one element after the other, all at one index: then a block copies them first, up to 8 KB for each thread, and puts them back if it has to run again. `facts` still lists the checks, since the second copy of the loop has them.
 - **Never negative.** A variable that starts at zero or more and only goes up is known never to be negative, so `while i < len(v)` alone proves `v[i]`.
-- **No aliasing tests.** `restrict` tells Clang that a mutable slice overlaps nothing.
+- **No aliasing tests.** `restrict` tells Clang that a mutable slice overlaps nothing. It holds for the halves of `split` as well: a loop that writes one list and reads or writes another becomes a C function of its own, since Clang believes `restrict` only there. That goes for loops that change nothing but lists and need no look at overflow.
 - **Reported.** `facts` gives each loop's vector width, or the reason it has none, taken from Clang's own remarks. A sum of `i64` on ARM64 is the exception: the runtime uses an instruction that Clang never picks, and `facts` gives the width of the version for other chips. An edit that loses vectorisation is therefore visible.
 
 **Lanes in the source.** `simd.u8x16` is sixteen bytes that are worked on at once, a `copy` value like a number. `load(v, at)` takes them out of a `slice[u8]` and traps unless all sixteen are there. `splat(x)` is `x` in each lane, `equal` gives 255 where two lanes are the same and 0 elsewhere, `either` has the bits of both, and `first` is the number of the first lane that is not 0, or 16. All of them give the same on every chip, and in the interpreter. The library itself is written with them. There are no more types and operations than a module of the library uses, so more will come with it.

@@ -45,8 +45,7 @@ static int wave_variable_order(const void *a, const void *b) {
   int by = memcmp(x.data, y.data, (size_t)(x.len < y.len ? x.len : y.len));
   return by ? by : (x.len > y.len) - (x.len < y.len);
 }
-static wave_command wave_command_new(string program, const string *args, int64_t count, const string *folder, bool clean, str input, uint8_t out, uint8_t error, int64_t most, wave_at at) {
-  if (UNLIKELY(most < 0)) wave_trap(at, "`most` of a command is %lld bytes", (long long)most);
+static wave_command wave_command_new(string program, const string *args, int64_t count, const string *folder, bool clean, str input, uint8_t out, uint8_t error, int64_t most) {
   wave_command c = {.words = string_empty, .input = string_copy(input), .args = count, .most = most, .in_folder = folder, .clean = clean, .streams = {out, error}};
   wave_word(&c, str_of(program), 0);
   for (int64_t i = 0; i < count; i++) wave_word(&c, str_of(args[i]), 0);
@@ -66,15 +65,18 @@ static void wave_command_variables(wave_command *c, wave_variable *all, int64_t 
 }
 /// Declares `C` as what the `command` at `FROM` says.
 #define WAVE_COMMAND(C, FROM, AT) \
+  if (UNLIKELY((FROM)->f_most < 0)) wave_trap(AT, "`most` of a command is %lld bytes", (long long)(FROM)->f_most); \
+  WAVE_OUTSIDE(t); \
   wave_command C = wave_command_new((FROM)->f_program, (FROM)->f_args.data, (FROM)->f_args.len, (FROM)->f_dir.tag ? &(FROM)->f_dir.as.v1._0 : NULL, \
-                                    (FROM)->f_clean, (str){(FROM)->f_stdin.data, (FROM)->f_stdin.len}, (FROM)->f_stdout.tag, (FROM)->f_stderr.tag, (FROM)->f_most, AT); \
+                                    (FROM)->f_clean, (str){(FROM)->f_stdin.data, (FROM)->f_stdin.len}, (FROM)->f_stdout.tag, (FROM)->f_stderr.tag, (FROM)->f_most); \
   { \
     wave_variable *all = (FROM)->f_env.live ? wave_alloc((FROM)->f_env.live, sizeof *all) : NULL; \
     int64_t count = 0; \
     for (int64_t i = 0; i < (FROM)->f_env.len; i++) \
       if ((FROM)->f_env.data[i].live) all[count++] = (wave_variable){str_of((FROM)->f_env.data[i].key), str_of((FROM)->f_env.data[i].value)}; \
     wave_command_variables(&C, all, count); \
-  }
+  } \
+  WAVE_INSIDE(t);
 static void wave_command_drop(wave_command *c) { string_drop(&c->words), string_drop(&c->input); }
 
 // ---- a child
@@ -118,6 +120,13 @@ static void wave_child_free(wave_child *c) {
   string_drop(&c->got[0]), string_drop(&c->got[1]);
   wave_command_drop(&c->command);
   wave_free(c, 1, sizeof *c);
+}
+/// The same where a program goes on without it.
+static void wave_child_done(task *t, wave_child *c) {
+  WAVE_HAD(t, A_CHILD, .child = c);
+  WAVE_OUTSIDE(t);
+  wave_child_free(c);
+  WAVE_INSIDE(t);
 }
 /// The output whose turn it is among those with something in `got`, or -1.
 static int wave_child_says(const wave_child *c) {
@@ -482,6 +491,7 @@ static void wave_child_leave(wave_net *n, wave_child *c) { (void)n, (void)c; }
 // ---- children on simulated time
 
 #ifdef WAVE_TESTS
+static void wave_forget_wishes(void);
 /// What the test has made up, the last one first. Its process ends with it.
 static struct wave_role { struct wave_role *next; wave_command command; int64_t takes; wave_ending ending; string out[2]; } *wave_roles;
 static void wave_pretend(wave_command *command, int64_t takes, wave_ending ending, str out, str error) {
@@ -495,6 +505,7 @@ static void wave_forget_roles(void) {
     wave_command_drop(&r->command), string_drop(&r->out[0]), string_drop(&r->out[1]);
     wave_free(r, 1, sizeof *r);
   }
+  wave_forget_wishes();
 }
 static bool wave_command_eq(const wave_command *a, const wave_command *b) {
   return str_eq(str_of(a->words), str_of(b->words)) && str_eq(str_of(a->input), str_of(b->input)) && a->args == b->args && a->vars == b->vars && a->most == b->most &&
@@ -532,6 +543,161 @@ static step wave_child_play(wave_tasks *x, wave_net *n, wave_child *c) {
   return wave_pause(w);
 }
 
+#ifdef WAVE_STAYS
+/// The isolate that had it is over.
+static void wave_child_end(task *t, wave_child *c) {
+#ifdef WAVE_IO
+  if (t->x->clock == REAL && !c->ended) wave_child_kill(c), wave_child_collect(c);
+#endif
+  (void)t;
+  wave_child_free(c);
+}
+#endif
+
+// ---- being asked to end
+//
+// The handler of a signal notes which it was and writes a byte into a pipe, since hardly anything else is allowed there. One
+// operation of the driver, which is no task's own, waits for that byte, and `wave_wishes_settle` then looks at the note.
+// TERM and INT are ours only while somebody waits. HUP is from the first `asked` on, so that none that comes between two of
+// them ends the program.
+
+/// The variants of `wish` in `std.wave`, in order.
+enum { WISH_STOP, WISH_KEY, WISH_HUNG_UP, WISHES };
+
+/// All who wait get the same. `fd` says which it is.
+static void wave_wish_give(wave_tasks *x, int wish) {
+  for (wave_wait *w; (w = x->wishers.first);) {
+#ifndef WAVE_TESTS
+    x->io.out--;
+#endif
+    ((wave_net *)w)->fd = wish;
+    wave_serve(&x->wishers, HAPPENED);
+  }
+}
+
+#ifdef WAVE_TESTS
+/// What a test has made up. A timer stands for each signal.
+static struct wave_wish_made { struct wave_wish_made *next; wave_timer timer; wave_tasks *x; int wish; wave_at at; } *wave_wishes_made;
+static bool wave_wish_asked, wave_wish_kept;
+static void wave_pretend_asked(task *t, int64_t after, int wish, wave_at at) {
+  struct wave_wish_made *m = wave_alloc(1, sizeof *m);
+  *m = (struct wave_wish_made){.next = wave_wishes_made, .x = t->x, .wish = wish, .at = at};
+  wave_wishes_made = m;
+  wave_timer_set(t->x, &m->timer, WISH, wave_later(t->x, after));
+}
+static void wave_wish_due(wave_timer *t) {
+  const struct wave_wish_made *m = (struct wave_wish_made *)((char *)t - offsetof(struct wave_wish_made, timer));
+  if (m->x->wishers.first) return wave_wish_give(m->x, m->wish);
+  if (m->wish != WISH_HUNG_UP || !wave_wish_asked) wave_trap(m->at, "the program is asked to end while no task waits for that, which ends it at once");
+  wave_wish_kept = true;
+}
+static void wave_forget_wishes(void) {
+  for (struct wave_wish_made *m = wave_wishes_made, *next; m; m = next) next = m->next, wave_free(m, 1, sizeof *m);
+}
+static void wave_wish_begin(wave_wait *w) {
+  wave_wish_asked = true;
+  if (wave_wish_kept) wave_wish_kept = false, wave_wish_give(w->who->x, WISH_HUNG_UP);
+}
+static void wave_wish_end(wave_tasks *x) { (void)x; }
+#else
+static void wave_wish_due(wave_timer *t) { (void)t; }
+static struct { int which; bool ours; struct sigaction before; } wave_wish_signals[] = {
+  [WISH_STOP] = {.which = SIGTERM}, [WISH_KEY] = {.which = SIGINT}, [WISH_HUNG_UP] = {.which = SIGHUP},
+};
+/// The first of TERM and INT that came, or zero, and whether a HUP did.
+static atomic_int wave_asked_by;
+static atomic_bool wave_hung_up;
+static struct { enum { NO_PIPE, NOBODY_READS, DRIVER_READS } state; int ends[2]; wave_net net; } wave_ear;
+
+static void wave_wish_comes(int which) {
+  int error = errno;
+  if (which == SIGHUP) atomic_store(&wave_hung_up, true); else atomic_compare_exchange_strong(&wave_asked_by, &(int){0}, which);
+  // Where the pipe is full, somebody wakes up anyway.
+  (void)!write(wave_ear.ends[1], "", 1);
+  errno = error;
+}
+/// Whoever started this program may have had it pass over a signal, as `nohup` does. That stays so.
+static void wave_wish_hear(void) {
+  struct sigaction ours = {.sa_handler = wave_wish_comes, .sa_flags = SA_RESTART};
+  sigfillset(&ours.sa_mask);
+  for (int i = 0; i < WISHES; i++) {
+    if (wave_wish_signals[i].ours) continue;
+    struct sigaction *before = &wave_wish_signals[i].before;
+    sigaction(wave_wish_signals[i].which, NULL, before);
+    if (!(before->sa_flags & SA_SIGINFO) && before->sa_handler == SIG_IGN) continue;
+    sigaction(wave_wish_signals[i].which, &ours, NULL);
+    wave_wish_signals[i].ours = true;
+  }
+}
+/// The first `count` signals do again what they did before.
+static void wave_wish_let_be(int count) {
+  for (int i = 0; i < count; i++) {
+    if (wave_wish_signals[i].ours) sigaction(wave_wish_signals[i].which, &wave_wish_signals[i].before, NULL);
+    wave_wish_signals[i].ours = false;
+  }
+}
+/// Hands out what came, if somebody waits. Otherwise a HUP stays noted, and of the others none can come. Every thread with
+/// tasks comes here, and only the first one has tasks that wait. The rest of this is its own.
+static void wave_wishes_settle(wave_tasks *x) {
+  if (!x->wishers.first) return;
+  if (atomic_load(&wave_asked_by)) {
+    // The next one ends the program, also while what it asked for is on its way.
+    wave_wish_let_be(WISH_HUNG_UP);
+    return wave_wish_give(x, atomic_exchange(&wave_asked_by, 0) == SIGTERM ? WISH_STOP : WISH_KEY);
+  }
+  if (atomic_exchange(&wave_hung_up, false)) {
+    wave_wish_let_be(WISH_HUNG_UP);
+    return wave_wish_give(x, WISH_HUNG_UP);
+  }
+  if (x->clock == VIRTUAL || wave_ear.state == DRIVER_READS) return;
+  wave_ear.state = DRIVER_READS;
+  wave_ear.net = (wave_net){.w = {.kind = IN_ASKED, .state = WAITING, .who = &x->main}, .fd = -1, .op = {.fd = wave_ear.ends[0]}};
+  wave_net_ask(&wave_ear.net, RATEV_READABLE);
+}
+static void wave_wish_heard(int result) {
+  if (UNLIKELY(result < 0)) wave_trap(0, "the driver cannot wait for a signal: %d", -result);
+  uint8_t all[64];
+  while (read(wave_ear.ends[0], all, sizeof all) > 0) {}
+  wave_ear.state = NOBODY_READS;
+}
+static void wave_wish_begin(const wave_wait *w) {
+  if (wave_ear.state == NO_PIPE) {
+    if (pipe(wave_ear.ends)) wave_trap(w->at, "the system has no room for the pipe that a signal needs: %s", strerror(errno));
+    for (int i = 0; i < 2; i++) fcntl(wave_ear.ends[i], F_SETFL, O_NONBLOCK), fcntl(wave_ear.ends[i], F_SETFD, FD_CLOEXEC);
+    wave_ear.state = NOBODY_READS;
+  }
+  w->who->x->io.out++;
+  wave_wish_hear();
+  wave_wishes_settle(w->who->x);
+}
+static void wave_wish_end(wave_tasks *x) {
+  x->io.out--;
+  if (x->wishers.first) return;
+  wave_wish_let_be(WISH_HUNG_UP);
+  // One that came just now does what it would have done. Nobody else would hear of it.
+  int by = atomic_exchange(&wave_asked_by, 0);
+  if (by) kill(getpid(), by);
+}
+/// The program ends. The pipe stays, since the handler may be at work on another thread, and would write into whatever file has
+/// that number next.
+static void wave_wishes_close(void) { wave_wish_let_be(WISHES); }
+#endif
+
+static step wave_wish_wait(task *t, wave_net *n, wave_at at) {
+  *n = (wave_net){.fd = -1, .read = string_empty};
+  if (!wave_begins(t, &n->w, IN_ASKED, at)) return GONE;
+  wave_pause(&n->w);
+  wave_enqueue(&t->x->wishers, &n->w);
+  wave_wish_begin(&n->w);
+  return PAUSED;
+}
+/// The task was cancelled.
+static void wave_wish_leaves(wave_net *n) {
+  wave_dequeue(&n->w);
+  wave_wish_end(n->w.who->x);
+  wave_over(&n->w, CALLED_OFF);
+}
+
 // ---- every operation
 
 /// `fd` of `n` says afterwards which output a `read` gave, or is -1 once the child has ended. The caller frees `c`, unless
@@ -564,6 +730,9 @@ static void wave_child_call_back(wave_net *n) {
 /// Sets a `finished` in `R`.
 #define WAVE_FINISHED(R, C) \
   (R).f_ending.tag = (C)->ending.how, (R).f_ending.as.v0._0 = (C)->ending.with; \
-  (R).f_out.data = (C)->got[0].data, (R).f_out.len = (C)->got[0].len, (R).f_out.cap = (C)->got[0].cap; \
-  (R).f_error.data = (C)->got[1].data, (R).f_error.len = (C)->got[1].len, (R).f_error.cap = (C)->got[1].cap; \
-  (C)->got[0] = (C)->got[1] = string_empty;
+  for (int i = 0; i < 2; i++) { \
+    string got = (C)->got[i]; \
+    (C)->got[i] = string_empty, got = wave_taken_in(t, got); \
+    __typeof__(&(R).f_out) to = i ? &(R).f_error : &(R).f_out; \
+    to->data = got.data, to->len = got.len, to->cap = got.cap; \
+  }

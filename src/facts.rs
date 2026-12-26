@@ -81,6 +81,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("proc", "read", "cleanup"),
     ("proc", "wait", "cleanup"),
     ("proc", "stop", "cleanup"),
+    ("proc", "asked", "cleanup"),
     ("proc", "pretend", "length"),
     ("signal", "wait", "deadlock"),
     ("atomic", "add", "overflow"),

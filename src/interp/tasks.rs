@@ -7,6 +7,7 @@
 use super::loopback::Ports;
 use super::net::{Asked, Doing};
 use super::par::Loop;
+use super::wishes::Wishes;
 use super::*;
 use crate::memory::go_on_from;
 use std::cell::{Cell, RefCell};
@@ -203,6 +204,8 @@ enum Timer {
     Wake(usize),
     Within(usize),
     Cleanup(usize),
+    /// A test made up that the program is asked to end.
+    Wish(usize, Span),
 }
 
 /// How a value takes part in a channel.
@@ -329,6 +332,7 @@ pub struct Tasks<'a> {
     signals: Vec<Signal>,
     /// What tasks wait for in `net`.
     pub(super) asked: Vec<Asked>,
+    pub(super) wishes: Wishes,
     /// Who listens on simulated time.
     pub(super) ports: Ports,
     crew: Option<&'a dyn Crew<'a>>,
@@ -359,6 +363,25 @@ impl Tasks<'_> {
         }
     }
 
+    /// Whether all tasks end, for a trap.
+    pub(super) fn ends(&self) -> bool {
+        self.stopped.is_some()
+    }
+
+    /// In how many scopes the task stands.
+    pub(super) fn stands(&self) -> usize {
+        self.all[self.me].scopes.len()
+    }
+
+    /// The task leaves all but so many scopes at once. Nothing else is in them.
+    pub(super) fn back_to(&mut self, count: usize) {
+        for s in self.all[self.me].scopes.split_off(count) {
+            if let Scope::Nursery(n) = s {
+                self.timers.retain(|_, t| !matches!(t, Timer::Within(m) | Timer::Cleanup(m) if *m == n));
+            }
+        }
+    }
+
     pub(super) fn is_real(&self) -> bool {
         matches!(self.clock, Clock::Real(_))
     }
@@ -381,6 +404,26 @@ impl Tasks<'_> {
     /// Ends the wait that begins now at that time.
     pub(super) fn wake_at(&mut self, due: i128) {
         self.set_timer(due, Timer::Wake(self.me));
+    }
+
+    pub(super) fn wish_at(&mut self, due: i128, wish: usize, at: Span) {
+        self.set_timer(due, Timer::Wish(wish, at));
+    }
+
+    pub(super) fn asks(&mut self, doing: Doing) {
+        self.asked.push(Asked { task: self.me, doing });
+    }
+
+    /// Whether a task waits for the program to be asked to end.
+    pub(super) fn is_asked(&self) -> bool {
+        self.asked.iter().any(|a| matches!(a.doing, Doing::Asked))
+    }
+
+    /// All who wait get the same.
+    pub(super) fn give_wish(&mut self, wish: usize) {
+        for a in self.asked.extract_if(.., |a| matches!(a.doing, Doing::Asked)).collect::<Vec<_>>() {
+            self.wake(a.task, Given::Value(Value::Variant("proc.wish".into(), wish as _, vec![])));
+        }
     }
 
     pub(super) fn wake(&mut self, task: usize, given: Given) {
@@ -482,6 +525,9 @@ impl Tasks<'_> {
                     }
                     self.asked.retain(|a| a.task != task);
                     self.timers.retain(|_, t| !matches!(t, Timer::Wake(i) if *i == task));
+                    if !self.is_asked() {
+                        self.wishes.leave();
+                    }
                 }
             }
             self.wake(task, Given::Cancelled);
@@ -559,7 +605,9 @@ impl<'a> Interp<'a> {
         if self.tasks.turns < TURNS {
             return Ok(());
         }
-        self.check_timers().map_err(Leave::Trap)?;
+        if let Err(trap) = self.check_timers() {
+            return Err(self.ends_all(trap));
+        }
         self.tasks.wake(self.tasks.me, Given::Value(Value::Unit));
         self.pass().map(drop)
     }
@@ -571,10 +619,22 @@ impl<'a> Interp<'a> {
         self.pass()
     }
 
+    /// A trap that is no task's own. No isolate ends it.
+    fn ends_all(&mut self, trap: Box<Trap>) -> Leave {
+        Leave::Trap(self.tasks.stopped.get_or_insert(trap).clone())
+    }
+
     /// Lets others go on until it is this task's turn again.
     fn pass(&mut self) -> Run<Given> {
+        let isolates = self.steps_out();
+        let out = self.passes();
+        self.steps_in(isolates);
+        out
+    }
+
+    fn passes(&mut self) -> Run<Given> {
         let me = self.tasks.me;
-        let next = self.next().map_err(Leave::Trap)?;
+        let next = self.next().map_err(|trap| self.ends_all(trap))?;
         if next != me {
             self.switch(next)?;
         }
@@ -670,6 +730,12 @@ impl<'a> Interp<'a> {
                 continue;
             }
             let due = self.tasks.timers.first_key_value().map(|t| t.0.0);
+            if due.is_none() && matches!(self.files, Files::Real) && !self.tasks.is_real() && self.tasks.is_asked() {
+                // Signals keep real time also with a seed.
+                std::thread::sleep(Duration::from_millis(1));
+                self.hear();
+                continue;
+            }
             if due.is_none() && (self.tasks.asked.is_empty() || !self.tasks.is_real()) {
                 return Err(self.deadlock());
             }
@@ -690,7 +756,10 @@ impl<'a> Interp<'a> {
     /// The look at sockets and timers that everyone gets now and then.
     fn check_timers(&mut self) -> Result<(), Box<Trap>> {
         match self.tasks.clock {
-            Clock::Virtual => _ = self.try_all(),
+            Clock::Virtual => {
+                self.try_all();
+                self.hear();
+            }
             Clock::Real(_) if self.tasks.asked.is_empty() => {}
             Clock::Real(_) => self.poll(Some(Duration::ZERO)),
         }
@@ -704,6 +773,7 @@ impl<'a> Interp<'a> {
         while let Some(first) = self.tasks.timers.first_entry().filter(|t| t.key().0 <= self.tasks.now) {
             match first.remove() {
                 Timer::Wake(task) => self.tasks.wake(task, Given::Value(Value::Unit)),
+                Timer::Wish(wish, at) => self.wish_due(wish, at)?,
                 Timer::Within(n) => self.tasks.fail(n, Value::Variant("timed_out".into(), 0, vec![])),
                 Timer::Cleanup(n) if self.tasks.cleans(n) => {
                     let message = format!("this nursery was cancelled, and its cleanup took more than five seconds{}", self.states());
@@ -717,7 +787,7 @@ impl<'a> Interp<'a> {
 
     // ---- what can go wrong
 
-    fn trap_at(&self, at: Span, message: String, cause: Cause) -> Box<Trap> {
+    pub(super) fn trap_at(&self, at: Span, message: String, cause: Cause) -> Box<Trap> {
         Box::new(Trap { at, message, calls: vec![], cause, clause: None })
     }
 

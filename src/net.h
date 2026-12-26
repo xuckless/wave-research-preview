@@ -198,7 +198,7 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
     case IN_PARTS:
 #endif
 #ifdef WAVE_PROC
-    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
       break;
   }
@@ -255,8 +255,6 @@ static uint8_t wave_net_tag(int code) { return code < WAVE_NET(0) ? wave_system_
 
 /// Every operation. `text` is lent until it ends.
 static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, int32_t *half, str text, int64_t most, wave_at at) {
-  if (UNLIKELY(most < 0 && kind == IN_READ_ALL)) wave_trap(at, "the limit of `net.read_all` is %lld bytes", (long long)most);
-  if (UNLIKELY(most < 1 && kind == IN_READ)) wave_trap(at, "`net.read` asks for at least one byte, not for %lld", (long long)most);
   *n = (wave_net){.on = on, .half = half, .fd = -1, .most = most, .left = text, .read = string_empty};
   if (!wave_begins(t, &n->w, kind, at)) return GONE;
   wave_pause(&n->w);
@@ -265,12 +263,14 @@ static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, in
 }
 #ifdef WAVE_PROC
 static void wave_child_call_back(wave_net *n);
+static void wave_wish_leaves(wave_net *n);
 static void wave_child_next(wave_net *n, int result);
 #endif
 /// The task was cancelled.
 static void wave_net_call_back(wave_wait *w) {
 #ifdef WAVE_PROC
   if (((wave_net *)w)->child) return wave_child_call_back((wave_net *)w);
+  if (w->kind == IN_ASKED) return wave_wish_leaves((wave_net *)w);
 #endif
   if (!wave_on_loop(w->who->x)) return wave_net_leave(w);
   wave_dequeue(w);
@@ -278,4 +278,10 @@ static void wave_net_call_back(wave_wait *w) {
   wave_over(w, CALLED_OFF);
 }
 static int64_t wave_net_port(task *t, int listener) { return wave_on_loop(t->x) ? t->x->loop.sockets.data[listener].port : ratev_local_port(listener); }
-static void wave_net_close(task *t, int socket) { if (wave_on_loop(t->x)) wave_hang_up(&t->x->loop, socket); else ratev_close(socket); }
+static void wave_socket_close(task *t, int socket) { if (wave_on_loop(t->x)) wave_hang_up(&t->x->loop, socket); else ratev_close(socket); }
+static void wave_net_close(task *t, int socket) {
+  WAVE_HAD(t, A_SOCKET, .socket = socket);
+  WAVE_OUTSIDE(t);
+  wave_socket_close(t, socket);
+  WAVE_INSIDE(t);
+}

@@ -76,7 +76,7 @@ impl<'a> Emit<'a> {
     }
 
     /// Room for a callee. What was there before has ended.
-    fn callee(&mut self, c: String, name: &str, holds: &[&str]) -> String {
+    pub(super) fn callee(&mut self, c: String, name: &str, holds: &[&str]) -> String {
         let frame = self.frame();
         if !frame.callees.iter().any(|m| m.1 == name) {
             frame.callees.push((c, name.into()));
@@ -86,7 +86,7 @@ impl<'a> Emit<'a> {
     }
 
     /// A new place to go on from.
-    fn place(&mut self) -> usize {
+    pub(super) fn place(&mut self) -> usize {
         let frame = self.frame();
         frame.pauses += 1;
         frame.pauses
@@ -100,11 +100,13 @@ impl<'a> Emit<'a> {
     /// Runs an operation of the runtime that may let others go first. `t->gone` says afterwards whether it was cut off.
     /// This is all that differs between the two lowerings where a function waits by itself.
     pub(super) fn pause(&mut self, c: &str, wait: &str, operation: &str) -> String {
+        // The runtime works on the side of the thread, see stay.h.
+        let (out, back) = if self.p.stays && self.writer.looks { ("WAVE_OUTSIDE(t);\n", "WAVE_INSIDE(t);\n") } else { ("", "") };
         if !self.machine {
-            return format!("{c} {wait}; PAUSE((wave_wait *)&{wait}, {operation});");
+            return format!("{c} {wait}; {out}PAUSE((wave_wait *)&{wait}, {operation});\n{back}");
         }
         let k = self.place();
-        format!("if ((s = {operation}) == PAUSED) {{\nframe->at = {k};\nreturn PAUSED;\nresume${k}: s = wave_waited((const wave_wait *)&{wait});\n}}\nt->gone = s == GONE;\n")
+        format!("{out}if ((s = {operation}) == PAUSED) {{\nframe->at = {k};\nreturn PAUSED;\nresume${k}: s = wave_waited((const wave_wait *)&{wait});\n}}\n{back}t->gone = s == GONE;\n")
     }
 
     /// Goes on in a function that waits, and comes back to it for as long as it has not ended.

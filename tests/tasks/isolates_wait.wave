@@ -1,0 +1,118 @@
+// Work in isolates that waits: what it gives, how it ends, and that all others go on beside it.
+import clock
+import isolate
+import signal
+import term
+
+type odd = enum { odd(i64) } derives eq, show
+
+fn shown[t: show, e: show](got: result[t, e]) -> string needs { alloc } {
+    match got { ok(v) => "gave {v}", err(e) => "ended: {e}" }
+}
+
+// The limit is for the time between two waits, so this may take far longer.
+fn turns(n: i64) -> vec[string] fails odd needs { suspend, io.clock, alloc } {
+    var list: vec[string] = []
+    for i in 0..n {
+        await clock.sleep(ms(400))
+        push(mut list, "turn {i}")
+        if i == 5 { fail odd(i) }
+    }
+    list
+}
+
+fn grows(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    var list: vec[vec[i64]] = []
+    for i in 0..n {
+        await clock.sleep(ms(0))
+        var one: vec[i64] = []
+        for j in 0..1000 { push(mut one, i + j) }
+        push(mut list, move one)
+    }
+    len(list)
+}
+
+fn endless(first: i64) -> i64 needs { suspend, io.clock } {
+    var x = first
+    await clock.sleep(ms(1))
+    while x > 0 { x = x % 1_000_003 + 1 }
+    x
+}
+
+// A trap inside of `within` leaves no timer behind, and none of its `defer`s runs.
+fn breaks(v: slice[i64]) -> i64 needs { suspend, io.clock, io.term, alloc } {
+    defer term.print("never said")
+    let got = catch await nursery n within ms(20) {
+        await clock.sleep(ms(1))
+        v[len(v)]
+    }
+    match got { ok(x) => x, err(_) => -1 }
+}
+
+fn deeper(n: i64) -> i64 fails isolate.ended needs { suspend, io.clock, io.term, alloc } {
+    let lost = await isolate.run(mb(1), ms(300), grows, 100_000) catch why {
+        term.print("the inner one: {why}")
+        0
+    }
+    let kept = try await isolate.run(mb(1), ms(300), grows, n)
+    let quick = try isolate.run(mb(1), ms(300), doubled, kept)
+    lost + quick
+}
+fn doubled(n: i64) -> i64 needs {} { 2 * n }
+
+// A whole tree of calls whose frames lie on the heap of the isolate.
+fn tree(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    if n == 0 {
+        await clock.sleep(ms(1))
+        return 1
+    }
+    let near = await box tree(n - 1)
+    near + await box tree(n - 1)
+}
+fn too_deep(n: i64) -> i64 needs { suspend, io.clock, alloc } { 1 + await box too_deep(n + 1) }
+
+// What it awaits has a limit of its own, and may take longer than this one may go on without waiting.
+fn spins(first: i64) -> i64 needs {} {
+    var x = first
+    while x != 0 { x = x * 3 % 1_000_003 }
+    x
+}
+fn awaits_long(n: i64) -> string needs { suspend, par, io.clock, alloc } {
+    shown(catch await isolate.run(mb(1), ms(200), spins, n))
+}
+
+fn cleans(s: signal) needs { suspend, io.clock, io.term } {
+    defer term.print("cleaned up")
+    await clock.sleep(sec(60))
+}
+
+fn beside(n: i64) needs { suspend, io.clock, io.term, alloc } {
+    for i in 0..n {
+        await clock.sleep(ms(500))
+        term.print("beside: {i}")
+    }
+}
+
+fn all_ends() needs { suspend, par, io.clock, io.term, alloc } {
+    let few = await isolate.run(mb(1), ms(300), turns, 3) catch _ { [] }
+    term.print("few: {few}")
+    term.print("odd: {shown(catch await isolate.run(mb(1), ms(300), turns, 9))}")
+    term.print("grows: {shown(catch await isolate.run(mb(2), ms(300), grows, 100))}")
+    term.print("grows too far: {shown(catch await isolate.run(mb(2), ms(300), grows, 100_000))}")
+    term.print("endless: {shown(catch await isolate.run(mb(1), ms(5), endless, 7))}")
+    term.print("breaks: {shown(catch await isolate.run(mb(1), ms(300), breaks, [1, 2]))}")
+    await clock.sleep(ms(50))
+    term.print("tree: {shown(catch await isolate.run(mb(8), ms(300), tree, 6))}")
+    term.print("too deep: {shown(catch await isolate.run(mb(8), ms(300), too_deep, 0))}")
+    term.print("awaits long: {shown(catch await isolate.run(mb(4), ms(60), awaits_long, 7))}")
+    term.print("deeper: {shown(catch await isolate.run(mb(4), ms(300), deeper, 4))}")
+}
+
+fn main() needs { suspend, par, io.clock, io.term, alloc } {
+    await nursery n {
+        spawn(n, fn() { await beside(20) })
+        await all_ends()
+        let late = catch await nursery m within ms(10) { await isolate.run(mb(1), ms(300), cleans, signal.new()) catch why { term.print("{why}") } }
+        term.print("called back: {late}")
+    }
+}

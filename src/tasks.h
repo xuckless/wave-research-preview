@@ -24,6 +24,9 @@ typedef struct wave_tasks wave_tasks;
 typedef struct wave_wait wave_wait;
 typedef struct wave_baton wave_baton;
 typedef struct wave_box wave_box;
+#ifdef WAVE_STAYS
+typedef struct wave_side wave_side;
+#endif
 
 #ifdef WAVE_ACROSS
 // Several threads have tasks. Each touches only its own, and what crosses over is a note for the other's inbox. A channel
@@ -55,6 +58,9 @@ typedef enum { NO_TIMER, SLEEP, WITHIN, CLEANUP,
 #ifdef WAVE_AWAY
   PLACE,                    // work waits for a helper no longer than this
 #endif
+#ifdef WAVE_PROC
+  WISH,                     // a test made up that the program is asked to end
+#endif
 } wave_timer_kind;
 /// `place` counts from one in the heap; zero is a timer that is not set.
 typedef struct { uint64_t due, age; int64_t place; wave_timer_kind kind; } wave_timer;
@@ -81,6 +87,10 @@ struct task {
     wave_baton *baton;    // when tasks are threads
     wave_box *box;        // when they are state machines: the innermost frame that lies by itself
   };
+#ifdef WAVE_STAYS
+  struct wave_stay *stay; // the innermost isolate whose work this is, see stay.h
+  wave_side *side;        // of the thread while the task goes on in there, and of the work while it waits
+#endif
   uint64_t id;
   wave_at at;
   bool begun;             // it had a turn
@@ -99,7 +109,7 @@ typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C
   IN_PARTS,
 #endif
 #ifdef WAVE_PROC
-  IN_START, IN_PIECE, IN_END, IN_STOP, IN_RUN,
+  IN_START, IN_PIECE, IN_END, IN_STOP, IN_RUN, IN_ASKED,
 #endif
 #ifdef WAVE_AWAY
   IN_WORK,
@@ -130,6 +140,7 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS,
   [IN_END] = {"`proc.wait`", ASKS},
   [IN_STOP] = {"`proc.stop`", ASKS},
   [IN_RUN] = {"`proc.run`", ASKS},
+  [IN_ASKED] = {"`proc.asked`", ASKS},
 #endif
 #else
 typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN } wave_wait_kind;
@@ -248,6 +259,9 @@ struct wave_tasks {
   nursery visits;
 #endif
   task *runs;
+#ifdef WAVE_STAYS
+  jmp_buf *landing;         // of `wave_drive`
+#endif
   scope top;
   task main;
   wave_baton own, *idle;
@@ -257,9 +271,41 @@ struct wave_tasks {
 #ifdef WAVE_NET
   wave_loop loop;
 #endif
+#ifdef WAVE_PROC
+  wave_queue wishers;       // who waits until the program is asked to end
+#endif
 };
 
 // ---- turns
+
+#ifdef WAVE_STAYS
+/// What lies outside of the heap of an isolate and goes with it.
+typedef struct {
+  enum {
+#ifdef WAVE_NET
+    A_SOCKET,
+#endif
+    A_FILE, AN_APPENDED,
+#ifdef WAVE_PROC
+    A_CHILD,
+#endif
+    A_TEXT, SOME_NAMES
+  } kind;
+  union { int socket, appended; wave_source file; struct wave_child *child; string text; wave_names names; };
+} wave_thing;
+static void wave_thing_in(task *t, wave_thing g);
+static void wave_thing_gone(struct wave_stay *s, wave_thing g);
+static void wave_file_read(task *t, wave_source was, const wave_source *is);
+static void wave_step_out(task *t);
+static void wave_step_in(task *t);
+static task *wave_landed(wave_tasks *x);
+static void wave_turn_ends(task *t);
+static void wave_turn_begins(task *t);
+static string wave_taken_in(task *t, string text);
+static wave_names wave_names_taken_in(task *t, wave_names names);
+static int64_t wave_most_of(const task *t, int64_t most);
+static void wave_most_was(int64_t most, int64_t wanted);
+#endif
 
 static uint64_t wave_now(const wave_tasks *x) {
   // What C calls has no tasks around it.
@@ -380,6 +426,11 @@ static void wave_away_waited(wave_wait *w);
 #ifdef WAVE_NET
 static bool wave_try_all(wave_tasks *x);
 static void wave_net_call_back(wave_wait *w);
+#ifdef WAVE_PROC
+static void wave_wishes_settle(wave_tasks *x);
+static void wave_wish_heard(int result);
+static void wave_wishes_close(void);
+#endif
 static void wave_loop_close(wave_loop *l);
 
 /// Whether the network is that of simulated time, which only a program made to be checked can have.
@@ -408,6 +459,9 @@ COLD static void wave_deadlock(wave_tasks *x);
 /// Lets everything end that has, and waits for the first as long as `patience` says, or for ever if that is negative.
 static void wave_look_for(wave_tasks *x, int64_t patience) {
   if (wave_on_loop(x)) wave_try_all(x); else wave_io_look(x, patience);
+#ifdef WAVE_PROC
+  wave_wishes_settle(x);
+#endif
   wave_fire_due(x);
 }
 static void wave_look(wave_tasks *x) { wave_look_for(x, 0); }
@@ -439,10 +493,8 @@ static void wave_idle(wave_tasks *x) {
     if (x->clock == VIRTUAL) x->now = due;
     patience = due <= now ? 0 : due - now > INT64_MAX ? INT64_MAX : (int64_t)(due - now);
   }
-#ifdef WAVE_ACROSS
-  // Threads of C keep real time also then.
+  // Threads of C and signals keep real time also then.
   if (x->clock == VIRTUAL && patience < 0) nanosleep(&(struct timespec){0, 1000000}, NULL);
-#endif
   wave_look_for(x, patience);
 #ifdef WAVE_ACROSS
   if (rests) {
@@ -494,6 +546,17 @@ static task *wave_next(wave_tasks *x) {
   t->begun = true;
   return x->runs = t;
 }
+#ifdef WAVE_STAYS
+/// The same for `t`, which has paused.
+static task *wave_next_after(task *t) {
+  if (t->stay) wave_turn_ends(t);
+  return wave_next(t->x);
+}
+static void wave_goes_on(task *t) { if (t->stay) wave_turn_begins(t); }
+#else
+#define wave_next_after(T) wave_next((T)->x)
+#define wave_goes_on(T) ((void)0)
+#endif
 
 // ---- waits
 
@@ -718,12 +781,18 @@ static void wave_clean_up(task *t) {
 }
 
 COLD static void wave_overrun(nursery *n);
+#ifdef WAVE_PROC
+static void wave_wish_due(wave_timer *t);
+#endif
 
 static void wave_fire(wave_timer *t) {
   switch (t->kind) {
     case NO_TIMER: return;
 #ifdef WAVE_AWAY
     case PLACE: wave_away_waited((wave_wait *)((char *)t - offsetof(wave_wait, timer))); return;
+#endif
+#ifdef WAVE_PROC
+    case WISH: wave_wish_due(t); return;
 #endif
     case SLEEP: wave_over((wave_wait *)((char *)t - offsetof(wave_wait, timer)), HAPPENED); return;
     case WITHIN: wave_cancel((nursery *)((char *)t - offsetof(nursery, timer)), TIMED_OUT); return;
@@ -741,7 +810,12 @@ static void wave_nursery_open(task *t, nursery *n, size_t room, wave_at at) {
   *n = (nursery){.room = (room + 15) & ~(size_t)15, .at = at};
   wave_enter(t, &n->s, NURSERY);
 }
-static void wave_within(nursery *n, int64_t time) { wave_timer_set(n->s.owner->x, &n->timer, WITHIN, wave_later(n->s.owner->x, time)); }
+static void wave_within(nursery *n, int64_t time) {
+  task *t = n->s.owner;
+  WAVE_OUTSIDE(t);
+  wave_timer_set(t->x, &n->timer, WITHIN, wave_later(t->x, time));
+  WAVE_INSIDE(t);
+}
 
 __attribute__((noinline)) static void wave_more_slots(nursery *n) {
   int64_t count = n->slots < 8 ? 8 : n->slots < 1024 ? n->slots : 1024;
@@ -1164,13 +1238,14 @@ static wave_baton *wave_baton_new(wave_at at) {
 /// Every operation goes through here: `if (wave_await(&w, wave_recv(t, &w, …)) == GONE) …`.
 static step wave_await(wave_wait *w, step s) {
   if (s != PAUSED) return s;
-  task *t = w->who, *next = wave_next(t->x);
+  task *t = w->who, *next = wave_next_after(t);
   if (next != t) {
     wave_baton *me = t->baton;
     me->state = WAITS;
     wave_resume(next);
     wave_holds(me);
   }
+  wave_goes_on(t);
   return wave_waited(w);
 }
 /// Runs one operation, and answers whether it was cut off.
@@ -1214,16 +1289,22 @@ static void wave_box_close(void *frame) {
 static void wave_drive(task *main) {
   wave_tasks *x = main->x;
   main->box = 0;
-  for (task *t = main;;) {
+  task *t = main;
+#ifdef WAVE_STAYS
+  jmp_buf landing;
+  x->landing = &landing;
+  if (_setjmp(landing)) t = wave_landed(x);
+#endif
+  for (;;) {
     wave_box *b = t->box;
     switch (b ? b->code->run(t, b + 1) : t->run(t, t->frame)) {
-      case PAUSED: t = wave_next(x); break;
+      case PAUSED: t = wave_next_after(t), wave_goes_on(t); break;
       case CALLS: break;
       case DONE: case GONE:
         if (b) { t->box = b->up; break; }
         if (t == main) return;
         wave_ended(t);
-        t = wave_next(x);
+        t = wave_next(x), wave_goes_on(t);
     }
   }
 }

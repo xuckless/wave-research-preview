@@ -1,4 +1,4 @@
-// E0715 work that waits comes later
+// E0701 whoever waits says so, and the work of an isolate waits in its caller's task
 import clock
 import isolate
 fn nap() needs { suspend, io.clock } { await clock.sleep(ms(1)) }

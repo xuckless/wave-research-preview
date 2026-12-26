@@ -7,6 +7,7 @@ import clock
 import isolate
 import lines
 import net
+import proc
 import term
 
 // ---- What a client may ask for
@@ -19,6 +20,8 @@ const longest_body: i64 = 100_000
 // Milliseconds that a client has for each request, for each reply, and to leave after it was refused.
 const patience: i64 = 10_000
 const goodbye: i64 = 1000
+// And for all that they still want, once the program is asked to end.
+const grace: i64 = 5000
 // More connections than this wait until another one ends.
 const most_connections: i64 = 1000
 
@@ -373,34 +376,60 @@ fn next(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.l
     }
 }
 
-// Never ends by itself. Whoever has a place may accept a connection, and there are `most` places.
-fn serve(l: mut net.listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc }
+// Why nobody new gets in any more, or why whoever is still there has to go.
+type ends = enum { asked_to_end, out_of_time, lost(net_err) }
+
+// Until the program is asked to end. Whoever has a place may accept a connection, and there are `most` places. In the end nobody
+// new gets in, and whoever is there has `grace` to be done.
+fn serve(l: move net.listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc }
     requires most > 0
 {
     let channel(free, places) = channel.new[i64](most)
     for i in 0..most { assert offer(free, i) }
-    try await nursery n {
-        while true {
-            let place = unwrap_or(await recv(places), 0)
-            let c = try await next(mut l)
-            spawn(n, fn[move c, move place] {
-                defer assert offer(free, place)
-                await session(move c)
+    await nursery sessions {
+        errdefer await net.close(move l)
+        await nursery n {
+            spawn(n, fn() {
+                _ = await proc.asked()
+                fail asked_to_end
             })
+            while true {
+                let place = unwrap_or(await recv(places), 0)
+                errdefer assert offer(free, place)
+                let c = await next(mut l) catch e { fail lost(move e) }
+                spawn(sessions, fn[move c, move place] {
+                    defer assert offer(free, place)
+                    // A mistake of ours in there costs this one connection, which is closed. The time is for each piece of work
+                    // between two waits, so a client may be as slow as `patience` allows.
+                    await isolate.run(mb(32), ms(100), session, move c) catch _ { }
+                })
+            }
+        } catch why {
+            match move why {
+                asked_to_end => { },
+                other => { fail move other },
+            }
+        }
+        await net.close(move l)
+        // Once all places are back, everybody has left.
+        await nursery n within ms(grace) { for i in 0..most { _ = await recv(places) } } catch _ { fail out_of_time }
+    } catch why {
+        match move why {
+            lost(e) => { fail e },
+            asked_to_end | out_of_time => { },
         }
     }
 }
 
-pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
+pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
     // Port 0 asks for any that is free.
     let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
     var l = await net.listen(addr) catch e {
         term.print("cannot listen: {e}")
         return
     }
-    defer await net.close(move l)
     term.print("port {net.port(l)}")
-    await serve(mut l, most_connections) catch e {
+    await serve(move l, most_connections) catch e {
         term.print("server failed: {e}")
     }
 }
@@ -426,13 +455,12 @@ fn told(addr: str, parts: slice[string]) -> string needs { suspend, io.net.conne
 }
 
 // What a client that sends these parts gets from a server of its own.
-fn asked(parts: slice[string]) -> string needs { suspend, par, io.net, io.clock, alloc } {
-    var l = await net.listen("127.0.0.1:80") catch e { return "{e}" }
-    defer await net.close(move l)
+fn asked(parts: slice[string]) -> string needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = await net.listen("127.0.0.1:80") catch e { return "{e}" }
     var got = ""
     // The server never ends by itself, so it is stopped when everything else is long over.
     await nursery n within ms(60_000) {
-        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        spawn(n, fn[move l] { try await serve(move l, 2) })
         got = await told("127.0.0.1:80", parts)
     } catch _ { }
     got
@@ -502,12 +530,11 @@ fn heard(c: mut net.conn) -> string fails net_err needs { suspend, io.clock, all
     "{clock.now() - start} {got}"
 }
 
-fn refused_at_once() -> string fails net_err needs { suspend, par, io.net, io.clock, alloc } {
-    var l = try await net.listen("127.0.0.1:80")
-    defer await net.close(move l)
+fn refused_at_once() -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
     var got = ""
     await nursery n within ms(60_000) {
-        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        spawn(n, fn[move l] { try await serve(move l, 2) })
         var c = try await net.connect("127.0.0.1:80")
         defer await net.close(move c)
         got = try await heard(mut c)
@@ -547,13 +574,12 @@ test "a silent client is sent away, with an answer if it had begun" {
 }
 
 // Has three clients that say nothing at a server with two places, and gives back after how many seconds each was sent away.
-fn sent_away() -> vec[i64] fails net_err needs { suspend, par, io.net, io.clock, alloc } {
-    var l = try await net.listen("127.0.0.1:80")
-    defer await net.close(move l)
+fn sent_away() -> vec[i64] fails net_err needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
     let start = clock.now()
     let channel(tx, rx) = channel.new[i64](3)
     await nursery n within ms(60_000) {
-        spawn(n, fn[mut l] { try await serve(mut l, 2) })
+        spawn(n, fn[move l] { try await serve(move l, 2) })
         for _ in 0..3 {
             spawn(n, fn() {
                 _ = await told("127.0.0.1:80", [""])
@@ -577,4 +603,31 @@ test "a mistake in an answer is told, and the connection goes on" {
     assert await answered(r, careless) == bytes("{head}a mistake of ours\n")
     assert await answered(r, endless) == bytes("{head}a mistake of ours\n")
     assert await answered(r, answer) == page(r, answer)
+}
+
+// What a server says that is asked to end after a second and a half. `first` it has by then, and `second` comes after it.
+fn ended(first: str, second: str) -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let start = clock.now()
+    var got = ""
+    try await nursery n {
+        spawn(n, fn[mut got] {
+            got = await told("127.0.0.1:80", [copy first, "", copy second])
+        })
+        try await serve(move l, 2)
+    }
+    "{(clock.now() - start) / 1_000_000_000} {got}"
+}
+
+test "a server that is asked to end finishes what it has begun" {
+    proc.pretend_asked(ms(1500), stop)
+    let last = "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    let got = catch await ended(last[0..20], last[20..len(last)])
+    assert got == ok("3 {hello_last}")
+}
+
+test "nobody keeps a server that is asked to end for longer than its time of grace" {
+    proc.pretend_asked(ms(1500), key)
+    let got = catch await ended("GET / HT", "TP")
+    assert got == ok("6 ")
 }

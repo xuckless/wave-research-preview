@@ -33,7 +33,7 @@ SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-f
 COLD = "cold files"
 COLD_FILES = [
     ("a file is not in memory", "  struct open_how how = {", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = WOULD_WAIT, -1;\n  struct open_how how = {"),
-    ("a few bytes are", "  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, -1L, -1L, 8);", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = EAGAIN, -1;\n  return syscall(SYS_preadv2, fd, &(struct iovec){to, WAVE_LEAST(most, 777)}, 1, -1L, -1L, 8);"),
+    ("a few bytes are", "  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, (long)from, from < 0 ? -1L : 0L, 8);", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = EAGAIN, -1;\n  return syscall(SYS_preadv2, fd, &(struct iovec){to, WAVE_LEAST(most, 777)}, 1, (long)from, from < 0 ? -1L : 0L, 8);"),
 ]
 # What a program is built with that may not ask again and again whether anything has happened. It looks about 14 times in
 # all, and one that does not wait 40,000 times: how much of the processor either gets changes nothing about that.
@@ -160,9 +160,11 @@ PAUSES = {"is_stopped": 40}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C or works on two threads. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False, "away": True}
+ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False, "away": True, "contained": True}
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
+# What somebody has typed before they begin.
+TYPED = {"contained": (b"x" * 21000 + b"\n") * 2 + b"the rest\n"}
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
 CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # They may ignore how children end as well. Only programs that start some change that, and the search for leaks on Linux has
@@ -172,11 +174,34 @@ IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
 # The most seconds of the processor that it may need. Its children say nothing for two seconds each, and whoever asks
 # again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do. Where a
 # program is not built here, this is all that can be seen. `LOOKS` sees more.
-MOST_WORK = {"quiet": 1.5, "away": 20}
+MOST_WORK = {"quiet": 1.5, "away": 20, "contained": 20}
 # These trap in isolates, and say in the last line how often. Each trap is told once.
-TRAPS = {"away"}
+TRAPS = {"away", "contained"}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
+# How tests/net/asked.wave is asked to end: its argument, the signals that whoever starts it has it ignore, those that come
+# once it has said the line in front of them, and the code and the output in the end.
+# None takes half a second.
+HEARS = 10
+TERM, INT, HUP = signal.SIGTERM, signal.SIGINT, signal.SIGHUP
+ASKED = [
+    ("ends", [], [("waits", [TERM])], 0, "waits stop"),
+    ("ends", [], [("waits", [INT])], 0, "waits key"),
+    # A `hung_up` that comes between two waits is kept, and several are one.
+    ("ends", [], [("waits", [HUP]), ("hung_up", [HUP, HUP]), ("waits", []), ("hung_up", []), ("waits", [TERM])], 0, "waits hung_up waits hung_up waits stop"),
+    # The second one ends it at once, whatever it still does.
+    ("hangs", [], [("waits", [TERM]), ("stop", [TERM])], -TERM, "waits stop"),
+    ("hangs", [], [("waits", [TERM]), ("stop", [INT])], -INT, "waits stop"),
+    # Nobody asks, or not any more.
+    ("never", [], [("begins", [TERM])], -TERM, "begins"),
+    ("never", [], [("begins", [HUP])], -HUP, "begins"),
+    ("leaves", [], [("left", [HUP, TERM])], -TERM, "left"),
+    # What `nohup` has a program ignore stays ignored.
+    ("ends", [HUP], [("waits", [HUP, TERM])], 0, "waits stop"),
+]
+# And tests/net/shares.wave. After each signal the driver is asked anew, by the thread that waits alone.
+AGAIN = 30
+SHARES = [("shares", [], [("waits", [HUP]), *[("hung_up", [HUP])] * AGAIN, ("hung_up", [TERM])], 0, " ".join(["waits", *["hung_up"] * (AGAIN + 1), "stop"]))]
 # Programs of tests/tasks that have the network of a test.
 IN_MEMORY = ["loopback", "halves", "limits"]
 # Programs whose tests have children that are made up, and what stands in front of what the seeds may change.
@@ -328,9 +353,13 @@ def alone(command, name):
     with open(os.path.join(folder, "here"), "w", opener=lambda *a: os.open(*a, 0o755)) as f:
         f.write("#!/bin/sh\necho here\n")
     server = Server([*(IGNORES if name in STARTS else []), *CARELESS, *command], [], cwd=folder)
+    server.p.stdin.write(TYPED.get(name, b""))
+    server.p.stdin.flush()
     try:
         said = server.until("over")
         left = [kind for fd, kind in server.open_files() if int(fd) > 2 and kind in LEFT]
+        children = [line for line in subprocess.run(["ps", "-axo", "ppid=,stat=,args="], capture_output=True, text=True).stdout.splitlines() if line.split()[0] == str(server.p.pid)]
+        assert not children, f"{children} are its children in the end"
         # What a child has needed counts once it has ended, so this leaves out `lsof` and not the program.
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert not left, f"{left} are open in the end"
@@ -388,6 +417,26 @@ def leaves_nobody(command):
         assert out.returncode == 101 and "div" in out.stderr and not left, f"starts: code {out.returncode}, {len(left)} children go on, {out.stderr[:1500]}"
 
 
+def asked(command, rows=ASKED):
+    for how, ignored, steps, code, said in rows:
+        ready = lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (TERM, INT, HUP)]
+        with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=ready) as p:
+            timer = threading.Timer(HEARS, p.kill)
+            timer.start()
+            lines = []
+            for line, signals in steps:
+                lines.append(p.stdout.readline().strip())
+                assert lines[-1] == line, f"{how}: {lines}, {p.communicate()[1][:1500]}"
+                for one in signals:
+                    p.send_signal(one)
+                    # Two that come at once have no order.
+                    time.sleep(0.05)
+            out, err = p.communicate()
+            timer.cancel()
+        got = " ".join([*lines, *out.split()])
+        assert (p.returncode, got) == (code, said), f"{how}, {[(l, [s.name for s in all]) for l, all in steps]}: code {p.returncode}, {got}, {err[:1500]}"
+
+
 def tested(command, name):
     for seed in map(str, range(4 * SEEDS)):
         env, mark = {**os.environ, "WAVE_SEED": seed}, TESTED[name]
@@ -413,7 +462,7 @@ def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise")))]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES))]:
         if not only or name in only:
             try:
                 one()
@@ -425,7 +474,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready", "away")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "shares", "crowd", "leased", "ready", "away", "contained")
 
 
 def program(name):
@@ -471,7 +520,7 @@ MISTAKES = [
     ("a lookup is freed while a thread has it", "l->of = NULL, n->lookup = NULL;", "l->of = NULL;", "address,undefined", ["random"]),
     ("a call into C is not waited for", "if (!wave_call_end((wave_call *)w)) return;", "wave_call_end((wave_call *)w);", "address,undefined", ["waits"]),
     ("a call that is over tells nobody", "    ratev_driver_notify(home->driver);\n", "", "address,undefined", ["waits"]),
-    ("more than 64 calls run at once", "HELPERS = 64", "HELPERS = 200", "address,undefined", ["waits"]),
+    ("more than 64 calls run at once", "enum { HELPERS = 64 };", "enum { HELPERS = 200 };", "address,undefined", ["waits"]),
     ("who never waits keeps the sockets waiting", "static void wave_look(wave_tasks *x) { wave_look_for(x, 0); }", "static void wave_look(wave_tasks *x) { wave_fire_due(x); }", "address,undefined", ["ready"]),
     ("who never waits keeps everybody waiting", "  if (++x->turns < TURNS) return DONE;", "  if (++x->turns) return DONE;", "address,undefined", ["ready"]),
     ("timers wait for sockets", "patience = due <= now ? 0 :", "patience = 1 ? -1 :", "address,undefined", ["is_silent"]),
@@ -484,6 +533,15 @@ MISTAKES = [
     ("whoever is called off takes the next with it", "  w->there = NULL;\n  atomic_store_explicit(&wave_mine_watched->off, INT64_MAX, memory_order_relaxed);\n", "  w->there = NULL;\n", "address,undefined", ["away"]),
     ("work waits for a place for ever", "  wave_timer_set(t->x, &w->call.w.timer, PLACE, wave_later(t->x, within));\n", "", "address,undefined", ["away"]),
     ("the wait for a place outlives the work", "  if (w->call.w.timer.place) wave_timer_unset(t->x, &w->call.w.timer);\n", "", "address,undefined", ["away"]),
+    ("what an operation makes for all tasks lies in an isolate", "  wave_side_is(other);\n  *other = now;\n", "  (void)now;\n", "address,undefined", ["contained"]),
+    ("a deadline outlives the isolate that it is in", "    if (t->scope->kind == NURSERY) wave_timer_unset(t->x, &((nursery *)t->scope)->timer);\n", "", "address,undefined", ["contained"]),
+    ("an answer is not counted", "  if (!t->stay || !text.cap) return text;\n", "  return text;\n", "address,undefined", ["contained"]),
+    ("a helper ends the isolate around its work", "  if (s->here) return true;\n", "", "thread", ["contained"]),
+    ("what a helper made is not the isolate's", "  if (!t->side) return w->run(w);\n", "  return w->run(w);\n", "address,undefined", ["contained"]),
+    ("a file outlives the isolate that has it", "case A_FILE: { wave_source file = g->file; file_close(&file); return; }", "case A_FILE: return;", "address,undefined", ["contained"]),
+    ("a file to write to outlives the isolate that has it", "case AN_APPENDED: append_close(g->appended); return;", "case AN_APPENDED: return;", "address,undefined", ["contained"]),
+    ("a file that was read is not known any more", "  if (at) at->file = *is;\n", "", "address,undefined", ["contained"]),
+    ("a child outlives the isolate that has it", "case A_CHILD: wave_child_end(t, g->child); return;", "case A_CHILD: return;", "address,undefined", ["contained"]),
     ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
     ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback in memory"]),
@@ -527,13 +585,19 @@ MISTAKES = [
     ("to stop a child is to wait for it", "(c->off || kind == IN_STOP)", "c->off", "address,undefined", ["children"]),
     ("our ends of the pipes stay open", "  for (int i = 0; i < 2; i++) if (c->out[i] >= 0) close(c->out[i]);\n", "", "address,undefined", ["children"]),
     ("what a read has is lost when it is called off", "    if (f->from) f->from->next = f->text, f->from->at = 0;\n", "    string_drop(&f->text);\n", COLD, ["parts"]),
-    ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", COLD, ["parts"]),
+    ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, WHERE_IT_WAS, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, WHERE_IT_WAS, MAY_WAIT);\n", COLD, ["parts"]),
     *([
-        ("a file that was opened at once stays open when it is called off", "    file_close(&f->file);\n", "    string_drop(&f->file.next);\n", COLD, ["parts"]),
+        ("a file that was opened at once stays open when it is called off", "    if (f->file.more) file_close(&f->file);\n", "    if (f->file.more) string_drop(&f->file.next);\n", COLD, ["parts"]),
         ("a file with a lease is refused", " || (errno == EAGAIN && !usleep(1000))", "", "address,undefined", ["leased"]),
     ] if sys.platform == "linux" else []),
     ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["pipe"]),
     ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC, pace)", COLD, ["pipe"]),
+    ("a second signal is taken as well", "    // The next one ends the program, also while what it asked for is on its way.\n    wave_wish_let_be(WISH_HUNG_UP);\n", "", "address,undefined", ["asked"]),
+    ("a kept signal is forgotten", "  wave_wish_hear();\n", "  wave_wish_hear();\n  atomic_store(&wave_hung_up, false);\n", "address,undefined", ["asked"]),
+    ("whoever leaves keeps the signals", "  if (x->wishers.first) return;\n  wave_wish_let_be(WISH_HUNG_UP);\n", "  if (x->wishers.first) return;\n", "address,undefined", ["asked"]),
+    ("a signal that is ignored is heard", "before->sa_handler == SIG_IGN) continue;", "before->sa_handler == SIG_IGN) {}", "address,undefined", ["asked"]),
+    ("every thread looks for a signal", "static void wave_wishes_settle(wave_tasks *x) {\n", "static void wave_wishes_settle(wave_tasks *x) {\n  if (wave_threads.all[0]) x = wave_threads.all[0];\n", "thread", ["shares"]),
+    ("a signal wakes nobody", "  (void)!write(wave_ear.ends[1], \"\", 1);\n", "", "address,undefined", ["asked"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),

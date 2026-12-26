@@ -1,0 +1,79 @@
+// What is open goes into an isolate by `move`. It and what is opened there are closed when the work traps, and nothing else is.
+import clock
+import isolate
+import net
+import term
+
+// Says back the first byte of what comes. It traps at the end of a line, and never comes back from a `!`.
+fn session(c: move net.conn) needs { suspend, io.clock, alloc } {
+    defer await net.close(move c)
+    while true {
+        let got = await net.read(mut c, 1000) catch _ { return }
+        if len(got) == 0 { return }
+        let first = got[0]
+        if first == '\n' { assert first == 0 }
+        if first == '!' {
+            var x = 1
+            while x > 0 { x = x % 1_000_003 + 1 }
+        }
+        await net.write(mut c, [first]) catch _ { return }
+    }
+}
+
+fn serves(l: mut net.listener, n: i64) fails net_err needs { suspend, io.net, io.clock, alloc } {
+    try await nursery all_of_them {
+        for _ in 0..n {
+            let c = try await net.accept(mut l)
+            spawn(all_of_them, fn[move c]() { await isolate.run(mb(1), ms(20), session, move c) catch _ { } })
+        }
+    }
+}
+
+// What the other end says to it, or why there is no answer.
+fn asked(port: i64, says: str) -> string needs { suspend, io.net.connect, alloc } {
+    var c = await net.connect("127.0.0.1:{port}") catch e { return "no way there: {e}" }
+    defer await net.close(move c)
+    await net.write(mut c, bytes(says)) catch e { return "not sent: {e}" }
+    let got = await net.read(mut c, 100) catch e { return "nothing came: {e}" }
+    if len(got) == 0 { "closed" } else { "answered {got[0]}" }
+}
+
+// It hands one connection on. A trap further in closes that and nothing else. The other one goes with this, and so does
+// what is opened here.
+fn hands_on(near: move net.conn, other: move net.conn, port: i64) needs { suspend, io.net.connect, io.clock, io.term, alloc } {
+    defer await net.close(move other)
+    await isolate.run(mb(1), ms(20), silent, move near) catch why { term.print("further in: {why}") }
+    await net.write(mut other, bytes("more")) catch e { term.print("the other one: {e}") }
+    let got = await net.read(mut other, 100) catch _ { [] }
+    term.print("the other one still gets {len(got)} bytes")
+    let third = await net.connect("127.0.0.1:{port}") catch e { return term.print("no third one: {e}") }
+    defer await net.close(move third)
+    trap_now(3)
+}
+
+fn all_of_it() fails net_err needs { suspend, io.net, io.clock, io.term, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    let port = net.port(l)
+    try await nursery n {
+        spawn(n, fn[mut l]() { try await serves(mut l, 10) })
+        for says in ["one", "four", "\n", "!", "five"] { term.print("{says}: {await asked(port, says)}") }
+        let near = try await net.connect("127.0.0.1:{port}")
+        await isolate.run(mb(4), ms(200), silent, move near) catch _ { }
+        let one = try await net.connect("127.0.0.1:{port}")
+        errdefer await net.close(move one)
+        let two = try await net.connect("127.0.0.1:{port}")
+        await isolate.run(mb(4), ms(200), hands_on, move one, move two, port) catch why { term.print("around it: {why}") }
+        term.print("two: {await asked(port, "2")}")
+    }
+}
+
+// The limit is for what it does, not for how long the other end says nothing. Here both ends go at once.
+fn silent(c: move net.conn) needs { suspend, io.clock } {
+    defer await net.close(move c)
+    await clock.sleep(sec(2))
+    trap_now(3)
+}
+fn trap_now(n: i64) needs {} { assert n < 3 }
+
+fn main() needs { suspend, io.net, io.clock, io.term, alloc } { await all_of_it() catch e { term.print("{e}") } }

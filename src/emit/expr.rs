@@ -1744,7 +1744,20 @@ impl<'a> Emit<'a> {
                 };
                 let clause = self.clause;
                 self.clause = clause && wide;
-                let out = self.in_turn(if waits { turns } else { library::Turns::None }, e.at, |cx| cx.library(row, declared, &types, &sig, &values, &to, e.at));
+                let stays = crate::check::isolates(e).filter(|work| work.ty.waits());
+                // What moved into the closure still stands where it came from.
+                let takes: Vec<(Ty, String)> = match stays.map(|work| &work.kind) {
+                    Some(ExKind::Closure { captures, .. }) => captures.iter().map(|c| (self.local_type(c.1), self.local(c.1))).collect(),
+                    _ => vec![],
+                };
+                let turns = match (waits, stays.is_some()) {
+                    (false, _) => library::Turns::None,
+                    (true, true) => library::Turns::Pauses,
+                    (true, false) => turns,
+                };
+                let out = self.in_turn(turns, e.at, |cx| {
+                    if stays.is_some() { cx.stays(&sig, &values, &takes, e.at) } else { cx.library(row, declared, &types, &sig, &values, &to, e.at) }
+                });
                 self.clause = clause;
                 out
             }

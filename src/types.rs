@@ -1704,6 +1704,11 @@ impl Ty {
         self.runs_once() || self.is("channel.slot")
     }
 
+    /// Whether it is a function that may pause.
+    pub fn waits(&self) -> bool {
+        matches!(self, Ty::Fn(f) if f.needs.iter().flatten().any(|n| pauses(n)))
+    }
+
     /// `f: mut fn(t)` reads as a mode, and it is also part of the function type.
     pub fn passed(self, mode: Mode) -> Ty {
         match self {

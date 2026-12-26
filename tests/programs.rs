@@ -149,7 +149,7 @@ fn errors_show_the_line_and_its_repair() {
         ("match_after_try", &["    >     match catch half(3) {"]),
         ("param_mode_first", &["    > fn add(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }"]),
         ("send_linear", &["    fix: what must be used up goes in two steps: `with slot = try await reserve(tx) { put(move slot, move x) }`"]),
-        ("module_function_unknown", &["    fix: it has `command`, `pretend`, `read`, `run`, `start`, `stop`, `wait`; `wave explain proc` shows each"]),
+        ("module_function_unknown", &["    fix: it has `asked`, `command`, `pretend`, `pretend_asked`, `read`, `run`, `start`, `stop`, `wait`; `wave explain proc` shows each"]),
         ("semicolons", &["    >     let b = a", "    >     if b > 1 { return 1", "    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
         ("variant_names", &["    > type job = enum { waits(i64, text: string), over }"]),
         ("capture_part", &["    fix: a closure takes whole variables; give the part a name first: `with mut part = c.… { … fn[mut part] … }`"]),
@@ -691,6 +691,7 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("proc_read", &[("cleanup", "proc.read(mut c)")]),
     ("proc_wait", &[("cleanup", "proc.wait(move c)")]),
     ("proc_stop", &[("cleanup", "proc.stop(move c)")]),
+    ("proc_asked", &[("cleanup", "proc.asked()")]),
     ("fractions", &[("length", "dot(a, b)")]),
     ("own", &[("assertion", "assert a != 3"), ("shift", "a << by"), ("conversion", "i32(a)"), ("overflow", "a / by + n"), ("division", "a / by"), ("index", "v[a]"), ("stale", "p[h]")]),
 ];
@@ -1811,6 +1812,18 @@ fn a_server_goes_on_while_answers_take_long() {
     assert!(bad.iter().all(|b| ["HTTP/1.1 500 Internal Server Error", "HTTP/1.1 503 Service Unavailable"].contains(&b.as_str())), "{bad:?}");
 }
 
+/// Clang believes `restrict` at the parameters of a function alone, so each loop from one half into the other is one of its own.
+#[test]
+fn halves_are_told_apart() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("apart.c");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/run/halves_apart")).arg("--tests").arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    let c = std::fs::read_to_string(&out).unwrap();
+    let mut written: Vec<_> = c.lines().filter(|l| l.starts_with("static INLINE inline void apart$")).map(|l| l.matches(" restrict ").count()).collect();
+    written.sort();
+    assert_eq!(written, [1, 1, 1, 1, 1, 1, 2]);
+}
+
 /// What no work of an isolate can reach is the same C as in a program without any.
 #[test]
 fn only_work_of_isolates_looks_at_the_time() {
@@ -2231,7 +2244,12 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("isolates_take_along", 6), ("isolates_wait", 3), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+
+/// What it said of traps in isolates, without the places: the interpreter alone knows where memory ran out.
+fn told(out: &std::process::Output) -> Vec<String> {
+    why(out).lines().map(|l| l.split_once(": trap: ").map_or(l, |(_, what)| what).to_string()).collect()
+}
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {
@@ -2244,7 +2262,7 @@ fn compiled_tasks_take_the_same_turns() {
         };
         (0..*seeds).map(|n| n.to_string()).find_map(|seed| {
             let (run, built) = (play(&path, &seed, "5"), play_built(&program, &seed, "5"));
-            let same = run.status.success() && built.status.code() == run.status.code() && built.stdout == run.stdout && built.stderr == run.stderr;
+            let same = run.status.success() && built.status.code() == run.status.code() && built.stdout == run.stdout && told(&built) == told(&run);
             (!same).then(|| format!("{name}, seed {seed}:\n{}{}\nand as {purpose}:\n{}{}", String::from_utf8_lossy(&run.stdout), why(&run), String::from_utf8_lossy(&built.stdout), why(&built)))
         })
     });
@@ -2385,18 +2403,26 @@ fn a_shipped_program_takes_no_seed_for_its_secrets() {
 /// such frames touch all of it.
 #[test]
 fn a_full_stack_names_a_function() {
-    for (name, line, prints) in [("large_frames", 8, "so far\n"), ("par_large_frames", 5, "")] {
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/libratev");
+    let parts: &[&str] = if cfg!(target_os = "linux") { &["common", "socket", "posix", "version", "epoll", "uring"] } else { &["common", "socket", "posix", "version", "kqueue"] };
+    for (name, line, prints) in [("large_frames", 8, Some("so far\n")), ("par_large_frames", 5, Some("")), ("child_large_frames", 7, None)] {
         let (path, out) = (wave(&format!("tests/run/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
         let c = out.with_extension("c");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
         assert!(ok, "{text}");
         let how = ["-std=gnu11", "-O2", "-w", "-fstack-clash-protection", "-DWAVE_STACK=((size_t)32<<20)"];
-        let (ok, text) = output(Command::new("clang").args(how).arg(&c).arg("-lm").arg("-o").arg(&out));
+        let (ok, text) = output(Command::new("clang").args(how).arg(&c).args(parts.iter().filter(|_| prints.is_none()).map(|part| format!("{driver}/{part}.c"))).arg("-lm").arg("-o").arg(&out));
         assert!(ok, "{text}");
         let ran = Command::new(&out).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        // It says the number of its child, which ends with it.
+        if prints.is_none() {
+            assert!(said.trim().parse::<u32>().is_ok(), "{said}");
+            assert!(!output(Command::new("ps").args(["-p", said.trim()])).0, "the child {said} goes on");
+        }
         let place = if cfg!(target_os = "macos") { (format!(":{line}:4"), ", in `deep`") } else { (String::new(), "") };
         let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
-        assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), prints, want));
+        assert_eq!((ran.status.code(), said.as_ref(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), prints.unwrap_or(&said), want));
     }
 }
 

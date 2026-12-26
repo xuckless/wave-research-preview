@@ -134,6 +134,8 @@ static _Atomic int64_t wave_passed;
 #ifdef WAVE_AWAY
 /// This thread tries work that may begin again elsewhere, and so nobody may hear of it before it is over. See away.h.
 static WAVE_OWN bool wave_tries_first, wave_thrown;
+/// The isolate around that work, if any.
+static WAVE_OWN wave_isolate *wave_tried_in;
 COLD static void wave_try_over(void);
 #define WAVE_HEARD if (UNLIKELY(wave_tries_first)) wave_try_over()
 #endif
@@ -1630,7 +1632,7 @@ static void wave_input_line(char **part, size_t *used) {
     const uint8_t *from = wave_input.data + wave_input.at, *end = memchr(from, '\n', (size_t)n);
     if (end) n = end - from + 1, ended = true;
     char *more = realloc(*part, *used + (size_t)n);
-    if (!more) pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
+    if (!more) free(*part), pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
     *part = more;
     memcpy(*part + *used, from, (size_t)n);
     *used += (size_t)n, wave_input.at += n;
@@ -1647,11 +1649,11 @@ static bool term_read_line(string *out) {
   char *part = 0;
   size_t used = 0;
   string line = string_empty;
-#ifdef WAVE_ISOLATES
-  // `line` may not have room for it.
-  if (wave_in) wave_in->foreign = &part;
-#endif
   wave_input_line(&part, &used);
+#ifdef WAVE_ISOLATES
+  // `line` may not have room for it, and after a trap this frame is gone.
+  if (wave_in) wave_in->foreign = part;
+#endif
   if (used) string_add(&line, part, (int64_t)used);
   free(part);
 #ifdef WAVE_ISOLATES
@@ -1701,6 +1703,25 @@ static void wave_wall_pretend(wave_date m, wave_at at) {
 #endif
 
 // ---- files
+
+/// Around what the runtime does for a task that may be in an isolate, and what brings in what came of it. See stay.h.
+#ifdef WAVE_STAYS
+#define WAVE_OUTSIDE(T) wave_step_out(T)
+#define WAVE_INSIDE(T) wave_step_in(T)
+/// It has this from now on, or no longer.
+#define WAVE_HAS(T, ...) wave_thing_in(T, (wave_thing){__VA_ARGS__})
+#define WAVE_HAD(T, ...) wave_thing_gone((T)->stay, (wave_thing){__VA_ARGS__})
+#else
+#define WAVE_HAS(T, ...) ((void)0)
+#define WAVE_HAD(T, ...) ((void)0)
+#define wave_file_read(T, WAS, IS) ((void)0)
+#define WAVE_OUTSIDE(T) ((void)0)
+#define WAVE_INSIDE(T) ((void)0)
+#define wave_taken_in(T, TEXT) (TEXT)
+#define wave_names_taken_in(T, NAMES) (NAMES)
+#define wave_most_of(T, MOST) (MOST)
+#define wave_most_was(MOST, WANTED) ((void)0)
+#endif
 
 // `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
 // `persist` writes. These answer with an errno, with NO_CODE for a path that no system call was made for, or with NO_TEXT

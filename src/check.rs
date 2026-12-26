@@ -56,7 +56,7 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
 /// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
-const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("clock", "pretend")];
+const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("proc", "pretend_asked"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
@@ -263,6 +263,16 @@ fn called<'a>(fns: &'a Named, name: &str, at: impl Fn(&str) -> bool + 'a) -> imp
     fns.get(name).into_iter().flatten().filter(move |(_, f)| at(&f.module)).copied()
 }
 
+/// Those that a call may mean, as far as its text says.
+fn meant(fns: &Named, callee: &Callee) -> Vec<usize> {
+    match callee {
+        Callee::Fn(module, name, _) => called(fns, name, |m| m == module).map(|f| f.0).collect(),
+        // Any of its implementations may be the one.
+        Callee::Method(interface, name, _) => called(fns, name, |m| m.strip_prefix(interface.as_str()).is_some_and(|m| m.starts_with(" for "))).map(|f| f.0).collect(),
+        Callee::Value(_) => vec![],
+    }
+}
+
 /// Every function whose frame lies inside the one that `e` runs in, with the call that puts it there. Whoever writes a
 /// closure lends it room, also where it is given to a call whose own frame is on the heap.
 fn inside(fns: &Named, e: &Ex, out: &mut Vec<(usize, Span)>) {
@@ -272,12 +282,7 @@ fn inside(fns: &Named, e: &Ex, out: &mut Vec<(usize, Span)>) {
         match wait {
             Wait::No | Wait::Boxed => {}
             Wait::Inside => {
-                let mut held: Vec<usize> = match callee {
-                    Callee::Fn(module, name, _) => called(fns, name, |m| m == module).map(|f| f.0).collect(),
-                    // Any of its implementations may be the one.
-                    Callee::Method(interface, name, _) => called(fns, name, |m| m.strip_prefix(interface.as_str()).is_some_and(|m| m.starts_with(" for "))).map(|f| f.0).collect(),
-                    Callee::Value(_) => vec![],
-                };
+                let mut held = meant(fns, callee);
                 let passed = args.iter().filter_map(|x| if let ExKind::FnName(n) = &x.1.kind { Some(apart(n)) } else { None });
                 held.extend(passed.flat_map(|(module, name)| called(fns, name, move |m| m == module)).map(|f| f.0));
                 held.sort();
@@ -493,7 +498,17 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
             None => d.hint("write a loop"),
         };
     }
-    p.tasks = has_tasks(w, &p);
+    for (i, at, what) in isolate::starts_tasks(&p) {
+        cx.def = body_name(&p, i);
+        cx.say("E0715", at, format!("the work of an isolate waits, and somewhere it comes to {what}")).hint("do that around the isolate");
+    }
+    for (i, at) in isolate::asked_by_items(&p) {
+        cx.def = body_name(&p, i);
+        cx.say("E0712", at, "an item of this `await par for` comes to `proc.asked`, and only the tasks of the first thread hear that the program is asked to end".into()).hint("wait for it in a task beside the loop");
+    }
+    let stays = bodies(&p).any(|b| b.exprs().into_iter().any(|e| isolates(e).is_some_and(|work| work.ty.waits())));
+    p.stays = stays;
+    p.tasks = p.stays || has_tasks(w, &p);
     let par = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::Par { .. } | StKind::AwaitPar { .. })));
     p.par = par;
     let across = bodies(&p).any(|b| b.statements().iter().any(|s| matches!(s.kind, StKind::AwaitPar { .. })));
@@ -532,8 +547,16 @@ pub fn goes_out(e: &Ex) -> bool {
 }
 
 /// An `await isolate.run`, whose work may go on on a helper thread.
-fn awaits_work(e: &Ex) -> bool {
-    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), wait: Wait::Inside | Wait::Boxed, .. } if module == "isolate")
+pub fn awaits_work(e: &Ex) -> bool {
+    matches!(&e.kind, ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }) && isolates(e).is_some_and(|work| !work.ty.waits())
+}
+
+/// The work, if this is an `isolate.run`.
+pub fn isolates(e: &Ex) -> Option<&Ex> {
+    match &e.kind {
+        ExKind::Call { callee: Callee::Fn(module, ..), args, .. } if module == "isolate" => args.get(2).map(|a| &a.1),
+        _ => None,
+    }
 }
 
 /// The state, if this makes a hook.
@@ -3285,6 +3308,19 @@ impl Cx<'_> {
         }
     }
 
+    /// The local `i` as one of the closure that takes it by `move`.
+    fn take_along(&mut self, i: usize) -> usize {
+        let Local { name, at, ty, origin } = self.locals[i].clone();
+        if self.w.class(&ty) == Class::View {
+            self.say("E0201", at, format!("`{name}` is a `{ty}`, and a reference is never captured by `move`"));
+        } else if let Origin::Ref { .. } = origin {
+            self.say("E0213", at, format!("`{name}` is only lent here, so a closure cannot take it"));
+        }
+        self.locals.push(Local { name: name.clone(), at, ty, origin: Origin::Owned { mutable: true } });
+        self.scopes.last_mut().unwrap().push((name, self.locals.len() - 1));
+        self.locals.len() - 1
+    }
+
     fn closure(&mut self, captures: &[(Mode, Name)], params: &[Param], body: &ast::Block, want: Option<&Ty>, at: Span) -> Ex {
         let Some(Ty::Fn(f)) = want else {
             return self.bad("E0116", at, "a closure is written where a function is expected, as an argument".into());
@@ -3314,15 +3350,7 @@ impl Cx<'_> {
         }
         // What is moved in belongs to the closure, under the same name.
         for (_, i) in listed.iter().filter(|c| c.0 == Mode::Move) {
-            let Local { name, at, ty, origin } = self.locals[*i].clone();
-            if self.w.class(&ty) == Class::View {
-                self.say("E0201", at, format!("`{name}` is a `{ty}`, and a reference is never captured by `move`"));
-            } else if let Origin::Ref { .. } = origin {
-                self.say("E0213", at, format!("`{name}` is only lent here, so a closure cannot take it"));
-            }
-            self.locals.push(Local { name: name.clone(), at, ty, origin: Origin::Owned { mutable: true } });
-            locals.push(self.locals.len() - 1);
-            self.scopes.last_mut().unwrap().push((name, self.locals.len() - 1));
+            locals.push(self.take_along(*i));
         }
         let nurseries = std::mem::take(&mut self.nurseries);
         let before = self.diags.len();

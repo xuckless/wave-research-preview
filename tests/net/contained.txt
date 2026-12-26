@@ -1,0 +1,7 @@
+all answered: true
+all others trapped
+trapped
+too_much
+1000 typed
+too_much
+8 typed
