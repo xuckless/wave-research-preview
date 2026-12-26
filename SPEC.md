@@ -1444,6 +1444,25 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 - **`wave vendor`** copies the dependencies into `vendor/` in the project, for a build that must work when their servers are gone. If the folder is there, it is used for all of them, and its hashes must fit `wave.lock`.
 - **On a build server** the folder is kept between runs. Only results that a trusted branch made should be given to others, since a checksum shows damage and not intent.
 
+### On a build server
+
+`wave ci` is one command for all that has to hold before work is merged. It takes no options, changes no file of the project, and does the same on every machine, so what fails on a server can be tried at home.
+
+| Step | It fails if |
+|---|---|
+| `lock` | `wave.lock` does not fit `wave.toml`, or a package is not what it names |
+| `layout` | `wave fmt` would change a file |
+| `check` | `wave check` finds an error, or an example or a test fails, those in `examples/` too |
+| `compiled` | A test ends otherwise when it is compiled, with Clang's sanitizers on |
+| `build` | The program or the library of the package cannot be built |
+| `promise` | There is a `spec.lock`, and the package promises something else than it says. `wave accept` makes that visible in the change |
+
+- **One run tells all.** A step that fails does not keep the others from running, but for those that need it. The end is one line for each step, and the exit code is 1 if one failed.
+- **On GitHub** each finding also stands at its line in the pull request. `wave ci` sees by `GITHUB_ACTIONS` where it is. Names and messages come from the change that is looked at, and GitHub takes some lines of the output as commands. So what is in a finding is escaped, and commands are switched off, with a word that nobody can guess, while anything else is printed.
+- **The cache** is the folder that `WAVE_CACHE` names. It can be kept under any key, since a result that does not fit is only unused. One that a stranger's pull request may write must not be given to the protected branch.
+- **It needs** `wave`, Clang and git, and the network only for packages that are neither in the cache nor in `vendor/`. It needs no password or key, and none should be in reach of it, since C of a package may run in the tests.
+- **Not there yet:** an action that installs `wave`, and a workflow that `wave new` writes. Both wait for downloads that are ready to run.
+
 ### Upgrading
 
 `wave update png` takes the newest version with the same major number, and `--major` goes further. It changes nothing at first and reports:
@@ -2240,6 +2259,9 @@ There is one language, built in order. Every version is the same language with m
 | **0.3** Tasks | `await` that really waits, nurseries, channels, atomics, networking | An HTTP server, and a file search tool that uses every core | Both task lowerings and the interpreter agree, and the thread sanitizer stays silent |
 | **0.4** Neighbours | Exports, `hook`, C headers, packages, grants | A library called from C and Rust, and a window drawn through hooks | One real C library and one real interface framework are bound without a leak |
 | **0.5** Isolation | Isolates, locks, interrupts, the `core` profile | A service that survives its own bugs, and `blink` on a board | The proof in `Joined.lean`, which covers isolates, covers locks too |
+| **0.6** Library | Data structures, algorithms, parallel work, formats and the network, as broad as Go's and written in this language; `wave ci` | A web server that sends its files compressed, and a tool that packs and unpacks zip files | Each part agrees with a known implementation on real and on broken data, and what still loses to C is listed |
+| **0.7** Fewer words | Shorter ways to write what the library and the real programs repeat; the syntax is fixed at its end | The library and the real programs, rewritten | Each new form is paid for by lines that were counted, and hides no effect, copy, allocation, wait or exit. `check --fix` rewrites what was there before |
+| **0.8** Editors | A tree-sitter grammar, highlighting and a language server | The library, worked on in two editors | The grammar and the compiler agree on every program here, and the server answers while a program is broken |
 | **0.9** Itself | The compiler, rewritten in this language with contracts on every pass; `--prove`, to prove as many of them as it can | The compiler | It rebuilds itself byte for byte, and a list says which contracts are proved and which are only checked |
 | **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
 
@@ -2250,7 +2272,7 @@ There is one language, built in order. Every version is the same language with m
 3. **One spelling from the start.** Where a later version changes how something runs, its final form is already required. File io is the case that matters: it is written with `await` and needs `suspend` in every version, and before 0.3 it simply never pauses.
 4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release.
 5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
-6. **Syntax may change until the JSON tool is finished.** After that a change must come with a rewrite that `wave fmt` can apply.
+6. **Syntax may change until the end of 0.7.** Since the JSON tool a change comes with a rewrite that `check --fix` applies. After 0.7 words and punctuation stay.
 
 ### Holes closed since 0.2 was published
 
@@ -2333,7 +2355,17 @@ Each of these was accepted. Those with an error code are refused now; the others
 | 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `for await`, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
 | 0.4 | Programs of several files, `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
+| 0.6 | The library in the order serial, parallel, formats, network; `wave ci`; the action for GitHub, once there are ready-made downloads of `wave` |
+| 0.7 | What is decided under Open about `derives`, and the forms that the counts ask for; the last changes of words and punctuation |
+| 0.8 | The tree-sitter grammar with its queries for highlighting, `wave lsp` |
 | 0.9 | `--prove` |
+
+### From the library to the compiler
+
+- **The library comes before the shorter syntax.** Only much code shows what is repeated. What is shortened first and counted later is a guess, and each form costs whoever reads it.
+- **Editors come after the syntax.** A grammar for highlighting is a third parser beside `src/` and `tools/parse.py`. While words still change, each change would have to be made three times.
+- **The language server comes before the compiler is rewritten.** It asks a compiler for what a command line never does: an answer about a program that is half written, within a keystroke, and again after a small change. The passes of 0.9 have to be cut for that, so the need is met first. The first server stays thin. It hands on what `check --json`, `context`, `facts`, `fmt` and `edit` say already, and what it cannot do well that way is the list of demands on 0.9.
+- **It also serves the rewrite,** which is the largest program that this language will have by then.
 
 ### The runtime under tasks
 
@@ -2369,7 +2401,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 |---|---|
 | No stored references, no global mutable state, effects in signatures, traps end an isolate | Fixed. The proofs and most other rules depend on these |
 | C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
-| Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
+| Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the end of 0.7 |
 | Standard library names and signatures | Draft |
 | Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. That 64 turns and five seconds are kept is tried by `tests/c/tasks.py` and `tests/net.py`, and not proved. Whether other numbers would be better is open |
 | Isolates, locks and interrupts | Designed and reviewed, with no proof. Each waits for its version |
