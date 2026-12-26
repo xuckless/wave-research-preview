@@ -82,6 +82,58 @@ test "a row of a table" {
     }
 }
 
+// Where a `while` ends up, and how much it did.
+fn stepped(c: mut slice[i64], from: i64, end: i64, by: i64) -> i64 needs {} {
+    var i = from
+    while i < end {
+        c[i] = i
+        i += by
+    }
+    i
+}
+
+fn stepped_with(c: mut slice[i64], from: i64, end: i64, by: i64) -> i64 needs {} {
+    var i = from
+    while i <= end {
+        c[i] = i
+        i += by
+    }
+    i
+}
+
+// What is added may be large as long as the total has room.
+fn all_of(v: slice[i64], n: mut i64) needs {} {
+    var i = 0
+    while i < len(v) {
+        n += v[i]
+        i += 1
+    }
+}
+
+test "a while loop leaves its number where it was" {
+    var c = counted(5000, 1)
+    assert stepped(mut c, 3, 5000, 2) == 5001
+    assert c[4999] == 4999
+    assert c[4998] == 0
+    assert stepped(mut c, 0, 5000, 5000) == 5000
+    assert stepped(mut c, 7, 7, 1) == 7
+    assert stepped(mut c, 9, -9223372036854775808, 1) == 9
+    assert stepped_with(mut c, 0, 4999, 1) == 5000
+    assert stepped_with(mut c, 1, 4999, 3) == 5002
+    assert stepped_with(mut c, 4999, 4999, 3) == 5002
+    assert c[4998] == 4998
+}
+
+test "a total may pass over large numbers" {
+    var v = counted(3000, 1)
+    v[1100] = 9223372036854775807
+    v[1101] = -9223372036854775807
+    v[2900] = 11
+    var n = 0
+    all_of(v, mut n)
+    assert n == 11
+}
+
 test "each step uses the one before" {
     var v = counted(2100, 2100)
     running(mut v)
