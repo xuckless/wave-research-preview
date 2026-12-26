@@ -985,7 +985,8 @@ fn read_request(c: mut net.conn, r: mut reader, most: server_limits, quiet: cloc
     var body: vec[u8] = []
     let found = try await in_time(mut c, mut r, mut body, most.head)
     if found == over { fail gone }
-    if waits(r) { await say(mut c, bytes(go_on)) catch _ { fail gone } }
+    // Whoever reads nothing may have left no room even for that.
+    if waits(r) { await nursery n within most.reply { try await say(mut c, bytes(go_on)) } catch _ { fail gone } }
     _ = try await in_time(mut c, mut r, mut body, most.body)
     message(head: take_head(mut r), body: move body)
 }
@@ -1251,6 +1252,34 @@ fn answers(paths: slice[string]) -> string fails net_err needs { suspend, par, i
 
 test "a mistake in an answer ends one connection and no other" {
     assert (catch await answers(["/3", "/0", "/4", "/slow", "/bad"])) == ok("200 4!;disconnected;200 3!;200 12!;500 500 Internal Server Error\n;")
+}
+
+// Fills all the room on the way to it with the reply to a request that is `size` long, and then wants to be told to go on.
+// Gives what the next client hears, for whom there is no place until that one is sent away.
+fn after_one_who_never_reads(size: i64) -> string fails net_err | timed_out needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var most = server_defaults()
+    most.sessions = 1
+    var got = ""
+    await nursery n within sec(200) {
+        spawn(n, fn[move l] { try await serve(move l, most, 12, shares) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        try await net.write(mut c, bytes("POST /1 HTTP/1.1\r\nHost: a\r\nContent-Length: {size}\r\n\r\n{repeat("x", size)}"))
+        await clock.sleep(sec(1))
+        try await net.write(mut c, bytes("POST /1 HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n"))
+        var other = client_defaults()
+        other.time = sec(150)
+        got = match catch await get("http://127.0.0.1/3", other) { ok(m) => utf8.repaired(m.body), err(e) => "{e}" }
+        fail disconnected
+    } catch _ { }
+    got
+}
+
+test "who never reads is sent away, also while it waits to be told to go on" {
+    // The direction to a client has room for 65,536 bytes here. With what stands around it, the first reply fills that.
+    let around = len(written_reply(text(200, repeat("x", 60_000)), asked(shows_body: true, minor: 1, stays: true)) catch _ { [] }) - 60_000
+    for more in 0..3 { assert (catch await after_one_who_never_reads(65_535 - around - 2 + more)) == ok("4") }
 }
 
 test "a server that is asked to end closes the listener and waits for who has begun" {

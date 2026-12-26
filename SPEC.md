@@ -2882,6 +2882,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `vec[3]`, `array[u8, i64]`, or `n` itself as a type where `[n: int]` is declared | No value has such a type, and `check` said nothing until somebody called the function | `E0103` |
 | A `par for` that work of an isolate reaches by a `fnptr` whose type says `par` but does not wait | Its threads went on after a trap in memory that was thrown away, and the program crashed | `E0715` |
 | `isolate.outside(f)`, where `f` fails with a type parameter that has no bound | The error could hold a `blob`, whose count a trap in the isolate would make wrong | `E0714` |
+| A client of `http.serve` that reads nothing, and wants to hear `100 Continue` when its connection has no room left | It kept its place for as long as it liked, so as many of these as there are places kept everybody else out | Those bytes have the time of a reply |
 
 ### What each version holds
 
