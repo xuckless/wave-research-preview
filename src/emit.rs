@@ -648,19 +648,19 @@ impl<'a> Emit<'a> {
         let f = self.fns[&("", "main")];
         let (name, sig) = self.instance(f, &[], &[], false, false);
         let (mut before, mut args, mut after) = (String::new(), vec![], "");
+        let (open, close) = self.playing();
         if let Some((_, ty)) = sig.params.first() {
             let c = self.c(ty);
+            after = "if (all.cap) wave_free(ROOM(all)); ";
             before = format!(
                 "{c} all = {{(void *)wave_nowhere, 0, 0}}; for (int i = 0; i < count; i++) {{ int64_t n = (int64_t)strlen(args[i]); \
-                 if (!wave_is_utf8((uint8_t *)args[i], n)) return fprintf(stderr, \"argument %d is not text\\n\", i), 2; \
+                 if (!wave_is_utf8((uint8_t *)args[i], n)) {{ {after}{close}return fprintf(stderr, \"argument %d is not text\\n\", i), 2; }} \
                  {c}_push(&all, (string){{(uint8_t *)args[i], n, 0}}); }} "
             );
             args.push("&all".into());
-            after = "if (all.cap) wave_free(ROOM(all)); ";
         }
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);
-        let (open, close) = self.playing();
         // Other threads may look at it until the program is gone.
         let open = open.replacen("wave_tasks tasks", "static wave_tasks tasks", 1);
         let run = if sig.waits { Self::driven(&name, "WAVE_ON_THIS(0)", &args) } else { format!("{ret} code = {name}({}); ", [vec![self.passed("WAVE_ON_THIS(0)")], args].concat().join(", ")) };
