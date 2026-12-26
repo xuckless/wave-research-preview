@@ -654,6 +654,7 @@ fn task(g: move fn() needs {}) needs {} { g() }
 fn far(g: fnptr(i64) needs {}) needs {} { g(1) }
 fn open(g: fn(i64)) fails g needs { g } { try g(1) }
 fn same[t](x: move t) -> t needs {} { x }
+fn pick[t](n: i64, a: t, b: t) -> t needs { alloc } { if n > 0 { copy a } else { copy b } }
 fn slow(x: i64) needs { suspend } { if x < 0 { await slow_too() } }
 fn slow_too() needs { suspend } {
     let s = signal.new()
@@ -671,6 +672,7 @@ fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(x
     ];
     const Q: &str = "n: i64, xs: slice[i64], q: fn(i64) needs {}";
     const M: &str = "n: i64, xs: slice[i64], m: mut fn(i64) needs {}";
+    const W: &str = "n: i64, xs: slice[i64], q: fn(i64) needs { suspend }";
     // The parameters, the two sides, the code, and the function from its signature on.
     const ROWS: &[(&str, [&str; 2], &str, &str)] = &[
         (Q, ["quiet", "q"], "", " needs {} {\nlet g = @\ng(n)\nrun(g)\nrun(@)\nopen(@)\n}"),
@@ -692,6 +694,17 @@ fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(x
         (Q, ["same(same(loud))", "quiet"], "E0502", " needs {} { open(@) }"),
         (Q, ["same(odd)", "q"], "E0119", " fails no needs {} { open(@) }"),
         (Q, ["same(same(odd))", "quiet"], "E0119", " fails no needs {} { open(@) }"),
+        // A type that is written out allows more than the function does, and never says that it does more or less.
+        (Q, ["same(quiet)", "q"], "", " needs { io.term } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\n}"),
+        (Q, ["same(same(quiet))", "loud"], "", " needs { io.term } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\n}"),
+        (Q, ["pick(n, quiet, loud)", "q"], "", " needs { io.term, alloc } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\nopen(@)\n}"),
+        (Q, ["pick(n, quiet, loud)", "loud"], "", " needs { io.term, alloc } {\nlet g: fnptr(i64) needs { io.term } = @\ng(n)\n}"),
+        (Q, ["same(loud)", "q"], "E0503", " needs { io.term } {\nlet g: fn(i64) needs {} = @\ng(n)\n}"),
+        (Q, ["same(same(odd))", "q"], "E0122", " needs { io.term } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\n}"),
+        (Q, ["pick(n, quiet, loud)", "q"], "E0503", " needs { alloc } { run(@) }"),
+        (Q, ["pick(n, loud, quiet)", "q"], "E0502", " needs { alloc } { open(@) }"),
+        (Q, ["pick(n, quiet, odd)", "q"], "E0119", " fails no needs { alloc } { open(@) }"),
+        (Q, ["same[fnptr(i64) needs { io.term }](quiet)", "loud"], "E0110", " needs { io.term } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\n}"),
         // Where only an `fnptr` may go, or what holds nothing.
         (Q, ["quiet", "q"], "E0110", " needs {} { far(@) }"),
         (Q, ["quiet", "q"], "E0110", " needs {} {\nlet g = @\nfar(g)\n}"),
@@ -707,7 +720,11 @@ fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(x
         (M, ["quiet", "m"], "E0710", " needs { par } {\nlet g = @\npar for i in 0..n { g(i) }\n}"),
         // One that waits has no room for its frame once it is chosen, so it comes from the heap.
         ("n: i64, xs: slice[i64], q: fn(i64) needs { suspend, alloc }", ["slow", "q"], "", " needs { suspend, alloc } {\nlet g = @\nawait box g(n)\nawait roomy(@)\n}"),
-        ("n: i64, xs: slice[i64], q: fn(i64) needs { suspend }", ["slow", "q"], "E0503", " needs { suspend } { await tight(@) }"),
+        (W, ["slow", "q"], "E0503", " needs { suspend } { await tight(@) }"),
+        (W, ["slow", "q"], "", " needs { suspend, alloc } {\nlet g: fn(i64) needs { suspend, alloc } = @\nawait box g(n)\n}"),
+        (W, ["same(slow)", "q"], "", " needs { suspend, alloc } {\nlet g: fn(i64) needs { suspend, alloc } = @\nawait roomy(g)\n}"),
+        (W, ["slow", "q"], "E0503", " needs { suspend, alloc } {\nlet g: fn(i64) needs { suspend } = @\nawait box g(n)\n}"),
+        (W, ["slow", "q"], "E0503", " needs { suspend, alloc } {\nlet g = @\nawait box g(n)\n}"),
         // A closure holds what it captures as long as the choice is there.
         ("n: i64, xs: slice[i64]", ["quiet", "fn(x: i64) { _ = x + k }"], "E0312", " needs {} {\nvar k = n\nlet g: fn(i64) needs {} = @\nk = 2\ng(n)\n}"),
         ("n: i64, xs: slice[i64], q: move fn(i64) needs {}", ["quiet", "move q"], "E0207", " needs {} { once(@) }"),

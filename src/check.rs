@@ -893,10 +893,11 @@ impl Cx<'_> {
                     // Under its new name a given function still does what the old one stands for.
                     None => {
                         let e = self.expr(value, None);
-                        self.chosen(e)
+                        let e = self.chosen(e);
+                        self.only(&e, &e.ty);
+                        e
                     }
                 };
-                self.only(&value, &value.ty.clone());
                 let ty = ty.as_ref().map_or_else(|| value.ty.clone(), |t| self.w.ty(t, &self.generics, &mut Vec::new()));
                 // What lies inside another value is named where it is. A whole variable might be meant to move, so that is written.
                 let inside = !mutable && matches!(value.kind, ExKind::Field(..) | ExKind::Index(..)) && self.w.class(&value.ty) >= Class::Owned;
@@ -2542,21 +2543,20 @@ impl Cx<'_> {
             Some(w) if w.is("option") && matches!(sig.lends, Some((_, true))) => None,
             want => want,
         };
+        // Where a `fn` is wanted, any function will do that does no more, and where the type leaves that open, any at all. So the
+        // arguments say which it is, and what is asked for is only a hint. Any other `fnptr` must be the very one.
+        let (mut asked, mut learned) = (HashMap::new(), HashMap::new());
         // Where nothing is wanted, the arguments still decide the type, and the value is reported as unused.
         if let Some(want) = want.filter(|w| !w.is("unit")) {
-            solve(&ret, want, &mut solved);
-            // A type that leaves open what a function does takes any, so the arguments say which it is.
-            solved.retain(|_, ty| !matches!(ty, Ty::Fn(f) if f.needs.is_none()));
-            // Only an `fnptr` can be a type argument, and it goes wherever a `fn` of its shape is wanted.
-            for ty in solved.values_mut() {
-                if let Ty::Fn(f) = ty {
-                    *ty = Ty::Fn(Rc::new(FnTy { pointer: true, mode: Mode::Read, ..(**f).clone() }));
-                }
+            let mut all = HashMap::new();
+            solve(&ret, want, &mut all);
+            for (name, ty) in all {
+                if matches!(&ty, Ty::Fn(f) if !f.pointer || f.needs.is_none()) { &mut asked } else { &mut solved }.entry(name).or_insert(ty);
             }
         }
         let mut done: Vec<Option<Ex>> = args.iter().map(|_| None).collect();
         if let (Some(e), Some(p)) = (first, sig.params.first()) {
-            solve(&p.2.with(&fresh), &e.ty, &mut solved);
+            solve(&p.2.with(&fresh).with(&solved), &e.ty, &mut learned);
             done[0] = Some(e);
         }
         // Only a function has a head.
@@ -2569,11 +2569,20 @@ impl Cx<'_> {
                 if done[i].is_some() || waits != (loose(&a.value) || matches!(a.value.kind, ExprKind::Closure { .. })) {
                     continue;
                 }
-                let param = sig.params[i].2.with(&fresh).with(&solved);
+                let open = sig.params[i].2.with(&fresh).with(&solved);
+                let param = open.with(&learned);
+                let hint = if matches!(a.value.kind, ExprKind::Closure { .. }) { param } else { param.with(&asked) };
                 self.for_c = named(&a.value) && (gives_to_c(sig, i) || i == 1 && makes_hook(&make, name));
-                let e = self.expr(&a.value, Some(&param).filter(|p| !unsolved(p) || matches!(p, Ty::Fn(_))));
-                solve(&param, &e.ty, &mut solved);
+                let e = self.expr(&a.value, Some(&hint).filter(|p| !unsolved(p) || matches!(p, Ty::Fn(_))));
+                solve(&open, &e.ty, &mut learned);
                 done[i] = Some(e);
+            }
+        }
+        solved.extend(learned);
+        for (name, ty) in asked {
+            // Only an `fnptr` can be a type argument.
+            if let Ty::Fn(f) = ty {
+                solved.entry(name).or_insert_with(|| Ty::Fn(Rc::new(FnTy { pointer: true, mode: Mode::Read, ..(*f).clone() })));
             }
         }
         for g in &sig.generics {
@@ -2814,14 +2823,11 @@ impl Cx<'_> {
     /// A function that one of several branches gives does what any of them may do, and is held and called like the strictest.
     fn chosen(&self, mut e: Ex) -> Ex {
         if let Ty::Fn(f) = &e.ty {
-            let (fails, mut needs) = self.does(&e);
+            let (fails, needs) = self.does(&e);
             let all: Vec<&FnTy> = e.origins().into_iter().filter_map(|o| if let Ty::Fn(f) = peel(&o.ty) { Some(&**f) } else { None }).collect();
             let pointer = all.iter().all(|f| f.pointer);
             let mode = [Mode::Move, Mode::Mut].into_iter().find(|m| all.iter().any(|f| f.mode == *m)).unwrap_or(Mode::Read);
-            // `io` of one says `io.term` of another as well.
-            let all = needs.clone();
-            needs.retain(|n| !all.iter().any(|a| a != n && covers(a, n)));
-            let needs = Some(needs).filter(|n| !n.iter().any(|n| n == OPEN));
+            let needs = Some(widest(needs)).filter(|n| !n.iter().any(|n| n == OPEN));
             e.ty = Ty::Fn(Rc::new(FnTy { pointer, mode, fails, needs, ..(**f).clone() }));
         }
         e
@@ -3302,6 +3308,11 @@ pub fn peel(ty: &Ty) -> &Ty {
     }
 }
 
+/// What several functions need together: `io` of one says `io.term` of another as well.
+fn widest(needs: Vec<String>) -> Vec<String> {
+    needs.iter().filter(|n| !needs.iter().any(|a| a != *n && covers(a, n))).cloned().collect()
+}
+
 /// What may stand beside a `ty` on another side of an `if`, a `match`, a `with` or a `catch`. Functions of one shape all go
 /// together, whichever is written first, and `chosen` says what the whole is then.
 fn beside(ty: &Ty) -> Ty {
@@ -3338,7 +3349,13 @@ fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
         (_, Ty::Never) => {}
         (Ty::Param(p), _) if p.starts_with('$') => {
             // A view of text is learned as the text it views, since a view cannot be a type argument.
-            map.entry(p.clone()).or_insert_with(|| if got.is("str") { Ty::named("string") } else { got.clone() });
+            let entry = map.entry(p.clone()).or_insert_with(|| if got.is("str") { Ty::named("string") } else { got.clone() });
+            // Of several functions it does what any of them may do.
+            if let (Ty::Fn(had), Ty::Fn(got)) = (&*entry, got) && (&had.params, &had.ret) == (&got.params, &got.ret) {
+                let needs = had.needs.as_ref().zip(got.needs.as_ref()).map(|(a, b)| widest(a.iter().chain(b.iter().filter(|n| !a.contains(n))).cloned().collect()));
+                let fails = had.fails.iter().chain(got.fails.iter().filter(|f| !had.fails.contains(f))).cloned().collect();
+                *entry = Ty::Fn(Rc::new(FnTy { fails, needs, ..(**had).clone() }));
+            }
         }
         (Ty::Named(p, a), _) if p == "map.view" => solve(&a[0], got, map),
         (Ty::Named(p, a), Ty::Named(g, b)) if p == g || (p == "slice" && (g == "vec" || g == "array")) => a.iter().zip(b).for_each(|(x, y)| solve(x, y, map)),

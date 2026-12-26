@@ -25,3 +25,32 @@ test "each side waits where it stands" {
         assert got == (if n == 0 { 21102 } else { 110211 })
     }
 }
+
+// The type that is written says `alloc`, so there is room for either.
+fn typed(n: i64, q: fn(i64) -> i64 needs { suspend, io.clock }) -> i64 needs { suspend, io.clock, alloc } {
+    let g: fn(i64) -> i64 needs { suspend, io.clock, alloc } = if n > 0 { q } else { slow }
+    await box g(1) * 100 + await g(2)
+}
+
+test "a written type that says more than either side" {
+    let ten = 10
+    for n in 0..2 {
+        let got = await typed(n, fn(x: i64) {
+            await clock.sleep(ms(1))
+            x + ten
+        })
+        assert got == (if n == 0 { 203 } else { 1112 })
+    }
+}
+
+fn quick(x: i64) -> i64 needs {} { x + 2 }
+fn same[t](x: move t) -> t needs {} { x }
+fn pick[t](n: i64, a: t, b: t) -> t needs { alloc } { if n > 0 { copy a } else { copy b } }
+
+test "a generic call gives one that never waits where one may wait" {
+    for n in 0..2 {
+        let a: fn(i64) -> i64 needs { suspend, io.clock, alloc } = same(quick)
+        let b: fn(i64) -> i64 needs { suspend, io.clock, alloc } = pick(n, quick, slow)
+        assert await box a(1) * 10 + await box b(1) == (if n == 0 { 32 } else { 33 })
+    }
+}
