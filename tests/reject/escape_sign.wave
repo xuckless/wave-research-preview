@@ -1,0 +1,2 @@
+// E0002 the number of a character has only digits
+fn f() -> str needs {} { "a\u{+41}" }

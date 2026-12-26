@@ -1,0 +1,2 @@
+// E0002 the number of a character ends with `}`
+fn f() -> str needs {} { "a\u{41" }

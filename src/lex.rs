@@ -315,7 +315,8 @@ pub fn character(chars: &mut std::str::Chars, at: Span) -> Result<char, Diag> {
                 let body = chars.as_str();
                 let end = body.find('}').ok_or_else(|| bad("`\\u{` is never closed".into()))?;
                 *chars = body[end + 1..].chars();
-                u32::from_str_radix(&body[1..end], 16).ok().and_then(char::from_u32).ok_or_else(|| bad("not a Unicode character".into()))
+                let digits = Some(&body[1..end]).filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
+                digits.and_then(|d| u32::from_str_radix(d, 16).ok()).and_then(char::from_u32).ok_or_else(|| bad("not a Unicode character".into()))
             }
             c => ESCAPES.iter().find(|(e, _)| Some(*e) == c).map(|(_, c)| *c).ok_or_else(|| match c {
                 Some('}') => bad("`}` takes no backslash; only `{` does".into()),

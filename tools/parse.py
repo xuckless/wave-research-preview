@@ -31,12 +31,17 @@ UNSEEN = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in RANGES) + "]"
 class SyntaxErr(Exception): pass
 
 
+def letter_end(src, i, line):
+    """Where the `\\u{…}` that begins at i ends."""
+    m = re.compile(r"\\u\{([0-9a-fA-F]+)\}").match(src, i)
+    if not m or int(m[1], 16) > 0x10FFFF or 0xD800 <= int(m[1], 16) < 0xE000: raise SyntaxErr(f"line {line}: not a Unicode character")
+    return m.end()
 def text_end(src, i, line, deep=0):
     """Where the string that begins at i ends, and the values between its braces."""
     i, values = i + 1, []
     while i < len(src) and src[i] != "\n":
         if src[i] == '"': return i + 1, values
-        if src.startswith("\\u{", i): i += 3
+        if src.startswith("\\u{", i): i = letter_end(src, i, line)
         elif src[i] == "\\":
             if src[i + 1:i + 2] not in "ntr\\\"'{": raise SyntaxErr(f"line {line}: unknown escape in a string")
             i += 2
@@ -91,6 +96,7 @@ def lex(src, base=1):
         if kind == "raw": i = raw_end(src, m.start(), line); s = src[m.start():i]
         if kind == "ws": continue
         if kind == "chr" and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
+        if kind == "chr" and s.startswith("'\\u{"): letter_end(s, 1, line)
         if kind == "num" and not number(s): raise SyntaxErr(f"line {line}: no number is written like this, or is so large: {s[:40]}")
         if kind == "nl":
             line += 1
@@ -337,7 +343,7 @@ class Parser:
             return ("if", c, t, f)
         if self.opt("with"):
             # the second token decides binding versus bare expression
-            nxt = self.t[self.i + 1][1]
+            nxt = self.t[min(self.i + 1, len(self.t) - 1)][1]
             b = []
             if self.at("mut") or nxt in ("=", ","): b = self.binds(); self.eat("=")
             e = self.expr(); body = self.block()
@@ -368,7 +374,7 @@ class Parser:
         if k in ("num", "str", "raw", "chr") or self.at("true", "false"): self.adv(); return ("lit", s)
         if self.opt("-"): return ("lit", "-" + self.adv()[1]) if self.cur[0] == "num" else self.err("a number")
         p = self.path()
-        return ("pat", p, self.sep(")", self.pattern) if self.opt("(") else None)
+        return ("pat", p, self.sep(")", self.pattern) if p != ["_"] and self.opt("(") else None)
 
 
 def main(paths):

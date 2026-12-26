@@ -1,0 +1,2 @@
+// E0002 there is no character with this number
+fn f() -> u32 needs {} { '\u{110000}' }

@@ -1,0 +1,2 @@
+// E0002 `_` stands for all of a value, and has no parts
+fn f(o: option[i64]) -> i64 needs {} { match o { _(a) => 1 } }

@@ -1,0 +1,2 @@
+// E0002 a surrogate is half of a character
+fn f() -> str needs {} { "a\u{d800}b" }
