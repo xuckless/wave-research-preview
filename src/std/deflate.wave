@@ -114,9 +114,9 @@ pub fn new_unpacker(wrap: wrap, most: i64) -> unpacker needs { alloc }
 }
 
 fn many[t](x: t, n: i64) -> vec[t] needs { alloc } {
-    let some = array.filled[t, 256](x)
+    let some = array.filled[t, 1024](x)
     var v = vec.with_room[t](n)
-    while len(v) < n { append(mut v, some[0..min(n - len(v), 256)]) }
+    while len(v) < n { append(mut v, some[0..min(n - len(v), 1024)]) }
     v
 }
 
@@ -946,7 +946,7 @@ pub fn new_packer(wrap: wrap) -> packer needs { alloc } {
         gzip => [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255],
     }
     packer(
-        wrap: wrap, src: many[u8](0, 2 * WINDOW), begin: WINDOW, end: WINDOW, places: many[u16](0, PLACES), forget_at: 2 * WINDOW - STRETCH,
+        wrap: wrap, src: many[u8](0, WINDOW + 4096), begin: WINDOW, end: WINDOW, places: many[u16](0, PLACES), forget_at: 2 * WINDOW - STRETCH,
         steps: [], out: move head, hold: 0, have: 0, sum: if wrap == zlib { 1 } else { 0 }, total: 0, finished: false,
     )
 }
@@ -1127,11 +1127,13 @@ fn find_some(src: slice[u8], start: u16, lowest: i64, left: i64, least: i64, qui
     var at = 0
     while at < end {
         let begin = at & (STRETCH - 1)
-        let last = enter(mut places[0..PLACES], binary.u64_at(src, WINDOW + begin, little), start +% u16(begin))
+        let last = enter(mut places, binary.u64_at(src, WINDOW + begin, little), start +% u16(begin))
         at = begin + 1
         var held = match_found(size: least - 1, back: 0)
-        if (not is_quiet or begin & 7 == 0) and three_known(last, WINDOW + begin - lowest) {
-            held = find(places, src[begin..begin + WINDOW + LOOKED_AT], last, i64(start) + begin, max(lowest - begin, 0), min(LONGEST_COPY, left - begin), TRIES, held)
+        let reach = min(WINDOW + begin - lowest, WINDOW)
+        if not is_quiet or begin & 7 == 0 {
+            held = find_three(src, WINDOW + begin, last.three, reach, left - begin, held)
+            if is_near(last.four, reach) { held = find(places, src[begin..begin + WINDOW + LOOKED_AT], last.four, i64(start) + begin, WINDOW - reach, min(LONGEST_COPY, left - begin), TRIES, held) }
         }
         if held.back == 0 or held.size == 3 and held.back > NEAR {
             push(mut steps, u32(src[WINDOW + begin]))
@@ -1141,10 +1143,11 @@ fn find_some(src: slice[u8], start: u16, lowest: i64, left: i64, least: i64, qui
         var first = begin
         while held.size < ENOUGH and at < left and at < STRETCH - LONGEST_COPY {
             let here = at & (STRETCH - 1)
-            let last_here = enter(mut places[0..PLACES], binary.u64_at(src, WINDOW + here, little), start +% u16(here))
+            let last_here = enter(mut places, binary.u64_at(src, WINDOW + here, little), start +% u16(here))
             at = here + 1
-            if not three_known(last_here, WINDOW + here - lowest) { break }
-            let next = find(places, src[here..here + WINDOW + LOOKED_AT], last_here, i64(start) + here, max(lowest - here, 0), min(LONGEST_COPY, left - here), TRIES * 2 / 3, match_found(size: held.size - 1, back: 0))
+            let reach_here = min(WINDOW + here - lowest, WINDOW)
+            var next = find_three(src, WINDOW + here, last_here.three, reach_here, left - here, match_found(size: held.size - 1, back: 0))
+            if is_near(last_here.four, reach_here) { next = find(places, src[here..here + WINDOW + LOOKED_AT], last_here.four, i64(start) + here, WINDOW - reach_here, min(LONGEST_COPY, left - here), TRIES * 2 / 3, next) }
             if next.back == 0 or 4 * (next.size - held.size) + bits.leading_zeros(u64(next.back)) - bits.leading_zeros(u64(held.back)) <= 2 { break }
             push(mut steps, u32(src[WINDOW + here - 1]))
             held = next
@@ -1153,7 +1156,7 @@ fn find_some(src: slice[u8], start: u16, lowest: i64, left: i64, least: i64, qui
         push(mut steps, u32(held.back << 9 | held.size))
         is_quiet = false
         let after = first + held.size
-        for i in at..after { _ = enter(mut places[0..PLACES], binary.u64_at(src, WINDOW + (i & (STRETCH - 1)), little), start +% trunc[u16](i)) }
+        for i in at..after { _ = enter(mut places, binary.u64_at(src, WINDOW + (i & (STRETCH - 1)), little), start +% trunc[u16](i)) }
         at = after
     }
     at
@@ -1214,9 +1217,8 @@ fn least_by(lengths: array[u32, 286]) -> i64 needs {} {
 // How far back the last place is with the same hash of three bytes, and of four.
 type last_places = copy struct { three: u16, four: u16 }
 
-// Whether three bytes came before, not further back than `reach`. If not, four did not either.
-fn three_known(last: last_places, reach: i64) -> bool needs {} {
-    last.three > 0 and i64(last.three) <= min(reach, WINDOW)
+fn is_near(back: u16, reach: i64) -> bool needs {} {
+    back > 0 and i64(back) <= reach
 }
 
 // What is older than the window becomes just as old as the window, before its last 16 bits look like a place that is near. It
@@ -1248,20 +1250,22 @@ fn hash_three(x: u64) -> i64 needs {} {
     i64((x & 0xff_ffff) *% 0x1e35_a7bd & 0xffff_ffff) >> 17
 }
 
-// The longest match for what is at `at`, up to `most`, if it is longer than `least`: one of three bytes from the last place
-// only, and longer ones from `tries` places. `window` begins 32 KB before `at`, and nothing before `window[lowest]` counts.
-fn find(places: slice[u16], window: slice[u8], last: last_places, at: i64, lowest: i64, most: i64, tries: i64, least: match_found) -> match_found needs {}
+// The three bytes at `at`, if they are the same `back` before it and `least` is shorter. For so few it looks nowhere else.
+fn find_three(src: slice[u8], at: i64, back: u16, reach: i64, most: i64, least: match_found) -> match_found needs {} {
+    if least.size < min(most, 3) and is_near(back, reach) and (binary.u32_at(src, at, little) ^ binary.u32_at(src, at - i64(back), little)) << 8 == 0 { match_found(size: 3, back: i64(back)) } else { least }
+}
+
+// The longest match for what is at `at`, up to `most`, if it is longer than `least`, from `tries` places, of which the first is
+// `back` before it. `window` begins 32 KB before `at`, and nothing before `window[lowest]` counts.
+fn find(places: slice[u16], window: slice[u8], back: u16, at: i64, lowest: i64, most: i64, tries: i64, least: match_found) -> match_found needs {}
     requires len(places) == PLACES and len(window) == WINDOW + LOOKED_AT
 {
-    let three = WINDOW - i64(last.three)
     if least.size >= most { return least }
     let begins = binary.u32_at(window, WINDOW, little)
     var best = least
-    if best.size < 3 and (binary.u32_at(window, three & (WINDOW - 1), little) ^ begins) << 8 == 0 { best = match_found(size: 3, back: WINDOW - three) }
-    if best.size >= most or last.four == 0 { return best }
     // Counted so that the last 15 bits are those of `places`.
     let turn = at & (WINDOW - 1)
-    var place = turn + WINDOW - i64(last.four)
+    var place = turn + WINDOW - i64(back)
     var left = tries
     while true {
         // The last of the bytes that would make it longer are the likeliest to differ.
