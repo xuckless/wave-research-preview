@@ -555,6 +555,8 @@ enum Built {
     Yes,
     /// Clang said why.
     No,
+    /// The linker named what it did not find: functions that an `extern` may declare, and others that C uses.
+    Missed(Vec<String>, Vec<settings::Refused>),
     /// By what `wave.toml` asks for.
     Refused(settings::Refused),
 }
@@ -644,9 +646,9 @@ impl Build {
             let names: Vec<String> = seen.iter().map(|s| s.0.clone()).collect();
             let parts = library::Parts { objects: &objects, seen: &names, system: &linked };
             let flags = [&cpu, self.checks()].concat();
-            Ok(Ok(if library::build(&parts, dir, out, name, &flags, self.sanitize)? { Built::Yes } else { Built::No }))
+            Ok(Ok(library::build(&parts, dir, out, name, &flags, self.sanitize)?.map_or(Built::Yes, |said| unlinked(&said, program, lib, dir))))
         });
-        let code = ended(built.map_err(failed)??, program, path);
+        let code = ended(built.map_err(failed)??, world, program, path);
         if code != ExitCode::SUCCESS {
             return Err(code);
         }
@@ -683,28 +685,29 @@ impl Build {
         if to_c {
             return written(std::fs::write(&self.out, by_hand(c) + &done.c), &self.out);
         }
-        match self.clang(&done, &cpus, path, c) {
-            Ok(built) => ended(built, program, path),
+        match self.clang(&done, &cpus, path, program, c) {
+            Ok(built) => ended(built, world, program, path),
             Err(e) => written(Err(e), "clang"),
         }
     }
 
     /// Compiles and links. Code for several processors is compiled at the same time.
-    fn clang(&self, program: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str, c: &[&settings::C]) -> std::io::Result<Built> {
+    fn clang(&self, emitted: &emit::Emitted, cpus: &[&cpu::Cpu], path: &str, program: &hir::Program, c: &[&settings::C]) -> std::io::Result<Built> {
         // Every processor can run the last row of a list, and with it the driver and what stands before the choice.
         let base = if cpus.is_empty() { vec![] } else { [cpu::ARCH, cpu::X86.last().unwrap().flags].concat() };
         // The most that Apple's linker gives the first thread.
-        let stack: &[&str] = if cfg!(target_os = "macos") && program.called_back { &["-Wl,-stack_size,0x20000000"] } else { &[] };
+        let stack: &[&str] = if cfg!(target_os = "macos") && emitted.called_back { &["-Wl,-stack_size,0x20000000"] } else { &[] };
         let link = [&base, &["-o", &self.out][..], stack].concat();
         // It stands behind all that uses it, for linkers that read once from left to right.
         let library = linked(c);
-        if !program.driver && c.iter().all(|c| c.sources.is_empty()) {
-            return self.linked(&program.c, &link, library, cpus, path);
+        if !emitted.driver && c.iter().all(|c| c.sources.is_empty()) {
+            return Ok(self.linked(&emitted.c, &link, library, cpus, path)?.map_or(Built::Yes, |said| unlinked(&said, program, c, "")));
         }
-        with_folder(&self.out, |dir| match self.parts(program, dir, &base, c)? {
+        with_folder(&self.out, |dir| match self.parts(emitted, dir, &base, c)? {
             Ok(objects) => {
                 let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
-                self.linked(&program.c, &[&link, &["-x", "none"][..], &objects].concat(), library, cpus, path)
+                let failed = self.linked(&emitted.c, &[&link, &["-x", "none"][..], &objects].concat(), library, cpus, path)?;
+                Ok(failed.map_or(Built::Yes, |said| unlinked(&said, program, c, dir)))
             }
             Err(not) => Ok(not),
         })
@@ -734,11 +737,16 @@ impl Build {
         fed(Command::new("clang").args(CLANG).args(self.checks()).args(args), c)
     }
 
-    /// `link` says how the last step goes.
-    fn linked(&self, c: &str, link: &[&str], library: Vec<String>, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<Built> {
+    /// The step that links. Gives what it said if it failed.
+    fn last(&self, c: &str, args: &[&str]) -> std::io::Result<Option<String>> {
+        driver::failed(fed(Command::new("clang").args(CLANG).args(self.checks()).args(args).stderr(Stdio::piped()), c)?)
+    }
+
+    /// `link` says how the last step goes. Gives what Clang said if it failed.
+    fn linked(&self, c: &str, link: &[&str], library: Vec<String>, cpus: &[&cpu::Cpu], path: &str) -> std::io::Result<Option<String>> {
         let library: Vec<&str> = library.iter().map(String::as_str).collect();
         if cpus.is_empty() {
-            return Ok(if self.start(c, &[link, &library].concat())?.wait()?.success() { Built::Yes } else { Built::No });
+            return self.last(c, &[link, &library].concat());
         }
         let objects: Vec<String> = cpus.iter().map(|cpu| format!("{}.{}.o", self.out, cpu.name)).collect();
         let one = |(cpu, object): (&&cpu::Cpu, &String)| self.start(c, &[cpu::ARCH, cpu.flags, &["-c", &format!("-Dmain={}", cpu::entry(cpu)), "-o", object]].concat());
@@ -747,8 +755,7 @@ impl Build {
         let linked = compiled.and_then(|all| {
             let parts: Vec<&str> = objects.iter().map(String::as_str).collect();
             let args = [link, &["-x", "none"], &parts, &library].concat();
-            let done = all.iter().all(|done| done.success()) && self.start(&cpu::chooser(path, cpus), &args)?.wait()?.success();
-            Ok(if done { Built::Yes } else { Built::No })
+            if all.iter().all(|done| done.success()) { self.last(&cpu::chooser(path, cpus), &args) } else { Ok(Some(String::new())) }
         });
         for object in objects {
             let _ = std::fs::remove_file(object);
@@ -783,10 +790,43 @@ fn linked(c: &[&settings::C]) -> Vec<String> {
     all
 }
 
+/// What the linker missed, by what it `said`. The objects of `c` are still in `dir`.
+fn unlinked(said: &str, program: &hir::Program, c: &[&settings::C], dir: &str) -> Built {
+    let (ours, theirs): (Vec<String>, Vec<String>) = native::missed(said).into_iter().partition(|name| declares(program, name).is_some());
+    let used = theirs.iter().filter_map(|name| {
+        let (c, i) = native::user(c, dir, name)?;
+        let (file, at) = &c.sources[i];
+        Some(c.refused(missing(*at, format!("`{file}` uses `{name}`, and nothing that the program is linked with has that"))))
+    });
+    let used: Vec<_> = used.collect();
+    if ours.is_empty() && used.is_empty() { Built::No } else { Built::Missed(ours, used) }
+}
+
+fn missing(at: ast::Span, why: String) -> Diag {
+    let mut d = Diag::new("E0814", at, why);
+    d.hint(format!("list the C file that has it in `sources` of `{}`, or name the `library` that has it, with `system = true`", settings::FILE));
+    d
+}
+
+/// The `extern` that stands for `name` of C.
+fn declares<'a>(program: &'a hir::Program, name: &str) -> Option<&'a hir::Func> {
+    // A header may have another name for the linker, and that of Apple puts a `_` in front.
+    let quoted = [format!("\"{name}\""), format!("\"_{name}\"")];
+    let has = |f: &hir::Func| program.symbols.get(&f.name).map_or(headers::in_c(&f.name) == name, |s| quoted.iter().any(|q| s.contains(q)));
+    program.fns.iter().find(|f| f.sig.kind == ast::FnKind::C && has(f))
+}
+
 /// Tells how a build of `path` ended.
-fn ended(built: Built, program: &hir::Program, path: &str) -> ExitCode {
+fn ended(built: Built, world: &types::World, program: &hir::Program, path: &str) -> ExitCode {
     match built {
         Built::Yes => ExitCode::SUCCESS,
+        Built::Missed(ours, theirs) => {
+            for f in ours.iter().filter_map(|name| declares(program, name)) {
+                report::people(&world.source, &missing(f.at, format!("nothing that the program is linked with has the C function `{}`, though a header declares it", headers::in_c(&f.name))));
+            }
+            theirs.into_iter().for_each(|d| _ = unsettled(d, false));
+            ExitCode::FAILURE
+        }
         Built::No if program.fns.iter().any(|f| f.sig.kind == ast::FnKind::C) => {
             eprintln!("{path} was not built. Where Clang names a C function above that it did not find, neither the C library nor `{}` has it", settings::FILE);
             ExitCode::FAILURE

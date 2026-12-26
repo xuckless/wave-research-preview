@@ -17,7 +17,7 @@ fn code(path: &Path) -> String {
 
 /// The codes that a program shows only when it is built.
 pub fn codes() -> Vec<String> {
-    [listed("tests/settings", "toml"), programs("tests/headers")].concat().iter().map(|p| code(p)).collect()
+    [listed("tests/settings", "toml"), programs("tests/headers"), listed("tests/c/missed", "toml")].concat().iter().map(|p| code(p)).collect()
 }
 
 /// Builds a program that does nothing beside `toml`, with an extern so that its headers are read, and beside `lib` with C files that are fine and others that are not.
@@ -148,6 +148,20 @@ fn examples_hear_of_c() {
     let of = |name: &str| text.lines().filter_map(|l| l.strip_prefix(name)?.strip_prefix(' ')?.parse::<usize>().ok()).collect::<Vec<_>>();
     let (quick, slow) = (of("quick"), of("slow"));
     assert!(ok && quick.len() + slow.len() == 10 && [&quick, &slow].iter().all(|all| all.iter().copied().eq(0..all.len())), "{text}");
+}
+
+/// What the linker says comes first and whole, and then where the name comes from: an `extern`, or a file of C.
+#[test]
+fn what_the_linker_misses_has_a_place() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("missed");
+    all_of(&[&[][..], &["--sanitize"]], |how| {
+        let done = Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/missed/missed")).arg("-o").arg(&out).args(*how).output().unwrap();
+        let (said, ours) = (String::from_utf8_lossy(&done.stderr), String::from_utf8_lossy(&done.stdout));
+        let places: Vec<&str> = ours.lines().filter(|l| l.contains(": E0814 ")).collect();
+        let right = done.status.code() == Some(1) && ["missed_one", "elsewhere", "clang"].iter().all(|word| said.contains(word)) && !said.contains("E0814")
+            && matches!(places[..], [first, second] if first.contains("missed.wave:1:15: ") && first.contains("`missed_one`") && second.contains("wave.toml:5:12: ") && second.contains("`missed.c` uses `elsewhere`"));
+        (!right).then(|| format!("{how:?}: {said}\n{ours}"))
+    });
 }
 
 /// `src/hook.h` alone, with threads that call hooks while others close them, and mistakes that must be noticed.

@@ -1,0 +1,7 @@
+extern "c" fn missed_one(n: c_int) -> c_int needs { ffi }
+extern "c" fn missed_two(n: c_int) -> c_int needs { ffi }
+
+fn main() needs { ffi } {
+    _ = missed_one(1)
+    _ = missed_two(2)
+}

@@ -74,6 +74,21 @@ pub fn outside(folder: &Path, made_of: &str) -> Option<String> {
     files.find(|f| !f.ends_with(SDK) && !folder.join(f).canonicalize().is_ok_and(|f| f.starts_with(folder)))
 }
 
+/// How the linkers of Apple, GNU and LLVM say that they miss a name, which stands between the two.
+const MISSES: &[(&str, &str)] = &[("  \"_", "\", referenced from:"), ("undefined reference to `", "'"), ("undefined reference to '", "'"), ("undefined symbol: ", "")];
+
+/// The names of C that a linker did not find, by what it said, each once.
+pub fn missed(said: &str) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for line in said.lines() {
+        let found = MISSES.iter().find_map(|(before, after)| line.split_once(before)?.1.strip_suffix(after));
+        if let Some(name) = found.filter(|n| !all.iter().any(|a| a == n)) {
+            all.push(name.into());
+        }
+    }
+    all
+}
+
 const ELF: &[u8] = b"\x7fELF\x02\x01";
 const MACH_O: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe];
 /// Sections of ELF by their type, and by how their name starts, whose content runs before `main`.
@@ -91,8 +106,27 @@ fn number(object: &[u8], at: u64, bytes: u64) -> Option<u64> {
     Some(part.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
 }
 
+/// The source of `c` that uses `name` of C without having it, by the objects that `all` left in `dir`.
+pub fn user<'a>(c: &[&'a C], dir: &str, name: &str) -> Option<(&'a C, usize)> {
+    let uses = |i: usize, k: usize| std::fs::read(format!("{dir}/{i}/{k}.plain")).ok().and_then(|o| named(&o, Has::Wants)).is_some_and(|all| all.iter().any(|n| n == name));
+    c.iter().enumerate().flat_map(|(i, c)| (0..c.sources.len()).map(move |k| (i, *c, k))).find(|&(i, _, k)| uses(i, k)).map(|(_, c, k)| (c, k))
+}
+
+/// What becomes of a name in an object.
+#[derive(Clone, Copy, PartialEq)]
+enum Has {
+    /// It is there, for others too.
+    Shows,
+    /// Something else has to have it.
+    Wants,
+}
+
 /// What an object has under a name that others can use, as C calls it.
 pub fn shown(object: &[u8]) -> Option<Vec<String>> {
+    named(object, Has::Shows)
+}
+
+fn named(object: &[u8], what: Has) -> Option<Vec<String>> {
     let number = |at, bytes| number(object, at, bytes);
     let name = |at: u64| Some(String::from_utf8_lossy(object.get(at as usize..)?.split(|b| *b == 0).next()?).into_owned());
     let mut found = Vec::new();
@@ -105,7 +139,8 @@ pub fn shown(object: &[u8]) -> Option<Vec<String>> {
             let (from, long, names) = (number(section + 24, 8)?, number(section + 32, 8)?, number(table + number(section + 40, 4)? * size + 24, 8)?);
             for symbol in (from..from + long).step_by(24) {
                 // One of section 0 is only looked for.
-                if number(symbol + 4, 1)? >> 4 != 0 && number(symbol + 6, 2)? != 0 {
+                let has = if number(symbol + 6, 2)? != 0 { Has::Shows } else { Has::Wants };
+                if number(symbol + 4, 1)? >> 4 != 0 && has == what {
                     found.push(name(names + number(symbol, 4)?)?);
                 }
             }
@@ -118,7 +153,8 @@ pub fn shown(object: &[u8]) -> Option<Vec<String>> {
             let (from, count, names) = (number(command + 8, 4)?, number(command + 12, 4)?, number(command + 16, 4)?);
             for symbol in (0..count).map(|i| from + 16 * i) {
                 let kind = number(symbol + 4, 1)?;
-                if kind & 1 != 0 && kind & 0xe != 0 {
+                let has = if kind & 0xe != 0 { Has::Shows } else { Has::Wants };
+                if kind & 1 != 0 && has == what {
                     let name = name(names + number(symbol, 4)?)?;
                     found.push(name.strip_prefix('_').unwrap_or(&name).into());
                 }

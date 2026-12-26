@@ -1,0 +1,6 @@
+// The C library, which every program is linked with, has it.
+extern "c" fn labs(n: c_long) -> c_long needs { ffi }
+
+fn main() needs { ffi } {
+    _ = labs(-3)
+}
