@@ -1,10 +1,10 @@
 // Short numbers that stand for long data. A CRC-32 or an Adler-32 finds what went wrong on the way, and zip, gzip, png and
-// zlib ask for them. Whoever wants to can make data for any of these numbers, so against people it takes a SHA-256.
+// zlib ask for them. Whoever wants to can make data for any of these numbers, so against people it takes a SHA-256 or a SHA-512.
 //
-// Chips have instructions of their own for all but Adler-32, with which a CRC-32 or a SHA-256 would be about ten
+// Chips have instructions of their own for all but Adler-32 and MD5, with which a CRC-32 or a SHA-256 would be about ten
 // times as fast. They are not used yet.
 //
-// A SHA-256 does not suit passwords, which can be guessed by the billion. Who sent something is shown by `hmac_sha_256`
+// None of them suits passwords, which can be guessed by the billion. Who sent something is shown by `hmac_sha_256`
 // with a key that only both sides have. A secret in front of the data is not enough for that.
 import binary
 import encodings
@@ -73,71 +73,165 @@ pub fn adler_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
     b << 16 | a
 }
 
-pub fn sha_256(data: slice[u8]) -> array[u8, 32] needs {} {
-    var s = begin_sha_256()
-    add(mut s, data)
-    digest(s)
+// ---- What nobody should be able to make data for
+
+pub fn sha_256(data: slice[u8]) -> array[u8, 32] needs {} { whole(begin_sha_256(), data) }
+
+pub fn sha_384(data: slice[u8]) -> array[u8, 48] needs {} { whole(begin_sha_384(), data) }
+
+// Longer than a SHA-256, and on a chip without instructions for that one also faster.
+pub fn sha_512(data: slice[u8]) -> array[u8, 64] needs {} { whole(begin_sha_512(), data) }
+
+// Broken: anybody can make two texts with the same SHA-1, so it is only for old formats and protocols that ask for it.
+pub fn sha_1(data: slice[u8]) -> array[u8, 20] needs {} { whole(begin_sha_1(), data) }
+
+// Broken: anybody can make two texts with the same MD5 at once, so it is only for old formats and protocols that ask for it.
+pub fn md_5(data: slice[u8]) -> array[u8, 16] needs {} { whole(begin_md_5(), data) }
+
+fn whole[n: int](h: hasher, data: slice[u8]) -> array[u8, n] needs {} {
+    var all_of = h
+    add(mut all_of, data)
+    digest(all_of)
 }
 
-// A SHA-256 of what comes in pieces: `add` each to what `begin_sha_256` gives, and ask for its `digest`.
-pub type sha_256_state = copy struct { sums: array[u32, 8], rest: array[u8, 64], total: i64 }
+type kind = copy enum { md5, sha1, sha256, sha384, sha512 }
 
-pub fn begin_sha_256() -> sha_256_state needs {} {
-    let sums: array[u32, 8] = [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19]
-    sha_256_state(sums: sums, rest: array.filled(0), total: 0)
+// For what comes in pieces: `add` each to what one of the `begin` functions gives, and ask for its `digest`.
+pub type hasher = copy struct {
+    kind: kind,
+    // Numbers of 32 bits, but for the two long ones.
+    sums: array[u64, 8],
+    // The beginning of a block that is not full yet, and how many bytes came in all.
+    rest: array[u8, 128],
+    total: i64,
 }
 
-pub fn add(s: mut sha_256_state, data: slice[u8]) needs {}
-    changes s
+// How each is put together: the bytes of a block, of its numbers and of the result, and which end of a number comes first.
+type shape = copy struct { block: i64, word: i64, size: i64, first: binary.endian }
+
+fn shape_of(k: kind) -> shape needs {} {
+    match k {
+        md5 => shape(block: 64, word: 4, size: 16, first: little),
+        sha1 => shape(block: 64, word: 4, size: 20, first: big),
+        sha256 => shape(block: 64, word: 4, size: 32, first: big),
+        sha384 => shape(block: 128, word: 8, size: 48, first: big),
+        sha512 => shape(block: 128, word: 8, size: 64, first: big),
+    }
+}
+
+fn begin(kind: kind, sums: array[u64, 8]) -> hasher needs {} { hasher(kind: kind, sums: sums, rest: array.filled(0), total: 0) }
+
+pub fn begin_md_5() -> hasher needs {} { begin(md5, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0, 0, 0, 0]) }
+
+pub fn begin_sha_1() -> hasher needs {} { begin(sha1, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0, 0, 0, 0]) }
+
+pub fn begin_sha_256() -> hasher needs {} {
+    begin(sha256, [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19])
+}
+
+pub fn begin_sha_384() -> hasher needs {} {
+    begin(sha384, [
+        0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+        0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+    ])
+}
+
+pub fn begin_sha_512() -> hasher needs {} {
+    begin(sha512, [
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    ])
+}
+
+pub fn add(h: mut hasher, data: slice[u8]) needs {}
+    changes h
 {
+    let size = shape_of(h.kind).block
     var at = 0
-    let held = s.total & 63
-    s.total += len(data)
+    let held = h.total % size
+    h.total += len(data)
     if held > 0 {
-        at = min(64 - held, len(data))
-        for i in 0..at { s.rest[held + i] = data[i] }
-        if held + at < 64 { return }
-        take_block(mut s.sums, s.rest)
+        at = min(size - held, len(data))
+        for i in 0..at { h.rest[held + i] = data[i] }
+        if held + at < size { return }
+        let block = h.rest
+        take_blocks(mut h, block[0..size])
     }
-    while at <= len(data) - 64 {
-        take_block(mut s.sums, data[at..at + 64])
-        at += 64
-    }
-    for i in at..len(data) { s.rest[i - at] = data[i] }
+    let end = len(data) - (len(data) - at) % size
+    take_blocks(mut h, data[at..end])
+    for i in end..len(data) { h.rest[i - end] = data[i] }
 }
 
-// Of all that was added up to now. More may still follow.
-pub fn digest(s: sha_256_state) -> array[u8, 32] needs {} {
-    // A one, as many zeros as fill a block, and the number of bits in eight bytes.
-    var last = array.filled[u8, 72](0)
+// Of all that was added up to now, as so many bytes as this kind has: `digest[32](h)` for a SHA-256. It traps for any other
+// number. More may still follow.
+pub fn digest[n: int](h: hasher) -> array[u8, n] needs {} {
+    var out = array.filled[u8, n](0)
+    assert len(out) == size_of(h)
+    let shape = shape_of(h.kind)
+    var end = h
+    // A one, as many zeros as fill a block, and the number of bits in as much room as two numbers have.
+    let room = 2 * shape.word
+    let zeros = (2 * shape.block - 1 - room - h.total % shape.block) % shape.block
+    var last = array.filled[u8, 256](0)
     last[0] = 0x80
-    let zeros = (119 - (s.total & 63)) & 63
-    for i in 0..8 { last[1 + zeros + i] = trunc[u8](s.total *% 8 >> (56 - 8 * i)) }
-    var end = s
-    add(mut end, last[0..zeros + 9])
-    var out = array.filled[u8, 32](0)
-    for i in 0..32 { out[i] = trunc[u8](end.sums[i / 4] >> (24 - 8 * (i % 4))) }
+    let bits = u64(h.total) << 3
+    for i in 0..8 {
+        let place = match shape.first { little => i, big => room - 1 - i }
+        last[1 + zeros + place] = trunc[u8](bits >> u32(8 * i))
+    }
+    add(mut end, last[0..1 + zeros + room])
+    for i in 0..len(out) {
+        let place = i % shape.word
+        out[i] = trunc[u8](end.sums[i / shape.word] >> u32(8 * match shape.first { little => place, big => shape.word - 1 - place }))
+    }
     out
 }
 
+// How many bytes its digest has.
+pub fn size_of(h: hasher) -> i64 needs {} { shape_of(h.kind).size }
+
+// ---- Who sent something
+
 // Only who has the key can make this for the data, or say whether it is right. Compare with `same_bytes`, since `==` takes
 // longer the more of it was guessed.
-pub fn hmac_sha_256(key: slice[u8], data: slice[u8]) -> array[u8, 32] needs {} {
-    var padded = array.filled[u8, 64](0)
-    if len(key) > 64 {
-        let short = sha_256(key)
-        for i in 0..32 { padded[i] = short[i] }
+pub fn hmac_sha_256(key: slice[u8], data: slice[u8]) -> array[u8, 32] needs {} { hmac(begin_sha_256(), key, data) }
+
+pub fn hmac_sha_384(key: slice[u8], data: slice[u8]) -> array[u8, 48] needs {} { hmac(begin_sha_384(), key, data) }
+
+pub fn hmac_sha_512(key: slice[u8], data: slice[u8]) -> array[u8, 64] needs {} { hmac(begin_sha_512(), key, data) }
+
+// For old protocols, and for the numbers of six digits that change every half minute. What breaks a SHA-1 does not break this.
+pub fn hmac_sha_1(key: slice[u8], data: slice[u8]) -> array[u8, 20] needs {} { hmac(begin_sha_1(), key, data) }
+
+fn hmac[n: int](empty: hasher, key: slice[u8], data: slice[u8]) -> array[u8, n] needs {} {
+    let size = shape_of(empty.kind).block
+    var padded = array.filled[u8, 128](0)
+    if len(key) > size {
+        let short: array[u8, n] = whole(empty, key)
+        for i in 0..len(short) { padded[i] = short[i] }
     } else { for i in 0..len(key) { padded[i] = key[i] } }
-    var s = begin_sha_256()
-    for i in 0..64 { padded[i] = padded[i] ^ 0x36 }
-    add(mut s, padded)
-    add(mut s, data)
-    let inner = digest(s)
-    s = begin_sha_256()
-    for i in 0..64 { padded[i] = padded[i] ^ 0x36 ^ 0x5c }
-    add(mut s, padded)
-    add(mut s, inner)
-    digest(s)
+    for i in 0..size { padded[i] = padded[i] ^ 0x36 }
+    var h = empty
+    add(mut h, padded[0..size])
+    add(mut h, data)
+    let inner: array[u8, n] = digest(h)
+    for i in 0..size { padded[i] = padded[i] ^ 0x36 ^ 0x5c }
+    h = empty
+    add(mut h, padded[0..size])
+    add(mut h, inner)
+    digest(h)
+}
+
+// ---- The work on whole blocks
+
+fn take_blocks(h: mut hasher, data: slice[u8]) needs {} {
+    if len(data) == 0 { return }
+    match h.kind {
+        md5 => take_md_5(mut h.sums, data),
+        sha1 => take_sha_1(mut h.sums, data),
+        sha256 => take_short(mut h.sums, data),
+        sha384 | sha512 => take_long(mut h.sums, data),
+    }
 }
 
 // The first 32 bits behind the point of the cube roots of the first 64 primes.
@@ -152,39 +246,168 @@ const ROOTS: array[u32, 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]
 
-fn take_block(sums: mut array[u32, 8], block: slice[u8]) needs {} {
-    var w = array.filled[u32, 64](0)
-    let all_of = block[0..64]
-    for i in 0..16 { w[i] = binary.u32_at(all_of, 4 * i, big) }
-    for i in 16..64 {
-        let x = w[i - 15]
-        let y = w[i - 2]
-        let less = (x >> 7 | x << 25) ^ (x >> 18 | x << 14) ^ x >> 3
-        let more = (y >> 17 | y << 15) ^ (y >> 19 | y << 13) ^ y >> 10
-        w[i] = w[i - 16] +% less +% w[i - 7] +% more
+fn take_short(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+    var s = array.filled[u32, 8](0)
+    for i in 0..8 { s[i] = trunc[u32](sums[i]) }
+    for part in 0..len(data) / 64 {
+        var w = array.filled[u32, 64](0)
+        let block = data[64 * part..64 * part + 64]
+        for i in 0..16 { w[i] = binary.u32_at(block, 4 * i, big) }
+        for i in 16..64 {
+            let x = w[i - 15]
+            let y = w[i - 2]
+            let less = (x >> 7 | x << 25) ^ (x >> 18 | x << 14) ^ x >> 3
+            let more = (y >> 17 | y << 15) ^ (y >> 19 | y << 13) ^ y >> 10
+            w[i] = w[i - 16] +% less +% w[i - 7] +% more
+        }
+        var a = s[0]
+        var b = s[1]
+        var c = s[2]
+        var d = s[3]
+        var e = s[4]
+        var f = s[5]
+        var g = s[6]
+        var h = s[7]
+        for i in 0..64 {
+            let one = h +% ((e >> 6 | e << 26) ^ (e >> 11 | e << 21) ^ (e >> 25 | e << 7)) +% (e & f ^ ~e & g) +% ROOTS[i] +% w[i]
+            let two = ((a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^ (a >> 22 | a << 10)) +% (a & b ^ a & c ^ b & c)
+            h = g
+            g = f
+            f = e
+            e = d +% one
+            d = c
+            c = b
+            b = a
+            a = one +% two
+        }
+        let turned: array[u32, 8] = [a, b, c, d, e, f, g, h]
+        for i in 0..8 { s[i] = s[i] +% turned[i] }
     }
-    var a = sums[0]
-    var b = sums[1]
-    var c = sums[2]
-    var d = sums[3]
-    var e = sums[4]
-    var f = sums[5]
-    var g = sums[6]
-    var h = sums[7]
-    for i in 0..64 {
-        let one = h +% ((e >> 6 | e << 26) ^ (e >> 11 | e << 21) ^ (e >> 25 | e << 7)) +% (e & f ^ ~e & g) +% ROOTS[i] +% w[i]
-        let two = ((a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^ (a >> 22 | a << 10)) +% (a & b ^ a & c ^ b & c)
-        h = g
-        g = f
-        f = e
-        e = d +% one
-        d = c
-        c = b
-        b = a
-        a = one +% two
+    for i in 0..8 { sums[i] = u64(s[i]) }
+}
+
+// The first 64 bits of the same roots, and of those of the next 16 primes.
+const LONG_ROOTS: array[u64, 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+]
+
+fn take_long(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+    for part in 0..len(data) / 128 {
+        var w = array.filled[u64, 80](0)
+        let block = data[128 * part..128 * part + 128]
+        for i in 0..16 { w[i] = binary.u64_at(block, 8 * i, big) }
+        for i in 16..80 {
+            let x = w[i - 15]
+            let y = w[i - 2]
+            let less = (x >> 1 | x << 63) ^ (x >> 8 | x << 56) ^ x >> 7
+            let more = (y >> 19 | y << 45) ^ (y >> 61 | y << 3) ^ y >> 6
+            w[i] = w[i - 16] +% less +% w[i - 7] +% more
+        }
+        var a = sums[0]
+        var b = sums[1]
+        var c = sums[2]
+        var d = sums[3]
+        var e = sums[4]
+        var f = sums[5]
+        var g = sums[6]
+        var h = sums[7]
+        for i in 0..80 {
+            let one = h +% ((e >> 14 | e << 50) ^ (e >> 18 | e << 46) ^ (e >> 41 | e << 23)) +% (e & f ^ ~e & g) +% LONG_ROOTS[i] +% w[i]
+            let two = ((a >> 28 | a << 36) ^ (a >> 34 | a << 30) ^ (a >> 39 | a << 25)) +% (a & b ^ a & c ^ b & c)
+            h = g
+            g = f
+            f = e
+            e = d +% one
+            d = c
+            c = b
+            b = a
+            a = one +% two
+        }
+        let turned: array[u64, 8] = [a, b, c, d, e, f, g, h]
+        for i in 0..8 { sums[i] = sums[i] +% turned[i] }
     }
-    let turned: array[u32, 8] = [a, b, c, d, e, f, g, h]
-    for i in 0..8 { sums[i] = sums[i] +% turned[i] }
+}
+
+fn take_sha_1(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+    for part in 0..len(data) / 64 {
+        var w = array.filled[u32, 80](0)
+        let block = data[64 * part..64 * part + 64]
+        for i in 0..16 { w[i] = binary.u32_at(block, 4 * i, big) }
+        for i in 16..80 {
+            let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
+            w[i] = x << 1 | x >> 31
+        }
+        var a = trunc[u32](sums[0])
+        var b = trunc[u32](sums[1])
+        var c = trunc[u32](sums[2])
+        var d = trunc[u32](sums[3])
+        var e = trunc[u32](sums[4])
+        for i in 0..80 {
+            let mixed = if i < 20 { (b & c | ~b & d) +% 0x5a82_7999 } else if i < 40 { (b ^ c ^ d) +% 0x6ed9_eba1 } else if i < 60 { (b & c | b & d | c & d) +% 0x8f1b_bcdc } else { (b ^ c ^ d) +% 0xca62_c1d6 }
+            let new = (a << 5 | a >> 27) +% mixed +% e +% w[i]
+            e = d
+            d = c
+            c = b << 30 | b >> 2
+            b = a
+            a = new
+        }
+        let turned: array[u32, 5] = [a, b, c, d, e]
+        for i in 0..5 { sums[i] = u64(trunc[u32](sums[i]) +% turned[i]) }
+    }
+}
+
+// The first 32 bits behind the point of the sines of 1 to 64, and how far each round turns its number.
+const SINES: array[u32, 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+]
+const TURNS: array[u32, 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+
+fn take_md_5(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+    for part in 0..len(data) / 64 {
+        var w = array.filled[u32, 16](0)
+        let block = data[64 * part..64 * part + 64]
+        for i in 0..16 { w[i] = binary.u32_at(block, 4 * i, little) }
+        var a = trunc[u32](sums[0])
+        var b = trunc[u32](sums[1])
+        var c = trunc[u32](sums[2])
+        var d = trunc[u32](sums[3])
+        for i in 0..64 {
+            let x = a +% SINES[i] +% if i < 16 { (b & c | ~b & d) +% w[i] } else if i < 32 { (d & b | ~d & c) +% w[(5 * i + 1) & 15] } else if i < 48 { (b ^ c ^ d) +% w[(3 * i + 5) & 15] } else { (c ^ (b | ~d)) +% w[7 * i & 15] }
+            let by = TURNS[i / 16 * 4 + (i & 3)]
+            a = d
+            d = c
+            c = b
+            b = b +% (x << by | x >> (32 - by))
+        }
+        let turned: array[u32, 4] = [a, b, c, d]
+        for i in 0..4 { sums[i] = u64(trunc[u32](sums[i]) +% turned[i]) }
+    }
 }
 
 test "the vectors of FIPS 180, and every way for the end to fit into a block" {
@@ -203,17 +426,40 @@ test "the vectors of FIPS 180, and every way for the end to fit into a block" {
 
 test "pieces cut anywhere give what the whole gives" {
     let text = repeat("abcdefghijklmnopqrstuvwxyz", 5)
-    let whole = bytes(text)
-    for cut in 0..len(whole) + 1 {
+    let all_of = bytes(text)
+    for cut in 0..len(all_of) + 1 {
         var s = begin_sha_256()
-        add(mut s, whole[0..cut])
+        add(mut s, all_of[0..cut])
         // Asking in between changes nothing.
-        _ = digest(s)
-        add(mut s, whole[cut..len(whole)])
-        assert digest(s) == sha_256(whole)
-        assert crc_32_on(crc_32(whole[0..cut]), whole[cut..len(whole)]) == 0x1e016c3e
-        assert adler_32_on(adler_32(whole[0..cut]), whole[cut..len(whole)]) == 0x1eec379c
+        _ = digest[32](s)
+        add(mut s, all_of[cut..len(all_of)])
+        assert digest[32](s) == sha_256(all_of)
+        assert crc_32_on(crc_32(all_of[0..cut]), all_of[cut..len(all_of)]) == 0x1e016c3e
+        assert adler_32_on(adler_32(all_of[0..cut]), all_of[cut..len(all_of)]) == 0x1eec379c
     }
+}
+
+test "the other kinds, with and without a key, against those of Python" {
+    let text = repeat("abcdefghijklmnopqrstuvwxyz", 10)
+    assert encodings.to_hex(md_5(bytes(text)[0..3])) == "900150983cd24fb0d6963f7d28e17f72"
+    assert encodings.to_hex(sha_1(bytes(text)[0..3])) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert encodings.to_hex(sha_384(bytes(text)[0..3])) == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    assert encodings.to_hex(sha_512(bytes(text)[0..3])) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    assert encodings.to_hex(md_5(bytes(text)[0..55])) == "0d7ae056b2f015cd7dc67494efd658f1"
+    assert encodings.to_hex(sha_1(bytes(text)[0..55])) == "a617d006d1ca12671785098a19a87fe58443bde9"
+    assert encodings.to_hex(md_5(bytes(text)[0..56])) == "31fcfb5165169eb55898e7e4cf34d19a"
+    assert encodings.to_hex(sha_1(bytes(text)[0..56])) == "4ad5bb7ae3c4024768d364b77c52128ea3cffebe"
+    assert encodings.to_hex(md_5(bytes(text)[0..111])) == "476e3ea2d442e99a17c0ea197686a3c5"
+    assert encodings.to_hex(sha_1(bytes(text)[0..111])) == "40d677ec1e0e859d20978f5cccce70a2dd3bd819"
+    assert encodings.to_hex(sha_384(bytes(text)[0..111])) == "b075a2f3b7d768e18f586f1f19586a4f7109ca72ba0120947e7813d25f499f92470d819a4d6e42d3b19be8141627c51d"
+    assert encodings.to_hex(sha_512(bytes(text)[0..111])) == "a467698069eae8ed1e0c6dbfd1b4a247a9f1e7ff4e3af62145ed26f4468bc094610878b7644091141370a47a7638bddc95dbfe8971c34d13c4815d4bb1b3e7f2"
+    assert encodings.to_hex(md_5(bytes(text)[0..112])) == "8b2440f973022830d439a97aadfbc74c"
+    assert encodings.to_hex(sha_1(bytes(text)[0..112])) == "971e9c5cc10c743a0882bbd8ff41b97ea13c8ae3"
+    assert encodings.to_hex(sha_384(bytes(text)[0..112])) == "5523cfb77f9c55e0ccafec5b87d79cde643012283b71188e408c5aeae919a3f29337574d5c729b339d9553984ab0014e"
+    assert encodings.to_hex(sha_512(bytes(text)[0..112])) == "a473c93732eef627d02e86d19047a422b586110848ec17dcea13af282a152f7654b0c711e277fd42c1d94bea8b7fed615c52bb0f849227e16240afffc7c56e29"
+    assert encodings.to_hex(hmac_sha_1(array.filled[u8, 131](0xaa), bytes("Hi There"))) == "9b450131cedefbc328e7951e314218e3b40ca252"
+    assert encodings.to_hex(hmac_sha_384(array.filled[u8, 131](0xaa), bytes("Hi There"))) == "3472f081784b727a899df1fc12a47997359ccdd46f6c759d48f5c185e2a855dc41450da351b7a086293e382296928d60"
+    assert encodings.to_hex(hmac_sha_512(array.filled[u8, 131](0xaa), bytes("Hi There"))) == "99635ea99c1b5fedb74477836d88565c11692a32cdd1a35c556c3be62fa62db2d30241a8c90707eba27817cd7f42b9514e178dc08972948fefd80a4ce56f5b99"
 }
 
 test "an Adler-32 does not run over with many large bytes" {

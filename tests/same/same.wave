@@ -1,5 +1,6 @@
 // Does what `same.py` asks and prints what comes out. A case is a line of texts in hex: which function, and what it is given.
 import binary
+import checksums
 import clock
 import csv
 import dates
@@ -54,6 +55,33 @@ fn in_rows(data: slice[u8], how: str) -> string needs { alloc } {
             err(_) => { return "refused" },
         }
     }
+}
+
+fn in_pieces(empty: checksums.hasher, data: slice[u8], size: i64) -> checksums.hasher needs {} {
+    var h = empty
+    var at = 0
+    while at < len(data) {
+        checksums.add(mut h, data[at..min(at + size, len(data))])
+        at += size
+    }
+    h
+}
+
+fn in_hashes(v: slice[u8], how: str) -> string needs { alloc } {
+    let n = numbers_in(how)
+    let key = v[0..min(n[1], len(v))]
+    let out = [
+        encodings.to_hex(checksums.digest[16](in_pieces(checksums.begin_md_5(), v, n[0]))),
+        encodings.to_hex(checksums.digest[20](in_pieces(checksums.begin_sha_1(), v, n[0]))),
+        encodings.to_hex(checksums.digest[32](in_pieces(checksums.begin_sha_256(), v, n[0]))),
+        encodings.to_hex(checksums.digest[48](in_pieces(checksums.begin_sha_384(), v, n[0]))),
+        encodings.to_hex(checksums.digest[64](in_pieces(checksums.begin_sha_512(), v, n[0]))),
+        encodings.to_hex(checksums.hmac_sha_1(key, v)),
+        encodings.to_hex(checksums.hmac_sha_256(key, v)),
+        encodings.to_hex(checksums.hmac_sha_384(key, v)),
+        encodings.to_hex(checksums.hmac_sha_512(key, v)),
+    ]
+    join(out, " ")
 }
 
 fn number(s: str) -> i64 needs {} { unwrap_or(parse_i64(s), -1) }
@@ -137,6 +165,7 @@ fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
         "numbers" => in_numbers(raw),
         "varint" => varint(raw),
         "lines" => in_lines(raw, b),
+        "hashes" => in_hashes(raw, b),
         "csv" => in_rows(raw, b),
         "join" => paths.join(a, b),
         "name" => copy paths.name(a),
