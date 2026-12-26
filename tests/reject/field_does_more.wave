@@ -1,0 +1,8 @@
+// E0503 a field takes a function that needs less than its type says, and none that needs more
+import clock
+
+type route = struct { path: string, run: fnptr(i64) -> string needs { alloc } }
+
+fn page(n: i64) -> string needs { alloc, io.clock } { "{n} {clock.now()}" }
+
+fn table() -> route needs { alloc } { route(path: "/", run: page) }

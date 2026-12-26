@@ -802,7 +802,8 @@ fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(x
         (Q, ["pick(n, quiet, loud)", "q"], "E0503", " needs { alloc } { run(@) }"),
         (Q, ["pick(n, loud, quiet)", "q"], "E0502", " needs { alloc } { open(@) }"),
         (Q, ["pick(n, quiet, odd)", "q"], "E0119", " fails no needs { alloc } { open(@) }"),
-        (Q, ["same[fnptr(i64) needs { io.term }](quiet)", "loud"], "E0110", " needs { io.term } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\n}"),
+        (Q, ["same[fnptr(i64) needs { io.term }](quiet)", "loud"], "", " needs { io.term } {\nlet g: fn(i64) needs { io.term } = @\ng(n)\n}"),
+        (Q, ["same[fnptr(i64) needs {}](loud)", "loud"], "E0503", " needs { io.term } { open(@) }"),
         // Where only an `fnptr` may go, or what holds nothing.
         (Q, ["quiet", "q"], "E0110", " needs {} { far(@) }"),
         (Q, ["quiet", "q"], "E0110", " needs {} {\nlet g = @\nfar(g)\n}"),

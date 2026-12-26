@@ -1,0 +1,48 @@
+// A place for a pointer takes one that needs less or fails with less than the place allows, as a parameter does.
+import clock
+import term
+
+type bad = enum { odd(i64), low } derives eq, show
+type route = struct { path: string, run: fnptr(i64) -> string fails bad needs { alloc } }
+type step = enum { nothing, act(fnptr(i64) -> string fails bad needs { alloc }) }
+type later = struct { go: fnptr(i64) -> i64 needs { suspend, io, alloc } }
+
+fn plain(_n: i64) -> string needs {} { "plain" }
+fn shown(n: i64) -> string needs { alloc } { "<{n}>" }
+fn picky(n: i64) -> string fails bad needs { alloc } {
+    if n % 2 == 1 { fail odd(n) }
+    "{n / 2}"
+}
+
+const routes: array[route, 3] = [route(path: "/a", run: plain), route(path: "/b", run: shown), route(path: "/c", run: picky)]
+
+fn at_once(n: i64) -> i64 needs { suspend } { n + 1 }
+fn soon(n: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(1))
+    n * 2
+}
+
+fn called(run: fnptr(i64) -> string fails bad needs { alloc }, n: i64) -> string needs { alloc } { run(n) catch e { "{e}" } }
+
+fn main() needs { suspend, io, alloc } {
+    for r in routes { term.print("{r.path} {called(r.run, 3)} {called(r.run, 8)}") }
+
+    // By a field that is assigned, in lists, behind an `option` and by a choice.
+    var one = route(path: "/", run: picky)
+    one.run = plain
+    var many: vec[fnptr(i64) -> string fails bad needs { alloc }] = [plain, picky]
+    push(mut many, shown)
+    for run in many { term.print(called(run, 5)) }
+    let maybe: option[fnptr(i64) -> string fails bad needs { alloc }] = some(shown)
+    match maybe { some(run) => term.print(called(run, 7)), none => { } }
+    let chosen = route(path: "/", run: if len(many) == 3 { plain } else { picky })
+    term.print("{called(one.run, 1)} {called(chosen.run, 1)}")
+    for s in [nothing, act(plain), act(picky)] { match s { act(run) => term.print(called(run, 9)), nothing => { } } }
+
+    // A value whose type says less goes too, not only a name.
+    let small: fnptr(i64) -> i64 needs { suspend, io.clock } = soon
+    for l in [later(go: at_once), later(go: small)] {
+        let go = l.go
+        term.print("{await box go(20)}")
+    }
+}

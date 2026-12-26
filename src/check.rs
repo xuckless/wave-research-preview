@@ -1500,7 +1500,7 @@ impl Cx<'_> {
     /// Like `expr_as`, for a value that is stored: no implicit view.
     fn stored_as(&mut self, e: &Expr, want: &Ty) -> Ex {
         let e = self.expr_as(e, want);
-        if e.ty != Ty::Never && !want.holds_never() && e.ty != *want && self.w.class(want) != Class::View && !want.is("one_of") {
+        if e.ty != Ty::Never && !want.holds_never() && e.ty != *want && !pointers(&e.ty, want) && self.w.class(want) != Class::View && !want.is("one_of") {
             self.say("E0110", e.at, format!("expected `{want}`, found `{}`", e.ty));
         } else {
             self.only(&e, want);
@@ -3117,7 +3117,7 @@ impl Cx<'_> {
                 (Ty::Fn(_), Ty::Fn(declared)) => {
                     self.closure_allowed(sig, pname, &e, declared);
                     // Below, what is moved in has to be of the very type.
-                    if *mode != Mode::Move || e.ty == ty {
+                    if *mode != Mode::Move || e.ty == ty || pointers(&e.ty, &ty) {
                         self.no_step(&e, declared);
                     }
                     // The emitter lends room for the frame of a function that is named in a call whose own frame lies here.
@@ -3134,7 +3134,7 @@ impl Cx<'_> {
                 (Mode::Mut, false) => drop(self.say("E0210", e.at, format!("`{name}` changes this argument, so say so")).put(e.at, "mut ", "write `mut` in front")),
                 (Mode::Read | Mode::Move, true) => drop(self.say("E0211", e.at, format!("`{name}` does not change this argument, so it takes no `mut`"))),
                 (Mode::Move, false) => {
-                    if e.ty != Ty::Never && self.w.class(&ty) != Class::View && e.ty.said() != ty {
+                    if e.ty != Ty::Never && self.w.class(&ty) != Class::View && e.ty.said() != ty && !pointers(&e.ty, &ty) {
                         self.fit_exact(&e, &ty);
                     }
                     if !matches!(make, Make::Variant(_)) || self.w.class(&ty) != Class::View {
@@ -3879,6 +3879,11 @@ fn agree(a: &Ty, b: &Ty) -> bool {
         (Ty::Named(m, x), Ty::Named(n, y)) => m == n && x.len() == y.len() && x.iter().zip(y).all(|(x, y)| agree(x, y)),
         _ => a == b,
     }
+}
+
+/// Whether both are pointers to functions. One that does less than its place allows is stored there like any other.
+fn pointers(got: &Ty, want: &Ty) -> bool {
+    matches!((got, want), (Ty::Fn(got), Ty::Fn(want)) if got.pointer && want.pointer)
 }
 
 /// The type parameters of a function, as those that a call is to work out.

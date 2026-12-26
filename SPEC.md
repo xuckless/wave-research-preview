@@ -420,6 +420,8 @@ test "a type says how it looks" {
 
 Where a `mut fn` is wanted, one that changes nothing goes too, and without `mut`: a function by its name, an `fnptr` or a `fn`. So does a closure that is written there, whose `[mut total]` says it. A `mut fn` that has a name needs its `mut` (`E0210`).
 
+A function goes wherever the type allows what it needs and fails with, or more: as an argument, and just so into a field, a list, an option or a constant. So functions that need different things stand in one table.
+
 Where a type says that the function may fail or pause, one that does not goes too. Where that type is a `fnptr`, it has to be named right there: an `fnptr` in a variable, a field or a result holds nothing but which function it is, so it goes only to a `fnptr` that fails with the same errors and may pause if it may (`E0110`). As a `fn` it goes anywhere.
 
 An `if`, a `match`, a `with … else` or a `catch` may choose among functions of different rows of this table, in any order. The whole then has the type of the lowest row among them, and does what any of them may do. Only a closure needs its type first: from outside, or from a side before it.
