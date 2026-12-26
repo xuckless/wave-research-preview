@@ -1,11 +1,11 @@
 // Short numbers that stand for long data. A CRC-32 or an Adler-32 finds what went wrong on the way, and zip, gzip, png and
 // zlib ask for them. Whoever wants to can make data for any of these numbers, so against people it takes a SHA-256.
 //
-// Chips have instructions of their own for all but Adler-32, with which a CRC-32 would be about ten times as fast and a
-// SHA-256 about five times. They are not used yet.
+// Chips have instructions of their own for all but Adler-32, with which a CRC-32 or a SHA-256 would be about ten
+// times as fast. They are not used yet.
 //
-// A SHA-256 does not suit passwords, which can be guessed by the billion, nor a proof of who sent something: a secret in
-// front of the data is not enough for that, and the `hmac` made from it is not here yet.
+// A SHA-256 does not suit passwords, which can be guessed by the billion. Who sent something is shown by `hmac_sha_256`
+// with a key that only both sides have. A secret in front of the data is not enough for that.
 
 // The CRC-32 of zip, gzip and png.
 pub fn crc_32(data: slice[u8]) -> u32 needs {}
@@ -118,6 +118,26 @@ pub fn digest(s: sha_256_state) -> array[u8, 32] needs {} {
     out
 }
 
+// Only who has the key can make this for the data, or say whether it is right. Compare with `same_bytes`, since `==` takes
+// longer the more of it was guessed.
+pub fn hmac_sha_256(key: slice[u8], data: slice[u8]) -> array[u8, 32] needs {} {
+    var padded = array.filled[u8, 64](0)
+    if len(key) > 64 {
+        let short = sha_256(key)
+        for i in 0..32 { padded[i] = short[i] }
+    } else { for i in 0..len(key) { padded[i] = key[i] } }
+    var s = begin_sha_256()
+    for i in 0..64 { padded[i] = padded[i] ^ 0x36 }
+    add(mut s, padded)
+    add(mut s, data)
+    let inner = digest(s)
+    s = begin_sha_256()
+    for i in 0..64 { padded[i] = padded[i] ^ 0x36 ^ 0x5c }
+    add(mut s, padded)
+    add(mut s, inner)
+    digest(s)
+}
+
 // The first 32 bits behind the point of the cube roots of the first 64 primes.
 const ROOTS: array[u32, 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -205,4 +225,14 @@ test "pieces cut anywhere give what the whole gives" {
 
 test "an Adler-32 does not run over with many large bytes" {
     assert adler_32(array.filled[u8, 12000](255)) == 0x9b1b3d3
+}
+
+test "the vectors of RFC 4231, with keys shorter and longer than a block" {
+    assert shown(hmac_sha_256(array.filled[u8, 20](0x0b), bytes("Hi There"))) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert shown(hmac_sha_256(bytes("Jefe"), bytes("what do ya want for nothing?"))) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    assert shown(hmac_sha_256(array.filled[u8, 20](0xaa), array.filled[u8, 50](0xdd))) == "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+    let key = array.filled[u8, 131](0xaa)
+    assert shown(hmac_sha_256(key, bytes("Test Using Larger Than Block-Size Key - Hash Key First"))) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    let data = "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."
+    assert shown(hmac_sha_256(key, bytes(data))) == "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
 }
