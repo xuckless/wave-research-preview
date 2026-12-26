@@ -1,0 +1,41 @@
+// A parameter whose type says what it needs at most counts as what it is given, where the signature names it.
+import clock
+import isolate
+import term
+
+// No caller needs more than what it hands over, though `fnptr` allows all of io.
+fn told(n: i64, how: fnptr(i64) -> i64 needs { suspend, io, alloc }) -> i64 needs { suspend, await how, alloc } {
+    let on = how
+    await box on(n) + await box how(n)
+}
+
+fn handed_on(n: i64, how: fnptr(i64) -> i64 needs { suspend, io, alloc }) -> i64 needs { suspend, await how, alloc } { await told(n, how) }
+
+fn contained(n: i64, how: fnptr(i64) -> i64 needs { suspend, io, alloc }) -> i64 needs { suspend, await how, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), handed_on, n, how) catch _ { -1 }
+}
+
+fn at_once(v: slice[i64], how: fn(i64) -> i64 needs { io.term }) -> i64 needs { how } {
+    var sum = 0
+    for x in v { sum += how(x) }
+    sum
+}
+
+fn twice(n: i64) -> i64 needs {} { 2 * n }
+fn later(n: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(1))
+    n + 1
+}
+fn broken(n: i64) -> i64 needs {} { 10 / n }
+
+fn pure(v: slice[i64]) -> i64 needs {} { at_once(v, twice) }
+fn no_clock(n: i64) -> i64 needs { suspend, alloc } { await told(n, twice) }
+
+pub fn main() needs { suspend, io.clock, io.term, alloc } {
+    assert pure([1, 2, 3]) == 12
+    assert await no_clock(5) == 20
+    assert await contained(5, twice) == 20
+    assert await contained(5, later) == 12
+    assert await contained(0, broken) == -1
+    term.print("done")
+}

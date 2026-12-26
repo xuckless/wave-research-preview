@@ -1,0 +1,7 @@
+// E0503 `f` counts as what it is given, and may still do no more than its type says
+import term
+
+fn loud() needs { io.term } { term.print("!") }
+fn often(f: fn() needs { alloc }) needs { f } { f() }
+fn passes_on(f: fn() needs { io.term, alloc }) needs { f } { often(f) }
+pub fn main() needs { io.term } { passes_on(loud) }

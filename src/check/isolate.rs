@@ -16,7 +16,7 @@ const IN_ISOLATES: &[(&str, Fit)] = &[
 ];
 
 /// What work that waits may need besides. Whatever it opens is closed with it, and nothing in it starts a thread, see `starts_tasks`.
-const IN_WAITING: &[&str] = &["io", "par"];
+const IN_WAITING: &[(&str, Fit)] = &[("io", Ok(())), ("par", Ok(()))];
 
 /// What work that waits may take along by `move`, since a trap can close it.
 const TAKEN_ALONG: &[&str] = &["net.conn", "fs.file", "fs.appended", "proc.child"];
@@ -63,8 +63,9 @@ impl Cx<'_> {
         let mut parts = Vec::new();
         call.walk(&mut |e| parts.push(e));
         let leads = self.leads(&parts);
+        let allowed = [if waits { IN_WAITING } else { &[] }, IN_ISOLATES].concat();
         needs.retain(|n| {
-            let why = self.unfit(IN_ISOLATES, n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n))));
+            let why = self.unfit(&allowed, n);
             if let Some(why) = why {
                 self.say("E0715", f.value.at, format!("the work of an isolate needs {}, {why}{}", quoted(n), if vouched(n) { &leads } else { "" }));
             }
@@ -147,30 +148,40 @@ impl Cx<'_> {
 
 /// Where work of an isolate that waits would start a task or share out a loop, and what stands there. A trap has one task to
 /// end, which is the one that trapped.
-pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, &'static str)> {
+pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, String)> {
     let fns = by_name(p);
     let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
-    // A pointer may be any of those that a program makes.
-    let named: Vec<&str> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some(&**f) } else { None }).collect();
+    // A pointer may be any of its type that a program makes.
+    let named: Vec<(&str, &Ty)> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some((&**f, &e.ty)) } else { None }).collect();
     let mut out = vec![];
     for (i, e) in bodies(p).enumerate().flat_map(|(i, b)| b.exprs().into_iter().map(move |e| (i, e))) {
         let Some(Ex { kind: ExKind::Closure { body, .. }, .. }) = isolates(e).filter(|work| work.ty.waits()) else { continue };
-        let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![body]);
-        while let Some(b) = todo.pop() {
+        let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![(String::new(), body)]);
+        while let Some((of, b)) = todo.pop() {
             let mut found: Vec<usize> = vec![];
             for inner in b.exprs() {
                 match &inner.kind {
-                    ExKind::Spawn { times, .. } => out.push((i, e.at, if *times == 1 { "`spawn`" } else { "`await par for`" })),
-                    ExKind::Call { callee: Callee::Value(_), .. } => found.extend(named.iter().flat_map(|f| known(f))),
+                    ExKind::Spawn { times, .. } => out.push((i, e.at, format!("{}{of}", if *times == 1 { "`spawn`" } else { "`await par for`" }))),
+                    ExKind::Call { callee: Callee::Value(held), .. } => found.extend(named.iter().filter(|(_, ty)| alike(ty, &held.ty)).flat_map(|(f, _)| known(f))),
                     ExKind::Call { callee, .. } => found.extend(meant(&fns, callee)),
                     ExKind::FnName(f) => found.extend(known(f)),
                     _ => {}
                 }
             }
-            todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| &p.fns[f].body));
-            out.extend(b.statements().iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, "`par for`")));
+            todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| (format!(" in `{}`", p.fns[f].name), &p.fns[f].body)));
+            out.extend(b.statements().iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, format!("`par for`{of}"))));
         }
     }
     out.dedup();
     out
+}
+
+/// Whether a pointer of the one type may be one of the other, for all that a type parameter may stand for.
+fn alike(a: &Ty, b: &Ty) -> bool {
+    match (peel(a), peel(b)) {
+        (Ty::Param(_), _) | (_, Ty::Param(_)) => true,
+        (Ty::Named(a, of), Ty::Named(b, with)) => a == b && of.iter().zip(with).all(|(a, b)| alike(a, b)),
+        (Ty::Fn(a), Ty::Fn(b)) => a.params.len() == b.params.len() && a.params.iter().zip(&b.params).all(|(a, b)| alike(&a.1, &b.1)) && alike(&a.ret, &b.ret),
+        (a, b) => a == b,
+    }
 }

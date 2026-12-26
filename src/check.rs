@@ -2780,8 +2780,7 @@ impl Cx<'_> {
             from: vec![],
             fails: f.fails.clone(),
             fails_like: vec![],
-            // An open function type stands for whatever the caller passes in.
-            needs: f.needs.clone().unwrap_or_else(|| vec![self.stands_for(i)]),
+            needs: self.asks_for(i, f),
         };
         let mut call = self.through(&sig, Make::Fn(String::new()), vec![], args, None, None, at, Marks { handled: true, ..marks });
         if f.pointer {
@@ -3173,6 +3172,30 @@ impl Cx<'_> {
         if i < self.params { self.as_allowed(&self.locals[i].name) } else { OPEN.into() }
     }
 
+    /// What a call of the function in the local `i` needs. An open type stands for whatever the caller passes in, and so does
+    /// one with a limit if the signature names the parameter. Whether that pauses is then up to the limit, since a pointer is
+    /// called in one way whatever it leads to.
+    fn asks_for(&self, i: usize, f: &FnTy) -> Vec<String> {
+        let Some(limit) = &f.needs else { return vec![self.stands_for(i)] };
+        let own = self.as_allowed(&self.locals[i].name);
+        if i >= self.params || !self.frames[0].needs.contains(&own) {
+            return limit.clone();
+        }
+        limit.iter().filter(|n| pauses(n)).cloned().chain([own]).collect()
+    }
+
+    /// What a parameter that `need` names may do at most, if its type says so.
+    fn limit(&self, need: &str) -> Option<&Vec<String>> {
+        let given = self.locals[..self.params].iter().find(|l| l.name == passed(need))?;
+        if let Ty::Fn(f) = &given.ty { f.needs.as_ref() } else { None }
+    }
+
+    /// What of `needs` a type that allows only `allowed` leaves out.
+    fn beyond(&self, needs: &[String], allowed: &[String]) -> Vec<String> {
+        let beyond = |n: &&String| !allowed.iter().any(|a| covers(a, n));
+        needs.iter().filter(beyond).flat_map(|n| self.limit(n).map_or(std::slice::from_ref(n), |l| l)).filter(beyond).cloned().collect()
+    }
+
     /// What a method of a type parameter may do: whether it pauses is up to its interface, not to who calls it.
     fn as_declared(&self, param: &str, method: &str) -> String {
         let mut bounds = self.generics.iter().filter(|g| g.name.text == param).flat_map(|g| &g.bounds);
@@ -3214,8 +3237,8 @@ impl Cx<'_> {
             let local = if let ExKind::Local(i) = from.kind { Some(i) } else { None };
             let own = local.map(|i| Ty::Param(self.locals[i].name.clone())).filter(|f| self.fails_like.contains(f));
             fails.extend(f.fails.iter().cloned().chain(own).filter(|f| !fails.contains(f)).collect::<Vec<_>>());
-            let own = || vec![local.map_or(OPEN.into(), |i| self.stands_for(i))];
-            needs.extend(f.needs.clone().unwrap_or_else(own).into_iter().filter(|n| !needs.contains(n)).collect::<Vec<_>>());
+            let own = local.map_or_else(|| f.needs.clone().unwrap_or(vec![OPEN.into()]), |i| self.asks_for(i, f));
+            needs.extend(own.into_iter().filter(|n| !needs.contains(n)).collect::<Vec<_>>());
         }
         (fails, needs)
     }
@@ -3283,7 +3306,7 @@ impl Cx<'_> {
         for f in fails.iter().filter(|x| !f.fails.contains(x)) {
             self.say("E0122", e.at, format!("this function can fail with `{f}`, which the type `{ty}` does not allow"));
         }
-        for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
+        for n in &self.beyond(&needs, allowed) {
             self.say("E0503", e.at, format!("this function needs {}, which the type `{ty}` does not allow{}", quoted(n), self.leads_of(e, n)));
         }
     }
@@ -3349,7 +3372,7 @@ impl Cx<'_> {
             }
         } else {
             let allowed = declared.needs.clone().unwrap_or_default();
-            for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
+            for n in &self.beyond(&needs, &allowed) {
                 self.say("E0503", e.at, format!("this function needs {}, which `{}` does not allow{}", quoted(n), sig.name, self.leads_of(e, n)));
             }
         }

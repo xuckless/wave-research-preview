@@ -1,0 +1,8 @@
+// E0503 what an isolate runs may be given, and its type keeps C out
+import isolate
+
+extern "c" fn labs(x: c_long) -> c_long needs { ffi }
+fn from_c(n: i64) -> i64 needs { ffi } { i64(labs(c_long(n))) }
+fn runs(n: i64, how: fnptr(i64) -> i64 needs { alloc }) -> i64 needs { how } { how(n) }
+fn contained(n: i64, how: fnptr(i64) -> i64 needs { alloc }) -> i64 needs { how, io.clock, alloc } { isolate.run(mb(1), ms(100), runs, n, how) catch _ { 0 } }
+pub fn main() needs { ffi, io.clock, alloc } { _ = contained(-1, from_c) }

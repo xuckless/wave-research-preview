@@ -114,10 +114,14 @@ impl Cx<'_> {
         if certain { run } else { Ex { at, ty: unit(), kind: ExKind::Try(Box::new(run)) } }
     }
 
-    /// Why what `table` is about may not need `n`. A method that a bound names does at most what its interface says.
+    /// Why what `table` is about may not need `n`. A method that a bound names does at most what its interface says, and a
+    /// parameter what its type does.
     pub(super) fn unfit(&self, table: &[(&str, Fit)], n: &str) -> Option<&'static str> {
         if let Some(row) = table.iter().find(|row| covers(row.0, n)) {
             return row.1.err();
+        }
+        if let Some(limit) = self.limit(n) {
+            return limit.iter().find_map(|n| self.unfit(table, n));
         }
         let method = passed(n).split_once('.').and_then(|(own, name)| {
             let bounds = self.generics.iter().filter(|g| g.name.text == own).flat_map(|g| &g.bounds);
