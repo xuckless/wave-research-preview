@@ -11,7 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import cache
+import alarm, cache
 
 SOURCE = ROOT / "src"
 DRIVER = ROOT / "vendor/libratev"
@@ -88,7 +88,7 @@ WHOLE = [("hook", "", "thread", 10), ("wrong", "ends", "thread", 5), ("wrong", "
 
 def run(command, limit=120):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
-    p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     try: out = p.communicate(timeout=limit)[0]
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)

@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent / "crash"
 ROOT = HERE.parent.parent.parent
 sys.path.append(str(ROOT / "tools"))
-import cache
+import alarm, cache
 
 WAVE = Path(os.environ.get("WAVE") or ROOT / "target/debug/wave")
 FLAGS = ["-std=gnu11", "-O3", "-w", "-fno-strict-aliasing", "-fno-finite-loops", "-fstack-clash-protection"]
@@ -122,7 +122,7 @@ def kept(p, stream, most=1 << 20):
 
 def run(command, limit=120):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
-    p = subprocess.Popen(["nice", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    p = subprocess.Popen(["nice", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     late = threading.Event()
     clock = threading.Timer(limit, lambda: (late.set(), ended(p)))
     clock.start()

@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path += [os.path.dirname(HERE), os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools")]
-import cache, par
-from net import crowd, dial, without_report
+import alarm, cache, par
+from net import LONGEST, crowd, dial, without_report
 
 CORES, SESSIONS, GRACE, WORK = 4, 40, 2, 0.4
 # A server hears one signal and ends. Where that disturbs the other threads, the sanitizer sees it in two of three, so there are more.
@@ -138,7 +138,7 @@ def ends_in_order(port, process):
 def serves(command, folder, parts):
     """One server goes through the parts and is asked to end."""
     with open(os.path.join(folder, "errors"), "w+") as errors:
-        process = subprocess.Popen([*command, str(CORES)], stdout=subprocess.PIPE, stderr=errors, text=True)
+        process = subprocess.Popen([*command, str(CORES)], stdout=subprocess.PIPE, stderr=errors, text=True, preexec_fn=alarm.after(LONGEST))
         try:
             port = int(process.stdout.readline().removeprefix("port "))
             hears = open(errors.name)

@@ -11,7 +11,7 @@ import collections, json, os, random, resource, shutil, subprocess, sys, tempfil
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.append(os.path.join(ROOT, "tools"))
-import cache
+import alarm, cache
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 # What Go accepts and we refuse. Whatever is not here has to be accepted by both, or refused by both.
@@ -117,7 +117,7 @@ def floods(program):
     for kind, ends in {"requests": "took true false", "body": "took true true", "large chunks": "took true true", "chunks": "took true true", "line": "line_too_long", "fields": "head_too_large",
                        "names": "head_too_large", "value": "head_too_large", "trailers": "head_too_large", "extension": "bad_chunk", "extensions": "bad_chunk"}.items():
         for much in (1, 512):
-            said = subprocess.Popen([program, "flood", kind, str(much)], stdout=subprocess.PIPE)
+            said = subprocess.Popen([program, "flood", kind, str(much)], stdout=subprocess.PIPE, preexec_fn=alarm.after(600))
             text = said.stdout.read().decode().strip()
             _, status, used = os.wait4(said.pid, 0)
             said.returncode = status

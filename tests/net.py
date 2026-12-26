@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(ROOT, "tools"))
-import cache
+import alarm, cache
 
 WAVE = os.path.abspath(os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave")))
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
@@ -42,6 +42,10 @@ LOOKS = {"quiet": ("a program looks again and again", "  int got = ratev_driver_
 CHECKS = {**SANITIZERS, COLD: SANITIZERS["address,undefined"]}
 
 # ---- peers: what each connection does, and what the server then says of it
+
+
+# No program that is started here needs as long as that.
+LONGEST = 600
 
 
 def dial(port):
@@ -266,6 +270,7 @@ def in_proc(there):
 class Server:
     def __init__(self, command, args, files=None, cwd=None):
         def limit():
+            alarm.after(LONGEST)()
             if files:
                 resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
         self.errors = tempfile.TemporaryFile()
@@ -425,7 +430,7 @@ def leased(command):
             for how in ["by path", "below"]:
                 asked.clear()
                 fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-                with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=folder) as p:
+                with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=folder, preexec_fn=alarm.after(LONGEST)) as p:
                     there = asked.wait(PATIENCE)
                     time.sleep(0.1)
                     fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
@@ -439,7 +444,7 @@ def leased(command):
 def leaves_nobody(command):
     """A trap ends all children first."""
     for how in STOPS:
-        out = subprocess.run([*command, how], input="", capture_output=True, text=True, timeout=PATIENCE)
+        out = subprocess.run([*command, how], input="", capture_output=True, text=True, timeout=PATIENCE, preexec_fn=alarm.after(LONGEST))
         children = [int(line) for line in out.stdout.splitlines()]
         without_report(out.stderr)
         assert out.returncode == 101 and len(children) == 2, f"{how}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
@@ -450,7 +455,7 @@ def leaves_nobody(command):
     # Which children there are only their command says, so the time that they sleep is one that nobody else has.
     for _ in range(5):
         time_each = f"30.{random.randrange(10**9):09}"
-        out = subprocess.run([*command, "starts", time_each], input="", capture_output=True, text=True, timeout=PATIENCE)
+        out = subprocess.run([*command, "starts", time_each], input="", capture_output=True, text=True, timeout=PATIENCE, preexec_fn=alarm.after(LONGEST))
         there = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True).stdout.splitlines()
         left = [int(line.split()[0]) for line in there if line.endswith(f"sleep {time_each}")]
         for c in left:
@@ -461,7 +466,7 @@ def leaves_nobody(command):
 
 def asked(command, rows=ASKED):
     for how, ignored, steps, code, said in rows:
-        ready = lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (TERM, INT, HUP)]
+        ready = lambda: [alarm.after(LONGEST)(), *(signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (TERM, INT, HUP))]
         with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=ready) as p:
             timer = threading.Timer(HEARS, p.kill)
             timer.start()
@@ -484,7 +489,7 @@ def tested(command, name):
     for seed in map(str, range(4 * SEEDS)):
         # Each test is a child of its own, and has threads.
         env, mark = {**os.environ, "WAVE_SEED": seed, "TSAN_OPTIONS": "die_after_fork=0"}, TESTED[name]
-        wanted, got = (subprocess.run(c, env=env, input="", capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "check", "--seed", seed, program(name)], command))
+        wanted, got = (subprocess.run(c, env=env, input="", capture_output=True, text=True, timeout=PATIENCE, preexec_fn=alarm.after(LONGEST)) for c in ([WAVE, "check", "--seed", seed, program(name)], command))
         without_report(got.stderr)
         same = [(out.returncode == 0, (out.stdout + out.stderr).partition(mark or "\0")[2].partition("\n")[0].partition(" (in ")[0]) for out in (wanted, got)]
         assert same[0] == same[1] and (mark or same[1][0]), f"seed {seed}: {same}, {got.stderr[:1500]}"
@@ -493,7 +498,7 @@ def tested(command, name):
 
 def at_random(command):
     for seed in range(SEEDS):
-        out = subprocess.run(command, env={**os.environ, "SEED": str(seed)}, input="", capture_output=True, text=True, timeout=PATIENCE)
+        out = subprocess.run(command, env={**os.environ, "SEED": str(seed)}, input="", capture_output=True, text=True, timeout=PATIENCE, preexec_fn=alarm.after(LONGEST))
         assert (out.returncode, out.stdout, out.stderr) == (0, "over\n", ""), f"seed {seed}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
 
 
@@ -504,7 +509,7 @@ def told(errors):
 
 def in_memory(command, name):
     for seed in map(str, range(2 * SEEDS)):
-        wanted, got = (subprocess.run(c, env={**os.environ, "WAVE_SEED": seed}, input="", capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "run", "--seed", seed, program(name)], command))
+        wanted, got = (subprocess.run(c, env={**os.environ, "WAVE_SEED": seed}, input="", capture_output=True, text=True, timeout=PATIENCE, preexec_fn=alarm.after(LONGEST)) for c in ([WAVE, "run", "--seed", seed, program(name)], command))
         assert (got.returncode, got.stdout, told(got.stderr)) == (0, wanted.stdout, told(wanted.stderr)), f"seed {seed}: code {got.returncode}, " + next((f"{b!r}, not {a!r}" for a, b in zip([*wanted.stdout.splitlines(), None], [*got.stdout.splitlines(), None]) if a != b), "") + got.stderr[:1500]
 
 

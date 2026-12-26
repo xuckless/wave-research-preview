@@ -12,8 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path += [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests")]
-import cache, par
-from net import crowd, dial
+import alarm, cache, par
+from net import LONGEST, crowd, dial
 
 WAVE = os.path.join(ROOT, "target", "debug", "wave")
 PROGRAM = os.path.join(ROOT, "examples", "server.wave")
@@ -208,7 +208,7 @@ def at_random(rng):
 class Server:
     def __init__(self, command, folder, cores):
         self.errors = open(os.path.join(folder, "errors"), "w+")
-        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True)
+        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True, preexec_fn=alarm.after(LONGEST))
         self.port = int(self.process.stdout.readline().removeprefix("port "))
         self.gate, self.opened = threading.Lock(), 0
 

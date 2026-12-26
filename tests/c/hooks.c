@@ -222,6 +222,7 @@ static void forked(void) {
   wave_hook *h = wave_hook_enter(used, ALONE);
   pid_t child = fork();
   if (!child) {
+    alarm(60);
     CHECK(!call(used, ALONE) && !call(free, ALONE) && !call(free, TOGETHER));
     // This thread was in the one, and comes out of it.
     wave_hook_leave(h, used, ALONE);
@@ -290,6 +291,7 @@ static void copied(void) {
   for (int k = 0; k < FORKS; k++) {
     pid_t child = fork();
     if (!child) {
+      alarm(60);
       uint64_t n[40];
       for (int i = 0; i < 40; i++) {
         n[i] = (uint64_t)wave_lent_open(&on_stack, KIND);

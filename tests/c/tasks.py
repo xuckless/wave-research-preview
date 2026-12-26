@@ -17,6 +17,9 @@ from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "..", "..", "src")
+sys.path.append(os.path.join(HERE, "..", "..", "tools"))
+import alarm
+
 CHANNELS, SIGNALS, MOST_TASKS, MOST_NOTES, MS = 3, 2, 200, 4000, 10**6
 FLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-infinite-recursion", "-fno-strict-aliasing", "-pthread"]
 CHECKED = ["-O1", "-g", "-DWAVE_CHECKED", "-fno-sanitize-recover=all"]
@@ -496,7 +499,7 @@ SEEN = {"deadlock": "trap: deadlock", "cleanup too long": "more than five second
 def run(command, text=None, limit=60):
     """Ends whatever it started when that takes too long."""
     # Without the option each program that traps would sleep a second under the thread sanitizer.
-    p = subprocess.Popen(["nice", *command], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    p = subprocess.Popen(["nice", *command], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     try: out = p.communicate(timeout=limit)[0]
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
