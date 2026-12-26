@@ -177,6 +177,15 @@ class Gen:
             return r.choice([f"{v.name}.x", f"{v.name}.at[{r.randrange(3)}]"])
         return f"len({self.look('string', 1)})"
 
+    def stretch(self, list):
+        """A part that says its length, which the C is told (src/emit/expr.rs): most are there, some are less than nothing, and
+        some end where no number is."""
+        r = self.r
+        at, n = r.choice(["0", "1", "(n & 1)"]), r.choice(["0", "1", "2", "(n & 1)"])
+        if r.random() < .25:
+            at, n = r.choice(["1", "n"]), r.choice([self.num(0), "-1", "9223372036854775807"])
+        return f"added({list}[{at}..{at} + {n}], {self.num(0)})"
+
     def cond(self):
         r = self.r
         self.fuel -= 1
@@ -355,7 +364,7 @@ class Gen:
         self.say(self.r.choice(LENT).format(x=x, kind=self.own("kind"), apart=self.apart(f"move {x}")))
 
     def attempt(self):
-        r, k = self.r, self.r.randrange(37)
+        r, k = self.r, self.r.randrange(38)
         if k < 5 or self.depth > 3:
             ty = r.choice(COPY + OWNED)
             return self.declare(ty, self.own(ty))
@@ -414,6 +423,10 @@ class Gen:
         if k == 9 and (v := self.pick("vec[string]", True)):
             return self.say(r.choice([f"push(mut {v.name}, {self.own_but(v, 'string')})", f"sort(mut {v.name})", f"clear(mut {v.name})",
                                       f'if len({v.name}) > 0 {{ eat(mut log, pop(mut {v.name})) }}', f'with mut {self.fresh()}s = slot(mut {v.name}) {{ append(mut v{self.names}s, "!") }} else {{ }}']))
+        if k == 37:
+            v = self.have("vec[i64]")
+            self.say(f"{v.name} = made(3, fn(i: i64) {{ i + {self.num(0)} }})")
+            return self.say(f'note(mut log, "{{{self.stretch(v.name)}}}")')
         if k == 10 and (v := self.pick("rec", True)):
             return self.say(r.choice([f"{v.name}.name = {self.own_but(v, 'string')}", f"{v.name}.n += {self.num(1)}", f'append(mut {v.name}.name, "+")',
                                       f"eat(mut log, replace(mut {v.name}.tags, {self.own_but(v, 'vec[string]')}))"]))
