@@ -533,14 +533,19 @@ pub fn hooks(e: &Ex) -> Option<&Ty> {
 }
 
 fn has_tasks(w: &World, p: &Program) -> bool {
-    p.fns.iter().map(|f| (&f.locals, &f.body)).chain(p.tests.iter().map(|t| (&t.2, &t.3))).any(|(locals, body)| on_tasks(w, locals, body))
+    p.fns.iter().map(|f| (&f.locals, &f.body)).chain(p.tests.iter().map(|t| (&t.2, &t.3))).any(|(locals, body)| on_tasks(w, locals, body) || body.exprs().into_iter().any(tells_time))
+}
+
+/// The runtime of tasks has the clock, but whoever asks for the time needs no task.
+fn tells_time(e: &Ex) -> bool {
+    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if module == "clock" && name == "now")
 }
 
 /// Whether this body needs the runtime of tasks by itself.
 pub fn on_tasks(w: &World, locals: &[Local], body: &hir::Block) -> bool {
     let starts = |e: &Ex| match &e.kind {
         ExKind::Nursery { .. } => true,
-        ExKind::Call { callee: Callee::Fn(module, ..), .. } => ON_TASKS.contains(&module.as_str()),
+        ExKind::Call { callee: Callee::Fn(module, ..), .. } => ON_TASKS.contains(&module.as_str()) && !tells_time(e),
         _ => false,
     };
     locals.iter().any(|l| w.on_tasks(&l.ty)) || body.exprs().into_iter().any(starts)
