@@ -1,0 +1,8 @@
+// E0402 a loop may end before it has taken the last ticket
+type ticket = linear struct { n: i64 }
+fn f(v: move vec[ticket]) needs {} {
+    for t in move v {
+        let ticket(n) = move t
+        if n > 3 { break }
+    }
+}

@@ -1,0 +1,4 @@
+// E0107 a `vec` goes to either of the two that are called `sort`, since both take a slice of anything
+fn sort[t: order](v: mut slice[t]) needs {} { }
+
+fn sorted(v: mut vec[i64]) needs {} { sort(mut v) }

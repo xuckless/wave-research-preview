@@ -63,7 +63,7 @@ const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "append"), ("vec", "insert_at"),
-    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
+    ("vec", "remove_at"), ("vec", "clear"), ("vec", "turn"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
     ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"), ("isolate", "run"),
@@ -1127,6 +1127,9 @@ impl Cx<'_> {
             }
             StmtKind::For { across: Across::Turn, binds, seq, body } => {
                 let (seq, items) = self.sequence(Across::Turn, binds, seq);
+                if matches!(seq.kind, ExKind::Move(_)) && let [bind] = &binds[..] {
+                    return St { at: s.at, kind: StKind::Do(self.taken_from(seq, bind, body, s.at)) };
+                }
                 self.scopes.push(Vec::new());
                 let binds = items.into_iter().map(|(name, ty, origin)| self.declare(name, ty, origin)).collect();
                 let body = self.loop_body(body);
@@ -1257,6 +1260,42 @@ impl Cx<'_> {
         Ex { at, ty: unit(), kind: ExKind::Match { mode, value: Box::new(rx), arms: vec![held] } }
     }
 
+    /// `for x in move v`: a `match` that takes `v` over, with a loop that takes out its items. What the loop leaves in there
+    /// ends with it, like any other variable. They come off the end, so `turn` puts the last in front before. That one is not in
+    /// `std.wave`, so no program can call it. To a caller it looks like `clear`.
+    fn taken_from(&mut self, list: Ex, bind: &Bind, body: &ast::Block, at: Span) -> Ex {
+        let ty = peel(&list.ty).clone();
+        let Ty::Named(_, of) = &ty else { return Ex { at, ty: Ty::Never, kind: ExKind::Bad } };
+        let item = of.first().cloned().unwrap_or(Ty::Never);
+        if self.w.class_in(&item, &self.generics) == Class::Linear {
+            self.say("E0402", list.at, format!("each `{item}` must be used up, and this loop may end before the last")).hint("write `drain(move v, fn(x: move t) { … })`, which always takes them all");
+        }
+        let from = self.hidden(ty.clone(), Origin::Owned { mutable: true }, list.at);
+        // Only a variable is moved, and what nobody has is there to be taken.
+        let list = match list.kind {
+            ExKind::Move(e) if !matches!(e.kind, ExKind::Local(_)) => *e,
+            kind => Ex { kind, ..list },
+        };
+        self.scopes.push(Vec::new());
+        let x = self.declare(&bind.name, item.clone(), Origin::Owned { mutable: bind.mutable });
+        let body = self.loop_body(body);
+        self.scopes.pop();
+        let (start, end) = (list.at, body.end);
+        let ex = |ty: Ty, kind| Ex { at: start, ty, kind };
+        let block = |all: Vec<StKind>| hir::Block { at, stmts: all.into_iter().map(|kind| St { at, kind }).collect(), end, value: None, ty: unit() };
+        let whole = |b: hir::Block| Ex { at, ty: unit(), kind: ExKind::Block(b) };
+        let call = |module: &str, name: &str, like: &str, mode, ret| {
+            let callee = Callee::Fn(module.into(), name.into(), self.w.fns[&(module.into(), like.into())].clone());
+            ex(ret, ExKind::Call { callee, types: vec![item.clone()], args: vec![(mode, ex(ty.clone(), ExKind::Local(from)))], fails: vec![], wait: Wait::No, heap: false })
+        };
+        let int = Ty::named("i64");
+        let more = ex(Ty::named("bool"), ExKind::Binary(BinOp::Ne, Box::new(call("slice", "len", "len", Mode::Read, int.clone())), Box::new(ex(int, ExKind::Int(0)))));
+        let turn = block(vec![StKind::Let(x, call("vec", "pop", "pop", Mode::Mut, item.clone())), StKind::Do(whole(body))]);
+        let all = block(vec![StKind::Do(call("vec", "turn", "clear", Mode::Mut, unit())), StKind::While(more, turn)]);
+        let held = hir::Arm { patterns: vec![Pat::Bind(from)], body: whole(all) };
+        Ex { at, ty: unit(), kind: ExKind::Match { mode: Mode::Move, value: Box::new(list), arms: vec![held] } }
+    }
+
     /// What a loop goes over, and the name, type and origin of each part of an item.
     fn sequence<'n>(&mut self, across: Across, binds: &'n [Bind], seq: &Expr) -> (Ex, Vec<(&'n Name, Ty, Origin)>) {
         let seq = self.opening(seq, FnKind::Iter);
@@ -1276,7 +1315,19 @@ impl Cx<'_> {
             let what = if types.is_empty() { format!("a `{}` cannot be looped over", seq.ty) } else { format!("looping over a `{}` binds {} names", seq.ty, types.len()) };
             self.say("E0114", seq.at, what);
         }
-        if binds.iter().any(|b| b.mutable) {
+        if matches!(seq.kind, ExKind::Move(_)) {
+            let n = if let Ty::Named(n, _) = peel(&seq.ty) { n.as_str() } else { "" };
+            let empties = self.w.fns.contains_key(&(n.into(), "drain".into()));
+            let (what, way) = match across {
+                Across::Turn if n == "vec" => ("", ""),
+                Across::Turn if empties => ("a loop gives away the items of a `vec` only", "leave `move` out, or take them out one by one with `drain(move c, fn(x: move t) { … })`"),
+                Across::Turn => ("a loop gives away the items of a `vec` only", "leave `move` out, and `copy` what has to stay"),
+                Across::Par | Across::Await | Across::AwaitPar => ("a `par for` lends each item and gives none away", "leave `move` out, and `copy` what has to stay"),
+            };
+            if !what.is_empty() {
+                self.say("E0213", seq.at, what.into()).hint(way);
+            }
+        } else if binds.iter().any(|b| b.mutable) {
             self.writable(&seq);
         }
         let origin = |b: &Bind| if seq.ty.is("range") { Origin::Owned { mutable: false } } else { Origin::Ref { mutable: b.mutable } };
@@ -1307,7 +1358,7 @@ impl Cx<'_> {
             (Ty::Never, _) | (_, Ty::Never) => true,
             _ if agree(got, want) => true,
             (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read || w.mode == Mode::Move),
-            (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if a[0] == args[0]),
+            (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if agree(&a[0], &args[0])),
             (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && (w == "str" || w == "cstr") => true,
             (_, Ty::Named(w, args)) if w == "map.view" => *got == args[0],
             (_, Ty::Named(w, args)) if w == "one_of" => args.contains(got),
@@ -1495,8 +1546,7 @@ impl Cx<'_> {
         match &e.kind {
             ExprKind::Int(n) => self.int(*n, want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named("i64")), at),
             ExprKind::Char(c) => {
-                let natural = if *c < 128 { "u8" } else { "u32" };
-                self.int((*c).into(), want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named(natural)), at)
+                self.int((*c).into(), want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| plain(e).unwrap()), at)
             }
             ExprKind::Float(x) => self.float(*x, want.filter(|w| is_float(w)).cloned().unwrap_or_else(|| Ty::named("f64")), at),
             ExprKind::Bool(b) => ex(Ty::named("bool"), ExKind::Bool(*b)),
@@ -2053,6 +2103,12 @@ impl Cx<'_> {
                         self.say("E0213", at, "part of a value cannot be moved out".into()).hint(format!("{}swap it with `replace`", how.unwrap_or_default()));
                         ex(Ty::Never, ExKind::Bad)
                     }
+                    // A loop says with it that each item is given away, whoever had the list.
+                    _ if self.opened == Some((at, FnKind::Iter)) => {
+                        let mut e = e;
+                        self.own(&mut e, false);
+                        ex(e.ty.clone(), ExKind::Move(Box::new(e)))
+                    }
                     _ => {
                         self.free_to_take(at, "", &e);
                         ex(Ty::Never, ExKind::Bad)
@@ -2139,17 +2195,18 @@ impl Cx<'_> {
             (self.expr_as(a, &bool), self.expr_as(b, &bool))
         } else {
             let hint = if compares || op == BinOp::Range { None } else { want.filter(|w| is_number(w)).cloned() };
-            // The side that knows its type goes first and tells the other.
-            let (a, b) = if loose(a) && !loose(b) {
+            let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+            // The side that knows its type goes first and tells the other. How far a shift goes has nothing to tell.
+            let (a, b) = if loose(a) && !loose(b) && !shift {
                 let b = self.expr(b, hint.as_ref());
                 (self.expr(a, Some(&b.ty).filter(|t| **t != Ty::Never)), b)
             } else {
                 let a = self.expr(a, hint.as_ref());
-                let ty = Some(&a.ty).filter(|t| **t != Ty::Never && !matches!(op, BinOp::Shl | BinOp::Shr));
+                let ty = Some(&a.ty).filter(|t| **t != Ty::Never && !shift);
                 let b = self.expr(b, ty);
                 (a, b)
             };
-            let shift = matches!(op, BinOp::Shl | BinOp::Shr) && int_range(&b.ty).is_some();
+            let shift = shift && int_range(&b.ty).is_some();
             if !shift && !self.fits(&b.ty, &a.ty) && !self.fits(&a.ty, &b.ty) {
                 let (x, y) = (a.ty.clone(), b.ty.clone());
                 let d = self.say("E0110", at, format!("the two sides differ: `{x}` and `{y}`"));
@@ -2189,8 +2246,11 @@ impl Cx<'_> {
             self.say("E0114", at, format!("this `with` binds {} names, and here are {}", types.len(), binds.len()));
         }
         if value.ty != Ty::Never && may_miss != other.is_some() {
-            let what = if may_miss { "this may be absent, so `with` needs an `else`" } else { "this is always there, so `else` never runs" };
-            self.say("E0114", value.at, what.into());
+            if may_miss {
+                self.say("E0114", value.at, "this may be absent, so `with` needs an `else`".into()).hint("say what happens then: `else { }` if that is nothing");
+            } else {
+                self.say("E0114", value.at, "this is always there, so `else` never runs".into());
+            }
         }
         if binds.iter().any(|b| b.mutable) {
             self.writable(&value);
@@ -2515,6 +2575,9 @@ impl Cx<'_> {
             ExprKind::Array(_) => "array",
             _ => "option",
         }, Ty::Never));
+        // So does a plain number, unless the function here says which number it takes. 
+        let number = args.first().filter(|_| of.and_then(|s| s.params.first()).is_none_or(|p| !is_number(&p.2))).and_then(|a| plain(&a.value));
+        let waiting = waiting.or(number.clone());
         let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).filter(|_| waiting.is_none()).map(|a| {
             self.for_c = of.is_some_and(|s| gives_to_c(s, 0)) && named(&a.value);
             let own = of.and_then(|s| outline(&s.params.first()?.2.with(&fresh(s))));
@@ -2563,6 +2626,14 @@ impl Cx<'_> {
                 }
             }
             _ => {}
+        }
+        // The type found what is in its namespace. One from here or from `core` is only meant if it takes such a thing.
+        if let Some(ty) = first.as_ref().map(|e| &e.ty).or(number.as_ref()).filter(|_| found.len() > 1) {
+            let (mut meant, other): (Vec<_>, Vec<_>) = found.into_iter().partition(|(sig, m)| !matches!(m, Make::Fn(home) if *home == here || home == "core") || self.takes(sig, ty));
+            if meant.is_empty() {
+                meant.extend(other.into_iter().next());
+            }
+            found = meant;
         }
         if found.len() > 1 {
             let homes: Vec<&str> = found.iter().filter_map(|(_, m)| if let Make::Fn(home) | Make::Method(home) = m { Some(home.split(" for ").next().unwrap()) } else { None }).collect();
@@ -2671,6 +2742,15 @@ impl Cx<'_> {
         }
     }
 
+    /// Whether the first parameter of a function can be a `got`.
+    fn takes(&self, sig: &Sig, got: &Ty) -> bool {
+        match sig.params.first().map(|p| &p.2) {
+            None => false,
+            Some(Ty::Param(p)) => sig.generics.iter().filter(|g| g.name.text == *p).flat_map(|g| &g.bounds).all(|b| self.w.meets(got, &b.text(), &self.generics)),
+            Some(want) => outline(&want.with(&fresh(sig))).is_none_or(|w| self.fits(got, &w)),
+        }
+    }
+
     /// Checks a call against a signature, working out its type parameters on the way. One argument may be `known` already.
     #[allow(clippy::too_many_arguments)]
     fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], known: Option<(usize, Ex)>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
@@ -2763,6 +2843,10 @@ impl Cx<'_> {
             }
         }
         solved.extend(learned);
+        // A method is that of what is in the `box`, as with any function of it.
+        if let (Make::Method(_), Some(own)) = (&make, solved.get_mut("$self")) {
+            *own = peel(own).clone();
+        }
         for (name, ty) in asked {
             // It comes from the name of a type that was refused already.
             if ty.holds_never() && self.diags.iter().any(Diag::refuses) {
@@ -3539,8 +3623,21 @@ fn loose(e: &Expr) -> bool {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) => true,
         ExprKind::Name(n) => n == "none",
         ExprKind::Unary(UnOp::Neg | UnOp::BitNot, e) => loose(e),
+        ExprKind::Binary(BinOp::Shl | BinOp::Shr, a, _) => loose(a),
         ExprKind::Binary(op, a, b) => !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or) && loose(a) && loose(b),
         _ => false,
+    }
+}
+
+/// What a number that is written out is where nothing asks for another.
+fn plain(e: &Expr) -> Option<Ty> {
+    match &e.kind {
+        ExprKind::Int(_) => Some(Ty::named("i64")),
+        ExprKind::Float(_) => Some(Ty::named("f64")),
+        ExprKind::Char(c) => Some(Ty::named(if *c < 128 { "u8" } else { "u32" })),
+        ExprKind::Unary(UnOp::Neg | UnOp::BitNot, e) => plain(e),
+        ExprKind::Binary(_, a, _) if loose(e) => plain(a),
+        _ => None,
     }
 }
 

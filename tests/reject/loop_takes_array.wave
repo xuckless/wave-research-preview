@@ -1,0 +1,4 @@
+// E0213 only a `vec` gives its items away one by one
+fn f(names: move array[string, 2], all_of: mut vec[string]) needs { alloc } {
+    for x in move names { push(mut all_of, move x) }
+}

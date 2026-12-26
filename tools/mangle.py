@@ -7,14 +7,20 @@
 
 `parse.py` and `wave` must accept the same texts. `fmt` keeps the tree and the comments, and changes nothing the second time.
 A fix can be made by `edit`, `--fix` leaves nothing that it could still do, and neither turns a program that parses into one
-that does not. What is accepted must become C that Clang accepts. Nothing is run but what `check` runs.
+that does not. What is accepted must become C that Clang accepts.
+
+Every second program is one of ours that runs, changed as a person might: a statement is left out, there twice or elsewhere,
+two names of one type change places, a number becomes an edge, a sign another one, or a body ends early. If the checker
+accepts it, its tests and examples are run, interpreted and compiled, and must say the same. No change can reach files, the
+network, other programs or C, since `main` does not say that it does.
 """
-import itertools, json, os, random, re, shutil, subprocess, sys, tempfile, time
+import functools, itertools, json, os, random, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cache, parse, split, verdict
+from shapes import told
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -98,6 +104,155 @@ def damaged(seed):
         else: parts = parts[:i] if r.random() < 0.3 else parts[:i] + parts[min(len(parts), i + r.randrange(2, 12)):]
         parts = parts or [""]
     return "".join(parts)
+
+
+# ---- changes that a person might have made, in a program that still runs
+
+# What a changed program may do, whatever becomes of it. The checker holds it to that, so no change can reach files, the
+# network, other programs or C.
+MAY = "needs { suspend, par, alloc, io.term, io.clock }"
+EDGES = ["0", "1", "-1", "2", "7", "8", "63", "64", "127", "128", "255", "256", "65536", "2147483647", "4294967296", "9223372036854775807", "-9223372036854775808", "18446744073709551615"]
+FLOATS = ["0.0", "-0.0", "0.1", "1.5", "1e308", "5e-324", "9007199254740993.0"]
+OTHER = {"<": "<= > ==", "<=": "< >= ==", ">": ">= <", ">=": "> <=", "==": "!= <", "!=": "==", "+": "- +% *", "-": "+ -%", "*": "+ *%", "/": "* %", "%": "/ &", "+%": "+ -%", "-%": "- +%", "*%": "* +%",
+         "and": "or", "or": "and", "true": "false", "false": "true", "&": "| ^", "|": "&", "^": "&", "<<": ">>", ">>": "<<", "+=": "-= +%=", "-=": "+= -%=", "break": "continue", "continue": "break", "mut": "move", "copy": "move", "move": "copy"}
+
+
+def runnable(source):
+    """The program with a `main` that runs one of its tests and examples, which its argument names, and how many there are."""
+    kept, calls, inside = [], [], False
+    for line in re.sub(r"^((?:pub )?fn )main\(", r"\1own_main(", source, flags=re.M).splitlines():
+        # What a line says that goes on in the next one is left out.
+        if found := re.fullmatch(r"    example (.*[^=(,])", line): calls.append(f"fn call_{len(calls)}() {MAY} {{ term.print(\"{{{found[1]}}}\") }}")
+        elif re.match(r'test "', line) and line.endswith("{"): kept, calls = [*kept, f"fn call_{len(calls)}() {MAY} {{"], [*calls, ""]
+        elif re.match(r'test "', line) or line.startswith("    example "): pass
+        else: kept.append(line)
+    text = "\n".join([*kept, "", *filter(None, calls)]) + "\n"
+    if not re.search(r"^import term$", text, re.M): text = "import term\n" + text
+    return text, len(calls)
+
+
+def with_main(text, calls):
+    return text + f"\nfn main(args: vec[string]) {MAY} {{\n" + "".join(f"    if args[1] == \"{n}\" {{ await call_{n}() }}\n" for n in calls) + "}\n"
+
+
+@functools.cache
+def played():
+    """Those of our programs that run so, each with what may be called. A test that needs more than `MAY` is left out."""
+    found, folder = [], Path(tempfile.mkdtemp(prefix="wave-played-"))
+    def one(at):
+        (n, (text, many)), path = at, folder / f"p{at[0]}.wave"
+        calls = range(many)
+        for _ in range(4):
+            path.write_text(with_main(text, calls))
+            code, out, _ = Wave()("check", path)
+            if not code: return Wave()("fmt", path) and (path.read_text(), list(calls))
+            # Nothing calls it any more, so it goes, up to the brace at the start of a line.
+            bad = {int(b) for b in re.findall(r": E\d+ .*\(in `call_(\d+)`\)$", out, re.M)}
+            calls = [c for c in calls if c not in bad]
+            for b in bad: text = re.sub(rf"^fn call_{b}\(\).*?(?:^\}}$|\}}$(?=\nfn |\n*\Z))", "", text, count=1, flags=re.M | re.S)
+            if not bad or not calls: return None
+    all_ = [p for p in map(runnable, dict.fromkeys(SOURCES)) if p[1]]
+    with ThreadPoolExecutor(JOBS) as pool: found = [f for f in pool.map(one, enumerate(all_)) if f and f[1]]
+    shutil.rmtree(folder)
+    return found
+
+
+def block(lines, i):
+    """Where the statement ends that begins in this line."""
+    deep = lambda l: len(l) - len(l.lstrip())
+    end = i + 1
+    while end < len(lines) and (not lines[end].strip() or deep(lines[end]) > deep(lines[i]) or deep(lines[end]) == deep(lines[i]) and lines[end].lstrip()[:1] in ("}", ")", "]")): end += 1
+    return end
+
+
+def moved(r, lines):
+    """A statement that is left out, there twice, somewhere else in its body, or the last of it."""
+    at = [i for i, l in enumerate(lines) if re.match(r"(?: {4})+[^\s})\]]", l) and not re.match(r"\s*(?:requires|ensures|audit|invariant|traps|changes|//)", l)]
+    if not at: return lines
+    i = r.choice(at)
+    end, deep = block(lines, i), len(lines[i]) - len(lines[i].lstrip())
+    how, one = r.randrange(5), lines[i:end]
+    if how == 0: return lines[:i] + lines[end:]
+    if how == 1: return lines[:end] + one + lines[end:]
+    # Those of the same body, or of the whole definition.
+    top = max((k for k in range(i) if lines[k][:1].strip()), default=0)
+    others = [k for k in at if top < k < block(lines, top) and not i <= k < end and (how == 4 or len(lines[k]) - len(lines[k].lstrip()) == deep)]
+    if how == 2:
+        last = max((k for k in others if k > i), default=i)
+        return lines[:i] + lines[block(lines, last):]
+    if not others: return lines
+    k = r.choice(others)
+    rest = lines[:i] + lines[end:]
+    return rest[:(k if k < i else k - len(one))] + one + rest[(k if k < i else k - len(one)):]
+
+
+def renamed(r, text):
+    """Changes to the names, numbers and signs of one definition."""
+    parts = split.pieces(text)
+    tops = [0] + [i for i in range(1, len(parts)) if parts[i - 1][1] == "\n" and parts[i][1].strip() and parts[i][1] not in "})]"] + [len(parts)]
+    k = r.randrange(len(tops) - 1)
+    here = range(tops[k], tops[k + 1])
+    words = [t for _, t in parts]
+    names = [i for i in here if parts[i][0] == "name" and words[i] not in parse.KEYWORDS and words[i] != "main"]
+    how = r.randrange(4)
+    if how == 0 and (at := [i for i in here if parts[i][0] == "num"]):
+        i = r.choice(at)
+        words[i] = r.choice(FLOATS if re.search(r"[.e]", words[i]) and words[i][:2] != "0x" else EDGES)
+    elif how == 1 and (at := [i for i in here if words[i] in OTHER]):
+        i = r.choice(at)
+        words[i] = r.choice(OTHER[words[i]].split())
+    elif names:
+        # Two whose type is written the same, where that is known.
+        types = dict(re.findall(r"(\w+): (?:mut |move )?([^,(){}=\n]+)", "".join(words[i] for i in here)))
+        i = r.choice(names)
+        alike = [j for j in names if words[j] != words[i] and types.get(words[j]) == types.get(words[i])]
+        if alike:
+            j = r.choice(alike)
+            words[i], words[j] = words[j], words[i] if how == 2 else words[j]
+    return "".join(words)
+
+
+def changed(r):
+    """One of our programs that runs, a little otherwise, and what may be called in it. Of a few such the first that is accepted."""
+    source, calls = r.choice(played())
+    path = Path(tempfile.mkdtemp(prefix="wave-changed-")) / "p.wave"
+    for _ in range(4):
+        text = source
+        for _ in range(r.choice([1, 1, 2, 3])):
+            text = "\n".join(moved(r, text.split("\n"))) if r.random() < 0.4 else renamed(r, text)
+        path.write_text(text)
+        if text != source and not Wave()("check", path)[0]: break
+    shutil.rmtree(path.parent)
+    return text, calls
+
+
+# What each side finds out in its own way, or not at the same time.
+OWN = re.compile(r"out of memory|the stack is full|the interpreter has threads for")
+
+
+def alike(wave, path, calls, r):
+    """Runs an accepted program, interpreted and compiled."""
+    binary, seed = path.with_suffix(".bin"), str(r.randrange(100))
+    # Only the interpreter knows which calls led to a trap.
+    said = lambda run: (*run[:2], "\n".join(l for l in run[2].split("\n") if not l.startswith("    in `")))
+    ran = {n: said(wave("run", "--seed", seed, path, str(n), limit=5)) for n in r.sample(calls, min(3, len(calls)))}
+    # One without an end has no other either, and would only cost time.
+    ran = {n: run for n, run in ran.items() if run[0] is not None and not OWN.search(run[2])}
+    if not ran: return
+    code, out, err = told([WAVE, "build", path, "-o", binary, "--sanitize", *r.choice([[], ["--threads"], ["--pieces"]])], limit=LONG)
+    if code == 1 and "not yet in the C backend" in err: return
+    demand(code == 0, f"build ends with {code}: {out[:300]} {err[:500]}")
+    for n, run in ran.items():
+        other = told([binary, str(n)], limit=LIMIT, WAVE_SEED=seed)
+        demand(run == other or OWN.search(other[2]), f"{n} with seed {seed}:\n  run   {str(run)[-600:]}\n  build {str(other)[-600:]}")
+        seen_by["runs compared"] += 1
+    binary.unlink()
+
+
+def program(seed):
+    """What this seed gives, and what may be called in it if it is one that runs."""
+    r = random.Random(-seed)
+    return (r, *changed(r)) if seed % 2 else (r, damaged(seed), [])
 
 
 def sane(ran, what, codes=(0, 1)):
@@ -198,7 +353,7 @@ def names_in(source):
 
 def one(seed, folder, wave=Wave()):
     """What is wrong with what is said about the program of this seed."""
-    r, source = random.Random(-seed), damaged(seed)
+    r, source, calls = program(seed)
     path = folder / f"m{seed}.wave"
     path.write_text(source, newline="", errors="surrogatepass")
     try:
@@ -219,6 +374,7 @@ def one(seed, folder, wave=Wave()):
                 sane(wave("build", path, "-o", path.with_suffix(".out"), limit=LONG), "build", (0, 1, 2))
                 seen_by["compiled"] += 1
             for made in (c, path.with_suffix(".out")): made.unlink(missing_ok=True)
+            if calls: alike(wave, path, calls, r)
         for d in seen: seen_by[d["code"]] += 1
     except Finding as f:
         return f"{path}: {f}"
@@ -229,6 +385,7 @@ def one(seed, folder, wave=Wave()):
 
 
 def search(seconds, first, folder, wave=Wave(), enough=8):
+    played()  # once, before several ask for it
     end, seed, wrong, tried = time.time() + seconds, first, [], 0
     with ThreadPoolExecutor(JOBS) as pool:
         while time.time() < end and len(wrong) < enough:
@@ -261,6 +418,8 @@ MISTAKES = [
     ("check panics about `defer`", ["check"], lambda ran, path: (2, "", "panicked") if path.exists() and "defer" in path.read_text(errors="replace") else ran),
     ("check does not end", ["check"], lambda ran, path: (None, "", "") if "while" in path.read_text(errors="replace") else ran), ("--fix does nothing", ["--fix"], lambda ran, path: path.write_text((path.parent.parent / path.name).read_text(errors="replace"), newline="") and ran),
     ("edit says no", ["edit"], lambda ran, _: (1, json.dumps({**json.loads(ran[1]), "done": False}), "")), ("build says that Clang refused", ["build"], lambda ran, _: (1, "", "a mistake in `wave`")),
+    ("a program prints something else", ["run"], lambda ran, _: (ran[0], ran[1].replace("true", "false", 1), ran[2])),
+    ("a program traps for another reason", ["run"], lambda ran, _: (*ran[:2], ran[2].replace("assertion", "claim", 1))),
     ("--json forgets a finding", ["--json"], lambda ran, _: (ran[0], "\n".join(ran[1].splitlines()[1:]), "")),
 ]
 
@@ -275,13 +434,13 @@ def mistakes(folder):
 
 
 def main():
-    if sys.argv[1:2] == ["one"]: return sys.stdout.write(damaged(int(sys.argv[2]))) and None
+    if sys.argv[1:2] == ["one"]: return sys.stdout.write(program(int(sys.argv[2]))[1]) and None
     folder = Path(tempfile.mkdtemp(prefix="wave-mangle-"))
     if sys.argv[1:2] == ["mistakes"]: return mistakes(folder)
     seconds, first = float((sys.argv[1:2] or [60])[0]), int((sys.argv[2:3] or [random.randrange(10**6)])[0])
     tried, wrong = search(seconds, first, folder)
     codes = [c for c in seen_by if re.fullmatch(r"E\d+", c)]
-    line = (f"from seed {first}: {tried} damaged programs, {', '.join(f'{seen_by[k]} {k}' for k in ('laid out', 'fixed', 'offered fixes', 'accepted', 'compiled'))}, {len(codes)} error codes seen, {len(wrong)} findings")
+    line = (f"from seed {first}: {tried} damaged programs, {', '.join(f'{seen_by[k]} {k}' for k in ('laid out', 'fixed', 'offered fixes', 'accepted', 'compiled', 'runs compared'))}, {len(codes)} error codes seen, {len(wrong)} findings")
     if not wrong: shutil.rmtree(folder)
     return verdict.over(tried, wrong, line)
 

@@ -87,6 +87,7 @@ const ROWS: &[Row] = &[
     ("vec", "remove_at", Any, "$V_remove_at($0, $1, $at)"),
     ("vec", "clear", Any, "for (int64_t $t = 0; $t < $0->len; $t++) $drop(&$0->data[$t]); $0->len = 0; (void)$r;"),
     ("slice", "len", Any, "$0.len"),
+    ("vec", "turn", Any, "for (int64_t $t = 0, $t_to = $0->len - 1; $t < $t_to; $t++, $t_to--) { $T $t_x = $0->data[$t]; $0->data[$t] = $0->data[$t_to]; $0->data[$t_to] = $t_x; } (void)$r;"),
     ("slice", "swap", Any, "WAVE_SWAP($T, $0, $1, $2, $at)"),
     ("slice", "lift", Any, "index_in($1, $0.len, $at); $keep{int64_t|$t} = $1; $keep{$T|$t_lifted} = $0.data[$t]; $each{|($Y){$0.data, $0.len, &$t, &$t_lifted}} $0.data[$t] = $t_lifted;"),
     ("slice", "lifted", Any, "$0.lifted"),

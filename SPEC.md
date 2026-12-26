@@ -176,7 +176,7 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
 - The body is checked against its own clause. The caller sees only the clause.
-- `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`, and in no other way. An `else` block runs with no hold.
+- `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`, and in no other way. An `else` block runs with no hold. It is always written, as `else { }` if nothing happens there. A `with` without one says that the place is there: with a stale handle, or a `pair` that is one element twice, it traps.
 - Holds last while deferred statements run. A `defer` is checked at every exit where it runs, so it cannot change what a returned reference points into.
 - A plain function may not return a `mut` reference to a field named in an invariant. That takes an `access fn`.
 
@@ -301,13 +301,15 @@ Eight things happen without being written. There are no others.
 3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
 4. `try` widens an error into a declared union that contains it.
 5. `"{x}"` calls `show` on `x`, which needs `alloc` and can do nothing else but trap. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces. For text full of braces there is raw text, `r#"…"#`.
-6. Integer literals and lists in brackets take the type their context requires.
+6. Integer literals and lists in brackets take the type their context requires. In `1 << n` that is what the result is used as, never the type of `n`, and `i64` where nothing asks for another. In a call it waits for the other arguments, wherever it stands: with `w: u64`, `max(1, w)` compares two `u64`.
 7. `box[t]` passes where `t` is read or mutated. What takes a `t` apart, `match` or `let`, looks into the box too, and `match move b` or `let pair(x, y) = move b` ends the box.
 8. `string` passes to C as `cstr`.
 
 ### Pattern matching
 
 `match x` reads, `match mut x` lends mutable parts, and `match move x` consumes. A `match` on a fresh value, one that no variable holds and that refers to nothing, consumes it: `match f() { some(x) => x, none => "" }` gives away the text that `f` made, and what is `linear` inside must be used up. What a function lends with `from`, and what holds a view, is not fresh, and nor is a constant or a part of a value. Copy fields bind by value. A pattern takes variants apart; a struct is taken apart by `let p(a, b) = …`. Matches are exhaustive, and `1 | 2 =>` lists alternatives that bind the same names. A bare pattern name that is a variant of the matched type matches that variant. One that equals a constant, or a variant of another type, is an error, because it would silently match everything.
+
+A loop does the same: `for x in v` reads, `for mut x in v` lends each item to be changed, and `for x in move v` takes `v` and owns each `x`, which it may give away, also where `v` is a call that makes the list. `for mut x in move v` may also change it. What a `break`, a `return` or a failure leaves in `v` is dropped there. Only a `vec` gives its items away like this. For `buf`, `array`, `store` and `pool` there is `drain`, and so there is for a `vec` of linear values, because a loop may end before the last (`E0402`). A `par for` always lends.
 
 A variant may be written with its enum in front, as a value and as a pattern: `net_err.denied`, `net_err.io_failed(n)`. That is always allowed and never needed, except where several enums of a union have a variant of that name. There the bare name is an error:
 
@@ -353,7 +355,7 @@ fn depth(t: tree) -> i64 needs {}
 ### Names and calls
 
 - There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.run` take a varying number of arguments, and are built-in forms, not functions a program can define.
-- `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the call is an error, so a dependency can never capture a local name.
+- `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the one whose first parameter takes that type is meant. If both do, the call is an error, so a dependency can never capture a local name.
 - Only a type's own module adds to its namespace.
 - Every non-unit result is used, or discarded with `_ = f()`. Where the value may say that something failed, which is a `bool`, an `option`, a `result` and whatever C gives back, or hold an item that `poll` took, the error offers no edit. It says how to look at the value, and names `_ =` last.
 

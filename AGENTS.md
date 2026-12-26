@@ -39,7 +39,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/shapes.py` | Puts every construct inside every other one, runs what is accepted, and compares |
 | `tools/split.py` | Cuts programs of the library, the tests and the examples, and random ones, into several files, which must do the same |
 | `tools/exports.py` | Random exports, and C that calls them |
-| `tools/mangle.py` | Damages programs and gives them to every command. None may crash |
+| `tools/mangle.py` | Damages our programs and gives them to every command. None may crash. Every second one is changed so that it may still run, and then does the same interpreted and compiled |
 | `tools/cover.py` | Which construct inside which other one the generators draw |
 | `tools/cache.py`, `.cargo/config.toml` | Keep what is built here out of the user's cache. A script that runs `wave build` imports the first |
 | `proofs/` | Lean proofs of the core rules |

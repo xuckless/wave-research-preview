@@ -1,0 +1,8 @@
+// E0212 the call only lends the list, so its items stay where they are
+type shelf = struct { names: vec[string] }
+
+fn names(s: shelf) -> vec[string] from s needs {} { s.names }
+
+fn f(s: shelf, all_of: mut vec[string]) needs { alloc } {
+    for x in move names(s) { push(mut all_of, move x) }
+}

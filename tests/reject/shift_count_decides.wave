@@ -1,0 +1,5 @@
+// E0110 how far a shift goes says nothing of what is shifted, which is an i64 here
+fn f(at: u8) -> u8 needs {} {
+    let bit = 1 << at
+    bit
+}
