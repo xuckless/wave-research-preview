@@ -1847,6 +1847,11 @@ impl<'a> Interp<'a> {
         let mut own = self.isolates.pop().expect("only work asks");
         let (left, waited) = (own.due - self.moment(), self.waited());
         own.stands(self.frames);
+        // It goes with the call, and the isolate gets its room back.
+        let before = held();
+        let copy = question.clone();
+        let asked = held() - before;
+        drop(copy);
         self.tighten();
         let out = self.apply(f, question);
         if let Err(Leave::Trap(_)) = out {
@@ -1858,7 +1863,7 @@ impl<'a> Interp<'a> {
         let answer = held() - before;
         drop(copy);
         own.goes_on(self.frames);
-        own.most -= answer;
+        own.most += asked - answer;
         own.due = self.moment() + if self.waited() == waited { left } else { own.within };
         self.isolates.push(own);
         self.tighten();

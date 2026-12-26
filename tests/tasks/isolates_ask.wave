@@ -177,6 +177,14 @@ fn runs(j: job, ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } 
     run(await ask(2))
 }
 
+// Many questions leave nothing behind, on either side.
+fn lengths(n: i64, ask: fn(string) -> string needs { suspend, alloc }) -> i64 needs { suspend, alloc } {
+    let q = repeat("q", 200)
+    var sum = 0
+    for _ in 0..n { sum += len(await ask(q)) }
+    sum
+}
+
 fn main() needs { suspend, par, io.clock, io.term, alloc } {
     term.print(await isolate.run(mb(1), ms(100), sizes, isolate.outside(all_of), isolate.outside(fn(f: found) { len(f.words) + map.len(f.counts) })) catch e { "{e}" })
 
@@ -211,6 +219,8 @@ fn main() needs { suspend, par, io.clock, io.term, alloc } {
 
     term.print("{await through(grid(cells: [some("a"), none], name: "two"), 2)}, {await through(grid(cells: [1, 2, 3], name: "three"), 2)}")
     term.print("{await isolate.run(mb(1), ms(100), runs, job(run: same), isolate.outside(shared)) catch _ { -1 }}")
+
+    term.print("{await isolate.run(65_536, ms(500), lengths, 20_000, isolate.outside(fn(q: string) { "{q}{q}" })) catch _ { -1 }}")
 
     await cut_off(200, 0, 0)
     await cut_off(0, 200, 0)
