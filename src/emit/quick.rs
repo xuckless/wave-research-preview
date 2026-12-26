@@ -222,7 +222,7 @@ impl<'a> Emit<'a> {
         out.extend(q.kept.iter().map(|(value, name)| format!("__typeof__({value}) {name} = {value};\n")));
         // Without anything to look at in between, all of it is one block.
         let stop = match turn.numbers {
-            _ if !q.flag && !counts && !self.p.isolates => stop_all.clone(),
+            _ if !q.flag && !counts && !self.writer.looks => stop_all.clone(),
             Numbers::All { .. } => format!("(uint64_t){stop_all} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {stop_all}"),
             Numbers::While { .. } => format!("((uint64_t){last} - (uint64_t){i}) / (uint64_t)by >= {BLOCK} ? {i} + {BLOCK} * by : {stop_all}"),
         };

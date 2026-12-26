@@ -64,6 +64,29 @@ fn waits(inner: clock.duration) -> string needs { io.clock, alloc } {
     "{first}"
 }
 
+// Nobody names this one but the table, from which the work has no more than a pointer.
+fn hangs(n: i64) -> i64 needs { alloc } {
+    var x = n
+    while true { x = (x + 1) % 7 }
+}
+
+const WAYS: array[fnptr(i64) -> i64 needs { alloc }, 2] = [doubled, hangs]
+
+type stuck = struct { by: i64 }
+
+interface steps { fn step(s: self) -> i64 needs {} }
+
+impl steps for stuck {
+    fn step(s: stuck) -> i64 needs {} {
+        var x = 0
+        while true { x = (x + s.by) % 7 }
+    }
+}
+
+fn steps_on(by: i64) -> i64 needs { alloc } {
+    step(dyn[steps](stuck(by: by)))
+}
+
 fn through[t: show](x: t, f: fnptr(t) -> i64 needs { alloc }) -> string needs { alloc } { "{x} {f(x)}" }
 
 // With free places in front of the first one.
@@ -113,6 +136,9 @@ test "too much time ends it too, and the first deadline counts" {
     assert catch isolate.run(small, ms(10), spins, 0) == err(too_late)
     assert catch isolate.run(small, ms(10), adds, 1 << 60) == err(too_late)
     assert catch isolate.run(small, ms(10), climbs, 90) == err(too_late)
+    let way = WAYS[1]
+    assert catch isolate.run(small, ms(10), through[i64], 5, way) == err(too_late)
+    assert catch isolate.run(small, ms(10), steps_on, 3) == err(too_late)
     assert catch isolate.run(small, sec(10), waits, ms(10)) == ok("inner too_late")
     assert catch isolate.run(small, ms(10), waits, sec(10)) == err(too_late)
 }

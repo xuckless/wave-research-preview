@@ -478,7 +478,10 @@ impl Emit<'_> {
                     _ => args[1].clone(),
                 },
                 "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
-                "isolated" => self.isolated(sig),
+                "isolated" => {
+                    self.works.push(args[2].clone());
+                    self.isolated(sig)
+                }
                 _ => unreachable!("`${word}` means nothing in a row"),
             };
             out.push_str(&new);

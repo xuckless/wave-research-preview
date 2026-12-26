@@ -136,6 +136,32 @@ impl<'e> Parts<'e> {
         tags(text).filter_map(|t| self.known.get(t)).flatten().copied()
     }
 
+    /// The tags of all that the C in `works` can reach. Whatever knows the type of a pointer to a function may have any of
+    /// that type, which `pointed` lists. All else that can be called is named where it is made, and an isolate takes none
+    /// of it in.
+    pub fn reached(&self, works: &[String], pointed: &[(String, String)]) -> HashSet<String> {
+        let mut seen: HashSet<usize> = HashSet::new();
+        // A place belongs to whoever is around the work as well.
+        let named = |text: &str| self.named(&text.replace("at$$", "")).collect::<Vec<_>>();
+        let mut todo: Vec<usize> = works.iter().flat_map(|w| named(w)).collect();
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            match self.items.get(n) {
+                Some(item) => {
+                    todo.extend(named(&item.text));
+                    todo.extend(pointed.iter().filter(|p| p.0 == item.name).flat_map(|p| named(&p.1)));
+                }
+                None => {
+                    let made = &self.made[n - self.items.len()];
+                    todo.extend([&made.head, &made.body].into_iter().flat_map(|t| named(t)));
+                }
+            }
+        }
+        seen.into_iter().filter_map(|n| self.made.get(n.wrapping_sub(self.items.len()))).map(|m| tag(&m.name).to_string()).collect()
+    }
+
     /// How long a function is with all that belongs to it.
     fn size(&self, i: usize) -> usize {
         let (mut all, mut size, mut next) = (vec![i], 0, 0);

@@ -1575,6 +1575,22 @@ fn text_is_made_only_where_it_must_be() {
     report(wrong.map(String::from).collect());
 }
 
+/// What no work of an isolate can reach is the same C as in a program without any.
+#[test]
+fn only_work_of_isolates_looks_at_the_time() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("looks.c");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("examples/http")).arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    let c = std::fs::read_to_string(&out).unwrap();
+    // `page` is reached through a pointer alone.
+    let wrong = [("page", true), ("plain", true), ("main", false), ("serve", false), ("read_request", false)].iter().filter(|(name, looks)| {
+        let body = c.split(&format!(" {name}$")).find(|part| part.lines().next().unwrap().ends_with(") {")).unwrap_or_else(|| panic!("no C for `{name}`"));
+        let body = body.split("\n}\n").next().unwrap();
+        ["WAVE_LOOK", "WAVE_MOST_CALLS"].iter().any(|look| body.contains(look)) != *looks
+    });
+    report(wrong.map(|w| w.0.to_string()).collect());
+}
+
 /// `text` with `whole` in the place of `main`, and a `main` that runs that in an isolate until it comes to its end. With
 /// `once` it runs one time.
 fn isolated(text: &str, whole: &str, once: bool) -> String {
