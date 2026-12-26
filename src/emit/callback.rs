@@ -62,8 +62,9 @@ impl<'a> Emit<'a> {
         // Without anything to drop and any need it leaves nothing behind on a thread of C.
         let over = if behind == 0 && f.sig.needs.is_empty() { "" } else { "wave_thread_over();\n" };
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
-        // C may have other names for the types, by which a sanitizer in it would tell this function from the one it expects.
-        self.function(thunk, &format!("static __attribute__((no_sanitize(\"function\"))) WAVE_CODE(WAVE_BACK) {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
+        // C may have other names for the types, by which a sanitizer in it would tell this function from the one it expects. It stays
+        // on the stack while Wave runs, by which a crash in there is known.
+        self.function(thunk, &format!("static __attribute__((no_sanitize(\"function\"), disable_tail_calls)) WAVE_CODE(WAVE_BACK) {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
     }
 
     /// What C gets without the handler, which is known now.
