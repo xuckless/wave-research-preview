@@ -17,7 +17,8 @@
 import paths
 import text
 
-// How much an archive may hold. An entry that says it is larger is refused before any of it is read.
+// How much an archive may hold. An entry that says it is larger is refused before any of it is read. A folder counts as an entry
+// also where only the names of others tell of it, since a name of 4 KB can have 2,000 of them.
 pub type limits = copy struct { pub entries: i64, pub each: i64, pub all_together: i64 }
 
 pub type tar_err = enum {
@@ -377,6 +378,8 @@ fn read_entry(r: mut reader, head: slice[u8], in_head: i64) -> bool fails tar_er
         // `tar -c .` begins with the folder itself, which is not in it.
         if full == "" and what == directory { return false }
         try check(mut r.names, full, what, target)
+        // The first one is the folder of the archive.
+        if len(r.names.kinds) - 1 > r.most.entries { fail too_many(r.most.entries) }
     }
     r.current = entry(name: move full, kind: what, size: bytes_of, time: unwrap_or(time, unwrap_or(r.time_for_all, in_field)), mode: mode, link: move target)
     r.stage = inside
@@ -754,6 +757,8 @@ test "what is written is read, however it is cut" {
     let wanted = ["a regular 5 :hello", "b directory -7 :", "{long} regular 8589934592 :{repeat("x", 512)}", "b/l symlink 0 ../a:", "h hard_link 0 {long}:"]
     for size in [1, 511, 512, 1 << 20] { assert catch told(archive, size, PLENTY) == ok(copy wanted[0..5]) }
     assert catch told(archive[0..len(archive) - 1024], 512, PLENTY) == err(broken(len(archive) - 1024, cut_short))
+    // Of the 45 in it, 40 are folders that only a name tells of.
+    assert catch told(archive, 512, limits(entries: 41, each: 512, all_together: 517)) == err(too_many(41))
     assert catch told(archive, 512, limits(entries: 4, each: 512, all_together: 517)) == err(too_many(4))
     assert catch told(archive, 512, limits(entries: 5, each: 512, all_together: 516)) == err(too_large(copy long, 516))
 }

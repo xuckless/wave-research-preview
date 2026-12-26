@@ -23,15 +23,20 @@ pub type pair = struct { name: string, value: value }
 pub type logger = struct {
     least: level,
     form: form,
-    // What stands in each line behind the message, as it is written, and the names in it.
+    // What stands in each line behind the message, as it is written, and the names in it, each with the number that the next one
+    // of that name gets.
     always: string,
-    names: vec[string],
+    names: map[string, i64],
 }
 
 // The names that each line has.
 const taken: array[string, 3] = ["time", "level", "msg"]
 
-pub fn new(least: level, form: form) -> logger needs { alloc } { logger(least: least, form: form, always: "", names: []) }
+pub fn new(least: level, form: form) -> logger needs { alloc } {
+    var names = map.new[string, i64]()
+    for name in taken { insert(mut names, copy name, 2) }
+    logger(least: least, form: form, always: "", names: move names)
+}
 
 pub fn field(name: str, s: str) -> pair needs { alloc } { pair(name: copy name, value: of_text(copy s)) }
 
@@ -45,7 +50,7 @@ pub fn truth(name: str, b: bool) -> pair needs { alloc } { pair(name: copy name,
 // Another logger that writes these in each of its lines, in front of the others.
 pub fn with_fields(l: logger, fields: slice[pair]) -> logger needs { alloc } {
     var more = logger(least: l.least, form: l.form, always: copy l.always, names: copy l.names)
-    put_fields(l, fields, mut more.always, mut more.names)
+    put_fields(l.form, fields, mut more.always, mut more.names)
     more
 }
 
@@ -58,7 +63,7 @@ pub fn say(l: logger, at: level, message: str, fields: fn() -> vec[pair] needs {
 }
 
 // The line itself, without its end, whatever level is on. Nothing in it is a line end or changes a terminal, whoever chose the
-// message, the names and the texts. A name that is there already gets a `_` behind it, or several.
+// message, the names and the texts. A name that is there already gets `_2` behind it, or `_3` and so on.
 pub fn line(l: logger, at: level, message: str, fields: slice[pair], m: clock.moment) -> string needs { alloc }
     requires m.nanos >= 0 and m.nanos < 1_000_000_000
 {
@@ -68,31 +73,36 @@ pub fn line(l: logger, at: level, message: str, fields: slice[pair], m: clock.mo
     var out = match l.form { text => "time={time} level={level} msg=", json => "\{\"time\":\"{time}\",\"level\":\"{level}\",\"msg\":" }
     put_text(mut out, l.form, message)
     append(mut out, l.always)
-    var names: vec[string] = []
-    put_fields(l, fields, mut out, mut names)
+    var names = copy l.names
+    put_fields(l.form, fields, mut out, mut names)
     if l.form == json { append(mut out, "}") }
     out
 }
 
 // `names` gets the names that were written.
-fn put_fields(l: logger, fields: slice[pair], out: mut string, names: mut vec[string]) needs { alloc } {
+fn put_fields(form: form, fields: slice[pair], out: mut string, names: mut map[string, i64]) needs { alloc } {
     for f in fields {
-        var name = copy f.name
-        while has(taken, name) or has(l.names, name) or has(names, name) { append(mut name, "_") }
-        put_name(mut out, l.form, name)
+        put_name(mut out, form, free_name(f.name, mut names))
         match f.value {
-            of_text(s) => put_text(mut out, l.form, s),
+            of_text(s) => put_text(mut out, form, s),
             of_i64(n) => append(mut out, "{n}"),
-            of_f64(x) => if x - x == 0.0 { append(mut out, "{x}") } else { put_text(mut out, l.form, "{x}") },
+            of_f64(x) => if x - x == 0.0 { append(mut out, "{x}") } else { put_text(mut out, form, "{x}") },
             of_bool(b) => append(mut out, "{b}"),
         }
-        push(mut names, move name)
     }
 }
 
-fn has(names: slice[string], name: str) -> bool needs {} {
-    for n in names { if n == name { return true } }
-    false
+// The name, or if the line has it already, the first of `a_2`, `a_3` and so on that it does not have.
+fn free_name(name: str, names: mut map[string, i64]) -> string needs { alloc } {
+    var free = copy name
+    while contains(names, free) {
+        with mut next = entry(mut names, name, 2) {
+            free = "{name}_{next}"
+            next += 1
+        }
+    }
+    insert(mut names, copy free, 2)
+    free
 }
 
 fn put_name(out: mut string, form: form, name: str) needs { alloc } {
@@ -183,8 +193,12 @@ test "a line has all that was said, in both forms" {
 
 test "no name comes twice, whoever chose it" {
     let l = with_fields(with_fields(new(info, text), [field("user", "a"), field("level", "x")]), [field("user", "b")])
-    let said = line(l, error, "m", [field("user", "c"), field("msg", "d"), field("msg_", "e"), field("n", "f"), field("n", "g")], clock.moment(seconds: 0, nanos: 0))
-    assert said == "time=1970-01-01T00:00:00Z level=ERROR msg=m user=a level_=x user_=b user__=c msg_=d msg__=e n=f n_=g"
+    let said = line(l, error, "m", [field("user", "c"), field("msg", "d"), field("msg_2", "e"), field("n", "f"), field("n", "g")], clock.moment(seconds: 0, nanos: 0))
+    assert said == "time=1970-01-01T00:00:00Z level=ERROR msg=m user=a level_2=x user_2=b user_3=c msg_2=d msg_2_2=e n=f n_2=g"
+    // Many of one name cost no more than as many with names of their own.
+    var same: vec[pair] = []
+    for _ in 0..20000 { push(mut same, field("a", "")) }
+    assert contains(line(l, error, "m", same, clock.moment(seconds: 0, nanos: 0)), " a_20000=")
 }
 
 test "a stranger forges no line" {

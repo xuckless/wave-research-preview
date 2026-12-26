@@ -81,6 +81,8 @@ pub type unpacker = struct {
     flags: u8,
     sum: u32,
     last_block: bool,
+    // Whether the tables are those of the codes that need not be told. A block of them may have ten bits.
+    has_fixed: bool,
     lengths: vec[u32],
     distances: vec[u32],
     // The last 32 KB that came out, and room for more. `unpacked` is `out[start..end]`, and this member began at `first`.
@@ -109,7 +111,7 @@ pub fn new_unpacker(wrap: wrap, most: i64) -> unpacker needs { alloc }
 {
     unpacker(
         wrap: wrap, most: most, src: many[u8](0, PADDING), bit: 0, passed: 0, ended: false, stage: if wrap == bare { block } else { head }, flags: 0, sum: 0,
-        last_block: false, lengths: many[u32](0, LENGTHS), distances: many[u32](0, DISTANCES), out: many[u8](0, 1024), first: 0, start: 0, end: 0, member: 0, total: 0,
+        last_block: false, has_fixed: false, lengths: many[u32](0, LENGTHS), distances: many[u32](0, DISTANCES), out: many[u8](0, 1024), first: 0, start: 0, end: 0, member: 0, total: 0,
     )
 }
 
@@ -422,12 +424,16 @@ fn read_block(u: mut unpacker) -> bool fails unpack_err needs {} {
             u.stage = stored_length
         },
         1 => {
-            _ = fill(mut u.lengths, FIXED[0..288], LENGTH_BITS, LENGTH_CODES)
-            _ = fill(mut u.distances, FIXED[288..320], DISTANCE_BITS, DISTANCE_CODES)
+            if not u.has_fixed {
+                _ = fill(mut u.lengths, FIXED[0..288], LENGTH_BITS, LENGTH_CODES)
+                _ = fill(mut u.distances, FIXED[288..320], DISTANCE_BITS, DISTANCE_CODES)
+                u.has_fixed = true
+            }
             u.bit += 3
             u.stage = codes
         },
         2 => {
+            u.has_fixed = false
             let end = try read_lengths(mut u, u.bit + 3)
             if end > limit { return false }
             u.bit = end

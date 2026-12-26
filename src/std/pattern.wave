@@ -77,7 +77,7 @@ const most_steps: i64 = 2000
 
 // ---- Reading a pattern
 
-type reader = struct { at: i64, depth: i64, nodes: vec[node], names: vec[string], any_case: bool, dot_is_all: bool, by_line: bool }
+type reader = struct { at: i64, depth: i64, nodes: vec[node], names: vec[string], any_case: bool, dot_is_all: bool, by_line: bool, rows: i64, most: i64 }
 
 // Fails with `too_large` where it would need more than 2,000 steps. None of 1,400 patterns in programs that were looked at does.
 // A letter is a step, `.` is eight, and `{n,m}` stands for all of its copies.
@@ -87,7 +87,7 @@ pub fn new(p: str) -> pattern fails pattern_err needs { alloc } { try new_within
 pub fn new_within(p: str, most: i64) -> pattern fails pattern_err needs { alloc }
     requires most > 0 and most <= 1 << 24
 {
-    var r = reader(at: 0, depth: 0, nodes: [], names: [""], any_case: false, dot_is_all: false, by_line: false)
+    var r = reader(at: 0, depth: 0, nodes: [], names: [""], any_case: false, dot_is_all: false, by_line: false, rows: 0, most: most)
     let all_of = try read_either(p, mut r)
     if r.at < len(p) { fail misplaced(r.at) }
     let whole = push_node(mut r, part(all_of, 0))
@@ -133,11 +133,11 @@ fn read_one(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
         '(' => try read_group(p, mut r, from),
         '[' => {
             let spans = try read_set(p, mut r, from)
-            push_letter(mut r, spans)
+            try push_letter(mut r, spans)
         },
         '.' => {
             let spans = if r.dot_is_all { others([]) } else { others([only('\n')]) }
-            push_letter(mut r, spans)
+            try push_letter(mut r, spans)
         },
         '^' => push_node(mut r, look(if r.by_line { line_start } else { text_start })),
         '$' => push_node(mut r, look(if r.by_line { line_end } else { text_end })),
@@ -153,9 +153,9 @@ fn read_one(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
                 }
             }
             let spans = try read_escape(p, mut r, from)
-            push_letter(mut r, spans)
+            try push_letter(mut r, spans)
         },
-        _ => push_letter(mut r, [only(c)]),
+        _ => try push_letter(mut r, [only(c)]),
     }
 }
 
@@ -163,9 +163,12 @@ fn spot_of(b: u8) -> option[spot] needs {} {
     match b { 'A' => some(text_start), 'z' => some(text_end), 'b' => some(edge), 'B' => some(no_edge), _ => none }
 }
 
-fn push_letter(r: mut reader, spans: slice[span]) -> i64 needs { alloc } {
-    let kept = if r.any_case { sorted(both_cases(spans)) } else { sorted(spans) }
-    push_node(mut r, letter(rows_of(kept)))
+fn push_letter(r: mut reader, spans: slice[span]) -> i64 fails pattern_err needs { alloc } {
+    let rows = rows_of(if r.any_case { sorted(both_cases(spans)) } else { sorted(spans) })
+    // What is behind `{0}` needs no steps, but room until then.
+    r.rows += len(rows)
+    if r.rows > r.most { fail too_large }
+    push_node(mut r, letter(move rows))
 }
 
 fn is_flag(b: u8) -> bool needs {} { b == 'i' or b == 'm' or b == 's' }
@@ -507,27 +510,28 @@ fn rows_of(spans: slice[span]) -> vec[vec[arc]] needs { alloc } {
 // below `least` do not count.
 fn row_for(spans: slice[span], least: u32, begin: u32, more: i64, rows: mut vec[vec[arc]], free: mut array[i64, 4]) -> option[i64] needs { alloc } {
     let end = begin + (1 << u32(6 * more)) - 1
-    var some_of_them = false
-    for s in spans {
-        if s.low <= begin and s.high >= end and least <= begin { return some(free_row(more, mut rows, mut free)) }
-        if s.low <= end and s.high >= max(begin, least) { some_of_them = true }
-    }
-    if not some_of_them { return none }
+    let here = among(spans, max(begin, least), end)
+    if len(here) == 0 { return none }
+    if here[0].low <= begin and here[0].high >= end and least <= begin { return some(free_row(more, mut rows, mut free)) }
     push(mut rows, [])
     let row = len(rows) - 1
     let each: u32 = 1 << u32(6 * (more - 1))
     for k in 0..64 {
         let from = begin + u32(k) * each
         if from + each <= least { continue }
-        let to = if more == 1 { if holds(spans, from) { some(out) } else { none } } else { row_for(spans, least, from, more - 1, mut rows, mut free) }
+        let to = if more == 1 { if len(among(here, from, from)) > 0 { some(out) } else { none } } else { row_for(here, least, from, more - 1, mut rows, mut free) }
         match to { some(next) => put_arc(mut rows[row], u8(0x80 + k), u8(0x80 + k), next), none => { } }
     }
     some(row)
 }
 
-fn holds(spans: slice[span], c: u32) -> bool needs {} {
-    for s in spans { if s.low <= c and c <= s.high { return true } }
-    false
+// Those that have a character from `low` to `high`. They are sorted, and none touches another.
+fn among(spans: slice[span], low: u32, high: u32) -> slice[span] from spans needs {} {
+    var from = 0
+    while from < len(spans) and spans[from].high < low { from += 1 }
+    var to = from
+    while to < len(spans) and spans[to].low <= high { to += 1 }
+    spans[from..to]
 }
 
 fn free_row(more: i64, rows: mut vec[vec[arc]], free: mut array[i64, 4]) -> i64 needs { alloc } {
@@ -1177,6 +1181,8 @@ test "how large it may be" {
     assert why_not("a\{1000}") == none and why_not("a\{1001}") == some(too_large)
     assert why_not("(?:a\{1000})\{1000}") == some(too_large) and why_not("(?:(?:(?:a\{1000})\{1000})\{1000})\{1000}") == some(too_large)
     assert why_not("{repeat("(", 200)}a{repeat(")", 200)}") == none and why_not("{repeat("(", 201)}a{repeat(")", 201)}") == some(too_large)
+    // What stands there no time at all takes room while it is read.
+    assert why_not("(?:{repeat("a", 2000)})\{0}") == none and why_not("(?:{repeat("a", 2001)})\{0}") == some(too_large)
     // It is told before a step is made, and exactly.
     for p in ["", "a", "é", ".", "[^a]", "a*", "(a*)*", "(?:a|b*)+", "a\{2,5}", "(?:a?)\{0,3}", "a\{0}", "(a|bc|)\\b", "x\{3,}", "(?i)k", "[é-☺]"] {
         let made = match catch new(p) { ok(made) => made, err(_) => { return } }
