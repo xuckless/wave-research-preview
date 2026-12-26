@@ -1613,11 +1613,13 @@ static bool term_write(const uint8_t *data, int64_t len) {
 #ifndef WAVE_TESTS
 /// What was read ahead of standard input. `term.read` and `term.read_line` both take from here, so neither loses anything of
 /// the other. Whoever waits for more keeps the lock, so that no line is torn apart.
-static struct { pthread_mutex_t lock; int64_t at, len; uint8_t data[1 << 16]; } wave_input = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static struct { pthread_mutex_t lock; int64_t at, len; } wave_input = {.lock = PTHREAD_MUTEX_INITIALIZER};
+/// By itself, since beside a lock that has a beginning it would lie in the file of every program.
+static uint8_t wave_input_data[1 << 16];
 /// Waits for more if nothing is left, and says how much there is by then. Nothing is the end, whatever ended it.
 static int64_t wave_input_more(void) {
   while (wave_input.at == wave_input.len) {
-    ssize_t n = read(0, wave_input.data, sizeof wave_input.data);
+    ssize_t n = read(0, wave_input_data, sizeof wave_input_data);
     // A signal may come in the middle, and that is not the end of the input.
     if (n < 0 && errno == EINTR) continue;
     wave_input.at = 0, wave_input.len = n > 0 ? n : 0;
@@ -1630,7 +1632,7 @@ static void wave_input_line(char **part, size_t *used) {
   bool ended = false;
   pthread_mutex_lock(&wave_input.lock);
   for (int64_t n; !ended && (n = wave_input_more());) {
-    const uint8_t *from = wave_input.data + wave_input.at, *end = memchr(from, '\n', (size_t)n);
+    const uint8_t *from = wave_input_data + wave_input.at, *end = memchr(from, '\n', (size_t)n);
     if (end) n = end - from + 1, ended = true;
     char *more = realloc(*part, *used + (size_t)n);
     if (!more) free(*part), pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
@@ -2363,7 +2365,7 @@ static int term_read(int64_t most, string *out, wave_pace pace) {
   string_room(&room, n);
   n = wave_input_some(n, pace);
   if (n < 0) return string_drop(&room), WOULD_WAIT;
-  string_add(&room, wave_input.data + wave_input.at, n);
+  string_add(&room, wave_input_data + wave_input.at, n);
   wave_input.at += n;
   pthread_mutex_unlock(&wave_input.lock);
   if (n) *out = room; else string_drop(&room);
