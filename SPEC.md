@@ -2391,16 +2391,20 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     try await fs.read_all(mut f)
 }
 
-pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
-    if len(args) < 2 {
-        term.print("usage: wc <file>")
-        return
-    }
-    let src = await load(args[1]) catch e {
-        term.print("cannot read {args[1]}: {e}")
-        return
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "words", version: "", about: "Counts how often each word is in a file.", more: "", rows: [
+        needed("FILE", "which one"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let src = await load(flags.text(asked, "FILE")) catch e {
+        term.print_error("cannot read {flags.text(asked, "FILE")}: {e}")
+        return 1
     }
     for word, n in tally(src) { term.print("{word}: {n}") }
+    0
 }
 ```
 

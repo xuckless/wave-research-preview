@@ -11,7 +11,7 @@ extern "c" fn timer_start[s](millis: i64, on: fnptr(hook.id[s], i64), with_: hoo
 extern "c" fn timer_stop(t: move cptr[timer]) needs { ffi }
 
 // Reading a state lets everyone in, so no tick is lost as long as there is room.
-extern fn on_tick(face: clock_face, before: i64) needs { alloc, par } else {} {
+extern fn on_tick(face: clock_face, before: i64) needs { alloc, par } else { } {
     _ = offer(face.out, tick(name: copy face.name, before: before))
 }
 

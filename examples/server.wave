@@ -4,6 +4,7 @@
 // Usage: server [ADDRESS]
 import channel
 import clock
+import flags
 import http
 import isolate
 import net
@@ -181,18 +182,27 @@ fn serve(l: mut net.listener, most: i64) fails net_err needs { suspend, par, io.
     }
 }
 
-pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "server", version: "", about: "Answers over HTTP.", more: "", rows: [
+        maybe("ADDRESS", "where to listen, such as 127.0.0.1:8080; without one, any port that is free on this computer"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     // Port 0 asks for any that is free.
-    let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
+    let addr = unwrap_or(flags.maybe(asked, "ADDRESS"), "127.0.0.1:0")
     var l = await net.listen(addr) catch e {
-        term.print("cannot listen: {e}")
-        return
+        term.print_error("cannot listen: {e}")
+        return 1
     }
     defer await net.close(move l)
     term.print("port {net.port(l)}")
     await serve(mut l, most_connections) catch e {
-        term.print("server failed: {e}")
+        term.print_error("server failed: {e}")
+        return 1
     }
+    0
 }
 
 // ---- Tests, on the network in memory

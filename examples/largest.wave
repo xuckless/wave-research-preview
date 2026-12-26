@@ -1,4 +1,5 @@
 // Prints the largest files under a directory, the largest first.
+import flags
 import folders
 import fs
 import term
@@ -39,15 +40,18 @@ fn sizes(root: str, missed: mut i64) -> vec[sized] needs { suspend, io.fs.read, 
     found
 }
 
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "largest", version: "", about: "Lists the largest files below a folder.", more: "It ends with 1 if something could not be read.", rows: [
+        needed("FOLDER", "where to look"),
+        needed_number("COUNT", "how many files to list", 1, 9223372036854775807),
+    ])
+}
+
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
-    let limit = if len(args) == 3 { unwrap_or(parse_i64(args[2]), 0) } else { 0 }
-    if limit <= 0 {
-        term.print_error("usage: largest <directory> <how many>")
-        return 2
-    }
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     var missed = 0
-    var found = await sizes(args[1], mut missed)
+    var found = await sizes(flags.text(asked, "FOLDER"), mut missed)
     sort_by(mut found, fn(a: sized, b: sized) { is_before(a, b) })
-    for f in found[0..min(limit, len(found))] { term.print("{f.size} {f.path}") }
+    for f in found[0..min(flags.number(asked, "COUNT"), len(found))] { term.print("{f.size} {f.path}") }
     if missed > 0 { 1 } else { 0 }
 }

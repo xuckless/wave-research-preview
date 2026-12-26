@@ -1,4 +1,5 @@
 import clock
+import flags
 import fs
 import net
 import term
@@ -38,16 +39,23 @@ fn fetch_to(addr: str, path: str, dest: str)
     }
 }
 
-pub fn main(args: vec[string])
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "get", version: "", about: "Fetches a file over HTTP.", more: "", rows: [
+        needed("ADDRESS", "of the server, such as example.com:80"),
+        needed("PATH", "what to ask it for"),
+        needed("FILE", "where to put it"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8
     needs { suspend, io.net.connect, io.fs.write, io.clock, io.term, alloc }
 {
-    if len(args) < 4 {
-        term.print("usage: get <host:port> <path> <dest>")
-        return
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    await fetch_to(flags.text(asked, "ADDRESS"), flags.text(asked, "PATH"), flags.text(asked, "FILE")) catch e {
+        term.print_error("fetch failed: {e}")
+        return 1
     }
-    await fetch_to(args[1], args[2], args[3]) catch e {
-        term.print("fetch failed: {e}")
-    }
+    0
 }
 
 // A server for one visitor. It reads the request up to its empty line, says `reply`, and gives what it was asked.

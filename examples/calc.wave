@@ -1,3 +1,4 @@
+import flags
 import term
 
 type node_id = id
@@ -156,16 +157,20 @@ fn calculate(src: str) -> i64 fails calc_err needs { alloc } {
     try eval(tree, root)
 }
 
-pub fn main(args: vec[string]) needs { io.term, alloc } {
-    if len(args) < 2 {
-        term.print("usage: calc <expr>")
-        return
-    }
-    let v = calculate(args[1]) catch e {
-        term.print("error: {e}")
-        return
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "calc", version: "", about: "Works out a sum of whole numbers.", more: "", rows: [
+        needed("SUM", "with + - * / and brackets, such as '2 * (3 + 4)'"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let v = calculate(flags.text(asked, "SUM")) catch e {
+        term.print_error("error: {e}")
+        return 1
     }
     term.print("{v}")
+    0
 }
 
 test "precedence and division by zero" {
