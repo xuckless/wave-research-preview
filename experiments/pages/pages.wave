@@ -1,0 +1,65 @@
+// What pages of 2 MiB give and cost, in the ways in which lists get large: pages.py runs it.
+//   pages TASK LENGTH ROUNDS        the median of the rounds in microseconds, and what came out
+import clock
+import isolate
+import term
+
+fn mixed(x: i64) -> i64 needs {} { (x ^ (x >> 7)) *% 6364136223846793005 }
+
+fn ahead(n: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for i in 0..n { push(mut out, mixed(i)) }
+    out
+}
+
+// Nobody knows the length before the end, so the list moves into a larger room each time.
+fn growing(n: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    var i = 0
+    while i < n {
+        push(mut out, mixed(i))
+        i += 1
+    }
+    out
+}
+
+fn last(v: slice[i64]) -> i64 needs {} { v[len(v) - 1] }
+
+fn grown_inside(n: i64) -> i64 needs { alloc } { last(growing(n)) }
+
+// The worst there is: rooms of 5 MB, and one element in each.
+fn rooms(n: i64) -> i64 needs { alloc } {
+    var kept = vec.new[buf[i64]]()
+    for i in 0..n {
+        var b = buf.new[i64](625_000)
+        push(mut b, i)
+        push(mut kept, move b)
+    }
+    len(kept)
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.clock, io.term } {
+    let n = unwrap_or(parse_i64(args[2]), 0)
+    let v = ahead(if args[1] == "copy" or args[1] == "sort" { n } else { 1 })
+    var took: vec[i64] = []
+    var came = 0
+    for _ in 0..unwrap_or(parse_i64(args[3]), 1) {
+        let from = clock.now()
+        came = match args[1] {
+            "ahead" => last(ahead(n)),
+            "growing" => last(growing(n)),
+            "isolate" => isolate.run(mb(1000), sec(60), grown_inside, n) catch _ { 0 - 1 },
+            "copy" => last(copy v),
+            "sort" => {
+                var w = copy v
+                sort(mut w)
+                last(w)
+            },
+            "rooms" => rooms(n),
+            _ => 0,
+        }
+        push(mut took, (clock.now() - from) / 1000)
+    }
+    sort(mut took)
+    term.print("{took[len(took) / 2]} {came}")
+}
