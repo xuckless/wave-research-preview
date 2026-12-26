@@ -84,14 +84,9 @@ def broken(r, text):
     return text[:at] + piece + text[at + r.randrange(3):]
 
 
-def clean(s):
-    """Half of a pair of surrogates is no character, and is printed as the mark for that."""
-    return re.sub("[\ud800-\udfff]", "\ufffd", s)
-
-
 def readable(text):
     """The values in a text, comparable, with numbers by their exact worth."""
-    decoder = json.JSONDecoder(parse_float=decimal.Decimal, parse_int=decimal.Decimal, object_pairs_hook=lambda ps: ("object", [(clean(k), v) for k, v in ps]))
+    decoder = json.JSONDecoder(parse_float=decimal.Decimal, parse_int=decimal.Decimal, object_pairs_hook=lambda ps: ("object", ps))
     out, at = [], 0
     while text[at:].strip():
         at += len(text[at:]) - len(text[at:].lstrip())
@@ -111,7 +106,7 @@ def same(a, b, notes):
         return False
     if isinstance(a, (list, tuple)):
         return len(a) == len(b) and all(same(x, y, notes) for x, y in zip(a, b))
-    return clean(a) == clean(b) if isinstance(a, str) else a == b
+    return a == b
 
 
 def ask(command, options, q, path):
@@ -123,8 +118,9 @@ def is_json(text):
     def refuse(word):
         raise ValueError(word)
     try:
-        json.loads(text, parse_constant=refuse)
-        return True
+        value = json.loads(text, parse_constant=refuse)
+        # Half of a pair of surrogates is no character, and is refused. Python and `jq` take it.
+        return not re.search("[\ud800-\udfff]", json.dumps(value, ensure_ascii=False))
     except (ValueError, RecursionError):
         return False
 

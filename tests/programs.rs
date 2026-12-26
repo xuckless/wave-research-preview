@@ -1214,9 +1214,9 @@ const STEPS: &[Step] = &[
     ("nothing", |_, _| {}, 0),
     // The first piece has the places of all traps, and the others do not say where they are.
     ("a line above everything", |program, _| edited(program, "fn ", "// new\nfn "), 1),
-    ("a body", |program, _| edited(program, "r.steps > deepest", "deepest < r.steps"), 1),
-    ("a short body, which another piece has as well", |program, _| edited(program, "code >= 0xd800", "code >= 0xd801"), 2),
-    ("and back", |program, _| edited(program, "code >= 0xd801", "code >= 0xd800"), 0),
+    ("a body", |program, _| edited(program, "r.steps > most_steps", "most_steps < r.steps"), 1),
+    ("a short body, which another piece has as well", |program, _| edited(program, "c >= '0' and", "c > '/' and"), 2),
+    ("and back", |program, _| edited(program, "c > '/' and", "c >= '0' and"), 0),
     // The calls behind it stay as they are. Its place is in the first piece.
     ("a call of C in a body, before another", |program, _| edited(program, "    let first = if", "    _ = toupper(98)\n    let first = if"), 2),
     // Each of these is found out by its checksum, and made again in its place.

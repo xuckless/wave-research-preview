@@ -206,3 +206,24 @@ now declared `io.term`, though only their caller prints. There was no way to say
   The copy in `read_word` stays, since its arms change `r` while the word is used.
 - **What is passed in does not pause, unless `needs` says `await f`.** The five callbacks here say only `needs { out }`,
   `needs { print }` or `needs { each }` again. No function but `main` claims `io.term`, and no `await` is left outside file io.
+
+## After the library gained JSON
+
+The tool reads and writes with `import json`, and keeps for itself what is about queries. Without comments, empty lines and
+tests it went from 896 lines to 634. The sections for reading JSON, texts and writing are gone but for what queries need.
+Comparing numbers by their digits stayed, since only this tool wants it.
+
+Processor cycles, in millions, on a file of 20 MB from `big.py`, the middle of three runs on an Apple M2 Pro that was busy
+(a load of about 30). The output is the same to the byte, and so is the most memory, within 1%.
+
+| Query | Before | With `json` |
+|---|---|---|
+| `length` | 504 | 428 |
+| `.` | 594 | 561 |
+| `map(select(.score > 50)) \| length` | 611 | 532 |
+| `.[] \| .place.lat` | 566 | 487 |
+| `map({id, n: (.tags \| length)})` | 643 | 553 |
+
+- It is faster although texts lose their escapes now and get them again: names and texts are compared as they are.
+- **Half of a surrogate pair is refused**, where the tool printed U+FFFD as `jq` does. `compare.py` counts such a text as no JSON.
+- What is nested 1,001 deep is refused, and before it was 1,002.
