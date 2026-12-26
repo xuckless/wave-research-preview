@@ -1,0 +1,591 @@
+// What a program is asked to do, out of the arguments that `main` gets. A table says what there may be, and everything else
+// follows from it: what `--help` shows, and what is a mistake.
+//
+//     fn search() -> flags.program needs { alloc } {
+//         flags.program(name: "search", version: "", about: "Prints the lines that hold a text.", more: "", rows: [
+//             yes("-i --ignore-case", "take capitals and small letters for the same"),
+//             number("-j --jobs N", "how many files at once", 1, 64, 4),
+//             choice("--show WHAT", ["lines", "names", "counts"], "what to print of a file"),
+//             needed("TEXT", "what to look for"),
+//             some_of("PATH", "where; without one, the folder it runs in"),
+//         ])
+//     }
+//
+//     let asked = flags.read(search(), args) catch why { return flags.tell(why) }
+//     if flags.has(asked, "ignore-case") { … }
+//     for path in flags.texts(asked, "PATH") { … }
+//
+// Two mistakes are those of the program and not of its user, so they trap: a table that contradicts itself, whatever was typed,
+// and asking for a name that is in no row, or with another function than its row is for.
+import term
+import text
+import utf8
+
+// `version` and `more` may be empty. Without a `version` there is no `--version`. `more` stands at the end of the help.
+pub type program = struct { pub name: string, pub version: string, pub about: string, pub more: string, pub rows: vec[row] }
+
+// First comes what is typed. An option is a letter, a long name or both, and then a word for its value if it takes one:
+// `-i`, `--jobs N`, `-j --jobs N`. Anything else is a place, such as `PATH`, and those are filled in order. Then comes the help.
+//
+// An option is asked for by its long name without the `--`, or by its letter if that is all it has, and a place by its word.
+pub type row = enum {
+    // An option without a value, for `has`.
+    yes(string, string),
+    // An option or a place for `number`: the least, the greatest, and what it is if it is not there.
+    number(string, string, i64, i64, i64),
+    // A place for `number` that has to be there: the least and the greatest.
+    needed_number(string, string, i64, i64),
+    // One of these words, for `text`. A place has to be there, and an option that is not is the first of them.
+    choice(string, vec[string], string),
+    // An option with any value, for `maybe`.
+    value(string, string),
+    // A place for `text` that has to be there.
+    needed(string, string),
+    // A place for `maybe`.
+    maybe(string, string),
+    // As many as there are, for `texts`, so it is the last place. The second asks for one at least.
+    some_of(string, string),
+    at_least_one(string, string),
+}
+
+// Why the program does not go on: it was asked for its help or its version, which this is, or it was asked wrongly.
+pub type stop = enum { shown(string), mistake(string) } derives eq, show
+
+pub type asked = struct { answers: vec[answer] }
+
+// The function that a row is for.
+type reader = copy enum { by_has, by_number, by_text, by_maybe, by_texts } derives eq, show
+
+type answer = struct { name: string, by: reader, texts: vec[string], number: i64 }
+
+// A row, taken apart. `least` is how many of it there have to be.
+type part = struct { typed: string, short: string, long: string, value: string, by: reader, least: i64, most: i64, help: string }
+
+type fault = enum { sound, not_well_written(string), there_twice(string), place_behind_one_that_may_be_missing(string), outside_of_its_bounds(string), choice_of_these(vec[string]) } derives eq, show
+
+type lookup = enum { found, not_in_the_table(string, vec[string]), to_be_asked(string, reader) } derives eq, show
+
+const any_number: i64 = 0x7fff_ffff_ffff_ffff
+
+// Reads `args`, the first of which is the name that the program was started by.
+//
+// `-j4`, `-j 4`, `--jobs 4` and `--jobs=4` are the same, and `-il` is `-i -l`. Options may stand behind places, `--` says that
+// there are no more, and `-` alone is a place. So is `-5`, since no option is a digit. No long name may be cut short.
+pub fn read(p: program, args: slice[string]) -> asked fails stop needs { alloc } {
+    let parts = parts_of(p)
+    assert fault_in(p, parts) == sound
+    var answers = vec.new[answer]()
+    for r in parts { push(mut answers, answer(name: copy name_of(r), by: r.by, texts: [], number: 0)) }
+    var options = true
+    var i = 1
+    while i < len(args) {
+        let arg = args[i]
+        i += 1
+        if options and arg == "--" {
+            options = false
+        } else if not options or not is_option(arg) {
+            let at = match next_place(parts, answers) { some(x) => x, none => fail wrong(p, "{text.quoted(arg)} is one too many") }
+            try put(p, parts, mut answers, at, arg)
+        } else if starts_with(arg, "--") {
+            let end = unwrap_or(find(arg, "="), len(arg))
+            let typed = arg[0..end]
+            if typed == "--help" { fail shown(help(p, parts)) }
+            if typed == "--version" and p.version != "" { fail shown("{p.name} {p.version}") }
+            let at = match find_long(parts, typed) { some(x) => x, none => fail wrong(p, unknown(parts, typed)) }
+            if parts[at].value == "" {
+                if end < len(arg) { fail wrong(p, "`{typed}` takes no value") }
+                push(mut answers[at].texts, "")
+            } else if end < len(arg) {
+                try put(p, parts, mut answers, at, arg[end + 1..len(arg)])
+            } else {
+                if i == len(args) { fail wrong(p, "`{typed}` has no {parts[at].value} behind it") }
+                try put(p, parts, mut answers, at, args[i])
+                i += 1
+            }
+        } else {
+            i += try read_letters(p, parts, mut answers, arg, args[i..len(args)])
+        }
+    }
+    for at in 0..len(parts) {
+        if len(answers[at].texts) < parts[at].least { fail wrong(p, "{parts[at].typed} is missing") }
+        if len(answers[at].texts) == 0 {
+            match p.rows[at] {
+                number(_, _, _, _, else_this) => { answers[at].number = else_this },
+                choice(_, among, _) => push(mut answers[at].texts, copy among[0]),
+                yes(_, _) | needed_number(_, _, _, _) | value(_, _) | needed(_, _) | maybe(_, _) | some_of(_, _) | at_least_one(_, _) => { },
+            }
+        }
+    }
+    asked(answers: move answers)
+}
+
+// Letters behind one `-`. Gives how many of those `behind` belong to it, which is one or none.
+fn read_letters(p: program, parts: slice[part], answers: mut slice[answer], arg: str, behind: slice[string]) -> i64 fails stop needs { alloc } {
+    let v = bytes(arg)
+    var k = 1
+    while k < len(v) {
+        var next = k + 1
+        while next < len(v) and v[next] & 0xc0 == 0x80 { next += 1 }
+        let letter = "-{arg[k..next]}"
+        let at = match find_short(parts, letter) {
+            some(x) => x, none => {
+                if letter == "-h" { fail shown(help(p, parts)) }
+                if letter == arg { fail wrong(p, unknown(parts, arg)) }
+                fail wrong(p, "there is no option {text.quoted(letter)}, which is in {text.quoted(arg)}")
+            },
+        }
+        if parts[at].value != "" {
+            if next < len(arg) {
+                try put(p, parts, mut answers, at, arg[next..len(arg)])
+                return 0
+            }
+            if len(behind) == 0 { fail wrong(p, "`{letter}` has no {parts[at].value} behind it") }
+            try put(p, parts, mut answers, at, behind[0])
+            return 1
+        }
+        push(mut answers[at].texts, "")
+        k = next
+    }
+    0
+}
+
+fn put(p: program, parts: slice[part], answers: mut slice[answer], at: i64, s: str) fails stop needs { alloc } {
+    let what = label(parts[at])
+    if len(answers[at].texts) == parts[at].most { fail wrong(p, "`{what}` is there twice") }
+    match p.rows[at] {
+        number(_, _, low, high, _) | needed_number(_, _, low, high) => {
+            let n = match parse_i64(s) { some(x) => x, none => fail wrong(p, "`{what}` is {a_number(low, high)}, and not {text.quoted(s)}") }
+            if n < low or n > high { fail wrong(p, "`{what}` is {a_number(low, high)}, and not {n}") }
+            answers[at].number = n
+        },
+        choice(_, among, _) => if not is_in(among, s) { fail wrong(p, "`{what}` is {either(among)}, and not {text.quoted(s)}") },
+        yes(_, _) | value(_, _) | needed(_, _) | maybe(_, _) | some_of(_, _) | at_least_one(_, _) => { },
+    }
+    push(mut answers[at].texts, copy s)
+}
+
+// A mistake that the table cannot see, in the words of the others.
+pub fn wrong(p: program, what: str) -> stop needs { alloc } { mistake("{p.name}: {what}. `{p.name} --help` shows all") }
+
+// Prints it, and gives what the program ends with: 0 for what was asked for, and 2 for a mistake, which goes to standard error.
+pub fn tell(why: stop) -> u8 needs { io.term } {
+    match why {
+        shown(s) => {
+            term.print(s)
+            0
+        },
+        mistake(s) => {
+            term.print_error(s)
+            2
+        },
+    }
+}
+
+// Whether an option without a value is there.
+pub fn has(a: asked, name: str) -> bool needs { alloc } { len(a.answers[find_answer(a, name, by_has)].texts) > 0 }
+
+// What stands there, or what the row says for when nothing does. It is within the bounds of the row.
+pub fn number(a: asked, name: str) -> i64 needs { alloc } { a.answers[find_answer(a, name, by_number)].number }
+
+pub fn text(a: asked, name: str) -> str from a needs { alloc } { a.answers[find_answer(a, name, by_text)].texts[0] }
+
+pub fn maybe(a: asked, name: str) -> option[string] needs { alloc } {
+    let all_of = a.answers[find_answer(a, name, by_maybe)].texts
+    if len(all_of) == 0 { none } else { some(copy all_of[0]) }
+}
+
+pub fn texts(a: asked, name: str) -> slice[string] from a needs { alloc } { a.answers[find_answer(a, name, by_texts)].texts }
+
+fn find_answer(a: asked, name: str, by: reader) -> i64 needs { alloc } {
+    var known = vec.new[string]()
+    for i in 0..len(a.answers) {
+        if a.answers[i].name == name {
+            if a.answers[i].by != by { assert to_be_asked(copy name, a.answers[i].by) == found }
+            return i
+        }
+        push(mut known, copy a.answers[i].name)
+    }
+    assert not_in_the_table(copy name, move known) == found
+    0
+}
+
+// ---- The table
+
+fn typed_of(r: row) -> str from r needs {} {
+    match r {
+        yes(s, _) => s,
+        number(s, _, _, _, _) => s,
+        needed_number(s, _, _, _) => s,
+        choice(s, _, _) => s,
+        value(s, _) => s,
+        needed(s, _) => s,
+        maybe(s, _) => s,
+        some_of(s, _) => s,
+        at_least_one(s, _) => s,
+    }
+}
+
+fn blank(by: reader, least: i64, most: i64) -> part needs {} {
+    part(typed: "", short: "", long: "", value: "", by: by, least: least, most: most, help: "")
+}
+
+fn part_of(r: row) -> part needs { alloc } {
+    let one = if is_option(typed_of(r)) { 0 } else { 1 }
+    var made = match r {
+        yes(_, _) => blank(by_has, 0, any_number),
+        number(_, _, _, _, _) => blank(by_number, 0, 1),
+        needed_number(_, _, _, _) => blank(by_number, 1, 1),
+        choice(_, _, _) => blank(by_text, one, 1),
+        needed(_, _) => blank(by_text, 1, 1),
+        value(_, _) | maybe(_, _) => blank(by_maybe, 0, 1),
+        some_of(_, _) => blank(by_texts, 0, any_number),
+        at_least_one(_, _) => blank(by_texts, 1, any_number),
+    }
+    made.typed = copy typed_of(r)
+    for w in words(typed_of(r)) {
+        if starts_with(w, "--") { made.long = copy w } else if starts_with(w, "-") { made.short = copy w } else { made.value = copy w }
+    }
+    made.help = help_of(r, one == 1)
+    made
+}
+
+fn help_of(r: row, place: bool) -> string needs { alloc } {
+    match r {
+        number(_, help, low, high, else_this) => {
+            let range = between(low, high)
+            "{help} ({range}{if range == "" { "" } else { "; " }}{else_this} if not given)"
+        },
+        needed_number(_, help, low, high) => {
+            let range = between(low, high)
+            if range == "" { copy help } else { "{help} ({range})" }
+        },
+        choice(_, among, help) => if place or len(among) == 0 { "{help}: {either(among)}" } else { "{help}: {either(among)} ({among[0]} if not given)" },
+        yes(_, help) => copy help,
+        value(_, help) => copy help,
+        needed(_, help) => copy help,
+        maybe(_, help) => copy help,
+        some_of(_, help) => copy help,
+        at_least_one(_, help) => copy help,
+    }
+}
+
+fn parts_of(p: program) -> vec[part] needs { alloc } {
+    var parts = vec.new[part]()
+    for r in p.rows { push(mut parts, part_of(r)) }
+    parts
+}
+
+// What an option or a place is asked for by.
+fn name_of(r: part) -> str from r needs {} { if r.long != "" { r.long[2..len(r.long)] } else if r.short != "" { r.short[1..len(r.short)] } else { r.value } }
+
+fn label(r: part) -> str from r needs {} { if r.long != "" { r.long } else if r.short != "" { r.short } else { r.value } }
+
+fn is_place(r: part) -> bool needs {} { r.short == "" and r.long == "" }
+
+// A digit behind the `-` makes it a number.
+fn is_option(arg: str) -> bool needs {}
+    example is_option("-i") and is_option("--jobs") and not is_option("-") and not is_option("-5") and not is_option("a-b")
+{
+    len(arg) > 1 and arg[0] == '-' and not (arg[1] >= '0' and arg[1] <= '9')
+}
+
+// The first mistake in the table.
+fn fault_in(p: program, parts: slice[part]) -> fault needs { alloc } {
+    var known: vec[string] = ["-h", "--help"]
+    if p.version != "" { push(mut known, "--version") }
+    // 0 while places have to be there, 1 behind one that may be missing, and 2 behind the last there can be.
+    var behind = 0
+    for i in 0..len(parts) {
+        let r = parts[i]
+        if not is_well_written(p.rows[i], r) { return not_well_written(copy r.typed) }
+        for name in [copy name_of(r), copy r.short, copy r.long] {
+            // The name of an option is the end of one of these.
+            let whole = if name == name_of(r) { "={name}" } else { copy name }
+            if name != "" and is_in(known, whole) { return there_twice(copy name) }
+            push(mut known, move whole)
+        }
+        if is_place(r) {
+            if behind == 2 or behind == 1 and r.least == 1 { return place_behind_one_that_may_be_missing(copy r.value) }
+            behind = if r.most > 1 { 2 } else { 1 - r.least }
+        }
+        match p.rows[i] {
+            number(_, _, low, high, else_this) => if else_this < low or else_this > high { return outside_of_its_bounds(copy r.typed) },
+            needed_number(_, _, low, high) => if low > high { return outside_of_its_bounds(copy r.typed) },
+            choice(_, among, _) => {
+                if len(among) == 0 { return choice_of_these([]) }
+                for k in 0..len(among) { if among[k] == "" or is_in(among[0..k], among[k]) { return choice_of_these(copy among) } }
+            },
+            yes(_, _) | value(_, _) | needed(_, _) | maybe(_, _) | some_of(_, _) | at_least_one(_, _) => { },
+        }
+    }
+    sound
+}
+
+// The parts in their order with one blank between them are what was written, so nothing else is in it.
+fn is_well_written(kind: row, r: part) -> bool needs { alloc } {
+    var again = ""
+    for s in [copy r.short, copy r.long, copy r.value] {
+        if s == "" { continue }
+        if again != "" { append(mut again, " ") }
+        append(mut again, s)
+    }
+    let fits = match kind {
+        yes(_, _) => not is_place(r) and r.value == "",
+        value(_, _) => not is_place(r) and r.value != "",
+        number(_, _, _, _, _) | choice(_, _, _) => r.value != "",
+        needed_number(_, _, _, _) | needed(_, _) | maybe(_, _) | some_of(_, _) | at_least_one(_, _) => is_place(r) and r.value != "",
+    }
+    fits and again == r.typed and is_letter(r.short) and is_long(r.long)
+}
+
+fn is_letter(s: str) -> bool needs {} {
+    if s == "" { return true }
+    len(s) == 2 and s[1] > ' ' and s[1] < 0x7f and s[1] != '-' and s[1] != '=' and is_option(s)
+}
+
+fn is_long(s: str) -> bool needs {} {
+    if s == "" { return true }
+    for b in bytes(s) { if not (b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '-') { return false } }
+    len(s) > 3 and s[2] != '-'
+}
+
+fn is_in(v: slice[string], s: str) -> bool needs {} {
+    for x in v { if x == s { return true } }
+    false
+}
+
+// ---- What is typed
+
+fn find_long(parts: slice[part], typed: str) -> option[i64] needs {} {
+    for i in 0..len(parts) { if parts[i].long == typed { return some(i) } }
+    none
+}
+
+fn find_short(parts: slice[part], letter: str) -> option[i64] needs {} {
+    for i in 0..len(parts) { if parts[i].short == letter { return some(i) } }
+    none
+}
+
+// The first place that has room.
+fn next_place(parts: slice[part], answers: slice[answer]) -> option[i64] needs {} {
+    for i in 0..len(parts) { if is_place(parts[i]) and len(answers[i].texts) < parts[i].most { return some(i) } }
+    none
+}
+
+fn unknown(parts: slice[part], typed: str) -> string needs { alloc } {
+    var least = 3
+    var near = ""
+    for r in parts {
+        if r.long == "" or len(typed) < 4 { continue }
+        let far = if starts_with(r.long, typed) { 0 } else { distance(typed, r.long, least) }
+        if far < least {
+            least = far
+            near = copy r.long
+        }
+    }
+    let what = "there is no option {text.quoted(typed)}"
+    if near == "" { "{what}; if it is none, `--` goes in front of it" } else { "{what}; `{near}` is near" }
+}
+
+// How many letters have to be put in, taken out or changed to make one the other, or `most` if it is no less than that.
+fn distance(a: str, b: str, most: i64) -> i64 needs { alloc }
+    requires most >= 0
+    example distance("--job", "--jobs", 3) == 1
+    example distance("--ignore-csae", "--ignore-case", 3) == 2
+    example distance("--a", "--jobs", 3) == 3
+    example distance("--abcd", "--jobs", 3) == 3
+{
+    if len(a) - len(b) >= most or len(b) - len(a) >= most { return most }
+    var above: vec[i64] = []
+    for k in 0..len(b) + 1 { push(mut above, k) }
+    for i in 0..len(a) {
+        var before = above[0]
+        above[0] = i + 1
+        for k in 0..len(b) {
+            let kept = before + if a[i] == b[k] { 0 } else { 1 }
+            before = above[k + 1]
+            above[k + 1] = min(kept, min(before, above[k]) + 1)
+        }
+    }
+    min(above[len(b)], most)
+}
+
+// ---- What is shown
+
+fn between(low: i64, high: i64) -> string needs { alloc }
+    example between(1, 64) == "from 1 to 64"
+    example between(1, any_number) == "of at least 1"
+    example between(-any_number - 1, any_number) == ""
+{
+    let lowest = -any_number - 1
+    if low == lowest and high == any_number { "" } else if high == any_number { "of at least {low}" } else if low == lowest { "of at most {high}" } else { "from {low} to {high}" }
+}
+
+fn a_number(low: i64, high: i64) -> string needs { alloc } {
+    let range = between(low, high)
+    if range == "" { "a whole number" } else { "a number {range}" }
+}
+
+fn either(among: slice[string]) -> string needs { alloc }
+    example either(["a", "b", "c"]) == "a, b or c"
+    example either(["a"]) == "a"
+{
+    var out = ""
+    for i in 0..len(among) {
+        if i > 0 { append(mut out, if i == len(among) - 1 { " or " } else { ", " }) }
+        append(mut out, among[i])
+    }
+    out
+}
+
+fn help(p: program, parts: slice[part]) -> string needs { alloc } {
+    var usage = "usage: {p.name}"
+    var places = vec.new[array[string, 2]]()
+    var options = vec.new[array[string, 2]]()
+    for r in parts {
+        if is_place(r) {
+            let word = if r.most > 1 { "{r.value}..." } else { copy r.value }
+            append(mut usage, if r.least == 1 { " {word}" } else { " [{word}]" })
+            push(mut places, [copy r.value, copy r.help])
+        } else {
+            push(mut options, [typed_as(r), copy r.help])
+        }
+    }
+    if len(options) > 0 { usage = "usage: {p.name} [options]{usage[len(p.name) + 7..len(usage)]}" }
+    push(mut options, ["-h, --help", "show this"])
+    if p.version != "" { push(mut options, ["    --version", "show which version this is"]) }
+    var width = 0
+    for group in [places[0..len(places)], options[0..len(options)]] { for l in group { width = max(width, utf8.count_chars(l[0])) } }
+    var out = "{p.about}\n\n{usage}\n"
+    for group in [places[0..len(places)], options[0..len(options)]] {
+        if len(group) > 0 { append(mut out, "\n") }
+        for l in group { append(mut out, "  {text.pad_end(l[0], width, " ")}   {l[1]}\n") }
+    }
+    if p.more != "" { append(mut out, "\n{p.more}\n") }
+    // Printing it puts an end behind the last line.
+    copy text.without_end(out, "\n")
+}
+
+fn typed_as(r: part) -> string needs { alloc } {
+    var out = if r.short == "" { "    " } else { copy r.short }
+    if r.long != "" { append(mut out, if r.short == "" { r.long } else { ", {r.long}" }) }
+    if r.value != "" { append(mut out, " {r.value}") }
+    out
+}
+
+// ---- Tests
+
+fn finder() -> program needs { alloc } {
+    program(name: "find", version: "1.2", about: "Finds a text.", more: "It ends with 1 if nothing was found.", rows: [
+        yes("-i --ignore-case", "take capitals and small letters for the same"),
+        yes("-.", "look into hidden files"),
+        number("-j --jobs N", "how many files at once", 1, 64, 4),
+        choice("--show WHAT", ["lines", "names", "counts"], "what to print of a file"),
+        value("-o --out FILE", "where it is written"),
+        needed("TEXT", "what to look for"),
+        some_of("PATH", "where; without one, this folder"),
+    ])
+}
+
+// What came out of a line whose words have one blank between them.
+fn came(p: program, line: str) -> string needs { alloc } {
+    var args: vec[string] = ["x"]
+    for w in split(line, " ") { push(mut args, copy w) }
+    let a = read(p, args) catch why { return match why { shown(s) => "shown {s}", mistake(s) => copy s } }
+    var out = ""
+    for x in a.answers { append(mut out, "{x.name}={x.number}{x.texts} ") }
+    out
+}
+
+test "the ways to write the same" {
+    let same = "ignore-case=0[] .=0[] jobs=4[4] show=0[lines] out=0[none.txt] TEXT=0[a] PATH=0[b, c] "
+    for line in ["-j4 -onone.txt a b c", "-j 4 -o none.txt a b c", "a --jobs 4 b --out=none.txt c", "a b c --jobs=4 --out none.txt", "--out none.txt -j4 -- a b c"] {
+        assert came(finder(), line) == same
+    }
+    assert came(finder(), "-.ij2 --show=names -- -i -- -j") == "ignore-case=0[] .=0[] jobs=2[2] show=0[names] out=0[] TEXT=0[-i] PATH=0[--, -j] "
+    // What stands behind an option that takes a value is that value, whatever it looks like.
+    assert came(finder(), "-o -i - -5") == "ignore-case=0[] .=0[] jobs=4[] show=0[lines] out=0[-i] TEXT=0[-] PATH=0[-5] "
+}
+
+test "mistakes" {
+    let rows = [
+        ["", ""],
+        ["-i", "TEXT is missing"],
+        ["--job 4 a", "there is no option \"--job\"; `--jobs` is near"],
+        ["--ignore-csae a", "there is no option \"--ignore-csae\"; `--ignore-case` is near"],
+        ["--Out=3 a", "there is no option \"--Out\"; `--out` is near"],
+        ["-x a", "there is no option \"-x\"; if it is none, `--` goes in front of it"],
+        ["--force a", "there is no option \"--force\"; if it is none, `--` goes in front of it"],
+        ["-ix a", "there is no option \"-x\", which is in \"-ix\""],
+        ["-ié a", "there is no option \"-é\", which is in \"-ié\""],
+        ["-i=1 a", "there is no option \"-=\", which is in \"-i=1\""],
+        ["--ignore-case=no a", "`--ignore-case` takes no value"],
+        ["a --jobs", "`--jobs` has no N behind it"],
+        ["a -ij", "`-j` has no N behind it"],
+        ["-j 65 a", "`--jobs` is a number from 1 to 64, and not 65"],
+        ["-j -1 a", "`--jobs` is a number from 1 to 64, and not -1"],
+        ["--jobs= a", "`--jobs` is a number from 1 to 64, and not \"\""],
+        ["-j 4 -j4 a", "`--jobs` is there twice"],
+        ["--show words a", "`--show` is lines, names or counts, and not \"words\""],
+        ["--\u{1b}[2J\n a", "there is no option \"--\\u\{1b}[2J\\n\"; if it is none, `--` goes in front of it"],
+    ]
+    for r in rows[1..len(rows)] { assert came(finder(), r[0]) == "find: {r[1]}. `find --help` shows all" }
+    let few = program(name: "f", version: "", about: "", more: "", rows: [needed_number("COUNT", "", 1, any_number), choice("HOW", ["up", "down"], "")])
+    for r in [["1 up more", "\"more\" is one too many"], ["1", "HOW is missing"], ["0 up", "`COUNT` is a number of at least 1, and not 0"], ["1 --version", "there is no option \"--version\"; if it is none, `--` goes in front of it"]] {
+        assert came(few, r[0]) == "f: {r[1]}. `f --help` shows all"
+    }
+}
+
+test "the help" {
+    let said = r#"shown Finds a text.
+
+usage: find [options] TEXT [PATH...]
+
+  TEXT                what to look for
+  PATH                where; without one, this folder
+
+  -i, --ignore-case   take capitals and small letters for the same
+  -.                  look into hidden files
+  -j, --jobs N        how many files at once (from 1 to 64; 4 if not given)
+      --show WHAT     what to print of a file: lines, names or counts (lines if not given)
+  -o, --out FILE      where it is written
+  -h, --help          show this
+      --version       show which version this is
+
+It ends with 1 if nothing was found."#
+    assert came(finder(), "--help") == said and came(finder(), "a -ih") == said
+    assert came(finder(), "--version") == "shown find 1.2"
+    let few = program(name: "f", version: "", about: "Adds.", more: "", rows: [maybe("TO", "where to"), at_least_one("FROM", "what")])
+    assert fault_in(few, parts_of(few)) == place_behind_one_that_may_be_missing("FROM")
+    let plain = program(name: "f", version: "", about: "Adds.", more: "", rows: [at_least_one("FROM", "what")])
+    assert came(plain, "-h") == "shown Adds.\n\nusage: f FROM...\n\n  FROM         what\n\n  -h, --help   show this"
+}
+
+test "a table that contradicts itself" {
+    let wrong_ones: vec[row] = [
+        yes("i", ""), yes("--all N", ""), yes("--all -a", ""), yes("-a  --all", ""), yes("-ab", ""), yes("-a -b", ""), yes("-5", ""), yes("--a", ""), yes("---a", ""), yes("--größe", ""), yes("", ""), yes("--", ""),
+        number("--jobs", "", 1, 2, 1), needed_number("--jobs N", "", 1, 2), value("--out", ""), value("FILE", ""), needed("--out FILE", ""), needed("TWO WORDS", ""), maybe("-o FILE", ""), some_of("--path PATH", ""), at_least_one("", ""),
+    ]
+    for r in wrong_ones {
+        let typed = copy typed_of(r)
+        let p = program(name: "f", version: "", about: "", more: "", rows: [copy r])
+        assert fault_in(p, parts_of(p)) == not_well_written(copy typed)
+    }
+    let wrong_together: vec[array[row, 2]] = [
+        [yes("-a --all", ""), yes("-a", "")], [yes("-a --all", ""), yes("--all", "")], [needed("N", ""), yes("-N", "")], [yes("-h", ""), yes("-a", "")], [yes("--help", ""), yes("-a", "")], [yes("-a", ""), yes("--version", "")],
+    ]
+    let twice = ["-a", "all", "N", "-h", "--help", "--version"]
+    for i in 0..len(twice) { assert fault_of(wrong_together[i]) == there_twice(copy twice[i]) }
+    let behind: vec[array[row, 2]] = [[maybe("A", ""), needed("B", "")], [some_of("A", ""), maybe("B", "")], [at_least_one("A", ""), some_of("B", "")], [number("A", "", 0, 1, 0), at_least_one("B", "")]]
+    for rows in behind { assert fault_of(rows) == place_behind_one_that_may_be_missing("B") }
+    assert fault_of([needed("A", ""), number("-n N", "", 1, 5, 0)]) == outside_of_its_bounds("-n N")
+    assert fault_of([needed("A", ""), needed_number("N", "", 1, 0)]) == outside_of_its_bounds("N")
+    assert fault_of([needed("A", ""), choice("HOW", [], "")]) == choice_of_these([])
+    assert fault_of([needed("A", ""), choice("HOW", ["a", "b", "a"], "")]) == choice_of_these(["a", "b", "a"])
+    assert fault_of([maybe("A", ""), some_of("B", "")]) == sound
+}
+
+fn fault_of(rows: array[row, 2]) -> fault needs { alloc } {
+    let p = program(name: "f", version: "1", about: "", more: "", rows: [copy rows[0], copy rows[1]])
+    fault_in(p, parts_of(p))
+}
