@@ -641,7 +641,7 @@ impl<'a> Emit<'a> {
         if let Some(frame) = frame {
             let step = format!("{name}_test");
             code.insert_str(0, &format!("{};\n", self.declare("unit", "ret")));
-            let head = "int at, depth; bool held;".into();
+            let head = "int at; wave_deep depth; bool held;".into();
             self.step(Step { name: &step, inline: "", before: String::new(), head, fixed: &["held"], top: "int64_t depth = frame->depth;\n".into(), code, ends: ENDS }, frame);
             code = format!("{}held = frame.held;\n", Self::driven(&step, "depth", &[]).replacen("frame.at = 0;", "frame.at = 0; frame.held = false;", 1));
         }
