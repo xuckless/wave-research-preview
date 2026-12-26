@@ -21,6 +21,10 @@ fn at_once(v: slice[i64], how: fn(i64) -> i64 needs { io.term }) -> i64 needs { 
     sum
 }
 
+fn on_all(v: mut slice[i64], how: fnptr(i64) -> i64 needs { suspend, io, alloc }) needs { suspend, await how, par, alloc } {
+    await par for mut x in v { x = await box how(x) }
+}
+
 fn twice(n: i64) -> i64 needs {} { 2 * n }
 fn later(n: i64) -> i64 needs { suspend, io.clock } {
     await clock.sleep(ms(1))
@@ -31,11 +35,14 @@ fn broken(n: i64) -> i64 needs {} { 10 / n }
 fn pure(v: slice[i64]) -> i64 needs {} { at_once(v, twice) }
 fn no_clock(n: i64) -> i64 needs { suspend, alloc } { await told(n, twice) }
 
-pub fn main() needs { suspend, io.clock, io.term, alloc } {
+pub fn main() needs { suspend, par, io.clock, io.term, alloc } {
     assert pure([1, 2, 3]) == 12
     assert await no_clock(5) == 20
     assert await contained(5, twice) == 20
     assert await contained(5, later) == 12
     assert await contained(0, broken) == -1
+    var each = [1, 2, 3]
+    await on_all(mut each, later)
+    assert "{each}" == "[2, 3, 4]"
     term.print("done")
 }

@@ -20,7 +20,7 @@ const IN_ITEMS: &[(&str, Fit)] = &[
 ];
 
 /// What the body of an `await par for` may need besides.
-const IN_WAITING: &[&str] = &["suspend", "io"];
+const IN_WAITING: &[(&str, Fit)] = &[("suspend", Ok(())), ("io", Ok(()))];
 
 /// Library functions that lend pieces of which no two overlap. All others that loops go over give one after the other.
 const PIECES: &[(&str, &str)] = &[("slice", "chunks")];
@@ -54,8 +54,9 @@ impl Cx<'_> {
         self.scopes.pop();
         self.of_c(&body, first);
         let Frame { fails, needs, .. } = self.frames.pop().unwrap();
+        let allowed = [if waits { IN_WAITING } else { &[] }, IN_ITEMS].concat();
         for n in &needs {
-            if let Some(why) = self.unfit(IN_ITEMS, n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n)))) {
+            if let Some(why) = self.unfit(&allowed, n) {
                 let (what, leads) = (quoted(n), if vouched(n) { self.leads(&body.exprs()) } else { String::new() });
                 self.say("E0712", at, format!("the body of this `par for` needs {what}, {why}{leads}"));
             }
