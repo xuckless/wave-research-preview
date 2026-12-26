@@ -448,7 +448,8 @@ static void *wave_get_more(void *p, size_t old, size_t bytes) {
   void *to = wave_get(bytes);
   if (!to) return large ? p : NULL;
   memcpy(to, p, old < bytes ? old : bytes);
-  wave_put_back(p, old);
+  // What was moved has its new size by now.
+  wave_put_back(p, large ? bytes : old);
   return to;
 }
 #endif

@@ -18,12 +18,14 @@ FLAGS = ["-std=gnu11", "-O2", "-g", "-w", "-fno-strict-aliasing"]
 BUILDS = {"plain": [], "address": ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"], "thread": ["-fsanitize=thread"]}
 BUILDS["isolates"] = [*BUILDS["address"], "-DWAVE_ISOLATES", "-DWAVE_THREADS"]
 BUILDS["deadlines"] = [*BUILDS["thread"], "-DWAVE_ISOLATES", "-DWAVE_THREADS"]
+# A sanitizer brings an allocator of its own, whose large blocks always start on a line.
+BUILDS["isolates alone"] = ["-DWAVE_ISOLATES", "-DWAVE_THREADS"]
 CHECKED = [*BUILDS["address"], "-DWAVE_CHECKED"]
 MEMORY = "t: trap: out of memory\n"
 # The rows of alloc.c, what each exits with and what it says.
 ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("gaps", 0, ""), ("returns", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
 ISOLATES = [("isolates", 0, ""), ("deadlines", 0, "")]
-IN = {"isolates": ISOLATES + ROWS, "deadlines": ISOLATES[1:]}
+IN = {"isolates": ISOLATES + ROWS, "deadlines": ISOLATES[1:], "isolates alone": ISOLATES}
 
 # What it is, the text of alloc.h or isolate.h, that with the mistake, and the build that notices it.
 IN_THE_ALLOCATOR = [
@@ -57,7 +59,10 @@ if sys.platform == "darwin":
     ]
 # Only elsewhere does a large block have to start on a cache line.
 else:
-    IN_THE_ALLOCATOR.append(("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"))
+    IN_THE_ALLOCATOR += [
+        ("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"),
+        ("one that is moved to a line is freed with the size it had", "wave_put_back(p, large ? bytes : old);", "wave_put_back(p, old);", "isolates alone"),
+    ]
 # The same for the C of tests/c/lines.wave, where C has memory of its own.
 IN_A_PROGRAM = [
     ("a line that C allocated is kept as a text", "    if (n > 0) string_add(&line, part, n);\n  }\n  free(part);", "    if (n > 0) line = (string){(uint8_t *)part, n, n + 1};\n  }"),
