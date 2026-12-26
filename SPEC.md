@@ -1335,7 +1335,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `lines` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1896,7 +1896,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate` and `zip` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate`, `zip` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1942,6 +1942,7 @@ pub fn main() needs { alloc, io.term } {
 | `json` | `parse` and `written` for a value of any shape, `at`, `text_at`, `i64_at` and others for what stands at a place such as `ops[2].text`, `member_called` for a name that is data; a `reader` and a `writer` for one piece at a time, see JSON below | Grows with the length. A reader keeps the piece it is at, and one level for each list and object around it |
 | `deflate` | Packs and unpacks by DEFLATE, `bare` or inside of `zlib` or `gzip`: `pack` and `unpack` for all of it at once, a `packer` and an `unpacker` for one part at a time, see DEFLATE below | Grows with the length, whatever the data. An unpacker keeps up to 128 KB of what came out, and the part it was given. A packer takes about 1 MB |
 | `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
+| `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
 
@@ -1991,6 +1992,34 @@ fn main() needs { alloc, io.term } {
 - **Writing.** `new_writer`, `add` with a name, the data, `stored` or `packed` and a time, `add_folder`, `finish`, and `take` as for a writer of JSON. The same entries give the same bytes, since the time is given: `zip.EARLIEST` where none matters.
 - Archives and entries over 4 GB are read and written. Encrypted ones, several parts, and other ways of packing are refused by name.
 
+**Lines.** A `lines.reader` takes parts from anywhere, cut anywhere, and gives the same lines.
+
+```lang
+import fs
+import lines
+
+fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var r = lines.new_reader(1 << 16)
+    var most = 0
+    while true {
+        match try lines.next(mut r) {
+            more => lines.give(mut r, try await fs.read(mut f, 65536)),
+            line => { most = max(most, len(try lines.text(r))) },
+            over => break,
+        }
+    }
+    most
+}
+```
+
+- **The longest line** has no default. One byte more, without the end, and `next` fails with `too_long` and the number of the line, and again whenever it is asked.
+- **An end** is a line feed, with a carriage return in front of it or not, as for `lines(s)`. The last line needs none. `raw_with_end` tells which it was.
+- **What is no UTF-8** is neither mended nor passed on in silence: `text` fails with `not_text` and the number of the line, and the next line can still be read. `raw` lends the bytes as they came, and `utf8.repaired(lines.raw(r))` is what mends them.
+- An empty part says that nothing more comes, which is what `fs.read` and `net.read` give at the end.
+- **Head and body.** `rest` lends what was given and not read as lines yet, and `skip` passes over a part of it. `examples/http.wave` reads the body of a request like that.
+
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
 | Go | Here already | To be written, or why not |
@@ -2001,6 +2030,7 @@ fn main() needs { alloc, io.term } {
 | `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |
+| `bufio` | `lines`. `net.read` and `fs.read` give parts of any size, so nothing else needs a buffer around it | |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }`, `numbers`, `text.quoted` | A number for a smaller type is `parse_i64` and a comparison. Exponents such as `1.5e+07` are left out until somebody needs them |
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
 | `hash/crc32`, `hash/adler32`, `crypto/sha256`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |

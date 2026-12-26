@@ -5,6 +5,7 @@
 import channel
 import clock
 import isolate
+import lines
 import net
 import term
 
@@ -230,45 +231,34 @@ fn read_framing(minor: i64, headers: slice[header]) -> framing fails refusal nee
 
 // ---- Reading from a connection
 
-// What came and was not used yet begins at `at`.
-type inbox = struct { data: vec[u8], at: i64 }
-    invariant at >= 0 and at <= len(data)
-
-fn waiting(b: inbox) -> i64 needs {} { len(b.data) - b.at }
-
 // Waits for more. False when the client sends nothing any more.
-fn more(c: mut net.conn, b: mut inbox) -> bool fails net_err needs { suspend, alloc } {
+fn more(c: mut net.conn, r: mut lines.reader) -> bool fails net_err needs { suspend, alloc } {
     let new = try await net.read(mut c, 16384)
-    append(mut b.data, new)
+    lines.give(mut r, new)
     len(new) > 0
 }
 
 // The next line, without its end. `why` is what is wrong with one that is too long.
-fn read_line(c: mut net.conn, b: mut inbox, why: status) -> string fails net_err | refusal needs { suspend, alloc } {
-    var i = b.at
+fn read_line(c: mut net.conn, r: mut lines.reader, why: status) -> string fails net_err | refusal needs { suspend, alloc } {
     while true {
-        while i < len(b.data) {
-            if b.data[i] == '\n' {
-                let line = try line_of(b.data[b.at..i])
-                b.at = i + 1
-                return move line
-            }
-            i += 1
-            if i - b.at > longest_line { fail rejected(why) }
+        match catch lines.next(mut r) {
+            ok(more) => { _ = try await more(mut c, mut r) },
+            ok(line) => { return try line_of(lines.raw_with_end(r)) },
+            ok(over) => { fail rejected(bad_request) },
+            err(_) => { fail rejected(why) },
         }
-        if not try await more(mut c, mut b) { fail rejected(bad_request) }
     }
 }
 
-// The text in front of a line feed, which has to end in a carriage return and may hold no other one.
+// The text in front of a line end, which has to be a carriage return and a line feed, with no other one in the text.
 fn line_of(data: slice[u8]) -> string fails refusal needs { alloc }
-    example (catch line_of(bytes("a\tb\r"))) == ok("a\tb")
-    example (catch line_of(bytes("a"))) == err(rejected(bad_request))
-    example (catch line_of(bytes("a\rb\r"))) == err(rejected(bad_request))
-    example (catch line_of(bytes(""))) == err(rejected(bad_request))
+    example (catch line_of(bytes("a\tb\r\n"))) == ok("a\tb")
+    example (catch line_of(bytes("a\n"))) == err(rejected(bad_request))
+    example (catch line_of(bytes("a\rb\r\n"))) == err(rejected(bad_request))
+    example (catch line_of(bytes("a\r"))) == err(rejected(bad_request))
 {
-    let end = len(data) - 1
-    if end < 0 or data[end] != '\r' { fail rejected(bad_request) }
+    let end = len(data) - 2
+    if end < 0 or data[end..len(data)] != bytes("\r\n") { fail rejected(bad_request) }
     for x in data[0..end] { if x < ' ' and x != '\t' or x == 0x7f { fail rejected(bad_request) } }
     match string.from_bytes(data[0..end]) {
         some(line) => line,
@@ -276,11 +266,11 @@ fn line_of(data: slice[u8]) -> string fails refusal needs { alloc }
     }
 }
 
-fn read_headers(c: mut net.conn, b: mut inbox) -> vec[header] fails net_err | refusal needs { suspend, alloc } {
+fn read_headers(c: mut net.conn, r: mut lines.reader) -> vec[header] fails net_err | refusal needs { suspend, alloc } {
     var headers: vec[header] = []
     var size = 0
     while true {
-        let line = try await read_line(mut c, mut b, head_too_large)
+        let line = try await read_line(mut c, mut r, head_too_large)
         if len(line) == 0 { return headers }
         size += len(line)
         if size > longest_head or len(headers) == most_headers { fail rejected(head_too_large) }
@@ -289,22 +279,20 @@ fn read_headers(c: mut net.conn, b: mut inbox) -> vec[header] fails net_err | re
 }
 
 // The next request, or nothing when the client has no more.
-fn read_request(c: mut net.conn, b: mut inbox) -> option[request] fails net_err | refusal needs { suspend, alloc } {
-    if waiting(b) == 0 and not try await more(mut c, mut b) { return none }
-    var line = try await read_line(mut c, mut b, line_too_long)
+fn read_request(c: mut net.conn, r: mut lines.reader) -> option[request] fails net_err | refusal needs { suspend, alloc } {
+    if len(lines.rest(r)) == 0 and not try await more(mut c, mut r) { return none }
+    var line = try await read_line(mut c, mut r, line_too_long)
     // Some clients end a body with one line end too many.
-    if len(line) == 0 { line = try await read_line(mut c, mut b, line_too_long) }
+    if len(line) == 0 { line = try await read_line(mut c, mut r, line_too_long) }
     let start(method, path, minor) = try read_start(line)
-    let headers = try await read_headers(mut c, mut b)
+    let headers = try await read_headers(mut c, mut r)
     let f = try read_framing(minor, headers)
-    if f.waits and waiting(b) < f.length { try await net.write(mut c, bytes("HTTP/1.1 100 Continue\r\n\r\n")) }
-    while waiting(b) < f.length {
-        if not try await more(mut c, mut b) { fail rejected(bad_request) }
+    if f.waits and len(lines.rest(r)) < f.length { try await net.write(mut c, bytes("HTTP/1.1 100 Continue\r\n\r\n")) }
+    while len(lines.rest(r)) < f.length {
+        if not try await more(mut c, mut r) { fail rejected(bad_request) }
     }
-    let end = b.at + f.length
-    let body = copy b.data[b.at..end]
-    b.data = copy b.data[end..len(b.data)]
-    b.at = 0
+    let body = copy lines.rest(r)[0..f.length]
+    lines.skip(mut r, f.length)
     some(request(method: move method, path: move path, headers: move headers, body: move body, stays: f.stays))
 }
 
@@ -341,7 +329,7 @@ fn answered(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8]
 
 // Answers one request after the other, until one of the two has enough.
 fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, par, io.clock, alloc } {
-    var b = inbox(data: [], at: 0)
+    var b = lines.new_reader(longest_line - 1)
     while true {
         let got = catch await nursery n within ms(patience) { try await read_request(mut c, mut b) }
         let why = match got {
@@ -356,7 +344,7 @@ fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, par, io.
             err(rejected(s)) => s,
             err(timed_out) => {
                 // Between two requests nobody waits for an answer.
-                if waiting(b) == 0 { return }
+                if len(lines.rest(b)) == 0 { return }
                 too_slow
             },
             err(e) => { return },

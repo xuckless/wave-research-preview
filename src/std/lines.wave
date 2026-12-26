@@ -1,0 +1,173 @@
+// Lines out of what comes in parts, from a file, a connection or another program, wherever it is cut:
+//
+//     var r = lines.new_reader(1 << 16)
+//     while true {
+//         match try lines.next(mut r) {
+//             more => lines.give(mut r, try await fs.read(mut f, 65536)),
+//             line => use(try lines.text(r)),
+//             over => break,
+//         }
+//     }
+//
+// A text that is there as a whole has `for line in lines(s)`, which cuts it in the same way.
+import bytes
+
+// What `next` found: that it needs another part, a line, or the end.
+pub type step = copy enum { more, line, over } derives eq, show
+
+// Each says which line it is, counted from 1.
+pub type lines_err = enum { too_long(i64), not_text(i64) } derives eq, show
+
+pub type reader = struct {
+    most: i64,
+    // What was given and is still needed, and whether no more will come.
+    src: vec[u8],
+    ended: bool,
+    // The line that was found last, without its end, and where the next one begins.
+    start: i64,
+    end: i64,
+    at: i64,
+    // How far the next one was looked through, so that no byte is looked at for every part anew.
+    seen: i64,
+    count: i64,
+}
+    invariant start >= 0 and start <= end and end <= at and at <= seen and seen <= len(src)
+
+// `most` is how many bytes a line may have without its end. The reader keeps no more than about twice that, and the last part.
+pub fn new_reader(most: i64) -> reader needs { alloc }
+    requires most >= 0
+{
+    reader(most: most, src: [], ended: false, start: 0, end: 0, at: 0, seen: 0, count: 0)
+}
+
+// Hands over the next part, which is copied. An empty one says that nothing more comes, so what a file or a connection gives
+// at its end can be handed over as it is.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r.src, r.ended, r.start, r.end, r.at, r.seen
+{
+    if len(part) == 0 { r.ended = true }
+    if r.ended { return }
+    let left = len(r.src) - r.at
+    // Only what is less than what was used is moved, so many small parts of a long line cost no more than a few large ones.
+    if left <= r.at {
+        let rest = copy r.src[r.at..len(r.src)]
+        clear(mut r.src)
+        append(mut r.src, rest)
+        r.seen -= r.at
+        r.at = 0
+    }
+    r.start = r.at
+    r.end = r.at
+    append(mut r.src, part)
+}
+
+// Goes on to the next line. It ends at a line feed, and a carriage return in front of that belongs to the end. The last line
+// needs no end, and none is counted behind the last end. After a line that is too long it fails in the same way again.
+pub fn next(r: mut reader) -> step fails lines_err needs {}
+    changes r.start, r.end, r.at, r.seen, r.count
+{
+    r.start = r.at
+    r.end = r.at
+    let whole = len(r.src)
+    let feed = bytes.find_byte(r.src[r.seen..whole], '\n')
+    var end = match feed { some(n) => r.seen + n, none => whole }
+    r.seen = end
+    if end > r.at and (is_some(feed) or not r.ended) and r.src[end - 1] == '\r' { end -= 1 }
+    if end - r.at > r.most { fail too_long(r.count + 1) }
+    if not is_some(feed) {
+        if not r.ended { return more }
+        if end == r.at { return over }
+    }
+    r.end = end
+    r.at = min(r.seen + 1, whole)
+    r.seen = r.at
+    r.count += 1
+    line
+}
+
+// The line that `next` found, without its end, as the bytes that came. Only until the reader is asked for more or given more.
+pub fn raw(r: reader) -> slice[u8] from r needs {} {
+    r.src[r.start..r.end]
+}
+
+// The same with its end, which tells `\n`, `\r\n` and none from each other.
+pub fn raw_with_end(r: reader) -> slice[u8] from r needs {} {
+    r.src[r.start..r.at]
+}
+
+// The same as `raw`, as text. What is no UTF-8 is refused here and not mended, and the reader can go on behind it. Who would
+// rather have it mended writes `utf8.repaired(lines.raw(r))`.
+pub fn text(r: reader) -> string fails lines_err needs { alloc } {
+    match string.from_bytes(copy raw(r)) { some(s) => s, none => { fail not_text(r.count) } }
+}
+
+// Which line it is, counted from 1.
+pub fn number(r: reader) -> i64 needs {} {
+    r.count
+}
+
+// What was given and belongs to no line yet, for what is not made of lines, such as the body behind the head of a message.
+pub fn rest(r: reader) -> slice[u8] from r needs {} {
+    r.src[r.at..len(r.src)]
+}
+
+// Goes on behind the first `n` bytes of `rest`.
+pub fn skip(r: mut reader, n: i64) needs {}
+    requires n >= 0 and n <= len(rest(r))
+    changes r.start, r.end, r.at, r.seen
+{
+    r.at += n
+    r.start = r.at
+    r.end = r.at
+    r.seen = r.at
+}
+
+fn cut(data: str, part: i64, most: i64) -> string needs { alloc } {
+    var out = ""
+    var r = new_reader(most)
+    var at = 0
+    while true {
+        match catch next(mut r) {
+            ok(more) => {
+                let end = min(at + part, len(data))
+                give(mut r, bytes(data)[at..end])
+                at = end
+            },
+            ok(line) => append(mut out, "{number(r)}<{text(r) catch _ { "?" }}>"),
+            ok(over) => { return out },
+            err(e) => {
+                assert (catch next(mut r)) == err(copy e)
+                append(mut out, "{e}")
+                return out
+            },
+        }
+    }
+}
+
+test "the same lines wherever it is cut" {
+    let data = "ab\r\n\nc\rd\n\r\r\n\u{0}é\nlast\r"
+    var whole = ""
+    var i = 0
+    for l in lines(data) {
+        i += 1
+        append(mut whole, "{i}<{l}>")
+    }
+    for part in 1..30 {
+        assert cut(data, part, 5) == whole
+        assert cut(data, part, 4) == "1<ab>2<>3<c\rd>4<\r>5<\u{0}é>too_long(6)"
+        assert cut("abc\r\nabcd\r\n", part, 3) == "1<abc>too_long(2)" and cut("abc\r", part, 3) == "too_long(1)"
+        assert cut("", part, 0) == "" and cut("\n\r\n", part, 0) == "1<>2<>"
+    }
+}
+
+test "what is no text, ends that differ, and bytes in between" {
+    var r = new_reader(9)
+    give(mut r, [0xff, '\n', 'a', '\r', '\n', 0, 10, 0, 'b'])
+    assert (catch next(mut r)) == ok(line) and raw(r) == [0xff] and (catch text(r)) == err(not_text(1))
+    assert (catch next(mut r)) == ok(line) and (catch text(r)) == ok("a") and raw_with_end(r) == bytes("a\r\n")
+    assert rest(r) == [0, 10, 0, 'b']
+    skip(mut r, 3)
+    assert (catch next(mut r)) == ok(more)
+    give(mut r, [])
+    assert (catch next(mut r)) == ok(line) and raw_with_end(r) == bytes("b") and number(r) == 3 and (catch next(mut r)) == ok(over)
+}
