@@ -203,17 +203,17 @@ class Server:
             self.lines.append(None)
             self.more.notify()
 
-    def line(self):
+    def line(self, said=()):
         with self.more:
             if not self.more.wait_for(lambda: self.lines, PATIENCE):
-                raise AssertionError("it says nothing")
+                raise AssertionError(f"it says nothing after {list(said)}")
             return self.lines.pop(0)
 
     def until(self, last):
         said = []
-        while (line := self.line()) != last:
+        while (line := self.line(said)) != last:
             if line is None:
-                raise AssertionError(f"it ended: {self.why()}")
+                raise AssertionError(f"it ended after {said}: {self.why()}")
             said.append(line)
         return said
 
@@ -472,8 +472,9 @@ MISTAKES = [
     ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", COLD, ["parts"]),
     *([
         ("a file that was opened at once stays open when it is called off", "    file_close(&f->file);\n", "    string_drop(&f->file.next);\n", COLD, ["parts"]),
-        ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){f->file.fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["parts"]),
     ] if sys.platform == "linux" else []),
+    ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["parts"]),
+    ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC | (pace == AT_ONCE ? O_NONBLOCK : 0), pace)", COLD, ["parts"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),
