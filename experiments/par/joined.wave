@@ -1,0 +1,38 @@
+// From how much on several threads pay for `parallel.joined`: joined.py runs it.
+//   joined WAY KIB SIZE ROUNDS        the median of the rounds in nanoseconds; SIZE is how many KiB each list has
+import clock
+import parallel
+import term
+
+fn lists(count: i64, len_each: i64) -> vec[vec[i64]] needs { alloc } {
+    var out: vec[vec[i64]] = []
+    for i in 0..count {
+        var v: vec[i64] = []
+        for j in 0..len_each { push(mut v, i + j) }
+        push(mut out, move v)
+    }
+    out
+}
+
+fn one_by_one(each: move vec[vec[i64]]) -> vec[i64] needs { alloc } {
+    var out: vec[i64] = []
+    for v in move each { append_moved(mut out, move v) }
+    out
+}
+
+fn number(s: str) -> i64 needs {} { unwrap_or(parse_i64(s), 1) }
+
+pub fn main(args: vec[string]) needs { alloc, par, io.clock, io.term } {
+    let count = max(1, number(args[2]) / number(args[3]))
+    var took: vec[i64] = []
+    var came = 0
+    for _ in 0..number(args[4]) {
+        let each = lists(count, number(args[3]) * 128)
+        let from = clock.now()
+        let all_of = if args[1] == "one" { one_by_one(move each) } else { parallel.joined(move each) }
+        push(mut took, clock.now() - from)
+        came += all_of[len(all_of) - 1]
+    }
+    sort(mut took)
+    term.print("{took[len(took) / 2]} {came}")
+}
