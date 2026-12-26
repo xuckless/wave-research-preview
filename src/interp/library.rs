@@ -216,7 +216,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).push(x);
             Value::Unit
         }
-        ("vec", "append") => {
+        ("vec", "append" | "append_moved") => {
             let Value::List(more) = own(cx, 1) else { unreachable!("a list was asked for") };
             cx.whole_list(&place(0)).extend(more);
             Value::Unit

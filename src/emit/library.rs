@@ -84,6 +84,8 @@ const ROWS: &[Row] = &[
     ("vec", "push", Any, "$V_put($0, $1, $sure)"),
     // What the new ones own is copied where they lie by then.
     ("vec", "append", Any, "int64_t $t = $0->len; wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); for (; $t < $0->len; $t++) $0->data[$t] = $copy(&$0->data[$t]); (void)$r;"),
+    // A list that never had room takes that of the other.
+    ("vec", "append_moved", Any, "if ($0->cap) { wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); if ($1.cap) wave_free(ROOM($1)); } else *$0 = $1; (void)$r;"),
     ("vec", "pop", Any, "$V_pop($0, $at)"),
     ("vec", "insert_at", Any, "$V_insert_at($0, $1, $2, $at)"),
     ("vec", "remove_at", Any, "$V_remove_at($0, $1, $at)"),
