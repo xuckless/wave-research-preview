@@ -949,6 +949,11 @@ impl<'a> Interp<'a> {
         self.tasks.time()
     }
 
+    /// The date, in nanoseconds since 1970.
+    pub(super) fn wall(&self) -> i128 {
+        if self.tasks.is_real() { since_1970(std::time::SystemTime::now()) } else { self.began + self.now() }
+    }
+
     pub(super) fn signal(&mut self) -> Value {
         self.tasks.signals.push(Signal::default());
         Value::Signal(self.tasks.signals.len() - 1)
@@ -1100,6 +1105,10 @@ fn work(baton: Baton) {
 fn draw(seed: &mut u64, count: usize) -> usize {
     *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
     ((*seed >> 33) % count as u64) as usize
+}
+
+pub(super) fn since_1970(t: std::time::SystemTime) -> i128 {
+    t.duration_since(std::time::UNIX_EPOCH).map_or_else(|e| -(e.duration().as_nanos() as i128), |d| d.as_nanos() as i128)
 }
 
 fn nanoseconds(d: &Value) -> i128 {

@@ -1638,6 +1638,35 @@ static void wave_dbg(string shown, wave_at at) {
   fprintf(stderr, "%u:%u: %.*s\n", WAVE_LINE(at), WAVE_COL(at), (int)shown.len, (const char *)shown.data);
 }
 
+// ---- the date
+
+/// `clock.moment`. `nanos` counts forwards, also before 1970.
+typedef struct { int64_t seconds, nanos; } wave_date;
+/// Where simulated time is, for a program that has one: where a test has no tasks, it stands still.
+#ifdef WAVE_TESTS
+static uint64_t wave_stands;
+static const uint64_t *wave_simulated = &wave_stands;
+#else
+static const uint64_t *wave_simulated;
+#endif
+/// What it was then. A test may say so, and the date goes on from there.
+static struct { wave_date is; uint64_t at; } wave_pretended;
+static wave_date wave_wall(void) {
+  if (wave_simulated) {
+    uint64_t nanos = *wave_simulated - wave_pretended.at + (uint64_t)wave_pretended.is.nanos;
+    return (wave_date){wave_pretended.is.seconds + (int64_t)(nanos / 1000000000), (int64_t)(nanos % 1000000000)};
+  }
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (wave_date){t.tv_sec, t.tv_nsec};
+}
+#ifdef WAVE_TESTS
+static void wave_wall_pretend(wave_date m, wave_at at) {
+  if (m.nanos < 0 || m.nanos >= 1000000000 || m.seconds < -(INT64_C(1) << 62) || m.seconds > INT64_C(1) << 62) wave_trap(at, "no clock shows this: `nanos` is from 0 to 999999999, and `seconds` within 2^62 of 1970");
+  wave_pretended.is = m, wave_pretended.at = *wave_simulated;
+}
+#endif
+
 // ---- files
 
 // `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
@@ -2063,12 +2092,12 @@ static int file_nowhere(const string *name) {
   struct stat own;
   return lstat((const char *)name->data, &own) ? errno : S_ISDIR(own.st_mode) ? EISDIR : ENOTDIR;
 }
+static _Atomic uint32_t wave_beside;
 /// Opens a new file in the folder of `name`, under a name that nobody else has.
 static int file_beside(str name, string *out) {
-  static _Atomic uint32_t made;
   for (;;) {
     char own[64];
-    snprintf(own, sizeof own, ".wave-%lld-%u", (long long)getpid(), atomic_fetch_add(&made, 1));
+    snprintf(own, sizeof own, ".wave-%lld-%u", (long long)getpid(), atomic_fetch_add(&wave_beside, 1));
     *out = string_copy((str){name.data, name.len - path_last(name).len});
     string_c(out, own);
     int fd = file_at(AT_FDCWD, out->data, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, MAY_WAIT);

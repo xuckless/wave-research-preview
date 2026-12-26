@@ -251,6 +251,8 @@ pub struct Interp<'a> {
     secrets: Option<rand::Numbers>,
     /// The variables of the environment that a `test` has made up.
     variables: HashMap<String, String>,
+    /// The date where simulated time began, in nanoseconds since 1970.
+    began: i128,
     /// The programs that it has.
     roles: Vec<proc::Role>,
     tasks: Tasks<'a>,
@@ -284,7 +286,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), began: 0, roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
     }
 
     /// One that the checker saw.

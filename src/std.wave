@@ -23,6 +23,8 @@ type proc.piece = enum { out(vec[u8]), error(vec[u8]) } derives eq, show
 type proc.finished = struct { pub ending: proc.ending, pub out: vec[u8], pub error: vec[u8] } derives eq, show
 type proc_err = enum { not_found, denied, no_directory, bad_text, exhausted, too_much, io_failed(i64) } derives eq, show
 type proc.child = linear struct { }
+// Since 1970 began in UTC. `nanos` is from 0 to 999999999 and counts forwards, also where `seconds` is negative.
+type clock.moment = copy struct { pub seconds: i64, pub nanos: i64 } derives eq, order, show
 type fs.entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type fs.dir_entry = struct { pub name: string, pub kind: fs.entry_kind } derives eq, show
 type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.receiver[t] }
@@ -277,6 +279,11 @@ interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
     // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.
     fn now() -> i64 needs { io.clock }
+    // The date: how long after the beginning of 1970 in UTC. It is what the computer believes, so it may jump, also back.
+    // `now` is for how long something takes, and this for when it was.
+    fn wall() -> clock.moment needs { io.clock }
+    // Only the block of a `test` calls it. A test begins at 0, and the date goes on with its simulated time.
+    fn pretend(m: clock.moment) needs { io.clock }
 }
 // Each does the same to all sixteen lanes, on every chip. Where lanes are compared, 255 says yes and 0 no.
 interface simd {

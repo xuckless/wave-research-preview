@@ -1,0 +1,33 @@
+// The date. A `test` begins at 0 and may say another one, and `main` asks the computer.
+import clock
+import term
+
+fn soon() -> clock.moment needs { suspend, io.clock } {
+    await clock.sleep(ms(1500))
+    clock.wall()
+}
+
+test "a test begins in 1970, and its date goes on with its time" {
+    assert clock.wall() == clock.moment(seconds: 0, nanos: 0)
+    assert await soon() == clock.moment(seconds: 1, nanos: 500000000)
+}
+
+test "a test says what date it is" {
+    await clock.sleep(sec(5))
+    let before = clock.now()
+    clock.pretend(clock.moment(seconds: 1766700000, nanos: 600000000))
+    assert clock.wall() == clock.moment(seconds: 1766700000, nanos: 600000000) and clock.now() == before
+    assert await soon() == clock.moment(seconds: 1766700002, nanos: 100000000)
+    // Back, and before 1970, where `nanos` still counts forwards.
+    clock.pretend(clock.moment(seconds: -2, nanos: 900000000))
+    assert await soon() == clock.moment(seconds: 0, nanos: 400000000)
+    assert clock.moment(seconds: -2, nanos: 900000000) < clock.moment(seconds: -1, nanos: 0)
+}
+
+pub fn main() needs { suspend, io.clock, io.term, alloc } {
+    let first = clock.wall()
+    await clock.sleep(ms(20))
+    let second = clock.wall()
+    // Simulated time began in 1970, and a computer that runs this is past 2025.
+    if first.seconds == 0 { term.print("{first} {second}") } else { term.print("{first.seconds > 1735689600 and first < second and first.nanos < 1000000000}") }
+}

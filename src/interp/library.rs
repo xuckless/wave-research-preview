@@ -24,6 +24,13 @@ fn fs_error(e: &std::io::Error) -> Value {
     Value::Variant("fs_err".into(), i, parts)
 }
 
+const SECOND: i128 = 1_000_000_000;
+
+/// So many nanoseconds after the beginning of 1970.
+fn moment(nanos: i128) -> Value {
+    Value::Struct("clock.moment".into(), vec![whole(nanos.div_euclid(SECOND)), whole(nanos.rem_euclid(SECOND))])
+}
+
 pub(super) fn whole(n: i128) -> Value {
     Value::Int(n, int_kind("i64"))
 }
@@ -279,6 +286,16 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             Value::Unit
         }
         ("clock", "now") => whole(cx.now()),
+        ("clock", "wall") => moment(cx.wall()),
+        ("clock", "pretend") => {
+            let Value::Struct(_, parts) = own(cx, 0) else { unreachable!("a moment was asked for") };
+            let (seconds, nanos) = (index_of(&parts[0]), index_of(&parts[1]));
+            if !(0..SECOND).contains(&nanos) || seconds.unsigned_abs() > 1 << 62 {
+                return cx.trap(at, "no clock shows this: `nanos` is from 0 to 999999999, and `seconds` within 2^62 of 1970".into());
+            }
+            cx.began = seconds * SECOND + nanos - cx.now();
+            Value::Unit
+        }
         ("atomic", "new") => {
             cx.atomics.push(own(cx, 0));
             Value::Atomic(cx.atomics.len() - 1)
