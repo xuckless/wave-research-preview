@@ -1345,7 +1345,7 @@ impl Cx<'_> {
             (Ty::Never, _) | (_, Ty::Never) => true,
             _ if agree(got, want) => true,
             (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read || w.mode == Mode::Move),
-            (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if a[0] == args[0]),
+            (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if agree(&a[0], &args[0])),
             (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && (w == "str" || w == "cstr") => true,
             (_, Ty::Named(w, args)) if w == "map.view" => *got == args[0],
             (_, Ty::Named(w, args)) if w == "one_of" => args.contains(got),
