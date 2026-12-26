@@ -33,7 +33,7 @@ MISTAKES = [
     ("it tells what is not its own", re.escape("bool tells = walk.inside != NOWHERE && walk.inside != UNKNOWN;"), "bool tells = true;", "host"),
     ("the exports are not known", re.escape("if (WAVE_WITHIN(at, wave_own_code))"), "if (false)", "in wave"),
     ("two libraries share their marks", r'#define WAVE_WHOSE "_\w+"', '#define WAVE_WHOSE "_together"', "other"),
-    ("it listens twice", re.escape("wave_once(&once, wave_listen);"), "(void)once, wave_listen();", "host"),
+    ("it listens twice", re.escape("wave_once(&once, wave_listen);"), "(void)once, wave_listen();", "given"),
     ("whoever listened before hears nothing", re.escape("if (heard) return wave_pass_on(before, which, info, context);"), "", "recovers"),
     ("it is told only once", re.escape("if (heard) atomic_store(&wave_dying.by, 0);"), "", "recovers"),
     ("the signal of a handler does not wait", re.escape("sigaddset(&to.sa_mask, which);"), "", "recovers"),
