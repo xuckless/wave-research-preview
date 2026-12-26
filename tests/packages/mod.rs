@@ -95,23 +95,23 @@ fn findings_of_packages_say_what_to_do() {
     report(wrong.collect());
 }
 
-/// Interpreted and compiled, and with C where the program calls some.
+/// Interpreted and compiled, whole and in pieces, and with C where the program calls some.
 #[test]
 fn packages_run_and_are_built() {
     const ROWS: &[(&str, &str)] = &[
         ("cases/tool_and_front", "42\n"), ("cases/ceiling_covers", "hello\n"), ("cases/two_majors", "101 320 1000\n"),
         ("built/c_of_two", "3 5\n"), ("built/c_of_system", "1.0 3.0\n"), ("built/c_twice", ""), ("built/c_same_name", ""),
     ];
-    all_of(ROWS, |(case, prints)| {
+    all_of(&ROWS.iter().flat_map(|r| [(r, &["--sanitize"][..]), (r, &["--sanitize", "--pieces"])]).collect::<Vec<_>>(), |((case, prints), how)| {
         let folder = package(&here(case));
-        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("package-{}", case.replace('/', "-")));
-        let (want, built) = (code(&folder.join("wave.toml")), wave_in(&folder, &["build", "--sanitize", "-o", out.to_str().unwrap()]));
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("package-{}-{}", case.replace('/', "-"), how.len()));
+        let (want, built) = (code(&folder.join("wave.toml")), wave_in(&folder, &[&["build", "-o", out.to_str().unwrap()], *how].concat()));
         if !right(&want, &built) {
             return Some(format!("{case}: wanted {want}, got: {}", built.1));
         }
         let interpreted = (!case.starts_with("built")).then(|| wave_in(&folder, &["run"]));
         let compiled = (want == "nothing").then(|| output(&mut Command::new(&out)));
-        [interpreted, compiled].into_iter().flatten().find(|(ok, text)| !ok || text != prints).map(|(_, text)| format!("{case}: {text}"))
+        [interpreted, compiled].into_iter().flatten().find(|(ok, text)| !ok || text != *prints).map(|(_, text)| format!("{case}: {text}"))
     });
 }
 
