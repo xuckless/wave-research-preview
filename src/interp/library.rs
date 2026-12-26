@@ -230,7 +230,9 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             n => return cx.trap(at, format!("a `{module}` cannot hold {n} values")),
         },
         ("buf", "from_vec") => {
-            let Value::List(vs) = last!() else { unreachable!("a list was asked for") };
+            let Value::List(mut vs) = last!() else { unreachable!("a list was asked for") };
+            // The room that it had beyond its elements goes back.
+            vs.shrink_to_fit();
             let all = vs.len();
             Value::Buf(vs, all)
         }
