@@ -2791,7 +2791,16 @@ impl Cx<'_> {
                     way.into()
                 } else if matches!(&ty, Ty::Named(d, of) if d == "dyn" && of[0].is(&b)) {
                     format!("a call through a `dyn` takes its frame from the heap, so each method of `{b}` that may pause has to say `alloc`")
-                } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
+                } else {
+                    // Only what has an interface can be written by hand, and that beside the type.
+                    let by_hand = self.w.interfaces.contains_key(&b);
+                    match &ty {
+                        Ty::Param(p) => format!("ask for it where `{p}` is declared: `[{p}: {b}]`"),
+                        Ty::Named(n, _) if DERIVES.contains(&b.as_str()) && self.types.contains_key(n) => format!("add `derives {b}` to `{n}`{}", if by_hand { format!(" or an `impl {b} for {ty}`") } else { String::new() }),
+                        _ if DERIVES.contains(&b.as_str()) => format!("nothing gives `{ty}` that; use a part of it that has `{b}`"),
+                        _ => format!("add an `impl {b} for {ty}`"),
+                    }
+                };
                 self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(hint);
             }
             let class = self.w.class_in(&ty, &self.generics);

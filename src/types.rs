@@ -164,7 +164,7 @@ pub fn has(effect: &str) -> Option<Has> {
 }
 
 const LATER_MODULES: &[&str] = &["board"];
-const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
+pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
 const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
