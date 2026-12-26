@@ -369,6 +369,10 @@ impl<'a> Emit<'a> {
         let name = known("bridge", &key);
         let value = if s.waits { format!("&code${name}") } else { name.clone() };
         self.instances.insert(key, value.clone());
+        if to.pointer {
+            let c = self.c(&Ty::Fn(Arc::new(to.clone())));
+            self.pointed.push((c, name.clone()));
+        }
         let types: Vec<String> = s.params.clone().iter().flat_map(|(mode, ty)| self.param_types(*mode, ty)).collect();
         let list: String = types.iter().enumerate().map(|(i, t)| format!(", {t} p{i}")).collect();
         let args: String = (0..types.len()).map(|i| format!(", p{i}")).collect();
@@ -1104,7 +1108,10 @@ impl<'a> Emit<'a> {
         let (name, sig) = (self.part_name("closure"), Signature::of_type(f));
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
+        let looks = self.in_isolates(&name);
+        let around = std::mem::replace(&mut self.writer.looks, looks);
         let (list, code, Body { captures: used, frame, .. }) = self.within(&sig, captures, params, body, false, |_| {});
+        self.writer.looks = around;
         if let Some(frame) = frame {
             return self.waiting_closure(&name, &sig, &ret, code, used, frame, want);
         }

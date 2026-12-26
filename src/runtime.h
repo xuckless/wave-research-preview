@@ -123,16 +123,20 @@ static void wave_last_words(void) {
 /// The one that this thread works in. A trap in there ends that work alone. See alloc.h and isolate.h.
 typedef struct wave_isolate wave_isolate;
 static WAVE_OWN wave_isolate *wave_in;
-/// Zero, or a moment that has passed when some isolate should have ended before it. Each round of a loop looks here, or each
-/// block of them. A function that may recurse compares its depth with `wave_most_calls`, which is zero in that case, since a
-/// second branch there costs a quarter of a small function. See isolate.h.
+/// A moment that has passed when some isolate should have ended before it, or zero.
 static _Atomic int64_t wave_passed;
+/// Whether anybody is to look at that. Each round of a loop asks this, or each block of them. A function that may recurse
+/// compares its depth with `wave_most_calls`, which is zero in that case, since a second branch there costs a quarter of a
+/// small function. All threads pay for the answer, so it is not yes all the time that somebody is late. See isolate.h.
+static _Atomic bool wave_tries;
 static _Atomic int wave_most_calls = MAX_CALLS;
 #define WAVE_MOST_CALLS atomic_load_explicit(&wave_most_calls, memory_order_relaxed)
 /// Called where it almost never is, so it saves the registers and not the loop.
 #define WAVE_SELDOM __attribute__((cold, noinline, preserve_most))
 WAVE_SELDOM static void wave_late(wave_at at);
-#define WAVE_LOOK(at) if (UNLIKELY(atomic_load_explicit(&wave_passed, memory_order_relaxed))) wave_late(at)
+#define WAVE_LOOK(at) if (UNLIKELY(atomic_load_explicit(&wave_tries, memory_order_relaxed))) wave_late(at)
+/// Behind what may take long, so that work which does nothing else is not missed by all the tries.
+#define WAVE_LOOK_BEHIND(at) if (UNLIKELY(atomic_load_explicit(&wave_passed, memory_order_relaxed))) wave_late(at)
 COLD static void wave_isolate_ends(void);
 #endif
 #ifdef WAVE_LIBRARY

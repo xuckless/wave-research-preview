@@ -251,6 +251,8 @@ struct Writer {
     at: Option<Span>,
     /// How many names it has made.
     count: usize,
+    /// Whether it may run in an isolate, and so looks whether that is late.
+    looks: bool,
     /// Each place that it asked for, and its number.
     places: RefCell<HashMap<Span, usize>>,
 }
@@ -305,6 +307,11 @@ pub struct Emit<'a> {
     /// Every declaration, and every function, in the order they were asked for.
     items: Vec<Item>,
     made: Vec<Made>,
+    /// The work of each `isolate.run`, and each function whose address is taken, behind the C type of the pointer.
+    works: Vec<String>,
+    pointed: Vec<(String, String)>,
+    /// The tags of the functions that run in isolates, or nothing while nobody knows.
+    isolated: Option<HashSet<String>>,
     /// The types whose definitions came first for the one being written.
     whole: Vec<String>,
     writer: Writer,
@@ -430,70 +437,14 @@ fn known(hint: &str, key: &str) -> String {
 
 /// The program as one C file, and in pieces, or what cannot be compiled yet.
 pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, cut: Cut) -> Result<Emitted, Vec<(Span, String)>> {
-    let mut cx = Emit {
-        w,
-        p,
-        root,
-        io: p.io && !matches!(root, Root::Tests),
-        calls_c: false,
-        machine: p.tasks && lowering == Lowering::Machines,
-        // A test is on simulated time, where one thread does all items. So do tasks that are threads. No export reaches one.
-        across: p.across && !matches!(root, Root::Tests | Root::Library(_)) && lowering == Lowering::Machines,
-        shared: None,
-        copies: vec![],
-        kinds: vec![],
-        sites: HashMap::new(),
-        known: BTreeSet::new(),
-        calling: Span::default(),
-        fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
-        types: HashMap::new(),
-        defined: HashSet::new(),
-        undefined: vec![],
-        glued: HashSet::new(),
-        instances: HashMap::new(),
-        consts: HashMap::new(),
-        jobs: VecDeque::new(),
-        items: vec![],
-        made: vec![],
-        whole: vec![],
-        writer: Writer::of("main", None),
-        places: vec![],
-        names: String::new(),
-        within: "",
-        map: HashMap::new(),
-        locals: &[],
-        naturals: HashSet::new(),
-        param_types: vec![],
-        olds: HashMap::new(),
-        declared: HashMap::new(),
-        bodies: vec![],
-        scopes: vec![],
-        state: State::default(),
-        out: String::new(),
-        clause: false,
-        lends: false,
-        bare: false,
-        cuts: false,
-        refused: vec![],
-    };
-    let start = match root {
-        Root::Main => cx.start(),
-        Root::Library(name) => cx.exports(name),
-        Root::Tests => cx.cases(),
-        Root::Measured(f) => cx.measured(f),
-    };
-    while let Some(job) = cx.jobs.pop_front() {
-        cx.job(job);
-        if !cx.refused.is_empty() {
-            return Err(cx.refused);
-        }
+    // Where work of isolates can run is known once all is written, so then it is written again.
+    let mut done = written(w, p, root, lowering, if p.isolates { None } else { Some(HashSet::new()) })?;
+    if p.isolates {
+        let cx = &done.0;
+        let within = pieces::Parts::new(&cx.items, &cx.made, &cx.places).reached(&cx.works, &cx.pointed);
+        done = written(w, p, root, lowering, Some(within))?;
     }
-    cx.define_all();
-    let last = std::mem::take(&mut cx.writer);
-    cx.close(last);
-    if !cx.refused.is_empty() {
-        return Err(cx.refused);
-    }
+    let (cx, start) = done;
     let defines = match root {
         Root::Main => String::new(),
         // The names of sections have room for no more.
@@ -534,6 +485,80 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let all = pieces::Parts::new(&cx.items, &cx.made, &cx.places);
     let pieces = if matches!(root, Root::Main | Root::Tests) { all.pieces(w, cut, &runtime, &start, &main) } else { vec![] };
     Ok(Emitted { c: all.whole(w, &runtime, &main), pieces, copies: cx.copies, driver: cx.io, called_back: p.called_back })
+}
+
+/// The functions and what they need, with what the program starts with. Loops look at the deadlines in the functions whose
+/// tags are `isolated`, or in all.
+fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, isolated: Option<HashSet<String>>) -> Result<(Emit<'a>, String), Vec<(Span, String)>> {
+    let writer = Writer { looks: isolated.is_none(), ..Writer::of("main", None) };
+    let mut cx = Emit {
+        w,
+        p,
+        root,
+        io: p.io && !matches!(root, Root::Tests),
+        calls_c: false,
+        machine: p.tasks && lowering == Lowering::Machines,
+        // A test is on simulated time, where one thread does all items. So do tasks that are threads. No export reaches one.
+        across: p.across && !matches!(root, Root::Tests | Root::Library(_)) && lowering == Lowering::Machines,
+        shared: None,
+        copies: vec![],
+        kinds: vec![],
+        sites: HashMap::new(),
+        known: BTreeSet::new(),
+        calling: Span::default(),
+        fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
+        types: HashMap::new(),
+        defined: HashSet::new(),
+        undefined: vec![],
+        glued: HashSet::new(),
+        instances: HashMap::new(),
+        consts: HashMap::new(),
+        jobs: VecDeque::new(),
+        items: vec![],
+        made: vec![],
+        works: vec![],
+        pointed: vec![],
+        isolated,
+        whole: vec![],
+        writer,
+        places: vec![],
+        names: String::new(),
+        within: "",
+        map: HashMap::new(),
+        locals: &[],
+        naturals: HashSet::new(),
+        param_types: vec![],
+        olds: HashMap::new(),
+        declared: HashMap::new(),
+        bodies: vec![],
+        scopes: vec![],
+        state: State::default(),
+        out: String::new(),
+        clause: false,
+        lends: false,
+        bare: false,
+        cuts: false,
+        refused: vec![],
+    };
+    let start = match root {
+        Root::Main => cx.start(),
+        Root::Library(name) => cx.exports(name),
+        Root::Tests => cx.cases(),
+        Root::Measured(f) => cx.measured(f),
+    };
+    while let Some(job) = cx.jobs.pop_front() {
+        cx.job(job);
+        if !cx.refused.is_empty() {
+            return Err(cx.refused);
+        }
+    }
+    cx.define_all();
+    let last = std::mem::take(&mut cx.writer);
+    cx.close(last);
+    if !cx.refused.is_empty() {
+        return Err(cx.refused);
+    }
+    Ok((cx, start))
 }
 
 /// The functions of C that Clang turns into instructions, or moves and drops because they do nothing but compute, copy or
@@ -795,11 +820,17 @@ impl<'a> Emit<'a> {
 
     /// Lets `run` write what is called `name`, and then goes on with what was being written.
     fn writing<R>(&mut self, name: &str, at: Option<Span>, run: impl FnOnce(&mut Self) -> R) -> R {
-        let around = std::mem::replace(&mut self.writer, Writer::of(name, at));
+        let new = Writer { looks: self.in_isolates(name), ..Writer::of(name, at) };
+        let around = std::mem::replace(&mut self.writer, new);
         let out = run(self);
         let done = std::mem::replace(&mut self.writer, around);
         self.close(done);
         out
+    }
+
+    /// Whether the function `name` may run in an isolate.
+    fn in_isolates(&self, name: &str) -> bool {
+        self.isolated.as_ref().is_none_or(|i| i.contains(pieces::tag(name)))
     }
 
     fn close(&mut self, done: Writer) {
@@ -1162,7 +1193,7 @@ impl<'a> Emit<'a> {
         let apart = if fills { "__attribute__((noinline)) " } else { "" };
         let head = format!("{inline}static {apart}{ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else {
-            let (most, ends) = if self.p.isolates { ("WAVE_MOST_CALLS", "wave_deep_or_late(depth, ") } else { ("MAX_CALLS", "trap_depth(") };
+            let (most, ends) = if self.writer.looks { ("WAVE_MOST_CALLS", "wave_deep_or_late(depth, ") } else { ("MAX_CALLS", "trap_depth(") };
             format!("if (UNLIKELY(WAVE_FULL(depth, {most}))) {ends}{}, {});\n", quoted(&f.name), self.at(f.at))
         };
         let Some(frame) = body.frame else { return self.function(name, &head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
@@ -1736,9 +1767,9 @@ impl<'a> Emit<'a> {
         }
     }
 
-    /// Where work can go on for ever, it looks whether its isolate is late.
-    fn look(&mut self, at: Span) -> String {
-        if self.p.isolates { format!("WAVE_LOOK({});\n", self.at(at)) } else { String::new() }
+    /// Where work of an isolate can go on for ever, it looks whether that is late.
+    fn look(&mut self, how: &str, at: Span) -> String {
+        if self.writer.looks { format!("{how}({});\n", self.at(at)) } else { String::new() }
     }
 
     /// Writes a loop with its mark.
@@ -1749,7 +1780,7 @@ impl<'a> Emit<'a> {
     /// A loop body, after which every variable of the outside is as it was.
     fn round(&mut self, body: &'a Block, jumps: Jumps) {
         let before = self.state.clone();
-        let look = self.look(body.at);
+        let look = self.look("WAVE_LOOK", body.at);
         self.line(look);
         self.bodies.last_mut().unwrap().loops.push((self.scopes.len(), jumps));
         self.inside(body, &unit(), How::Own, "");

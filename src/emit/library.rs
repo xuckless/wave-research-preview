@@ -58,6 +58,9 @@ const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $k
 /// The elements go one by one, and then the room they were in.
 const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data);";
 
+/// What may take long with little to work on. It waits for others, or for as many comparisons as there are.
+const LONG: &[&str] = &["$sort(", "term_"];
+
 const ROWS: &[Row] = &[
     ("core", "min", Any, "min_$N($0, $1)"),
     ("core", "max", Any, "max_$N($0, $1)"),
@@ -374,19 +377,20 @@ impl Emit<'_> {
         let (fresh, result) = (self.name("t"), if row.contains("$r") && !unit { self.name("r") } else { "0".into() });
         let wait = WAITS.iter().find(|w| row.contains(w.0)).map_or(String::new(), |(_, c, name)| self.waiter(c, name, &[]));
         let text = self.expanded(&row.replace("$find", FIND), &Filling { types, sig, args, to, fresh: &fresh, result: &result, wait: &wait, span });
+        let behind = if LONG.iter().any(|w| row.contains(w)) { self.look("WAVE_LOOK_BEHIND", span) } else { String::new() };
         if unit {
-            self.line(format!("{text}{}", if text.ends_with([';', '}']) { "" } else { ";" }));
+            self.line(format!("{text}{}{behind}", if text.ends_with([';', '}']) { "" } else { ";" }));
             return ("0".into(), form);
         }
         let c = if self.clause && int_range(&kind).is_some() { "big".into() } else { self.c(&kind) };
         if result != "0" {
             let declared = self.declare(&c, &result);
-            self.line(format!("{declared} = {{0}};\n{text}"));
+            self.line(format!("{declared} = {{0}};\n{text}{behind}"));
             return (result, form);
         }
         let name = self.name("v");
         let declared = self.declare(&c, &name);
-        self.line(format!("{declared} = {text};"));
+        self.line(format!("{declared} = {text};{behind}"));
         (name, form)
     }
 
@@ -481,7 +485,10 @@ impl Emit<'_> {
                     _ => args[1].clone(),
                 },
                 "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
-                "isolated" => self.isolated(sig),
+                "isolated" => {
+                    self.works.push(args[2].clone());
+                    self.isolated(sig)
+                }
                 _ => unreachable!("`${word}` means nothing in a row"),
             };
             out.push_str(&new);

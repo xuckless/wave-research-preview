@@ -298,7 +298,9 @@ static void for_ever(int64_t outer, int64_t inner) {
     wave_isolate_out(&b);
     wave_isolate_over(&b);
   }
-  CHECK((a.own.why == TOO_LATE) == (outer < inner) && wave_moment() - start < LINGERS / 2);
+  CHECK((a.own.why == TOO_LATE) == (outer < inner));
+  // A helper that nobody woke would sleep for as long as it lingers.
+  CHECK(wave_moment() - start < LINGERS / 10 * 9);
   wave_isolate_out(&a);
   wave_isolate_over(&a);
 }
@@ -307,6 +309,30 @@ static void *hurries(void *of) {
   for (int i = 0; i < 50; i++) rounds(&seed, 2);
   CHECK(!wave_in && atomic_load(&wave_mine_watched->due) == INT64_MAX);
   return NULL;
+}
+/// Late for a third of a second before it looks, as in a long wait for a line.
+static void *waits(void *unused) {
+  wave_work own;
+  wave_isolate_in(&own, 1, MS);
+  if (!_setjmp(own.own.back)) {
+    nanosleep(&(struct timespec){0, 300 * MS}, NULL);
+    for (;;) WAVE_LOOK(0);
+  }
+  wave_isolate_out(&own);
+  wave_isolate_over(&own);
+  return unused;
+}
+/// Meanwhile the others are seldom asked to look, and still end when they are late.
+static void rests(void) {
+  pthread_t one = start(waits, NULL);
+  int asked = 0;
+  for (int i = 0; i < 200; i++) {
+    nanosleep(&(struct timespec){0, MS}, NULL);
+    asked += atomic_load(&wave_tries);
+  }
+  CHECK(asked < 100);
+  for_ever(MS, 2 * MS);
+  pthread_join(one, NULL);
 }
 static void deadlines(void) {
   // Whoever is never told would wait for ever.
@@ -320,6 +346,7 @@ static void deadlines(void) {
   // The helper has gone to sleep by then, and has to be woken.
   nanosleep(&(struct timespec){0, 20 * MS}, NULL);
   for_ever(5000 * MS, MS);
+  rests();
   // A child has no helper, and gets one.
   pid_t child = fork();
   if (!child) alarm(5), for_ever(MS, 2 * MS), _exit(0);
