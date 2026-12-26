@@ -131,7 +131,7 @@ def main():
     def noticed(site, of):
         for words, code, *folder in sum(map(programs.get, of.split()), []):
             try:
-                r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, cwd=folder[0] if folder else None, timeout=60 if of != "checked" else 10)
+                r = subprocess.run([wave, *words], capture_output=True, text=True, env={**os.environ, "MUTE": site}, cwd=folder[0] if folder else None, timeout=60)
             except subprocess.TimeoutExpired:
                 return True
             if f": {code} " not in r.stdout + r.stderr:
