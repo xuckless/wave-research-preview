@@ -1,0 +1,42 @@
+import clock
+import lists
+import term
+
+fn made(n: i64, seed: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    var x = seed
+    for _ in 0..n {
+        x = (x *% 6364136223846793005) +% 1442695040888963407
+        push(mut v, (x >> 40) & 0xffffff)
+    }
+    sort(mut v)
+    v
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.term, io.clock } {
+    let n = unwrap_or(parse_i64(args[1]), 0)
+    var a = made(n, 1)
+    var b = made(n, 2)
+    let times = 20000000 / n
+    let t0 = clock.now()
+    var sum = 0
+    for r in 0..times { for i in 0..n { sum = sum +% lists.find_place(a, b[(i *% 7919 + r) % n]) } }
+    let t1 = clock.now()
+    for r in 0..times {
+        let joined = lists.merge(copy a, copy b)
+        sum = sum +% joined[r % len(joined)]
+    }
+    let t2 = clock.now()
+    for r in 0..times {
+        var c = copy a
+        lists.dedup(mut c)
+        sum = sum +% len(c)
+    }
+    let t3 = clock.now()
+    for r in 0..times {
+        var c = copy a
+        sum = sum +% lists.partition(mut c, fn(x: i64) { x & 5 == 1 })
+    }
+    let t4 = clock.now()
+    term.print("{sum} find {(t1 - t0) / 1000} merge {(t2 - t1) / 1000} dedup {(t3 - t2) / 1000} partition {(t4 - t3) / 1000}")
+}

@@ -1,0 +1,20 @@
+import clock
+import deque
+import term
+
+pub fn main(args: vec[string]) needs { alloc, io.term, io.clock } {
+    let keep = unwrap_or(parse_i64(args[1]), 0)
+    let start = clock.now()
+    var q = deque.new[i64]()
+    for i in 0..keep { push_back(mut q, i) }
+    var sum = 0
+    for i in 0..100000000 {
+        push_back(mut q, i)
+        match pop_front(mut q) {
+            some(x) => { sum = (sum *% 31) +% x },
+            none => { },
+        }
+    }
+    let took = i64((clock.now() - start) / 1000)
+    term.print("{sum} {len(q)} {took} us")
+}
