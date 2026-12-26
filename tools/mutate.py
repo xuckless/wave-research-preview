@@ -50,7 +50,7 @@ def build():
     for f in FILES:
         (COPY / "src" / f).write_text(instrument((ROOT / "src" / f).read_text()))
     main = (ROOT / "src" / "main.rs").read_text()
-    last = "    diags.extend(flow::check(&world, &program));\n"
+    last = "    diags.extend(wrong);\n"
     assert last in main, "main.rs changed: say where all diagnostics are together"
     first = "    let (world, diags) = types::collect(source.clone());\n"
     assert first in main, "main.rs changed: say where the diagnostics about declarations are together"
