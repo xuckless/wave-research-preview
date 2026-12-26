@@ -643,6 +643,9 @@ impl Measured {
     }
 }
 
+/// What the runtime frees values with that may nest.
+const QUEUES: &[&str] = &["wave_drop_box", "wave_drop_held"];
+
 /// Who calls whom in what Clang left, by C name.
 #[derive(Default)]
 struct Calls {
@@ -650,7 +653,7 @@ struct Calls {
     direct: HashMap<String, Vec<String>>,
     /// Functions whose address is passed on, and which may be called from there.
     lent: HashMap<String, Vec<String>>,
-    /// Those that free what a box holds. Only `emit::NEAR` run inside each other, however deep the boxes nest.
+    /// Those that free what a box or a list holds. Only `emit::NEAR` run inside each other, however deep the boxes nest.
     queued: HashMap<String, Vec<String>>,
 }
 
@@ -669,7 +672,7 @@ impl Calls {
             if l.starts_with("define") || l.starts_with(['!', '}']) {
                 continue;
             }
-            let queues = l.contains("@wave_drop_box(");
+            let queues = QUEUES.iter().any(|q| l.contains(&format!("@{q}(")));
             for (name, called) in names {
                 let kind = if called { &mut out.direct } else if queues { &mut out.queued } else { &mut out.lent };
                 let to = kind.entry(inside.clone()).or_default();
@@ -688,7 +691,7 @@ impl Calls {
             self.under(name, &mut known, &mut vec![])?;
         }
         for name in self.queued.values().flatten() {
-            freed = freed.max(known[name] + self.frames.get("wave_drop_box").copied().unwrap_or(0));
+            freed = freed.max(known[name] + QUEUES.iter().filter_map(|q| self.frames.get(*q)).max().unwrap_or(&0));
         }
         Ok(copies.iter().map(|c| known[c]).max().unwrap_or(0) + freed * emit::NEAR)
     }

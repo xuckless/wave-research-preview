@@ -422,7 +422,15 @@ impl<'a> Emit<'a> {
             Glue::Hash => format!("static uint64_t {name}(uint64_t h, const {c} *x)"),
         };
         let body = match what {
-            Glue::Drop => format!("{c} *x = at; {}", self.drop_body(ty)),
+            Glue::Drop => match self.shape(ty) {
+                // Lists in lists are freed as boxes in boxes are, without a stack as deep as they nest.
+                Shape::List(held, Kept::Grows | Kept::Fixed) | Shape::Map(_, held) | Shape::Pool(held) if self.reaches(&held, &|t| *t == held, &mut vec![]) => {
+                    let (inside, body) = (format!("{name}$inside"), self.drop_body(ty));
+                    self.function(&inside, &format!("static void {inside}(void *at)"), &format!("{c} *x = at; {body}\n"));
+                    format!("{c} *x = at; if (x->cap) wave_drop_held(x, {inside}, sizeof *x);")
+                }
+                _ => format!("{c} *x = at; {}", self.drop_body(ty)),
+            },
             Glue::Hold => format!("{c} *x = at; {}", self.hold_body(ty)),
             Glue::Copy => self.copy_body(ty, c),
             Glue::Eq => self.eq_body(ty),

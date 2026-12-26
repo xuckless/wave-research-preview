@@ -3,6 +3,7 @@ import term
 
 type tree = enum { leaf, branch(box[tree], box[tree]) }
 type chain = enum { link(i64, box[chain]), end }
+type nest = struct { list: vec[nest], names: map[string, nest], live: pool[nest] }
 type key = struct { a: i64, b: string } derives eq, hash
 type wide = struct { at: array[i64, 21], name: string }
 
@@ -22,7 +23,7 @@ impl shape for sign {
 }
 
 fn grow(depth: i64) -> tree needs { alloc } {
-    if depth == 0 { leaf } else { branch(box(grow(depth - 1)), box(grow(depth - 1))) }
+    if depth == 0 { leaf } else { branch(box (grow(depth - 1)), box (grow(depth - 1))) }
 }
 fn nodes(t: tree) -> i64 needs {} {
     match t {
@@ -39,7 +40,7 @@ fn felled(t: move tree) -> i64 needs {} {
 }
 fn chained(n: i64) -> chain needs { alloc } {
     var c: chain = end
-    for i in 0..n { c = link(i, box(move c)) }
+    for i in 0..n { c = link(i, box (move c)) }
     move c
 }
 fn first(c: chain) -> i64 needs {} {
@@ -47,6 +48,25 @@ fn first(c: chain) -> i64 needs {} {
         link(n, _) => n,
         end => -1,
     }
+}
+// Lists, maps and pools inside each other.
+fn nested(n: i64) -> nest needs { alloc } {
+    var inside = nest(list: [], names: map.new[string, nest](), live: pool.new[nest]())
+    for i in 0..n {
+        var next = nest(list: [], names: map.new[string, nest](), live: pool.new[nest]())
+        match i % 3 {
+            0 => push(mut next.list, move inside),
+            1 => insert(mut next.names, "inside", move inside),
+            _ => {
+                // What was taken out leaves a list of free places, to be freed too.
+                let gone = add(mut next.live, nest(list: [], names: map.new[string, nest](), live: pool.new[nest]()))
+                _ = remove(mut next.live, gone)
+                _ = add(mut next.live, move inside)
+            },
+        }
+        inside = move next
+    }
+    move inside
 }
 
 fn letters(n: i64) -> string needs { alloc } {
@@ -160,6 +180,6 @@ fn handed_over() -> i64 needs { alloc } {
 
 fn main() needs { alloc, io.term } {
     let t = grow(12)
-    term.print("{nodes(t)} {felled(copy t)} {first(chained(100_000))}")
+    term.print("{nodes(t)} {felled(copy t)} {first(chained(100_000))} {len(nested(1_000).list)}")
     term.print("{texts()} {lists()} {tables()} {shapes()} {handed_over()}")
 }

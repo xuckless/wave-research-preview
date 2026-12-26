@@ -262,8 +262,8 @@ static void wave_append(wave_list *v, const void *from, int64_t count, size_t si
 /// Drops what owns nothing, where a function is asked for.
 static void wave_nothing(void *p) { (void)p; }
 
-/// Boxes of a type that holds itself are dropped where they are found, up to NEAR of them inside each other. Deeper ones
-/// wait here, so that a long chain is freed by a loop.
+/// Boxes, lists, maps and pools of a type that holds itself are dropped where they are found, up to NEAR of them inside
+/// each other. Deeper ones wait here, so that a long chain is freed by a loop.
 enum { NEAR = 16 };
 typedef struct { void *p; void (*drop)(void *); size_t size; } wave_dropped;
 static WAVE_OWN struct wave_drops { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
@@ -276,17 +276,8 @@ __attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void
   }
   wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop, size};
 }
-/// `used`, or Clang makes a copy of it for each `drop`, and `wave facts` could not tell how deep they go.
-__attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(void *), size_t size) {
-  if (!p) return;
-  if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop, size);
-  wave_drops.depth++;
-#ifdef WAVE_CHECKED
-  if (wave_drops.depth > NEAR) wave_trap(0, "a mistake in `wave`: boxes are dropped too deep");
-#endif
-  drop(p);
-  wave_put_back(p, size);
-  // Only the outermost one looks for those that wait, and dropping one of them may bring more.
+/// Only the outermost one looks for those that wait, and dropping one of them may bring more.
+static inline void wave_drop_waiting(void) {
   while (UNLIKELY(wave_drops.len > 0) && wave_drops.depth == 1) {
     wave_dropped next = wave_drops.data[--wave_drops.len];
     next.drop(next.p);
@@ -297,6 +288,32 @@ __attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(
   // Nothing tells that this thread ends.
   if (UNLIKELY(wave_drops.cap) && !wave_drops.depth) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped)), wave_drops.cap = 0;
 #endif
+}
+static inline void wave_drop_deeper(void) {
+  wave_drops.depth++;
+#ifdef WAVE_CHECKED
+  if (wave_drops.depth > NEAR) wave_trap(0, "a mistake in `wave`: values are dropped too deep");
+#endif
+}
+/// `used`, or Clang makes a copy of it for each `drop`, and `wave facts` could not tell how deep they go.
+__attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(void *), size_t size) {
+  if (!p) return;
+  if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop, size);
+  wave_drop_deeper();
+  drop(p);
+  wave_put_back(p, size);
+  wave_drop_waiting();
+}
+/// The same for a list, a map or a pool. It lies in its owner, which is gone when it is its turn, so it moves to wait.
+__attribute__((noinline, used)) static void wave_drop_held(void *x, void (*drop)(void *), size_t size) {
+  if (UNLIKELY(wave_drops.depth == NEAR)) {
+    void *p = wave_alloc(1, size);
+    memcpy(p, x, size);
+    return wave_drop_later(p, drop, size);
+  }
+  wave_drop_deeper();
+  drop(x);
+  wave_drop_waiting();
 }
 
 #define WAVE_LEAST(a, b) ((a) < (b) ? (a) : (b))
