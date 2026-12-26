@@ -144,6 +144,8 @@ test "a shifted literal has the type of what it is used as" {
     let words: vec[u64] = [1 << far, shifted_bit(1)]
     assert words[0] == 512 and max(words[1], 1 << far) == 512
     assert 1 << far == 512 and 3 + (1 << far) * 2 == 1027
+    let none: i64 = 1 >> 40
+    assert none == 0
     let alone = 1 << far
     let same: i64 = alone
     assert same == 512

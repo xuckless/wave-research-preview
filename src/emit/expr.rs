@@ -887,6 +887,8 @@ impl<'a> Emit<'a> {
             // By how much is written there, so nothing is to be looked at, and it is short enough to stand where it is used.
             BinOp::Shl | BinOp::Shr if b.parse().is_ok_and(|by: u32| by < width(int_range(ty).unwrap())) => {
                 let c = self.c(ty);
+                // A number that is written there would be an `int`.
+                let a = if a.starts_with(|c: char| c.is_ascii_digit()) || a.starts_with("(-") { format!("({c}){a}") } else { a.into() };
                 return match op {
                     _ if ty.is("u64") => format!("({a} {} {b})", if op == BinOp::Shl { "<<" } else { ">>" }),
                     BinOp::Shl => format!("(({c})((uint64_t){a} << {b}))"),
