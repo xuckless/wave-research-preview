@@ -1,6 +1,7 @@
-// Unpacks what `packed.py` packed or broke, all at once and in parts, which has to end the same.
+// Unpacks what `packed.py` packed or broke, and packs what it is to read, all at once and in parts, which has to end the same.
 import checksums
 import deflate
+import encodings
 import fs
 import term
 
@@ -27,6 +28,21 @@ fn in_parts(data: slice[u8], wrap: deflate.wrap, part: i64) -> vec[u8] fails def
     out
 }
 
+fn packed_in_parts(data: slice[u8], wrap: deflate.wrap, part: i64) -> vec[u8] needs { alloc } {
+    var p = deflate.new_packer(wrap)
+    var out = vec.new[u8]()
+    var at = 0
+    while at < len(data) {
+        let end = min(at + part, len(data))
+        deflate.write(mut p, data[at..end])
+        append(mut out, deflate.take(mut p))
+        at = end
+    }
+    deflate.finish(mut p)
+    append(mut out, deflate.take(mut p))
+    out
+}
+
 fn number(v: slice[u8], at: i64) -> i64 needs {} {
     i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
 }
@@ -38,7 +54,7 @@ fn told(r: result[vec[u8], deflate.unpack_err]) -> string needs { alloc } {
     }
 }
 
-// Each case is what is around it, how long the parts are, how long it is in all, and then the data.
+// Each case is what is around it, 3 more if it is to be packed, how long the parts are, how long it is in all, and then the data.
 fn try_all(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc } {
     var f = try await fs.open(path)
     defer await fs.close(move f)
@@ -50,11 +66,20 @@ fn try_all(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc }
     }
     var at = 0
     while at < len(data) {
-        let wrap = WRAPS[i64(data[at])]
+        let wrap = WRAPS[i64(data[at]) % 3]
         let end = at + 9 + number(data, at + 5)
-        let packed = data[at + 9..end]
-        let whole = told(catch deflate.unpack(packed, wrap, MOST))
-        let parts = told(catch in_parts(packed, wrap, number(data, at + 1)))
+        let given = data[at + 9..end]
+        let size = number(data, at + 1)
+        if data[at] >= 3 {
+            let packed = deflate.pack(given, wrap)
+            assert packed == packed_in_parts(given, wrap, size)
+            assert told(catch in_parts(packed, wrap, size)) == "ok {len(given)} {checksums.crc_32(given)}"
+            term.print(encodings.to_hex(packed))
+            at = end
+            continue
+        }
+        let whole = told(catch deflate.unpack(given, wrap, MOST))
+        let parts = told(catch in_parts(given, wrap, size))
         term.print(if whole == parts { whole } else { "at once {whole}, in parts {parts}" })
         at = end
     }

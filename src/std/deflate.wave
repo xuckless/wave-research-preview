@@ -1,5 +1,5 @@
-// Data packed by DEFLATE, by itself or inside of gzip or zlib: `unpack` for all of it at once, an `unpacker` for one part
-// at a time. RFC 1950 to 1952.
+// Packs and unpacks by DEFLATE, by itself or inside of gzip or zlib: `pack` and `unpack` for all of it at once, a `packer`
+// and an `unpacker` for one part at a time. RFC 1950 to 1952.
 //
 // A few bytes of a stranger can unpack to a thousand times as many. So whoever unpacks says how much may come out at most.
 // The checksums and lengths behind the data are always compared. Until `next` says `over`, what came out may be wrong.
@@ -91,7 +91,7 @@ pub type unpacker = struct {
     member: i64,
     total: i64,
 }
-    invariant bit >= 0 and bit >> 3 <= len(src) - PADDING and 0 <= first and first <= start and start <= end and end <= ROOM and len(out) == ROOM
+    invariant bit >= 0 and bit >> 3 <= len(src) - PADDING and 0 <= first and first <= start and start <= end and end <= len(out) and len(out) >= 1024
 
 // How far back a copy may reach.
 const WINDOW: i64 = 32768
@@ -106,7 +106,7 @@ pub fn new_unpacker(wrap: wrap, most: i64) -> unpacker needs { alloc }
 {
     unpacker(
         wrap: wrap, most: most, src: many[u8](0, PADDING), bit: 0, passed: 0, ended: false, stage: if wrap == bare { block } else { head }, flags: 0, sum: 0,
-        last_block: false, lengths: many[u32](0, LENGTHS), distances: many[u32](0, DISTANCES), out: many[u8](0, ROOM), first: 0, start: 0, end: 0, member: 0, total: 0,
+        last_block: false, lengths: many[u32](0, LENGTHS), distances: many[u32](0, DISTANCES), out: many[u8](0, 1024), first: 0, start: 0, end: 0, member: 0, total: 0,
     )
 }
 
@@ -162,7 +162,7 @@ fn given(u: unpacker) -> i64 needs {} {
 }
 
 // After a failure it fails in the same way again, and nothing of what failed is given.
-pub fn next(u: mut unpacker) -> step fails unpack_err needs {}
+pub fn next(u: mut unpacker) -> step fails unpack_err needs { alloc }
     changes u
 {
     match catch go_on(mut u) {
@@ -175,14 +175,14 @@ pub fn next(u: mut unpacker) -> step fails unpack_err needs {}
     }
 }
 
-fn go_on(u: mut unpacker) -> step fails unpack_err needs {}
+fn go_on(u: mut unpacker) -> step fails unpack_err needs { alloc }
     changes u
 {
     let had = u.end - u.start
     u.member += had
     u.total += had
     u.start = u.end
-    if u.end > ROOM - LONGEST { slide(mut u) }
+    if u.end > len(u.out) - LONGEST { make_room(mut u) }
     while true {
         let on = match u.stage {
             head => try read_head(mut u),
@@ -223,18 +223,31 @@ fn found(u: mut unpacker) -> step fails unpack_err needs {}
     part
 }
 
-// Moves the last 32 KB to the front, so that there is room behind them.
-fn slide(u: mut unpacker) needs {}
-    requires u.end >= 2 * WINDOW
+// Up to `ROOM` it becomes twice as large. Then the last 32 KB move to the front.
+fn make_room(u: mut unpacker) needs { alloc }
     changes u.out, u.first, u.start, u.end
 {
-    let by = u.end - WINDOW
-    with mut front, mut rest = split(mut u.out, by) {
-        for i in 0..WINDOW { front[i] = rest[i] }
+    if len(u.out) < ROOM {
+        double(mut u.out)
+        return
     }
-    u.first = max(u.first - by, 0)
+    keep_window(mut u.out, u.end)
+    u.first = max(u.first - (u.end - WINDOW), 0)
     u.start = WINDOW
     u.end = WINDOW
+}
+
+fn double(v: mut vec[u8]) needs { alloc } {
+    for _ in 0..len(v) { push(mut v, 0) }
+}
+
+// Moves the last 32 KB before `end` to the front.
+fn keep_window(v: mut slice[u8], end: i64) needs {}
+    requires end >= 2 * WINDOW and end <= len(v)
+{
+    with mut front, mut rest = split(mut v, end - WINDOW) {
+        for i in 0..WINDOW { front[i] = rest[i] }
+    }
 }
 
 fn broken_at(u: unpacker, bit: i64, what: fault) -> unpack_err needs {} {
@@ -249,7 +262,7 @@ fn has(u: unpacker, n: i64) -> bool needs {} {
 }
 
 // Those bytes as a number, the first one lowest.
-fn take(u: mut unpacker, n: i64) -> u64 needs {}
+fn take_number(u: mut unpacker, n: i64) -> u64 needs {}
     requires n >= 1 and n <= 8 and has(u, n)
     changes u.bit
 {
@@ -271,7 +284,7 @@ fn read_head(u: mut unpacker) -> bool fails unpack_err needs {} {
     let begins = u.bit
     if u.wrap == zlib {
         if not has(u, 2) { return false }
-        let x = take(mut u, 2)
+        let x = take_number(mut u, 2)
         if (x << 8 | x >> 8) % 65536 % 31 != 0 { fail broken_at(u, begins, no_zlib) }
         if x & 0x8f != 8 { fail broken_at(u, begins, other_method) }
         if x & 0x2000 != 0 { fail broken_at(u, begins + 8, needs_dictionary) }
@@ -280,11 +293,11 @@ fn read_head(u: mut unpacker) -> bool fails unpack_err needs {} {
     }
     // Method, flags, a time and two notes of who packed it.
     if not has(u, 10) { return false }
-    let x = take(mut u, 4)
+    let x = take_number(mut u, 4)
     if x & 0xffff != 0x8b1f { fail broken_at(u, begins, no_gzip) }
     if x >> 16 & 255 != 8 { fail broken_at(u, begins + 16, other_method) }
     if x >> 24 >= 0x20 { fail broken_at(u, begins + 24, wrong_head) }
-    _ = take(mut u, 6)
+    _ = take_number(mut u, 6)
     u.flags = u8(x >> 24)
     u.sum = 0
     add_head(mut u, begins)
@@ -306,7 +319,7 @@ fn read_extra_length(u: mut unpacker) -> bool fails unpack_err needs {} {
     }
     if not has(u, 2) { return false }
     let begins = u.bit
-    u.stage = extra(i64(take(mut u, 2)))
+    u.stage = extra(i64(take_number(mut u, 2)))
     add_head(mut u, begins)
     true
 }
@@ -342,7 +355,7 @@ fn read_head_sum(u: mut unpacker) -> bool fails unpack_err needs {} {
     if u.flags & 2 != 0 {
         if not has(u, 2) { return false }
         let begins = u.bit
-        if take(mut u, 2) != u64(u.sum & 0xffff) { fail broken_at(u, begins, wrong_head) }
+        if take_number(mut u, 2) != u64(u.sum & 0xffff) { fail broken_at(u, begins, wrong_head) }
     }
     begin(mut u)
     true
@@ -356,10 +369,10 @@ fn read_tail(u: mut unpacker) -> bool fails unpack_err needs {} {
     let begins = u.bit
     match u.wrap {
         bare => { },
-        zlib => if take(mut u, 4) != bits.reverse_bytes(u64(u.sum)) >> 32 { fail broken_at(u, begins, wrong_sum) },
+        zlib => if take_number(mut u, 4) != bits.reverse_bytes(u64(u.sum)) >> 32 { fail broken_at(u, begins, wrong_sum) },
         gzip => {
-            if take(mut u, 4) != u64(u.sum) { fail broken_at(u, begins, wrong_sum) }
-            if take(mut u, 4) != u64(u.member & 0xffff_ffff) { fail broken_at(u, begins + 32, wrong_length) }
+            if take_number(mut u, 4) != u64(u.sum) { fail broken_at(u, begins, wrong_sum) }
+            if take_number(mut u, 4) != u64(u.member & 0xffff_ffff) { fail broken_at(u, begins + 32, wrong_length) }
         },
     }
     u.stage = behind
@@ -429,7 +442,7 @@ fn read_block(u: mut unpacker) -> bool fails unpack_err needs {} {
 
 fn read_stored_length(u: mut unpacker) -> bool fails unpack_err needs {} {
     if not has(u, 4) { return false }
-    let x = take(mut u, 4)
+    let x = take_number(mut u, 4)
     if x & 0xffff ^ x >> 16 != 0xffff { fail broken_at(u, u.bit - 32, wrong_length) }
     u.stage = stored(i64(x & 0xffff))
     true
@@ -437,7 +450,7 @@ fn read_stored_length(u: mut unpacker) -> bool fails unpack_err needs {} {
 
 fn copy_stored(u: mut unpacker, n: i64) -> bool needs {} {
     let at = u.bit >> 3
-    let there = min(n, min(given(u) - at, ROOM - u.end))
+    let there = min(n, min(given(u) - at, len(u.out) - u.end))
     with mut to = u.out[u.end..u.end + there] {
         let from = u.src[at..at + there]
         for i in 0..there { to[i] = from[i] }
@@ -665,7 +678,9 @@ fn distance_codes() -> array[u32, 32] needs {} {
 // Makes the table for codes of these sizes, each below 16, or says that there is no such code: more than there is room for, or fewer. Only
 // a single code of one bit, or none at all, may leave the rest unused.
 fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]) -> bool needs {}
-    requires len(sizes) <= 288 and len(sizes) <= len(meaning) and len(table) >= 1 << first
+    requires len(sizes) <= len(meaning)
+    requires first == LENGTH_BITS and len(sizes) <= 288 and len(table) == LENGTHS or first == DISTANCE_BITS and len(sizes) <= 32 and len(table) == DISTANCES or
+        first == 7 and len(sizes) <= 19 and len(table) == DISTANCES
 {
     var counts = array.filled[i64, 16](0)
     for s in sizes { counts[i64(s & 15)] += 1 }
@@ -741,7 +756,576 @@ fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]
     true
 }
 
-// ---- Tests. What Python's zlib makes of real files, whole and broken, is compared in `tests/deflate/packed.py`.
+// ---- Packing
+
+// Packs what is written to it part by part, and `take` gives what is there already:
+//
+//     var p = deflate.new_packer(gzip)
+//     while true {
+//         let part = try await fs.read(mut f, 65536)
+//         if len(part) == 0 { break }
+//         deflate.write(mut p, part)
+//         try await fs.write(mut to, deflate.take(mut p))
+//     }
+//     deflate.finish(mut p)
+//     try await fs.write(mut to, deflate.take(mut p))
+pub type packer = struct {
+    wrap: wrap,
+    // The last 32 KB that were packed, then what is not packed yet, `src[begin..end]`, and behind that at least `PADDING` zeros.
+    src: vec[u8],
+    begin: i64,
+    end: i64,
+    // Where the last place is with this hash of four bytes, and of three. For each place the one before it with the same
+    // hash of four, by its last 15 bits. `NOWHERE` is none.
+    fours: vec[i32],
+    threes: vec[i32],
+    before: vec[i32],
+    // The steps of the block, see `step_of`.
+    steps: vec[u32],
+    out: vec[u8],
+    // The last `have` bits, fewer than eight, that are no whole byte yet.
+    hold: u64,
+    have: i64,
+    sum: u32,
+    total: i64,
+    finished: bool,
+}
+    invariant 0 <= begin and begin <= end and end <= WINDOW + BLOCK and len(src) >= end + PADDING and 0 <= have and have < 8
+
+// So much is packed with codes of its own.
+const BLOCK: i64 = 131072
+
+// The longest search looks at so many places. It ends early with a match of `ENOUGH`, and after one of `GOOD` it is not
+// looked whether the next byte begins a longer one. So each byte costs at most so many short comparisons, whatever the data.
+const TRIES: i64 = 32
+const GOOD: i64 = 32
+const ENOUGH: i64 = 64
+
+const NOWHERE: i32 = -1
+const FOURS: i64 = 32768
+const THREES: i64 = 8192
+// Three bytes from further away take more bits than by themselves.
+const NEAR: i64 = 4096
+
+pub fn new_packer(wrap: wrap) -> packer needs { alloc } {
+    let head: vec[u8] = match wrap {
+        bare => [],
+        zlib => [0x78, 0x9c],
+        // No time, and no system.
+        gzip => [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255],
+    }
+    packer(
+        wrap: wrap, src: many[u8](0, 1024), begin: 0, end: 0, fours: many[i32](NOWHERE, FOURS), threes: many[i32](NOWHERE, THREES), before: many[i32](NOWHERE, WINDOW),
+        steps: [], out: move head, hold: 0, have: 0, sum: if wrap == zlib { 1 } else { 0 }, total: 0, finished: false,
+    )
+}
+
+// All of `data` at once.
+pub fn pack(data: slice[u8], wrap: wrap) -> vec[u8] needs { alloc } {
+    var p = new_packer(wrap)
+    write(mut p, data)
+    finish(mut p)
+    take(mut p)
+}
+
+pub fn write(p: mut packer, part: slice[u8]) needs { alloc }
+    requires not p.finished
+    changes p
+{
+    match p.wrap {
+        bare => { },
+        zlib => { p.sum = checksums.adler_32_on(p.sum, part) },
+        gzip => { p.sum = checksums.crc_32_on(p.sum, part) },
+    }
+    p.total += len(part)
+    var at = 0
+    while at < len(part) {
+        let n = min(len(part) - at, p.begin + BLOCK - p.end)
+        while len(p.src) < p.end + n + PADDING { double(mut p.src) }
+        with mut to = p.src[p.end..p.end + n] {
+            let from = part[at..at + n]
+            for i in 0..n { to[i] = from[i] }
+        }
+        p.end += n
+        at += n
+        if p.end - p.begin == BLOCK { pack_block(mut p, false) }
+    }
+}
+
+// Nothing can be written after that.
+pub fn finish(p: mut packer) needs { alloc }
+    requires not p.finished
+    changes p
+{
+    pack_block(mut p, true)
+    // The rest of the last byte is zeros.
+    if p.have > 0 { put(mut p, 0, 8 - p.have) }
+    match p.wrap {
+        bare => { },
+        zlib => put_bytes(mut p, bits.reverse_bytes(u64(p.sum)) >> 32, 4),
+        gzip => put_bytes(mut p, u64(p.sum) | trunc[u64](p.total) << 32, 8),
+    }
+    p.finished = true
+}
+
+// What was packed so far, and lets go of it.
+pub fn take(p: mut packer) -> vec[u8] needs { alloc }
+    changes p.out
+{
+    replace(mut p.out, [])
+}
+
+fn put_bytes(p: mut packer, x: u64, n: i64) needs { alloc }
+    changes p.out
+{
+    for i in 0..n { push(mut p.out, trunc[u8](x >> u64(8 * i))) }
+}
+
+// The lowest `n` bits of `x`, above which there are none.
+fn put(p: mut packer, x: i64, n: i64) needs { alloc }
+    requires n >= 0 and n <= 32
+    changes p
+{
+    p.hold |= u64(x) << u64(p.have)
+    p.have += n
+    while p.have >= 8 {
+        push(mut p.out, trunc[u8](p.hold))
+        p.hold >>= 8
+        p.have -= 8
+    }
+}
+
+// Packs what is there in the shortest of the three ways, and keeps the last 32 KB of it.
+fn pack_block(p: mut packer, last: bool) needs { alloc }
+    changes p
+{
+    clear(mut p.steps)
+    var lengths = array.filled[u32, 286](0)
+    var distances = array.filled[u32, 30](0)
+    lengths[256] = 1
+    find_steps(p.src, p.begin, p.end, mut p.fours, mut p.threes, mut p.before, mut p.steps, mut lengths, mut distances)
+    let own = codes_for(lengths, distances)
+    let own_bits = own.bits + cost(lengths, own.sizes[0..286], LENGTH_CODES) + cost(distances, own.sizes[286..316], DISTANCE_CODES)
+    let fixed_bits = cost(lengths, FIXED[0..286], LENGTH_CODES) + cost(distances, FIXED[288..318], DISTANCE_CODES)
+    // Each piece of it has its length twice in front, and begins with a whole byte.
+    let stored_bits = 8 * (p.end - p.begin) + 40 * ((p.end - p.begin) / MOST_STORED + 1)
+    let is_last = if last { 1 } else { 0 }
+    if stored_bits <= min(own_bits, fixed_bits) {
+        write_stored(mut p, is_last)
+    } else if fixed_bits <= own_bits {
+        put(mut p, is_last | 1 << 1, 3)
+        write_steps(mut p, FIXED[0..288], FIXED[288..318], fixed_bits)
+    } else {
+        put(mut p, is_last | 2 << 1, 3)
+        write_sizes(mut p, own)
+        write_steps(mut p, own.sizes[0..286], own.sizes[286..316], own_bits - own.bits)
+    }
+    p.begin = p.end
+    if last { return }
+    // `BLOCK` and `WINDOW` are such that every place keeps its last 15 bits.
+    let by = p.end - WINDOW
+    keep_window(mut p.src, p.end)
+    move_back(mut p.fours, i32(by))
+    move_back(mut p.threes, i32(by))
+    move_back(mut p.before, i32(by))
+    p.begin = WINDOW
+    p.end = WINDOW
+}
+
+fn move_back(places: mut slice[i32], by: i32) needs {} {
+    for mut x in places { x = max(x, by - 1) - by }
+}
+
+// ---- What comes again
+
+// A step is a byte, or in the lowest nine bits how many bytes are copied, and above them from how far back.
+fn copying(m: match_found) -> u32 needs {} {
+    u32(m.back << 9 | m.size)
+}
+
+type match_found = copy struct { size: i64, back: i64 }
+
+// The steps for `src[from..end]`, and how often each symbol comes. A match is only taken if none that begins one byte later is
+// longer.
+fn find_steps(
+    src: slice[u8], from: i64, end: i64, fours: mut slice[i32], threes: mut slice[i32], before: mut slice[i32], steps: mut vec[u32], lengths: mut slice[u32],
+    distances: mut slice[u32],
+) needs { alloc }
+    requires len(fours) == FOURS and len(threes) == THREES and len(before) == WINDOW and len(lengths) == 286 and len(distances) == 30
+{
+    // What was found one byte before `at`, if its `size` is not 0.
+    var held = match_found(size: 0, back: 0)
+    var at = from
+    while at < end {
+        let x = load(src, at)
+        let four = hash_four(x)
+        let three = hash_three(x)
+        var found = match_found(size: 2, back: 0)
+        if held.size < GOOD {
+            let near = i64(threes[three])
+            if near >= 0 and at - near <= NEAR {
+                let size = same(src, near, at, min(LONGEST_COPY, end - at))
+                if size > 2 { found = match_found(size: size, back: at - near) }
+            }
+            found = find(src, before, i64(fours[four]), at, end, found)
+        }
+        before[at & (WINDOW - 1)] = fours[four]
+        fours[four] = i32(at)
+        threes[three] = i32(at)
+        if held.size > 0 and found.size <= held.size {
+            push(mut steps, copying(held))
+            lengths[257 + i64(SIZE_PLACES[held.size - 3])] += 1
+            distances[distance_code(held.back)] += 1
+            let after = at - 1 + held.size
+            for i in at + 1..after {
+                let y = load(src, i)
+                before[i & (WINDOW - 1)] = fours[hash_four(y)]
+                fours[hash_four(y)] = i32(i)
+                threes[hash_three(y)] = i32(i)
+            }
+            held = match_found(size: 0, back: 0)
+            at = after
+            continue
+        }
+        if held.size > 0 or found.back == 0 {
+            let byte = if held.size > 0 { src[at - 1] } else { src[at] }
+            push(mut steps, u32(byte))
+            lengths[i64(byte)] += 1
+        }
+        held = if found.back > 0 { found } else { match_found(size: 0, back: 0) }
+        at += 1
+    }
+}
+
+fn hash_four(x: u64) -> i64 needs {} {
+    i64((x << 32) *% 0x9e37_79b1_85eb_ca87 >> 49)
+}
+
+fn hash_three(x: u64) -> i64 needs {} {
+    i64((x << 40) *% 0x9e37_79b1_85eb_ca87 >> 51)
+}
+
+// The longest match for what is at `at`, if it is longer than `least`: first from `place`, then from those before it.
+fn find(src: slice[u8], before: slice[i32], place: i64, at: i64, end: i64, least: match_found) -> match_found needs {} {
+    let most = min(LONGEST_COPY, end - at)
+    let lowest = max(at - WINDOW, -1)
+    var best = least
+    var from = place
+    var tries = TRIES
+    while from > lowest and tries > 0 and best.size < most and best.size < ENOUGH {
+        if src[from + best.size] == src[at + best.size] {
+            let size = same(src, from, at, most)
+            if size > best.size { best = match_found(size: size, back: at - from) }
+        }
+        from = i64(before[from & (WINDOW - 1)])
+        tries -= 1
+    }
+    best
+}
+
+// How many bytes are the same from `a` and from `b` on, up to `most`. Up to seven more are looked at.
+fn same(src: slice[u8], a: i64, b: i64, most: i64) -> i64 needs {} {
+    var n = 0
+    while n < most {
+        let other = load(src, a + n) ^ load(src, b + n)
+        if other != 0 { return min(n + bits.trailing_zeros(other) / 8, most) }
+        n += 8
+    }
+    most
+}
+
+// ---- Writing codes
+
+type own_codes = struct {
+    // Those for lengths, and from 286 on those for distances. `sizes_of_sizes` is the code in which `runs` writes them: a symbol, and
+    // from bit 8 on what follows it.
+    sizes: array[u8, 316],
+    many_lengths: i64,
+    many_distances: i64,
+    runs: vec[i64],
+    sizes_of_sizes: array[u8, 19],
+    many_sizes: i64,
+    // What all of this takes.
+    bits: i64,
+}
+
+fn codes_for(lengths: slice[u32], distances: slice[u32]) -> own_codes needs { alloc }
+    requires len(lengths) == 286 and len(distances) == 30
+{
+    var sizes = array.filled[u8, 316](0)
+    choose_sizes(lengths, 15, mut sizes[0..286])
+    choose_sizes(distances, 15, mut sizes[286..316])
+    var many_lengths = 286
+    while many_lengths > 257 and sizes[many_lengths - 1] == 0 { many_lengths -= 1 }
+    var many_distances = 30
+    while many_distances > 1 and sizes[285 + many_distances] == 0 { many_distances -= 1 }
+    var in_all = vec.new[u8]()
+    append(mut in_all, sizes[0..many_lengths])
+    append(mut in_all, sizes[286..286 + many_distances])
+    let runs = runs_of(in_all)
+    var counts = array.filled[u32, 19](0)
+    for r in runs { counts[r & 255] += 1 }
+    var sizes_of_sizes = array.filled[u8, 19](0)
+    choose_sizes(counts, 7, mut sizes_of_sizes)
+    var many_sizes = 19
+    while many_sizes > 4 and sizes_of_sizes[i64(ORDER[many_sizes - 1])] == 0 { many_sizes -= 1 }
+    let bits = 14 + 3 * many_sizes + cost(counts, sizes_of_sizes, SIZE_CODES) + i64(2 * counts[16] + 3 * counts[17] + 7 * counts[18])
+    own_codes(sizes: sizes, many_lengths: many_lengths, many_distances: many_distances, runs: move runs, sizes_of_sizes: sizes_of_sizes, many_sizes: many_sizes, bits: bits)
+}
+
+// The bits for symbols that come so often, with what follows each.
+fn cost(counts: slice[u32], sizes: slice[u8], meaning: slice[u32]) -> i64 needs {}
+    requires len(counts) <= len(sizes) and len(counts) <= len(meaning)
+{
+    var sum = 0
+    for i in 0..len(counts) { sum += i64(counts[i]) * (i64(sizes[i]) + i64(meaning[i] & 63)) }
+    sum
+}
+
+// How long the code of each symbol is, so that all take the fewest bits, by Huffman. Those that never come have none, but
+// at least two have one, since some readers want that.
+fn choose_sizes(counts: slice[u32], longest: i64, sizes: mut slice[u8]) needs {}
+    requires len(counts) == len(sizes) and len(counts) >= 2 and len(counts) <= 288 and longest <= 15 and len(counts) <= 1 << longest
+{
+    // The symbols by how often they come, with their number in the lowest nine bits.
+    var order = array.filled[i64, 288](0)
+    var n = 0
+    for i in 0..len(counts) {
+        if counts[i] > 0 {
+            order[n] = i64(counts[i]) << 9 | i
+            n += 1
+        }
+    }
+    for i in 0..2 {
+        if n < 2 and counts[i] == 0 {
+            order[n] = i
+            n += 1
+        }
+    }
+    sort(mut order[0..n])
+    // The two rarest are put together, again and again. Of what is made of two the next is never rarer than the last.
+    var weights = array.filled[i64, 288](0)
+    var above = array.filled[i64, 288](0)
+    var above_leaf = array.filled[i64, 288](0)
+    var leaf = 0
+    var made = 0
+    for i in 0..n - 1 {
+        for _ in 0..2 {
+            if made == i or leaf < n and order[leaf] >> 9 <= weights[made] {
+                weights[i] += order[leaf] >> 9
+                above_leaf[leaf] = i
+                leaf += 1
+            } else {
+                weights[i] += weights[made]
+                above[made] = i
+                made += 1
+            }
+        }
+    }
+    var depths = array.filled[i64, 288](0)
+    for i in 0..n - 2 { depths[n - 3 - i] = depths[above[n - 3 - i]] + 1 }
+    var many = array.filled[i64, 16](0)
+    for i in 0..n { many[min(depths[above_leaf[i]] + 1, longest)] += 1 }
+    // Where some would be too long there are too many now. One of the longest goes beside a shorter one, which gets longer.
+    var used = 0
+    for i in 1..longest + 1 { used += many[i] << (longest - i) }
+    while used > 1 << longest {
+        var i = longest - 1
+        while many[i] == 0 { i -= 1 }
+        many[longest] -= 1
+        many[i] -= 1
+        many[i + 1] += 2
+        used -= 1
+    }
+    var at = 0
+    for i in 0..longest {
+        for _ in 0..many[longest - i] {
+            sizes[order[at] & 511] = u8(longest - i)
+            at += 1
+        }
+    }
+}
+
+// The sizes as symbols: 16 is the last one 3 to 6 times more, 17 and 18 are 3 to 10 and 11 to 138 zeros.
+fn runs_of(sizes: slice[u8]) -> vec[i64] needs { alloc } {
+    var runs = vec.new[i64]()
+    var i = 0
+    while i < len(sizes) {
+        let size = sizes[i]
+        var n = 1
+        while i + n < len(sizes) and sizes[i + n] == size { n += 1 }
+        i += n
+        if size != 0 {
+            push(mut runs, i64(size))
+            n -= 1
+        }
+        while n >= 3 {
+            let some = min(n, if size == 0 { 138 } else { 6 })
+            push(mut runs, if size != 0 { 16 | (some - 3) << 8 } else if some <= 10 { 17 | (some - 3) << 8 } else { 18 | (some - 11) << 8 })
+            n -= some
+        }
+        for _ in 0..n { push(mut runs, i64(size)) }
+    }
+    runs
+}
+
+fn write_sizes(p: mut packer, own: own_codes) needs { alloc }
+    changes p
+{
+    put(mut p, own.many_lengths - 257 | (own.many_distances - 1) << 5 | (own.many_sizes - 4) << 10, 14)
+    for i in 0..own.many_sizes { put(mut p, i64(own.sizes_of_sizes[i64(ORDER[i])]), 3) }
+    var codes = array.filled[u32, 19](0)
+    number_codes(own.sizes_of_sizes, mut codes)
+    for r in own.runs {
+        put_code(mut p, codes[r & 255])
+        match r & 255 {
+            16 => put(mut p, r >> 8, 2),
+            17 => put(mut p, r >> 8, 3),
+            18 => put(mut p, r >> 8, 7),
+            _ => { },
+        }
+    }
+}
+
+fn put_code(p: mut packer, e: u32) needs { alloc }
+    changes p
+{
+    put(mut p, i64(e >> 8), i64(e & 255))
+}
+
+// The code of each symbol, with its first bit lowest, above eight bits that say how long it is.
+fn number_codes(sizes: slice[u8], codes: mut slice[u32]) needs {}
+    requires len(codes) >= len(sizes)
+{
+    var many = array.filled[u32, 17](0)
+    for s in sizes { many[i64(s & 15) + 1] += 1 }
+    many[1] = 0
+    var next = array.filled[u32, 17](0)
+    for n in 1..16 { next[n] = (next[n - 1] + many[n]) << 1 }
+    for i in 0..len(sizes) {
+        let n = i64(sizes[i] & 15)
+        var left = next[n]
+        next[n] += 1
+        var code: u32 = 0
+        for _ in 0..n {
+            code = code << 1 | left & 1
+            left >>= 1
+        }
+        codes[i] = code << 8 | u32(n)
+    }
+}
+
+fn write_stored(p: mut packer, last: i64) needs { alloc }
+    changes p
+{
+    var at = p.begin
+    while at < p.end {
+        let n = min(p.end - at, MOST_STORED)
+        put(mut p, if at + n == p.end { last } else { 0 }, 3)
+        if p.have > 0 { put(mut p, 0, 8 - p.have) }
+        put_bytes(mut p, u64(n | (n ^ 0xffff) << 16), 4)
+        append(mut p.out, p.src[at..at + n])
+        at += n
+    }
+}
+
+// All steps and the end of the block, which take so many bits.
+fn write_steps(p: mut packer, lengths: slice[u8], distances: slice[u8], size: i64) needs { alloc }
+    requires len(lengths) <= 288 and len(distances) == 30
+    changes p
+{
+    var codes = array.filled[u32, 288](0)
+    number_codes(lengths, mut codes)
+    var backs = array.filled[u32, 30](0)
+    number_codes(distances, mut backs)
+    // The code of each byte, and from 256 on that of each length from 3 on, with what follows it.
+    var table = array.filled[u32, 512](0)
+    for i in 0..256 { table[i] = codes[i] }
+    for i in 0..256 {
+        let place = 257 + i64(SIZE_PLACES[i])
+        let e = codes[place]
+        let meaning = LENGTH_CODES[place]
+        table[256 + i] = e +% ((u32(i + 3) - (meaning >> 16)) << (8 + (e & 255)) | meaning & 63)
+    }
+    let from = len(p.out)
+    for _ in 0..(size >> 3) + 9 { push(mut p.out, 0) }
+    let w = write_all(p.steps, table, backs, mut p.out, wrote(at: from, hold: p.hold, have: p.have))
+    while len(p.out) > w.at { _ = pop(mut p.out) }
+    p.hold = w.hold
+    p.have = w.have
+    put_code(mut p, codes[256])
+}
+
+type wrote = copy struct { at: i64, hold: u64, have: i64 }
+
+fn write_all(steps: slice[u32], table: slice[u32], backs: slice[u32], out: mut slice[u8], begin: wrote) -> wrote needs {}
+    requires len(table) == 512 and len(backs) == 30
+{
+    var at = begin.at
+    var hold = begin.hold
+    var have = begin.have
+    for s in steps {
+        // At most 7 bits that are there already, 20 for the length and 28 for the distance.
+        if s < 256 {
+            let e = table[i64(s)]
+            hold |= u64(e >> 8) << u64(have & 63)
+            have += i64(e & 255)
+        } else {
+            let e = table[253 + i64(s & 511)]
+            hold |= u64(e >> 8) << u64(have & 63)
+            have += i64(e & 255)
+            let back = i64(s >> 9)
+            let code = distance_code(back)
+            let d = backs[code]
+            hold |= u64(d >> 8) << u64(have & 63)
+            have += i64(d & 255)
+            let meaning = DISTANCE_CODES[code]
+            hold |= u64(back - i64(meaning >> 16)) << u64(have & 63)
+            have += i64(meaning & 63)
+        }
+        store(mut out, at, hold)
+        at += have >> 3
+        hold >>= u64(have & 56)
+        have &= 7
+    }
+    wrote(at: at, hold: hold, have: have)
+}
+
+// Two codes for each number of bits, from 5 on.
+fn distance_code(back: i64) -> i64 needs {}
+    example distance_code(1) == 0
+    example distance_code(5) == 4
+    example distance_code(24577) == 29
+{
+    let x = u64(back - 1)
+    if x < 4 { return i64(x) }
+    let top = 63 - bits.leading_zeros(x)
+    2 * top + i64(x >> u64(top - 1) & 1)
+}
+
+fn store(v: mut slice[u8], at: i64, x: u64) needs {} {
+    with mut e = v[at..len(v)][0..8] {
+        for i in 0..8 { e[i] = trunc[u8](x >> u64(8 * i)) }
+    }
+}
+
+const LONGEST_COPY: i64 = 258
+const MOST_STORED: i64 = 65535
+
+// Which of the length codes each length from 3 on has.
+const SIZE_PLACES: array[u8, 256] = size_places()
+
+fn size_places() -> array[u8, 256] needs {} {
+    var t = array.filled[u8, 256](0)
+    let codes = length_codes()
+    for i in 0..29 {
+        let first = i64(codes[257 + i] >> 16) - 3
+        for k in first..min(first + (1 << i64(codes[257 + i] & 63)), 256) { t[k] = u8(i) }
+    }
+    t
+}
+
+// ---- Tests. Real files, whole and broken, are compared with Python's zlib in both directions in `tests/deflate/packed.py`.
 
 type sample = struct { hex: string, wrap: wrap, most: i64, gives: string }
 
@@ -796,4 +1380,37 @@ test "what failed once does not go on" {
     }
     give(mut u, [0x49, 0xcc, 0x50, 0x48, 0x42, 0x21, 0])
     assert before == 1 and catch next(mut u) == err(broken(2, cut_short)) and len(unpacked(u)) == 0
+}
+
+test "there and back, in each wrap" {
+    let texts: vec[string] = ["", "a", "blah blah blah blah", repeat("no more than this, ", 200)]
+    for w in [bare, zlib, gzip] {
+        for t in texts { assert catch unpack(pack(bytes(t), w), w, len(t)) == ok(copy bytes(t)) }
+    }
+    assert encodings.to_hex(pack(bytes("blah blah blah blah"), zlib)) == "789c4bca49cc50402500435d06bd"
+    assert len(pack(bytes(repeat("no more than this, ", 200)), bare)) < 50
+    // Nothing comes twice, so it stays as it is, with five bytes in front.
+    var each = array.filled[u8, 256](0)
+    for i in 0..256 { each[i] = u8(i) }
+    assert len(pack(each, bare)) == 261
+}
+
+test "codes are never longer than allowed, and still fit together" {
+    // Each comes as often as the two before it together. By Huffman the last would take one bit and the first 29.
+    var counts = array.filled[u32, 30](1)
+    for i in 2..30 { counts[i] = counts[i - 1] + counts[i - 2] }
+    for longest in [5, 7, 15] {
+        var sizes = array.filled[u8, 30](0)
+        choose_sizes(counts, longest, mut sizes)
+        var used = 0
+        for s in sizes {
+            assert s >= 1 and i64(s) <= longest
+            used += 1 << (longest - i64(s))
+        }
+        assert used == 1 << longest
+    }
+    // Some readers want two codes where one would do.
+    var few = array.filled[u8, 4](0)
+    choose_sizes([0, 0, 0, 9], 15, mut few)
+    assert few == [1, 0, 0, 1]
 }
