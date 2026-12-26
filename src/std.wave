@@ -176,6 +176,8 @@ interface channel {
     // Waits for room. Only `with` opens it, and room that was not used is free again when the block ends.
     fn reserve[t: any](tx: channel.sender[t]) -> channel.slot[t] from tx fails channel.closed needs { suspend }
     fn put[t: any](s: move channel.slot[t], x: move t) needs {}
+    // Waits for room and puts the item there. It is dropped when there is no receiver, and when the task is cancelled first.
+    fn send[t](tx: channel.sender[t], x: move t) fails channel.closed needs { suspend }
     // Never waits. False when there is no room or no receiver, and the item is dropped then.
     fn offer[t](tx: channel.sender[t], x: move t) -> bool needs { par }
     // Nothing once every sender is gone and every item was taken.

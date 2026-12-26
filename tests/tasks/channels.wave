@@ -125,10 +125,6 @@ fn channel_of() -> channel.sender[i64] needs { alloc } {
     tx
 }
 
-fn send(tx: channel.sender[i64], x: i64) fails channel.closed needs { suspend } {
-    with slot = try await reserve(tx) { put(move slot, x) }
-}
-
 test "no receiver" {
     let channel(log, seen) = channel.new[string](99)
     let channel(tx, rx) = channel.new[i64](1)
@@ -209,4 +205,39 @@ test "what was made last ends first" {
         })
     }
     assert (await told(move log, move seen)) == "defer b none a none "
+}
+
+test "sent in order, as room comes" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[string](1)
+    await nursery n {
+        spawn(n, fn[move tx]() {
+            for i in 0..3 {
+                try await send(tx, "item {i}")
+                say(log, "sent{i} ")
+            }
+        })
+        while true {
+            await clock.sleep(ms(1))
+            match await recv(rx) {
+                some(s) => { say(log, "{s} ") },
+                none => { break },
+            }
+        }
+    } catch _ { }
+    assert (await told(move log, move seen)) == "sent0 item 0 sent1 item 1 sent2 item 2 "
+}
+
+// The text goes with the task, and nothing is left in the channel but what was there.
+test "a send that is called back" {
+    let channel(tx, rx) = channel.new[string](1)
+    assert offer(tx, "first")
+    let how = catch await nursery n within ms(1) {
+        spawn(n, fn() { try await send(tx, "of a task {1}") })
+        try await send(tx, "of the block {2}")
+    }
+    assert "{how}" == "err(timed_out)"
+    _ = move tx
+    assert (await recv(rx)) == some("first")
+    assert (await recv(rx)) == none
 }

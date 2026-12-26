@@ -91,7 +91,7 @@ const HABITS: &[(&str, &str, Option<&str>)] = &[
     ("float", "f64", Some("f64")), ("sleep", "clock.sleep(ms(100))", None),
     ("go", "spawn(n, fn[move x] { … }) in the block of a nursery", None), ("create_task", "spawn(n, fn[move x] { … }) in the block of a nursery", None),
     ("gather", "await nursery n { … }, which waits for every task it was given", None), ("timeout", "try await nursery n within ms(100) { … }", None),
-    ("send", "with slot = try await reserve(tx) { put(move slot, x) }", None), ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
+    ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
 ];
 
 /// Stands for `E0001` until all else is checked.

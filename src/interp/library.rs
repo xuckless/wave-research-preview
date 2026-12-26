@@ -312,6 +312,14 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.put(slot, item);
             Value::Unit
         }
+        ("channel", "send") => {
+            let [tx, item] = <[Value; 2]>::try_from(args).unwrap();
+            match cx.reserve(&tx, at)? {
+                Some(slot) => cx.put(slot, item),
+                None => return Ok(Err(Value::Variant("channel.closed".into(), 0, vec![]))),
+            }
+            Value::Unit
+        }
         ("channel", "offer") => {
             let [tx, item] = <[Value; 2]>::try_from(args).unwrap();
             Value::Bool(cx.offer(tx, item))

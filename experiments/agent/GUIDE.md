@@ -331,7 +331,7 @@ Only a path needs `io.fs.read` or `io.fs.write`. A function that is given an ope
 ## Waiting, and several things at once
 
 A function that waits, for a file, the network, the clock or another task, has `suspend` in its `needs`, and every call of it is marked
-`await`. With a failure as well, it is `try await f()` or `await f() catch e { … }`.
+`await`. With a failure as well, it is `try await f()` or `await f() catch e { … }`, never both `try` and `catch`.
 
 A nursery holds tasks. Its block ends when all of them have ended, so no task is ever left behind. `spawn` starts one:
 
@@ -375,7 +375,7 @@ import clock
 fn squares(count: i64, out: move channel.sender[i64]) fails channel.closed needs { suspend, io.clock } {
     for i in 0..count {
         await clock.sleep(ms(10))
-        with slot = try await reserve(out) { put(move slot, i * i) }
+        try await send(out, i * i)
     }
 }
 
@@ -397,8 +397,9 @@ fn sum_of_squares(count: i64) -> i64 fails channel.closed needs { suspend, io.cl
 test "channel" { assert (catch await sum_of_squares(4)) == ok(14) }
 ```
 
-- `channel.new[t](16)` has room for 16 items. `with slot = try await reserve(tx) { put(move slot, x) }` waits for room, and fails with
-  `channel.closed` when there is no receiver any more. `offer(tx, x)` never waits: it is false, and the item is gone, when there is no room. It needs `par`.
+- `channel.new[t](16)` has room for 16 items. `send(tx, move x)` waits for room, and fails with `channel.closed` when there is no receiver any
+  more. `offer(tx, move x)` never waits: it is false, and the item is gone, when there is no room. It needs `par`.
+- What must be closed, such as a connection, is sent in two steps, so that it is never lost: `with slot = try await reserve(tx) { put(move slot, move c) }`.
 - `recv(rx)` gives `none` once every sender is gone. A `tx` that you still hold is one too, so give the last one away.
 - `copy tx` makes another sender. Several tasks may `recv` from one `rx`, and each item goes to one of them.
 - `let done = signal.new()` (`import signal`), `notify(done)`, `await wait(done)`: one `notify` ends one `wait`, also if it comes first.
@@ -488,7 +489,7 @@ written in front, as in `term.print`. `channel`, `signal` and `atomic` are impor
 | all numbers | `min(a, b)`, `max(a, b)`, `abs(a)`, `checked_add(a, b) -> option` |
 | `vec` | `vec.new[t]()`, `push(mut v, x)`, `pop(mut v)`, `insert_at(mut v, i, x)`, `remove_at(mut v, i)`, `clear(mut v)` |
 | `slice`, and so `vec` | `len(v)`, `v[i]`, `v[a..b]`, `swap(mut v, i, j)`, `sort(mut v)`, `sort_by(mut v, fn(a: t, b: t) { … })`, `sum(v)`; for text `join(v, between) -> string` |
-| `map` | `map.new[k, v]()`, `insert(mut m, key, value)`, `lookup(m, key)`, `entry(mut m, key, first)`, `remove(mut m, key)`, `contains(m, key)`, `len(m)` |
+| `map` | `map.new[k, v]()`, `insert(mut m, key, value)`, `lookup(m, key)`, `entry(mut m, key, first)`, `remove(mut m, key) -> option`, `contains(m, key)`, `len(m)` |
 | `str` | `len(s)`, `bytes(s)`, `trim(s)`, `find(s, what) -> option[i64]`, `contains(s, what)`, `starts_with(s, what)`, `ends_with(s, what)`, `parse_i64(s)`, `parse_f64(s)`, both `option` |
 | `str`, in pieces | `split(s, by)`, `lines(s)`, `words(s)`; `collect(…) -> vec[string]` |
 | `str`, giving a new `string` | `replace_all(s, old, new)`, `repeat(s, times)`, `ascii_upper(s)`, `ascii_lower(s)`, which change only `a` to `z` |
@@ -498,7 +499,7 @@ written in front, as in `term.print`. `channel`, `signal` and `atomic` are impor
 | `math` | `math.sqrt(x)`, `math.floor(x)`, `math.round(x)`, `math.pow(x, y)` |
 | `term` | `term.print(s)` writes a line, `term.print_error(s)`, `term.read_line() -> option[string]` |
 | `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.list(path)`, a `vec` of entries with a `name` and a `kind` |
-| `channel` | `channel.new[t](room)`, taken apart by `let channel(tx, rx) = …` into a `channel.sender[t]` and a `channel.receiver[t]`; `recv(rx) -> option[t]`, `with slot = try await reserve(tx) { put(move slot, x) }`, `offer(tx, x) -> bool`; `drain(move rx, f)` hands what is left to `f`, which connections in a channel need |
+| `channel` | `channel.new[t](room)`, taken apart by `let channel(tx, rx) = …` into a `channel.sender[t]` and a `channel.receiver[t]`; `recv(rx) -> option[t]`, `send(tx, move x)`, `offer(tx, move x) -> bool`, and for connections `with slot = try await reserve(tx) { put(move slot, move c) }`; `drain(move rx, f)` hands what is left to `f`, which connections in a channel need |
 | `signal` | `signal.new()`, `notify(s)`, `wait(s)`; its type is `signal` |
 | `atomic` | `atomic.new(0)`, `load(a)`, `store(a, x)`; `add(a, x)` and `max(a, x)` give back what was there before; its type is `atomic[i64]` |
 | `clock` | `clock.sleep(ms(100))`, `clock.now()` in nanoseconds; `ms(n)` and `sec(n)` need no import |

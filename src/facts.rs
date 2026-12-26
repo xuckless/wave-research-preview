@@ -73,6 +73,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("atomic", "add", "overflow"),
     ("channel", "new", "length"),
     ("channel", "reserve", "deadlock"),
+    ("channel", "send", "deadlock"),
     ("channel", "recv", "deadlock"),
     ("channel", "drain", "deadlock"),
 ];
