@@ -6,6 +6,7 @@
 //
 // A SHA-256 does not suit passwords, which can be guessed by the billion. Who sent something is shown by `hmac_sha_256`
 // with a key that only both sides have. A secret in front of the data is not enough for that.
+import binary
 import encodings
 
 // The CRC-32 of zip, gzip and png.
@@ -22,7 +23,7 @@ pub fn crc_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
     var at = 0
     while at <= len(data) - 8 {
         let eight = data[at..at + 8]
-        let x = c ^ (u32(eight[0]) | u32(eight[1]) << 8 | u32(eight[2]) << 16 | u32(eight[3]) << 24)
+        let x = c ^ binary.u32_at(eight, 0, little)
         c = TABLE[1792 + i64(x & 255)] ^ TABLE[1536 + i64(x >> 8 & 255)] ^ TABLE[1280 + i64(x >> 16 & 255)] ^ TABLE[1024 + i64(x >> 24)] ^
             TABLE[768 + i64(eight[4])] ^ TABLE[512 + i64(eight[5])] ^ TABLE[256 + i64(eight[6])] ^ TABLE[i64(eight[7])]
         at += 8
@@ -154,7 +155,7 @@ const ROOTS: array[u32, 64] = [
 fn take_block(sums: mut array[u32, 8], block: slice[u8]) needs {} {
     var w = array.filled[u32, 64](0)
     let all_of = block[0..64]
-    for i in 0..16 { w[i] = u32(all_of[4 * i]) << 24 | u32(all_of[4 * i + 1]) << 16 | u32(all_of[4 * i + 2]) << 8 | u32(all_of[4 * i + 3]) }
+    for i in 0..16 { w[i] = binary.u32_at(all_of, 4 * i, big) }
     for i in 16..64 {
         let x = w[i - 15]
         let y = w[i - 2]

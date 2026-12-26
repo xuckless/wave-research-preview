@@ -1,4 +1,5 @@
 // Does what `same.py` asks and prints what comes out. A case is a line of texts in hex: which function, and what it is given.
+import binary
 import encodings
 import fs
 import lines
@@ -27,8 +28,33 @@ fn in_lines(data: slice[u8], how: str) -> string needs { alloc } {
 
 fn number(s: str) -> i64 needs {} { unwrap_or(parse_i64(s), -1) }
 
+// All numbers in the bytes, and the bytes again.
+fn in_numbers(v: slice[u8]) -> string needs { alloc } {
+    var out = ""
+    for first in [binary.endian.little, binary.endian.big] {
+        let a = binary.u16_at(v, 0, first)
+        let b = binary.u32_at(v, 2, first)
+        let c = binary.u64_at(v, 6, first)
+        var w: vec[u8] = []
+        binary.put_u16(mut w, a, first)
+        binary.put_u32(mut w, b, first)
+        binary.put_u64(mut w, c, first)
+        append(mut out, "{a} {trunc[i32](b)} {c} {encodings.to_hex(w)} ")
+    }
+    out
+}
+
+fn varint(v: slice[u8]) -> string needs { alloc } {
+    match catch binary.varint_at(v, 0) {
+        ok(x) => "{x.value} {x.after} {binary.from_zigzag(x.value)}",
+        err(e) => "{e}",
+    }
+}
+
 fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
     match f {
+        "numbers" => in_numbers(raw),
+        "varint" => varint(raw),
         "lines" => in_lines(raw, b),
         _ => "there is no {f}",
     }
