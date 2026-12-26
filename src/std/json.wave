@@ -20,6 +20,7 @@
 //         }
 //     }
 
+import bytes
 import utf8
 
 // Members stand in the order in which they were written.
@@ -487,16 +488,14 @@ fn wrong(r: reader, at: i64, why: str) -> json_err needs { alloc } {
 
 type place = copy struct { line: i64, column: i64 }
 
-// Counts characters, not bytes.
+// Counts characters, not bytes. Each part that is let go of comes through here, so both loops are such that many bytes are
+// looked at in a step.
 fn place_of(r: reader, at: i64) -> place needs {} {
     let before = bytes(r.src)[0..at]
     let lines = count(before, '\n')
+    let start = if lines == 0 { 0 } else { unwrap_or(bytes.find_last_byte(before, '\n'), 0) + 1 }
     var column = if lines == 0 { r.column } else { 1 }
-    var i = len(before)
-    while i > 0 and before[i - 1] != '\n' {
-        i -= 1
-        if before[i] & 0xc0 != 0x80 { column += 1 }
-    }
+    for b in before[start..at] { if b & 0xc0 != 0x80 { column += 1 } }
     place(line: r.line + lines, column: column)
 }
 
@@ -1049,6 +1048,28 @@ test "a list that comes in parts, entry by entry" {
         }
     }
     assert shown == "\{\"a\u{e9}\":1.5e3};\"\u{1f600}\";-20;"
+}
+
+// What is wrong with a text that comes in parts of `size` bytes.
+fn wrong_in_parts(text: str, size: i64) -> string needs { alloc } {
+    var r = new_reader()
+    var at = 0
+    while true {
+        let found = next(mut r) catch e { return "{e}" }
+        if found == over { return "" }
+        if found != more { continue }
+        let end = min(at + size, len(text))
+        give(mut r, bytes(text)[at..end])
+        at = end
+    }
+}
+
+test "what is wrong is told by its place, however the text is cut" {
+    let rows: vec[array[string, 2]] = [
+        ["[\"日é\", x", "line 1, column 8, at [1]: expected a value"], ["[\"日é\",\n\n \"é\", x", "line 3, column 7, at [2]: expected a value"],
+        ["[1,\n\"é\", \"日\\né\\ü\"]", "line 2, column 11, at [2]: there is no such escape"], ["[\n", "line 2, column 1, at [0]: expected a value, and the text ends here"],
+    ]
+    for row in rows { for size in [1, 2, 7, 100] { assert wrong_in_parts(row[0], size) == row[1] } }
 }
 
 test "what is written piece by piece" {
