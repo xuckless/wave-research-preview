@@ -265,7 +265,7 @@ interface signal {
 }
 interface parallel {
     // Puts the lists behind each other. What the elements own stays where it is, and the lists give their room back at the
-    // end, so for a moment there are two of each element. Below 4 MB one thread does it, since waking others takes longer.
+    // end, so for a moment there are two of each element. Below 2 MB one thread does it, since waking others takes longer.
     fn joined[t: any](each: move vec[vec[t]]) -> vec[t] needs { par, alloc }
 }
 interface isolate {
