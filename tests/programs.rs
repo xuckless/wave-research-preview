@@ -653,6 +653,7 @@ fn once(g: move fn(i64) needs {}) needs {} { g(1) }
 fn task(g: move fn() needs {}) needs {} { g() }
 fn far(g: fnptr(i64) needs {}) needs {} { g(1) }
 fn open(g: fn(i64)) fails g needs { g } { try g(1) }
+fn same[t](x: move t) -> t needs {} { x }
 fn slow(x: i64) needs { suspend } { if x < 0 { await slow_too() } }
 fn slow_too() needs { suspend } {
     let s = signal.new()
@@ -684,6 +685,13 @@ fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(x
         (Q, ["odd", "q"], "E0122", " needs {} { run(@) }"),
         (Q, ["odd", "q"], "E0122", " needs {} {\nlet g = @\nrun(g)\n}"),
         (Q, ["odd", "q"], "E0119", " fails no needs {} {\nlet g = @\ng(n)\n}"),
+        // What a parameter leaves open is decided by what is given, also through generic calls.
+        (Q, ["same(quiet)", "q"], "", " needs {} { open(@) }"),
+        (Q, ["same(same(quiet))", "quiet"], "", " needs {} { open(@) }"),
+        (Q, ["same(loud)", "q"], "E0502", " needs {} { open(@) }"),
+        (Q, ["same(same(loud))", "quiet"], "E0502", " needs {} { open(@) }"),
+        (Q, ["same(odd)", "q"], "E0119", " fails no needs {} { open(@) }"),
+        (Q, ["same(same(odd))", "quiet"], "E0119", " fails no needs {} { open(@) }"),
         // Where only an `fnptr` may go, or what holds nothing.
         (Q, ["quiet", "q"], "E0110", " needs {} { far(@) }"),
         (Q, ["quiet", "q"], "E0110", " needs {} {\nlet g = @\nfar(g)\n}"),

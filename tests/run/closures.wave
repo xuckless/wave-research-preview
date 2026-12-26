@@ -156,3 +156,14 @@ test "a stored function says what it needs, and can be called" {
     assert every(steps, 3) == 12
     assert lent_on(fn(g: fn(i64) -> i64 needs {}) { g(4) }) == 8
 }
+
+fn same[t](x: move t) -> t needs {} { x }
+fn kept_free(x: i64, f: fnptr(i64) -> i64) -> i64 fails f needs { f } { try f(x) }
+fn through_calls() -> i64 needs {} {
+    applied(1, same(plain)) * 1000 + applied(1, same(same(plain))) * 100 + kept_free(1, same(plain)) * 10 + applied(1, made_by(fn() { plain }))
+}
+
+test "what a type leaves open is decided by what is given, also through generic calls" {
+    assert through_calls() == 2222
+    assert (applied(1, same(same(odd))) catch _ { 9 }) == 9
+}

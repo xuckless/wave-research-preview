@@ -584,6 +584,11 @@ impl Cx<'_> {
     }
 
     fn need(&mut self, effect: &str, at: Span, who: &str) {
+        if effect == OPEN {
+            let d = self.say("E0501", at, format!("{who} runs a function whose type leaves open what it needs, and no `needs` can speak of it here"));
+            d.hint("only the name of a parameter can stand in `needs`, so pass the parameter itself, or say `needs { … }` in its type");
+            return;
+        }
         let f = self.frames.last_mut().unwrap();
         if f.needs.iter().any(|have| covers(have, effect)) {
             return;
@@ -597,7 +602,6 @@ impl Cx<'_> {
             let note = format!("add `{effect}` to its `needs`");
             match head {
                 None => d.hint(note),
-                Some(_) if effect == OPEN => d.hint("write `needs { … }` in the type of the function"),
                 // Granting an effect is the owner's business wherever others rely on its absence.
                 Some((public, _)) if public || effect == "ffi" => d.fix(Fixer::Authority, note, vec![]),
                 Some((_, h)) => d.fix(Fixer::Semantic, note, vec![match h.needs.last() {
@@ -2452,7 +2456,7 @@ impl Cx<'_> {
             fails: f.fails.clone(),
             fails_like: vec![],
             // An open function type stands for whatever the caller passes in.
-            needs: f.needs.clone().unwrap_or_else(|| vec![self.as_allowed(&name)]),
+            needs: f.needs.clone().unwrap_or_else(|| vec![self.stands_for(i)]),
         };
         let mut call = self.through(&sig, Make::Fn(String::new()), vec![], args, None, None, at, Marks { handled: true, ..marks });
         if f.pointer {
@@ -2541,9 +2545,11 @@ impl Cx<'_> {
         // Where nothing is wanted, the arguments still decide the type, and the value is reported as unused.
         if let Some(want) = want.filter(|w| !w.is("unit")) {
             solve(&ret, want, &mut solved);
+            // A type that leaves open what a function does takes any, so the arguments say which it is.
+            solved.retain(|_, ty| !matches!(ty, Ty::Fn(f) if f.needs.is_none()));
             // Only an `fnptr` can be a type argument, and it goes wherever a `fn` of its shape is wanted.
             for ty in solved.values_mut() {
-                if let Ty::Fn(f) = ty && f.needs.is_some() {
+                if let Ty::Fn(f) = ty {
                     *ty = Ty::Fn(Rc::new(FnTy { pointer: true, mode: Mode::Read, ..(**f).clone() }));
                 }
             }
@@ -2753,6 +2759,11 @@ impl Cx<'_> {
         if self.frames[0].needs.contains(&waits) { waits } else { name.into() }
     }
 
+    /// What the local `i` needs, whose type leaves that open: only a parameter can be named in `needs`.
+    fn stands_for(&self, i: usize) -> String {
+        if i < self.params { self.as_allowed(&self.locals[i].name) } else { OPEN.into() }
+    }
+
     /// What a method of a type parameter may do: whether it pauses is up to its interface, not to who calls it.
     fn as_declared(&self, param: &str, method: &str) -> String {
         let mut bounds = self.generics.iter().filter(|g| g.name.text == param).flat_map(|g| &g.bounds);
@@ -2791,10 +2802,10 @@ impl Cx<'_> {
         let (mut fails, mut needs) = (vec![], vec![]);
         for from in e.origins() {
             let Ty::Fn(f) = peel(&from.ty) else { continue };
-            let name = if let ExKind::Local(i) = from.kind { Some(&self.locals[i].name) } else { None };
-            let own = name.map(|n| Ty::Param(n.clone())).filter(|f| self.fails_like.contains(f));
+            let local = if let ExKind::Local(i) = from.kind { Some(i) } else { None };
+            let own = local.map(|i| Ty::Param(self.locals[i].name.clone())).filter(|f| self.fails_like.contains(f));
             fails.extend(f.fails.iter().cloned().chain(own).filter(|f| !fails.contains(f)).collect::<Vec<_>>());
-            let own = || vec![name.map_or(OPEN.into(), |n| self.as_allowed(n))];
+            let own = || vec![local.map_or(OPEN.into(), |i| self.stands_for(i))];
             needs.extend(f.needs.clone().unwrap_or_else(own).into_iter().filter(|n| !needs.contains(n)).collect::<Vec<_>>());
         }
         (fails, needs)
@@ -2810,7 +2821,8 @@ impl Cx<'_> {
             // `io` of one says `io.term` of another as well.
             let all = needs.clone();
             needs.retain(|n| !all.iter().any(|a| a != n && covers(a, n)));
-            e.ty = Ty::Fn(Rc::new(FnTy { pointer, mode, fails, needs: Some(needs), ..(**f).clone() }));
+            let needs = Some(needs).filter(|n| !n.iter().any(|n| n == OPEN));
+            e.ty = Ty::Fn(Rc::new(FnTy { pointer, mode, fails, needs, ..(**f).clone() }));
         }
         e
     }
@@ -2842,7 +2854,7 @@ impl Cx<'_> {
             self.say("E0122", e.at, format!("this function can fail with `{f}`, which the type `{ty}` does not allow"));
         }
         for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
-            self.say("E0503", e.at, format!("this function needs `{n}`, which the type `{ty}` does not allow"));
+            self.say("E0503", e.at, format!("this function needs {}, which the type `{ty}` does not allow", quoted(n)));
         }
     }
 
@@ -2908,7 +2920,7 @@ impl Cx<'_> {
         } else {
             let allowed = declared.needs.clone().unwrap_or_default();
             for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
-                self.say("E0503", e.at, format!("this function needs `{n}`, which `{}` does not allow", sig.name));
+                self.say("E0503", e.at, format!("this function needs {}, which `{}` does not allow", quoted(n), sig.name));
             }
         }
     }
@@ -3355,6 +3367,11 @@ fn named(e: &Expr) -> bool {
 
 /// What a function needs that is stored under a type without `needs`.
 const OPEN: &str = "what its type leaves open";
+
+/// An effect as a message names it. `OPEN` is none that anybody could write.
+fn quoted(effect: &str) -> String {
+    if effect == OPEN { effect.into() } else { format!("`{effect}`") }
+}
 
 /// `vec[i64]` between call brackets parses as an expression first.
 fn expr_type(e: &Expr) -> Option<Type> {
