@@ -134,6 +134,8 @@ static _Atomic int64_t wave_passed;
 #ifdef WAVE_AWAY
 /// This thread tries work that may begin again elsewhere, and so nobody may hear of it before it is over. See away.h.
 static WAVE_OWN bool wave_tries_first, wave_thrown;
+/// The isolate around that work, if any.
+static WAVE_OWN wave_isolate *wave_tried_in;
 COLD static void wave_try_over(void);
 #define WAVE_HEARD if (UNLIKELY(wave_tries_first)) wave_try_over()
 #endif
@@ -1638,6 +1640,19 @@ static void wave_dbg(string shown, wave_at at) {
 }
 
 // ---- files
+
+/// Around what the runtime does for a task that may be in an isolate, and what brings in what came of it. See stay.h.
+#ifdef WAVE_STAYS
+#define WAVE_OUTSIDE(T) wave_step_out(T)
+#define WAVE_INSIDE(T) wave_step_in(T)
+#else
+#define WAVE_OUTSIDE(T) ((void)0)
+#define WAVE_INSIDE(T) ((void)0)
+#define wave_taken_in(T, TEXT) (TEXT)
+#define wave_names_taken_in(T, NAMES) (NAMES)
+#define wave_most_of(T, MOST) (MOST)
+#define wave_most_was(MOST, WANTED) ((void)0)
+#endif
 
 // `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
 // `persist` writes. These answer with an errno, with NO_CODE for a path that no system call was made for, or with NO_TEXT

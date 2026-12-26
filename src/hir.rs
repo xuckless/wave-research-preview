@@ -227,6 +227,8 @@ pub struct Program {
     pub away: bool,
     /// Whether it calls `isolate.run`.
     pub isolates: bool,
+    /// Whether any of that work waits. Then there are tasks, if only the main one.
+    pub stays: bool,
     /// How the C that is written names each C function for the linker, which may know it by another name than its header.
     pub symbols: HashMap<String, String>,
 }

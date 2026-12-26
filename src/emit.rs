@@ -42,6 +42,8 @@ const STACK: &str = include_str!("stack.h");
 const HOOK: &str = include_str!("hook.h");
 /// Work that ends alone when it traps.
 const ISOLATE: &str = include_str!("isolate.h");
+/// The same for work that waits.
+const STAY: &str = include_str!("stay.h");
 /// What stands around each call of C.
 const MARKS: &str = include_str!("marks.h");
 /// What a program says when it crashes.
@@ -481,7 +483,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
     let away = p.away && cx.io;
-    let parts = |more: &[&'static str]| [if p.par || away { &["WAVE_PAR"][..] } else { &[] }, if away { &["WAVE_AWAY"] } else { &[] }, if p.par || away || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, more].concat();
+    let parts = |more: &[&'static str]| [if p.par || away { &["WAVE_PAR"][..] } else { &[] }, if away { &["WAVE_AWAY"] } else { &[] }, if p.par || away || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if p.stays { &["WAVE_STAYS"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
         (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
@@ -489,7 +491,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
     let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
-    let isolates = if p.isolates { fitted(&[ISOLATE, if away { AWAY } else { "" }].concat(), &parts(&[])) } else { String::new() };
+    let isolates = if p.isolates { fitted(&[ISOLATE, if p.stays { STAY } else { "" }, if away { AWAY } else { "" }].concat(), &parts(&[])) } else { String::new() };
     let calls_c = [(cx.calls_c, "#define WAVE_CALLS_C\n"), (walks, "#define WAVE_WALKS\n")].iter().filter(|d| d.0).map(|d| d.1).collect::<String>();
     let runtime = [defines.as_str(), &calls_c, &runtime, &isolates, &hooks, if walks { MARKS } else { "" }, &sizes()].join("\n");
     // Only the first piece tells of a crash. All of them have marks.
@@ -591,9 +593,9 @@ pub const KNOWN: &[&str] = &[
 /// program. WAVE_NET: they do, or are tested as if they did. WAVE_PROC: it calls `proc`. WAVE_PAR: items of a `par for` run
 /// on several threads. WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks. WAVE_LIBRARY:
 /// C calls it, on threads of its own. WAVE_HOOKS: it has functions that C calls back. WAVE_BY_PLACE: so C chooses the stack,
-/// in both cases. WAVE_ISOLATES: work in it may end alone when it traps. WAVE_AWAY: and go on on
-/// another thread, while a task awaits it. WAVE_SURVIVES: so may a call of an export. WAVE_THREADS: several threads run the program, for whichever reason.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_AWAY", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS", "WAVE_ISOLATES", "WAVE_SURVIVES"];
+/// in both cases. WAVE_ISOLATES: work in it may end alone when it traps. WAVE_STAYS: and may wait. WAVE_AWAY: and
+/// may go on on another thread, while a task awaits it. WAVE_SURVIVES: so may a call of an export. WAVE_THREADS: several threads run the program, for whichever reason.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_AWAY", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS", "WAVE_ISOLATES", "WAVE_STAYS", "WAVE_SURVIVES"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {
@@ -968,7 +970,7 @@ impl<'a> Emit<'a> {
     /// What there is no C for in this expression, apart from its parts.
     fn no_c(&self, e: &Ex) -> Option<String> {
         match &e.kind {
-            _ if crate::check::isolates(e).is_some_and(|work| work.ty.waits()) => Some("work of an isolate that waits".into()),
+            _ if crate::check::isolates(e).is_some_and(|work| matches!(&work.kind, ExKind::Closure { captures, .. } if !captures.is_empty())) => Some("what an isolate takes along".into()),
             ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if !module.is_empty() && !self.fns.contains_key(&(module.as_str(), name.as_str())) => {
                 library::row(module, name, types.first(), self.io).is_none().then(|| format!("`{module}.{name}`"))
             }

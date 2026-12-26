@@ -215,8 +215,9 @@ struct Isolate {
     most: isize,
     frames: usize,
     due: i128,
-    /// For so long it may go on without waiting.
+    /// For so long it may go on, and where its work `waits`, for so long without doing that.
     within: i128,
+    waits: bool,
     /// What was opened in it or taken along, by its place in `Interp::open`. Some may be closed again.
     open: Vec<usize>,
 }
@@ -408,7 +409,9 @@ impl<'a> Interp<'a> {
         }
         self.looks.set(self.looks.get().wrapping_add(1));
         if !self.isolates.is_empty() && self.looks.get().is_multiple_of(LOOK_EVERY) && self.moment() >= self.due.0 {
-            return self.exhausted(self.due.1, at, "the isolate took longer than it was given".into());
+            let waits = matches!(self.due.1, Cause::Late(number) if self.isolates[number - 1].waits);
+            let what = if waits { "the isolate went on for longer than it was given without waiting" } else { "the isolate took longer than it was given" };
+            return self.exhausted(self.due.1, at, what.into());
         }
         if self.steps_left.get() == 0 { self.exhausted(Cause::Machine, at, "still running after all the steps it was given".into()) } else { Ok(()) }
     }
@@ -1778,13 +1781,13 @@ impl<'a> Interp<'a> {
 
     /// Runs `work` with so many bytes, rounded up as in C, for so many nanoseconds, and goes on behind it if it traps. A
     /// value here takes as much as the largest in C or more, so whatever has room there has it here.
-    fn isolate(&mut self, bytes: usize, within: i128, work: &Value) -> Run<Result<Value, Value>> {
+    fn isolate(&mut self, bytes: usize, within: i128, work: &Value, waits: bool) -> Run<Result<Value, Value>> {
         if cfg!(debug_assertions) && std::env::var_os("WAVE_CUT").is_some() {
             self.cut.0 += 1 + self.cut.0 / 16;
             self.cut.1.set(self.cut.0);
         }
         let most = held().saturating_add_unsigned(bytes.next_multiple_of(1 << 16).saturating_mul(size_of::<Value>()));
-        self.isolates.push(Isolate { most, frames: self.frames, due: self.moment() + within, within, open: opened(work) });
+        self.isolates.push(Isolate { most, frames: self.frames, due: self.moment() + within, within, waits, open: opened(work) });
         self.tighten();
         let (base, contracts, scopes) = (self.base, self.contracts, self.tasks.stands());
         let marks = (self.slots.len(), self.calls.len(), self.types.len(), self.resumes.len());

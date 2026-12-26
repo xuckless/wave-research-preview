@@ -175,7 +175,7 @@ __attribute__((cold, noinline)) static void wave_watched_begins(void) {
 #ifdef WAVE_AWAY
 /// Throws away what this thread does in isolates, without a word.
 COLD static void wave_cut_off(void) {
-  while (wave_in->outer) wave_in = wave_in->outer;
+  while (wave_in->outer != wave_tried_in) wave_in = wave_in->outer;
   wave_thrown = true;
   wave_isolate_ends();
 }
@@ -191,6 +191,9 @@ WAVE_SELDOM static void wave_late(wave_at at) {
   if (!late) return;
   wave_in = late;
   late->why = TOO_LATE;
+#ifdef WAVE_STAYS
+  if (late->stay) wave_trap(at, "the isolate went on for longer than it was given without waiting");
+#endif
   wave_trap(at, "the isolate took longer than it was given");
 }
 /// The stack is full, or some isolate is late.
@@ -201,23 +204,48 @@ WAVE_SELDOM static void wave_deep_or_late(wave_deep depth, const char *name, wav
 
 // ---- in and out
 
-typedef struct {
-  wave_isolate own;
-  int64_t due; // of those around it
+/// What a thread keeps for whoever works on it.
+typedef struct wave_side {
+  wave_isolate *in, *opened;
   string printed;
 #ifndef WAVE_CHECKED
-  wave_shelves shelves, *before;
+  wave_shelves *mine;
+#endif
+} wave_side;
+static INLINE inline wave_side wave_side_here(void) {
+  return (wave_side){.in = wave_in, .opened = wave_opened, .printed = wave_printed,
+#ifndef WAVE_CHECKED
+    .mine = wave_mine,
+#endif
+  };
+}
+static INLINE inline void wave_side_is(const wave_side *s) {
+  wave_in = s->in, wave_opened = s->opened, wave_printed = s->printed;
+#ifndef WAVE_CHECKED
+  wave_mine = s->mine;
+#endif
+}
+
+typedef struct {
+  wave_isolate own;
+  int64_t due;      // of those around it
+  wave_side before; // of whoever is around it
+#ifndef WAVE_CHECKED
+  wave_shelves shelves;
 #endif
 } wave_work;
+
+/// `within` from now, which may be for ever.
+static int64_t wave_due(int64_t now, int64_t within) { return within <= 0 ? now : within > INT64_MAX - 1 - now ? INT64_MAX - 1 : now + within; }
 
 static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
   wave_isolate *own = &w->own;
 #ifdef WAVE_AWAY
-  if (wave_in) WAVE_HEARD;
+  if (wave_in != wave_tried_in) WAVE_HEARD;
 #endif
   if (UNLIKELY(!wave_mine_watched)) wave_watched_begins();
   int64_t now = wave_moment();
-  own->due = within <= 0 ? now : within > INT64_MAX - 1 - now ? INT64_MAX - 1 : now + within;
+  own->due = wave_due(now, within);
   w->due = atomic_load_explicit(&wave_mine_watched->due, memory_order_relaxed);
   if (own->due < w->due) {
     atomic_store(&wave_mine_watched->due, own->due);
@@ -227,23 +255,25 @@ static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
   own->outer = wave_in, own->most = ((size_t)most + 0xFFFF) & ~(size_t)0xFFFF, own->used = 0;
   own->held.prev = own->held.next = &own->held;
   own->slabs = NULL, own->foreign = NULL, own->why = 0;
-  w->printed = wave_printed, wave_printed = string_empty;
+#ifdef WAVE_STAYS
+  own->stay = NULL, own->first = NULL, own->left = 0;
+#endif
+  w->before = wave_side_here();
+  wave_printed = string_empty;
 #ifdef WAVE_CHECKED
   wave_cut_next();
 #else
   for (int c = 0; c < CLASSES; c++) w->shelves.of[c] = (wave_shelf){.room = ENDLESS};
-  w->before = wave_mine, wave_mine = &w->shelves;
+  wave_mine = &w->shelves;
 #endif
   wave_in = wave_opened = own;
 }
 /// From here on memory is that of the caller. What the work made can still be read.
 static void wave_isolate_out(wave_work *w) {
   atomic_store_explicit(&wave_mine_watched->due, w->due, memory_order_relaxed);
-  wave_in = w->own.outer;
-  wave_printed = w->printed;
-#ifndef WAVE_CHECKED
-  wave_mine = w->before;
-#endif
+  wave_side_is(&w->before);
+  // While its result is copied.
+  wave_opened = &w->own;
 }
 static void wave_isolate_over(wave_work *w) {
   wave_opened = w->own.outer;

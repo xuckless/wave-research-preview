@@ -255,8 +255,6 @@ static uint8_t wave_net_tag(int code) { return code < WAVE_NET(0) ? wave_system_
 
 /// Every operation. `text` is lent until it ends.
 static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, int32_t *half, str text, int64_t most, wave_at at) {
-  if (UNLIKELY(most < 0 && kind == IN_READ_ALL)) wave_trap(at, "the limit of `net.read_all` is %lld bytes", (long long)most);
-  if (UNLIKELY(most < 1 && kind == IN_READ)) wave_trap(at, "`net.read` asks for at least one byte, not for %lld", (long long)most);
   *n = (wave_net){.on = on, .half = half, .fd = -1, .most = most, .left = text, .read = string_empty};
   if (!wave_begins(t, &n->w, kind, at)) return GONE;
   wave_pause(&n->w);
@@ -278,4 +276,8 @@ static void wave_net_call_back(wave_wait *w) {
   wave_over(w, CALLED_OFF);
 }
 static int64_t wave_net_port(task *t, int listener) { return wave_on_loop(t->x) ? t->x->loop.sockets.data[listener].port : ratev_local_port(listener); }
-static void wave_net_close(task *t, int socket) { if (wave_on_loop(t->x)) wave_hang_up(&t->x->loop, socket); else ratev_close(socket); }
+static void wave_net_close(task *t, int socket) {
+  WAVE_OUTSIDE(t);
+  if (wave_on_loop(t->x)) wave_hang_up(&t->x->loop, socket); else ratev_close(socket);
+  WAVE_INSIDE(t);
+}
