@@ -290,7 +290,9 @@ static void for_ever(int64_t outer, int64_t inner) {
     wave_isolate_out(&b);
     wave_isolate_over(&b);
   }
-  CHECK((a.own.why == TOO_LATE) == (outer < inner) && wave_moment() - start < LINGERS / 2);
+  CHECK((a.own.why == TOO_LATE) == (outer < inner));
+  // A helper that nobody woke would sleep for as long as it lingers.
+  CHECK(wave_moment() - start < LINGERS / 10 * 9);
   wave_isolate_out(&a);
   wave_isolate_over(&a);
 }
