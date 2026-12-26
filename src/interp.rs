@@ -1560,11 +1560,13 @@ impl<'a> Interp<'a> {
     fn each(&mut self, binds: &[usize], seq: &Ex, body: &Block) -> Run<()> {
         let p = self.lent(seq)?;
         let (mark, mut from) = (self.slots.len(), 0);
-        while let Some((bound, next)) = self.element_from(&p, from) {
+        let (place, own) = binds.split_at(usize::from(place_of(binds, seq).is_some()));
+        for i in 0.. {
+            let Some((bound, next)) = self.element_from(&p, from) else { break };
             // Entries that were removed from a map are passed over here.
             self.spend(next - from, seq.at)?;
             from = next;
-            for (b, v) in binds.iter().zip(bound) {
+            for (b, v) in place.iter().zip([library::whole(i)]).chain(own.iter().zip(bound)) {
                 self.slots[self.base + b] = Some(v);
             }
             if self.round(body)? {

@@ -1267,16 +1267,27 @@ impl Cx<'_> {
             },
             _ => vec![],
         };
-        if types.len() != binds.len() && seq.ty != Ty::Never {
-            let what = if types.is_empty() { format!("a `{}` cannot be looped over", seq.ty) } else { format!("looping over a `{}` binds {} names", seq.ty, types.len()) };
+        // What a list lends has a place. The items of a range are numbers already, and an `iter fn` counts nothing.
+        let counted = seq.opens().is_none() && matches!(peel(&seq.ty), Ty::Named(n, _) if ["vec", "slice", "array", "buf", "items"].contains(&n.as_str()));
+        let (place, own) = if counted && binds.len() == 2 { binds.split_at(1) } else { binds.split_at(0) };
+        if types.len() != own.len() && seq.ty != Ty::Never {
+            let what = match types.len() {
+                0 => format!("a `{}` cannot be looped over", seq.ty),
+                _ if counted => format!("looping over a `{}` binds the item, or its place and the item", seq.ty),
+                n => format!("looping over a `{}` binds {n} name{}", seq.ty, if n == 1 { "" } else { "s" }),
+            };
             self.say("E0114", seq.at, what);
+        }
+        if let [Bind { mutable: true, name, .. }] = place {
+            self.say("E0205", name.at, "the place of an item is only read, so it takes no `mut`".into());
         }
         if binds.iter().any(|b| b.mutable) {
             self.writable(&seq);
         }
         let origin = |b: &Bind| if seq.ty.is("range") { Origin::Owned { mutable: false } } else { Origin::Ref { mutable: b.mutable } };
         let types = types.into_iter().chain(std::iter::repeat(Ty::Never));
-        let items = binds.iter().zip(types).map(|(b, ty)| (&b.name, ty, origin(b))).collect();
+        let places = place.iter().map(|b| (&b.name, Ty::named("i64"), Origin::Owned { mutable: b.mutable }));
+        let items = places.chain(own.iter().zip(types).map(|(b, ty)| (&b.name, ty, origin(b)))).collect();
         (seq, items)
     }
 

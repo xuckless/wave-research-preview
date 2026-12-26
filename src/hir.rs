@@ -512,6 +512,11 @@ impl Block {
     }
 }
 
+/// The local for the place of an item, where a loop over `seq` names one in front of the item. A map has two names of its own.
+pub fn place_of(binds: &[usize], seq: &Ex) -> Option<usize> {
+    (binds.len() == 2 && !crate::check::peel(&seq.ty).is("map")).then(|| binds[0])
+}
+
 /// How many items of an `await par for` one thread has under way.
 pub const HANDS: usize = 4;
 

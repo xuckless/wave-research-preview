@@ -1,0 +1,6 @@
+// E0114 what an `iter fn` yields has no place
+iter fn twice(n: i64) -> i64 needs {} { for i in 0..n { yield 2 * i } }
+
+fn f() needs {} {
+    for i, x in twice(4) { _ = i + x }
+}

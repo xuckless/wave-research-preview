@@ -26,7 +26,8 @@ impl Interp<'_> {
             let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!("a range") };
             ((b - a).max(0), Rc::new(move |i| vec![Value::Int(a + i, k)]))
         } else {
-            let all = self.elements(seq)?;
+            let ExKind::Closure { params, .. } = &item.kind else { unreachable!("the checker made one") };
+            let all = self.placed(params, seq)?;
             (all.len() as i128, Rc::new(move |i| all[i as usize].clone()))
         };
         self.begin_items();
@@ -50,6 +51,15 @@ impl Interp<'_> {
             Some((_, error)) => Err(Leave::Fail(error)),
             None => Ok(()),
         }
+    }
+
+    /// What each item of a loop over `seq` binds, with its place in front where that has a name.
+    fn placed(&mut self, binds: &[usize], seq: &Ex) -> Run<Vec<Vec<Value>>> {
+        let mut all = self.elements(seq)?;
+        if place_of(binds, seq).is_some() {
+            all.iter_mut().zip(0..).for_each(|(item, i)| item.insert(0, library::whole(i)));
+        }
+        Ok(all)
     }
 
     /// Does items of loop `l` until none is left to begin.
@@ -105,7 +115,7 @@ impl Interp<'_> {
             let Value::Range(a, b, k) = self.eval(seq)? else { unreachable!("a range") };
             (b - a, Box::new(move |i| vec![Value::Int(a + i, k)]))
         } else {
-            let all = self.elements(seq)?;
+            let all = self.placed(binds, seq)?;
             (all.len() as i128, Box::new(move |i| all[i as usize].clone()))
         };
         let mark = self.slots.len();

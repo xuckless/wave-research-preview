@@ -45,6 +45,8 @@ pub(super) struct Turn<'a, 'c> {
     pub at: Span,
     /// The local that is the element or the number.
     pub bind: usize,
+    /// The one that is the number of an element.
+    pub place: Option<usize>,
     /// The list that it goes over, and where its elements are.
     pub list: Option<(&'a Ex, &'c str)>,
     /// The list whose length its numbers stay under, from 0 on.
@@ -160,7 +162,7 @@ impl<'a> Emit<'a> {
             return None;
         }
         let mut q = Quick {
-            index: list.is_none().then_some(bind), under: turn.under, names: HashMap::new(), lets: HashMap::new(), outside: self.fates(turn.body, step)?, kept: vec![],
+            index: if list.is_none() { Some(bind) } else { turn.place }, under: turn.under, names: HashMap::new(), lets: HashMap::new(), outside: self.fates(turn.body, step)?, kept: vec![],
             ends: vec![], read: HashSet::new(), writes: vec![], wrapped: HashSet::new(), wraps: false, flag: false,
         };
         if q.outside.iter().any(|o| o.0 == bind) {
@@ -168,6 +170,7 @@ impl<'a> Emit<'a> {
         }
         let number = self.name("n");
         q.names.insert(bind, list.map_or(number.clone(), |(_, data)| format!("{data}[{number}]")));
+        q.names.extend(turn.place.map(|i| (i, number.clone())));
         q.read.extend(list.and_then(|l| root(l.0)));
         for (local, _) in &q.outside {
             let name = self.name(&self.locals[*local].name);
@@ -258,7 +261,7 @@ impl<'a> Emit<'a> {
         if bind != to || body.value.is_some() || !self.local_type(*bind).is("i64") {
             return None;
         }
-        self.quick(Turn { at: cond.at, bind: *bind, list: None, under: None, numbers: Numbers::While { end, with: *op == BinOp::Le, step }, body }).map(|q| q.0)
+        self.quick(Turn { at: cond.at, bind: *bind, place: None, list: None, under: None, numbers: Numbers::While { end, with: *op == BinOp::Le, step }, body }).map(|q| q.0)
     }
 
     /// What the body does to the variables around it, apart from its `step`, or `None` when that is not simple.

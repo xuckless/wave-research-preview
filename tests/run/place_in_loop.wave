@@ -1,0 +1,78 @@
+// A loop over a list may name the place of each item in front of the item.
+import clock
+import term
+
+type odd = copy enum { odd(i64) }
+
+// The place is below the length of the list it counts, and of any that is as long.
+fn weighted(v: slice[i64], w: slice[i64]) -> i64 needs {} {
+    var sum = 0
+    for i, x in v { sum += x * w[i] + v[i] * i }
+    sum
+}
+
+// Without its checks as far as both lists go.
+fn add_up(v: slice[f64], w: slice[f64], out: mut slice[f64]) needs {} {
+    for i, x in v { out[i] = x + w[i] * f64(i) }
+}
+
+fn numbered(v: slice[string]) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    for i, s in v { push(mut out, "{i}{s}") }
+    out
+}
+
+fn first_odd(v: slice[i64]) fails odd needs { par } {
+    par for i, x in v { if x % 2 == 1 { fail odd(i) } }
+}
+
+fn waits(v: mut slice[i64]) needs { suspend, io.clock } {
+    for i, mut x in v {
+        if i == 1 { continue }
+        await clock.sleep(ms(1))
+        x += 100 * i
+    }
+}
+
+pub fn main(args: vec[string]) needs { alloc, par, suspend, io.term, io.clock } {
+    let v: vec[i64] = [5, 6, 7, 8]
+    term.print("{weighted(v, v)} {numbered(["a", "b"])}")
+
+    var into: array[i64, 4] = [0, 0, 0, 0]
+    for i, mut x in into { x = i * v[i] }
+    term.print("{into}")
+
+    // The last piece is shorter, and `continue` and `break` count as they should.
+    for i, part in chunks(mut into, 3) { term.print("{i}: {part}") }
+    for i, word in words("one two three four") {
+        if i == 1 { continue }
+        if i == 3 { break }
+        term.print("{i} {word}")
+    }
+
+    var many = vec.new[i64]()
+    for _ in 0..1000 { push(mut many, 0) }
+    par for i, mut part in chunks(mut many, 64) {
+        for k, mut x in part { x = 64 * i + k }
+    }
+    var wrong = 0
+    for i, x in many { if x != i { wrong += 1 } }
+    par for i, mut x in many { x -= i }
+    await par for i, mut x in many {
+        if i % 100 == 0 { await clock.sleep(ms(1)) }
+        x += i * i
+    }
+    term.print("{wrong} {many[0]} {many[999]} {sum(many)}")
+    match catch first_odd([2, 4, 5, 6, 7]) { ok(_) => { }, err(odd(i)) => term.print("odd at {i}") }
+
+    var parts = [0.5, 1.5, 2.5]
+    add_up([1.0, 2.0, 3.0], copy parts, mut parts)
+    term.print("{parts}")
+    await waits(mut into)
+    term.print("{into}")
+    if len(args) > 1 {
+        let short: vec[i64] = [1, 2]
+        add_up([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], mut parts)
+        term.print("{weighted(v, short)}")
+    }
+}

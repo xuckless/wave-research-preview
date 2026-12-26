@@ -227,6 +227,8 @@ fn unlink(p: mut pool[link], prev: handle[link], next: handle[link]) needs {} {
 
 `split(mut v, k)` lends the two halves of a slice, and `chunks(mut v, k)` iterates over disjoint pieces.
 
+A `for` over a `vec`, `slice`, `array` or `buf`, and over what `chunks` or `words` gives, may name the place of each item in front of it: `for i, mut x in v`. The place is an `i64` that counts from 0, and nothing changes it. It works the same in a `par for`, so an item can find what belongs to it in another list. A map binds key and value, a range gives the number itself, and an `iter fn` yields its own number if it has one.
+
 ### Stores, pools and ids
 
 Graphs, trees and shared structures live in one of two containers.
@@ -651,6 +653,7 @@ fn scale(v: mut slice[f32], k: f32) needs { par } {
 The body may read anything outside it and mutate only its own item. The item sequence must come from a runtime iterator that lends disjoint pieces. While it waits, the caller runs only items of its own loop, and finishes them itself if no worker is free, so a `par for` under a lock cannot deadlock.
 
 - **What it goes over.** A range, `vec`, `slice`, `array`, `buf`, `map`, or `chunks`. What gives one item after the other, such as `words` or an `iter fn`, is collected first.
+- **Which item it is.** `par for i, mut part in chunks(mut out, 64)` names the place of each piece, which begins at `64 * i` of the list.
 - **What the body may need.** `alloc`, `par`, `io.term` and `io.clock`, and the methods and functions whose types say that they need no more. Not `suspend`, `ffi` or an effect that a caller brings in. It takes nothing along, so it cannot move a value from outside either.
 - **What it shares.** `atomic`, `signal.notify`, `offer`, `poll`, and copies of a `channel.sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
 - **Order.** Items begin in order, in runs of neighbours. A thread takes the next run when it has done its last one, and a run gets longer while its items are short. So item 9 may begin before item 2 has, on another thread. Nothing in a plain body can wait for another item.

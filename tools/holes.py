@@ -393,7 +393,9 @@ class Writer:
             does.insert(self.r.randrange(len(does) + 1), self.r.choice(FAILS[:1] if ty == "i64" else FAILS))
         if self.r.random() < self.rash:
             does.append("n += 1")
-        self.put(f"par for {'mut ' if mutable else ''}{x} in {over} {{")
+        # The place of an item is a number, and changes nothing about what may be done with the item.
+        place = f"{self.name('i')}, " if over != "0..n" and self.r.random() < 0.3 else ""
+        self.put(f"par for {place}{'mut ' if mutable else ''}{x} in {over} {{")
         for text in does:
             self.put("    " + text.replace("{x}", x).replace("{{", "{").replace("}}", "}"))
         self.put("}")
