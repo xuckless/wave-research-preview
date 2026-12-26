@@ -1,6 +1,7 @@
 mod ast;
 mod cache;
 mod callback;
+mod carry;
 mod ceiling;
 mod check;
 mod clause;
@@ -261,7 +262,7 @@ fn laid_out(path: &str) -> ExitCode {
         Ok(done) if done == src => ExitCode::SUCCESS,
         Ok(done) => written(std::fs::write(path, done), path),
         Err(d) => {
-            report::people(&Source::alone(path, src), &d);
+            report::people(&Source::alone(path, src), &[d]);
             ExitCode::FAILURE
         }
     }
@@ -283,6 +284,7 @@ fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool
         source = fixed;
     }
     let (checked, mut diags) = examined(source.clone(), todo);
+    carry::effects(&source, &mut diags, found);
     let several = told.is_some();
     if let Some(told) = told {
         diags.retain(|d| told.insert(format!("{}:{}:{} {} {}", source.path(d.at), d.at.line, d.at.col, d.code, d.message)));
@@ -292,7 +294,11 @@ fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool
         let defs = if source.slips.is_empty() { source.defs() } else { Vec::new() };
         diags.iter().for_each(|d| println!("{}", report::json(&source, &defs, d, several)));
     } else {
-        diags.iter().for_each(|d| report::people(&source, d));
+        report::people(&source, &diags);
+        let easy = decided(&source, &diags);
+        if easy > 0 {
+            println!("    fix: `wave check --fix` makes each change here that needs no decision, {easy} in all");
+        }
     }
     let files = source.parts.iter().filter(|p| p.package == 0).filter_map(|p| std::path::Path::new(&p.path).canonicalize().ok());
     (checked.is_some(), files.collect())
@@ -315,7 +321,7 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
     }
     let (checked, diags) = examined(source.clone(), &todo);
     let Some((world, mut program)) = checked else {
-        diags.iter().for_each(|d| report::people(&source, d));
+        report::people(&source, &diags);
         return ExitCode::FAILURE;
     };
     let starts = !matches!(&todo, Todo::Build(b) if b.kind != Made::Program);
@@ -333,7 +339,7 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
             match headers::compare(&world, &program, &shown, package) {
                 Ok(Ok(symbols)) => program.symbols.extend(symbols),
                 Ok(Err(headers::Wrong::Program(diags))) => {
-                    diags.iter().for_each(|d| report::people(&source, d));
+                    report::people(&source, &diags);
                     return ExitCode::FAILURE;
                 }
                 Ok(Err(headers::Wrong::Settings(d))) => return unsettled(source.project.packages[package].c.as_ref().unwrap().refused(d), false),
@@ -361,7 +367,7 @@ fn unsettled(wrong: settings::Refused, json: bool) -> ExitCode {
         if json {
             println!("{}", report::json(&file, &[], &Diag { message: format!("{}: {}", settings::FILE, d.message), ..d.clone() }, false));
         } else {
-            report::people(&file, d);
+            report::people(&file, std::slice::from_ref(d));
         }
     }
     ExitCode::FAILURE
@@ -833,7 +839,7 @@ fn ended(built: Built, world: &types::World, program: &hir::Program, path: &str)
         Built::Yes => ExitCode::SUCCESS,
         Built::Missed(ours, theirs) => {
             for f in ours.iter().filter_map(|name| declares(program, name)) {
-                report::people(&world.source, &missing(f.at, format!("nothing that the program is linked with has the C function `{}`, though a header declares it", headers::in_c(&f.name))));
+                report::people(&world.source, &[missing(f.at, format!("nothing that the program is linked with has the C function `{}`, though a header declares it", headers::in_c(&f.name)))]);
             }
             theirs.into_iter().for_each(|d| _ = unsettled(d, false));
             ExitCode::FAILURE
@@ -987,6 +993,11 @@ fn examined(source: Arc<Source>, todo: &Todo) -> (Option<(types::World, hir::Pro
     ((!diags.iter().any(Diag::refuses)).then_some((world, program)), diags)
 }
 
+/// What is wrong with a program, or worth a remark.
+fn found(source: Arc<Source>) -> Vec<Diag> {
+    check(source).map_or_else(|r| r.diags, |(_, _, diags)| diags)
+}
+
 /// How far the program gets, and what stands in its way there.
 fn standing(source: &Arc<Source>) -> (Stage, Vec<(&'static str, String)>) {
     let (stage, diags) = check(source.clone()).map_or_else(|r| (r.stage, r.diags), |(_, _, diags)| (Stage::Bodies, diags));
@@ -1030,10 +1041,19 @@ fn settle(source: &Arc<Source>, diags: &mut [Diag]) {
     }
 }
 
+/// How many of `diags` the tool may mend by itself.
+fn decided(source: &Arc<Source>, diags: &[Diag]) -> usize {
+    let mut diags = diags.to_vec();
+    diags.iter_mut().for_each(|d| d.fixes.retain(|f| f.class == Class::Mechanical));
+    diags.retain(|d| !d.fixes.is_empty());
+    settle(source, &mut diags);
+    diags.iter().filter(|d| d.fixes.iter().any(|f| f.class == Class::Mechanical)).count()
+}
+
 /// The program with every mechanical fix made, one after the other, and laid out.
 fn fixed(mut source: Arc<Source>) -> Arc<Source> {
     loop {
-        let mut diags = check(source.clone()).map_or_else(|r| r.diags, |(_, _, diags)| diags);
+        let mut diags = found(source.clone());
         settle(&source, &mut diags);
         let fix = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical);
         let texts = fix.map_or_else(|| laid(&source), |f| source.applied(&f.edits));

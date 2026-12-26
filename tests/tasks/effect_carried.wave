@@ -1,0 +1,14 @@
+// What `tests/reject/effect_carried.wave` becomes with the change that is offered there and the owner's.
+import clock
+
+fn low(n: i64) -> i64 needs { alloc, suspend, io.clock } {
+    await clock.sleep(ms(n))
+    n + 1
+}
+fn middle() -> i64 needs { alloc, suspend, io.clock } { await low(1) + await low(2) }
+fn high() needs { suspend, alloc, io.clock } {
+    await nursery n { spawn(n, fn() { _ = await middle() }) }
+}
+pub fn top() needs { suspend, alloc, io.clock } { await high() }
+
+test "the effect is known all the way up" { await top() }
