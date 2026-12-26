@@ -82,7 +82,7 @@ MISTAKES = [
     ("one that was sent counts as a crash", re.escape("bool sent = wave_was_sent(which, info, context);"), "bool sent = false;", "waits"),
     ("it runs on the stack that is full", re.escape("SA_SIGINFO | SA_ONSTACK | SA_NODEFER"), "SA_SIGINFO | SA_NODEFER", "deep"),
     ("whoever listened before hears nothing", re.escape("&act, &wave_crashes[i].before)"), "&act, NULL)", "before"),
-    ("nobody hears of `abort`", re.escape(', {SIGABRT, "SIGABRT"}'), "", "aborts"),
+    ("nobody hears of `abort`", re.escape(', {.which = SIGABRT, .name = "SIGABRT"}'), "", "aborts"),
 ]
 # Apple's way over the stack does not end at such a jump, and only that can go in a circle.
 MISTAKES = [m for m in MISTAKES if m[3] != ("jumps" if MAC else "circles")]

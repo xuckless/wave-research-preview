@@ -15,6 +15,7 @@ static int create_some(pthread_t *t, const pthread_attr_t *how, void *(*run)(voi
 #define pthread_create create_some
 #include "runtime.h"
 #include "tasks.h"
+#include "crash.h"
 
 enum { CHANNELS = 3, SIGNALS = 2, DEEP = 24, LEVELS = 80, DEFERS = 6, MOST_TASKS = 200, MOST_NOTES = 4000 };
 #define MS(n) ((int64_t)(n) * 1000000)
