@@ -1,0 +1,145 @@
+// Bytes written as plain characters, for places that take only text: hex for a digest, and base64 for mail, JSON and URLs.
+// Anybody can read them back, so they hide nothing.
+
+// Why a text could not be read: the byte at that place does not belong there, or the text ends too early.
+pub type encoding_err = enum { misplaced(i64), cut_short } derives eq, show
+
+// `common` uses `+` and `/`, and `url` has `-` and `_` in their place. Each fills the last group of four up with `=`, unless it
+// is `bare`. What comes from elsewhere says which it is: a JSON Web Token, for example, is `url_bare`.
+pub type base64 = copy enum { common, common_bare, url, url_bare }
+
+pub fn to_hex(data: slice[u8]) -> string needs { alloc }
+    example to_hex([0, 26, 255]) == "001aff"
+{
+    let digits = bytes("0123456789abcdef")
+    var out: vec[u8] = []
+    for b in data {
+        push(mut out, digits[i64(b >> 4)])
+        push(mut out, digits[i64(b & 15)])
+    }
+    as_text(out)
+}
+
+// Takes large letters as well.
+pub fn from_hex(s: str) -> vec[u8] fails encoding_err needs { alloc } {
+    let text = bytes(s)
+    var out: vec[u8] = []
+    var held: u8 = 0
+    for i in 0..len(text) {
+        let digit = HEX[i64(text[i])]
+        if digit == NONE { fail misplaced(i) }
+        if i % 2 == 0 { held = digit } else { push(mut out, held << 4 | digit) }
+    }
+    if len(text) % 2 == 1 { fail cut_short }
+    out
+}
+
+pub fn to_base64(data: slice[u8], kind: base64) -> string needs { alloc }
+    example to_base64(bytes("light"), common) == "bGlnaHQ="
+    example to_base64([255, 239], url_bare) == "_-8"
+{
+    let digits = bytes(match kind { common | common_bare => COMMON, url | url_bare => URL })
+    var out: vec[u8] = []
+    var at = 0
+    while at <= len(data) - 3 {
+        let three = u32(data[at]) << 16 | u32(data[at + 1]) << 8 | u32(data[at + 2])
+        for shift in [18, 12, 6, 0] { push(mut out, digits[i64(three >> shift & 63)]) }
+        at += 3
+    }
+    let left = len(data) - at
+    if left > 0 {
+        let last = u32(data[at]) << 16 | (if left == 2 { u32(data[at + 1]) << 8 } else { 0 })
+        push(mut out, digits[i64(last >> 18)])
+        push(mut out, digits[i64(last >> 12 & 63)])
+        if left == 2 { push(mut out, digits[i64(last >> 6 & 63)]) }
+        if is_filled(kind) { for _ in left..3 { push(mut out, '=') } }
+    }
+    as_text(out)
+}
+
+// Takes what `to_base64` gives for this kind and nothing else, so no two texts stand for the same bytes. Where lines were
+// broken, as in mail, take the ends of the lines out first: `replace_all(s, "\r\n", "")`.
+pub fn from_base64(s: str, kind: base64) -> vec[u8] fails encoding_err needs { alloc } {
+    let text = bytes(s)
+    var end = len(text)
+    if is_filled(kind) { while end > 0 and end > len(text) - 2 and text[end - 1] == '=' { end -= 1 } }
+    var out: vec[u8] = []
+    var held: u32 = 0
+    for i in 0..end {
+        let digit = match kind { common | common_bare => FROM_COMMON[i64(text[i])], url | url_bare => FROM_URL[i64(text[i])] }
+        if digit == NONE { fail misplaced(i) }
+        held = held << 6 | u32(digit)
+        // Four digits are three bytes, and each but the first ends one.
+        if i % 4 > 0 { push(mut out, trunc[u8](held >> (6 - 2 * (i % 4)))) }
+    }
+    let over = end % 4
+    let filled = len(text) - end
+    let wanted = if over > 1 and is_filled(kind) { 4 - over } else { 0 }
+    if filled > wanted { fail misplaced(end + wanted) }
+    if filled < wanted or over == 1 { fail cut_short }
+    // The last digit has bits that belong to no byte.
+    if over > 1 and held & (if over == 2 { 15 } else { 3 }) != 0 { fail misplaced(end - 1) }
+    out
+}
+
+fn is_filled(kind: base64) -> bool needs {} {
+    match kind { common | url => true, common_bare | url_bare => false }
+}
+
+const COMMON: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+const FROM_COMMON: array[u8, 256] = places_in(COMMON)
+const FROM_URL: array[u8, 256] = places_in(URL)
+const HEX: array[u8, 256] = hex_digits()
+const NONE: u8 = 255
+
+// For each byte, where it stands among the digits.
+fn places_in(digits: str) -> array[u8, 256] needs {} {
+    var out = array.filled[u8, 256](NONE)
+    for i in 0..len(digits) { out[i64(bytes(digits)[i])] = u8(i) }
+    out
+}
+
+fn hex_digits() -> array[u8, 256] needs {} {
+    var out = places_in("0123456789abcdef")
+    for b in 'A'..'G' { out[i64(b)] = b - 'A' + 10 }
+    out
+}
+
+// All that was written is ASCII.
+fn as_text(out: slice[u8]) -> string needs { alloc } {
+    unwrap_or(string.from_bytes(out), "")
+}
+
+test "the vectors of RFC 4648, there and back" {
+    let whole = "foobar"
+    let wants = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    for n in 0..7 {
+        let part = bytes(whole)[0..n]
+        assert to_base64(part, common) == wants[n] and to_base64(part, url_bare) == trim_fill(wants[n])
+        assert catch from_base64(wants[n], common) == ok(copy part) and catch from_hex(to_hex(part)) == ok(copy part)
+        assert catch from_base64(trim_fill(wants[n]), common_bare) == ok(copy part)
+    }
+    assert to_hex(bytes(whole)) == "666f6f626172" and catch from_hex("0aF9") == ok([10, 249])
+}
+
+fn trim_fill(s: str) -> string needs { alloc } { replace_all(s, "=", "") }
+
+test "what does not belong there is refused with its place" {
+    assert catch from_hex("0g") == err(misplaced(1)) and catch from_hex("012") == err(cut_short) and catch from_hex("é0") == err(misplaced(0))
+    let rows: vec[wrong] = [
+        wrong(text: "Zm9v\nYg==", kind: common, why: misplaced(4)), wrong(text: "Zm-v", kind: common, why: misplaced(2)),
+        wrong(text: "Zm/v", kind: url, why: misplaced(2)), wrong(text: "Zg", kind: common, why: cut_short),
+        wrong(text: "Zg=", kind: common, why: cut_short), wrong(text: "Zg==", kind: common_bare, why: misplaced(2)),
+        wrong(text: "Z", kind: common_bare, why: cut_short), wrong(text: "Zm9vZ", kind: common, why: cut_short),
+        wrong(text: "Z===", kind: common, why: misplaced(1)), wrong(text: "Zm8==", kind: common, why: misplaced(4)),
+        wrong(text: "Zm9v=", kind: common, why: misplaced(4)), wrong(text: "Zg==Zg==", kind: common, why: misplaced(2)),
+        // These would be `f` and `fo` as well.
+        wrong(text: "Zh==", kind: common, why: misplaced(1)), wrong(text: "Zm9", kind: common_bare, why: misplaced(2)),
+    ]
+    for w in rows {
+        match catch from_base64(w.text, w.kind) { ok(_) => { assert false }, err(e) => { assert "{w.text} {e}" == "{w.text} {w.why}" } }
+    }
+}
+
+type wrong = struct { text: string, kind: base64, why: encoding_err }
