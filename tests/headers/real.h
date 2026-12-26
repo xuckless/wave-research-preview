@@ -87,6 +87,8 @@ extern int renamed(int n) __asm__("renamed_for_the_linker");
 typedef struct key { int32_t code; float at; } key;
 typedef int (*order)(const void *a, const void *b);
 void sorts(void *all, size_t n, size_t size, order by);
+void sorts_marks(void *all, size_t n, size_t size, order by);
+void reads_mark(const void *one, const void *of);
 int asks(int (*ask)(void *with, int n), void *with);
 int asks_const(int (*ask)(const void *with, int n), const void *with);
 void tells(void (*on)(void *with, const key *what, const uint8_t *text, size_t len, handle_of_c *of), void *with);

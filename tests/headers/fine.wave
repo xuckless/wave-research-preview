@@ -60,6 +60,12 @@ type key = extern struct { code: i32, at: f32 }
 
 extern "c" fn sorts(every: mut slice[point], n: c_size, size: c_size, by: fnptr(point, point) -> c_int) needs { ffi }
     requires i64(n) <= len(every) and size == 16
+// No header has these two, and C takes no more of them than their place.
+type mark = extern struct { size: i32, on: bool }
+type marked = extern struct { of: mark, weight: f64 }
+extern "c" fn sorts_marks(every: mut slice[marked], n: c_size, size: c_size, by: fnptr(marked, marked) -> c_int) needs { ffi }
+    requires i64(n) <= len(every) and size == 16
+extern "c" fn reads_mark(one: marked, of: option[mark]) needs { ffi }
 extern "c" fn asks[s](ask: fnptr(mut s, c_int) -> c_int, with_: mut s) -> c_int needs { ffi }
 extern "c" fn asks_const[s](ask: fnptr(hook.id[s], c_int) -> c_int, with_: hook.id[s]) -> c_int needs { ffi }
 extern "c" fn tells[s](on: fnptr(hook.id[s], key, slice[u8], option[cptr[handle_of_c]]), with_: hook.id[s]) needs { ffi }

@@ -1,38 +1,36 @@
-// Sorts times with the `qsort` of C, which calls the program back to compare two of them, during that one call.
+// Sorts the laps of a race with the `qsort` of C, which calls the program back to compare two of them, during that one call.
 //     wave build examples/qsort.wave && ./qsort 12.5 3.25 12.05
 // `sort` of the library needs no C.
-import math
 import term
 
-type timespec = extern struct { tv_sec: c_long, tv_nsec: c_long }
+// No header has it. It is the program's own, which is fine since `qsort` takes a `void *` and gives `sooner` two of them.
+type lap = extern struct { seconds: f64, runner: i32 }
 
-extern "c" fn qsort(base: mut slice[timespec], count: c_size, size: c_size, order: fnptr(timespec, timespec) -> c_int) needs { ffi }
+extern "c" fn qsort(base: mut slice[lap], count: c_size, size: c_size, order: fnptr(lap, lap) -> c_int) needs { ffi }
     requires i64(count) <= len(base)
-    // C goes from one to the next by this, so it has to be what a `timespec` takes.
+    // C goes from one to the next by this, so it has to be what a `lap` takes.
     requires size == 16
 
-fn of(s: c_long, ns: c_long) -> timespec needs {} { timespec(tv_sec: s, tv_nsec: ns) }
-
-extern fn sooner(a: timespec, b: timespec) -> c_int needs {} {
-    let first = a.tv_sec < b.tv_sec or a.tv_sec == b.tv_sec and a.tv_nsec < b.tv_nsec
-    if first { -1 } else if a.tv_sec == b.tv_sec and a.tv_nsec == b.tv_nsec { 0 } else { 1 }
+// Those who were equally fast stay in the order in which they started.
+extern fn sooner(a: lap, b: lap) -> c_int needs {} {
+    if a.seconds < b.seconds or a.seconds == b.seconds and a.runner < b.runner { -1 } else if a.runner == b.runner { 0 } else { 1 }
 }
 
-test "seconds count before their parts" {
-    assert sooner(of(1, 900), of(2, 0)) == -1 and sooner(of(2, 5), of(2, 4)) == 1 and sooner(of(2, 5), of(2, 5)) == 0
+test "the faster one is first, and then the one that started first" {
+    let one = lap(seconds: 2.0, runner: 1)
+    assert sooner(lap(seconds: 1.5, runner: 2), one) == -1 and sooner(one, lap(seconds: 2.0, runner: 2)) == -1
+    assert sooner(one, lap(seconds: 1.5, runner: 2)) == 1 and sooner(one, one) == 0
 }
 
 pub fn main(args: vec[string]) needs { ffi, io.term, alloc } {
-    var times: vec[timespec] = vec.new()
-    for text in args[1..len(args)] {
-        let s = unwrap_or(parse_f64(text), -1.0)
-        if s >= 0.0 and s < 1.0e9 {
-            push(mut times, of(c_long(i64(math.floor(s))), c_long(i64(math.round((s - math.floor(s)) * 1.0e9)))))
-        } else {
-            term.print("`{text}` is no time")
+    var laps: vec[lap] = vec.new()
+    for i in 1..len(args) {
+        match parse_f64(args[i]) {
+            some(seconds) => push(mut laps, lap(seconds: seconds, runner: i32(i))),
+            none => term.print("`{args[i]}` is no time"),
         }
     }
-    let count = c_size(len(times))
-    qsort(mut times, count, 16, sooner)
-    for t in times { term.print("{f64(t.tv_sec) + f64(t.tv_nsec) / 1.0e9}") }
+    let count = c_size(len(laps))
+    qsort(mut laps, count, 16, sooner)
+    for l in laps { term.print("{l.seconds} s: runner {l.runner}") }
 }

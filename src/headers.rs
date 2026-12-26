@@ -196,11 +196,10 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize)
         [_, false, false] => None,
     };
     let known: HashMap<&str, Option<String>> = types.iter().zip(&kinds).map(|((name, _), k)| (name.as_str(), known(k, in_c(name)))).collect();
-    // Nor is one that nobody passes on something of C, unless a header has it.
-    let meant: HashSet<&str> = types.iter().map(|t| t.0.as_str()).filter(|n| theirs.contains(*n) || known[n].is_some()).collect();
-    let mut second = Second { w, asked: again, questions: Vec::new(), diags: Vec::new(), known, uses: HashMap::new(), count: 0, has_own: c.is_some() };
+    let unknown = types.iter().filter(|(name, _)| known[name.as_str()].is_none() && !w.opaque(&Ty::named(name))).map(|(name, t)| (name.as_str(), t.name.at)).collect();
+    let mut second = Second { w, asked: again, questions: Vec::new(), diags: Vec::new(), known, unknown, uses: HashMap::new(), count: 0, has_own: c.is_some() };
     second.asked.line(RULES);
-    types.iter().enumerate().filter(|(_, t)| !w.opaque(&Ty::named(&t.0)) && meant.contains(t.0.as_str())).for_each(|(i, (name, t))| second.structure(i, name, t));
+    types.iter().enumerate().filter(|(_, t)| !w.opaque(&Ty::named(&t.0))).for_each(|(i, (name, t))| second.structure(i, name, t));
     for (i, (sig, f)) in externs.iter().enumerate() {
         // Where two files declare it, only the first question about it finds the macro.
         let first = names.iter().position(|n| *n == names[i]).unwrap();
@@ -397,6 +396,8 @@ struct Second<'a> {
     diags: Vec<Diag>,
     /// What each extern struct is in C, for those that a header knows.
     known: HashMap<&'a str, Option<String>>,
+    /// Where those stand that no header knows, but for the opaque ones.
+    unknown: HashMap<&'a str, Span>,
     /// For an opaque type that no header knows, the last name for what it stands for, and who used it first.
     uses: HashMap<String, (String, String)>,
     count: usize,
@@ -427,6 +428,22 @@ impl Second<'_> {
         name
     }
 
+    /// Asks whether C has the struct `name` where it has a type `h`, which `any` allows to be another one. A struct that no
+    /// header knows is the program's own. C promises nothing about it only where it takes a `void *`.
+    fn same(&mut self, h: &str, name: &str, any: Option<&str>, diag: &Diag) {
+        let theirs = self.known.get(name).cloned().flatten();
+        let mut diag = diag.clone();
+        if let Some(at) = self.unknown.get(name) {
+            let mut d = Diag::new("E0812", *at, format!("no header in reach has a type `{}`, so nothing says whether this is right", in_c(name)));
+            d.because.push((diag.at, "without a header C may have it only as a `void *`, and may not count how many there are".into()));
+            d.hint("give it the name that it has in C, and list its header in `wave.toml` unless it is one of C or POSIX");
+            diag = d;
+        }
+        let any = any.map(|pointer| format!("VOID({pointer})"));
+        let same = theirs.map(|t| format!("SAME({h}, {t})"));
+        self.ask(format!("SAID({});", any.into_iter().chain(same).reduce(|a, b| format!("{a} || {b}")).unwrap_or("0".into())), diag);
+    }
+
     /// Asks whether a type of the header, called `h`, is what `ty` says: in a field, or in memory that a pointer leads to.
     /// There a `u8` is any byte.
     fn element(&mut self, h: &str, ty: &Ty, diag: &Diag) {
@@ -439,10 +456,7 @@ impl Second<'_> {
                 self.ask(format!("SAID(!SAME({h}, __typeof__(&(*({h} *)0)[0])) && sizeof({h}) == {} * sizeof({one}));", args[1]), diag.clone());
                 self.element(&one, &args[0], diag);
             }
-            None => {
-                let theirs = self.known.get(name.as_str()).cloned().flatten();
-                self.ask(format!("SAID(SAME({h}, {}));", theirs.unwrap_or("void".into())), diag.clone());
-            }
+            None => self.same(h, name, None, diag),
         }
     }
 
@@ -504,8 +518,7 @@ impl Second<'_> {
         if in_number(&element).is_some() {
             self.element(&seen, &element, diag);
         } else {
-            let theirs = self.known.get(element.to_string().as_str()).cloned().flatten().unwrap_or("void".into());
-            self.ask(format!("SAID(VOID({h}) || SAME({target}, {theirs}));"), diag.clone());
+            self.same(&target, &element.to_string(), Some(h), diag);
         }
         self.ask(format!("SAID({}CONST({h}));", if mode == Mode::Mut { "!" } else { "" }), keeps);
         let mut watched = diag.clone();
@@ -531,7 +544,7 @@ impl Second<'_> {
         let names: Vec<String> = list.iter().map(|p| self.name(p, diag)).collect();
         let mut left = names.iter();
         for (mode, ty) in &f.params {
-            let (h, void) = (left.next().unwrap(), "void".to_string());
+            let h = left.next().unwrap();
             if behind(*mode, ty).is_some() {
                 let mut first = diag.clone();
                 first.message.push_str(". What C hands back has to come first");
@@ -546,9 +559,12 @@ impl Second<'_> {
                 let target = self.name(&format!("*({h})0"), diag);
                 // Where C has a `void *`, only the program knows what lies there. But the length of a list counts elements.
                 let any = !slice(ty) || ["u8", "i8", "c_char"].iter().any(|n| element.is(n));
-                let theirs = in_number(element).map(String::from).or_else(|| self.known.get(element.to_string().as_str()).cloned().flatten()).unwrap_or(void);
-                let same = if element.is("u8") { format!("BYTE({target})") } else { format!("SAME({target}, {theirs})") };
-                self.ask(format!("SAID({}{same});", if any { format!("VOID({h}) || ") } else { String::new() }), diag.clone());
+                if let Some(ours) = in_number(element) {
+                    let same = if element.is("u8") { format!("BYTE({target})") } else { format!("SAME({target}, {ours})") };
+                    self.ask(format!("SAID({}{same});", if any { format!("VOID({h}) || ") } else { String::new() }), diag.clone());
+                } else {
+                    self.same(&target, &element.to_string(), any.then_some(h), diag);
+                }
                 if *mode == Mode::Mut {
                     let mut keeps = diag.clone();
                     keeps.message.push_str(". C says that the function only reads it");
@@ -634,11 +650,7 @@ impl Second<'_> {
     }
 
     fn structure(&mut self, i: usize, name: &str, t: &TypeDef) {
-        let Some(theirs) = self.known[name].clone() else {
-            let mut d = Diag::new("E0812", t.name.at, format!("no header in reach has a type `{}`, so nothing says whether this is right", in_c(name)));
-            d.hint("give it the name that it has in C, and list its header in `wave.toml` unless it is one of C or POSIX");
-            return self.diags.push(d);
-        };
+        let Some(theirs) = self.known[name].clone() else { return };
         let crate::ast::Shape::Struct(written) = &t.shape else { return };
         let fields = self.w.fields(&Ty::named(name)).unwrap_or_default();
         let inside: String = fields.iter().map(|(n, ty)| self.field(ty, &format!("f_{n}"))).collect();

@@ -971,7 +971,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `fnptr(…)`, only for the name of an `extern fn` that is not `pub` | A pointer to a function that C calls back, see Callbacks during a call |
 | `mut s` and `hook.id[s]`, where `s` is the extern's one type parameter | `void *`, which C hands back to the function |
 
-- **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
+- **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well, but for a struct of the program's own (below). Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
   - A number has the kind, the size and the sign that it has in C, so an enum is the number that Clang takes for it. `c_char` alone is a `char`, since its sign depends on the target, and `i8` is a `signed char`. In a slice, a `u8` is any byte.
   - What is read has to be `const` in C, and what is `mut` must not be. `volatile` is refused.
   - An `extern struct` has the name that it has in C, or that of its `typedef`, and so have its fields. All fields are there. A pointer among them is an `option[cptr[t]]`, because C may leave null in it.
@@ -981,6 +981,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
   - A constant of a `c_` type whose name is a number in the headers is that number.
   - A function that is only a macro, `static`, variadic, declared as `f()`, or called in a way of its own is refused, and so is one that takes or gives a struct by value. So are unions, fields of a few bits, and arrays without a length. A small C file in `sources` can stand in between for each of them.
   - An `extern struct` that only exports pass on is the program's own. It stands in the header that `--lib` writes, and is not looked for in any other. One that nobody passes on is compared if a header has the name.
+  - An `extern struct` that no header knows is the program's own as well, if C takes a `void *` wherever it goes, as `qsort` does: then C promises nothing about what lies there. This holds for each `extern "c"` that takes it and for each function that one calls back. In a struct of a header, behind a pointer to anything else, or in a `slice` that C hands over, whose length would count what C does not know, it is refused (`E0812`).
   - A wrong length, a wrong pointer and a wrong idea of who frees something are not seen. No header says these.
 - **In a program of several files** each file may declare C, and all of it is compared with the same headers: those that the `wave.toml` in the folder of the root lists. A difference is shown in the file that it is in.
   - C knows no modules. `points.spot` is the `spot` of C, and `points.spot_far` is its `spot_far`. A binding is therefore best one file with everything `pub`, which others import.
@@ -1021,14 +1022,14 @@ extern "c" fn sqlite3_finalize(s: move option[cptr[sqlite3_stmt]]) -> c_int need
 An `extern fn` without `pub` is for C to call. Here it is called only until the C function that got it returns.
 
 ```lang
-type timespec = extern struct { tv_sec: c_long, tv_nsec: c_long }
+type lap = extern struct { seconds: f64, runner: i32 }
 
-extern "c" fn qsort(base: mut slice[timespec], count: c_size, size: c_size, order: fnptr(timespec, timespec) -> c_int) needs { ffi }
+extern "c" fn qsort(base: mut slice[lap], count: c_size, size: c_size, order: fnptr(lap, lap) -> c_int) needs { ffi }
     requires i64(count) <= len(base)
     requires size == 16
 
-extern fn sooner(a: timespec, b: timespec) -> c_int needs {} {
-    if a.tv_sec < b.tv_sec { -1 } else if a.tv_sec == b.tv_sec { 0 } else { 1 }
+extern fn sooner(a: lap, b: lap) -> c_int needs {} {
+    if a.seconds < b.seconds { -1 } else if a.seconds == b.seconds { 0 } else { 1 }
 }
 ```
 

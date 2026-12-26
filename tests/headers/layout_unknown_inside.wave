@@ -1,0 +1,4 @@
+// E0812 no header has it, and it stands in a struct that one has
+type nowhere = extern struct { x: f64, y: f64 }
+type holds_point = extern struct { p: nowhere }
+fn main() needs {} { }

@@ -1,0 +1,4 @@
+// E0812 no header has it, and C counts something there that nobody knows
+type nowhere = extern struct { x: f64, y: f64 }
+extern "c" fn lists_any(on: fnptr(slice[nowhere])) needs { ffi }
+fn main() needs {} { }

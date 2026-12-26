@@ -1,0 +1,4 @@
+// E0812 no header has it, and C gives the function something else
+type nowhere = extern struct { code: i32, at: f32 }
+extern "c" fn changes_it(on: fnptr(mut nowhere)) needs { ffi }
+fn main() needs {} { }
