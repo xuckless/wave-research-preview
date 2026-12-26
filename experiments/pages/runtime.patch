@@ -1,0 +1,76 @@
+diff --git a/src/alloc.h b/src/alloc.h
+index 5c967fd..c1f4127 100644
+--- a/src/alloc.h
++++ b/src/alloc.h
+@@ -386,10 +386,26 @@ enum { LINE = 16 };
+ #else
+ enum { LINE = 64 };
+ #endif
++/// From this many bytes on Linux is asked for pages of 2 MiB, or it would come for each 4 KiB that a list grows into. It takes
++/// them only where all of one lies in the block, so a smaller block may have none.
++#ifndef WAVE_HUGE
++#define WAVE_HUGE ((size_t)4 << 20)
++#endif
++static void *wave_with_pages(void *p, size_t bytes) {
++#ifdef __GLIBC__
++  if (UNLIKELY(bytes >= WAVE_HUGE) && p) {
++    // Up to where glibc's own mapping ends: it cannot grow one in place of which only a part was asked for.
++    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), from = (uintptr_t)p & -page, to = ((uintptr_t)p + malloc_usable_size(p) + page - 1) & -page;
++    // It is a wish. Where the system has none of them, or is told to give none, all stays as it was.
++    madvise((void *)from, to - from, MADV_HUGEPAGE);
++  }
++#endif
++  return p;
++}
+ static void *wave_get_line(size_t bytes) {
+   if (LINE == 16) return malloc(bytes);
+   void *p;
+-  return posix_memalign(&p, LINE, bytes) ? NULL : p;
++  return posix_memalign(&p, LINE, bytes) ? NULL : wave_with_pages(p, bytes);
+ }
+ #ifdef WAVE_ISOLATES
+ /// Behind a large block of an isolate, so that one that leaves is like any other: whoever frees it says how large it is.
+@@ -414,10 +430,10 @@ static void wave_free_large(void *p, size_t bytes) {
+   free(p);
+ }
+ static void *wave_more_large(void *p, size_t old, size_t bytes) {
+-  if (!wave_in) return realloc(p, bytes);
++  if (!wave_in) return wave_with_pages(realloc(p, bytes), bytes);
+   if (bytes > old) wave_charge(bytes - old); else wave_repay(wave_in, old - bytes);
+   wave_held_out(&wave_tail_of(p, old)->list);
+-  void *new = realloc(p, bytes + TAIL);
++  void *new = wave_with_pages(realloc(p, bytes + TAIL), bytes);
+   // It is on the list whether or not there is memory.
+   if (new) wave_tail_in(new, bytes); else wave_tail_in(p, old);
+   return new;
+@@ -434,7 +450,7 @@ static bool wave_let_out(void *p, int64_t count, size_t size) {
+ #else
+ #define wave_get_large(bytes) wave_get_line(bytes)
+ #define wave_free_large(p, bytes) free(p)
+-#define wave_more_large(p, old, bytes) realloc(p, bytes)
++#define wave_more_large(p, old, bytes) wave_with_pages(realloc(p, bytes), bytes)
+ #endif
+ 
+ /// Null when there is no memory left.
+diff --git a/src/runtime.h b/src/runtime.h
+index 6ae3e73..a363868 100644
+--- a/src/runtime.h
++++ b/src/runtime.h
+@@ -27,6 +27,9 @@
+ #ifdef __linux__
+ #include <sys/prctl.h>
+ #endif
++#ifdef __GLIBC__
++#include <malloc.h>
++#endif
+ #include <sys/random.h>
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+@@ -34,7 +37,6 @@
+ // Not with C that the program calls: glibc would tell it the limits of the first stack.
+ #if defined(__GLIBC__) && !defined(WAVE_CALLS_C) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+ #define WAVE_SWITCHES_STACK
+-#include <malloc.h>
+ #include <ucontext.h>
+ #endif
+ 

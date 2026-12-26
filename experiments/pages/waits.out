@@ -1,0 +1,14 @@
+== as it is after a day of work: 2702 MB free
+never: 64 MB touched in 12.1 ms (middle), 16.0 (slowest); longest single wait 0.42 ms; compact_stall +0, huge pages +0, fallen back +0
+huge : 64 MB touched in 52.4 ms (middle), 94.4 (slowest); longest single wait 55.47 ms; compact_stall +485, huge pages +190, fallen back +1730
+never: 64 MB touched in 12.2 ms (middle), 15.0 (slowest); longest single wait 0.20 ms; compact_stall +0, huge pages +0, fallen back +0
+huge : 64 MB touched in 47.5 ms (middle), 106.3 (slowest); longest single wait 73.67 ms; compact_stall +509, huge pages +296, fallen back +1624
+never: 64 MB touched in 12.2 ms (middle), 15.0 (slowest); longest single wait 0.21 ms; compact_stall +0, huge pages +0, fallen back +0
+huge : 64 MB touched in 49.0 ms (middle), 117.9 (slowest); longest single wait 83.89 ms; compact_stall +501, huge pages +472, fallen back +1448
+== with 12 GB more, of which every other page was given back
+never: 64 MB touched in 13.4 ms (middle), 17.6 (slowest); longest single wait 0.25 ms; compact_stall +0, huge pages +0, fallen back +0
+huge : 64 MB touched in 57.2 ms (middle), 114.2 (slowest); longest single wait 54.11 ms; compact_stall +613, huge pages +376, fallen back +1544
+never: 64 MB touched in 12.5 ms (middle), 16.1 (slowest); longest single wait 0.19 ms; compact_stall +0, huge pages +0, fallen back +0
+huge : 64 MB touched in 54.4 ms (middle), 103.5 (slowest); longest single wait 53.97 ms; compact_stall +522, huge pages +688, fallen back +1232
+never: 64 MB touched in 12.5 ms (middle), 17.7 (slowest); longest single wait 0.24 ms; compact_stall +0, huge pages +0, fallen back +0
+huge : 64 MB touched in 43.6 ms (middle), 105.9 (slowest); longest single wait 68.53 ms; compact_stall +299, huge pages +841, fallen back +1079
