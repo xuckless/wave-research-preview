@@ -1,0 +1,348 @@
+// What a library on top of `par for` could do, written with what the language has today: library.py runs it.
+//   library TASK LENGTH ROUNDS [one]        best round in microseconds, and what came out; `one` is the way without `par`
+import clock
+import math
+import term
+
+// A piece is a fixed number of elements, so what is joined, and in which order, does not depend on the threads.
+const piece: i64 = 4096
+
+fn pieces(n: i64) -> i64 needs {} { (n + piece - 1) / piece }
+
+// ---- one result for each piece
+
+type part[a] = struct { from: i64, got: a }
+
+fn parts[a](n: i64, start: a) -> vec[part[a]] needs { alloc } {
+    var out = vec.new[part[a]]()
+    for i in 0..pieces(n) { push(mut out, part(from: i * piece, got: copy start)) }
+    out
+}
+
+// `join` gets the pieces in order, so it need not be the same in another order.
+fn fold[t: any, a](v: slice[t], start: a, add: fn(mut a, t) needs { alloc }, join: fn(mut a, a) needs { alloc }) -> a needs { par, alloc } {
+    var each = parts(len(v), start)
+    par for mut p in each {
+        for x in v[p.from..min(p.from + piece, len(v))] { add(mut p.got, x) }
+    }
+    var out = copy start
+    for p in each { join(mut out, p.got) }
+    out
+}
+
+// The form that is proposed. The function gets a whole piece, so its loop is the serial one. The results come in the order
+// of the pieces. They can be dropped, since those of other pieces go when one fails.
+fn each_piece[t: any, u](v: slice[t], size: i64, f: fn(slice[t]) -> u needs { alloc }) -> vec[u] fails f needs { par, alloc }
+    requires size > 0
+{
+    var room = vec.new[found[u]]()
+    var from = 0
+    while from < len(v) {
+        push(mut room, found(from: from, got: none))
+        from += min(size, len(v) - from)
+    }
+    par for mut p in room { p.got = some(try f(v[p.from..p.from + min(size, len(v) - p.from)])) }
+    var out = vec.new[u]()
+    drain(move room, fn[mut out](p: move found[u]) {
+        let found(_, got) = move p
+        match move got { some(x) => push(mut out, move x), none => { } }
+    })
+    out
+}
+type found[u] = struct { from: i64, got: option[u] }
+
+fn added(v: slice[f64]) -> f64 needs {} {
+    var s = 0.0
+    for x in v { s += x }
+    s
+}
+
+fn upper(v: slice[string]) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    for x in v { push(mut out, ascii_upper(x)) }
+    out
+}
+
+fn chosen(v: slice[i64]) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for x in v { if mixed(x) % 3 == 0 { push(mut out, x) } }
+    out
+}
+
+fn map_pieces[t: any, u](v: slice[t], f: fn(t) -> u needs { alloc }) -> vec[u] needs { par, alloc } {
+    var each = parts(len(v), vec.new[u]())
+    par for mut p in each {
+        for x in v[p.from..min(p.from + piece, len(v))] { push(mut p.got, f(x)) }
+    }
+    joined(move each)
+}
+
+fn keep_pieces[t](v: slice[t], fits: fn(t) -> bool needs { alloc }) -> vec[t] needs { par, alloc } {
+    var each = parts(len(v), vec.new[t]())
+    par for mut p in each {
+        for x in v[p.from..min(p.from + piece, len(v))] { if fits(x) { push(mut p.got, copy x) } }
+    }
+    joined(move each)
+}
+
+fn end_to_end[t](each: move vec[vec[t]]) -> vec[t] needs { alloc } {
+    var out = vec.new[t]()
+    drain(move each, fn[mut out](part: move vec[t]) {
+        drain(move part, fn[mut out](x: move t) { push(mut out, move x) })
+    })
+    out
+}
+
+fn joined[t](each: move vec[part[vec[t]]]) -> vec[t] needs { alloc } {
+    var out = vec.new[t]()
+    drain(move each, fn[mut out](p: move part[vec[t]]) {
+        let part(_, got) = move p
+        drain(move got, fn[mut out](x: move t) { push(mut out, move x) })
+    })
+    out
+}
+
+// ---- a room that is there already, whose pieces know their number by their first place
+
+fn room(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    for _ in 0..n { push(mut v, 0) }
+    v
+}
+
+fn number(v: mut slice[i64]) needs {} {
+    var at = 0
+    while at < len(v) {
+        v[at] = at
+        at += piece
+    }
+}
+
+fn map_room(v: slice[i64], f: fn(i64) -> i64 needs { alloc }) -> vec[i64] needs { par, alloc } {
+    var out = room(len(v))
+    number(mut out)
+    par for mut p in chunks(mut out, piece) {
+        let from = v[p[0]..p[0] + len(p)]
+        for i in 0..len(p) { p[i] = f(from[i]) }
+    }
+    out
+}
+
+// How many of the first `d` of `a` and `b` together come from `a`, where of equal ones that of `a` is first.
+fn from_first(a: slice[i64], b: slice[i64], d: i64, later: fn(i64, i64) -> bool needs {}) -> i64 needs {}
+    requires 0 <= d and d <= len(a) + len(b)
+{
+    var low = max(0, d - len(b))
+    var high = min(d, len(a))
+    while low < high {
+        let half = (low + high) / 2
+        if later(a[half], b[d - 1 - half]) { high = half } else { low = half + 1 }
+    }
+    low
+}
+
+// Joins neighbours of `width` that are in order. Each piece of the result is found by itself.
+fn merge_pass(v: slice[i64], out: mut slice[i64], width: i64, later: fn(i64, i64) -> bool needs {}) needs { par }
+    requires width > 0 and len(v) == len(out)
+{
+    number(mut out)
+    par for mut p in chunks(mut out, piece) {
+        let at = p[0]
+        let from = at / (2 * width) * (2 * width)
+        let half = min(from + width, len(v))
+        let a = v[from..half]
+        let b = v[half..min(half + width, len(v))]
+        var i = from_first(a, b, at - from, later)
+        var j = at - from - i
+        for mut x in p {
+            if j >= len(b) or i < len(a) and not later(a[i], b[j]) {
+                x = a[i]
+                i += 1
+            } else {
+                x = b[j]
+                j += 1
+            }
+        }
+    }
+}
+
+// A stable sort has one result however the list is cut, so this may depend on the length. Whole
+// pieces, since `merge_pass` wants no piece to lie in two pairs.
+fn eighth(n: i64) -> i64 needs {} { max(1, pieces((n + 7) / 8)) * piece }
+
+fn merged(v: mut vec[i64], first: i64, later: fn(i64, i64) -> bool needs {}) needs { par, alloc } {
+    var other = room(len(v))
+    var width = first
+    while width < len(v) {
+        merge_pass(v, mut other, width, later)
+        swap_places(mut v, mut other)
+        width *= 2
+    }
+}
+
+fn sort_numbers(v: mut vec[i64]) needs { par, alloc } {
+    let n = len(v)
+    par for mut p in chunks(mut v, eighth(n)) { sort(mut p) }
+    merged(mut v, eighth(n), fn(a: i64, b: i64) { b < a })
+}
+
+// Without other room: two neighbours in order are two runs for `sort`, which joins them. The last join has one thread.
+fn sort_in_place[t: order](v: mut slice[t], first: i64) needs { par } {
+    var width = first
+    par for mut p in chunks(mut v, width) { sort(mut p) }
+    while width < len(v) {
+        width *= 2
+        par for mut p in chunks(mut v, width) { sort(mut p) }
+    }
+}
+
+// Sorts the places, and moves each element once at the end. So nothing is moved out of a list that others see.
+fn sort_places[t: order](v: mut slice[t]) needs { par, alloc } {
+    var order = sorted_places(v)
+    arrange(mut v, mut order)
+}
+
+fn sorted_places[t: order](v: slice[t]) -> vec[i64] needs { par, alloc } {
+    let first = eighth(len(v))
+    var order = vec.new[i64]()
+    for i in 0..len(v) { push(mut order, i) }
+    par for mut p in chunks(mut order, first) { sort_by(mut p, fn(a: i64, b: i64) { v[a] < v[b] }) }
+    merged(mut order, first, fn(a: i64, b: i64) { v[b] < v[a] })
+    order
+}
+
+// Puts the element from `order[i]` at `i`, for each `i`.
+fn arrange[t: any](v: mut slice[t], order: mut slice[i64]) needs {} {
+    for i in 0..len(v) {
+        var at = i
+        while order[at] != i {
+            let next = order[at]
+            swap(mut v, at, next)
+            order[at] = at
+            at = next
+        }
+        order[at] = at
+    }
+}
+
+// ---- the tasks
+
+// The same as in library.rs.
+fn next(x: mut i64) -> i64 needs {} {
+    x = x *% 6364136223846793005 +% 1442695040888963407
+    x >> 20 & 0x3ff_ffff_ffff
+}
+
+fn numbers(n: i64) -> vec[i64] needs { alloc } {
+    var x = 7
+    var v = vec.new[i64]()
+    for _ in 0..n { push(mut v, next(mut x)) }
+    v
+}
+
+fn texts(n: i64) -> vec[string] needs { alloc } {
+    var x = 7
+    var v = vec.new[string]()
+    for _ in 0..n { push(mut v, "name {next(mut x) % 1_000_000_000}") }
+    v
+}
+
+fn mixed(x: i64) -> i64 needs {} { (x ^ (x >> 7)) *% 6364136223846793005 }
+fn heavy(x: i64) -> i64 needs {} {
+    var y = x
+    for _ in 0..100 { y = mixed(y) +% 1 }
+    y
+}
+fn sum_of(v: slice[i64]) -> i64 needs {} {
+    var s = 0
+    for i in 0..len(v) { s = s *% 31 +% v[i] }
+    s
+}
+fn sum_of_texts(v: slice[string]) -> i64 needs {} {
+    var s = 0
+    for x in v { s = s *% 31 +% i64(bytes(x)[len(x) - 1]) +% len(x) }
+    s
+}
+
+pub fn main(args: vec[string]) needs { alloc, par, io.clock, io.term } {
+    let task = args[1]
+    let n = unwrap_or(parse_i64(args[2]), 0)
+    let one = len(args) > 4
+    let of_text = ends_with(task, "_text")
+    let v = if of_text { room(0) } else { numbers(n) }
+    let t = if of_text { texts(n) } else { vec.new[string]() }
+    var small = vec.new[f64]()
+    if starts_with(task, "sum") { for x in v { push(mut small, 1.0 / f64(x + 1)) } }
+    var best = 1_000_000_000_000
+    var came = 0
+    for _ in 0..unwrap_or(parse_i64(args[3]), 1) {
+        var work = copy v
+        var work_text = if starts_with(task, "sort") { copy t } else { vec.new[string]() }
+        let from = clock.now()
+        if task == "sort" {
+            if one { sort(mut work) } else { sort_numbers(mut work) }
+            best = min(best, clock.now() - from)
+            came = sum_of(work)
+        } else if task == "sort_joined" {
+            if one { sort(mut work) } else { sort_in_place(mut work, eighth(n)) }
+            best = min(best, clock.now() - from)
+            came = sum_of(work)
+        } else if task == "sort_text" {
+            if one { sort(mut work_text) } else { sort_places(mut work_text) }
+            best = min(best, clock.now() - from)
+            came = sum_of_texts(work_text)
+        } else if task == "sort_joined_text" {
+            if one { sort(mut work_text) } else { sort_in_place(mut work_text, eighth(n)) }
+            best = min(best, clock.now() - from)
+            came = sum_of_texts(work_text)
+        } else if task == "map" or task == "map_pieces" or task == "map_heavy" {
+            var out = vec.new[i64]()
+            if one {
+                if task == "map_heavy" { for x in v { push(mut out, heavy(x)) } } else { for x in v { push(mut out, mixed(x)) } }
+            } else if task == "map_pieces" { out = map_pieces(v, mixed) } else if task == "map" { out = map_room(v, mixed) } else { out = map_room(v, heavy) }
+            best = min(best, clock.now() - from)
+            came = sum_of(out)
+        } else if task == "map_text" {
+            var out = vec.new[string]()
+            if one { for x in t { push(mut out, ascii_upper(x)) } } else { out = map_pieces(t, fn(x: string) { ascii_upper(x) }) }
+            best = min(best, clock.now() - from)
+            came = sum_of_texts(out)
+        } else if task == "map_pieces_text" {
+            let out = if one { upper(t) } else { end_to_end(each_piece(t, piece, upper)) }
+            best = min(best, clock.now() - from)
+            came = sum_of_texts(out)
+        } else if task == "keep" {
+            var out = vec.new[i64]()
+            if one { for x in v { if mixed(x) % 3 == 0 { push(mut out, x) } } } else { out = keep_pieces(v, fn(x: i64) { mixed(x) % 3 == 0 }) }
+            best = min(best, clock.now() - from)
+            came = sum_of(out)
+        } else if task == "sum" {
+            var s = 0.0
+            if one { for x in small { s += x } } else { s = fold(small, 0.0, fn(a: mut f64, x: f64) { a += x }, fn(a: mut f64, b: f64) { a += b }) }
+            best = min(best, clock.now() - from)
+            came = i64(math.floor(s * 1e12))
+        } else if task == "sum_pieces" {
+            var s = 0.0
+            if one { s = added(small) } else { for p in each_piece(small, piece, added) { s += p } }
+            best = min(best, clock.now() - from)
+            came = i64(math.floor(s * 1e12))
+        } else if task == "keep_pieces" {
+            let out = if one { chosen(v) } else { end_to_end(each_piece(v, piece, chosen)) }
+            best = min(best, clock.now() - from)
+            came = sum_of(out)
+        } else if task == "fold_text" {
+            var s = 0
+            if one { for x in t { s += digits_of(x) } } else { s = fold(t, 0, fn(a: mut i64, x: string) { a += digits_of(x) }, fn(a: mut i64, b: i64) { a += b }) }
+            best = min(best, clock.now() - from)
+            came = s
+        }
+    }
+    term.print("{best / 1000} {came}")
+}
+
+// The digits of a text added up.
+fn digits_of(x: str) -> i64 needs {} {
+    var s = 0
+    for b in bytes(x) { if b >= '0' and b <= '9' { s += i64(b - '0') } }
+    s
+}
