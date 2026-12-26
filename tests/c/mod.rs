@@ -91,7 +91,7 @@ fn settings_are_read_by_every_command() {
 /// passed.
 #[test]
 fn real_c_finds_what_it_expects() {
-    all_of(&["absent", "hook", "layout", "modules", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[])]).collect::<Vec<_>>(), |(name, how)| {
+    all_of(&["absent", "hook", "layout", "modules", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[]), (n, &["--sanitize", "--pieces"])]).collect::<Vec<_>>(), |(name, how)| {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", how.len()));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("tests/c/{name}/{name}"))).arg("-o").arg(&out).args(*how));
         if !ok {
@@ -182,11 +182,15 @@ const HANDLERS: &[(&str, &str, &str)] = &[
 /// Threads of C call handlers that print, start a loop on every core, trap and fill their stack, and C does what it may not.
 #[test]
 fn c_calls_back_as_it_may() {
-    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("called-back");
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/hook/wrong")).arg("-o").arg(&program));
-    assert!(ok, "{text}");
-    all_of(HANDLERS, |(word, prints, says)| {
-        let done = Command::new(&program).arg(word).output().unwrap();
+    let program = |how: &[&str]| {
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("called-back-{}", how.len()));
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/hook/wrong")).args(how).arg("-o").arg(&out));
+        assert!(ok, "{text}");
+        out
+    };
+    let made = [program(&[]), program(&["--pieces"])];
+    all_of(&made.iter().flat_map(|program| HANDLERS.iter().map(move |h| (program, h))).collect::<Vec<_>>(), |(program, (word, prints, says))| {
+        let done = Command::new(program).arg(word).output().unwrap();
         let (out, said) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
         let right = done.status.code() == Some(if says.is_empty() { 0 } else { 101 }) && out == *prints && said.trim_end().ends_with(says) && says.is_empty() == said.is_empty();
         (!right).then(|| format!("{word}: {done:?}"))
