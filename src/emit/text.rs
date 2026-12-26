@@ -126,14 +126,14 @@ impl<'a> Emit<'a> {
         let (out, last) = match goes {
             Goes::Into(to) => {
                 let (place, ty) = self.resolve(to, &mut keys.into_iter());
-                (format!("(*{})", self.temp(&ty, How::Lend(true), &format!("&{place}"))), "")
+                (format!("(*{})", self.temp(&ty, How::Lend(true), &format!("&{place}"))), String::new())
             }
-            Goes::Printed => ("wave_printed".into(), "term_print_line();"),
+            Goes::Printed => ("wave_printed".into(), format!("term_print_line();\n{}", self.look("WAVE_LOOK_BEHIND", parts[0].at))),
         };
         for (p, v) in parts.iter().zip(values) {
             self.write_piece(&out, p, v);
         }
-        self.line(last.into());
+        self.line(last);
     }
 
     /// The value of a piece between braces.

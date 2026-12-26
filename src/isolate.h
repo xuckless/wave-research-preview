@@ -9,7 +9,8 @@
 
 /// When the first of the isolates of a thread has to end, or never. One for each thread that has had an isolate.
 typedef struct wave_watched { _Atomic int64_t due; struct wave_watched *next; } wave_watched;
-enum { LOOKS_AGAIN = 1000000, LINGERS = 1000000000 };
+/// Those who are not late lose up to three quarters of their speed in a try, so rests are up to 64 times as long.
+enum { TRY = 2000000, REST = 64 * TRY, LINGERS = 1000000000 };
 /// A thread that sleeps until the first of them. It starts with an isolate, and ends a second after the last one.
 static struct {
   pthread_mutex_t lock;
@@ -32,18 +33,19 @@ static int64_t wave_moment(void) {
   return t.tv_sec * 1000000000LL + t.tv_nsec;
 #endif
 }
-static int64_t wave_watch_first(void) {
+/// The first deadline behind `after`, or never.
+static int64_t wave_watch_first(int64_t after) {
   int64_t first = INT64_MAX;
   for (wave_watched *w = wave_watch.all; w; w = w->next) {
     int64_t due = atomic_load(&w->due);
-    if (due < first) first = due;
+    if (due > after && due < first) first = due;
   }
   return first;
 }
-/// `passed` is a moment before which some isolate should have ended, or zero.
-static void wave_watch_tell(int64_t passed) {
+static void wave_watch_tell(int64_t passed, bool tries) {
   atomic_store_explicit(&wave_passed, passed, memory_order_relaxed);
-  atomic_store_explicit(&wave_most_calls, passed ? 0 : MAX_CALLS, memory_order_relaxed);
+  atomic_store_explicit(&wave_tries, tries, memory_order_relaxed);
+  atomic_store_explicit(&wave_most_calls, tries ? 0 : MAX_CALLS, memory_order_relaxed);
 }
 /// False if that time went by and nobody called.
 static bool wave_watch_called(int64_t within) {
@@ -57,18 +59,29 @@ static bool wave_watch_called(int64_t within) {
 #endif
 }
 static void *wave_watch_run(void *unused) {
+  // Up to where the deadlines have been tried, when the try or the rest behind it ends, and how long the last rest was.
+  int64_t tried = 0, until = 0, rest = 0;
+  bool tries = false;
   pthread_mutex_lock(&wave_watch.lock);
   while (true) {
-    int64_t now = wave_moment(), first = wave_watch_first();
-    bool late = first <= now;
-    wave_watch_tell(late ? now : 0);
-    // Until that one has seen it.
-    int64_t next = late ? now + LOOKS_AGAIN : first;
+    int64_t now = wave_moment(), next = wave_watch_first(0);
+    bool late = next <= now;
+    if (!late) {
+      tried = 0, tries = false;
+    } else {
+      if (wave_watch_first(tried) <= now) tries = true, until = now + TRY, rest = TRY, tried = now;
+      else if (now >= until) tries = !tries, until = now + (tries ? TRY : (rest = rest < REST / 2 ? 2 * rest : REST));
+      // While it tries, it asks often whether that one has ended.
+      next = tries ? now + TRY / 2 : until;
+      int64_t other = wave_watch_first(now);
+      if (other < next) next = other;
+    }
+    wave_watch_tell(late ? now : 0, tries);
     atomic_store(&wave_watch.next, next);
     // Whoever came before that did not call, and whoever comes after it does.
-    if (!late && wave_watch_first() < next) continue;
+    if (wave_watch_first(tried) < next) continue;
     int64_t most = next - now;
-    if (wave_watch_called(most < LINGERS ? most : LINGERS) || next != INT64_MAX || wave_watch_first() != INT64_MAX) continue;
+    if (wave_watch_called(most < LINGERS ? most : LINGERS) || next != INT64_MAX || wave_watch_first(0) != INT64_MAX) continue;
     wave_watch.runs = false;
     pthread_mutex_unlock(&wave_watch.lock);
     return unused;
@@ -109,7 +122,7 @@ static void wave_watch_forget(void) {
   wave_watch_begins();
   wave_watch.runs = false;
   atomic_store(&wave_watch.next, INT64_MAX);
-  wave_watch_tell(0);
+  wave_watch_tell(0, false);
   wave_watch.all = pthread_getspecific(wave_watch_key);
   if (wave_watch.all) wave_watch.all->next = NULL;
 }
