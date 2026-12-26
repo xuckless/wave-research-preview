@@ -1,0 +1,118 @@
+import atomic
+import clock
+import net
+import term
+
+type request = struct { method: string, path: string, body: string }
+
+type refusal = enum { malformed } derives eq, show
+
+type reply = struct { code: i64, body: string }
+
+fn length_in(head: str) -> i64 fails refusal needs { alloc } {
+    for line in lines(head) {
+        match find(line, ":") {
+            some(i) => {
+                if ascii_lower(line[0..i]) != "content-length" { continue }
+                let n = unwrap_or(parse_i64(trim(line[i + 1..len(line)])), -1)
+                if n < 0 or n > 1000 { fail malformed }
+                return n
+            },
+            none => { },
+        }
+    }
+    0
+}
+
+fn read_request(c: mut net.conn) -> request fails net_err | refusal needs { suspend, alloc } {
+    var data: vec[u8] = vec.new()
+    while true {
+        match find_bytes(data, bytes("\r\n\r\n")) {
+            some(end) => {
+                let head = unwrap_or(string.from_bytes(data[0..end]), "")
+                let size = try length_in(head)
+                while len(data) < end + 4 + size { try await more(mut c, mut data) }
+                let first = collect(split(unwrap_or(find_line(head), ""), " "))
+                if len(first) != 3 or not starts_with(first[2], "HTTP/") { fail malformed }
+                let body = unwrap_or(string.from_bytes(data[end + 4..end + 4 + size]), "")
+                return request(method: copy first[0], path: copy first[1], body: move body)
+            },
+            none => { try await more(mut c, mut data) },
+        }
+    }
+}
+
+fn find_line(head: str) -> option[string] needs { alloc } {
+    for line in lines(head) { return some(copy line) }
+    none
+}
+
+fn more(c: mut net.conn, data: mut vec[u8]) fails net_err | refusal needs { suspend, alloc } {
+    let got = try await net.read(mut c, 4096)
+    if len(got) == 0 or len(data) > 10_000 { fail malformed }
+    append(mut data, got)
+}
+
+fn answer(r: request, total: atomic[i64]) -> reply needs { suspend, par, io.clock, alloc } {
+    let get = r.method == "GET"
+    if starts_with(r.path, "/hello/") and get { return reply(code: 200, body: "hello {r.path[7..len(r.path)]}\n") }
+    if r.path == "/slow" and get {
+        await clock.sleep(ms(300))
+        return reply(code: 200, body: "done\n")
+    }
+    if r.path == "/count" and get { return reply(code: 200, body: "{load(total)}\n") }
+    if r.path == "/count" and r.method == "POST" {
+        return match parse_i64(trim(r.body)) {
+            some(n) => reply(code: 200, body: "{add(total, n) + n}\n"),
+            none => reply(code: 400, body: "no number\n"),
+        }
+    }
+    if starts_with(r.path, "/hello/") or r.path == "/slow" or r.path == "/count" { return reply(code: 405, body: "not like this\n") }
+    reply(code: 404, body: "nothing here\n")
+}
+
+fn name_of(code: i64) -> string needs {} {
+    match code {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Request Timeout",
+    }
+}
+
+fn converse(c: mut net.conn, total: atomic[i64]) fails net_err needs { suspend, par, io.clock, alloc } {
+    let r = match catch await nursery n within ms(1000) { try await read_request(mut c) } {
+        ok(r) => await answer(r, total),
+        err(timed_out) => reply(code: 408, body: "too slow\n"),
+        err(malformed) => reply(code: 400, body: "no request\n"),
+        err(_) => { return },
+    }
+    try await net.write(mut c, bytes("HTTP/1.1 {r.code} {name_of(r.code)}\r\nConnection: close\r\nContent-Length: {len(r.body)}\r\n\r\n{r.body}"))
+}
+
+fn session(c: move net.conn, total: atomic[i64]) needs { suspend, par, io.clock, alloc } {
+    var conn = move c
+    defer await net.close(move conn)
+    await converse(mut conn, total) catch _ { }
+}
+
+fn serve(l: mut net.listener) fails net_err needs { suspend, par, io.net.listen, io.clock, alloc } {
+    let total = atomic.new(0)
+    try await nursery n {
+        while true {
+            let c = try await net.accept(mut l)
+            spawn(n, fn[move c] { await session(move c, total) })
+        }
+    }
+}
+
+pub fn main() needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
+    var l = await net.listen("127.0.0.1:0") catch e {
+        term.print("{e}")
+        return
+    }
+    defer await net.close(move l)
+    term.print("port {net.port(l)}")
+    await serve(mut l) catch e { term.print("{e}") }
+}

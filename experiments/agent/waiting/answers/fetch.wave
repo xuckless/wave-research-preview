@@ -1,0 +1,114 @@
+import channel
+import clock
+import fs
+import net
+import term
+
+type item = struct { addr: string, name: string }
+
+fn read_items(path: str) -> vec[item] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let text = try await fs.read_all(mut f)
+    var out: vec[item] = vec.new()
+    for line in lines(text) {
+        let w = collect(words(line))
+        if len(w) == 2 { push(mut out, item(addr: copy w[0], name: copy w[1])) }
+    }
+    out
+}
+
+fn ask(addr: str, name: str) -> vec[u8] fails net_err needs { suspend, io.net.connect, alloc } {
+    var c = try await net.connect(addr)
+    defer await net.close(move c)
+    try await net.write(mut c, bytes("{name}\n"))
+    var got: vec[u8] = vec.new()
+    while true {
+        let more = try await net.read(mut c, 65536)
+        if len(more) == 0 { return got }
+        append(mut got, more)
+    }
+}
+
+// What a final reply says, or nothing.
+fn meaning(reply: slice[u8]) -> option[string] needs { alloc } {
+    let first = match find_bytes(reply, bytes("\n")) {
+        some(i) => i,
+        none => { return none },
+    }
+    match unwrap_or(string.from_bytes(reply[0..first]), "") {
+        "ok" => some("ok {len(reply) - first - 1}"),
+        "no" => some("no"),
+        _ => none,
+    }
+}
+
+fn once(it: item) -> option[string] fails net_err | timed_out needs { suspend, io.net.connect, io.clock, alloc } {
+    try await nursery n within ms(500) { meaning(try await ask(it.addr, it.name)) }
+}
+
+fn fetch(it: item) -> string needs { suspend, io.net.connect, io.clock, alloc } {
+    for pause in [100, 200, 400, 0] {
+        match await once(it) catch _ { none } {
+            some(text) => { return copy text },
+            none => { },
+        }
+        await clock.sleep(ms(pause))
+    }
+    "failed"
+}
+
+fn fetch_all(items: slice[item], most: i64, out: channel.sender[done]) fails channel.closed needs { suspend, io.net.connect, io.clock, alloc } {
+    let channel(jobs, todo) = channel.new[i64](1)
+    try await nursery n {
+        spawn(n, fn[move jobs] {
+            for i in 0..len(items) {
+                with slot = try await reserve(jobs) { put(move slot, i) }
+            }
+        })
+        for _ in 0..min(most, len(items)) {
+            spawn(n, fn() {
+                while true {
+                    match await recv(todo) {
+                        some(i) => {
+                            let text = await fetch(items[i])
+                            with slot = try await reserve(out) { put(move slot, done(i: i, text: copy text)) }
+                        },
+                        none => { return },
+                    }
+                }
+            })
+        }
+    }
+}
+
+type done = struct { i: i64, text: string }
+
+fn gather(from: channel.receiver[done], into: mut vec[string]) needs { suspend, alloc } {
+    while true {
+        match await recv(from) {
+            some(d) => { into[d.i] = copy d.text },
+            none => { return },
+        }
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io, alloc } {
+    let items = await read_items(args[3]) catch e {
+        term.print_error("{e}")
+        return 2
+    }
+    var results: vec[string] = vec.new()
+    for _ in items { push(mut results, "late") }
+    let channel(tx, rx) = channel.new[done](16)
+    await nursery n within ms(unwrap_or(parse_i64(args[2]), 0)) {
+        spawn(n, fn[mut results] { await gather(rx, mut results) })
+        spawn(n, fn[move tx] { try await fetch_all(items, unwrap_or(parse_i64(args[1]), 1), tx) })
+    } catch _ { }
+    var code: u8 = 0
+    for i in 0..len(items) {
+        term.print("{items[i].name} {results[i]}")
+        if not starts_with(results[i], "ok") { code = 1 }
+    }
+    code
+}

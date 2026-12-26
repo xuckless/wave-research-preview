@@ -1,0 +1,92 @@
+import channel
+import clock
+import fs
+import term
+
+type job = struct { id: string, takes: i64, kind: string, turn: i64 }
+
+type event = enum { ended(job), stop }
+
+type over = enum { over } derives eq, show
+
+type plan = struct { jobs: vec[job], stop: option[i64] }
+
+fn read_plan(path: str) -> plan fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let text = try await fs.read_all(mut f)
+    var p = plan(jobs: vec.new(), stop: none)
+    for line in lines(text) {
+        let w = collect(words(line))
+        if len(w) == 2 { p.stop = parse_i64(w[1]) }
+        if len(w) == 3 { push(mut p.jobs, job(id: copy w[0], takes: unwrap_or(parse_i64(w[1]), 0), kind: copy w[2], turn: 1)) }
+    }
+    p
+}
+
+fn work(j: move job, out: channel.sender[event]) fails channel.closed needs { suspend, io.clock } {
+    await clock.sleep(ms(j.takes))
+    with slot = try await reserve(out) { put(move slot, ended(move j)) }
+}
+
+// Fails once all is done, which also ends the timer.
+fn run(p: move plan, workers: i64) fails channel.closed | over needs { suspend, io.clock, io.term, alloc } {
+    let plan(first, limit) = move p
+    var jobs = move first
+    let total = len(jobs)
+    let channel(tx, rx) = channel.new[event](16)
+    var busy = 0
+    var done = 0
+    var failed = 0
+    var next = 0
+    var stopped = false
+    try await nursery n {
+        match move limit {
+            some(after) => {
+                spawn(n, fn[move after, tx] {
+                    await clock.sleep(ms(after))
+                    with slot = try await reserve(tx) { put(move slot, stop) }
+                })
+            },
+            none => { },
+        }
+        while true {
+            while not stopped and busy < workers and next < len(jobs) {
+                let j = copy jobs[next]
+                next += 1
+                busy += 1
+                spawn(n, fn[move j, tx] { try await work(move j, tx) })
+            }
+            if busy == 0 { break }
+            match await recv(rx) {
+                some(ended(j)) => {
+                    busy -= 1
+                    if j.kind == "ok" or j.kind == "flaky" and j.turn == 2 {
+                        term.print("{j.id} done {j.turn}")
+                        done += 1
+                    } else if j.turn == 3 {
+                        term.print("{j.id} failed")
+                        failed += 1
+                    } else {
+                        var again = copy j
+                        again.turn += 1
+                        push(mut jobs, move again)
+                    }
+                },
+                some(stop) => { stopped = true },
+                none => { break },
+            }
+        }
+        term.print("done {done}, failed {failed}, left {total - done - failed}")
+        fail over
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.clock, io.term, alloc } {
+    let p = await read_plan(args[2]) catch e {
+        term.print_error("{e}")
+        return 2
+    }
+    await run(move p, unwrap_or(parse_i64(args[1]), 1)) catch _ { }
+    0
+}
