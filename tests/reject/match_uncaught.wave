@@ -1,0 +1,10 @@
+// E0119 `ok` and `err` are what `catch` gives
+import proc
+import term
+
+fn f() needs { suspend, io.proc, io.term, alloc } {
+    match await proc.run(proc.command("ls", [])) {
+        ok(done) => { term.print("{done.ending}") },
+        err(e) => { term.print("{e}") },
+    }
+}

@@ -648,6 +648,12 @@ impl Cx<'_> {
         ty
     }
 
+    /// Reports a pause that nothing marks. Where the signature says already that there are some, one thing can be meant.
+    fn unmarked(&mut self, at: Span, message: String) {
+        let class = if self.frames[0].needs.iter().any(|n| n == "suspend") { Fixer::Mechanical } else { Fixer::Semantic };
+        self.say("E0701", at, message).fix(class, "put `await` in front", vec![Edit::before(at, "await ")]);
+    }
+
     fn may_fail(&mut self, ty: &Ty, at: Span) {
         let f = self.frames.last_mut().unwrap();
         if *ty == Ty::Never || f.fails.contains(ty) {
@@ -1442,13 +1448,13 @@ impl Cx<'_> {
             ExprKind::Unary(op, inner) => self.unary(*op, e, inner, want, at),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, at),
             ExprKind::Catch(inner, name, body) => {
-                let (wait, call) = awaited(inner);
+                let (mut wait, mut call) = awaited(inner);
+                if let ExprKind::Unary(UnOp::Try, rest) = &call.kind {
+                    self.say("E0120", inner.at, "`try` hands the failure on, so nothing is left for `catch`".into()).fix(Fixer::Mechanical, "leave `try` out", vec![Edit::up_to(call.at, rest.at, "")]);
+                    (wait, call) = awaited(rest);
+                }
                 let Some(mut value) = self.marked(call, want, Marks { handled: true, wait, front: at }) else {
-                    let bad = self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
-                    if let ExprKind::Unary(UnOp::Try, rest) = &call.kind {
-                        self.diags.last_mut().unwrap().fix(Fixer::Semantic, "`try` hands the failure on, so nothing is left for `catch`; leave `try` out", vec![Edit::up_to(call.at, rest.at, "")]);
-                    }
-                    return bad;
+                    return self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
                 };
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
                     self.own(&mut value, false);
@@ -1924,7 +1930,12 @@ impl Cx<'_> {
                 match e.kind {
                     ExKind::Local(i) => self.moved(i, e, at),
                     ExKind::Bad => e,
-                    ExKind::Field(..) | ExKind::Index(..) => self.bad("E0213", at, "part of a value cannot be moved out; take it apart with `let t(a, b) = move x`, or swap it with `replace`".into()),
+                    ExKind::Field(..) | ExKind::Index(..) => {
+                        let whole = if let ExKind::Field(of, _) = &e.kind && let Ty::Named(name, _) = peel(&of.ty) { self.w.fields(peel(&of.ty)).map(|f| (self.w.spelled(name, at), f)) } else { None };
+                        let how = whole.map(|(name, fields)| format!("take it apart with `let {name}({}) = move …`, or ", fields.into_iter().map(|f| f.0).collect::<Vec<_>>().join(", ")));
+                        self.say("E0213", at, "part of a value cannot be moved out".into()).hint(format!("{}swap it with `replace`", how.unwrap_or_default()));
+                        ex(Ty::Never, ExKind::Bad)
+                    }
                     _ => {
                         self.free_to_take(at, "", &e);
                         ex(Ty::Never, ExKind::Bad)
@@ -2123,7 +2134,7 @@ impl Cx<'_> {
         }
         self.need("suspend", at, "a nursery, which waits for its tasks,");
         match marks.wait {
-            Wait::No => drop(self.say("E0701", at, "a nursery waits for its tasks when its block ends".into()).put(at, "await ", "put `await` in front")),
+            Wait::No => self.unmarked(at, "a nursery waits for its tasks when its block ends".into()),
             Wait::Inside => {}
             Wait::Boxed => drop(self.say("E0702", at, "a nursery is no call, so it takes `await` without `box`".into())),
         }
@@ -2646,7 +2657,7 @@ impl Cx<'_> {
             }
         }
         match (needs.iter().any(|n| pauses(n)), marks.wait) {
-            (true, Wait::No) => drop(self.say("E0701", at, format!("`{name}` can pause")).put(at, "await ", "put `await` in front")),
+            (true, Wait::No) => self.unmarked(at, format!("`{name}` can pause")),
             (false, Wait::Inside | Wait::Boxed) => {
                 let given = self.frames[0].needs.contains(name);
                 let d = self.say("E0702", at, format!("`{name}` cannot pause, so it takes no `await`"));
@@ -3024,7 +3035,15 @@ impl Cx<'_> {
     }
 
     fn matching(&mut self, mode: Mode, value: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
+        let front = value.at;
+        let before = self.diags.len();
         let mut value = self.expr(value, None);
+        let how = |p: &ast::Pattern| matches!(&p.kind, PatternKind::Variant(path, _) if ["ok", "err"].contains(&path.text().as_str()));
+        if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0119" && d.at == value.at).filter(|_| arms.iter().flat_map(|a| &a.patterns).any(how)) {
+            d.fixes.clear();
+            d.fix(Fixer::Mechanical, "put `catch` in front, which gives `ok(x)` or `err(e)` to match on", vec![Edit::before(front, "catch ")]);
+            value.ty = Ty::Never;
+        }
         self.present(&value);
         let fresh = value.fresh(self.w);
         if fresh && mode == Mode::Move {
