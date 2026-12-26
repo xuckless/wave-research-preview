@@ -650,7 +650,7 @@ impl Build {
                     return Ok(Err(at(*place, format!("E0805 the library would show `{called}`, and its own C has something of that name; `-o` gives the library another"))));
                 }
             }
-            let Some(own) = cache::objects(dir, &[self.unit("own".into(), &c.c, &base)])? else { return Ok(Ok(Built::No)) };
+            let Ok(own) = cache::objects(dir, &[self.unit("own".into(), &c.c, &base)])? else { return Ok(Ok(Built::No)) };
             objects.extend(own);
             let linked: Vec<&str> = system.iter().map(String::as_str).collect();
             let names: Vec<String> = seen.iter().map(|s| s.0.clone()).collect();
@@ -713,7 +713,7 @@ impl Build {
                 Ok(given) => given,
                 Err(not) => return Ok(not),
             };
-            let Some(own) = cache::objects(dir, &self.units(program, cpus))? else { return Ok(Built::No) };
+            let Ok(own) = cache::objects(dir, &self.units(program, cpus))? else { return Ok(Built::No) };
             // A library stands behind all that uses it, for linkers that read once from left to right.
             let objects: Vec<&str> = own.iter().chain(&given).chain(&library).map(String::as_str).collect();
             let link = [&base, &["-o", &self.out][..], stack, &["-x", "none"], &objects].concat();
@@ -738,7 +738,7 @@ impl Build {
 
     /// C that `wave` wrote, to be compiled with `more`.
     fn unit(&self, name: String, text: &str, more: &[&str]) -> cache::Unit {
-        cache::Unit { name, text: text.into(), beside: String::new(), flags: [CLANG, self.checks(), more].concat().iter().map(|f| f.to_string()).collect() }
+        cache::Unit { name, text: text.as_bytes().into(), from: cache::From::Wave(String::new()), flags: [CLANG, self.checks(), more].concat().iter().map(|f| f.to_string()).collect() }
     }
 
     /// The objects that the program is linked with, made in the empty folder `dir`.
