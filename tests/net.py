@@ -17,6 +17,9 @@ import os, random, re, resource, shutil, signal, socket, struct, subprocess, sys
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 WAVE = os.path.abspath(os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave")))
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
 PATIENCE = 40

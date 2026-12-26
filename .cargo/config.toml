@@ -1,0 +1,3 @@
+# What tests and `cargo run` build stays out of the cache of whoever works here. tools/cache.py says the same for Python.
+[env]
+WAVE_CACHE = { value = "target/cache", relative = true, force = true }

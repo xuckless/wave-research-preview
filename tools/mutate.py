@@ -7,6 +7,7 @@ One build serves every mutant: a copy of the checker under target/ takes the pla
 import os, re, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import cache
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
