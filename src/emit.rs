@@ -37,6 +37,8 @@ const HOOK: &str = include_str!("hook.h");
 /// Only a program with a `par for` has this.
 /// What a program says when it crashes.
 const CRASH: &str = include_str!("crash.h");
+/// Gives it what it knows of the calls of C.
+const TELL: &str = "wave_sites = sites; wave_known = known;";
 const PAR: &str = include_str!("par.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
@@ -468,22 +470,26 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         return Err(cx.refused);
     }
     let defines = match root {
-        Root::Main | Root::Library(_) => "",
-        Root::Tests => "#define WAVE_TESTS\n#define WAVE_CHECKED\n",
-        Root::Measured(_) => "#define WAVE_MEASURED\n",
+        Root::Main => String::new(),
+        // The names of sections have room for no more.
+        Root::Library(name) => format!("#define WAVE_WHOSE \"_{}\"\n", &crate::sha256::sha256(name.as_bytes())[..8]),
+        Root::Tests => "#define WAVE_TESTS\n#define WAVE_CHECKED\n".into(),
+        Root::Measured(_) => "#define WAVE_MEASURED\n".into(),
     };
     let library = matches!(root, Root::Library(_));
     let paths: Vec<String> = w.source.parts.iter().map(|p| quoted(&p.path)).collect();
     let paths = format!("static const char *const paths[] = {{{}}};\n", paths.join(", "));
-    let main = if library { format!("{paths}static const char *const *wave_paths = paths;\n{start}") } else {
+    // Where nothing calls C, a program knows whose mistake a crash is. A library is called by others all the same.
+    let walks = cx.calls_c || library;
+    let (mut tables, mut tell) = (String::new(), "");
+    if walks {
+        let known: Vec<String> = cx.known.iter().map(|f| format!("`{f}`")).collect();
+        tables = format!("static WAVE_SITES wave_site sites[] = {{\n{}  {{0}}\n}};\nstatic const char *const known = {};\n", cx.sites.iter().map(|s| format!("  {{{s}}},\n")).collect::<String>(), quoted(&known.join(", ")));
+        tell = TELL;
+    }
+    let main = if library { format!("{tables}{paths}static const char *const *wave_paths = paths;\n{start}") } else {
         let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
-        let (mut tables, mut set) = (String::new(), String::new());
-        if cx.calls_c {
-            tables = format!("static const wave_site sites[] = {{\n{}  {{0}}\n}};\n", cx.sites.iter().map(|s| format!("  {{{s}}},\n")).collect::<String>());
-            let known: Vec<String> = cx.known.iter().map(|f| format!("`{f}`")).collect();
-            set = format!(" wave_sites = sites; wave_known = {};", quoted(&known.join(", ")));
-        }
-        format!("{names}{tables}{paths}{start}int main(int count, char **args) {{ wave_functions = functions;{set} return wave_main(paths, count, args, start); }}\n")
+        format!("{names}{tables}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; {tell} return wave_main(paths, count, args, start); }}\n")
     };
     let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
@@ -495,9 +501,9 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         (true, true) => [crate::driver::HEADER, &fitted(&[&base, TASKS, NET, IO, proc].concat(), &parts(&["WAVE_NET", "WAVE_IO", with_proc])), if cx.across { ACROSS } else { "" }].concat(),
     };
     let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
-    let crash = if library { String::new() } else { fitted(CRASH, &parts(&[])) };
-    let calls_c = if cx.calls_c { "#define WAVE_CALLS_C\n" } else { "" };
-    let sections = [defines, calls_c, &runtime, &hooks, &crash, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
+    let crash = fitted(CRASH, &parts(&[]));
+    let calls_c = [(cx.calls_c, "#define WAVE_CALLS_C\n"), (walks, "#define WAVE_WALKS\n")].iter().filter(|d| d.0).map(|d| d.1).collect::<String>();
+    let sections = [defines.as_str(), &calls_c, &runtime, &hooks, &crash, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io, called_back: p.called_back })
 }
 
@@ -933,9 +939,9 @@ impl<'a> Emit<'a> {
         (name, sig)
     }
 
-    /// What a crash says of the call that is being written, if it calls C. Only a program says something.
+    /// What a crash says of the call that is being written, if it calls C.
     fn site(&self, f: &Func) -> Option<String> {
-        let says = matches!(self.root, Root::Main | Root::Tests) && f.sig.kind == FnKind::C;
+        let says = !matches!(self.root, Root::Measured(_)) && f.sig.kind == FnKind::C;
         says.then(|| format!("{}, {}, {}", self.at(self.calling), quoted(self.within), quoted(crate::headers::in_c(&f.name))))
     }
 

@@ -171,6 +171,13 @@ fn crashes_name_the_c_that_was_called() {
     assert!(ok, "{text}");
 }
 
+/// What a library says of a crash below C, Python, Rust and Go, and what they say themselves.
+#[test]
+fn a_library_tells_of_a_crash_if_it_is_asked_to() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/c/tells.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")));
+    assert!(ok, "{text}");
+}
+
 /// `src/hook.h` alone, with threads that call hooks while others close them, and mistakes that must be noticed.
 #[test]
 fn hooks_are_safe_whatever_c_does() {

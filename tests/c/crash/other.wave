@@ -1,0 +1,4 @@
+// A second library in the same process, with a runtime and calls of C of its own.
+extern "c" fn hurt_third(n: c_int) -> c_int needs { ffi }
+
+pub extern fn spoil(n: c_int) -> c_int needs { ffi } { hurt_third(n) }

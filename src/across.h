@@ -168,7 +168,7 @@ static step wave_guest_main(task *t, void *frame) {
   wave_begins(t, &g->wait, IN_JOIN, 0);
   return wave_pause(&g->wait);
 }
-WAVE_CODE(wave_own_code) static void *wave_guest_thread(void *p) {
+WAVE_CODE(WAVE_BEGINS) static void *wave_guest_thread(void *p) {
   wave_guest *g = p;
   void *room = wave_listen_here();
   task *t = wave_tasks_open(&g->x, REAL, 0);

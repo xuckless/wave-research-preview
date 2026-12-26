@@ -1092,7 +1092,7 @@ static void wave_resume(task *t) {
   wave_tell(t->baton, HOLDS);
 }
 
-WAVE_CODE(wave_own_code) static void *wave_baton_main(void *p) {
+WAVE_CODE(WAVE_BEGINS) static void *wave_baton_main(void *p) {
   wave_baton *me = p;
 #if !__has_feature(address_sanitizer)
   // One room does for all, since a fault ends the program.

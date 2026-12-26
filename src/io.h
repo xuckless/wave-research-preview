@@ -68,7 +68,7 @@ static wave_call *wave_line_take(wave_line *l) {
   return c;
 }
 
-WAVE_CODE(wave_own_code) static void *wave_help(void *unused) {
+WAVE_CODE(WAVE_BEGINS) static void *wave_help(void *unused) {
   wave_listen_here();
   pthread_mutex_lock(&wave_helpers.lock);
   for (;;) {

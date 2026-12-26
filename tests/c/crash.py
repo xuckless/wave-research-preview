@@ -5,7 +5,8 @@ makes of them, most of them in what comes from src/crash.h, each of which must b
 
     cargo build && python3 tests/c/crash.py
 """
-import os, re, shutil, signal, subprocess, sys, tempfile
+import os, re, shutil, signal, subprocess, sys, tempfile, threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "crash"
@@ -33,7 +34,7 @@ def outside(which, address, *lines):
     return f"crash.wave{crash(which, address)}\n    {first}(: in `\\w+` at \\S+, or in what it calls)?" + "".join(f"\n    {l}" for l in more) + SANITIZE
 
 
-MAYBE = " If it did not, this is a mistake in `wave`"
+MAYBE = " If not, this is a mistake in `wave`"
 SEGV, ABRT, LOCKED = -signal.SIGSEGV, -signal.SIGABRT, "SIGBUS" if MAC else "SIGSEGV"
 NOWHERE = "no function of Wave is on the stack. C made this thread, hides who called it, or damaged the stack", "Wave checks nothing in C"
 UNKNOWN = "inside of C or of Wave. The stack does not say which, and may be damaged", "Wave checks nothing in C, and C may have damaged memory"
@@ -52,6 +53,8 @@ WORDS = {
     "circles": (SEGV, outside("SIGSEGV", "0x8", *UNKNOWN) if MAC else inside("40:44", "main", "hurt")),
     "alone": (SEGV, outside("SIGSEGV", "0x18", *NOWHERE)),
     "last": (SEGV, inside("34:9", "last", "hurt")),
+    # The system has that one, whatever address the program itself gives it.
+    "system": (SEGV, inside("68:34", "main", "atoi", address="0x0").replace("( of \\S+)?", " of \\S+")),
     "third": (SEGV, inside("47:42", "main", "hurt_third")),
     "back": (SEGV, inside("19:9", "again", "hurt")),
     "apart": (SEGV, inside("19:9", "again", "hurt")),
@@ -67,21 +70,20 @@ WAITS = {"inside": (SEGV, inside("8:40", "main", "hurt", at="waits.wave")), "dee
 NO_C = f"none.wave{crash('SIGSEGV', '0x8')}\n    this program calls no C, so it is a mistake in `wave`\n"
 
 # What it is, the text of the C, that with the mistake, and the word that notices it.
-FOUND = "if (w->behind && (w->inside = wave_call_at(at, &w->site)))"
+FOUND = "if (w->behind && (w->site = wave_call_at(at)))"
 MISTAKES = [
     ("a call has no mark behind it", r"WAVE_MARK\((\d*[13579])\);", ";", "last"),
-    ("the place of a crash counts as one where C comes back", re.escape(FOUND), "if ((w->inside = wave_call_at(at, &w->site)))", "at once"),
+    ("the place of a crash counts as one where C comes back", re.escape(FOUND), "if ((w->site = wave_call_at(at)))", "at once"),
     ("a mark at the end of one call begins the next", re.escape("if (p >= at && p < to)"), "if (p > at && p < to)", "back"),
     ("what C calls back is not known", re.escape("if (WAVE_WITHIN(at, wave_back_code))"), "if (false)", "wrong list"),
     ("a thread of Wave is not known", re.escape("if (WAVE_WITHIN(at, wave_own_code))"), "if (false)", "locked"),
     ("a jump to nowhere hides who jumped", re.escape(".behind = jumped"), ".behind = false", "jumps"),
-    ("a damaged stack ends all words", re.escape("if (atomic_load(&wave_walking.on) && pthread"), "if (false && pthread", "damages"),
+    ("a damaged stack ends all words", re.escape("if (atomic_exchange(&wave_trying.on, false))"), "if (false)", "damages"),
     ("a stack may be endless", re.escape("if (!w->left--)"), "if (false)", "circles"),
-    ("the signal does not go on", re.escape("  sigaction(which, before, NULL);\n"), "", "inside"),
     ("one that was sent is lost", re.escape("  raise(which);\n}\n/// From here on"), "}\n/// From here on", "waits"),
-    ("one that was sent counts as a crash", re.escape("bool sent = wave_was_sent(which, info, context);"), "bool sent = false;", "waits"),
+    ("one that was sent counts as a crash", re.escape("bool sent = wave_was_sent(which, info, context),"), "bool sent = false,", "waits"),
     ("it runs on the stack that is full", re.escape("SA_SIGINFO | SA_ONSTACK | SA_NODEFER"), "SA_SIGINFO | SA_NODEFER", "deep"),
-    ("whoever listened before hears nothing", re.escape("&act, &wave_crashes[i].before)"), "&act, NULL)", "before"),
+    ("whoever listened before hears nothing", re.escape("if (heard) return wave_pass_on(before, which, info, context);"), "if (heard) *before = (struct sigaction){.sa_handler = SIG_DFL};", "before"),
     ("nobody hears of `abort`", re.escape(', {.which = SIGABRT, .name = "SIGABRT"}'), "", "aborts"),
 ]
 # Apple's way over the stack does not end at such a jump, and only that can go in a circle.
@@ -89,6 +91,7 @@ MISTAKES = [m for m in MISTAKES if m[3] != ("jumps" if MAC else "circles")]
 # The handler itself goes wrong: what is planted, the word, and what is left. The first signal ends the program all the same.
 IN_THE_HANDLER = [
     ("it crashes", re.escape("static void wave_spell_why(wave_words *w, const wave_walk *walk) {"), r"\g<0> *(volatile int *)4 = 1;", "aborts", ABRT, "C says why\n"),
+    ("what is known of the calls was written over", r', "main", "hurt",', ', (char *)8, "hurt",', "aborts", ABRT, "C says why\n(.*/)?" + outside("SIGABRT", "", *UNKNOWN)),
     ("it waits for ever", re.escape("static void wave_spell_why(wave_words *w, const wave_walk *walk) {"), r"\g<0> while (true) pause();", "aborts", ABRT, "C says why\n\\S*crash.wave: crash: SIGABRT\n"),
 ]
 # Somebody else listens before `main` begins.
@@ -100,22 +103,36 @@ __attribute__((constructor)) static void early(void) { signal(SIGSEGV, theirs); 
 CALLER = '#include "given.h"\nint main(void) { return given_harm(0); }\n'
 
 
+def ended(p):
+    try: os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError): pass
+
+
+def kept(p, stream, most=1 << 20):
+    """All that comes. Whoever goes on for ever is ended, before it fills the memory."""
+    text = stream.read(most)
+    if len(text) == most: ended(p)
+    return text
+
+
 def run(command, limit=120):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
     p = subprocess.Popen(["nice", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    late = threading.Event()
+    clock = threading.Timer(limit, lambda: (late.set(), ended(p)))
+    clock.start()
     try:
         if command[-1] == "waits":
             # Somebody else sends the signal, once C waits for it.
             if p.stderr.readline() == b"ready\n": os.killpg(p.pid, signal.SIGSEGV)
-        out, said = p.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        out, said = p.communicate()
-        said += b"took too long\n"
+        with ThreadPoolExecutor(1) as beside:
+            printed = beside.submit(kept, p, p.stdout)
+            said, out = kept(p, p.stderr), printed.result()
+        p.wait()
     finally:
-        try: os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError): pass
-    return p.returncode, said.decode(errors="replace"), out
+        clock.cancel()
+        ended(p)
+    return p.returncode, said.decode(errors="replace") + ("took too long\n" if late.is_set() else ""), out
 
 
 def made(command):
@@ -184,4 +201,4 @@ def main():
 
 # Otherwise it would end without any `finally`.
 for ends in (signal.SIGTERM, signal.SIGHUP): signal.signal(ends, lambda number, _: sys.exit(128 + number))
-main()
+if __name__ == "__main__": main()

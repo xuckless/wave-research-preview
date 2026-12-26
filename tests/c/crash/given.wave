@@ -1,4 +1,21 @@
-// A library is in a program that is not ours, so it says nothing of a crash.
+// A library is in a program that is not ours, so it says nothing of a crash before it is told to.
 extern "c" fn hurt(how: c_int) -> c_int needs { ffi }
+extern "c" fn hurt_list(f: fnptr(slice[u8])) needs { ffi }
 
 pub extern fn harm(how: c_int) -> c_int needs { ffi } { hurt(how) }
+
+pub extern fn sum(v: slice[i64]) -> i64 needs {} {
+    var n = 0
+    for x in v { n = x ^ n }
+    n
+}
+
+extern fn seen(bytes: slice[u8]) needs {} { assert bytes[1] != 7 }
+
+pub extern fn back() needs { ffi } { hurt_list(seen) }
+
+pub extern fn half(n: i64) -> i64 needs {}
+    requires n % 2 == 0
+{
+    n / 2
+}

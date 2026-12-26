@@ -61,11 +61,17 @@ typedef struct { void *data; int64_t len, cap; } wave_list;
 /// Dropping and copying what owns nothing.
 #define NOTHING(p) ((void)(p))
 #define PLAIN(p) (*(p))
-/// Where crash.h finds by which function a thread of Wave begins, and what C called back.
+/// Where crash.h finds by which functions Wave begins, on a thread or in an export, and what C called back. The linker puts
+/// sections of one name together, so those of a library have an ending of its own.
+#ifndef WAVE_WHOSE
+#define WAVE_WHOSE ""
+#endif
+#define WAVE_BEGINS "w_own" WAVE_WHOSE
+#define WAVE_BACK "w_back" WAVE_WHOSE
 #ifdef __APPLE__
-#define WAVE_CODE(name) __attribute__((noinline, section("__TEXT,__" #name ",regular,pure_instructions")))
+#define WAVE_CODE(name) __attribute__((noinline, section("__TEXT," name ",regular,pure_instructions")))
 #else
-#define WAVE_CODE(name) __attribute__((noinline, section(#name)))
+#define WAVE_CODE(name) __attribute__((noinline, section(name)))
 #endif
 #define TEXT(s) ((str){(const uint8_t *)(s), sizeof(s) - 1})
 
@@ -1723,8 +1729,8 @@ static uint8_t *wave_stack_new(void) {
   uint8_t *stack = mmap(0, WAVE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
   return stack == MAP_FAILED || mprotect(stack, GUARD, PROT_NONE) ? 0 : stack;
 }
-/// Room for a program to say why it crashes on another thread than its first, whose own stack may be full. A library says nothing,
-/// and a sanitizer says it itself. Null when there is none.
+/// Room for a program to say why it crashes on another thread than its first, whose own stack may be full. A library
+/// has none, and a sanitizer says it itself. Null when there is none.
 static void *wave_listen_here(void) {
   void *room = NULL;
 #ifndef WAVE_LIBRARY
@@ -1813,7 +1819,7 @@ static struct { int count; char **args; int (*run)(int, char **); int code; } wa
 
 /// Has the program say why it crashes. See crash.h.
 static void wave_listen(void);
-WAVE_CODE(wave_own_code) static void *wave_thread(void *unused) {
+WAVE_CODE(WAVE_BEGINS) static void *wave_thread(void *unused) {
   (void)unused;
 #if !__has_feature(address_sanitizer)
   static uint8_t room[1 << 16];

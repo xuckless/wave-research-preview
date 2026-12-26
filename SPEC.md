@@ -1112,15 +1112,21 @@ png.wave:88:9: crash: SIGSEGV at the address 0x10
 | The innermost function that Wave knows | It says |
 |---|---|
 | A call of C | Inside of C: the call, its place, the library if the system loaded one, and the address |
-| Code of Wave | In code of Wave. C may have damaged memory before. If it did not, it is a mistake in `wave` |
+| Code of Wave | In code of Wave. C may have damaged memory before. If not, it is a mistake in `wave` |
 | Code of Wave that C called back | The same, and that C may have given it what is not there |
-| None | C made the thread, hides who called it, or damaged the stack |
-| The stack makes no sense | That nobody can tell |
+| None | C made the thread, hides who called it, or damaged the stack. A library says nothing |
+| The stack makes no sense, or what is known of the calls was written over | That nobody can tell. A library says nothing |
 
 - **Without any C** in the program a crash is a mistake in `wave`, and it says that.
-- **A full stack** of the program is a trap, also when C filled it, and it names the call if that is not too many frames away. On a thread of C, or a helper thread that C runs on, it is a crash like any other.
+- **A full stack** of the program is a trap, also when C filled it, and it names the call if that is not too many frames away. On a helper thread that C runs on it is a crash like any other. A thread that C made has no second stack to say anything on, so on Linux nothing is said there.
 - **What it costs.** Two marks around each call of C note its addresses in a table. A mark is no instruction, but Clang cannot let C return past one, so a call that is the last act of a function that is not opened takes 0.3 ns more. Clang turns functions such as `sqrt`, `memcpy` and `strlen` into instructions and moves them. It would not do that past a mark, so where it knows them, which is not under Apple's names, they have none. A crash there counts as one in code of Wave, and the message lists those that take pointers.
-- **What it cannot see.** C that calls `exit` ends the program, and nothing is added. C that takes away the handler of a signal has the word, and so has Apple's check for a stack that was written over. A library says nothing of crashes, since the program around it is not ours. Under the address sanitizer that one speaks.
+- **What it cannot see.** C that calls `exit` ends the program, and nothing is added. C that takes away the handler of a signal has the word, and so has Apple's check for a stack that was written over. Where C has blocked the signal, Linux ends the program itself, and an `abort` with SIGABRT blocked says nothing either. That memory was freed twice is not told from other damage. With `-flto`, which `wave build` never uses, it may name Wave where it was C. Under the address sanitizer that one speaks.
+- **A library** is in a process that is not ours, so it listens to nothing until the program asks for it. The header has `NAME_tell_crashes`, which takes nothing and may be called more than once, from any thread. From then on a crash inside of the library is told as above.
+  - Whoever listened before hears of every crash afterwards, and may get the program over it, as Go does with a null pointer of its own. So the report of Go and that of Python's `faulthandler` still come.
+  - It says nothing of a crash outside of it. Of two libraries that are both asked, the one speaks that it was in. If one of them called the other through C, both do, since both have a call of C on the stack.
+  - It says no function for a crash in code of Wave, and a full stack is a crash like any other, told only on a thread that has a second stack for signals.
+  - The program should ask before other threads can crash, and not take the handler away again.
+  - A library has the marks and the table whether it is asked or not: 48 bytes for each call of C and the names in it, and about 7 KB that tell. A call of C that is the last act of its function takes the 0.3 ns there too. With `-dead_strip` Apple's linker leaves out of a program what it does not use of all this; on Linux it stays.
 
 ### Calling Wave from C
 
@@ -1175,8 +1181,8 @@ In a program of several files the library exports what the root does. A `pub ext
 A null pointer where a struct, an object or the place of the result should be traps, and so does a clause of the export that is false. Each of these traps names the export.
 
 - **Cost.** The call is an ordinary C call. The task context that Wave functions normally receive is a small value on the export's own stack, so two C threads never share one. An export that does not use it pays nothing.
-- **No setup.** The library has no start function and installs no signal handlers. The allocator and the hash seed start on first use.
-- **Names.** Every symbol starts with the library's name. Until there are packages, that is the name of the file, or that which `-o` gives: `-o DIR/NAME` writes `libNAME.a`, `libNAME.so` or `libNAME.dylib`, and `NAME.h`. It has only small letters, digits and `_`, and begins with a letter. An export `stats_mean` of the library `stats` is not called `stats_stats_mean`. Two things that would have one name in C are refused with `E0805`, among them `trap`, `on_trap` and `ok`, which every library has. A parameter or field whose name means something in C or C++ gets a `_` at its end in the header. Each library is linked into one object with its other symbols made local, including the runtime and bundled C, so two Wave libraries can share a process. Hiding alone was not enough: in a test, two plain archives shared one runtime's state (`experiments/twolibs`).
+- **No setup.** The library has no start function, and installs no signal handlers unless it is asked to tell of crashes (see Where Wave's promise ends). The allocator and the hash seed start on first use.
+- **Names.** Every symbol starts with the library's name. Until there are packages, that is the name of the file, or that which `-o` gives: `-o DIR/NAME` writes `libNAME.a`, `libNAME.so` or `libNAME.dylib`, and `NAME.h`. It has only small letters, digits and `_`, and begins with a letter. An export `stats_mean` of the library `stats` is not called `stats_stats_mean`. Two things that would have one name in C are refused with `E0805`, among them `trap`, `on_trap`, `tell_crashes` and `ok`, which every library has. A parameter or field whose name means something in C or C++ gets a `_` at its end in the header. Each library is linked into one object with its other symbols made local, including the runtime and bundled C, so two Wave libraries can share a process. Hiding alone was not enough: in a test, two plain archives shared one runtime's state (`experiments/twolibs`).
 - **C of its own.** The C files that `wave.toml` lists go into both libraries, and nothing of them is seen from outside, even if they ask for it. So a program may have a function of the same name, and neither takes the other for it. They may not run code before `main`, as in a program.
   - A library of the system is linked into the shared library. Whoever links the static one has to name it again: `wave build` says so, and so does the header, such as `-lsqlite3`.
   - The shared library has to find all that it calls, in its own C, in that of the system or in what `wave.toml` names. A function that the program around it should supply is missed there, and the build fails.
