@@ -1,0 +1,5 @@
+// E0714 of what is open, only a connection, a file or a child goes along
+import isolate
+import net
+fn shut(l: move net.listener) needs { suspend } { await net.close(move l) }
+fn told(l: move net.listener) needs { suspend, io.clock, alloc } { await isolate.run(mb(1), ms(100), shut, move l) catch _ { } }

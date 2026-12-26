@@ -359,6 +359,25 @@ impl Tasks<'_> {
         }
     }
 
+    /// Whether all tasks end, for a trap.
+    pub(super) fn ends(&self) -> bool {
+        self.stopped.is_some()
+    }
+
+    /// In how many scopes the task stands.
+    pub(super) fn stands(&self) -> usize {
+        self.all[self.me].scopes.len()
+    }
+
+    /// The task leaves all but so many scopes at once. Nothing else is in them.
+    pub(super) fn back_to(&mut self, count: usize) {
+        for s in self.all[self.me].scopes.split_off(count) {
+            if let Scope::Nursery(n) = s {
+                self.timers.retain(|_, t| !matches!(t, Timer::Within(m) | Timer::Cleanup(m) if *m == n));
+            }
+        }
+    }
+
     pub(super) fn is_real(&self) -> bool {
         matches!(self.clock, Clock::Real(_))
     }
@@ -559,7 +578,9 @@ impl<'a> Interp<'a> {
         if self.tasks.turns < TURNS {
             return Ok(());
         }
-        self.check_timers().map_err(Leave::Trap)?;
+        if let Err(trap) = self.check_timers() {
+            return Err(self.ends_all(trap));
+        }
         self.tasks.wake(self.tasks.me, Given::Value(Value::Unit));
         self.pass().map(drop)
     }
@@ -571,10 +592,22 @@ impl<'a> Interp<'a> {
         self.pass()
     }
 
+    /// A trap that is no task's own. No isolate ends it.
+    fn ends_all(&mut self, trap: Box<Trap>) -> Leave {
+        Leave::Trap(self.tasks.stopped.get_or_insert(trap).clone())
+    }
+
     /// Lets others go on until it is this task's turn again.
     fn pass(&mut self) -> Run<Given> {
+        let isolates = self.steps_out();
+        let out = self.passes();
+        self.steps_in(isolates);
+        out
+    }
+
+    fn passes(&mut self) -> Run<Given> {
         let me = self.tasks.me;
-        let next = self.next().map_err(Leave::Trap)?;
+        let next = self.next().map_err(|trap| self.ends_all(trap))?;
         if next != me {
             self.switch(next)?;
         }

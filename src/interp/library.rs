@@ -764,13 +764,13 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
         }
         ("isolate", "run") => match index_of(&args[0]) {
             most @ 1.. => {
-                // Whoever awaits it gives the others a turn, and time stands still while it runs.
-                let waits = matches!(e.kind, ExKind::Call { wait: crate::ast::Wait::Inside | crate::ast::Wait::Boxed, .. });
-                if waits {
+                // Whoever awaits it gives the others a turn, and time stands still while it runs. Work that waits does so itself.
+                let away = crate::check::awaits_work(e);
+                if away {
                     cx.start()?;
                 }
                 let out = cx.isolate(most as usize, index_of(&args[1]), &args[2])?;
-                if waits {
+                if away {
                     cx.turn()?;
                 }
                 return Ok(out);
@@ -872,7 +872,9 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             };
             opened.map(|o| {
                 cx.open.push(o);
-                Value::File(cx.open.len() - 1)
+                let file = Value::File(cx.open.len() - 1);
+                cx.takes_over(&file);
+                file
             })
         }
         "read" | "read_all" => {
