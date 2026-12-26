@@ -4,7 +4,8 @@
 // What is open is private to its module: only what stands between its braces here can be named.
 type fs.file = linear struct { }
 type fs.temp_file = linear struct { }
-type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
+type fs.appended = linear struct { }
+type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_empty, not_text, io_failed(i64) } derives eq, show
 type net.conn = linear struct { pub incoming: net.reading, pub outgoing: net.writing }
 type net.reading = linear struct { }
 type net.writing = linear struct { }
@@ -27,6 +28,8 @@ type proc.child = linear struct { }
 type clock.moment = copy struct { pub seconds: i64, pub nanos: i64 } derives eq, order, show
 type fs.entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type fs.dir_entry = struct { pub name: string, pub kind: fs.entry_kind } derives eq, show
+// `size` is in bytes, and 0 for whatever is no regular file.
+type fs.facts = copy struct { pub kind: fs.entry_kind, pub size: i64, pub changed: clock.moment } derives eq, show
 type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.receiver[t] }
 // Wide enough that no two of them share a line of any cache.
 type atomic.padded[t: any] = struct { pub value: t }
@@ -357,13 +360,30 @@ interface fs {
     fn read(f: mut fs.file, most: i64) -> vec[u8] fails fs_err needs { suspend, alloc }
     // All that was not read yet, if it is text.
     fn read_all(f: mut fs.file) -> string fails fs_err needs { suspend, alloc }
-    fn close(f: move fs.file) needs { suspend }
+    // The `most` bytes from the place `from` on, or fewer where the file ends, as it is by now. `read` goes on where it was,
+    // so several tasks may do this with one file.
+    fn read_at(f: fs.file, from: i64, most: i64) -> vec[u8] fails fs_err needs { suspend, alloc }
+    // Any file that is open. What was written is there, but nobody waits for the disk.
+    fn close[t: any + fs.opened](f: move t) needs { suspend }
     fn create_temp(path: str) -> fs.temp_file fails fs_err needs { suspend, io.fs.write }
-    fn write(f: mut fs.temp_file, data: slice[u8]) fails fs_err needs { suspend }
+    // Opens a file to write behind its end, or makes one that is empty.
+    fn open_append(path: str) -> fs.appended fails fs_err needs { suspend, io.fs.write }
+    // Takes a `fs.temp_file` or a `fs.appended`. There it goes to the end as it is by then, whoever else writes there. When
+    // it fails, a part may have been written.
+    fn write[t: any + fs.writes](f: mut t, data: slice[u8]) fails fs_err needs { suspend }
     fn persist(f: move fs.temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
     fn discard(f: move fs.temp_file) needs { suspend }
     // One folder. The one that it is in must be there, and nothing yet at `path`.
     fn make_directory(path: str) fails fs_err needs { suspend, io.fs.write }
+    // A file, or a symbolic link itself. A directory fails, whatever is in it.
+    fn remove(path: str) fails fs_err needs { suspend, io.fs.write }
+    // Fails with `not_empty` if anything is in it.
+    fn remove_directory(path: str) fails fs_err needs { suspend, io.fs.write }
+    // In one step. A file replaces a file, and a directory an empty one.
+    fn rename(from: str, to: str) fails fs_err needs { suspend, io.fs.write }
+    // What is at `path`. A symbolic link is told as one, and `facts_behind` tells what it leads to.
+    fn facts(path: str) -> fs.facts fails fs_err needs { suspend, io.fs.read }
+    fn facts_behind(path: str) -> fs.facts fails fs_err needs { suspend, io.fs.read }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
     // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }

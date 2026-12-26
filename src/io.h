@@ -164,12 +164,12 @@ static step wave_on_helper(task *t, wave_call *c, wave_wait_kind kind, void (*ru
 
 // ---- files
 
-typedef struct { wave_call call; str path, more; wave_source file, *from; string text; int64_t size; wave_names names; int code; wave_pace pace; } wave_file_call;
+typedef struct { wave_call call; str path, more; wave_source file, *from; const wave_source *lent; string text; int64_t size, place; int fd; wave_facts facts; wave_names names; int code; wave_pace pace; } wave_file_call;
 /// What was opened at once goes on from there.
 static bool wave_file_is_open(wave_file_call *f) {
   if (!f->file.more) return false;
-  f->code = file_more(&f->file, &f->file.next, FIRST_BYTES, MAY_WAIT);
-  if (f->code) string_drop(&f->file.next);
+  f->code = file_more(&f->file, &f->file.next, FIRST_BYTES, WHERE_IT_WAS, MAY_WAIT);
+  if (f->code) file_close(&f->file);
   return true;
 }
 static void wave_file_open(void *p) { wave_file_call *f = p; if (!wave_file_is_open(f)) f->code = file_open(f->path, &f->file, f->pace); }
@@ -178,9 +178,12 @@ static void wave_file_open_under(void *p) { wave_file_call *f = p; if (!wave_fil
 static void wave_file_next(void *p) {
   wave_file_call *f = p;
   if (f->pace == AT_ONCE) { f->code = file_next(f->from, f->size, &f->text, AT_ONCE); return; }
-  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);
+  f->code = file_more(f->from, &f->text, f->size, WHERE_IT_WAS, MAY_WAIT);
   if (f->code) string_drop(&f->text);
 }
+static void wave_file_read_at(void *p) { wave_file_call *f = p; f->code = file_read_at(f->lent, f->place, f->size, &f->text, f->pace); }
+static void wave_file_facts(void *p) { wave_file_call *f = p; f->code = file_facts(f->path, false, &f->facts, f->pace); }
+static void wave_file_facts_behind(void *p) { wave_file_call *f = p; f->code = file_facts(f->path, true, &f->facts, f->pace); }
 static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size(f->path, &f->size, f->pace); }
 /// What is in memory costs less than the way to a helper and back, so that is asked for here first.
 static step wave_file_now(task *t, wave_file_call *f, void (*run)(void *), wave_at at) {
@@ -201,7 +204,7 @@ static void wave_call_leaves(wave_wait *w) {
   if (!wave_call_end((wave_call *)w)) return;
   if (w->kind == IN_FILE) {
     wave_file_call *f = (wave_file_call *)w;
-    file_close(&f->file);
+    if (f->file.more) file_close(&f->file);
     // Nothing that was read is lost for whoever reads the file afterwards.
     if (f->from) f->from->next = f->text, f->from->at = 0;
   }
@@ -209,6 +212,11 @@ static void wave_call_leaves(wave_wait *w) {
   wave_over(w, CALLED_OFF);
 }
 static void wave_directory_make(void *p) { wave_file_call *f = p; f->code = directory_make(f->path); }
+static void wave_directory_remove(void *p) { wave_file_call *f = p; f->code = directory_remove(f->path); }
+static void wave_file_remove(void *p) { wave_file_call *f = p; f->code = file_remove(f->path); }
+static void wave_file_rename(void *p) { wave_file_call *f = p; f->code = file_rename(f->path, f->more); }
+static void wave_append_open(void *p) { wave_file_call *f = p; f->fd = -1, f->code = append_open(f->path, &f->fd); }
+static void wave_append_write(void *p) { wave_file_call *f = p; f->code = append_write(f->fd, f->more); }
 static void wave_file_persist(void *p) { wave_file_call *f = p; f->code = file_write(f->path, f->more); }
 static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_names){(void *)wave_nowhere, 0, 0}, f->code = dir_read(f->path, &f->names, f->pace); }
 

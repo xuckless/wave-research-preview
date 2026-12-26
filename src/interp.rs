@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod disk;
+mod files;
 pub mod inputs;
 mod library;
 mod loopback;
@@ -28,7 +29,7 @@ mod par;
 pub mod tasks;
 mod under;
 
-use disk::Disk;
+pub use files::Files;
 use stack::Stack;
 use tasks::{End, Tasks};
 
@@ -169,21 +170,10 @@ type Run<T> = Result<T, Leave>;
 /// A deferred statement. An `errdefer` comes with what it takes from outside, and runs only while that is all there.
 type Deferred<'s> = (Option<Vec<usize>>, &'s St);
 
-pub enum Files {
-    Real,
-    Memory(Disk),
-}
-
-impl Files {
-    pub fn in_memory() -> Files {
-        Files::Memory(Disk::new())
-    }
-}
-
 enum Open {
-    /// What was not read yet. Its first bytes were read when it was opened.
-    Reading(Box<dyn std::io::Read + Send>),
+    Reading(files::Source),
     Writing(Vec<u8>),
+    Appending(files::Appended),
     Listener(std::net::TcpListener),
     Conn(std::net::TcpStream, net::Sends),
     /// A listener on simulated time: its port, and the connections that nobody accepted yet.
@@ -1705,7 +1695,7 @@ impl<'a> Interp<'a> {
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",
             Value::Handle(..) => name == "handle",
-            Value::File(_) => ["fs.file", "fs.temp_file", "net.reading", "net.writing", "net.listener", "proc.child"].contains(&name),
+            Value::File(_) => ["fs.file", "fs.temp_file", "fs.appended", "net.reading", "net.writing", "net.listener", "proc.child"].contains(&name),
             Value::Signal(_) => name == "signal",
             Value::Atomic(_) => name == "atomic",
             Value::Numbers(_) => name == "rand.repeatable",

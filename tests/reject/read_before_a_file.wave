@@ -1,0 +1,9 @@
+// E0613 no byte stands before the first one
+import fs
+fn f() -> i64 fails fs_err needs { suspend, io.fs, alloc } {
+    await fs.close(try await fs.open_append("a"))
+    var f = try await fs.open("a")
+    defer await fs.close(move f)
+    len(try await fs.read_at(f, -1, 1))
+}
+test "before" { assert (await f() catch e { 0 }) == 0 }

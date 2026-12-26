@@ -452,7 +452,7 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 
 A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
 
-What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size`, `list` and `make_directory`.
+What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file`, a `fs.appended` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `open_append`, `size`, `facts`, `facts_behind`, `list`, `make_directory`, `remove`, `remove_directory` and `rename`.
 
 ### Rules
 
@@ -1721,7 +1721,7 @@ const usage: str = r##"usage: raw FILE
 | `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
 | `buf` | `new`, `from_vec`, `push`, `pop`, `swap`, `pair`, `drain`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `ringbuf` | `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `drain`, `cap`, `len`, and `r[i]` for the one that has `i` before it. It never grows and no element moves; `deque` is the one that grows. What it holds need not lie side by side, so there is no slice of it |
-| `fs` | `make_directory` makes one folder; `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
+| `fs` | `open`, `create_temp`, `open_append`, `read`, `read_at`, `read_all`, `write`, `persist`, `discard`, `close`; `facts`, `facts_behind`, `make_directory`, `remove`, `remove_directory` and `rename`, see What a path leads to below; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read`, `read_at` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_empty`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
@@ -1777,8 +1777,9 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 **Reading a file.** What `open` gives stands at the first byte, and each read goes on where the last one ended.
 
 - `read(mut f, most)` gives the next bytes as a `vec[u8]`, whatever they are. There are `most` of them unless the file ends before, and none once it has ended. So the pieces are the same on every system. Asking for less than one byte traps.
+- `read_at(f, from, most)` gives the bytes from the place `from` on, `most` of them or fewer where the file ends. It moves nothing: `read` goes on where it was, so several tasks may read one file in several places at the same time. Asking for less than one byte traps, and so does a place before the first one. What has no places, such as a pipe, is `io_failed(29)`.
 - `read_all(mut f)` gives all that is left as a `string`, and is `not_text` if that is no UTF-8.
-- A file is read as it is asked for, and not kept in memory. Whoever changes it meanwhile may be seen. `open` reads the first 64 KB ahead, so a shorter file is not open in the system any more when `open` has ended.
+- A file is read as it is asked for, and not kept in memory. Whoever changes it meanwhile may be seen. `open` reads the first 64 KB ahead, so a shorter file is not open in the system any more when `open` has ended. In a program that calls `read_at` it stays open until `close`, and `read_at` gives what the file has by then.
 
 **Other programs.** `proc` starts them, as children of this one. That needs `io.proc`, whichever program it is.
 
@@ -1814,6 +1815,16 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 - Whoever opens `path` finds the file that was there before or all of the new one, never a half. When `persist` fails, the old one stays and nothing is left of the new one.
 - It is written beside its target, in a file of its own whose name begins with `.wave-`, and then renamed. A program that is killed in the middle leaves that file, and no other program uses it again. It is safe to remove once its program is gone.
 - This protects from a program that ends, not from a computer that loses its power: `persist` does not wait until the disk has everything.
+
+- `open_append(path)` opens a file to write behind its end, or makes one that is empty. That is a `fs.appended`, and `write` and `close` take it as they take the others. Each `write` goes to the end as it is by then, so programs that write into one log do not write over each other. When one fails, a part of it may be there. Nobody waits for the disk here either.
+
+**What a path leads to.** These look at folders and change them. A failure leaves all as it was.
+
+- `facts(path)` gives a `fs.facts`: its `kind`, as in `list`, its `size` in bytes, and when it was `changed`, as a `clock.moment`. The size is 0 for whatever is no regular file. A link is told as a link, and `facts_behind` tells what it leads to.
+- `make_directory(path)` makes one folder. If anything is there, it is `exists`, and `not_found` without the folder around it.
+- `remove(path)` removes a file, or a link and not what it leads to. A folder is `is_a_directory`. `remove_directory(path)` removes an empty folder, and any other is `not_empty`. Nothing here removes what is in a folder.
+- `rename(from, to)` does it in one step, so nobody finds neither. A file replaces a file, and a folder an empty folder. Otherwise it is `is_a_directory`, `not_a_directory` or `not_empty`, as for `remove`. To another disk it is `io_failed(18)`: that takes a copy. A folder does not go into itself: `io_failed(22)`.
+- Systems disagree about paths that end in `/`, so here one always means a folder and never a link to one: `remove("link/")` is `not_a_directory`. To rename or remove a folder by a path that ends in `.` or `..` is `io_failed(22)`. One difference is left: a folder that is to replace a file inside of itself is `not_a_directory` on macOS and `io_failed(22)` on Linux and in a `test`.
 
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 

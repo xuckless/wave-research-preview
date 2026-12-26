@@ -71,6 +71,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("net", "read_all", "cleanup"),
     ("net", "write", "cleanup"),
     ("fs", "read", "length"),
+    ("fs", "read_at", "length"),
     ("net", "finish", "cleanup"),
     ("proc", "run", "length"),
     ("proc", "run", "cleanup"),

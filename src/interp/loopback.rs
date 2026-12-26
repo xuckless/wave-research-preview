@@ -173,7 +173,7 @@ impl Interp<'_> {
             }
             Open::End(end) if !end.unread.is_empty() => self.cut(end.other),
             Open::End(_) | Open::Listener(_) | Open::Conn(..) => {}
-            Open::Reading(_) | Open::Writing(_) | Open::Child(_) | Open::Closed => unreachable!("an open socket"),
+            Open::Reading(_) | Open::Writing(_) | Open::Appending(_) | Open::Child(_) | Open::Closed => unreachable!("an open socket"),
         }
     }
 

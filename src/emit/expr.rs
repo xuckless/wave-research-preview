@@ -1652,7 +1652,7 @@ impl<'a> Emit<'a> {
                 None => {
                     let s = self.signature(sig, &types, &given).1;
                     let io = self.io && *wait != Wait::No;
-                    (Target::Library(library::row(module, name, types.first(), io).expect("refused without one"), sig, library::turns(module, name, io)), s)
+                    (Target::Library(library::row(module, name, types.first(), io).expect("refused without one"), sig, library::turns(module, name, types.first(), io)), s)
                 }
             },
             Callee::Method(_, name, sig) if types.last().unwrap().is("dyn") => {
