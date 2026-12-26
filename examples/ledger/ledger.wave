@@ -1,5 +1,6 @@
 // Adds up a journal of money spent and earned: what each account comes to, or one account line by line.
 // Its lines look like `2026-03-01 food -12.50 lunch with Sam`.
+import flags
 import fs
 import journal
 import report
@@ -11,20 +12,25 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     try await fs.read_all(mut f)
 }
 
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "ledger", version: "", about: "Adds up a journal of money spent and earned.", more: "", rows: [
+        needed("JOURNAL", "a file with lines such as 2026-03-01 food -12.50 lunch"),
+        maybe("ACCOUNT", "show this one line by line; without one, what each comes to"),
+    ])
+}
+
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
-    if len(args) < 2 or len(args) > 3 {
-        term.print_error("usage: ledger <journal> [<account>]")
-        return 2
-    }
-    let src = await load(args[1]) catch e {
-        term.print_error("cannot read {args[1]}: {e}")
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let path = flags.text(asked, "JOURNAL")
+    let src = await load(path) catch e {
+        term.print_error("cannot read {path}: {e}")
         return 2
     }
     let entries = journal.read(src) catch e {
-        term.print_error("{args[1]}:{e}")
+        term.print_error("{path}:{e}")
         return 1
     }
-    let out = if len(args) == 3 { report.account(entries, args[2]) } else { report.totals(entries) }
+    let out = match flags.maybe(asked, "ACCOUNT") { some(name) => report.account(entries, name), none => report.totals(entries) }
     for line in out { term.print(line) }
     0
 }

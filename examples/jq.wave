@@ -1,4 +1,5 @@
 // Reads JSON from a file and answers a query about it, in the style of `jq`.
+import flags
 import fs
 import json
 import math
@@ -714,30 +715,35 @@ fn answer_all(q: query, src: move string, how: json.layout, print: mut fn(str)) 
     }
 }
 
-const bad_usage: u8 = 2
+const bad_file: u8 = 2
 const bad_query: u8 = 3
 const bad_input: u8 = 5
 
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "jq", version: "", about: "Asks a file of JSON something, and prints each answer.", more: "It ends with 2 if it was asked wrongly or the file could not be read, with 3 if the query is wrong, and with 5 if the file is.", rows: [
+        yes("-c --compact", "print each answer on one line"),
+        needed("QUERY", "such as '.people[] | .name'"),
+        needed("FILE", "with one value or several"),
+    ])
+}
+
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
-    let how: json.layout = if len(args) > 1 and args[1] == "-c" { compact } else { indented }
-    let first = if how == compact { 2 } else { 1 }
-    if len(args) != first + 2 {
-        term.print_error("usage: jq [-c] <query> <file>")
-        return bad_usage
-    }
-    let q = parse_query(copy args[first]) catch e {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let how: json.layout = if flags.has(asked, "compact") { compact } else { indented }
+    let file = flags.text(asked, "FILE")
+    let q = parse_query(copy flags.text(asked, "QUERY")) catch e {
         match e { unclear(col, why) => term.print_error("query, column {col}: {why}") }
         return bad_query
     }
-    let src = await load(args[first + 1]) catch e {
-        term.print_error("cannot read {args[first + 1]}: {e}")
-        return bad_usage
+    let src = await load(file) catch e {
+        term.print_error("cannot read {file}: {e}")
+        return bad_file
     }
     answer_all(q, move src, how, fn(s: str) { term.print(s) }) catch e {
         term.print_error(match e {
-            misread(spot, why) => "{args[first + 1]}:{spot.line}:{spot.column}: {why}",
-            refused(why) => "{args[first + 1]}: {why}",
-            other => "{args[first + 1]}: {other}",
+            misread(spot, why) => "{file}:{spot.line}:{spot.column}: {why}",
+            refused(why) => "{file}: {why}",
+            other => "{file}: {other}",
         })
         return bad_input
     }

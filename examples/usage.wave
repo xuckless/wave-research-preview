@@ -1,4 +1,5 @@
 // Adds up a listing of `size path` lines by folder, and prints the folders that a filter lets through.
+import flags
 import fs
 import term
 
@@ -98,41 +99,35 @@ fn report(t: tree, wanted: dyn[filter]) -> string needs { alloc } {
     out
 }
 
-fn choose(word: str, number: str) -> option[dyn[filter]] needs { alloc } {
-    match parse_i64(number) {
-        some(n) => if word == "size" {
-            some(dyn[filter](at_least(size: n)))
-        } else if word == "depth" {
-            some(dyn[filter](no_deeper(depth: n)))
-        } else { none },
-        none => none,
-    }
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "usage", version: "", about: "Shows how much each folder of a listing holds.", more: "", rows: [
+        needed("LISTING", "a file whose lines are a size and a path, as du writes them"),
+        choice("BY", ["size", "depth"], "what to choose by"),
+        needed_number("N", "the least size, or the greatest depth", 0, 9223372036854775807),
+    ])
 }
 
-pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
-    if len(args) != 4 {
-        term.print("usage: usage <listing> size|depth <number>")
-        return
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let path = flags.text(asked, "LISTING")
+    let n = flags.number(asked, "N")
+    let wanted = if flags.text(asked, "BY") == "size" { dyn[filter](at_least(size: n)) } else { dyn[filter](no_deeper(depth: n)) }
+    let text = await load(path) catch e {
+        term.print_error("cannot read {path}: {e}")
+        return 1
     }
-    match choose(args[2], args[3]) {
-        none => term.print("no such filter: {args[2]} {args[3]}"),
-        some(wanted) => {
-            var f = await fs.open(args[1]) catch e {
-                term.print("cannot read {args[1]}: {e}")
-                return
-            }
-            defer await fs.close(move f)
-            let text = await fs.read_all(mut f) catch e {
-                term.print("cannot read {args[1]}: {e}")
-                return
-            }
-            let t = read_tree(text) catch e {
-                term.print("{e}")
-                return
-            }
-            term.print(trim(report(t, wanted)))
-        },
+    let t = read_tree(text) catch e {
+        term.print_error("{e}")
+        return 1
     }
+    term.print(trim(report(t, wanted)))
+    0
+}
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
 }
 
 test "sizes add up to the root" {
