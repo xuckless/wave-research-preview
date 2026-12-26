@@ -37,7 +37,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     let mut last = whole.remainder().to_vec();
     whole.for_each(|b| block(&mut state, b));
     last.push(0x80);
-    last.resize(last.len().next_multiple_of(64) + if last.len() % 64 > 56 { 64 } else { 0 }, 0);
+    last.resize((last.len() + 8).next_multiple_of(64), 0);
     let end = last.len() - 8;
     last[end..].copy_from_slice(&(bytes.len() as u64 * 8).to_be_bytes());
     last.chunks_exact(64).for_each(|b| block(&mut state, b));
@@ -49,7 +49,7 @@ mod tests {
     use super::sha256;
 
     /// From FIPS 180-4 and the examples and vectors that NIST publishes with it, among them one of each length around the
-    /// end of a block.
+    /// end of a block. Those of 63 and 119 bytes are from Python, as NIST has none.
     #[test]
     fn the_published_vectors_hold() {
         let million = "a".repeat(1_000_000);
@@ -64,7 +64,9 @@ mod tests {
             (&[0; 55], "02779466cdec163811d078815c633f21901413081449002f24aa3e80f0b88ef7"),
             (&[0; 56], "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb"),
             (&[0; 57], "65a16cb7861335d5ace3c60718b5052e44660726da4cd13bb745381b235a1785"),
+            (&[0; 63], "c7723fa1e0127975e49e62e753db53924c1bd84b8ac1ac08df78d09270f3d971"),
             (&[0; 64], "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"),
+            (&[0; 119], "f616b0d54e78571a9611f343c9f8e022e859e920381ab0e4d3da01e193a7bd7e"),
             (&[0; 1000], "541b3e9daa09b20bf85fa273e5cbd3e80185aa4ec298e765db87742b70138a53"),
         ];
         for (bytes, hash) in rows {
