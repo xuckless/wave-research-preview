@@ -20,15 +20,22 @@ pub fn shown(files: Files) -> String {
     crate::unseen::harmless(&[files[0].1.to_string()].into_iter().chain(more).collect::<String>())
 }
 
-/// The types and functions of a module of the library, as it declares them, with what stands above each.
+/// The types and functions of a module of the library, as it declares them, with what stands above each. One written in Wave
+/// may have some in `std.wave` too.
 pub fn module(name: &str) -> Option<String> {
-    if let Some(text) = written(name) {
-        let (file, _) = parse(text).expect("the library parses");
-        let defs = defs::all(name, &file);
-        let above = |at: usize| text[..at].rfind("\n\n").map_or(0, |i| i + 2);
-        let shown = file.items.iter().filter(|i| i.public).filter_map(|i| defs.iter().find(|d| d.at.start == i.at.start)).map(|d| format!("\n{}{}\n", &text[above(d.at.start)..d.at.start], d.head(text)));
-        return Some(text.split_once("\n\n").map(|t| format!("{}\n", t.0)).into_iter().chain(shown).collect());
-    }
+    [in_wave(name), declared(name)].into_iter().flatten().reduce(|a, b| a + &b)
+}
+
+fn in_wave(name: &str) -> Option<String> {
+    let text = written(name)?;
+    let (file, _) = parse(text).expect("the library parses");
+    let defs = defs::all(name, &file);
+    let above = |at: usize| text[..at].rfind("\n\n").map_or(0, |i| i + 2);
+    let shown = file.items.iter().filter(|i| i.public).filter_map(|i| defs.iter().find(|d| d.at.start == i.at.start)).map(|d| format!("\n{}{}\n", &text[above(d.at.start)..d.at.start], d.head(text)));
+    Some(text.split_once("\n\n").map(|t| format!("{}\n", t.0)).into_iter().chain(shown).collect())
+}
+
+fn declared(name: &str) -> Option<String> {
     let of = |line: &str| line.strip_prefix("type ").and_then(|l| l.strip_prefix(name)).is_some_and(|l| l.starts_with(['.', '_']));
     let types: String = LIBRARY.lines().filter(|l| of(l)).map(|l| format!("{l}\n")).collect();
     let (_, rest) = LIBRARY.split_once(&format!("\ninterface {name} {{\n"))?;
