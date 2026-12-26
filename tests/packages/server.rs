@@ -133,12 +133,16 @@ fn what_a_test_has_started_ends_with_it() {
         assert!(is_gone(), "{then}");
     }
     forks("for (;;) sleep(1);");
-    let mut ci = world.around(env!("CARGO_BIN_EXE_wave")).arg("ci").env("TMPDIR", &world.0).current_dir(world.0.join("app")).stdout(std::process::Stdio::null()).spawn().unwrap();
+    // As `nohup` starts it, so that only the second signal ends it.
+    let mut ci = world.around("sh").args(["-c", "trap '' HUP; exec \"$0\" ci", env!("CARGO_BIN_EXE_wave")]).env("TMPDIR", &world.0).current_dir(world.0.join("app")).stdout(std::process::Stdio::null()).spawn().unwrap();
     while !file.exists() {
         assert!(ci.try_wait().unwrap().is_none());
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(super::output(std::process::Command::new("kill").arg(ci.id().to_string())).0);
+    for signal in ["-HUP", "-TERM"] {
+        assert!(super::output(std::process::Command::new("kill").args([signal, &ci.id().to_string()])).0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ci.wait().unwrap()), Some(15));
     assert!(is_gone());
 }
