@@ -1,0 +1,13 @@
+// E0502 the function in the `catch` prints
+import term
+type no = enum { bad }
+fn quiet(x: i64) needs {} { _ = x }
+fn given(n: i64) -> fnptr(i64) needs {} fails no needs {} {
+    if n > 1 { fail bad }
+    quiet
+}
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn f(n: i64) needs {} {
+    let g = given(n) catch _ { loud }
+    g(1)
+}

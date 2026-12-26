@@ -1,0 +1,27 @@
+// A function that waits is chosen beside one that was given, in either order.
+import clock
+
+fn slow(x: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(1))
+    x + 1
+}
+
+fn both(n: i64, q: fn(i64) -> i64 needs { suspend, io.clock, alloc }) -> i64 needs { suspend, io.clock, alloc } {
+    let a = if n > 0 { q } else { slow }
+    let b = if n > 0 { slow } else { q }
+    let c = match n { 0 => slow, _ => q }
+    let first = await box a(1)
+    let second = await box b(1)
+    first * 10000 + second * 100 + await box c(1)
+}
+
+test "each side waits where it stands" {
+    let ten = 10
+    for n in 0..2 {
+        let got = await both(n, fn(x: i64) {
+            await clock.sleep(ms(1))
+            x + ten
+        })
+        assert got == (if n == 0 { 21102 } else { 110211 })
+    }
+}

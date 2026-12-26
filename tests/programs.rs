@@ -638,6 +638,88 @@ fn both_parsers_agree() {
     report(wrong.collect());
 }
 
+/// What is chosen among functions is judged alike whichever side is written first, and whatever chooses. `@` stands for the
+/// choice, and an empty code for a program that is right.
+#[test]
+fn the_order_of_functions_says_nothing() {
+    const HEAD: &str = r#"import term
+type no = enum { bad }
+type kept = struct { f: fnptr(i64) needs {} }
+fn quiet(x: i64) needs {} { _ = x }
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn odd(x: i64) fails no needs {} { if x > 5 { fail bad } }
+fn run(g: fn(i64) needs {}) needs {} { g(1) }
+fn once(g: move fn(i64) needs {}) needs {} { g(1) }
+fn task(g: move fn() needs {}) needs {} { g() }
+fn far(g: fnptr(i64) needs {}) needs {} { g(1) }
+fn open(g: fn(i64)) fails g needs { g } { try g(1) }
+fn slow(x: i64) needs { suspend } { if x < 0 { await slow_too() } }
+fn slow_too() needs { suspend } {
+    let s = signal.new()
+    notify(s)
+    await wait(s)
+}
+fn roomy(g: fn(i64) needs { suspend, alloc }) needs { suspend, alloc } { await box g(1) }
+fn tight(g: fn(i64) needs { suspend }) needs { suspend } { await g(1) }
+extern "c" fn on_number(f: fnptr(i64)) needs { ffi }
+fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(xs[i]) } else { none } }
+"#;
+    const CHOICES: &[&str] = &[
+        "if n > 0 { A } else { B }", "if n > 1 { A } else if n > 0 { B } else { A }", "match n { 1 => A, _ => B }", "match n { 1 => A, 2 => A, _ => B }",
+        "with y = at(xs, n) {\n_ = y\nA\n} else { B }",
+    ];
+    const Q: &str = "n: i64, xs: slice[i64], q: fn(i64) needs {}";
+    const M: &str = "n: i64, xs: slice[i64], m: mut fn(i64) needs {}";
+    // The parameters, the two sides, the code, and the function from its signature on.
+    const ROWS: &[(&str, [&str; 2], &str, &str)] = &[
+        (Q, ["quiet", "q"], "", " needs {} {\nlet g = @\ng(n)\nrun(g)\nrun(@)\nopen(@)\n}"),
+        (Q, ["loud", "q"], "", " needs { io.term } {\nlet g = @\ng(n)\nopen(g)\nopen(@)\n}"),
+        (Q, ["odd", "q"], "", " fails no needs {} {\nlet g = @\ntry g(n)\ntry open(@)\n}"),
+        (M, ["quiet", "m"], "", " needs {} {\nlet g = @\ng(n)\n}"),
+        // More than a type allows, or than the function around it says.
+        (Q, ["loud", "q"], "E0503", " needs {} { run(@) }"),
+        (Q, ["loud", "q"], "E0503", " needs {} {\nlet g = @\nrun(g)\n}"),
+        (Q, ["loud", "q"], "E0503", " needs {} {\nlet g: fn(i64) needs {} = @\ng(n)\n}"),
+        (Q, ["loud", "q"], "E0502", " needs {} {\nlet g = @\ng(n)\n}"),
+        (Q, ["odd", "q"], "E0122", " needs {} { run(@) }"),
+        (Q, ["odd", "q"], "E0122", " needs {} {\nlet g = @\nrun(g)\n}"),
+        (Q, ["odd", "q"], "E0119", " fails no needs {} {\nlet g = @\ng(n)\n}"),
+        // Where only an `fnptr` may go, or what holds nothing.
+        (Q, ["quiet", "q"], "E0110", " needs {} { far(@) }"),
+        (Q, ["quiet", "q"], "E0110", " needs {} {\nlet g = @\nfar(g)\n}"),
+        (Q, ["quiet", "q"], "E0110", " -> fnptr(i64) needs {} needs {} { @ }"),
+        (Q, ["quiet", "q"], "E0110", " -> fnptr(i64) needs {} needs {} {\nlet g = @\ng\n}"),
+        (Q, ["quiet", "q"], "E0110", " needs {} {\nlet k = kept(f: @)\nk.f(n)\n}"),
+        (Q, ["quiet", "q"], "E0110", " needs { ffi } { on_number(@) }"),
+        (Q, ["quiet", "q"], "E0201", " needs {} {\nlet g = @\ntask(fn[move g]() { g(1) })\n}"),
+        // What changes something is called by one at a time, and not where others only read.
+        (M, ["quiet", "m"], "E0110", " needs {} { run(@) }"),
+        (M, ["quiet", "m"], "E0110", " needs {} {\nlet g = @\nrun(g)\n}"),
+        (M, ["quiet", "m"], "E0312", " needs {} {\nlet g = @\nm(n)\ng(n)\n}"),
+        (M, ["quiet", "m"], "E0710", " needs { par } {\nlet g = @\npar for i in 0..n { g(i) }\n}"),
+        // One that waits has no room for its frame once it is chosen, so it comes from the heap.
+        ("n: i64, xs: slice[i64], q: fn(i64) needs { suspend, alloc }", ["slow", "q"], "", " needs { suspend, alloc } {\nlet g = @\nawait box g(n)\nawait roomy(@)\n}"),
+        ("n: i64, xs: slice[i64], q: fn(i64) needs { suspend }", ["slow", "q"], "E0503", " needs { suspend } { await tight(@) }"),
+        // A closure holds what it captures as long as the choice is there.
+        ("n: i64, xs: slice[i64]", ["quiet", "fn(x: i64) { _ = x + k }"], "E0312", " needs {} {\nvar k = n\nlet g: fn(i64) needs {} = @\nk = 2\ng(n)\n}"),
+        ("n: i64, xs: slice[i64], q: move fn(i64) needs {}", ["quiet", "move q"], "E0207", " needs {} { once(@) }"),
+    ];
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sides");
+    std::fs::create_dir_all(&dir).unwrap();
+    let one = |(r, c): (usize, usize)| [0, 1].map(|first| (r, c, first));
+    let all: Vec<_> = (0..ROWS.len()).flat_map(|r| (0..CHOICES.len()).map(move |c| (r, c))).flat_map(one).collect();
+    all_of(&all, |&(r, c, first)| {
+        let (params, sides, code, rest) = ROWS[r];
+        let choice = CHOICES[c].replace('A', sides[first]).replace('B', sides[1 - first]);
+        let path = dir.join(format!("s{r}_{c}_{first}.wave"));
+        std::fs::write(&path, format!("{HEAD}fn chosen({params}){}\n", rest.replace('@', &choice))).unwrap();
+        let (_, text) = check(&path);
+        let codes: Vec<&str> = text.lines().filter(|l| !l.starts_with(' ')).filter_map(|l| l.split(' ').nth(1)).filter(|w| w.starts_with('E')).collect();
+        let right = if code.is_empty() { codes.is_empty() } else { codes.contains(&code) };
+        (!right).then(|| format!("{choice}{rest}: wanted `{code}`, got {codes:?}: {text}"))
+    });
+}
+
 /// Both parsers refuse each character that nobody sees, wherever it stands, and none is printed. Its neighbours are fine.
 #[test]
 fn what_nobody_sees_is_refused_by_number() {

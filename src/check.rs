@@ -1441,7 +1441,7 @@ impl Cx<'_> {
                     self.say("E0115", name.at, format!("nothing uses `{}`, so this failure is lost", name.text))
                         .hint("handle it here, or hand it on with `try`. Only `catch _ { }` ignores it, and says so");
                 }
-                let body = self.block(body, Some(&ty));
+                let body = self.block(body, Some(&beside(&ty)));
                 self.scopes.pop();
                 let ty = if value.ty == Ty::Never { body.ty.clone() } else { ty };
                 self.chosen(ex(ty, ExKind::CatchBlock(Box::new(value), local, body)))
@@ -1455,7 +1455,7 @@ impl Cx<'_> {
                 let nothing = unit();
                 let then = self.block(then, if other.is_none() { Some(&nothing) } else { want });
                 let Some(other) = other else { return ex(nothing, ExKind::If(cond, then, None)) };
-                let hint = want.cloned().or_else(|| Some(then.ty.clone()).filter(|t| *t != Ty::Never));
+                let hint = want.cloned().or_else(|| Some(beside(&then.ty)).filter(|t| *t != Ty::Never));
                 let other = self.expr(other, hint.as_ref());
                 if let (None, Some(hint)) = (want, &hint) {
                     self.fit(&other.ty, hint, other.at);
@@ -2055,7 +2055,7 @@ impl Cx<'_> {
         }).collect();
         let body = self.block(body, want);
         self.scopes.pop();
-        let hint = want.cloned().or_else(|| Some(body.ty.clone()).filter(|t| *t != Ty::Never));
+        let hint = want.cloned().or_else(|| Some(beside(&body.ty)).filter(|t| *t != Ty::Never));
         let other = other.map(|o| self.block(o, hint.as_ref()));
         let ty = match &other {
             Some(o) if body.ty == Ty::Never => o.ty.clone(),
@@ -2541,6 +2541,12 @@ impl Cx<'_> {
         // Where nothing is wanted, the arguments still decide the type, and the value is reported as unused.
         if let Some(want) = want.filter(|w| !w.is("unit")) {
             solve(&ret, want, &mut solved);
+            // Only an `fnptr` can be a type argument, and it goes wherever a `fn` of its shape is wanted.
+            for ty in solved.values_mut() {
+                if let Ty::Fn(f) = ty && f.needs.is_some() {
+                    *ty = Ty::Fn(Rc::new(FnTy { pointer: true, mode: Mode::Read, ..(**f).clone() }));
+                }
+            }
         }
         let mut done: Vec<Option<Ex>> = args.iter().map(|_| None).collect();
         if let (Some(e), Some(p)) = (first, sig.params.first()) {
@@ -2794,14 +2800,17 @@ impl Cx<'_> {
         (fails, needs)
     }
 
-    /// A function that one of several branches gives does what any of them may do.
+    /// A function that one of several branches gives does what any of them may do, and is held and called like the strictest.
     fn chosen(&self, mut e: Ex) -> Ex {
         if let Ty::Fn(f) = &e.ty {
-            let ((fails, mut needs), pointer) = (self.does(&e), e.origins().iter().all(|o| matches!(peel(&o.ty), Ty::Fn(f) if f.pointer)));
+            let (fails, mut needs) = self.does(&e);
+            let all: Vec<&FnTy> = e.origins().into_iter().filter_map(|o| if let Ty::Fn(f) = peel(&o.ty) { Some(&**f) } else { None }).collect();
+            let pointer = all.iter().all(|f| f.pointer);
+            let mode = [Mode::Move, Mode::Mut].into_iter().find(|m| all.iter().any(|f| f.mode == *m)).unwrap_or(Mode::Read);
             // `io` of one says `io.term` of another as well.
             let all = needs.clone();
             needs.retain(|n| !all.iter().any(|a| a != n && covers(a, n)));
-            e.ty = Ty::Fn(Rc::new(FnTy { pointer, fails, needs: Some(needs), ..(**f).clone() }));
+            e.ty = Ty::Fn(Rc::new(FnTy { pointer, mode, fails, needs: Some(needs), ..(**f).clone() }));
         }
         e
     }
@@ -3048,7 +3057,7 @@ impl Cx<'_> {
             }
             let body = self.stmt_value(&arm.body, hint.as_ref());
             self.scopes.pop();
-            hint = hint.or_else(|| Some(body.ty.clone()).filter(|t| *t != Ty::Never));
+            hint = hint.or_else(|| Some(beside(&body.ty)).filter(|t| *t != Ty::Never));
             out.push(hir::Arm { patterns, body });
         }
         if clear {
@@ -3278,6 +3287,15 @@ pub fn peel(ty: &Ty) -> &Ty {
     match ty {
         Ty::Named(n, args) if n == "box" => peel(&args[0]),
         _ => ty,
+    }
+}
+
+/// What may stand beside a `ty` on another side of an `if`, a `match`, a `with` or a `catch`. Functions of one shape all go
+/// together, whichever is written first, and `chosen` says what the whole is then.
+fn beside(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Fn(f) => Ty::Fn(Rc::new(FnTy { pointer: false, mode: Mode::Move, ..(**f).clone() })),
+        Ty::Named(..) | Ty::Param(_) | Ty::Int(_) | Ty::Never => ty.clone(),
     }
 }
 

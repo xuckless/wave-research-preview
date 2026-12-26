@@ -1,0 +1,124 @@
+// A named function and one that was given stand beside each other in either order.
+type no = enum { bad }
+
+fn plus(x: i64) -> i64 needs {} { x + 1 }
+fn odd(x: i64) -> i64 fails no needs {} {
+    if x == 1 { fail bad }
+    x
+}
+fn given(n: i64) -> fnptr(i64) -> i64 needs {} fails no needs {} {
+    if n > 1 { fail bad }
+    plus
+}
+fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(xs[i]) } else { none } }
+fn applied(f: fn(i64) -> i64) -> i64 fails f needs { f } { try f(1) }
+
+fn by_if(n: i64, q: fn(i64) -> i64 needs {}) -> i64 needs {} {
+    let a = if n > 0 { q } else { plus }
+    let b = if n > 0 { plus } else { q }
+    let c = if n > 1 { plus } else if n > 0 { q } else { plus }
+    a(1) * 10000 + b(1) * 100 + c(1)
+}
+
+fn by_match(n: i64, q: fn(i64) -> i64 needs {}) -> i64 needs {} {
+    let a = match n { 1 => q, _ => plus }
+    let b = match n { 1 => plus, _ => q }
+    let c = match n { 0 => plus, 1 => q, _ => plus }
+    a(1) * 10000 + b(1) * 100 + c(1)
+}
+
+fn by_with(xs: slice[i64], n: i64, q: fn(i64) -> i64 needs {}) -> i64 needs {} {
+    let a = with x = at(xs, n) {
+        _ = x
+        q
+    } else { plus }
+    let b = with x = at(xs, n) {
+        _ = x
+        plus
+    } else { q }
+    a(1) * 100 + b(1)
+}
+
+fn by_catch(n: i64, q: fn(i64) -> i64 needs {}) -> i64 needs {} {
+    let a = given(n) catch _ { q }
+    a(1)
+}
+
+fn by_what_fails(n: i64, q: fn(i64) -> i64) -> i64 fails no | q needs { q } {
+    let a = if n > 0 { q } else { odd }
+    let b = if n > 0 { odd } else { q }
+    try a(2) * 100 + (b(1) catch _ { 7 })
+}
+
+fn by_what_changes(n: i64, q: fn(i64) -> i64 needs {}, m: mut fn(i64) -> i64 needs {}) -> i64 needs {} {
+    let a = if n > 0 { q } else { m }
+    let first = a(1)
+    let b = if n > 0 { m } else { plus }
+    let second = b(1)
+    let c = match n { 0 => plus, _ => m }
+    first * 10000 + second * 100 + c(1)
+}
+
+test "each side is taken where it stands" {
+    let ten = 10
+    for n in 0..3 {
+        let one = by_if(n, fn(x: i64) { x + ten })
+        assert one == (if n == 0 { 21102 } else if n == 1 { 110211 } else { 110202 })
+        let two = by_match(n, fn(x: i64) { x + ten })
+        assert two == (if n == 1 { 110211 } else { 21102 })
+        assert by_with([5], n, fn(x: i64) { x + ten }) == (if n == 0 { 1102 } else { 211 })
+        assert by_catch(n, fn(x: i64) { x + ten }) == (if n == 2 { 11 } else { 2 })
+        assert (by_what_fails(n, fn(x: i64) { x + ten }) catch _ { -1 }) == (if n == 0 { 211 } else { 1207 })
+        assert applied(if n == 1 { fn(x: i64) { x + ten } } else { plus }) == applied(if n != 1 { plus } else { fn(x: i64) { x + ten } })
+    }
+}
+
+test "what changes something does so in either order" {
+    var sum = 0
+    assert by_what_changes(0, fn(x: i64) { x }, fn[mut sum](x: i64) {
+        sum += x
+        sum + 10
+    }) == 110202
+    assert sum == 1
+    assert by_what_changes(1, fn(x: i64) { x }, fn[mut sum](x: i64) {
+        sum += x
+        sum + 10
+    }) == 11213
+    assert sum == 3
+}
+
+fn by_what_is_moved(n: i64, s: string) -> i64 needs { alloc } {
+    let t = copy s
+    let a = if n > 0 {
+        _ = move t
+        plus
+    } else { fn[move t](x: i64) { x + len(t) } }
+    let u = copy s
+    let b: move fn(i64) -> i64 needs {} = match n {
+        1 => fn[move u](x: i64) { x + len(u) },
+        _ => {
+            _ = move u
+            plus
+        },
+    }
+    a(1) * 100 + b(1)
+}
+
+test "what takes its captures along is called once in either order" {
+    assert by_what_is_moved(0, "four") == 502
+    assert by_what_is_moved(1, "four") == 205
+}
+
+fn made_by[t](f: fn() -> t) -> t needs { f } { f() }
+fn by_what_is_made(n: i64, q: fn(i64) -> i64 needs {}) -> i64 needs {} {
+    let a = if n > 0 { plus } else { made_by(fn() { plus }) }
+    let b = if n > 0 { q } else { made_by(fn() { plus }) }
+    let c = if n > 0 { made_by(fn() { plus }) } else { q }
+    a(1) * 10000 + b(1) * 100 + c(1)
+}
+
+test "a generic call beside a function gives an fnptr" {
+    let ten = 10
+    assert by_what_is_made(0, fn(x: i64) { x + ten }) == 20211
+    assert by_what_is_made(1, fn(x: i64) { x + ten }) == 21102
+}

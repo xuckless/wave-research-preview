@@ -1,0 +1,8 @@
+// E0110 the `catch` may give what was only lent
+type no = enum { bad }
+fn quiet(x: i64) needs {} { _ = x }
+fn given(n: i64) -> fnptr(i64) needs {} fails no needs {} {
+    if n > 1 { fail bad }
+    quiet
+}
+fn kept(n: i64, q: fn(i64) needs {}) -> fnptr(i64) needs {} needs {} { given(n) catch _ { q } }

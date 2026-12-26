@@ -407,6 +407,8 @@ test "a type says how it looks" {
 | `mut fn(t) -> u` | By `mut` | One call at a time; passed as `mut` | No |
 | `move fn(t) -> u` | By move | Exactly once on every path; it is linear | No |
 
+An `if`, a `match`, a `with … else` or a `catch` may choose among functions of different rows of this table, in any order. The whole then has the type of the lowest row among them, and does what any of them may do. Only a closure needs its type first: from outside, or from a side before it.
+
 Mutated and moved captures are listed: `fn[mut total](x: u32) { total += x }`. A closure's result type comes from the function type it is passed to. Where that leaves it open, as `fn() -> t` does, the first `return` decides it, or else the final value.
 
 A function type says what it `needs`, `needs {}` for nothing. Only the type of a parameter of a named function may leave that open, because the function's own clause can speak of the parameter: `needs { f }`. Anywhere else nobody could ever call such a function: in a field, a list, a `box`, a result, a variable, a constant, the parameter of a closure, or a parameter of another function type.
