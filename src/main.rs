@@ -1003,8 +1003,10 @@ fn found(source: Arc<Source>) -> Vec<Diag> {
     check(source).map_or_else(|r| r.diags, |(_, _, diags)| diags)
 }
 
-/// How far the program gets, and what stands in its way there.
-fn standing(source: &Arc<Source>) -> (Stage, Vec<(&'static str, String)>) {
+/// How far a program gets, and what stands in its way there.
+type Standing = (Stage, Vec<(&'static str, String)>);
+
+fn standing(source: &Arc<Source>) -> Standing {
     let (stage, diags) = check(source.clone()).map_or_else(|r| (r.stage, r.diags), |(_, _, diags)| (Stage::Bodies, diags));
     let mut found: Vec<_> = diags.into_iter().map(|d| (d.code, d.message)).collect();
     found.sort();
@@ -1012,35 +1014,105 @@ fn standing(source: &Arc<Source>) -> (Stage, Vec<(&'static str, String)>) {
 }
 
 /// Whether `after` is `before` with one thing less, or got further.
-fn better(before: &Arc<Source>, after: &Arc<Source>) -> bool {
-    let ((old, mut left), (new, found)) = (standing(before), standing(after));
+fn better(before: (&Source, &Standing), after: (&Source, &Standing)) -> bool {
+    let ((source, (old, left)), (changed, (new, found))) = (before, after);
     // A syntax error hides the next one, so that one must lie further down.
-    let further = old == Stage::Parse && new == Stage::Parse && {
+    let further = *old == Stage::Parse && *new == Stage::Parse && {
         // How much is not read, of the files that were there before.
-        let unread = |source: &Source| before.parts.iter().filter_map(|old| {
-            let part = source.parts.iter().find(|p| p.module == old.module)?;
-            Some(part.end - source.slips.iter().map(|d| d.at.start).find(|at| (part.start..=part.end).contains(at))?)
+        let unread = |of: &Source| source.parts.iter().filter_map(|old| {
+            let part = of.parts.iter().find(|p| p.module == old.module)?;
+            Some(part.end - of.slips.iter().map(|d| d.at.start).find(|at| (part.start..=part.end).contains(at))?)
         }).sum::<usize>();
-        unread(after) < unread(before)
+        unread(changed) < unread(source)
     };
-    let fewer = found.len() < left.len() && found.iter().all(|d| left.iter().position(|l| l == d).map(|i| left.remove(i)).is_some());
-    new > old || further || new == old && fewer
+    new > old || further || new == old && found.len() < left.len() && within(found, left)
+}
+
+/// Whether each of `some` is in `all`, as many times. Both are in order.
+fn within<T: PartialEq>(some: &[T], all: &[T]) -> bool {
+    let mut all = all.iter();
+    some.iter().all(|x| all.any(|y| x == y))
+}
+
+/// One of the fixes: that of which diagnostic, and which of its own.
+type Offer = (usize, usize);
+
+/// Takes the first of `offers`, and with it all of its class that make the same change or one at another place, from other diagnostics.
+fn together(diags: &[Diag], offers: &mut Vec<Offer>) -> Vec<Offer> {
+    let fix = |(d, f): Offer| &diags[d].fixes[f];
+    let mut taken: Vec<Offer> = Vec::new();
+    // Where nothing else may go: the places in the order in which they were taken.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    offers.retain(|&o| {
+        let edits = &fix(o).edits;
+        let places: Option<Vec<(usize, usize)>> = edits.iter().map(|e| if let diag::Edit::Replace(at, _) = e { Some((at.start, at.end)) } else { None }).collect();
+        let first = taken.first().copied();
+        let alike = first.is_none_or(|t| fix(t).class == fix(o).class);
+        let same = alike && first.is_some_and(|t| fix(t).edits == *edits);
+        let fits = match (first, &places) {
+            (None, _) => true,
+            (Some(_), Some(places)) => alike && !spans.is_empty() && taken.last().is_some_and(|t| t.0 != o.0) && !places.iter().any(|p| spans.iter().any(|s| p.0 <= s.1 && s.0 <= p.1)),
+            (Some(_), None) => false,
+        };
+        if same || fits {
+            taken.push(o);
+            spans.extend(places.filter(|_| !same).into_iter().flatten());
+        }
+        !same && !fits
+    });
+    taken
+}
+
+/// The program with all these changes.
+fn changed(source: &Source, diags: &[Diag], offers: &[Offer]) -> Arc<Source> {
+    let mut edits: Vec<diag::Edit> = Vec::new();
+    for &(d, f) in offers {
+        let new = &diags[d].fixes[f].edits;
+        if !edits.starts_with(new) {
+            edits.extend(new.iter().cloned());
+        }
+    }
+    Arc::new(source.with(&source.applied(&edits)))
 }
 
 /// Tries every fix. One that the tool may make must leave the program better. Any other must rid it of this error, though
 /// it may bring up the next one; a change that does not is left out, and only the advice stays.
 fn settle(source: &Arc<Source>, diags: &mut [Diag]) {
+    let mut offers: Vec<Offer> = diags.iter().enumerate().flat_map(|(d, of)| of.fixes.iter().enumerate().filter(|(_, f)| !f.edits.is_empty()).map(move |(f, _)| (d, f))).collect();
+    if offers.is_empty() {
+        return;
+    }
     let before = standing(source);
-    for d in diags {
-        let same = |found: &[(&str, String)]| found.iter().filter(|f| (f.0, &f.1) == (d.code, &d.message)).count();
-        for f in d.fixes.iter_mut().filter(|f| !f.edits.is_empty()) {
-            let after = Arc::new(source.with(&source.applied(&f.edits)));
-            if f.class == Class::Mechanical && !better(source, &after) {
-                f.class = Class::Semantic;
-            }
+    while !offers.is_empty() {
+        // A check for each would take a second for some hundred findings. When all keep their promise at once, each does.
+        let mut open = vec![together(diags, &mut offers)];
+        while let Some(group) = open.pop() {
+            let after = changed(source, diags, &group);
             let now = standing(&after);
-            if f.class == Class::Semantic && (now.0 < before.0 || same(&now.1) >= same(&before.1)) {
-                f.edits.clear();
+            let gone = |d: &Diag, times: usize| {
+                let same = |found: &[(&str, String)]| found.iter().filter(|f| (f.0, &f.1) == (d.code, &d.message)).count();
+                now.0 >= before.0 && same(&now.1) + times <= same(&before.1)
+            };
+            let first = &diags[group[0].0].fixes[group[0].1];
+            if group.iter().all(|&(d, f)| diags[d].fixes[f].edits == first.edits) {
+                let better = better((source, &before), (&after, &now));
+                for (d, f) in group {
+                    let gone = gone(&diags[d], 1);
+                    let fix = &mut diags[d].fixes[f];
+                    if fix.class == Class::Mechanical && !better {
+                        fix.class = Class::Semantic;
+                    }
+                    if fix.class == Class::Semantic && !gone {
+                        fix.edits.clear();
+                    }
+                }
+                continue;
+            }
+            let alike = |d: usize| group.iter().filter(|o| (diags[o.0].code, &diags[o.0].message) == (diags[d].code, &diags[d].message)).count();
+            let kept = now.0 == before.0 && (first.class != Class::Mechanical || within(&now.1, &before.1)) && group.iter().all(|&(d, _)| gone(&diags[d], alike(d)));
+            if !kept {
+                let half = group.len() / 2;
+                open.extend([group[half..].to_vec(), group[..half].to_vec()]);
             }
         }
     }
@@ -1060,12 +1132,14 @@ fn fixed(mut source: Arc<Source>) -> Arc<Source> {
     loop {
         let mut diags = found(source.clone());
         settle(&source, &mut diags);
-        let fix = diags.iter().flat_map(|d| &d.fixes).find(|f| f.class == Class::Mechanical);
-        let texts = fix.map_or_else(|| laid(&source), |f| source.applied(&f.edits));
-        source = Arc::new(source.with(&texts));
-        if fix.is_none() {
-            return source;
+        let mut offers: Vec<Offer> = diags.iter().enumerate().filter_map(|(d, of)| Some((d, of.fixes.iter().position(|f| f.class == Class::Mechanical)?))).collect();
+        if offers.is_empty() {
+            return Arc::new(source.with(&laid(&source)));
         }
+        // Each makes the program better by itself, and nearly always all do that together as well.
+        let some = together(&diags, &mut offers);
+        let all = changed(&source, &diags, &some);
+        source = if better((&source, &standing(&source)), (&all, &standing(&all))) { all } else { changed(&source, &diags, &some[..1]) };
     }
 }
 
