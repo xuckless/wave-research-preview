@@ -113,8 +113,9 @@ pub fn pad_start(s: str, width: i64, fill: str) -> string needs { alloc }
     audit requires utf8.count_chars(fill) == 1
     example pad_start("7", 3, "0") == "007"
     example pad_start("1234", 3, "0") == "1234"
+    example pad_start("7", -9223372036854775807 - 1, "0") == "7"
 {
-    "{repeat(fill, width - utf8.count_chars(s))}{s}"
+    "{repeat(fill, max(width, 0) - utf8.count_chars(s))}{s}"
 }
 
 // With as many of `fill` behind it as make it `width` characters long.
@@ -122,7 +123,7 @@ pub fn pad_end(s: str, width: i64, fill: str) -> string needs { alloc }
     audit requires utf8.count_chars(fill) == 1
     example pad_end("né", 4, ".") == "né.."
 {
-    "{s}{repeat(fill, width - utf8.count_chars(s))}"
+    "{s}{repeat(fill, max(width, 0) - utf8.count_chars(s))}"
 }
 
 // As it would stand in a program, with its quotes. Nothing in it can end the text, or the line, or change a terminal.

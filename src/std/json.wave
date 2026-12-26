@@ -796,18 +796,22 @@ pub fn take(w: mut writer) -> string needs {}
 }
 
 pub fn open_list(w: mut writer) fails json_err needs { alloc }
+    requires is_value_due(w)
     changes w
 {
     try begin(mut w, false)
 }
 
 pub fn open_object(w: mut writer) fails json_err needs { alloc }
+    requires is_value_due(w)
     changes w
 {
     try begin(mut w, true)
 }
 
-fn begin(w: mut writer, is_object: bool) fails json_err needs { alloc } {
+fn begin(w: mut writer, is_object: bool) fails json_err needs { alloc }
+    requires is_value_due(w)
+{
     if len(w.nest) >= w.deepest { fail too_deep(w.deepest) }
     before_value(mut w)
     append(mut w.out, if is_object { "\{" } else { "[" })
