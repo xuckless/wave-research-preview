@@ -1,8 +1,16 @@
-// JSON, read and written: `parse` and `written` for all of it at once, a `reader` and a `writer` for one piece at a time.
+// JSON, read and written: `parse` for all of it at once, a `reader` and a `writer` for one piece at a time.
 //
-// A value of any shape is a `json`. `at(v, "ops[2].text")` finds a place in one, and `text_at`, `i64_at` and the like take out
-// what stands there or say what is wrong with it. A number keeps the digits it was written with until somebody asks for
-// an `i64` or an `f64`, so none is rounded in silence.
+// What is read is a `doc`: the text, and where each value stands in it. `text_at(d, "ops[2].text")`, `i64_at` and the like
+// take out what stands somewhere, or say what is wrong with it, and `text_in(d, p, "name")` does so from a `place`, such as
+// each of the `items` of a list. A number keeps the digits it was written with until somebody asks for an `i64` or an `f64`,
+// so none is rounded in silence.
+//
+//     let d = try json.parse(move text)
+//     let host = try json.text_at(d, "server.host")
+//     for user in json.items(d, try json.list_at(d, "users")) { use(try json.text_in(d, user, "name")) }
+//
+// What a program makes itself is a `json`, an ordinary `enum`. It goes into a `doc` with `set` and `add`, and comes out of
+// one with `copied`.
 //
 // The input may be a stranger's. What is no JSON is refused with its line, its column and the way there; so is a name that
 // comes twice in an object, half of a surrogate pair, what is no UTF-8, and nesting deeper than `deepest`.
@@ -25,7 +33,7 @@ import bits
 import bytes
 import utf8
 
-// Members stand in the order in which they were written.
+// A value that a program makes. Its members are written in the order in which they stand.
 pub type json = enum { null, truth(bool), number(numeral), text(string), list(vec[json]), object(vec[member]) }
 
 pub type member = struct { pub name: string, pub value: json }
@@ -58,9 +66,6 @@ type due = copy enum { first_value, a_value, first_name, a_name, a_colon, a_comm
 // that part of `src` is gone.
 type level = struct { is_object: bool, count: i64, start: i64, end: i64, name: option[string] }
 
-// A list or an object whose values are still being read. `again` is the member that is written over, or -1.
-type unfinished = struct { is_object: bool, items: vec[json], members: vec[member], name: string, again: i64, places: map[string, i64] }
-
 pub type reader = struct {
     // Lists and objects inside each other.
     pub deepest: i64,
@@ -85,7 +90,9 @@ pub type reader = struct {
     line: i64,
     column: i64,
     wants_more: bool,
-    open: vec[unfinished],
+    // Where the value begins whose end `next_value` still waits for, or -1, and how many lists and objects are around it.
+    begun: i64,
+    around: i64,
 }
     invariant at >= 0 and at <= len(src) and line >= 1 and column >= 1
 
@@ -102,7 +109,7 @@ pub fn reader_of(text: move string) -> reader needs { alloc } {
 fn started(src: move string, rest: rest) -> reader needs { alloc } {
     reader(
         deepest: DEEPEST, several: false, doubled: refused, src: move src, cut: [], rest: rest, at: 0, seen: 0, due: a_value, nest: [],
-        start: 0, end: 0, escaped: false, word: "", line: 1, column: 1, wants_more: false, open: [],
+        start: 0, end: 0, escaped: false, word: "", line: 1, column: 1, wants_more: false, begun: -1, around: 0,
     )
 }
 
@@ -125,20 +132,25 @@ pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
     }
 }
 
-// Lets go of what was read.
+// Lets go of what was read. A value whose end is still to come is kept from its beginning on.
 fn forget(r: mut reader) needs { alloc } {
-    if r.at == 0 { return }
-    let here = place_of(r, r.at)
+    let gone = if r.begun < 0 { r.at } else { r.begun }
+    if gone == 0 { return }
+    let here = row_of(r, gone)
     for i in 0..len(r.nest) {
-        if r.nest[i].end > 0 { r.nest[i].name = some(copy r.src[r.nest[i].start..r.nest[i].end]) }
-        r.nest[i].start = 0
-        r.nest[i].end = 0
+        let start = r.nest[i].start
+        let end = r.nest[i].end
+        let is_kept = start >= gone
+        if end > 0 and not is_kept { r.nest[i].name = some(copy r.src[start..end]) }
+        r.nest[i].start = if is_kept { start - gone } else { 0 }
+        r.nest[i].end = if is_kept { end - gone } else { 0 }
     }
     r.line = here.line
     r.column = here.column
-    r.src = copy r.src[r.at..len(r.src)]
-    r.seen = max(r.seen - r.at, 0)
-    r.at = 0
+    r.src = copy r.src[gone..len(r.src)]
+    r.seen = max(r.seen - gone, 0)
+    r.at -= gone
+    r.begun = min(r.begun, 0)
     r.start = 0
     r.end = 0
 }
@@ -173,7 +185,7 @@ pub fn next(r: mut reader) -> piece fails json_err needs { alloc }
     changes r
 {
     // Else a value is half read, and the rest comes from `next_value`.
-    assert len(r.open) == 0
+    assert r.begun < 0
     try next_piece(mut r)
 }
 
@@ -214,6 +226,7 @@ type found = copy enum { found_more, found_over, found_end, found_name, found_va
 // Goes on to the first byte of what comes next, over space, commas and colons.
 fn find_next(r: mut reader) -> found fails json_err needs { alloc } {
     r.wants_more = false
+    if r.at == 0 and r.line == 1 and r.column == 1 { r.at = begin_of(r.src) }
     while true {
         skip_space(mut r)
         if r.at == len(r.src) { return try at_the_end(mut r) }
@@ -247,6 +260,9 @@ fn find_next(r: mut reader) -> found fails json_err needs { alloc } {
         r.at += 1
     }
 }
+
+// Some programs begin a file with a mark that says it is Unicode.
+fn begin_of(text: str) -> i64 needs {} { if starts_with(text, "\u{feff}") { len("\u{feff}") } else { 0 } }
 
 fn skip_space(r: mut reader) needs {}
     changes r.at
@@ -309,11 +325,6 @@ fn read_value(r: mut reader) -> piece fails json_err needs { alloc } {
     if c == 't' { return try read_word(mut r, "true", truth(true)) }
     if c == 'f' { return try read_word(mut r, "false", truth(false)) }
     if c == 'n' { return try read_word(mut r, "null", null) }
-    // Some programs begin a file with a mark that says it is Unicode.
-    if r.at == 0 and r.line == 1 and r.column == 1 and starts_with(r.src, "\u{feff}") {
-        r.at = len("\u{feff}")
-        return try next_piece(mut r)
-    }
     fail wrong(r, r.at, expected(r))
 }
 
@@ -409,7 +420,18 @@ fn read_text(r: mut reader) -> bool fails json_err needs { alloc } {
     }
     r.start = start
     r.end = i
-    if r.escaped { r.word = try unescaped(r, start, i) }
+    if r.escaped {
+        var word = ""
+        // A quote ended the text, so it stops there.
+        _ = unescape(r.src, start, mut word) catch e {
+            match e {
+                unknown(at) => fail wrong(r, at, "there is no such escape"),
+                half_a_pair(at) => fail wrong(r, at, "this is half of a pair and stands for no character"),
+                no_hex(at) => fail wrong(r, at, "expected four hexadecimal digits"),
+            }
+        }
+        r.word = move word
+    }
     r.at = i + 1
     true
 }
@@ -434,20 +456,18 @@ fn plain_end(v: slice[u8], at: i64) -> i64 needs {}
     i
 }
 
-fn unescaped(r: reader, start: i64, end: i64) -> string fails json_err needs { alloc } {
-    var out = ""
+type bad_escape = enum { unknown(i64), half_a_pair(i64), no_hex(i64) }
+
+// Adds the text from `start` on to `out`, with what its escapes stand for. Gives where its quote is, or a control character,
+// or the end.
+fn unescape(s: str, start: i64, out: mut string) -> i64 fails bad_escape needs { alloc } {
     var i = start
     while true {
-        let plain = plain_end(bytes(r.src), i)
-        append(mut out, r.src[i..plain])
-        // Of the three only a backslash stands before the quote that ended the text.
-        if plain >= end { break }
-        i = plain
-        let begin = i
-        // A quote ended the text, so something stands behind each backslash.
-        let c = r.src[i + 1]
-        i += 2
-        match c {
+        let plain = plain_end(bytes(s), i)
+        append(mut out, s[i..plain])
+        if plain == len(s) or s[plain] != '\\' { return plain }
+        i = plain + 2
+        match if i <= len(s) { s[plain + 1] } else { ' ' } {
             '"' => append(mut out, "\""),
             '\\' => append(mut out, "\\"),
             '/' => append(mut out, "/"),
@@ -457,30 +477,29 @@ fn unescaped(r: reader, start: i64, end: i64) -> string fails json_err needs { a
             'r' => append(mut out, "\r"),
             't' => append(mut out, "\t"),
             'u' => {
-                var code = try read_hex(r, i, end)
+                var code = try read_hex(s, i)
                 i += 4
-                if code >= 0xd800 and code < 0xdc00 and i + 2 <= end and r.src[i] == '\\' and r.src[i + 1] == 'u' {
-                    let low = try read_hex(r, i + 2, end)
+                if code >= 0xd800 and code < 0xdc00 and i + 2 <= len(s) and s[i] == '\\' and s[i + 1] == 'u' {
+                    let low = try read_hex(s, i + 2)
                     if low >= 0xdc00 and low < 0xe000 {
                         code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
                         i += 6
                     }
                 }
                 match string.from_code(code) {
-                    some(s) => append(mut out, s),
-                    none => fail wrong(r, begin, "this is half of a pair and stands for no character"),
+                    some(c) => append(mut out, c),
+                    none => fail half_a_pair(plain),
                 }
             },
-            _ => fail wrong(r, begin, "there is no such escape"),
+            _ => fail unknown(plain),
         }
     }
-    out
 }
 
-fn read_hex(r: reader, at: i64, end: i64) -> u32 fails json_err needs { alloc } {
+fn read_hex(s: str, at: i64) -> u32 fails bad_escape needs {} {
     var n: u32 = 0
     for i in at..at + 4 {
-        let c = if i < end { r.src[i] } else { ' ' }
+        let c = if i < len(s) { s[i] } else { ' ' }
         let digit = if is_digit(c) {
             c - '0'
         } else if c >= 'a' and c <= 'f' {
@@ -488,7 +507,7 @@ fn read_hex(r: reader, at: i64, end: i64) -> u32 fails json_err needs { alloc } 
         } else if c >= 'A' and c <= 'F' {
             c - 'A' + 10
         } else {
-            fail wrong(r, at, "expected four hexadecimal digits")
+            fail no_hex(at)
         }
         n = n << 4 | u32(digit)
     }
@@ -498,22 +517,22 @@ fn read_hex(r: reader, at: i64, end: i64) -> u32 fails json_err needs { alloc } 
 // ---- What is wrong, and where
 
 fn wrong(r: reader, at: i64, why: str) -> json_err needs { alloc } {
-    let here = place_of(r, at)
+    let here = row_of(r, at)
     let end = if at == len(r.src) and r.rest == ended { ", and the text ends here" } else { "" }
     misread(spot(line: here.line, column: here.column, way: way_there(r)), "{why}{end}")
 }
 
-type place = copy struct { line: i64, column: i64 }
+type row = copy struct { line: i64, column: i64 }
 
 // Counts characters, not bytes. Each part that is let go of comes through here, so both loops are such that many bytes are
 // looked at in a step.
-fn place_of(r: reader, at: i64) -> place needs {} {
+fn row_of(r: reader, at: i64) -> row needs {} {
     let before = bytes(r.src)[0..at]
     let lines = count(before, '\n')
     let start = if lines == 0 { 0 } else { unwrap_or(bytes.find_last_byte(before, '\n'), 0) + 1 }
     var column = if lines == 0 { r.column } else { 1 }
     for b in before[start..at] { if b & 0xc0 != 0x80 { column += 1 } }
-    place(line: r.line + lines, column: column)
+    row(line: r.line + lines, column: column)
 }
 
 fn way_there(r: reader) -> string needs { alloc } {
@@ -555,21 +574,275 @@ impl show for json_err {
     }
 }
 
-// ---- Values
+// ---- A document
+// The layout follows an idea of yyjson: one list of small nodes in the order of the text, with places in it instead of
+// pointers. So a document takes one block for its values, however many there are.
 
-// All of `text`, which is one value.
-pub fn parse(text: str) -> json fails json_err needs { alloc } {
-    var r = reader_of(copy text)
+pub type doc = struct {
+    src: string,
+    // Texts that had escapes, and all texts and numbers that were put in later.
+    made: string,
+    nodes: vec[node],
+    // Nearly always another one for another text, so that a place of one document is not taken for one of another.
+    mark: u32,
+}
+    invariant len(nodes) > 0 and is_marked(src, mark)
+
+// Where a value stands in a document. It stays there while others are changed, added or taken out.
+pub type place = copy struct { at: u32, of: u32 } derives eq
+
+pub type kind = copy enum { null, truth, number, text, list, object } derives eq
+
+pub type entry = copy struct { pub name: place, pub value: place }
+
+// Where a text or a number is found. The first value of a list or an object stands right behind it, unless it is `moved`:
+// then `at` tells where it stands now. A name is `gone` if it was the first one and was taken out.
+type lies = copy enum { in_text, in_made, moved, gone } derives eq
+
+// `at` and `size` are those of a text or a number. A truth has 1 or 0 for its size, and it and `null` have the byte where
+// they were written. A list or an object has the number of its values, and `at` is the last of them, or where it was written
+// if it is empty. `next` is what follows in the same one. In an object each value stands right behind its name.
+type node = copy struct { kind: kind, lies: lies, size: u32, at: u32, next: u32 }
+
+const NOWHERE: u32 = 0xffff_ffff
+
+fn node_text(src: str, made: str, n: node) -> str from src, made needs {} {
+    let at = i64(n.at)
+    if n.lies == in_made { made[at..at + i64(n.size)] } else { src[at..at + i64(n.size)] }
+}
+
+fn name_node(nodes: slice[node], object: i64) -> i64 needs {} {
+    if object + 1 < len(nodes) and nodes[object + 1].lies == gone { i64(nodes[object + 2].next) } else { object + 1 }
+}
+
+// Reads the value at `from` into `nodes`, and gives where it ends, or 0 if there is none. It does not say why: a `reader`
+// does, which is slower.
+fn build(v: str, from: i64, deepest: i64, doubled: doubled, nodes: mut vec[node], made: mut string) -> i64 needs { alloc } {
+    let size = len(v)
+    if size >= i64(NOWHERE) { return 0 }
+    var i = from
+    var open = NOWHERE
+    var is_object = false
+    var depth = 0
+    var count: u32 = 0
+    while true {
+        i = space_end(bytes(v), i)
+        if i >= size { return 0 }
+        let c = v[i]
+        if c == '"' {
+            i = add_text(v, i + 1, mut nodes, mut made)
+            if i == 0 { return 0 }
+        } else if c == '[' or c == '{' {
+            if depth >= deepest { return 0 }
+            let begin = i
+            i = space_end(bytes(v), i + 1)
+            if i >= size { return 0 }
+            let shape: kind = if c == '[' { list } else { object }
+            // Both close two after they open.
+            if v[i] != c + 2 {
+                // Until it is closed, `size` keeps how many the one around it has so far, and `next` which one that is.
+                push(mut nodes, node(kind: shape, lies: in_text, size: count, at: 0, next: open))
+                open = trunc[u32](len(nodes) - 1)
+                count = 0
+                depth += 1
+                is_object = c == '{'
+                if is_object {
+                    i = add_name_node(v, i, mut nodes, mut made)
+                    if i == 0 { return 0 }
+                }
+                continue
+            }
+            i += 1
+            push(mut nodes, node(kind: shape, lies: in_text, size: 0, at: trunc[u32](begin), next: following(nodes)))
+        } else if c == '-' or is_digit(c) {
+            let end = number_end(v, i) catch _ { return 0 }
+            push(mut nodes, node(kind: number, lies: in_text, size: trunc[u32](end - i), at: trunc[u32](i), next: following(nodes)))
+            i = end
+        } else {
+            let word = if c == 't' { "true" } else if c == 'f' { "false" } else { "null" }
+            if i + len(word) > size or bytes(v)[i..i + len(word)] != bytes(word) { return 0 }
+            push(mut nodes, node(kind: if c == 'n' { null } else { truth }, lies: in_text, size: if c == 't' { 1 } else { 0 }, at: trunc[u32](i), next: following(nodes)))
+            i += len(word)
+        }
+        count += 1
+        var last = trunc[u32](len(nodes) - 1)
+        while true {
+            if open == NOWHERE { return i }
+            i = space_end(bytes(v), i)
+            if i >= size { return 0 }
+            let after = v[i]
+            i += 1
+            if after == ',' {
+                if is_object {
+                    i = add_name_node(v, space_end(bytes(v), i), mut nodes, mut made)
+                    if i == 0 { return 0 }
+                }
+                break
+            }
+            if after != (if is_object { '}' } else { ']' }) { return 0 }
+            let before = nodes[i64(open)]
+            nodes[i64(open)] = node(kind: before.kind, lies: in_text, size: count, at: last, next: trunc[u32](len(nodes)))
+            if is_object and count > 1 and not are_different(v, made, nodes, i64(open), count) {
+                if doubled == refused { return 0 }
+                keep_last(v, made, mut nodes, i64(open))
+            }
+            last = open
+            count = before.size + 1
+            open = before.next
+            is_object = open != NOWHERE and nodes[i64(open)].kind == object
+            depth -= 1
+        }
+    }
+}
+
+fn following(nodes: slice[node]) -> u32 needs {} { trunc[u32](len(nodes) + 1) }
+
+fn space_end(v: slice[u8], at: i64) -> i64 needs {}
+    requires at >= 0
+{
+    var i = at
+    while i < len(v) and v[i] <= ' ' and is_space(v[i]) { i += 1 }
+    i
+}
+
+// Reads the text whose first quote is before `at`. Gives the place behind it, or 0.
+fn add_text(v: str, at: i64, nodes: mut vec[node], made: mut string) -> i64 needs { alloc } {
+    let end = plain_end(bytes(v), at)
+    if end < len(v) and v[end] == '"' {
+        push(mut nodes, node(kind: text, lies: in_text, size: trunc[u32](end - at), at: trunc[u32](at), next: following(nodes)))
+        return end + 1
+    }
+    let begin = len(made)
+    let last = unescape(v, at, mut made) catch _ { return 0 }
+    if last >= len(v) or v[last] != '"' { return 0 }
+    push(mut nodes, node(kind: text, lies: in_made, size: trunc[u32](len(made) - begin), at: trunc[u32](begin), next: following(nodes)))
+    last + 1
+}
+
+// A name with its colon. Gives the place behind, or 0.
+fn add_name_node(v: str, at: i64, nodes: mut vec[node], made: mut string) -> i64 needs { alloc } {
+    if at >= len(v) or v[at] != '"' { return 0 }
+    let end = add_text(v, at + 1, mut nodes, mut made)
+    if end == 0 { return 0 }
+    let i = space_end(bytes(v), end)
+    if i >= len(v) or v[i] != ':' { return 0 }
+    i + 1
+}
+
+// Up to so many names are compared each with each.
+const FEW: u32 = 16
+
+// Whether no name of the object comes twice. Its values stand as they were read.
+fn are_different(src: str, made: str, nodes: slice[node], object: i64, count: u32) -> bool needs { alloc } {
+    var i = object + 1
+    if count > FEW {
+        var seen = map.new[string, bool]()
+        for _ in 0..count {
+            let name = node_text(src, made, nodes[i])
+            if contains(seen, name) { return false }
+            insert(mut seen, copy name, true)
+            i = i64(nodes[i + 1].next)
+        }
+        return true
+    }
+    var names = array.filled[node, 16](nodes[object])
+    for k in 0..i64(count) {
+        let n = nodes[i]
+        for j in 0..k {
+            if names[j].size == n.size and node_text(src, made, names[j]) == node_text(src, made, n) { return false }
+        }
+        names[k & 15] = n
+        i = i64(nodes[i + 1].next)
+    }
+    true
+}
+
+// Of each name the last value, at the place of the first.
+fn keep_last(src: str, made: str, nodes: mut vec[node], object: i64) needs { alloc } {
+    var places = map.new[string, i64]()
+    var i = object + 1
+    var last = object
+    for _ in 0..nodes[object].size {
+        let name = node_text(src, made, nodes[i])
+        let next = nodes[i + 1].next
+        let again = with k = lookup(places, name) { k } else { -1 }
+        if again < 0 {
+            insert(mut places, copy name, i + 1)
+            last = i + 1
+        } else {
+            stand_in(mut nodes, again, i + 1)
+            nodes[last].next = next
+            nodes[object].size -= 1
+        }
+        i = i64(next)
+    }
+    nodes[object].at = trunc[u32](last)
+}
+
+// Puts the value at `new` in the place of the one at `old`.
+fn stand_in(nodes: mut vec[node], old: i64, new: i64) needs {} {
+    var n = nodes[new]
+    if n.lies != moved and (n.kind == list or n.kind == object) { n = node(kind: n.kind, lies: moved, size: 0, at: u32(new), next: 0) }
+    n.next = nodes[old].next
+    nodes[old] = n
+}
+
+const ODD: u64 = 0x9e37_79b9_7f4a_7c15
+
+const SHORT: i64 = 32
+
+fn mark_of_short(v: slice[u8]) -> u32 needs {} {
+    var a = u64(len(v))
+    for c in v { a = (a ^ u64(c)) *% ODD }
+    trunc[u32](a >> 32)
+}
+
+// Looks at no more than a few bytes. So `check` makes up no document that nobody could have read.
+fn is_marked(src: str, mark: u32) -> bool needs {} { len(src) >= SHORT or mark == mark_of_short(bytes(src)) }
+
+// Against mistakes, not against somebody who wants two alike.
+fn mark_of(v: slice[u8]) -> u32 needs {} {
+    var a = u64(len(v))
+    if len(v) < SHORT { return mark_of_short(v) }
+    var b = a
+    var c = a
+    var e = a
+    for i in 0..(len(v) + 31) / 32 {
+        let from = min(32 * i, len(v) - 32)
+        let part = v[from..from + 32]
+        a = (a ^ binary.u64_at(part, 0, little)) *% ODD
+        b = (b ^ binary.u64_at(part, 8, little)) *% ODD
+        c = (c ^ binary.u64_at(part, 16, little)) *% ODD
+        e = (e ^ binary.u64_at(part, 24, little)) *% ODD
+    }
+    a = (a ^ a >> 32 ^ b) *% ODD
+    a = (a ^ a >> 32 ^ c) *% ODD
+    a = (a ^ a >> 32 ^ e) *% ODD
+    trunc[u32](a >> 32)
+}
+
+// All of `text`, which is one value. The document keeps the text.
+pub fn parse(text: move string) -> doc fails json_err needs { alloc } {
+    // Most texts have a value or a name for each six bytes or more. Room that is not written to takes no memory.
+    var nodes = vec.with_room[node](len(text) / 6 + 8)
+    var made = ""
+    let end = build(text, begin_of(text), DEEPEST, refused, mut nodes, mut made)
+    if end > 0 and space_end(bytes(text), end) == len(text) {
+        let mark = mark_of(bytes(text))
+        return doc(src: move text, made: move made, nodes: move nodes, mark: mark)
+    }
+    // It is read once more, by who can say what is wrong.
+    var r = reader_of(move text)
     try read(mut r)
 }
 
 // The one value that a reader has, with nothing behind it. For a reader that was given everything.
-pub fn read(r: mut reader) -> json fails json_err needs { alloc }
+pub fn read(r: mut reader) -> doc fails json_err needs { alloc }
     changes r
 {
     match try next_value(mut r) {
-        some(v) => match try find_next(mut r) {
-            found_over => v,
+        some(d) => match try find_next(mut r) {
+            found_over => d,
             _ => fail wrong(r, r.at, expected(r)),
         },
         none => fail wrong(r, r.at, expected(r)),
@@ -578,78 +851,488 @@ pub fn read(r: mut reader) -> json fails json_err needs { alloc }
 
 // The next value as a whole. `none` if what comes next is not one: the end of a list or an object, a name, the end of
 // everything, or the end of a part, which `wants_more` tells. After another part it goes on where it was.
-pub fn next_value(r: mut reader) -> option[json] fails json_err needs { alloc }
+pub fn next_value(r: mut reader) -> option[doc] fails json_err needs { alloc }
     changes r
 {
-    while true {
-        if len(r.open) == 0 and try find_next(mut r) != found_value { return none }
-        let v = match try next_piece(mut r) {
-            more => return none,
-            begin_list | begin_object => {
-                push(mut r.open, unfinished(is_object: r.nest[len(r.nest) - 1].is_object, items: [], members: [], name: "", again: -1, places: map.new[string, i64]()))
-                continue
-            },
-            name => {
-                try begin_member(mut r)
-                continue
-            },
-            end_list => closed(pop(mut r.open)),
-            end_object => closed(pop(mut r.open)),
-            text => text(take_said(mut r)),
-            number => number(numeral(written: take_said(mut r))),
-            truth(b) => truth(b),
-            null => null,
-            over => return none,
+    if r.begun < 0 {
+        if try find_next(mut r) != found_value { return none }
+        var nodes: vec[node] = []
+        var made = ""
+        let end = build(r.src[r.at..len(r.src)], 0, r.deepest - len(r.nest), r.doubled, mut nodes, mut made)
+        if end > 0 and is_all_of(r, nodes[0].kind, r.at + end) {
+            let src = copy r.src[r.at..r.at + end]
+            r.at += end
+            r.due = a_comma
+            let mark = mark_of(bytes(src))
+            return some(doc(src: move src, made: move made, nodes: move nodes, mark: mark))
         }
-        if len(r.open) == 0 { return some(move v) }
-        let last = len(r.open) - 1
-        with mut o = r.open[last] {
-            if not o.is_object {
-                push(mut o.items, move v)
-            } else if o.again >= 0 {
-                o.members[o.again].value = move v
-            } else {
-                push(mut o.members, member(name: replace(mut o.name, ""), value: move v))
+        r.begun = r.at
+        r.around = len(r.nest)
+    }
+    if not (walk(mut r, false) catch e { fail try first_wrong(mut r, move e) }) { return none }
+    let src = copy r.src[r.begun..r.at]
+    var nodes: vec[node] = []
+    var made = ""
+    let end = build(src, 0, r.deepest - r.around, r.doubled, mut nodes, mut made)
+    if end == 0 {
+        let too_long = wrong(r, r.begun, "this value is 4 GB long or more")
+        fail try first_wrong(mut r, move too_long)
+    }
+    r.begun = -1
+    let mark = mark_of(bytes(src))
+    some(doc(src: move src, made: move made, nodes: move nodes, mark: mark))
+}
+
+// Whether the value that ends at `end` does so whatever follows it. Behind a number there may be more digits.
+fn is_all_of(r: reader, shape: kind, end: i64) -> bool needs {} {
+    shape != number or (if end < len(r.src) { not belongs_in_number(r.src[end]) } else { r.rest == ended })
+}
+
+// Goes to the end of the value that has begun, unless more is needed for that. With `by_names` it looks for a name that comes
+// twice in an object.
+fn walk(r: mut reader, by_names: bool) -> bool fails json_err needs { alloc } {
+    var seen: vec[map[string, bool]] = []
+    while true {
+        let found = try next_piece(mut r)
+        if found == more { return false }
+        if by_names {
+            match found {
+                begin_list | begin_object => push(mut seen, map.new[string, bool]()),
+                end_list | end_object => { _ = pop(mut seen) },
+                name => {
+                    if contains(seen[len(seen) - 1], said(r)) { fail wrong(r, r.start - 1, "this name comes twice") }
+                    insert(mut seen[len(seen) - 1], copy said(r), true)
+                },
+                _ => { },
             }
         }
+        if len(r.nest) == r.around { return true }
     }
 }
 
-fn closed(o: move unfinished) -> json needs {} {
-    let unfinished(is_object, items, members, _, _, _) = move o
-    if is_object { object(move members) } else { list(move items) }
-}
-
-fn take_said(r: mut reader) -> string needs { alloc } {
-    if r.escaped { replace(mut r.word, "") } else { copy r.src[r.start..r.end] }
-}
-
-// Up to so many members are looked through one by one.
-const FEW: i64 = 16
-
-fn begin_member(r: mut reader) fails json_err needs { alloc } {
-    let quote = r.start - 1
-    let name = take_said(mut r)
-    let last = len(r.open) - 1
-    let again = place_among(mut r.open[last], name)
-    if again >= 0 and r.doubled == refused { fail wrong(r, quote, "this name comes twice") }
-    r.open[last].again = again
-    r.open[last].name = move name
-}
-
-// Which member is called so, or -1.
-fn place_among(o: mut unfinished, name: str) -> i64 needs { alloc } {
-    if len(o.members) <= FEW {
-        for i in 0..len(o.members) { if o.members[i].name == name { return i } }
-        return -1
+// `e` is what was found, but a name that comes twice may stand before it.
+fn first_wrong(r: mut reader, e: move json_err) -> json_err fails json_err needs { alloc } {
+    if r.doubled == refused {
+        while len(r.nest) > r.around { _ = pop(mut r.nest) }
+        r.at = r.begun
+        r.seen = 0
+        r.due = a_value
+        _ = try walk(mut r, true)
     }
-    for i in len(o.places)..len(o.members) { insert(mut o.places, copy o.members[i].name, i) }
-    with i = lookup(o.places, name) { i } else { -1 }
+    e
 }
 
 // ---- What stands where
 
+type whose = copy enum { this_document, another_document } derives eq, show
+
+// The node of a place. A document of the same text cannot be told from this one.
+fn node_of(d: doc, p: place) -> i64 needs {} {
+    let the_place_is_of: whose = if p.of == d.mark { this_document } else { another_document }
+    assert the_place_is_of == this_document
+    i64(p.at)
+}
+
+fn place_of(d: doc, i: i64) -> place needs {} { place(at: trunc[u32](i), of: d.mark) }
+
+// Where a list or an object stands now.
+fn own(d: doc, i: i64) -> i64 needs {} { if d.nodes[i].lies == moved { i64(d.nodes[i].at) } else { i } }
+
+// The place of all of it.
+pub fn top(d: doc) -> place needs {} { place_of(d, 0) }
+
+pub fn kind_of(d: doc, p: place) -> kind needs {} { d.nodes[node_of(d, p)].kind }
+
+impl show for kind {
+    fn show(x: kind, out: mut string) needs { alloc } {
+        append(mut out, match x {
+            null => "null",
+            truth => "true or false",
+            number => "a number",
+            text => "a text",
+            list => "a list",
+            object => "an object",
+        })
+    }
+}
+
+// Those of a list, in their order. Of anything else there are none.
+pub iter fn items(d: doc, p: place) -> place needs {} {
+    let o = own(d, node_of(d, p))
+    if d.nodes[o].kind == list {
+        var i = o + 1
+        for _ in 0..d.nodes[o].size {
+            yield place_of(d, i)
+            i = i64(d.nodes[i].next)
+        }
+    }
+}
+
+// Those of an object, in their order. Of anything else there are none. `text_in(d, m.name, "")` tells the name.
+pub iter fn members(d: doc, p: place) -> entry needs {} {
+    let o = own(d, node_of(d, p))
+    if d.nodes[o].kind == object {
+        var i = name_node(d.nodes, o)
+        for _ in 0..d.nodes[o].size {
+            yield entry(name: place_of(d, i), value: place_of(d, i + 1))
+            i = i64(d.nodes[i + 1].next)
+        }
+    }
+}
+
 // The value of the member with this name, for a name that is no part of a way but data.
+pub fn called(d: doc, p: place, name: str) -> option[place] needs {} { found_place(d, member_node(d, node_of(d, p), name)) }
+
+// The value at `way`, written as errors write it: `ops[2].text`, or `["a.b"][0]` for a name that is no plain word. Counted
+// from 0, and an empty way is the top itself.
+pub fn place_at(d: doc, way: str) -> option[place] needs { alloc } { found_place(d, node_at(d, 0, way)) }
+
+// The same from a place on.
+pub fn place_in(d: doc, p: place, way: str) -> option[place] needs { alloc } { found_place(d, node_at(d, node_of(d, p), way)) }
+
+fn found_place(d: doc, i: i64) -> option[place] needs {} { if i < 0 { none } else { some(place_of(d, i)) } }
+
+// Each of these gives a node, or -1.
+fn member_node(d: doc, i: i64, name: str) -> i64 needs {} {
+    let o = own(d, i)
+    let n = d.nodes[o]
+    if n.kind != object { return -1 }
+    var at = name_node(d.nodes, o)
+    for _ in 0..n.size {
+        let m = d.nodes[at]
+        if i64(m.size) == len(name) and node_text(d.src, d.made, m) == name { return at + 1 }
+        at = i64(d.nodes[at + 1].next)
+    }
+    -1
+}
+
+fn item_node(d: doc, i: i64, number: i64) -> i64 needs {} {
+    let o = own(d, i)
+    if d.nodes[o].kind != list or number >= i64(d.nodes[o].size) { return -1 }
+    var at = o + 1
+    for _ in 0..number { at = i64(d.nodes[at].next) }
+    at
+}
+
+fn node_at(d: doc, i: i64, way: str) -> i64 needs { alloc } {
+    // Nearly every way is one name.
+    for c in bytes(way) { if c == '.' or c == '[' { return far_node(d, i, way) } }
+    if len(way) == 0 { i } else { member_node(d, i, way) }
+}
+
+fn far_node(d: doc, i: i64, way: str) -> i64 needs { alloc } {
+    var at = i
+    var from = 0
+    while at >= 0 and from < len(way) {
+        match step_at(way, from) {
+            plain(begin, end) => {
+                at = member_node(d, at, way[begin..end])
+                from = end
+            },
+            in_quotes(called, end) => {
+                at = member_node(d, at, called)
+                from = end
+            },
+            item_number(k, end) => {
+                at = item_node(d, at, k)
+                from = end
+            },
+            no_step => return -1,
+        }
+    }
+    at
+}
+
+fn name_end(way: str, from: i64) -> i64 needs {}
+    requires from >= 0
+{
+    var end = from
+    while end < len(way) and way[end] != '.' and way[end] != '[' { end += 1 }
+    end
+}
+
+type step = enum { plain(i64, i64), in_quotes(string, i64), item_number(i64, i64), no_step }
+
+// The step of a way that begins at `from`, and where the next one does.
+fn step_at(way: str, from: i64) -> step needs { alloc }
+    requires from >= 0 and from < len(way)
+{
+    if way[from] != '[' {
+        let start = if way[from] == '.' { from + 1 } else { from }
+        let end = name_end(way, start)
+        return if end == start { no_step } else { plain(start, end) }
+    }
+    if from + 1 < len(way) and way[from + 1] == '"' {
+        var r = reader_of(copy way[from + 1..len(way)])
+        let found = next(mut r) catch _ { return no_step }
+        return if found == text and r.at < len(r.src) and r.src[r.at] == ']' { in_quotes(copy said(r), from + r.at + 2) } else { no_step }
+    }
+    let end = from + unwrap_or(find(way[from..len(way)], "]"), 1)
+    match parse_i64(way[from + 1..end]) {
+        some(i) => if i >= 0 { item_number(i, end + 1) } else { no_step },
+        none => no_step,
+    }
+}
+
+pub fn text_at(d: doc, way: str) -> str from d fails json_err needs { alloc } { try text_in(d, top(d), way) }
+
+// Fails for a number that is written with a fraction or an exponent, or that is no `i64`, and rounds none.
+pub fn i64_at(d: doc, way: str) -> i64 fails json_err needs { alloc } { try i64_in(d, top(d), way) }
+
+// The nearest one. Fails for a number that is larger than any `f64`.
+pub fn f64_at(d: doc, way: str) -> f64 fails json_err needs { alloc } { try f64_in(d, top(d), way) }
+
+pub fn truth_at(d: doc, way: str) -> bool fails json_err needs { alloc } { try truth_in(d, top(d), way) }
+
+// For `items`.
+pub fn list_at(d: doc, way: str) -> place fails json_err needs { alloc } { try list_in(d, top(d), way) }
+
+// These go from a place on, and with an empty way they are about the place itself.
+pub fn text_in(d: doc, p: place, way: str) -> str from d fails json_err needs { alloc } {
+    let from = node_of(d, p)
+    let i = node_at(d, from, way)
+    if i < 0 { fail not_so(d, from, way, i, text) }
+    let n = d.nodes[i]
+    if n.kind != text { fail not_so(d, from, way, i, text) }
+    node_text(d.src, d.made, n)
+}
+
+pub fn i64_in(d: doc, p: place, way: str) -> i64 fails json_err needs { alloc } {
+    let i = try wanted(d, node_of(d, p), way, number)
+    let digits = node_text(d.src, d.made, d.nodes[i])
+    match parse_i64(digits) {
+        some(n) => n,
+        none => fail misshapen(way_from(d, i64(p.at), way), "{digits} is no `i64`"),
+    }
+}
+
+pub fn f64_in(d: doc, p: place, way: str) -> f64 fails json_err needs { alloc } {
+    let i = try wanted(d, node_of(d, p), way, number)
+    let digits = node_text(d.src, d.made, d.nodes[i])
+    match parse_f64(digits) {
+        some(x) => x,
+        none => fail misshapen(way_from(d, i64(p.at), way), "{digits} is too large for an `f64`"),
+    }
+}
+
+pub fn truth_in(d: doc, p: place, way: str) -> bool fails json_err needs { alloc } {
+    let i = try wanted(d, node_of(d, p), way, truth)
+    d.nodes[i].size == 1
+}
+
+pub fn list_in(d: doc, p: place, way: str) -> place fails json_err needs { alloc } {
+    place_of(d, try wanted(d, node_of(d, p), way, list))
+}
+
+// These take `otherwise` where nothing stands, or `null`. What is there has to be as it was asked for.
+pub fn text_or(d: doc, way: str, otherwise: str) -> str from d, otherwise fails json_err needs { alloc } {
+    if is_there(d, way) { try text_at(d, way) } else { otherwise }
+}
+
+pub fn i64_or(d: doc, way: str, otherwise: i64) -> i64 fails json_err needs { alloc } {
+    if is_there(d, way) { try i64_at(d, way) } else { otherwise }
+}
+
+pub fn f64_or(d: doc, way: str, otherwise: f64) -> f64 fails json_err needs { alloc } {
+    if is_there(d, way) { try f64_at(d, way) } else { otherwise }
+}
+
+pub fn truth_or(d: doc, way: str, otherwise: bool) -> bool fails json_err needs { alloc } {
+    if is_there(d, way) { try truth_at(d, way) } else { otherwise }
+}
+
+fn is_there(d: doc, way: str) -> bool needs { alloc } {
+    let i = node_at(d, 0, way)
+    i >= 0 and d.nodes[i].kind != null
+}
+
+fn wanted(d: doc, from: i64, way: str, shape: kind) -> i64 fails json_err needs { alloc } {
+    let i = node_at(d, from, way)
+    if i < 0 or d.nodes[i].kind != shape { fail not_so(d, from, way, i, shape) }
+    i
+}
+
+fn not_so(d: doc, from: i64, way: str, found: i64, shape: kind) -> json_err needs { alloc } {
+    let is = if found < 0 { "there is nothing" } else { "this is {d.nodes[found].kind}" }
+    misshapen(way_from(d, from, way), "expected {shape}, and {is}")
+}
+
+// The way for an error, which also says where the place is that it goes from.
+fn way_from(d: doc, from: i64, way: str) -> string needs { alloc } {
+    let byte = if from == 0 { -1 } else { byte_of(d, from) }
+    if byte < 0 { return copy way }
+    let what = match d.nodes[from].kind { null | truth => "value", number => "number", text => "text", list => "list", object => "object" }
+    let around = "the {what} at byte {byte}"
+    if len(way) == 0 { around } else { "{way}, in {around}" }
+}
+
+// Where in the text a value was written, or -1 if it was put in later or that is not known any more.
+fn byte_of(d: doc, i: i64) -> i64 needs {} {
+    // A list or an object begins before its first value.
+    var at = i
+    var up = 0
+    while d.nodes[at].lies == in_text and (d.nodes[at].kind == list or d.nodes[at].kind == object) and d.nodes[at].size > 0 {
+        at += 1
+        up += 1
+    }
+    let n = d.nodes[at]
+    if n.lies != in_text { return -1 }
+    var byte = if n.kind == text { i64(n.at) - 1 } else { i64(n.at) }
+    for _ in 0..up {
+        byte -= 1
+        while is_space(d.src[byte]) { byte -= 1 }
+    }
+    byte
+}
+
+// ---- Changing a document
+// What was there before stays in memory until the document is dropped.
+
+// Puts `v` in the place of what is there. Places in what was there tell nothing any more.
+pub fn set(d: mut doc, p: place, v: json) needs { alloc }
+    changes d
+{
+    let old = node_of(d, p)
+    let new = put(mut d, v)
+    stand_in(mut d.nodes, old, new)
+}
+
+// Adds `v` to the end of a list.
+pub fn add(d: mut doc, p: place, v: json) needs { alloc }
+    changes d
+{
+    let i = node_of(d, p)
+    assert d.nodes[i].kind == list
+    let into = with_a_first(mut d, i)
+    let new = put(mut d, v)
+    link(mut d.nodes, into, new)
+}
+
+// The member of this name gets the value `v`, or is added at the end of the object.
+pub fn set_member(d: mut doc, p: place, name: str, v: json) needs { alloc }
+    changes d
+{
+    let i = node_of(d, p)
+    assert d.nodes[i].kind == object
+    let old = member_node(d, i, name)
+    if old >= 0 {
+        let new = put(mut d, v)
+        return stand_in(mut d.nodes, old, new)
+    }
+    let into = with_a_first(mut d, i)
+    put_text(mut d, text, name)
+    let new = put(mut d, v)
+    link(mut d.nodes, into, new)
+}
+
+// Takes the member of this name out, and says whether there was one. Nothing writes it any more, but it stays in memory.
+pub fn remove_member(d: mut doc, p: place, name: str) -> bool needs { alloc }
+    changes d
+{
+    let i = node_of(d, p)
+    assert d.nodes[i].kind == object
+    let value = member_node(d, i, name)
+    if value < 0 { return false }
+    let o = own(d, i)
+    if d.nodes[o].size == 1 {
+        put_empty(mut d, i)
+        return true
+    }
+    // The one before it, where the first counts even if it is gone.
+    var before = o + 2
+    while before != value and i64(d.nodes[before].next) != value - 1 { before = i64(d.nodes[before].next) + 1 }
+    if before == value {
+        d.nodes[value - 1].lies = gone
+    } else {
+        d.nodes[before].next = d.nodes[value].next
+        if i64(d.nodes[o].at) == value { d.nodes[o].at = trunc[u32](before) }
+    }
+    d.nodes[o].size -= 1
+    true
+}
+
+// Puts `v` at the end, and gives where.
+fn put(d: mut doc, v: json) -> i64 needs { alloc } {
+    let here = len(d.nodes)
+    match v {
+        null => push(mut d.nodes, node(kind: null, lies: in_made, size: 0, at: 0, next: 0)),
+        truth(b) => push(mut d.nodes, node(kind: truth, lies: in_made, size: if b { 1 } else { 0 }, at: 0, next: 0)),
+        number(n) => put_text(mut d, number, n.written),
+        text(s) => put_text(mut d, text, s),
+        list(items) => {
+            push(mut d.nodes, node(kind: list, lies: in_made, size: 0, at: 0, next: 0))
+            for x in items {
+                let new = put(mut d, x)
+                link(mut d.nodes, here, new)
+            }
+        },
+        object(members) => {
+            push(mut d.nodes, node(kind: object, lies: in_made, size: 0, at: 0, next: 0))
+            for m in members {
+                put_text(mut d, text, m.name)
+                let new = put(mut d, m.value)
+                link(mut d.nodes, here, new)
+            }
+        },
+    }
+    here
+}
+
+fn put_text(d: mut doc, shape: kind, s: str) needs { alloc } {
+    let begin = u32(len(d.made))
+    append(mut d.made, s)
+    push(mut d.nodes, node(kind: shape, lies: in_made, size: u32(len(s)), at: begin, next: 0))
+}
+
+// Makes the value at `new`, which in an object stands behind its name, the last one of the list or object `into`.
+fn link(nodes: mut vec[node], into: i64, new: i64) needs {} {
+    let n = nodes[into]
+    if n.size > 0 { nodes[i64(n.at)].next = u32(if n.kind == object { new - 1 } else { new }) }
+    nodes[into].at = u32(new)
+    nodes[into].size += 1
+}
+
+// The first value stands right behind its list or object, so an empty one goes to the end to get one.
+fn with_a_first(d: mut doc, i: i64) -> i64 needs { alloc } {
+    if d.nodes[own(d, i)].size == 0 { put_empty(mut d, i) }
+    own(d, i)
+}
+
+fn put_empty(d: mut doc, i: i64) needs { alloc } {
+    let new = len(d.nodes)
+    let shape = d.nodes[i].kind
+    push(mut d.nodes, node(kind: shape, lies: in_made, size: 0, at: 0, next: 0))
+    stand_in(mut d.nodes, i, new)
+}
+
+// What stands at `p` as a value of its own. This takes a call for each list or object inside another.
+pub fn copied(d: doc, p: place) -> json needs { alloc } {
+    let n = d.nodes[node_of(d, p)]
+    match n.kind {
+        null => null,
+        truth => truth(n.size == 1),
+        number => number(numeral(written: copy node_text(d.src, d.made, n))),
+        text => text(copy node_text(d.src, d.made, n)),
+        list => {
+            var out: vec[json] = []
+            for x in items(d, p) { push(mut out, copied(d, x)) }
+            list(move out)
+        },
+        object => {
+            var out: vec[member] = []
+            for m in members(d, p) {
+                push(mut out, member(name: copy node_text(d.src, d.made, d.nodes[i64(m.name.at)]), value: copied(d, m.value)))
+            }
+            object(move out)
+        },
+    }
+}
+
+// A document of a value. As with `parse`, no name may come twice.
+pub fn doc_of(v: json) -> doc fails json_err needs { alloc } { try parse(try written_value(v, compact)) }
+
+// ---- Values that a program makes
+
 pub fn member_called(v: json, name: str) -> json? from v needs {} {
     match v {
         object(members) => { for m in members { if m.name == name { return some(m.value) } } },
@@ -658,102 +1341,14 @@ pub fn member_called(v: json, name: str) -> json? from v needs {} {
     none
 }
 
-// The value at `way`, written as errors write it: `ops[2].text`, or `["a.b"][0]` for a name that is no plain word. Counted
-// from 0, and an empty way is `v` itself.
-pub fn at(v: json, way: str) -> json? from v needs { alloc } {
-    if len(way) == 0 { return some(v) }
-    match first_step(way) {
-        in_member(called, end) => { with x = member_called(v, called) { return at(x, way[end..len(way)]) } else { } },
-        item_number(i, end) => match v {
-            list(items) => { if i < len(items) { return at(items[i], way[end..len(way)]) } },
-            _ => { },
-        },
-        no_step => { },
-    }
-    none
-}
-
-type step = enum { in_member(string, i64), item_number(i64, i64), no_step }
-
-// The first step of a way, and where the next one begins.
-fn first_step(way: str) -> step needs { alloc }
-    requires len(way) > 0
-{
-    if way[0] != '[' {
-        let start = if way[0] == '.' { 1 } else { 0 }
-        var end = start
-        while end < len(way) and way[end] != '.' and way[end] != '[' { end += 1 }
-        return if end == start { no_step } else { in_member(copy way[start..end], end) }
-    }
-    if len(way) > 1 and way[1] == '"' {
-        var r = reader_of(copy way[1..len(way)])
-        let found = next(mut r) catch _ { return no_step }
-        return if found == text and r.at < len(r.src) and r.src[r.at] == ']' { in_member(copy said(r), r.at + 2) } else { no_step }
-    }
-    let end = unwrap_or(find(way, "]"), 1)
-    match parse_i64(way[1..end]) {
-        some(i) => if i >= 0 { item_number(i, end + 1) } else { no_step },
-        none => no_step,
-    }
-}
-
-pub fn text_at(v: json, way: str) -> str from v fails json_err needs { alloc } {
-    match try found_at(v, way, "a text") {
-        text(s) => s,
-        x => fail not_so(way, "a text", x),
-    }
-}
-
-// Fails for a number that is written with a fraction or an exponent, or that is no `i64`, and rounds none.
-pub fn i64_at(v: json, way: str) -> i64 fails json_err needs { alloc } {
-    match try found_at(v, way, "a number") {
-        number(n) => match parse_i64(n.written) {
-            some(i) => i,
-            none => fail misshapen(copy way, "{n.written} is no `i64`"),
-        },
-        x => fail not_so(way, "a number", x),
-    }
-}
-
-// The nearest one. Fails for a number that is larger than any `f64`.
-pub fn f64_at(v: json, way: str) -> f64 fails json_err needs { alloc } {
-    match try found_at(v, way, "a number") {
-        number(n) => match parse_f64(n.written) {
-            some(f) => f,
-            none => fail misshapen(copy way, "{n.written} is too large for an `f64`"),
-        },
-        x => fail not_so(way, "a number", x),
-    }
-}
-
-pub fn truth_at(v: json, way: str) -> bool fails json_err needs { alloc } {
-    match try found_at(v, way, "true or false") {
-        truth(b) => b,
-        x => fail not_so(way, "true or false", x),
-    }
-}
-
-pub fn list_at(v: json, way: str) -> slice[json] from v fails json_err needs { alloc } {
-    match try found_at(v, way, "a list") {
-        list(items) => items,
-        x => fail not_so(way, "a list", x),
-    }
-}
-
-fn found_at(v: json, way: str, wanted: str) -> json from v fails json_err needs { alloc } {
-    with x = at(v, way) { return x } else { fail misshapen(copy way, "expected {wanted}, and there is nothing") }
-}
-
-fn not_so(way: str, wanted: str, found: json) -> json_err needs { alloc } { misshapen(copy way, "expected {wanted}, and this is {kind(found)}") }
-
-pub fn kind(v: json) -> string needs {} {
+pub fn kind_of_value(v: json) -> kind needs {} {
     match v {
-        null => "null",
-        truth(_) => "true or false",
-        number(_) => "a number",
-        text(_) => "a text",
-        list(_) => "a list",
-        object(_) => "an object",
+        null => null,
+        truth(_) => truth,
+        number(_) => number,
+        text(_) => text,
+        list(_) => list,
+        object(_) => object,
     }
 }
 
@@ -787,7 +1382,7 @@ pub fn digits(n: numeral) -> str from n needs {} {
 // On one line without any space, or each item and member on a line of its own.
 pub type layout = copy enum { compact, indented } derives eq, show
 
-type place_in = copy enum { at_first, after_one, after_name } derives eq
+type turn = copy enum { at_first, after_one, after_name } derives eq
 
 pub type writer = struct {
     // Lists and objects inside each other.
@@ -796,7 +1391,7 @@ pub type writer = struct {
     out: string,
     // For each that is open, whether it is an object.
     nest: vec[bool],
-    now: place_in,
+    now: turn,
 }
 
 // `write_name` comes before each value of an object, and nowhere else. Several values that are in nothing get a line each.
@@ -867,6 +1462,10 @@ pub fn write_name(w: mut writer, name: str) needs { alloc }
 {
     before_next(mut w)
     quote(mut w.out, name)
+    after_name_written(mut w)
+}
+
+fn after_name_written(w: mut writer) needs { alloc } {
     append(mut w.out, if w.layout == indented { ": " } else { ":" })
     w.now = after_name
 }
@@ -989,27 +1588,140 @@ fn quote(out: mut string, s: str) needs { alloc } {
     append(mut out, "\"")
 }
 
+// What stands at `p`, with all that is in it.
+pub fn write_place(w: mut writer, d: doc, p: place) fails json_err needs { alloc }
+    requires is_value_due(w)
+    changes w
+{
+    try write_node(mut w, d, node_of(d, p))
+}
+
+fn write_node(w: mut writer, d: doc, i: i64) fails json_err needs { alloc } {
+    let n = d.nodes[i]
+    match n.kind {
+        null => write_null(mut w),
+        truth => write_truth(mut w, n.size == 1),
+        number => write_plain(mut w, node_text(d.src, d.made, n)),
+        text => {
+            before_value(mut w)
+            write_said(mut w.out, d, n)
+        },
+        list => {
+            try open_list(mut w)
+            let o = own(d, i)
+            var at = o + 1
+            for _ in 0..d.nodes[o].size {
+                try write_node(mut w, d, at)
+                at = i64(d.nodes[at].next)
+            }
+            close_list(mut w)
+        },
+        object => {
+            try open_object(mut w)
+            let o = own(d, i)
+            var at = name_node(d.nodes, o)
+            for _ in 0..d.nodes[o].size {
+                before_next(mut w)
+                write_said(mut w.out, d, d.nodes[at])
+                after_name_written(mut w)
+                try write_node(mut w, d, at + 1)
+                at = i64(d.nodes[at + 1].next)
+            }
+            close_object(mut w)
+        },
+    }
+}
+
+// What was read without an escape needs none.
+fn write_said(out: mut string, d: doc, n: node) needs { alloc } {
+    let s = node_text(d.src, d.made, n)
+    if n.lies == in_made { return quote(mut out, s) }
+    append(mut out, "\"")
+    append(mut out, s)
+    append(mut out, "\"")
+}
+
 // Fails only for what nests deeper than `DEEPEST`, which nothing does that a reader made as it is.
-pub fn written(v: json, layout: layout) -> string fails json_err needs { alloc } {
+pub fn written(d: doc, layout: layout) -> string fails json_err needs { alloc } {
+    var w = new_writer(layout)
+    try write_node(mut w, d, 0)
+    take(mut w)
+}
+
+pub fn written_value(v: json, layout: layout) -> string fails json_err needs { alloc } {
     var w = new_writer(layout)
     try write_value(mut w, v)
     take(mut w)
 }
 
 impl show for json {
-    fn show(x: json, out: mut string) needs { alloc } { append(mut out, written(x, compact) catch e { "{e}" }) }
+    fn show(x: json, out: mut string) needs { alloc } { append(mut out, written_value(x, compact) catch e { "{e}" }) }
+}
+
+impl show for doc {
+    fn show(x: doc, out: mut string) needs { alloc } { append(mut out, written(x, compact) catch e { "{e}" }) }
 }
 
 test "a place is found by its way, and what is not as wanted is told by it" {
-    let v = parse(r#"{"a": [1, {"b.c": "é", "n": 9223372036854775808}], "x": 1.5, "": true}"#) catch _ { return }
-    assert catch i64_at(v, "a[0]") == ok(1) and catch truth_at(v, r#"[""]"#) == ok(true) and "{catch f64_at(v, "x")}" == "ok(1.5)"
-    with s = catch text_at(v, r#"a[1]["b.c"]"#) { assert s == ok("é") }
+    let d = parse(r#"{"a": [1, {"b.c": "é", "n": 9223372036854775808}], "x": 1.5, "": true}"#) catch _ { return }
+    assert catch i64_at(d, "a[0]") == ok(1) and catch truth_at(d, r#"[""]"#) == ok(true) and "{catch f64_at(d, "x")}" == "ok(1.5)"
+    with s = catch text_at(d, r#"a[1]["b.c"]"#) { assert s == ok("é") }
     let rows: vec[array[string, 2]] = [
         ["a[1].n", "a[1].n: 9223372036854775808 is no `i64`"], ["x", "x: 1.5 is no `i64`"], ["a", "a: expected a number, and this is a list"],
         ["a[2]", "a[2]: expected a number, and there is nothing"], ["", "expected a number, and this is an object"],
         ["a[1", "a[1: expected a number, and there is nothing"],
     ]
-    for r in rows { assert "{catch i64_at(v, r[0])}" == "err({r[1]})" }
+    for r in rows { assert "{catch i64_at(d, r[0])}" == "err({r[1]})" }
+}
+
+test "an error from a place on says where that stands" {
+    var d = parse(r#"{"items": [{"n": 1}, [ [7], 2], {}, "é", null, { "\u006e": 1}]}"#) catch _ { return }
+    var said: vec[string] = []
+    for p in items(d, list_at(d, "items") catch _ { return }) { push(mut said, "{catch i64_in(d, p, "stars")}") }
+    let nothing = "expected a number, and there is nothing"
+    assert said == [
+        "err(stars, in the object at byte 11: {nothing})", "err(stars, in the list at byte 21: {nothing})", "err(stars, in the object at byte 32: {nothing})",
+        "err(stars, in the text at byte 36: {nothing})", "err(stars, in the value at byte 42: {nothing})",
+        // Its name had an escape, so the byte is not known any more.
+        "err(stars: {nothing})",
+    ]
+    let p = match place_at(d, "items[3]") { some(p) => p, none => return }
+    assert "{catch i64_in(d, p, "")}" == "err(the text at byte 36: expected a number, and this is a text)"
+    set(mut d, p, object([]))
+    assert "{catch i64_in(d, p, "stars")}" == "err(stars: {nothing})"
+}
+
+test "what is not there or null is what one says, and what is wrong is not" {
+    let d = parse(r#"{"a": {"port": 80, "host": null, "wide": "yes"}}"#) catch _ { return }
+    assert catch i64_or(d, "a.port", 1) == ok(80) and catch i64_or(d, "a.ports", 1) == ok(1) and "{catch f64_or(d, "b.c", 0.5)}" == "ok(0.5)"
+    with s = catch text_or(d, "a.host", "here") { assert s == ok("here") }
+    assert "{catch truth_or(d, "a.wide", false)}" == "err(a.wide: expected true or false, and this is a text)"
+}
+
+// Makes the same changes to a document and to a `json`, with places that were found before all of them.
+test "a document is changed as a value is" {
+    for src in [r#"{"list": [], "o": {}, "x": 1}"#, r#"{"list":[0,[1]],"o":{"a":"\n","b":2,"c":[]},"x":null}"#] {
+        var d = parse(copy src) catch _ { return }
+        let l = list_at(d, "list") catch _ { return }
+        let o = match place_at(d, "o") { some(p) => p, none => return }
+        let before = "{copied(d, l)}"
+        let values: vec[json] = [null, text("q\"\n"), list([text("in"), list([])]), object([member(name: "k", value: from_i64(-3))])]
+        for v in values { add(mut d, l, v) }
+        assert "{copied(d, l)}" == "{before[0..len(before) - 1]}{if before == "[]" { "" } else { "," }}null,\"q\\\"\\n\",[\"in\",[]],\{\"k\":-3}]"
+        set_member(mut d, o, "a", list([truth(true)]))
+        set_member(mut d, o, "z", from_i64(9))
+        assert catch truth_in(d, o, "a[0]") == ok(true) and catch i64_at(d, "o.z") == ok(9)
+        // The first, the last and one between them.
+        for name in ["a", "z", "b", "c"] {
+            let had = is_some(called(d, o, name))
+            assert remove_member(mut d, o, name) == had and not is_some(called(d, o, name)) and not remove_member(mut d, o, name)
+        }
+        assert "{copied(d, o)}" == "\{}"
+        set_member(mut d, o, "again", null)
+        assert "{copied(d, o)}" == r#"{"again":null}"# and "{doc_of(copied(d, top(d))) catch _ { return }}" == "{d}"
+        set(mut d, top(d), from_i64(5))
+        assert "{d}" == "5" and catch i64_at(d, "") == ok(5)
+    }
 }
 
 test "names that come twice, in small objects and in large ones" {
@@ -1020,10 +1732,20 @@ test "names that come twice, in small objects and in large ones" {
         assert "{catch read(mut r)}" == "err(line 1, column {len(src) + 2}, at [\"\\u006e0\"]: this name comes twice)"
         r = reader_of("\{{src}\"\\u006e0\":[7]}")
         r.doubled = last_kept
-        let v = read(mut r) catch _ { return }
-        assert "{catch i64_at(v, "n0[0]")}" == "ok(7)"
-        assert len(written(v, compact) catch _ { "" }) == len(src) + 3
+        let d = read(mut r) catch _ { return }
+        assert "{catch i64_at(d, "n0[0]")}" == "ok(7)"
+        assert len(written(d, compact) catch _ { "" }) == len(src) + 3
     }
+}
+
+test "each name keeps its last value, whatever that is" {
+    var r = reader_of(r#"{"a": 1, "b": [2], "a": {"c": 3}, "b": 4, "b": [5, 6], "d": 7, "a": [8]} "#)
+    r.doubled = last_kept
+    var d = read(mut r) catch _ { return }
+    assert "{d}" == r#"{"a":[8],"b":[5,6],"d":7}"#
+    set_member(mut d, top(d), "e", truth(true))
+    assert remove_member(mut d, top(d), "d")
+    assert "{d}" == r#"{"a":[8],"b":[5,6],"e":true}"#
 }
 
 test "how deep, how many" {

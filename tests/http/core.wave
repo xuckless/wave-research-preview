@@ -64,24 +64,24 @@ fn everywhere(kind: str, data: slice[u8]) -> string needs { alloc } {
 }
 
 fn put(asked: str) -> vec[u8] fails http_err | json_err | encodings.encoding_err needs { alloc } {
-    let v = try json.parse(asked)
+    let d = try json.parse(copy asked)
     var fields: vec[http.field] = []
-    for f in try json.list_at(v, "fields") { push(mut fields, http.field(name: copy try json.text_at(f, "name"), value: copy try json.text_at(f, "value"))) }
-    let parts = try json.list_at(v, "parts")
+    for f in json.items(d, try json.list_at(d, "fields")) { push(mut fields, http.field(name: copy try json.text_in(d, f, "name"), value: copy try json.text_in(d, f, "value"))) }
+    let parts = try json.list_at(d, "parts")
     var length = 0
-    for p in parts { length += len(try json.text_at(p, "")) }
-    let size = match try json.text_at(v, "size") { "nothing" => http.size.nothing, "chunks" => http.size.chunks, _ => http.size.exactly(length) }
+    for p in json.items(d, parts) { length += len(try json.text_in(d, p, "")) }
+    let size = match try json.text_at(d, "size") { "nothing" => http.size.nothing, "chunks" => http.size.chunks, _ => http.size.exactly(length) }
     var w = http.new_writer()
-    let status = try json.i64_at(v, "status")
-    let method = try json.text_at(v, "method")
-    if status == 0 { try http.put_request(mut w, method, try json.text_at(v, "target"), "a.b:80", fields, size) } else {
+    let status = try json.i64_at(d, "status")
+    let method = try json.text_at(d, "method")
+    if status == 0 { try http.put_request(mut w, method, try json.text_at(d, "target"), "a.b:80", fields, size) } else {
         // The question is one that a client could have sent.
         var r = http.new_reader(requests, http.defaults())
         http.give(mut r, bytes("{method} / HTTP/1.1\r\nHost: a\r\n\r\n"))
         _ = try http.next(mut r)
         try http.put_reply(mut w, http.asked_in(r, true), status, fields, size)
     }
-    for p in parts { try http.put_body(mut w, bytes(try json.text_at(p, ""))) }
+    for p in json.items(d, parts) { try http.put_body(mut w, bytes(try json.text_in(d, p, ""))) }
     try http.put_end(mut w)
     copy http.written(w)
 }
