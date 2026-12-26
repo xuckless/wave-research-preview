@@ -965,7 +965,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n8 4 8 8 8\n-8 -1 -1 -8 -1\n10 15 10\n18 18\n", 0),
-    ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n11\n", 0),
+    ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n5\n6\n11\n", 0),
     ("tests/run/lifted", &[], "break 8 20134\nreturn 0 12034\nfail -1 12034\ncontinue 8 23014\nonce 7 12304\nall 8 23014\ntrue 0321\n2031 210\ntrue 0231\nfalse 2301\n", 0),
     ("tests/run/pushed_in_loops", &[], "8353760180455363601 1197 -4427348674755936910\nboth 206 79402681585151559 -100 2\n20: 21, a text that is long enough for the heap 20\n[250, 251, 252, 253, 254]\nfits: 200000\n", 0),
     ("tests/run/place_in_loop", &[], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 0),
