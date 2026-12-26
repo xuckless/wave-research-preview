@@ -1,0 +1,101 @@
+// `await isolate.run`: work that takes long goes on on another thread, while the tasks of this one do.
+import atomic
+import clock
+import isolate
+import term
+
+type odd = enum { odd(i64) } derives eq, show
+
+fn turned(n: i64) -> i64 needs {} {
+    var x = 1
+    for i in 0..n { x = (x * 31 + i) % 1_000_003 }
+    x
+}
+// So many rounds, and then what came of it as a text, a failure or a trap.
+fn worked(words: vec[string], rounds: i64, how: str) -> string fails odd needs { alloc } {
+    let x = turned(rounds)
+    if how == "fails" { fail odd(x) }
+    if how == "traps" { return copy words[x + len(words)] }
+    "{join(words, " ")} {x}"
+}
+fn endless(from: i64) -> i64 needs {} {
+    var x = from
+    while x != 0 { x = x * 3 % 1_000_003 }
+    x
+}
+// Goes to another thread at once, since a trap in there says why.
+fn holds_another(from: i64) -> i64 needs { io.clock, alloc } {
+    let n = isolate.run(mb(1), sec(9), turned, from) catch _ { 0 }
+    endless(n + 1)
+}
+// What was said cannot be taken back, so this may not begin twice either.
+fn says(n: i64) -> i64 needs { io.term, alloc } {
+    term.print("said once: {n}")
+    turned(long)
+}
+
+const long: i64 = 3_000_000
+
+pub fn main() needs { suspend, par, io, alloc } {
+    let words: vec[string] = ["what", "is", "lent"]
+    let told = atomic.new(0)
+    for rounds in [10, long] {
+        for how in ["gives", "fails", "traps"] {
+            let got = catch await isolate.run(mb(1), sec(20), worked, words, rounds, how)
+            let x = turned(rounds)
+            let right = match how {
+                "gives" => got == ok("what is lent {x}"),
+                "fails" => got == err(odd(x)),
+                _ => got == err(trapped),
+            }
+            if got == err(trapped) { _ = add(told, 1) }
+            term.print("{how}: {right}")
+        }
+    }
+    let said = catch await isolate.run(mb(1), sec(20), says, 1)
+    term.print("{said == ok(turned(long))}")
+
+    // The others go on meanwhile.
+    await nursery n {
+        spawn(n, fn {
+            let got = catch await isolate.run(mb(1), ms(300), endless, 7)
+            _ = add(told, 1)
+            term.print("{got}")
+        })
+        for _ in 0..10 { await clock.sleep(ms(1)) }
+        term.print("ten naps")
+    }
+
+    // Work that nobody waits for any more ends, whether it runs or waits for a place.
+    let start = clock.now()
+    for tasks in [1, 100] {
+        await nursery n within ms(50) {
+            for _ in 0..tasks {
+                spawn(n, fn {
+                    _ = await isolate.run(mb(1), sec(1000), holds_another, 7) catch _ { 0 }
+                    term.print("it goes on")
+                })
+            }
+        } catch e { term.print("{e}") }
+    }
+    term.print("soon: {clock.now() - start < 9_000_000_000}")
+
+    // There are never 100 places, and nobody waits for one longer than the work may take.
+    let late = atomic.new(0)
+    let waited = atomic.new(0)
+    await nursery n {
+        for _ in 0..100 {
+            spawn(n, fn {
+                _ = await isolate.run(mb(1), ms(30), holds_another, 7) catch e {
+                    if e == too_late { _ = add(late, 1) }
+                    if e == no_place { _ = add(waited, 1) }
+                    0
+                }
+            })
+        }
+    }
+    term.print("{load(late) > 0} {load(waited) > 0} {load(late) + load(waited)}")
+    term.print_error("{load(told) + load(late)} traps")
+    term.print("over")
+    _ = term.read_line()
+}

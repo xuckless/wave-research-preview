@@ -224,7 +224,7 @@ static int wave_threads_for(int64_t count, int *all) {
     // Those which run have the first numbers. It waits for the lock before it can rest, and needs no number before.
     g->x.number = wave_threads.count++;
     wave_threads.all[g->x.number] = &g->x;
-    wave_helper_ends[MOST_HELPERS + g->x.number - 1] = g->stack + GUARD;
+    wave_helper_ends[FOR_TASKS + g->x.number - 1] = g->stack + GUARD;
     wave_threads.awake++;
   }
   // The system is not asked again for what it refused.
@@ -240,7 +240,7 @@ static void wave_threads_close(void) {
   for (int i = 1; i < wave_threads.count; i++) pthread_join(((wave_guest *)wave_threads.all[i])->thread, NULL);
   for (int i = 1; i < wave_threads.count; i++) {
     wave_guest *g = (wave_guest *)wave_threads.all[i];
-    wave_helper_ends[MOST_HELPERS + i - 1] = 0;
+    wave_helper_ends[FOR_TASKS + i - 1] = 0;
     munmap(g->stack, WAVE_STACK);
     wave_free(g, 1, sizeof *g);
   }

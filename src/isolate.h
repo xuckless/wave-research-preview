@@ -8,7 +8,13 @@
 // ---- time
 
 /// When the first of the isolates of a thread has to end, or never. One for each thread that has had an isolate.
-typedef struct wave_watched { _Atomic int64_t due; struct wave_watched *next; } wave_watched;
+typedef struct wave_watched {
+  _Atomic int64_t due;
+#ifdef WAVE_AWAY
+  _Atomic int64_t off; // when whatever it does then is thrown away
+#endif
+  struct wave_watched *next;
+} wave_watched;
 /// Those who are not late lose up to three quarters of their speed in a try, so rests are up to 64 times as long.
 enum { TRY = 2000000, REST = 64 * TRY, LINGERS = 1000000000, SHORT_NAP = 10000000, NAPS = 64 };
 /// A thread that sleeps until the first of them. It starts with an isolate, and ends a second after the last one.
@@ -38,6 +44,10 @@ static int64_t wave_watch_first(int64_t after) {
   int64_t first = INT64_MAX;
   for (wave_watched *w = wave_watch.all; w; w = w->next) {
     int64_t due = atomic_load(&w->due);
+#ifdef WAVE_AWAY
+    int64_t off = atomic_load(&w->off);
+    if (off > after && off < first) first = off;
+#endif
     if (due > after && due < first) first = due;
   }
   return first;
@@ -152,14 +162,28 @@ __attribute__((cold, noinline)) static void wave_watched_begins(void) {
   wave_watched *new = malloc(sizeof *new);
   if (!new || pthread_setspecific(wave_watch_key, new)) wave_trap(0, "out of memory");
   atomic_init(&new->due, INT64_MAX);
+#ifdef WAVE_AWAY
+  atomic_init(&new->off, INT64_MAX);
+#endif
   pthread_mutex_lock(&wave_watch.lock);
   new->next = wave_watch.all, wave_watch.all = new;
   pthread_mutex_unlock(&wave_watch.lock);
   wave_mine_watched = new;
 }
+#ifdef WAVE_AWAY
+/// Throws away what this thread does in isolates, without a word.
+COLD static void wave_cut_off(void) {
+  while (wave_in->outer) wave_in = wave_in->outer;
+  wave_thrown = true;
+  wave_isolate_ends();
+}
+#endif
 /// Some isolate is late. If it is one of this thread, that ends here, with all inside of it.
 WAVE_SELDOM static void wave_late(wave_at at) {
   int64_t seen = atomic_load_explicit(&wave_passed, memory_order_relaxed);
+#ifdef WAVE_AWAY
+  if (wave_in && atomic_load_explicit(&wave_mine_watched->off, memory_order_relaxed) <= seen) wave_cut_off();
+#endif
   wave_isolate *late = NULL;
   for (wave_isolate *i = wave_in; i; i = i->outer) if (i->due <= seen) late = i;
   if (!late) return;
@@ -187,6 +211,9 @@ typedef struct {
 
 static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
   wave_isolate *own = &w->own;
+#ifdef WAVE_AWAY
+  if (wave_in) WAVE_HEARD;
+#endif
   if (UNLIKELY(!wave_mine_watched)) wave_watched_begins();
   int64_t now = wave_moment();
   own->due = within <= 0 ? now : within > INT64_MAX - 1 - now ? INT64_MAX - 1 : now + within;

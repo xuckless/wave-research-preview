@@ -84,7 +84,12 @@ impl Cx<'_> {
         let body = hir::Block { at: at_work, end: Span { start: at_work.end, ..at_work }, stmts: vec![], value: Some(Box::new(call)), ty: ret.clone() };
         let ty = FnTy { pointer: false, mode: Mode::Read, params: vec![], ret, fails, needs: Some(needs) };
         let work = Ex { at: at_work, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: vec![], params: vec![], locals: (first, self.locals.len()), body } };
-        self.through(sig, Make::Fn("isolate".into()), types, &[most.clone(), within.clone(), f.clone()], Some((2, work)), want, at, marks)
+        let mut sig = sig.clone();
+        if marks.wait != Wait::No {
+            // Another thread may do the work meanwhile.
+            sig.needs.extend(["suspend", "par"].map(String::from));
+        }
+        self.through(&sig, Make::Fn("isolate".into()), types, &[most.clone(), within.clone(), f.clone()], Some((2, work)), want, at, marks)
     }
 
     /// The function is named, so that what it can reach is known here.

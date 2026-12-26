@@ -51,7 +51,11 @@ static _Thread_local wave_tasks *wave_here;
 enum { TURNS = 64 };
 #define WAVE_CLEANUP_TIME 5000000000
 
-typedef enum { NO_TIMER, SLEEP, WITHIN, CLEANUP } wave_timer_kind;
+typedef enum { NO_TIMER, SLEEP, WITHIN, CLEANUP,
+#ifdef WAVE_AWAY
+  PLACE,                    // work waits for a helper no longer than this
+#endif
+} wave_timer_kind;
 /// `place` counts from one in the heap; zero is a timer that is not set.
 typedef struct { uint64_t due, age; int64_t place; wave_timer_kind kind; } wave_timer;
 
@@ -89,6 +93,7 @@ typedef struct wave_channel wave_channel;
 /// What a task can wait for, and how a cancelled one gets out of it. A nursery's tasks must end first.
 #ifdef WAVE_NET
 /// LEAVES_LINE: only a call that no helper thread has begun yet. ASKS: the driver is asked, and its answer is waited for.
+/// ENDS_WORK: whoever does it throws it away.
 typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH,
 #ifdef WAVE_ACROSS
   IN_PARTS,
@@ -96,16 +101,22 @@ typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C
 #ifdef WAVE_PROC
   IN_START, IN_PIECE, IN_END, IN_STOP, IN_RUN,
 #endif
+#ifdef WAVE_AWAY
+  IN_WORK,
+#endif
 } wave_wait_kind;
 #ifdef WAVE_ACROSS
 /// TELLS: the other threads of a loop are told, and it waits until they have ended.
-static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS, TELLS } cancel; } wave_waits[] = {
+static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS, ENDS_WORK, TELLS } cancel; } wave_waits[] = {
   [IN_PARTS] = {"an `await par for` for its items on other threads", TELLS},
 #else
-static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS } cancel; } wave_waits[] = {
+static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS, LEAVES_LINE, ASKS, ENDS_WORK } cancel; } wave_waits[] = {
 #endif
   [IN_C] = {"a call into C", LEAVES_LINE},
   [IN_FILE] = {"a call of `fs`", LEAVES_LINE},
+#ifdef WAVE_AWAY
+  [IN_WORK] = {"`isolate.run`", ENDS_WORK},
+#endif
   [IN_LISTEN] = {"`net.listen`", ASKS},
   [IN_CONNECT] = {"`net.connect`", ASKS},
   [IN_ACCEPT] = {"`net.accept`", ASKS},
@@ -360,6 +371,10 @@ static void wave_io_open(wave_tasks *x);
 static void wave_io_close(wave_tasks *x);
 static void wave_io_for_another(wave_tasks *x);
 static void wave_call_leaves(wave_wait *w);
+#ifdef WAVE_AWAY
+static void wave_away_leaves(wave_wait *w);
+static void wave_away_waited(wave_wait *w);
+#endif
 
 #endif
 #ifdef WAVE_NET
@@ -676,6 +691,9 @@ static void wave_cancel(nursery *n, int why) {
 #ifdef WAVE_IO
       case LEAVES_LINE: wave_call_leaves(w); continue;
 #endif
+#ifdef WAVE_AWAY
+      case ENDS_WORK: wave_away_leaves(w); continue;
+#endif
 #ifdef WAVE_NET
       case ASKS: wave_net_call_back(w); continue;
 #endif
@@ -704,6 +722,9 @@ COLD static void wave_overrun(nursery *n);
 static void wave_fire(wave_timer *t) {
   switch (t->kind) {
     case NO_TIMER: return;
+#ifdef WAVE_AWAY
+    case PLACE: wave_away_waited((wave_wait *)((char *)t - offsetof(wave_wait, timer))); return;
+#endif
     case SLEEP: wave_over((wave_wait *)((char *)t - offsetof(wave_wait, timer)), HAPPENED); return;
     case WITHIN: wave_cancel((nursery *)((char *)t - offsetof(nursery, timer)), TIMED_OUT); return;
     case CLEANUP: {

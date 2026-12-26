@@ -1,0 +1,42 @@
+// Tasks that await work in isolates: on several threads, and with an argument in turns that a seed decides.
+import atomic
+import isolate
+import term
+
+type odd = enum { odd(i64) } derives eq, show
+
+// Some of it is long enough to begin again on a helper thread.
+fn turned(n: i64) -> string fails odd needs { alloc } {
+    var x = 1
+    for i in 0..if n % 20 == 7 { 1_000_000 } else { n * 100 } { x = (x * 31 + i) % 1_000_003 }
+    if n % 3 == 0 { fail odd(x) }
+    "{n}: {x}"
+}
+
+fn all_right() needs { suspend, par, io.clock, io.term, alloc } {
+    let good = atomic.new(0)
+    await par for n in 0..60 {
+        let got = catch await isolate.run(mb(1), sec(30), turned, n)
+        let wanted = catch turned(n)
+        if "{got}" == "{wanted}" { _ = add(good, 1) }
+    }
+    term.print("{load(good)} of 60")
+}
+
+// None of the tasks waits for anything else, so these are the turns that work in an isolate gives.
+fn in_turns() needs { suspend, par, io.clock, io.term, alloc } {
+    await nursery n {
+        for i in 0..4 {
+            spawn(n, fn[move i] {
+                for j in 0..40 {
+                    let got = catch await isolate.run(mb(1), sec(30), turned, 0 - j)
+                    if j % 10 == 0 { term.print("{i} {got}") }
+                }
+            })
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.clock, io.term, alloc } {
+    if len(args) > 1 { await in_turns() } else { await all_right() }
+}
