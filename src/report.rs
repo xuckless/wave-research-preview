@@ -164,13 +164,23 @@ fn ops(source: &Source, defs: &[Def], home: Option<&Def>, edits: &[Edit]) -> Vec
 }
 
 /// Grows a range by whole lines until its text occurs once in `whole`.
-fn unique(whole: &str, mut from: usize, mut to: usize) -> (usize, usize) {
-    while (from, to) != (0, whole.len()) && (from == to || defs::places(whole, &whole[from..to]).count() != 1) {
-        let above = &whole[..from];
-        from = above.strip_suffix('\n').unwrap_or(above).rfind('\n').map_or(0, |i| i + 1);
-        let below = &whole[to..];
-        let skipped = usize::from(below.starts_with('\n'));
-        to += below[skipped..].find('\n').map_or(below.len(), |i| i + skipped);
+fn unique(whole: &str, from: usize, to: usize) -> (usize, usize) {
+    let above = whole[..from].strip_suffix('\n').unwrap_or(&whole[..from]);
+    let below = to + usize::from(whole[to..].starts_with('\n'));
+    // With so many lines more on each side, counted from zero.
+    let grown = |more: usize| (above.rmatch_indices('\n').nth(more).map_or(0, |n| n.0 + 1), whole[below..].match_indices('\n').nth(more).map_or(whole.len(), |n| below + n.0));
+    let once = |(from, to): (usize, usize)| (from, to) == (0, whole.len()) || defs::places(whole, &whole[from..to]).take(2).count() == 1;
+    if from < to && once((from, to)) {
+        return (from, to);
     }
-    (from, to)
+    // What occurs once does so with more around it too, so the fewest lines are found by halves.
+    let (mut few, mut enough) = (0, 1);
+    while !once(grown(enough - 1)) {
+        (few, enough) = (enough, 2 * enough);
+    }
+    while few + 1 < enough {
+        let half = (few + enough) / 2;
+        if once(grown(half - 1)) { enough = half } else { few = half }
+    }
+    grown(enough - 1)
 }

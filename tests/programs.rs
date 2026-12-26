@@ -450,6 +450,24 @@ fn a_change_that_does_not_help_is_not_shown() {
     assert!(said.contains("fix: add `f` to its `needs`") && !said.contains("await f"), "{said}");
 }
 
+/// Each fix is tried, and yet a file with very many is told and mended soon.
+#[test]
+fn many_fixes_are_tried_soon() {
+    const MANY: usize = 2000;
+    let program = |call: &str| format!("fn f(n: i64) -> i64 needs {{ suspend }} {{ n }}\n\nfn main() needs {{ suspend }} {{\n{}}}\n", format!("    _ = {call}f(1)\n").repeat(MANY));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("many_fixes.wave");
+    std::fs::write(&path, program("")).unwrap();
+    let start = std::time::Instant::now();
+    let run = |how: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("check").args(how).arg(&path));
+    let (_, said) = run(&["--json"]);
+    assert_eq!(said.matches(r#""class": "mechanical""#).count(), MANY);
+    assert!(run(&[]).1.contains(&format!("{MANY} in all")));
+    assert!(run(&["--fix"]).0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), program("await "));
+    // It takes two seconds, and took minutes when each was tried apart.
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
 /// In a program of several files each is changed, or none is.
 #[test]
 fn edits_reach_every_file() {
