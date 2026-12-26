@@ -8,7 +8,8 @@
 
   A run of an expression is the list of heap steps it takes, each a pair (before, after). Between
   two of its steps other tasks may change the heap. `par` interleaves the steps of two tasks in any
-  order. A run may stop anywhere, so programs that never finish are covered too.
+  order. A run may stop anywhere, so programs that never finish are covered too. `iso` runs a part
+  that may trap at any moment. All that it made is gone then, and whoever called it goes on.
   The rest of the model is that of Roots.lean. New objects carry the name of the task that made them.
 -/
 namespace Joined
@@ -38,6 +39,7 @@ inductive Expr where
   | rep    (a : Expr)                      -- a loop: `a`, any number of times
   | par    (a b : Expr)                    -- a nursery: both run, interleaved; ends when both have
   | many   (a : Expr)                      -- a loop that spawns `a` any number of times
+  | iso    (a : Expr)                      -- an isolate: `a` ends, or traps at any moment, and all it made is dropped
 
 structure Sig where
   modes : List Bool
@@ -62,6 +64,10 @@ def claim (h : Heap) (E : Env) (xs : Args) : Heap :=
   { h with dead := fun s => h.dead s ∨ ((∃ a ∈ xs, a.2 = true ∧ kills (E a.1) s) ∧ s.stamp < h.next) }
 def tk (h : Heap) : Heap := { h with next := h.next + 1 }
 def drop (h : Heap) (o : Obj) : Heap := { h with dead := fun s => h.dead s ∨ s.obj = o }
+
+/-- Everything that task `t` made since the serial number `m`, and that its own tasks did. -/
+def sweep (h : Heap) (t : List Bool) (m : Nat) : Heap :=
+  { h with dead := fun s => h.dead s ∨ (t <+: s.obj.2 ∧ m ≤ s.obj.1 ∧ s.obj.1 < h.next) }
 
 /-! ## Running -/
 
@@ -123,6 +129,12 @@ inductive Run (body : Nat → Expr) : List Bool → Nat → Env → Expr → Tra
   | many0 {t n E a} : Run body t n E (.many a) [] (.val [])
   | manyS {t n E a r o} : Run body t n E (.par a (.many a)) r o → Run body t n E (.many a) r o
 
+  /- `o` is `stop` where `a` trapped, with whatever its tasks had done by then. The caller goes on. -/
+  | iso {t n E a h r o h'} : Run body t n E a r o → o ≠ .fault →
+      Run body t n E (.iso a) ((h, h) :: (r ++ [(h', sweep h' t h.next)])) (.val [])
+  | isoX {t n E a h r o} : Run body t n E a r o →
+      Run body t n E (.iso a) ((h, h) :: r) (match o with | .val _ => .stop | o => o)
+
 /-! ## The rules: those of Roots.lean, with a rule each for loops and nurseries -/
 
 def lvl (m : Bool) : Nat := if m then 2 else 1
@@ -164,6 +176,9 @@ inductive Ok (S : Nat → Sig) : Nat → Ctx → Expr → Args → Prop where
       (∀ x, 2 ≤ Ga x → Gb x = 0) → (∀ x, 2 ≤ Gb x → Ga x = 0) →
       Ok S n Ga a Ra → Ok S n Gb b Rb → Ok S n G (.par a b) []
   | many {n G Ga a Ra} : (∀ x, Ga x ≤ G x) → (∀ x, Ga x ≤ 1) → Ok S n Ga a Ra → Ok S n G (.many a) []
+
+  /- It only reads what it is lent, and gives back no reference. -/
+  | iso {n G a Ra} : Ok S n (fun x => min (G x) 1) a Ra → Ok S n G (.iso a) []
 
 def start (ms : List Bool) : Ctx := fun i => match ms[i]? with | some m => lvl m | none => 0
 
@@ -567,6 +582,23 @@ theorem Sat.halt {K W Q Q' h r v} (a : Sat K W Q h r (.val v)) : Sat K W Q' h r 
   | nil => trivial
   | cons p r ih => exact fun g => ⟨(a g).1, ih (a g).2⟩
 
+/-- What an isolate may kill: only what it made. -/
+def Made (t : List Bool) (N : Nat) (s : Ref) : Prop := t <+: s.obj.2 ∧ N ≤ s.obj.1
+
+/-- Whether it ended or trapped, its steps and the sweep after them kill nothing that was there before. -/
+theorem Sat.sweep {K Q G E R t n h h' r o} (a : Sat K (Made t n) Q h r o) (_ : o ≠ .fault) :
+    Sat K (Made t n) (Post G E R) h (r ++ [(h', Joined.sweep h' t n)]) (.val []) := by
+  induction r generalizing h with
+  | nil =>
+    refine fun _ => ⟨⟨Nat.le_refl _, fun w s d => ?_, fun s v => ?_⟩, fun _ _ => Post.nil⟩
+    · rcases d with d | d
+      · exact ⟨(w s d).1, (w s d).2.imp id (fun q s' hs => .inl (q s' hs))⟩
+      · exact ⟨d.2.2, .inr (fun s' hs => .inr (by rw [hs]; exact d))⟩
+    · by_cases c : t <+: s.obj.2 ∧ n ≤ s.obj.1
+      · exact .inr c
+      · exact .inl ⟨fun d => d.elim v.1 (fun d => c ⟨d.1, d.2.1⟩), v.2⟩
+  | cons p r ih => exact fun g => ⟨(a g).1, ih (a g).2⟩
+
 /-- Entering the block of a new owned variable. -/
 theorem own_enter {t N n G E h} (s : St N G E h) (B : ∀ x, n ≤ x → G x = 0) :
     St (h.next + 1) (upd G n 2) (upd E n [(⟨(h.next, t), [], h.next⟩, true)]) (tk h) ∧
@@ -621,6 +653,24 @@ theorem own_enter {t N n G E h} (s : St N G E h) (B : ∀ x, n ≤ x → G x = 0
 
 theorem one {G : Ctx} {x m} (hx : lvl m ≤ G x) : ∀ a ∈ [(x, m)], lvl a.2 ≤ G a.1 := by
   intro a ha; simp at ha; subst ha; exact hx
+
+/-- What runs in an isolate kills only what it made, however far it comes. -/
+theorem iso_enter {t N n G E h R r o} {K : Ref → Prop} (s : St N G E h) (B : ∀ x, n ≤ x → G x = 0)
+    (safe : ∀ s, Held t N G E s → ¬ K s)
+    (ih : St h.next (fun x => min (G x) 1) E h → (∀ x, n ≤ x → min (G x) 1 = 0) →
+      (∀ s, Held t h.next (fun x => min (G x) 1) E s → ¬ K s) →
+      Sat K (May t h.next (fun x => min (G x) 1) E) (Post (fun x => min (G x) 1) E R) h r o) :
+    Sat K (Made t h.next) (Post (fun x => min (G x) 1) E R) h r o ∧ N ≤ h.next := by
+  have le : ∀ x k, k ≤ min (G x) 1 → k ≤ G x := fun x k h => Nat.le_trans h (Nat.min_le_left _ _)
+  refine ⟨(ih ⟨⟨fun x hx => s.inv.live x (le x _ hx), fun x y c hx hy => s.inv.sep x y c (le x _ hx) (le y _ hy),
+      fun x hx => s.inv.wf x (le x _ hx)⟩, s.hw, Nat.le_refl _, fun x hx e he => (s.inv.live x (le x _ hx) e he).2.1⟩
+      (fun x hx => by rw [B x hx]; rfl) ?_).weak ?_ fun _ _ q => q, s.nx⟩
+  · rintro s' (⟨x, hx, k⟩ | ⟨p, l⟩)
+    · exact safe s' (.inl ⟨x, le x _ hx, k⟩)
+    · exact safe s' (.inr ⟨p, Nat.le_trans s.nx l⟩)
+  · rintro s' (⟨x, hx, _⟩ | k)
+    · exact absurd (Nat.le_trans hx (Nat.min_le_right (G x) 1)) (by decide)
+    · exact k
 
 theorem sound (S : Nat → Sig) (body : Nat → Expr) (H : ∀ f, FnOk S body f) {t n E e tr o}
     (r : Run body t n E e tr o) : ∀ {G R N h} {K : Ref → Prop}, Ok S n G e R → St N G E h →
@@ -983,6 +1033,25 @@ theorem sound (S : Nat → Sig) (body : Nat → Expr) (H : ∀ f, FnOk S body f)
     | many hg h1 oa =>
       exact ih (.par hg hg (fun x h => by have := h1 x; omega) (fun x h => by have := h1 x; omega)
         oa (.many (fun _ => Nat.le_refl _) h1 oa)) s B safe
+  | iso _ f ih =>
+    intro G R N h K O s B safe
+    cases O with
+    | iso oa =>
+    intro g0
+    obtain ⟨a, nx⟩ := iso_enter (s.gap safe g0) B safe (ih oa)
+    exact ⟨.refl, (a.sweep f).weak (fun _ k => .inr ⟨k.1, Nat.le_trans nx k.2⟩) fun _ _ q => q⟩
+  | @isoX t n E a h0 r1 o _ ih =>
+    intro G R N h K O s B safe
+    cases O with
+    | iso oa =>
+    intro g0
+    obtain ⟨a, nx⟩ := iso_enter (s.gap safe g0) B safe (ih oa)
+    refine ⟨.refl, ?_⟩
+    have a' := a.weak (W' := May t N G E) (fun _ k => .inr ⟨k.1, Nat.le_trans nx k.2⟩) (fun _ _ q => q)
+    cases o with
+    | stop => exact a'.cut (by simp)
+    | fault => exact a'.cut (by simp)
+    | val v => exact a'.halt
 
 /-! ## Whole programs -/
 
@@ -1070,8 +1139,29 @@ theorem race_faults {body} : ∃ tr, Run body [] 0 (fun _ => []) race tr .fault 
   exact Run.ownX (o := .fault) (.par (Run.write g2) (.letE (Run.refs (g false)) (.readF b3))
     (.right (.left (.right .nil))) .faultR)
 
+/-- An isolate that makes something, starts tasks, and may trap in the middle. The caller goes on with its own variable. -/
+def survivor : Expr := .own (.seq (.iso (.own (.par (.write 1) (.read 0)))) (.write 0))
+
+theorem survivor_accepted {S} : Ok S 0 (fun _ => 0) survivor [] := by
+  refine .own (.seq (.iso (.own (.par (Ga := upd (fun _ => 0) 1 2) (Gb := upd (fun _ => 0) 0 1)
+    ?_ ?_ ?_ ?_ (.write ?_) (.read ?_)) ?_)) (.write ?_)) ?_
+  · intro x; rcases x with _ | _ | x <;> simp [upd]
+  · intro x; rcases x with _ | _ | x <;> simp [upd]
+  · intro x; rcases x with _ | _ | x <;> simp [upd]
+  · intro x; rcases x with _ | _ | x <;> simp [upd]
+  all_goals simp [upd]
+
+/-- One that writes to what it was lent is refused. -/
+theorem writer_rejected {S R} : ¬ Ok S 0 (fun _ => 0) (.own (.iso (.write 0))) R := by
+  intro o; cases o with
+  | own o _ => cases o with
+    | iso o => cases o with
+      | write h => exact absurd (Nat.le_trans h (Nat.min_le_right _ 1)) (by decide)
+
 end Joined
 
 #print axioms Joined.f_accepted
 #print axioms Joined.race_faults
 #print axioms Joined.program_safe
+#print axioms Joined.survivor_accepted
+#print axioms Joined.writer_rejected
