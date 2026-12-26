@@ -21,6 +21,18 @@ static void (*_Atomic wave_on_trap)(const wave_trapped *);
 /// Those on other threads wait for the end. The hook knows the record by the name in the header, which the sanitizer takes
 /// for another type.
 __attribute__((no_sanitize("function"))) COLD static void wave_trap(wave_at at, const char *message, ...) {
+#ifdef WAVE_ISOLATES
+  if (wave_in) {
+    char text[1 << 12];
+    va_list parts;
+    va_start(parts, message);
+    vsnprintf(text, sizeof text, message, parts);
+    va_end(parts);
+    if (at) dprintf(2, "%s:%u:%u: trap: %s\n", WAVE_PATH(at), WAVE_LINE(at), WAVE_COL(at), text);
+    else dprintf(2, "%s: trap: %s\n", wave_file, text);
+    wave_isolate_ends();
+  }
+#endif
   static char *_Atomic whose;
   char *nobody = NULL;
   if (!atomic_compare_exchange_strong(&whose, &nobody, &wave_me)) {

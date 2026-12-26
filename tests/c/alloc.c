@@ -221,7 +221,49 @@ static void full(void) {
 static void too_much(void) { wave_alloc(INT64_MAX, 16); }
 static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1)); }
 
+#ifdef WAVE_ISOLATES
+#include "isolate.h"
+/// Works with blocks of all sizes until its isolate is full, or stops by itself with half of them in use. The isolates inside
+/// of it do the same.
+static void work(uint32_t *seed, int rounds, int deep) {
+  wave_work own;
+  wave_isolate_in(&own, 1 + draw(seed) % 2000000);
+  if (!_setjmp(own.own.back)) {
+    block held[HELD] = {{0}};
+    for (int n = 0; n < rounds; n++) {
+      block *b = &held[draw(seed) % HELD];
+      if (draw(seed) % 3 && b->p) *b = block_resize(*b, seed);
+      else block_end(*b), *b = draw(seed) % 3 ? block_new(seed) : (block){0};
+      CHECK(own.own.used <= own.own.most);
+      if (deep && draw(seed) % 500 == 0) work(seed, rounds / 4, deep - 1);
+    }
+    if (draw(seed) % 2) wave_trap(0, "enough");
+    for (int i = 0; i < HELD; i++) if (held[i].p) block_look(held[i], held[i].bytes);
+  }
+  wave_isolate_out(&own);
+  wave_isolate_over(&own);
+}
+static void *works(void *of) {
+  uint32_t seed = (uint32_t)(uintptr_t)of;
+  block mine = block_new(&seed);
+  for (int i = 0; i < 100; i++) work(&seed, 3000, 2);
+  CHECK(!wave_in && !wave_opened);
+  return block_end(mine), NULL;
+}
+static void isolates(void) {
+  CHECK(freopen("/dev/null", "w", stderr));
+  pthread_t all[THREADS];
+  for (int i = 0; i < THREADS; i++) all[i] = start(works, (void *)(uintptr_t)(i + 1));
+  for (int i = 0; i < THREADS; i++) pthread_join(all[i], NULL);
+  wave_free(wave_alloc(1, 32), 1, 32);
+  nothing_is_out();
+}
+#endif
+
 static const struct { const char *name; void (*run)(void); } rows[] = {
+#ifdef WAVE_ISOLATES
+  {"isolates", isolates},
+#endif
   {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"gaps", gaps}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
 };
 int main(int count, char **args) {

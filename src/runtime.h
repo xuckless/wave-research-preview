@@ -118,6 +118,13 @@ static void wave_last_words(void) {
 #define COUNT_DOWN(n) (--*(n))
 #endif
 
+#ifdef WAVE_ISOLATES
+#include <setjmp.h>
+/// The one that this thread works in. A trap in there ends that work alone. See alloc.h and isolate.h.
+typedef struct wave_isolate wave_isolate;
+static WAVE_OWN wave_isolate *wave_in;
+COLD static void wave_isolate_ends(void);
+#endif
 #ifdef WAVE_LIBRARY
 #include "library.h"
 #else
@@ -127,7 +134,15 @@ static void wave_children_end(void);
 
 #endif
 COLD static void wave_trap(wave_at at, const char *message, ...) {
+#ifdef WAVE_ISOLATES
+#ifdef WAVE_TESTS
+  if (wave_in) wave_isolate_ends();
+#endif
+  if (!wave_in) wave_last_words();
+  flockfile(stderr);
+#else
   wave_last_words();
+#endif
   fflush(stdout);
   if (at) fprintf(stderr, "%s:%u:%u: trap: ", WAVE_PATH(at), WAVE_LINE(at), WAVE_COL(at));
   else fprintf(stderr, "%s: trap: ", wave_file);
@@ -136,6 +151,10 @@ COLD static void wave_trap(wave_at at, const char *message, ...) {
   vfprintf(stderr, message, parts);
   va_end(parts);
   fputc('\n', stderr);
+#ifdef WAVE_ISOLATES
+  funlockfile(stderr);
+  if (wave_in) wave_isolate_ends();
+#endif
 #ifdef WAVE_PROC
   wave_children_end();
 #endif
@@ -184,15 +203,18 @@ COLD static void trap_stale(wave_at at) { wave_trap(at, "this handle is stale: i
 
 // ---- memory
 
+#ifndef WAVE_ISOLATES
+#define wave_no_memory() wave_trap(0, "out of memory")
+#endif
 #include "alloc.h"
 
 static void *wave_check(void *p) {
-  if (UNLIKELY(!p)) wave_trap(0, "out of memory");
+  if (UNLIKELY(!p)) wave_no_memory();
   return p;
 }
 static size_t wave_bytes(int64_t count, size_t size) {
   size_t bytes;
-  if (UNLIKELY(__builtin_mul_overflow(count, size, &bytes))) wave_trap(0, "out of memory");
+  if (UNLIKELY(__builtin_mul_overflow(count, size, &bytes))) wave_no_memory();
   return bytes;
 }
 __attribute__((noinline)) static void *wave_alloc_any(size_t bytes) { return wave_check(wave_get(bytes)); }
@@ -234,7 +256,7 @@ static void wave_nothing(void *p) { (void)p; }
 /// wait here, so that a long chain is freed by a loop.
 enum { NEAR = 16 };
 typedef struct { void *p; void (*drop)(void *); size_t size; } wave_dropped;
-static WAVE_OWN struct { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
+static WAVE_OWN struct wave_drops { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
 
 __attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *), size_t size) {
   if (wave_drops.len == wave_drops.cap) {
@@ -1338,6 +1360,10 @@ static bool term_read_line(string *out) {
   char *part = 0;
   size_t room = 0;
   string line = string_empty;
+#ifdef WAVE_ISOLATES
+  // `line` may not have room for it.
+  if (wave_in) wave_in->foreign = &part;
+#endif
   // A signal may end it in the middle of a line, and that is not the end of the input.
   for (bool more = true; more;) {
     ssize_t n = getline(&part, &room, stdin);
@@ -1346,6 +1372,9 @@ static bool term_read_line(string *out) {
     if (n > 0) string_add(&line, part, n);
   }
   free(part);
+#ifdef WAVE_ISOLATES
+  if (wave_in) wave_in->foreign = NULL;
+#endif
   bool ok = line.len && wave_is_utf8(line.data, line.len);
   while (ok && line.len && (line.data[line.len - 1] == '\n' || line.data[line.len - 1] == '\r')) line.len--;
   if (ok) *out = line;

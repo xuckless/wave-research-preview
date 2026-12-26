@@ -832,7 +832,7 @@ fn what_nobody_sees_is_refused_by_number() {
 
 /// Every error code that the source can report.
 fn codes() -> Vec<String> {
-    let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
+    let files = ["src", "src/check", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
     let source: String = files.map(|f| f.unwrap().path()).filter(|p| p.is_file()).map(|p| std::fs::read_to_string(p).unwrap()).collect();
     let numbers = source.split("\"E").skip(1).filter_map(|s| s.split('"').next()).filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
     let mut codes: Vec<String> = numbers.map(|n| format!("E{n}")).collect();
@@ -966,6 +966,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
     ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
+    ("tests/run/isolates", &[], "trapped\nat 1, 1000\nat 2, 500\n5 8\n[3, 3, 3, 0, 0, 3, 3, 3]\n", 0),
     ("tests/run/routes", &[], "ok(/all: /all /none)\nerr(refused)\nno route\nok(home)\n", 0),
     ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
     ("tests/run/errdefer_again", &[], "once 0\n  errdefer: old\n  failed\nonce 1\n  given away: old\n  failed\nonce 2\n  given away: old\n  errdefer: new\n  failed\nonce 3\n  given away: old\n  end: new\n  failed\nonce 4\n  given away: old\n  end: new\nrounds\n  round 0: old\n  round 1: after 0\n  errdefer: after 1\n  failed\ntwo\n  second: old\n  failed\n", 0),
@@ -1545,6 +1546,87 @@ fn text_is_made_only_where_it_must_be() {
     report(wrong.map(String::from).collect());
 }
 
+/// `text` with `whole` in the place of `main`, and a `main` that runs that in an isolate until it comes to its end. With
+/// `once` it runs one time.
+fn isolated(text: &str, whole: &str, once: bool) -> String {
+    let imports: String = ["isolate", "term"].iter().filter(|m| !text.contains(&format!("import {m}\n"))).map(|m| format!("import {m}\n")).collect();
+    let text = text.replace("pub fn main(", "fn main(").replace("\nfn main(", "\nfn first_main(");
+    let after = if once { "term.print(\"{e}\")\n            return" } else { "continue" };
+    format!("{imports}{text}
+fn main(args: vec[string]) needs {{ alloc, io.term }} {{
+    while true {{
+        _ = isolate.run(mb(512), {whole}) catch e {{
+            {after}
+        }}
+        term.print(\"the end\")
+        return
+    }}
+}}
+")
+}
+
+/// Examples whose tests are cut off.
+const CUT: &[&str] = &["calc", "graph", "hashmap", "jq", "tally", "usage"];
+
+/// With WAVE_CUT an isolate traps a bit further on each time it is started. So these examples do what their tests ask for,
+/// and stop almost everywhere on the way. All they had must be given back, and the last time they must be right.
+#[test]
+fn work_can_be_cut_off_anywhere() {
+    all_of(CUT, |name| {
+        let from = wave(&format!("examples/{name}"));
+        let source = std::fs::read_to_string(&from).unwrap();
+        let (mut text, mut whole) = (String::new(), String::from("fn all_tests() needs { alloc } {\n"));
+        for (i, part) in source.split("\ntest \"").enumerate() {
+            let Some((body, rest)) = part.split_once("\n}\n").filter(|_| i > 0) else {
+                text += part;
+                continue;
+            };
+            // What waits is not for an isolate.
+            if !body.contains("await") {
+                text += &format!("\nfn test_{i}() needs {{ alloc }} {}\n}}\n", &body[body.find("\" {").unwrap() + 2..]);
+                whole += &format!("    test_{i}()\n");
+            }
+            text += rest;
+        }
+        assert!(whole.contains("test_"), "{name} has no test for this");
+        let path = copy(&from, "cut");
+        std::fs::write(&path, isolated(&format!("{text}\n{whole}}}\n"), "all_tests", false)).unwrap();
+        let ends = |mut command: Command| {
+            let out = command.env("WAVE_CUT", "1").output().unwrap();
+            let (printed, told) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let cuts = told.lines().filter(|l| !l.starts_with("    in `")).collect::<Vec<_>>();
+            let right = out.status.success() && printed == "the end\n" && !cuts.is_empty() && cuts.iter().all(|l| l.ends_with("trap: cut off"));
+            (!right).then(|| format!("{name}: {:?} {printed} {told}", out.status))
+        };
+        let mut run = Command::new(env!("CARGO_BIN_EXE_wave"));
+        run.arg("run").arg(&path);
+        build(&path, "cut", &[]).map_or_else(Some, |program| ends(Command::new(program))).or_else(|| ends(run))
+    });
+}
+
+/// Every way to stop a program ends an isolate, and the program goes on.
+#[test]
+fn an_isolate_ends_like_a_program() {
+    let from = wave("tests/run/traps");
+    let source = std::fs::read_to_string(&from).unwrap();
+    let path = copy(&from, "isolated");
+    std::fs::write(&path, isolated(&source, "first_main, args", true)).unwrap();
+    let program = build(&path, "isolated", &[]).unwrap();
+    all_of(&stops(&source), |name| {
+        let said = |command: &mut Command| {
+            let out = command.arg(name).output().unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).lines().next().map(String::from))
+        };
+        let (run, built) = (said(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), said(&mut Command::new(&program)));
+        (run != built || run.0 != Some(0) || !run.1.ends_with("trapped\n")).then(|| format!("{name}: {run:?} and {built:?}"))
+    });
+}
+
+/// The names that `main` of a program in `tests/run` looks for.
+fn stops(source: &str) -> Vec<&str> {
+    source.split("name == \"").skip(1).map(|s| s.split('"').next().unwrap()).collect()
+}
+
 /// These stop in every way there is, also where several threads run them. Interpreted and compiled, each says the same.
 #[test]
 fn compiled_programs_trap_like_interpreted_ones() {
@@ -1554,9 +1636,8 @@ fn compiled_programs_trap_like_interpreted_ones() {
 fn traps_alike(program: &str) {
     let path = wave(program);
     let src = std::fs::read_to_string(&path).unwrap();
-    let names: Vec<&str> = src.split("name == \"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
     let program = build(&path, "stops", &[]).unwrap();
-    all_of(&names, |name| {
+    all_of(&stops(&src), |name| {
         let said = |command: &mut Command| {
             let out = command.arg(name).output().unwrap();
             (out.status.code(), out.stdout, String::from_utf8_lossy(&out.stderr).lines().next().map(String::from))

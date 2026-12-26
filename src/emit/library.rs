@@ -50,6 +50,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// `$tag0` the variant that the first argument is, `$mark(…)` says whether the `option` in the result is `some`
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
 /// `$sort` a function that sorts, by order or by the function given
+/// `$isolated` a function that runs the one given in an isolate
 type Row = (&'static str, &'static str, On, &'static str);
 
 const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
@@ -67,6 +68,7 @@ const ROWS: &[Row] = &[
     ("core", "ms", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1000000), &$r))) wave_trap($at, \"ms(%lld) in nanoseconds does not fit in `i64`\", (long long)$0);"),
     ("core", "sec", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1000000000), &$r))) wave_trap($at, \"sec(%lld) in nanoseconds does not fit in `i64`\", (long long)$0);"),
     ("core", "dbg", Any, "string $t = string_empty; $show(&$t, $p0); wave_dbg($t, $at); string_drop(&$t); (void)$r;"),
+    ("core", "mb", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1048576), &$r))) wave_trap($at, \"mb(%lld) in bytes does not fit in `i64`\", (long long)$0);"),
     ("core", "replace", Any, "$r = *$0; *$0 = $1;"),
     ("option", "is_some", Any, "$tag0 == 1"),
     ("option", "unwrap_or", Any, "if ($tag0) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
@@ -163,6 +165,7 @@ const ROWS: &[Row] = &[
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
+    ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($1, $0, $depth);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
     // One step each, as C has it. The one order of all of them is `__ATOMIC_SEQ_CST`.
@@ -463,12 +466,56 @@ impl Emit<'_> {
                     _ => args[1].clone(),
                 },
                 "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
+                "isolated" => self.isolated(sig),
                 _ => unreachable!("`${word}` means nothing in a row"),
             };
             out.push_str(&new);
             out.push_str(rest);
         }
         out
+    }
+
+    /// A function that runs the second parameter of `sig` in an isolate, and copies what comes out of it.
+    fn isolated(&mut self, sig: &Signature) -> String {
+        let work = sig.params[1].1.clone();
+        let key = format!("isolated {work:?}");
+        if let Some(name) = self.instances.get(&key) {
+            return name.clone();
+        }
+        let name = known("isolated", &key);
+        self.instances.insert(key, name.clone());
+        let Ty::Fn(f) = &work else { unreachable!("it was made from a call") };
+        let from = Signature::of_type(f);
+        let (given, wanted) = (self.out_type(&from), self.out_type(sig));
+        let (given, wanted, takes) = (self.c(&given), self.c(&wanted), self.c(&work));
+        let (_, code) = self.nested(|cx| {
+            let before = std::mem::take(&mut cx.state);
+            let call = format!("work.call(work.env, {})", cx.passed("depth"));
+            cx.line(if gives_nothing(&from) { format!("{call};") } else { format!("{given} r = {call};") });
+            cx.line("wave_isolate_out(&own);".into());
+            let place = if from.err == Ty::Never { "&r" } else { "&r.ok" };
+            let copy = if gives_nothing(&from) || from.ret == Ty::Never { String::new() } else { format!("out.ok = {};", cx.copy_of(&from.ret, place)) };
+            if from.err == Ty::Never {
+                cx.line(copy);
+            } else {
+                cx.line(format!("if (!r.failed) {{ {copy} }} else {{"));
+                let c = cx.c(&from.err);
+                let error = cx.copy_of(&from.err, "&r.err");
+                cx.line(format!("{c} e = {error};"));
+                let error = cx.widened("e", &from.err, &sig.err);
+                cx.line(format!("out.err = {error}, out.failed = true;\n}}"));
+            }
+            cx.line("} else {\nwave_isolate_out(&own);".into());
+            let ended = Ty::named("isolate.ended");
+            let c = cx.c(&ended);
+            cx.line(format!("{c} e = {{.tag = own.own.full}};"));
+            let error = cx.widened("e", &ended, &sig.err);
+            cx.line(format!("out.err = {error}, out.failed = true;"));
+            cx.state = before;
+        });
+        let text = format!("__attribute__((noinline)) static {wanted} {name}({takes} work, int64_t most, {}) {{\n{wanted} out = {{0}};\nwave_work own;\nwave_isolate_in(&own, most);\nif (!_setjmp(own.own.back)) {{\n{code}}}\nwave_isolate_over(&own);\nreturn out;\n}}\n", self.context());
+        self.item(Part::Methods, &name, text);
+        name
     }
 
     /// A function that sorts a list of `ty`, by its own order or by a function of type `by`.
