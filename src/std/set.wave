@@ -1,0 +1,65 @@
+// Which things are there, each once. It goes through them in the order in which they came, as a `map` does.
+//
+// What two of them have in common, or have together, is a loop: `for x in b { _ = add(mut a, copy x) }`.
+// Whole numbers that begin near 0 are smaller and faster in a `bitset`, and a list in order needs only `lists.dedup`.
+
+pub type set[t] = struct { items: map[t, bool] }
+
+pub fn new[t: hash + eq]() -> set[t] needs { alloc } {
+    set(items: map.new())
+}
+
+pub fn from_vec[t: hash + eq](v: move vec[t]) -> set[t] needs { alloc } {
+    var s = new[t]()
+    drain(move v, fn[mut s](x: move t) { _ = add(mut s, move x) })
+    s
+}
+
+pub fn len[t: hash + eq](s: set[t]) -> i64 needs {} {
+    map.len(s.items)
+}
+
+// A set of `string` is asked with a `str`.
+pub fn contains[t: hash + eq](s: set[t], x: map.view[t]) -> bool needs {} {
+    map.contains(s.items, x)
+}
+
+// Whether it is new. So `if add(mut seen, id) { … }` does something once for each.
+pub fn add[t: hash + eq](s: mut set[t], x: move t) -> bool needs { alloc }
+    audit ensures contains(s, old(x))
+{
+    let before = map.len(s.items)
+    insert(mut s.items, move x, true)
+    map.len(s.items) > before
+}
+
+// Whether it was there.
+pub fn remove[t: hash + eq](s: mut set[t], x: map.view[t]) -> bool needs {}
+    audit ensures len(s) == old(len(s)) - (if result { 1 } else { 0 })
+{
+    is_some(map.remove(mut s.items, x))
+}
+
+// Whether all of `a` are in `b`. Two are the same set when that is so and they have the same `len`.
+pub fn is_within[t: hash + eq](a: set[t], b: set[t]) -> bool needs {} {
+    for x, _ in a.items { if not map.contains(b.items, x) { return false } }
+    true
+}
+
+pub iter fn each[t: hash + eq](s: set[t]) -> t from s needs {} {
+    for x, _ in s.items { yield x }
+}
+
+test "a word counts once, however often it comes and in whatever order" {
+    var seen = new[string]()
+    var firsts = ""
+    for w in words("the cat and the dog and the bird") { if add(mut seen, copy w) { append(mut firsts, w) } }
+    assert firsts == "thecatanddogbird" and len(seen) == 5
+    let other = from_vec(["bird", "dog", "and", "cat", "the", "cat"])
+    assert is_within(seen, other) and is_within(other, seen) and len(other) == len(seen)
+    assert remove(mut seen, "cat") and not remove(mut seen, "cat")
+    assert is_within(seen, other) and not is_within(other, seen)
+    var left = ""
+    for w in each(seen) { append(mut left, w) }
+    assert left == "theanddogbird"
+}

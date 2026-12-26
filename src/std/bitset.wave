@@ -1,0 +1,157 @@
+// Which whole numbers from 0 on are there, one bit for each up to the largest. That suits numbers that begin near 0, such
+// as places in a list: a million of them take 125 KB, and far more in a `set`. It goes through them in order.
+import bits
+
+// The last word is never 0, so two that hold the same are equal.
+pub type bitset = struct { words: vec[u64] } derives eq, hash
+
+pub fn new() -> bitset needs { alloc } {
+    bitset(words: vec.new())
+}
+
+// All that are less than `n`.
+pub fn below(n: i64) -> bitset needs { alloc }
+    requires n >= 0
+    audit ensures len(result) == n
+{
+    var s = new()
+    for _ in 0..n / 64 { push(mut s.words, 0xffff_ffff_ffff_ffff) }
+    if n % 64 > 0 { push(mut s.words, bit(n) - 1) }
+    s
+}
+
+// How many there are. This counts them.
+pub fn len(s: bitset) -> i64 needs {} {
+    var n = 0
+    // No list is long enough for this sum to overflow, and without that check several words are counted at once.
+    for w in s.words { n = n +% bits.ones(w) }
+    n
+}
+
+pub fn contains(s: bitset, x: i64) -> bool needs {}
+    requires x >= 0
+{
+    let at = x >> 6
+    at < slice.len(s.words) and (s.words[at] >> (x & 63)) & 1 == 1
+}
+
+// Makes room up to `x`.
+pub fn add(s: mut bitset, x: i64) needs { alloc }
+    requires x >= 0
+    audit ensures contains(s, x)
+{
+    let at = x >> 6
+    while slice.len(s.words) <= at { push(mut s.words, 0) }
+    s.words[at] = s.words[at] | bit(x)
+}
+
+pub fn remove(s: mut bitset, x: i64) needs {}
+    requires x >= 0
+    audit ensures not contains(s, x)
+{
+    let at = x >> 6
+    if at < slice.len(s.words) {
+        s.words[at] = s.words[at] & ~bit(x)
+        shorten(mut s)
+    }
+}
+
+// What is in either of them.
+pub fn add_all(s: mut bitset, more: bitset) needs { alloc }
+    audit ensures is_within(more, s)
+{
+    while slice.len(s.words) < slice.len(more.words) { push(mut s.words, 0) }
+    for i in 0..slice.len(more.words) { s.words[i] = s.words[i] | more.words[i] }
+}
+
+// What is in both of them.
+pub fn keep_common(s: mut bitset, other: bitset) needs {}
+    audit ensures is_within(s, other)
+{
+    while slice.len(s.words) > slice.len(other.words) { _ = pop(mut s.words) }
+    for i in 0..slice.len(s.words) { s.words[i] = s.words[i] & other.words[i] }
+    shorten(mut s)
+}
+
+// What is in `s` and not in the other.
+pub fn remove_all(s: mut bitset, other: bitset) needs {}
+    audit ensures len(s) <= old(len(s))
+{
+    for i in 0..min(slice.len(s.words), slice.len(other.words)) { s.words[i] = s.words[i] & ~other.words[i] }
+    shorten(mut s)
+}
+
+// Whether all of `a` are in `b`.
+pub fn is_within(a: bitset, b: bitset) -> bool needs {} {
+    if slice.len(a.words) > slice.len(b.words) { return false }
+    for i in 0..slice.len(a.words) { if a.words[i] & ~b.words[i] != 0 { return false } }
+    true
+}
+
+// The least that is `x` or more. So `next(s, 0)` is the first, and `next(s, x + 1)` the one after `x`.
+pub fn next(s: bitset, x: i64) -> option[i64] needs {}
+    requires x >= 0
+{
+    var at = x >> 6
+    if at >= slice.len(s.words) { return none }
+    var left = (s.words[at] >> (x & 63)) << (x & 63)
+    while left == 0 {
+        at += 1
+        if at == slice.len(s.words) { return none }
+        left = s.words[at]
+    }
+    some(at * 64 + bits.trailing_zeros(left))
+}
+
+pub iter fn each(s: bitset) -> i64 needs {} {
+    for at in 0..slice.len(s.words) {
+        var left = s.words[at]
+        while left != 0 {
+            yield at * 64 + bits.trailing_zeros(left)
+            left = left & (left -% 1)
+        }
+    }
+}
+
+// The one that stands for `x` in its word.
+fn bit(x: i64) -> u64 needs {} {
+    let one: u64 = 1
+    one << (x & 63)
+}
+
+fn shorten(s: mut bitset) needs {} {
+    while slice.len(s.words) > 0 and s.words[slice.len(s.words) - 1] == 0 { _ = pop(mut s.words) }
+}
+
+test "the primes below 200, and what is left without them" {
+    var primes = below(200)
+    remove(mut primes, 0)
+    remove(mut primes, 1)
+    for p in 2..15 { if contains(primes, p) { for k in p..200 / p + 1 { if k * p < 200 { remove(mut primes, k * p) } } } }
+    var listed: vec[i64] = []
+    for p in each(primes) { push(mut listed, p) }
+    assert len(primes) == 46 and listed[45] == 199 and listed[0..5] == [2, 3, 5, 7, 11]
+    assert next(primes, 0) == some(2) and next(primes, 114) == some(127) and next(primes, 199) == some(199)
+    assert next(primes, 200) == none and next(primes, 5000) == none
+
+    var rest = below(200)
+    remove_all(mut rest, primes)
+    assert len(rest) == 154 and not is_within(primes, rest)
+    var both = copy rest
+    keep_common(mut both, primes)
+    assert both == new()
+    add_all(mut both, primes)
+    assert both == primes
+    add_all(mut both, rest)
+    assert both == below(200)
+}
+
+test "what was far out and is gone leaves nothing behind" {
+    var s = new()
+    for x in [0, 63, 64, 1000] { add(mut s, x) }
+    remove(mut s, 1000)
+    remove(mut s, 5000)
+    var same = new()
+    for x in [64, 63, 0] { add(mut same, x) }
+    assert s == same and not contains(s, 1000)
+}

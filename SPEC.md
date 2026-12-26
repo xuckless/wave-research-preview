@@ -1302,8 +1302,8 @@ fn main() needs { alloc, io.term } {
 
 | Profile | Standard library |
 |---|---|
-| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists` |
+| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `set`, `bitset` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1839,7 +1839,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `bits`, `bytes`, `utf8`, `text`, `numbers` and `whole` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set` and `bitset` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1875,6 +1875,8 @@ pub fn main() needs { alloc, io.term } {
 | `text` | `before` and `after` a mark, `before_last`, `after_last`, `find_last`, `count_of`, `without_start`, `without_end`, `trim_start` and `trim_end` for a set of characters, `same_letters` compares without the size of `a` to `z`, `pad_start`, `pad_end`, `quoted` as in a program and `unquoted` | Grows with the length. `find_last` grows with the length of both texts multiplied, at worst |
 | `numbers` | `parse_in` and `in_base` for bases from 2 to 36, `fixed` for so many digits behind the point | `fixed` is exact, so it grows with the size of the exponent |
 | `whole` | `gcd`, `checked_power`, and `root` for the whole part of a square root, which `math.sqrt` alone gets wrong for large numbers | Grows with the number of digits; `root` is one square root and two divisions |
+| `set` | Things of any type that has `hash` and `eq`, each once, in the order in which they came: `new`, `from_vec`, `add` and `remove`, which say whether they changed it, `contains`, `is_within`, `each`, `len` | That of a `map` |
+| `bitset` | Whole numbers from 0 on, one bit for each up to the largest: `new`, `below`, `add`, `remove`, `contains`, `next`, `add_all`, `keep_common`, `remove_all`, `is_within`, `each`, in order, and `len`, which counts. Two that hold the same are equal | One number: the same for every size. The others go through 64 numbers in a step |
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -1887,7 +1889,7 @@ pub fn main() needs { alloc, io.term } {
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }`, `numbers`, `text.quoted` | A number for a smaller type is `parse_i64` and a comparison. Exponents such as `1.5e+07` are left out until somebody needs them |
-| `maps` | `map` with `for`, `lookup`, `entry`, `remove` | Keys and values as a `vec`, a set, a map that is kept in order |
+| `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset` | A map that is kept in order. Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.

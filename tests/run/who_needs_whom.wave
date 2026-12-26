@@ -1,0 +1,65 @@
+// What a change to one file touches: everything that needs it, through however many others, and each named once.
+import bitset
+import set
+import term
+
+const IMPORTS: str = r#"
+parse lex ast
+lex ast
+check ast types
+types ast
+emit check types
+emit check
+main parse check emit
+lint check
+ast
+"#
+
+type files = struct { names: vec[string], number: map[string, i64], users: vec[bitset] }
+
+fn number_of(f: mut files, name: str) -> i64 needs { alloc } {
+    with n = lookup(f.number, name) { return n } else { }
+    let n = len(f.names)
+    insert(mut f.number, copy name, n)
+    push(mut f.names, copy name)
+    push(mut f.users, bitset.new())
+    n
+}
+
+fn read(text: str) -> files needs { alloc } {
+    var f = files(names: [], number: map.new(), users: [])
+    for line in lines(text) {
+        var user = -1
+        for name in words(line) {
+            let n = number_of(mut f, name)
+            if user < 0 { user = n } else { add(mut f.users[n], user) }
+        }
+    }
+    f
+}
+
+fn touched(f: files, name: str) -> bitset needs { alloc } {
+    var seen = bitset.new()
+    var fresh = bitset.new()
+    with n = lookup(f.number, name) { add(mut fresh, n) } else { return seen }
+    while fresh != bitset.new() {
+        add_all(mut seen, fresh)
+        var next = bitset.new()
+        for n in bitset.each(fresh) { add_all(mut next, f.users[n]) }
+        remove_all(mut next, seen)
+        fresh = move next
+    }
+    seen
+}
+
+fn main() needs { io.term, alloc } {
+    let f = read(IMPORTS)
+    for name in ["ast", "check", "main", "nobody"] {
+        var line = "{name}:"
+        for n in bitset.each(touched(f, name)) { append(mut line, " {f.names[n]}") }
+        term.print(line)
+    }
+    var letters = set.new[string]()
+    for name in f.names { if not add(mut letters, copy name[0..1]) { term.print("{name} begins like another") } }
+    term.print("{len(letters)} {contains(letters, "e")} {contains(letters, "z")}")
+}
