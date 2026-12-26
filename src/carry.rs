@@ -37,13 +37,21 @@ pub fn effects(source: &Arc<Source>, diags: &mut [Diag], found: impl Fn(Arc<Sour
 fn carried(source: &Arc<Source>, d: &Diag, before: &[Diag], found: &impl Fn(Arc<Source>) -> Vec<Diag>) -> (Vec<Edit>, String) {
     let alike = |a: &Diag, b: &Diag| (a.code, &a.def, &a.message) == (b.code, &b.def, &b.message);
     let (mut now, mut next) = (source.clone(), Some(d.clone()));
+    let mut left = before.to_vec();
     let (mut callers, mut owners): (Vec<String>, Vec<String>) = (vec![], vec![]);
     for _ in 0..MOST {
-        let Some(edits) = next.as_ref().and_then(offered) else { break };
-        now = Arc::new(now.with(&now.applied(edits)));
+        let Some((cause, edits)) = next.as_ref().and_then(|n| Some((n, offered(n)?))) else { break };
+        let changed = Arc::new(now.with(&now.applied(edits)));
         let mut old = before.to_vec();
-        let mut new: Vec<Diag> = found(now.clone()).into_iter().filter(|n| old.iter().position(|o| alike(o, n)).map(|i| old.swap_remove(i)).is_none_or(|o| o.def == d.def && o.code == LACKS)).collect();
+        let mut new: Vec<Diag> = found(changed.clone()).into_iter().filter(|n| old.iter().position(|o| alike(o, n)).map(|i| old.swap_remove(i)).is_none_or(|o| o.def == d.def && o.code == LACKS)).collect();
         new.retain(|n| FOLLOWS.contains(&n.code));
+        // What does not help once does not help again.
+        let times = |of: &[Diag]| of.iter().filter(|n| alike(n, cause)).count();
+        if times(&new) >= times(&left) {
+            break;
+        }
+        now = changed;
+        left.clone_from(&new);
         for n in new.iter().filter(|n| n.code == LACKS && n.def != d.def) {
             let list = if offered(n).is_some() { &mut callers } else { &mut owners };
             if !list.contains(&n.def) {
