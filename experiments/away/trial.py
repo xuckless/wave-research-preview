@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What `await isolate.run` costs on examples/http.wave, and what it would with more or less time for the first start.
+"""What `await isolate.run` costs on examples/server.wave, and what it would with more or less time for the first start.
 
     cargo build && python3 experiments/away/trial.py [SECONDS]     PLACES is how many helpers there are, or one fewer than cores
 """
@@ -54,15 +54,15 @@ def once(text, old, new):
 def server(room, name, first):
     into = room / re.sub(r"\W", "_", name)
     into.mkdir()
-    text = (ROOT / "examples" / "http.wave").read_text().split("// ---- Tests")[0]
+    text = (ROOT / "examples" / "server.wave").read_text().split("// ---- Tests")[0]
     text = once(text, "fn answer(r: request) -> reply needs { alloc } {\n", SPINS + "\nfn answer(r: request) -> reply needs { alloc } {\n    if starts_with(r.path, \"/spin/\") { return spins(unwrap_or(parse_i64(r.path[6..len(r.path)]), 0)) }\n")
     if first is None: text = once(text, "await isolate.run(", "isolate.run(")
     clang = shutil.which("clang")
     (into / "clang").write_text(CLANG % ((first or 0) * 1000, clang, PLACES + 1, clang))
     (into / "clang").chmod(0o755)
-    (into / "http.wave").write_text(text)
-    told([WAVE, "build", into / "http.wave", "-o", into / "http"], env={**os.environ, "PATH": f"{into}:{os.environ['PATH']}"})
-    return into / "http"
+    (into / "server.wave").write_text(text)
+    told([WAVE, "build", into / "server.wave", "-o", into / "server"], env={**os.environ, "PATH": f"{into}:{os.environ['PATH']}"})
+    return into / "server"
 
 
 class Server:

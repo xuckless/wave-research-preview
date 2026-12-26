@@ -81,7 +81,7 @@ fn echo(c: move net.conn) needs { suspend, alloc } {
 
 const reply: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, World!"
 
-// Like the C server, it looks only for the empty line that ends a request. examples/http.wave reads what is in front of it.
+// Like the C server, it looks only for the empty line that ends a request. examples/server.wave reads what is in front of it.
 fn small_http(c: move net.conn) needs { suspend, alloc } {
     var sock = move c
     defer await net.close(move sock)

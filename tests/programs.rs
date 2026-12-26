@@ -1190,7 +1190,7 @@ const EACH_ITS_OWN: &[&str] = &["most", "piece", "room", "here", "there"];
 fn pieces_share_what_can_change() {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shared-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
-    for program in ["tests/tasks/par_across", "tests/tasks/par_away", "tests/tasks/deadlocks", "tests/run/memory", "tests/run/isolates", "examples/http", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
+    for program in ["tests/tasks/par_across", "tests/tasks/par_away", "tests/tasks/deadlocks", "tests/run/memory", "tests/run/isolates", "examples/server", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
         let out = cache.join("out");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave(program)).arg("--pieces").arg("-o").arg(out));
         assert!(ok, "{program}: {text}");
@@ -1774,11 +1774,11 @@ fn text_is_made_only_where_it_must_be() {
     report(wrong.map(String::from).collect());
 }
 
-/// `examples/http.wave` with something to ask for that has no end: twelve who do keep nobody else waiting.
+/// `examples/server.wave` with something to ask for that has no end: twelve who do keep nobody else waiting.
 #[test]
 fn a_server_goes_on_while_answers_take_long() {
     const HELLO: &str = "fn hello(_r: request) -> reply needs { alloc } {";
-    let path = copy(&wave("examples/http"), "endless");
+    let path = copy(&wave("examples/server"), "endless");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(HELLO));
     std::fs::write(&path, text.replace(HELLO, "fn hello(r: request) -> reply needs { alloc } {\n    if count_of(r.headers, \"endless\") > 0 { return endless(r) }\n   ")).unwrap();
@@ -1815,7 +1815,7 @@ fn a_server_goes_on_while_answers_take_long() {
 #[test]
 fn only_work_of_isolates_looks_at_the_time() {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("looks.c");
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("examples/http")).arg("-o").arg(&out));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("examples/server")).arg("-o").arg(&out));
     assert!(ok, "{text}");
     let c = std::fs::read_to_string(&out).unwrap();
     // `page` is reached through a pointer alone.

@@ -1,7 +1,7 @@
 // A server for HTTP/1.1. It answers GET, HEAD and small POST requests, one after the other on each connection, and refuses
 // whatever two programs could read in two ways: that is how a request is smuggled past the one that should stop it.
 //
-// Usage: http [ADDRESS]
+// Usage: server [ADDRESS]
 import channel
 import clock
 import isolate

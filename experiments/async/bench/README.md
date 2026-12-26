@@ -99,7 +99,7 @@ one thread. Read the rows with this in mind:
   9 us for a task.
 - **`echo` and `http` have not been measured in full.** `wave/echo.out` and `wave/http.out` are short trials. Both
   servers read 16 KiB at a time and set `TCP_NODELAY`. `http one` looks only for the end of a request, so set it
-  against the C server. `http.out` has `examples/http.wave` too, which does what Go and hyper do, but for the date.
+  against the C server. `http.out` has `examples/http.wave` too, which is `examples/server.wave` today, which does what Go and hyper do, but for the date.
 
 ## Adding Wave
 
