@@ -32,8 +32,8 @@ static inline void wave_back_out(wave_back *b) { wave_way_back = b->outer; }
 static void wave_way_again(wave_back **b) { wave_way_back = *b; }
 #define WAVE_NO_WAY_BACK __attribute__((cleanup(wave_way_again))) wave_back *way = wave_way_back; wave_way_back = NULL
 COLD static void wave_goes_back(void);
-/// Notes what happened, and says it.
-static void wave_say_trap(wave_at at, const char *message, va_list parts) {
+/// Notes what happened, and says it. The sanitizer takes the hook for one of another type, as below.
+__attribute__((no_sanitize("function"))) static void wave_say_trap(wave_at at, const char *message, va_list parts) {
   // Out of the hook.
   if (wave_last.tells) _Exit(TRAPPED);
   wave_record *s = &wave_last.said;

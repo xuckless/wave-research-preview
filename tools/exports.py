@@ -319,7 +319,8 @@ def one(seed, folder, spoil=lambda c: c, expect=lambda c: c):
     code, out, err = told([into / "main"])
     if code: return Counter(), f"{into / 'main.c'}: ended with {code}: {out[:200]} {err[:1200]}"
     for i, (ends, why) in enumerate(says):
-        code, _, err = told([into / "main", i])
+        # What the call held is lost, as SPEC.md says, and only Linux looks for that by itself.
+        code, _, err = told([into / "main", i], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
         if code != ends or why not in err: return Counter(), f"{into / 'main.c'}: trap {i} must say `{why}`, and ends with {code}: {err[:600]}"
     shutil.rmtree(into)
     kinds = Counter(f"{'mut ' * mut}{how}" for _, params, *_ in lib.exports for _, how, _, mut in params)
