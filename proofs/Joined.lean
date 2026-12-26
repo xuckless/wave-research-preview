@@ -1186,6 +1186,89 @@ theorem meddler_rejected {S R} : ¬ Ok S 0 (fun _ => 0) meddler R := by
         | letE r _ => cases r with
           | refs hp _ => have := hp (0, false) (by simp); rw [ba 0 h] at this; simp [lvl] at this
 
+/-! ## An isolate that asks its caller
+
+  `isolate.outside(f)` lets the work inside call `f`, which runs as part of the caller while the work stands still. Question and
+  answer are copied, so no reference crosses. That is no new rule. The work and `f` are two sides of a nursery of which one
+  runs at a time: `f` with the caller's rights, any number of times, and the work as before. The rules allow every
+  interleaving of the two, and so this one. What `f` makes carries another name than what the work makes. -/
+
+def outside (a b : Expr) : Expr := .par (.iso a) (.rep b)
+
+/-- `Woven body t n E b r q p`: the steps `r` of the work, with whole runs of `b` in between, are `q`. `p` is how the last of
+    those ended, if the caller trapped or was stopped in it. The work gets no further then. -/
+inductive Woven (body : Nat → Expr) (t : List Bool) (n : Nat) (E : Env) (b : Expr) : Trace → Trace → Out → Prop where
+  | done : Woven body t n E b [] [] (.val [])
+  | step {i r q p} : Woven body t n E b r q p → Woven body t n E b (i :: r) (i :: q) p
+  | ask {s v r q p} : Run body t n E b s (.val v) → Woven body t n E b r q p → Woven body t n E b r (s ++ q) p
+  | cut {s p} : Run body t n E b s p → (∀ v, p ≠ .val v) → Woven body t n E b [] s p
+
+theorem Mix.rights (s : Trace) {r u q} (m : Mix r u q) : Mix r (s ++ u) (s ++ q) := by
+  induction s with
+  | nil => exact m
+  | cons _ _ ih => exact .right ih
+
+theorem Woven.mix {body t n E b r q p} (w : Woven body t n E b r q p) :
+    ∃ s, Run body t n E (.rep b) s p ∧ Mix r s q := by
+  induction w with
+  | done => exact ⟨[], .rep0, .nil⟩
+  | step _ ih => obtain ⟨s, k, m⟩ := ih; exact ⟨s, k, .left m⟩
+  | @ask s v _ _ _ k _ ih => obtain ⟨u, k', m⟩ := ih; exact ⟨s ++ u, .repS (.seq k k'), m.rights s⟩
+  | @cut s p k f => exact ⟨s, .repS (.seqX k f), by simpa using Mix.rights s .nil⟩
+
+/-- Work that asks, step by step, is a run of `outside`. So `program_safe` holds for it. -/
+theorem asked_runs {body t n E a b r o q p w} (i : Run body (t ++ [false]) n E (.iso a) r o)
+    (k : Woven body (t ++ [true]) n E b r q p) (z : Both o p w) : Run body t n E (outside a b) q w := by
+  obtain ⟨s, k', m⟩ := k.mix
+  exact .par i k' m z
+
+/-- The rule. The work only reads, and nothing that `b` may change. `b` may do what the caller may. -/
+theorem outside_ok {S n G Ga Gb a b Ra Rb} (ha : ∀ x, Ga x ≤ min (G x) 1) (hb : ∀ x, Gb x ≤ G x)
+    (apart : ∀ x, 2 ≤ Gb x → Ga x = 0) (oa : Ok S n Ga a Ra) (ob : Ok S n Gb b Rb) :
+    Ok S n G (outside a b) [] := by
+  have same : (fun x => min (Ga x) 1) = Ga :=
+    funext fun x => Nat.min_eq_left (Nat.le_trans (ha x) (Nat.min_le_right _ _))
+  refine .par (fun x => Nat.le_trans (ha x) (Nat.min_le_left _ _)) hb (fun x h => ?_) apart (.iso (Ra := Ra) (same.symm ▸ oa)) (.rep ob)
+  have := Nat.le_trans h (Nat.le_trans (ha x) (Nat.min_le_right _ _)); omega
+
+/-- What the caller made while it was asked outlives the work, however that ends. -/
+theorem spared {h : Heap} {t s m} (v : valid h s) (made : t ++ [true] <+: s.obj.2) :
+    valid (sweep h (t ++ [false]) m) s :=
+  ⟨fun d => d.elim v.1 fun k => noprefix k.1 made, v.2⟩
+
+/-- The pool is `0`. The work makes something of its own, and may trap. The function that it asks changes the pool, and has an
+    isolate of its own for the part that may trap. Afterwards the pool is as good as before. -/
+def asks : Expr := .own (.seq (outside (.own (.write 1)) (.seq (.write 0) (.iso (.own (.write 1))))) (.write 0))
+
+theorem asks_accepted {S} : Ok S 0 (fun _ => 0) asks [] := by
+  refine .own (.seq (outside_ok (Ga := fun _ => 0) (Gb := upd (fun _ => 0) 0 2) ?_ ?_ ?_
+    (.own (.write ?_) ?_) (.seq (.write ?_) (.iso (.own (.write ?_) ?_)))) (.write ?_)) ?_ <;> simp [upd]
+
+/-- Work that may look at what its caller changes meanwhile is refused. -/
+def peeks : Expr := .own (outside (.read 0) (.write 0))
+theorem peeks_rejected {S R} : ¬ Ok S 0 (fun _ => 0) peeks R := by
+  intro o; cases o with
+  | own o _ => cases o with
+    | par _ _ _ ba oa ob => cases ob with
+      | rep ob => cases ob with
+        | write h => cases oa with
+          | iso oa => cases oa with
+            | read k => simp [ba 0 h] at k
+
+/-- So are two that run at the same time and whose functions both change one thing. -/
+def both_change : Expr := .own (.par (outside (.own (.write 1)) (.write 0)) (outside (.own (.write 1)) (.write 0)))
+theorem both_change_rejected {S R} : ¬ Ok S 0 (fun _ => 0) both_change R := by
+  intro o; cases o with
+  | own o _ => cases o with
+    | par _ _ ab _ oa ob => cases oa with
+      | par _ la _ _ _ o1 => cases ob with
+        | par _ lb _ _ _ o2 => cases o1 with
+          | rep o1 => cases o2 with
+            | rep o2 => cases o1 with
+              | write h1 => cases o2 with
+                | write h2 =>
+                  have := ab 0 (Nat.le_trans h1 (la 0)); have := Nat.le_trans h2 (lb 0); omega
+
 end Joined
 
 #print axioms Joined.f_accepted
@@ -1195,3 +1278,8 @@ end Joined
 #print axioms Joined.writer_rejected
 #print axioms Joined.lent_twice
 #print axioms Joined.meddler_rejected
+#print axioms Joined.asked_runs
+#print axioms Joined.asks_accepted
+#print axioms Joined.spared
+#print axioms Joined.peeks_rejected
+#print axioms Joined.both_change_rejected
