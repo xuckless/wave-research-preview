@@ -309,6 +309,8 @@ Eight things happen without being written. There are no others.
 
 `match x` reads, `match mut x` lends mutable parts, and `match move x` consumes. A `match` on a fresh value, one that no variable holds and that refers to nothing, consumes it: `match f() { some(x) => x, none => "" }` gives away the text that `f` made, and what is `linear` inside must be used up. What a function lends with `from`, and what holds a view, is not fresh, and nor is a constant or a part of a value. Copy fields bind by value. A pattern takes variants apart; a struct is taken apart by `let p(a, b) = …`. Matches are exhaustive, and `1 | 2 =>` lists alternatives that bind the same names. A bare pattern name that is a variant of the matched type matches that variant. One that equals a constant, or a variant of another type, is an error, because it would silently match everything.
 
+A loop does the same: `for x in v` reads, `for mut x in v` lends each item to be changed, and `for x in move v` takes `v` and owns each `x`, which it may give away. `for mut x in move v` may also change it. What a `break`, a `return` or a failure leaves in `v` is dropped there. Only a `vec` gives its items away like this. For `buf`, `array`, `store` and `pool` there is `drain`, and so there is for a `vec` of linear values, because a loop may end before the last (`E0402`). A `par for` always lends.
+
 A variant may be written with its enum in front, as a value and as a pattern: `net_err.denied`, `net_err.io_failed(n)`. That is always allowed and never needed, except where several enums of a union have a variant of that name. There the bare name is an error:
 
 ```lang

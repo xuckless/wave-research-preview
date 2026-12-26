@@ -399,6 +399,13 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).clear();
             Value::Unit
         }
+        ("vec", "turn") => {
+            let all = cx.whole_list(&place(0));
+            all.reverse();
+            let moved = all.len() / BYTES;
+            cx.pay(moved);
+            Value::Unit
+        }
         ("slice" | "store" | "array" | "buf" | "blob", "len") => whole(cx.length(&args[0]) as i128),
         ("slice" | "buf", "swap") => {
             let len = cx.length(&args[0]);

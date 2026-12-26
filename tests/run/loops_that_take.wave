@@ -1,0 +1,56 @@
+// A loop over `move v` owns each item, in order, and what it leaves goes when it ends.
+import clock
+import term
+
+type stop = enum { odd(string) } derives eq, show
+
+fn until(texts: move vec[string], last: str) -> vec[string] needs { alloc } {
+    var kept: vec[string] = []
+    for x in move texts {
+        if x == "skip" { continue }
+        if x == last { break }
+        push(mut kept, move x)
+    }
+    kept
+}
+
+fn first_long(texts: move vec[string]) -> string fails stop needs { alloc } {
+    for mut x in move texts {
+        if len(x) > 3 { return x }
+        append(mut x, "!")
+        if len(x) == 1 { fail odd(move x) }
+    }
+    "none"
+}
+
+fn slowly(texts: move vec[box[string]]) -> i64 needs { suspend, io.clock } {
+    var sum = 0
+    for x in move texts {
+        await clock.sleep(ms(1))
+        sum += len(x)
+    }
+    sum
+}
+
+fn grouped[t](rows: move vec[vec[t]]) -> vec[t] needs { alloc } {
+    var flat: vec[t] = []
+    for row in move rows { for x in move row { push(mut flat, move x) } }
+    flat
+}
+
+fn main() needs { io.term, alloc, suspend, io.clock } {
+    term.print("{until(collect(split("a,skip,bc,end,left,over", ",")), "end")}")
+    term.print("{catch first_long(["ab", "c", "long one", "longer"])} {catch first_long(["ab", "", "rest"])} {catch first_long([])}")
+    term.print("{await slowly([box "one", box "three"])}")
+    term.print("{grouped([["a", "b"], [], ["c"]])} {grouped([[1, 2, 3], [4]])}")
+    var numbers: vec[i64] = []
+    for i in 0..1000 { push(mut numbers, i) }
+    var sum = 0
+    var last = -1
+    for n in move numbers {
+        assert n == last + 1
+        last = n
+        sum += n
+    }
+    term.print("{sum}")
+}

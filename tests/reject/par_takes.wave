@@ -1,0 +1,4 @@
+// E0213 the items of a `par for` are lent
+fn f(v: move vec[string]) needs { par } {
+    par for x in move v { _ = len(x) }
+}

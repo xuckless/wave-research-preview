@@ -61,7 +61,7 @@ const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
     ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "append"), ("vec", "insert_at"),
-    ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
+    ("vec", "remove_at"), ("vec", "clear"), ("vec", "turn"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
     ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"), ("isolate", "run"),
@@ -1119,6 +1119,9 @@ impl Cx<'_> {
             }
             StmtKind::For { across: Across::Turn, binds, seq, body } => {
                 let (seq, items) = self.sequence(Across::Turn, binds, seq);
+                if matches!(seq.kind, ExKind::Move(_)) && let [bind] = &binds[..] {
+                    return St { at: s.at, kind: StKind::Do(self.taken_from(seq, bind, body, s.at)) };
+                }
                 self.scopes.push(Vec::new());
                 let binds = items.into_iter().map(|(name, ty, origin)| self.declare(name, ty, origin)).collect();
                 let body = self.loop_body(body);
@@ -1249,6 +1252,37 @@ impl Cx<'_> {
         Ex { at, ty: unit(), kind: ExKind::Match { mode, value: Box::new(rx), arms: vec![held] } }
     }
 
+    /// `for x in move v`: a `match` that takes `v` over, with a loop that takes out its items. What the loop leaves in there
+    /// ends with it, like any other variable. They come off the end, so `turn` puts the last in front before. That one is not in
+    /// `std.wave`, so no program can call it. To a caller it looks like `clear`.
+    fn taken_from(&mut self, list: Ex, bind: &Bind, body: &ast::Block, at: Span) -> Ex {
+        let ty = peel(&list.ty).clone();
+        let Ty::Named(_, of) = &ty else { return Ex { at, ty: Ty::Never, kind: ExKind::Bad } };
+        let item = of.first().cloned().unwrap_or(Ty::Never);
+        if self.w.class_in(&item, &self.generics) == Class::Linear {
+            self.say("E0402", list.at, format!("each `{item}` must be used up, and this loop may end before the last")).hint("write `drain(move v, fn(x: move t) { … })`, which always takes them all");
+        }
+        let from = self.hidden(ty.clone(), Origin::Owned { mutable: true }, list.at);
+        self.scopes.push(Vec::new());
+        let x = self.declare(&bind.name, item.clone(), Origin::Owned { mutable: bind.mutable });
+        let body = self.loop_body(body);
+        self.scopes.pop();
+        let (start, end) = (list.at, body.end);
+        let ex = |ty: Ty, kind| Ex { at: start, ty, kind };
+        let block = |all: Vec<StKind>| hir::Block { at, stmts: all.into_iter().map(|kind| St { at, kind }).collect(), end, value: None, ty: unit() };
+        let whole = |b: hir::Block| Ex { at, ty: unit(), kind: ExKind::Block(b) };
+        let call = |module: &str, name: &str, like: &str, mode, ret| {
+            let callee = Callee::Fn(module.into(), name.into(), self.w.fns[&(module.into(), like.into())].clone());
+            ex(ret, ExKind::Call { callee, types: vec![item.clone()], args: vec![(mode, ex(ty.clone(), ExKind::Local(from)))], fails: vec![], wait: Wait::No, heap: false })
+        };
+        let int = Ty::named("i64");
+        let more = ex(Ty::named("bool"), ExKind::Binary(BinOp::Ne, Box::new(call("slice", "len", "len", Mode::Read, int.clone())), Box::new(ex(int, ExKind::Int(0)))));
+        let turn = block(vec![StKind::Let(x, call("vec", "pop", "pop", Mode::Mut, item.clone())), StKind::Do(whole(body))]);
+        let all = block(vec![StKind::Do(call("vec", "turn", "clear", Mode::Mut, unit())), StKind::While(more, turn)]);
+        let held = hir::Arm { patterns: vec![Pat::Bind(from)], body: whole(all) };
+        Ex { at, ty: unit(), kind: ExKind::Match { mode: Mode::Move, value: Box::new(list), arms: vec![held] } }
+    }
+
     /// What a loop goes over, and the name, type and origin of each part of an item.
     fn sequence<'n>(&mut self, across: Across, binds: &'n [Bind], seq: &Expr) -> (Ex, Vec<(&'n Name, Ty, Origin)>) {
         let seq = self.opening(seq, FnKind::Iter);
@@ -1268,7 +1302,19 @@ impl Cx<'_> {
             let what = if types.is_empty() { format!("a `{}` cannot be looped over", seq.ty) } else { format!("looping over a `{}` binds {} names", seq.ty, types.len()) };
             self.say("E0114", seq.at, what);
         }
-        if binds.iter().any(|b| b.mutable) {
+        if matches!(seq.kind, ExKind::Move(_)) {
+            let n = if let Ty::Named(n, _) = peel(&seq.ty) { n.as_str() } else { "" };
+            let empties = self.w.fns.contains_key(&(n.into(), "drain".into()));
+            let (what, way) = match across {
+                Across::Turn if n == "vec" => ("", ""),
+                Across::Turn if empties => ("a loop gives away the items of a `vec` only", "leave `move` out, or take them out one by one with `drain(move c, fn(x: move t) { … })`"),
+                Across::Turn => ("a loop gives away the items of a `vec` only", "leave `move` out, and `copy` what has to stay"),
+                Across::Par | Across::Await | Across::AwaitPar => ("a `par for` lends each item and gives none away", "leave `move` out, and `copy` what has to stay"),
+            };
+            if !what.is_empty() {
+                self.say("E0213", seq.at, what.into()).hint(way);
+            }
+        } else if binds.iter().any(|b| b.mutable) {
             self.writable(&seq);
         }
         let origin = |b: &Bind| if seq.ty.is("range") { Origin::Owned { mutable: false } } else { Origin::Ref { mutable: b.mutable } };
