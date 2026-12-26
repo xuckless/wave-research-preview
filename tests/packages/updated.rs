@@ -142,6 +142,39 @@ fn an_unsafe_version_is_told_and_replaced() {
     assert!(clean.0 && !clean.1.contains("unsafe"), "{}", clean.1);
 }
 
+/// Whoever adds or updates a package that answers for its C says so by its name, as with an effect.
+#[test]
+fn trust_is_asked_for() {
+    let world = World::new("trust");
+    let vouch = |version: &str, c: &str| {
+        world.write("deep/wave.toml", &(world.settings("deep", version, "\"ffi\"", &[]) + c));
+        world.write("deep/deep.h", "int deep_one(void);\n");
+        world.write("deep/deep.c", "#include \"deep.h\"\nint deep_one(void) { return 1; }\n");
+        world.write("deep/deep.wave", &format!("extern \"c\" fn deep_one() -> c_int needs {{ ffi }}\n\npub fn which() -> i64 needs {{}} {{ {} }}\n", if c.is_empty() { "1" } else { "i64(deep_one())" }));
+        if c.is_empty() { world.write("deep/deep.wave", "pub fn which() -> i64 needs {} { 1 }\n"); }
+        world.tag("deep", version);
+    };
+    const C: &str = "\n[c]\nlibrary = \"deep\"\nheaders = [\"deep.h\"]\nsources = [\"deep.c\"]\nvouches = true\n";
+    vouch("1.0.0", "");
+    vouch("1.1.0", C);
+    world.program(&[]);
+    world.write("app/main.wave", "fn main() needs {} { }\n");
+    let (address, before) = (world.address("deep"), world.read("app/wave.toml"));
+    holds(&world.wave("app", &["add", &address, "1.1.0"]), true, &["its C      is what it answers for", "`trust` under `[package]` gets deep", "--accept --trust deep"]);
+    holds(&world.wave("app", &["add", &address, "1.1.0", "--accept"]), false, &["Nobody has said to trust the C of deep. Nothing was changed"]);
+    assert_eq!(world.read("app/wave.toml"), before);
+    holds(&world.wave("app", &["add", &address, "1.1.0", "--accept", "--trust", "deep"]), true, &["`deep` was added"]);
+    assert!(world.read("app/wave.toml").contains("trust = [\"deep\"]") && world.read("app/wave.lock").contains("vouches = true"));
+    holds(&world.wave("app", &["ci"]), true, &["trusts the C of deep 1.1.0"]);
+    // With the last that needs it goes the trust.
+    holds(&world.wave("app", &["remove", "deep"]), true, &[]);
+    assert!(world.read("app/wave.toml").contains("trust = []"));
+    holds(&world.wave("app", &["add", &address, "1.0.0", "--accept", "--allow", "ffi"]), true, &["`deep` was added"]);
+    holds(&world.wave("app", &["update", "deep", "--accept"]), false, &["`deep` answers for C of its own, and wants to be trusted with that", "wave update deep --accept --trust deep"]);
+    holds(&world.wave("app", &["update", "deep", "--accept", "--trust", "deep"]), true, &["`deep` is 1.1.0 now"]);
+    holds(&world.wave("app", &["check"]), true, &[]);
+}
+
 /// Changes of a package after 1.4.2 and after 0.4.2, and the lowest versions that may follow.
 #[test]
 fn publishing_says_the_lowest_version() {

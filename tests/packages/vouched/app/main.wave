@@ -1,0 +1,28 @@
+import calc
+import term
+import web
+
+// What stands here reaches the C by a package in between, and says nothing of it.
+fn eight_times(n: i64) -> i64 needs {}
+    example eight_times(1) == 8
+{
+    web.four_times(n) * 2
+}
+
+fn total(n: i64) -> i64 needs {} {
+    var c = calc.new_counter()
+    defer calc.close(move c)
+    for i in 0..n { calc.count(mut c, i) }
+    calc.sum_of(c)
+}
+
+fn main() needs { alloc, par, io.term } {
+    var few = [1, 2, 3]
+    par for mut x in few { x = eight_times(x) + total(x) }
+    let once = calc.twice
+    term.print("{calc.name()} {few} {once(4)}")
+}
+
+test "it calls C" {
+    assert total(4) == 6
+}

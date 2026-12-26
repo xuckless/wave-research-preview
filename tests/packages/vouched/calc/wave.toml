@@ -1,0 +1,12 @@
+[package]
+name = "calc"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi"]
+
+[c]
+library = "calc"
+headers = ["calc_c.h"]
+sources = ["calc_c.c"]
+vouches = true
+threads = true

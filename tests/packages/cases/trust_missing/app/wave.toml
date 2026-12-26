@@ -1,0 +1,9 @@
+# E0550 C that no signature shows is trusted by the program
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+
+[deps]
+roots = { path = "../roots", needs = [] }

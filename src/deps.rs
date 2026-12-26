@@ -7,7 +7,7 @@ use crate::git::{self, Address};
 use crate::package::{About, Manifest, Version, file_of};
 use crate::parse::parse;
 use crate::project::{Came, Found, Project, Whence, apart, label};
-use crate::settings::{FILE, Read, Refused, Section};
+use crate::settings::{FILE, Read, Refused, Section, Vouched};
 use crate::store::{self, LOCK, Locked, Store, VENDOR};
 use crate::types::{covers, has};
 use std::collections::BTreeSet;
@@ -110,7 +110,7 @@ pub fn solve(root: Found, known: &Store) -> Result<Vec<Locked>, Not> {
     for s in taken {
         let labels: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
         let about = s.found.about();
-        rows.push(Locked { label: apart(label(&about.name, s.version), &labels), git: s.git.clone(), version: s.version, content: s.content.clone(), effects: effects(&s.found.folder, about)? });
+        rows.push(Locked { label: apart(label(&about.name, s.version), &labels), git: s.git.clone(), version: s.version, content: s.content.clone(), effects: effects(&s.found.folder, about)?, vouches: s.found.manifest.c.as_ref().is_some_and(|c| c.vouched != Vouched::No) });
     }
     Ok(rows)
 }
@@ -145,6 +145,8 @@ pub struct Consent {
     pub given: bool,
     /// The effects that the owner allows by their names.
     pub allowed: Vec<String>,
+    /// The packages that the owner trusts with their C, by name.
+    pub trusted: Vec<String>,
 }
 
 impl Consent {
@@ -159,6 +161,10 @@ impl Consent {
                     consent.allowed = list.split(',').map(String::from).collect();
                     words = more;
                 }
+                ("--trust", [list, more @ ..]) => {
+                    consent.trusted = list.split(',').map(String::from).collect();
+                    words = more;
+                }
                 (word, _) => rest.push(word),
             }
         }
@@ -168,6 +174,20 @@ impl Consent {
     /// Which of these nobody has allowed.
     pub fn lacks(&self, wanted: &[String]) -> Vec<String> {
         wanted.iter().filter(|w| !self.allowed.iter().any(|a| covers(a, w))).cloned().collect()
+    }
+
+    /// What the owner still has to say before these effects and packages come in: as a sentence, and behind the command.
+    pub fn asks(&self, effects: &[String], trust: &[String]) -> (String, String) {
+        let row = |word: &str, all: &[String]| if all.is_empty() { String::new() } else { format!(" --{word} {}", all.join(",")) };
+        let untold: Vec<String> = trust.iter().filter(|t| !self.trusted.contains(t)).cloned().collect();
+        let lacks = [(self.lacks(effects), "allowed"), (untold, "said to trust the C of")];
+        let told = lacks.iter().filter(|l| self.given && !l.0.is_empty()).map(|(all, what)| format!("Nobody has {what} {}. ", all.join(", "))).collect();
+        (told, row("allow", effects) + &row("trust", trust))
+    }
+
+    /// Whether nothing of that is open.
+    pub fn covers(&self, effects: &[String], trust: &[String]) -> bool {
+        self.given && self.lacks(effects).is_empty() && trust.iter().all(|t| self.trusted.contains(t))
     }
 }
 
@@ -241,24 +261,28 @@ pub fn add(address: &str, version: Option<&str>, consent: &Consent) -> Done {
     let whole = Project::with(draft()?, &store)?;
     let at = whole.packages[0].uses.iter().find(|u| u.0 == about.name).expect("it was added").1;
     let asks = whole.asks(at);
+    let trust = new_trust(&whole);
     let mut out = String::new();
     for l in store.locked.iter().filter(|l| !own.store.locked.contains(l)) {
         let folder = store.shared(l)?;
         let files = content::read(&folder)?;
         let along = if l.git == git && l.version == version { "" } else { ", brought along" };
         let ceiling = Manifest::beside(&folder)?.and_then(|m| m.about).map_or(vec![], |a| a.needs);
-        out += &format!("{} {}{along}\n  from       {}\n  size       {} files, {} bytes\n  content    {}\n  may need   {}\n  its public functions need {}\n",
+        let vouches = if l.vouches { "\n  its C      is what it answers for, so no signature shows it" } else { "" };
+        out += &format!("{} {}{along}\n  from       {}\n  size       {} files, {} bytes\n  content    {}\n  may need   {}\n  its public functions need {}{vouches}\n",
             l.label, l.version, l.git.text(), files.len(), files.iter().map(|f| f.1.len()).sum::<usize>(), l.content, listed(&ceiling), listed(&l.effects));
     }
     out += &format!("`{FILE}` gets under `[deps]`\n  {}\n", row(&asks));
-    let lacks = consent.lacks(&asks);
-    if !consent.given || !lacks.is_empty() {
-        let allow = if asks.is_empty() { String::new() } else { format!(" --allow {}", asks.join(",")) };
-        let missing = if consent.given { format!("Nobody has allowed {}. ", lacks.join(", ")) } else { String::new() };
+    let settings = with_trust(&own, with_row(own.text(), &row(&asks)), &trust);
+    if !trust.is_empty() {
+        out += &format!("and `trust` under `[package]` gets {}\n", trust.join(", "));
+    }
+    if !consent.covers(&asks, &trust) {
+        let (missing, allow) = consent.asks(&asks, &trust);
         out += &format!("{missing}Nothing was changed. Only the owner of the program accepts this, with\n  wave add {address} {version} --accept{allow}");
         return if consent.given { Err(Not::Said(out)) } else { Ok(out) };
     }
-    own.write(&with_row(own.text(), &row(&asks)), store.locked)?;
+    own.write(&settings, store.locked)?;
     Ok(out + &format!("`{}` was added", about.name))
 }
 
@@ -269,8 +293,15 @@ fn newest(git: &Address, fits: impl Fn(Version) -> bool) -> Result<Version, Stri
 /// `wave remove NAME`. That takes something away and allows nothing, so nobody is asked.
 pub fn remove(name: &str) -> Done {
     let own = Own::here()?;
-    let text = without_row(&own, name).ok_or(format!("there is no `{name}` under `[deps]`"))?;
+    let mut text = without_row(&own, name).ok_or(format!("there is no `{name}` under `[deps]`"))?;
     let rows = solve(own.draft(text.clone())?, &own.store)?;
+    // Whom nobody uses any more needs no trust.
+    let left = Project::with(own.draft(text.clone())?, &Store::new(rows.clone()))?;
+    let given: Vec<String> = own.manifest.about.iter().flat_map(|a| &a.trust).map(|t| t.0.clone()).collect();
+    let kept: Vec<String> = given.iter().filter(|t| left.packages.iter().skip(1).any(|p| p.name == **t)).cloned().collect();
+    if kept != given {
+        text = trusting(text, &kept);
+    }
     own.write(&text, rows)?;
     Ok(format!("`{name}` was removed"))
 }
@@ -326,6 +357,34 @@ pub fn vendor() -> Done {
 }
 
 // ---- the text of `wave.toml`, of which all else stays as somebody wrote it
+
+/// The packages that answer for their C, and that the program does not trust yet.
+pub fn new_trust(project: &Project) -> Vec<String> {
+    let mut all: Vec<String> = project.untrusted().into_iter().map(|p| p.name.clone()).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// `text` with more names in `trust`.
+pub fn with_trust(own: &Own, text: String, names: &[String]) -> String {
+    let given = own.manifest.about.iter().flat_map(|a| &a.trust).map(|t| &t.0);
+    if names.is_empty() { text } else { trusting(text, &given.chain(names).cloned().collect::<Vec<_>>()) }
+}
+
+/// `text` where `trust` has these names.
+fn trusting(text: String, names: &[String]) -> String {
+    let read = Read::text(String::new(), Path::new(""), text.clone()).ok();
+    let about = read.as_ref().and_then(|r| r.section("package")).expect("it was read before");
+    let row = format!("trust = {}", quoted(names));
+    match about.whole("trust") {
+        Some((start, end)) => format!("{}{row}{}", &text[..start], &text[end..]),
+        None => {
+            let end = about.whole("needs").expect("a package has them").1;
+            format!("{}\n{row}{}", &text[..end], &text[end..])
+        }
+    }
+}
 
 /// `text` with one more row under `[deps]`.
 pub fn with_row(text: &str, row: &str) -> String {

@@ -7,7 +7,7 @@ use crate::facts;
 use crate::hir::{Func, Program};
 use crate::project::Project;
 use crate::source::{Part, Source, short};
-use crate::types::{Ty, World, covers};
+use crate::types::{Ty, World, covers, vouched};
 use std::collections::HashSet;
 
 /// Every effect above the ceiling of its package, once for each function that causes it, with the calls that lead there.
@@ -25,10 +25,10 @@ pub fn above(w: &World, p: &Program) -> Vec<Diag> {
     for f in fns {
         let home = source.part(f.at).expect("a function is in a file").package;
         let package = &project.packages[home];
-        for effect in f.sig.own_needs() {
+        for effect in f.sig.own_needs().filter(|n| !vouched(n)) {
             let Some(ceiling) = package.above(effect) else { continue };
             let (path, last) = facts::path_to(w, p, f, effect);
-            let origin = path.iter().rev().find(|g| source.part(g.at).is_some_and(|p| p.package == home) && g.sig.own_needs().any(|n| package.above(n).is_some())).unwrap_or(&f);
+            let origin = path.iter().rev().find(|g| source.part(g.at).is_some_and(|p| p.package == home) && g.sig.own_needs().any(|n| !vouched(n) && package.above(n).is_some())).unwrap_or(&f);
             let at = needs_at(source, origin, |n| covers(n, effect) || covers(effect, n));
             if !seen.insert((origin.at.start, at.start)) {
                 continue;

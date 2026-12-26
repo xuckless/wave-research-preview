@@ -1,0 +1,10 @@
+# E0502 a package answers only for its own C
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["ffi"]
+trust = ["roots"]
+
+[deps]
+roots = { path = "../roots", needs = ["ffi"] }

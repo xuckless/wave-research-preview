@@ -6,6 +6,7 @@ mod fetched;
 mod promised;
 mod server;
 mod updated;
+mod vouched;
 
 const HERE: &str = "tests/packages";
 

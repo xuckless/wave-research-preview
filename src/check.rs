@@ -5,6 +5,7 @@ use crate::clause::{self, Shapes};
 use crate::diag::{Class as Fixer, Diag, Edit};
 use crate::growth;
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
+use crate::settings::Vouched;
 use crate::size::{MOST_TYPES, count};
 use crate::source::{apart, short, whole};
 use crate::types::*;
@@ -212,6 +213,8 @@ struct Cx<'a> {
     matched: HashMap<usize, Span>,
     /// Whether the name that comes next is given to C, or to a `hook` for C.
     for_c: bool,
+    /// `ffi` ends at the function that is being checked: its package answers for the C, and others see the function.
+    answers: bool,
     /// How many of the locals are parameters of the function being checked.
     params: usize,
     /// Where each type of the program is defined.
@@ -370,6 +373,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         lets: HashMap::new(),
         matched: HashMap::new(),
         for_c: false,
+        answers: false,
         params: 0,
         types: items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), i.at)) } else { None }).collect(),
     };
@@ -580,6 +584,7 @@ impl Cx<'_> {
     fn open(&mut self, def: &str, generics: &[Generic], ret: Returns, lends: Option<(bool, bool)>, fails: Vec<Ty>, needs: Vec<String>) {
         self.def = def.into();
         self.head = None;
+        self.answers = false;
         self.fails_like = Vec::new();
         self.generics = generics.to_vec();
         self.locals = Vec::new();
@@ -635,10 +640,19 @@ impl Cx<'_> {
             return;
         }
         f.needs.push(effect.into());
+        // Whoever calls a function that others see is told of C by nobody but the package that answers for it.
+        if effect == "ffi" && f.gathers != Gathers::Everything && self.answers {
+            return;
+        }
+        let f = self.frames.last_mut().unwrap();
         if f.gathers != Gathers::Everything {
             // Pushed above, so each missing effect is reported once per function.
             let def = self.def.clone();
             let head = self.head.clone();
+            if vouched(effect) {
+                self.say("E0502", at, format!("{who} calls C, and what `check` computes calls none")).hint("a `test` may call it, and so may an `example`; `wave ci` runs those");
+                return;
+            }
             let d = self.say("E0502", at, format!("{who} needs `{effect}`, which `{def}` does not declare"));
             let note = format!("add `{effect}` to its `needs`");
             match head {
@@ -654,11 +668,27 @@ impl Cx<'_> {
         }
     }
 
+    /// Through whom one of these gets to C that a package answers for, for the end of a message.
+    fn leads(&self, exprs: &[&Ex]) -> String {
+        let named = |e: &Ex| match &e.kind {
+            ExKind::FnName(name) => Some(apart(name)).map(|(m, n)| (m.to_string(), n.to_string())),
+            ExKind::Call { callee: Callee::Fn(module, name, _), .. } => Some((module.clone(), name.clone())),
+            _ => None,
+        };
+        exprs.iter().find_map(|e| self.w.reach.get(&named(e)?)).map_or(String::new(), |path| format!(": {}", path.join(" -> ")))
+    }
+
+    fn leads_of(&self, e: &Ex, need: &str) -> String {
+        let mut parts = Vec::new();
+        e.walk(&mut |x| parts.push(x));
+        if vouched(need) { self.leads(&parts) } else { String::new() }
+    }
+
     /// Converting shows how large a number of C is here, which only code that may call C sees. That goes for the clauses
     /// of such a function too, though they call nothing.
     fn sized(&mut self, at: Span) {
         let clause = matches!(self.frame().ret, Returns::Clause);
-        let may = self.head.as_ref().is_some_and(|(_, h)| h.needs.iter().any(|e| covers(&e.path.text(), "ffi")));
+        let may = self.answers || self.head.as_ref().is_some_and(|(_, h)| h.needs.iter().any(|e| covers(&e.path.text(), "ffi")));
         if !(clause && may) {
             self.need("ffi", at, "converting a number of C");
         }
@@ -730,6 +760,9 @@ impl Cx<'_> {
         self.open(&f.head.name.text, &sig.generics, Returns::Value(if yields { unit() } else { ret.clone() }), sig.lends, failures, sig.needs.clone());
         self.frame().yields = yields.then(|| ret.clone());
         self.head = Some((public, f.head.clone()));
+        let package = &self.w.source.project.packages[self.w.source.part(f.head.name.at).expect("a function is in a file").package];
+        // What gives a type to an interface is seen by all that see both.
+        self.answers = package.vouched() != Vouched::No && (public || module.contains(" for "));
         for (p, (_, mode, ty)) in f.head.params.iter().zip(&sig.params) {
             let origin = match mode {
                 Mode::Read => Origin::Ref { mutable: false },
@@ -771,12 +804,16 @@ impl Cx<'_> {
                 }
                 ClauseKind::Example(e) | ClauseKind::Traps(e) => {
                     let traps = matches!(c.kind, ClauseKind::Traps(_));
-                    if mine.needs.iter().any(|n| n != "alloc") {
+                    if mine.needs.iter().any(|n| n != "alloc" && !vouched(n)) {
                         self.say("E0603", c.at, "only a function that needs at most `alloc` can have examples; write a `test`".into());
                     }
                     // An example calls the function from outside, where its parameters mean nothing.
                     let inside = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+                    // Where it calls C, only a compiled program runs it.
+                    let needs = self.frame().needs.clone();
+                    self.frame().needs.extend([VOUCHED, THREADS].map(String::from));
                     let value = if traps { self.expr(e, None) } else { self.expr_as(e, &bool) };
+                    self.frame().needs = needs;
                     self.scopes = inside;
                     examples.push(hir::Example { at: c.at, traps, value });
                 }
@@ -3017,7 +3054,7 @@ impl Cx<'_> {
                 (Mode::Mut, false) => drop(self.say("E0210", e.at, format!("`{name}` changes this argument, so say so")).put(e.at, "mut ", "write `mut` in front")),
                 (Mode::Read | Mode::Move, true) => drop(self.say("E0211", e.at, format!("`{name}` does not change this argument, so it takes no `mut`"))),
                 (Mode::Move, false) => {
-                    if e.ty != Ty::Never && self.w.class(&ty) != Class::View && e.ty != ty {
+                    if e.ty != Ty::Never && self.w.class(&ty) != Class::View && e.ty.said() != ty {
                         self.fit_exact(&e, &ty);
                     }
                     if !matches!(make, Make::Variant(_)) || self.w.class(&ty) != Class::View {
@@ -3214,7 +3251,7 @@ impl Cx<'_> {
             self.say("E0122", e.at, format!("this function can fail with `{f}`, which the type `{ty}` does not allow"));
         }
         for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
-            self.say("E0503", e.at, format!("this function needs {}, which the type `{ty}` does not allow", quoted(n)));
+            self.say("E0503", e.at, format!("this function needs {}, which the type `{ty}` does not allow{}", quoted(n), self.leads_of(e, n)));
         }
     }
 
@@ -3280,7 +3317,7 @@ impl Cx<'_> {
         } else {
             let allowed = declared.needs.clone().unwrap_or_default();
             for n in needs.iter().filter(|n| !allowed.iter().any(|a| covers(a, n))) {
-                self.say("E0503", e.at, format!("this function needs {}, which `{}` does not allow", quoted(n), sig.name));
+                self.say("E0503", e.at, format!("this function needs {}, which `{}` does not allow{}", quoted(n), sig.name, self.leads_of(e, n)));
             }
         }
     }
@@ -3814,7 +3851,11 @@ const OPEN: &str = "what its type leaves open";
 
 /// An effect as a message names it. `OPEN` is none that anybody could write.
 fn quoted(effect: &str) -> String {
-    if effect == OPEN { effect.into() } else { format!("`{effect}`") }
+    match effect {
+        OPEN => effect.into(),
+        VOUCHED | THREADS => "C that a package answers for".into(),
+        _ => format!("`{effect}`"),
+    }
 }
 
 /// `vec[i64]` between call brackets parses as an expression first.

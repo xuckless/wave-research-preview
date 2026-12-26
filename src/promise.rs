@@ -11,7 +11,7 @@ use crate::lex::Tok;
 use crate::project::Project;
 use crate::sha256::sha256;
 use crate::source::Source;
-use crate::types::{ShapeTy, Sig, Ty, World};
+use crate::types::{ShapeTy, Sig, THREADS, Ty, World, vouched};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -282,7 +282,14 @@ impl Reader<'_> {
         };
         lines.push((Kind::Is, format!("{kind}{name}{}({}) -> {lends}{}{from}", generics(&s.generics), params.collect::<Vec<_>>().join(", "), s.ret)));
         lines.extend(s.fails.iter().map(|f| f.to_string()).chain(s.fails_like.iter().cloned()).map(|f| (Kind::Fails, f)));
-        lines.extend(s.needs.iter().map(|n| (Kind::Needs, n.clone())));
+        lines.extend(s.needs.iter().filter(|n| !vouched(n)).map(|n| (Kind::Needs, n.clone())));
+        // No signature says it, and it decides what may be done with the function all the same.
+        if let Some(c) = s.needs.iter().find(|n| vouched(n)) {
+            lines.push((Kind::Needs, "C, for which the package answers".into()));
+            if c != THREADS {
+                lines.push((Kind::Needs, "one thread at a time for its C".into()));
+            }
+        }
     }
 
     fn clauses(&self, f: &FnDef, def: &Def, lines: &mut Vec<(Kind, String)>) {

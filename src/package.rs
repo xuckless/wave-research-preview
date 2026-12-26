@@ -5,7 +5,7 @@ use crate::ast::Span;
 use crate::diag::Diag;
 use crate::git::Address;
 use crate::lex::KEYWORDS;
-use crate::settings::{C, FILE, Read, Refused, Section};
+use crate::settings::{C, FILE, Read, Refused, Section, Vouched};
 use crate::types::{Has, has, library_modules};
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
@@ -47,11 +47,15 @@ pub fn toolchain() -> Version {
 
 /// What `[package]` says.
 pub struct About {
+    /// Where the section begins.
+    pub at: Span,
     pub name: String,
     pub version: Version,
     pub needs: Vec<String>,
     /// What others can import, as they write it. The front is among them.
     pub public: Vec<String>,
+    /// The packages that may answer for their C in this program. Only that of the program itself counts.
+    pub trust: Vec<(String, Span)>,
     /// Versions that nobody should use any more, and why where somebody can be harmed by them.
     pub withdrawn: Vec<(Version, Option<String>)>,
 }
@@ -104,6 +108,9 @@ impl Manifest {
             let mut d = Diag::new("E0550", s.at, format!("`[c]` needs `ffi`, which is above the ceiling of `{}`", about.name));
             d.owner("add \"ffi\" to `needs` of `[package]`");
             diags.push(d);
+        }
+        if let (None, Some(c)) = (read.section("package"), &c) && c.vouched != Vouched::No {
+            diags.push(Diag::new("E0810", c.at, "only a package answers for its C, and there is no `[package]` here".into()));
         }
         if !diags.is_empty() {
             return Err(read.refused(diags));
@@ -181,7 +188,8 @@ fn about(s: &Section, folder: &Path, diags: &mut Vec<Diag>) -> Option<About> {
         }
         withdrawn.extend(Version::read(text).map(|v| (v, why)));
     }
-    (diags.len() == before).then(|| About { name: name.unwrap().0.into(), version: read.unwrap(), needs, public, withdrawn })
+    let trust = s.list("trust").unwrap_or_default().to_vec();
+    (diags.len() == before).then(|| About { at: s.at, name: name.unwrap().0.into(), version: read.unwrap(), needs, public, trust, withdrawn })
 }
 
 /// The effects that `needs` lists, where it has to be.

@@ -1,0 +1,10 @@
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "par", "io.term", "io.clock"]
+trust = ["calc"]
+
+[deps]
+web = { path = "../web", needs = ["alloc"] }
+calc = { path = "../calc", needs = ["alloc"] }

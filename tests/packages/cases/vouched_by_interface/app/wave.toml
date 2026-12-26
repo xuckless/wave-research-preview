@@ -1,0 +1,10 @@
+# E0503 who calls by an interface would not learn of the C
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+trust = ["roots"]
+
+[deps]
+roots = { path = "../roots", needs = [] }

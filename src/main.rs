@@ -39,6 +39,7 @@ mod place;
 mod project;
 mod promise;
 mod publish;
+mod reach;
 mod report;
 mod scope;
 mod settings;
@@ -70,9 +71,9 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
        wave build --lib [FILE] [-o NAME] [--cpu NAME] [--sanitize]
        wave new NAME [--lib]
        wave new NAME --from PACKAGE [--example EXAMPLE]
-       wave add ADDRESS [VERSION] [--accept --allow EFFECTS]
+       wave add ADDRESS [VERSION] [--accept --allow EFFECTS --trust PACKAGES]
        wave remove NAME
-       wave update [NAME [--major]] [--accept --allow EFFECTS]
+       wave update [NAME [--major]] [--accept --allow EFFECTS --trust PACKAGES]
        wave outdated
        wave vendor
        wave accept
@@ -89,7 +90,7 @@ Without FILE it is the package around this folder: `check` looks at all of its f
 start in `main.wave`, `build --lib` takes the file with the package's name, and what is built goes to `out/`.
 `new` makes the folder NAME with a program, with a package for others, or with an example of the package in a folder.
 `add` shows a package, what it brings along and what all of them may do, and changes nothing until the owner of the program
-accepts and names each effect. `update NAME` says what a newer version
+accepts and names each effect, and each package that is to be trusted with C of its own. `update NAME` says what a newer version
 changes for this program and tries it; without NAME it brings `wave.lock` up to date with `wave.toml`. `outdated` lists newer versions, and
 ends with 1 if one in use is unsafe.
 `vendor` copies what is locked into `vendor/`.
@@ -1014,13 +1015,18 @@ fn check_all(source: Arc<Source>) -> Result<(types::World, hir::Program, Vec<Dia
             return Err(refused(stage)(diags));
         }
     }
-    let (world, diags) = types::collect(source.clone());
+    let (mut world, diags) = types::collect(source.clone());
     if diags.iter().any(Diag::refuses) {
         let refusing = diags.into_iter().filter(Diag::refuses).collect();
         return Err(refused(Stage::Declarations)(refusing));
     }
     let declared = diags;
-    let (mut program, found) = check::check(&world);
+    let (mut program, mut found) = check::check(&world);
+    let (again, unsaid) = reach::mark(&mut world, &program);
+    if again {
+        (program, found) = check::check(&world);
+    }
+    found.extend(unsaid);
     // What only a later version runs refuses nothing yet, so that it hides no mistake.
     let (mut unbuilt, mut diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
     // A body with a type error hides its own later checks, and nobody else's.
@@ -1317,6 +1323,9 @@ fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<
     let example = |f: &hir::Func, e: &hir::Example| {
         let mut cx = Interp::new(world, program, Files::in_memory());
         let got = cx.alone(f.locals.len(), "example", |cx| cx.example(&e.value));
+        if cx.needs_c {
+            return say(diag::CALLS_C, e.at, &f.name, "this example calls C, so only a compiled program can run it".into());
+        }
         match (got, e.traps) {
             (Ok(Value::Bool(true)), false) | (Err(Some(_)), true) => None,
             (Ok(_), false) => say("E0610", e.at, &f.name, format!("this example is false{}", cx.sides(&e.value))),

@@ -202,7 +202,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0503", "reject/effect_not_allowed", "explain/E0503",
         "A function passed as an argument may do what the parameter's type allows, and may pause only where `needs` says `await f`. A call that pauses takes its frame from the heap when tasks may call the function at the same time, or when it comes as a `fnptr` from a variable; its type then says `alloc`. An `impl` may do less than its interface says, and never more.";
     "E0550", "packages/cases/ceiling_own" toml "main" "load", "explain/E0550" toml "main",
-        "No function of a package needs more than `needs` in its `wave.toml` allows, and only the owner raises that. A dependency has two ceilings, its own and what `[deps]` of whoever uses it allows, and the smaller one holds, also for all that it brings along.";
+        "No function of a package needs more than `needs` in its `wave.toml` allows, and only the owner raises that. A dependency has two ceilings, its own and what `[deps]` of whoever uses it allows, and the smaller one holds, also for all that it brings along. A package that answers for its C does not say `ffi`, and instead the program says that it trusts it, with `trust = [\"brotli\"]` under `[package]`.";
     "E0601", "reject/clause_empty", "explain/E0601",
         "A clause says something about the function: `requires` about a parameter, `ensures` about the result or a `mut` parameter. Comparing a thing with itself says nothing, and neither does a part that is true for every value of its types, such as `len(x) >= 0`.";
     "E0602", "reject/clause_loops", "explain/E0602",
@@ -256,13 +256,13 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0711", "reject/par_words", "explain/E0711",
         "A `par for` goes over what lies there all at once: a range, a list, a map or the pieces of `chunks`. What is found one after the other, such as `words`, is collected into a list first.";
     "E0712", "reject/par_waits", "explain/E0712",
-        "The body of a `par for` may need `alloc`, `par`, `io.term` and `io.clock`. It neither waits nor calls C, and what a caller passes in says what it needs.";
+        "The body of a `par for` may need `alloc`, `par`, `io.term` and `io.clock`. It neither waits nor calls C, and what a caller passes in says what it needs. C that a package answers for may be called there if the package says `threads = true`.";
     "E0713", "reject/par_break", "explain/E0713",
         "`break` and `return` cannot leave a `par for`, since other items run at the same time. `continue` ends the item, and `fail` ends the loop.";
     "E0714", "reject/isolate_changes", "explain/E0714",
         "An isolate may end anywhere, and its memory goes with it. So it only reads what it is lent, and gives back a copy. Nothing crosses its border that others can change, that is counted or that may hide such a thing: no `mut`, channel, signal, atomic, hook, `blob`, `dyn`, pointer of C or value of an unknown type.";
     "E0715", "reject/isolate_closure", "explain/E0715",
-        "The work of an isolate is the name of a function or a `fnptr`, which has nothing with it. It needs at most `alloc`, `io.term` and `io.clock`. What it does besides, a trap could not undo.";
+        "The work of an isolate is the name of a function or a `fnptr`, which has nothing with it. It needs at most `alloc`, `io.term` and `io.clock`. What it does besides, a trap could not undo. That goes for every C, also where a package answers for it and no signature shows it.";
     "E0801", "reject/c_struct", "explain/E0801",
         "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. `cptr[c_char]` points to text of C. One that may be null is an `option`, also of `cstr`, a `slice` or an `extern struct`. With `type db = linear extern struct {}` a pointer has to be ended once, by a function that takes it by `move`. A function is a `fnptr`, which takes what C can give and gives back a number.";
     "E0802", "reject/c_no_length", "explain/E0802",
@@ -278,7 +278,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0807", "reject/hook_state_reference", "explain/E0807",
         "C calls a handler from any thread, and whoever comes out of a closed hook last frees its state. So a state is a value of its own: no reference, nothing that must be used up, and nothing that belongs to the tasks of one thread. Its handler reaches a task through a `channel.sender`.";
     "E0810", "settings/source_leaves" toml, "explain/E0810" toml,
-        "`wave.toml` says of a package its `name`, `version`, `toolchain` and `needs`, and may list what is `public`, what is `withdrawn`, and which versions are `unsafe` and why. Under `[deps]` stands for each package that it uses where it is, the lowest `version` that will do, and what it `needs` at most. `[c]` has the C library that is called: its `library`, its `headers`, and either its `sources` or `system = true`; those paths stay below the folder of the file, and none of that C runs before `main`. A word without a meaning is an error.";
+        "`wave.toml` says of a package its `name`, `version`, `toolchain` and `needs`, and may list what is `public`, what is `withdrawn`, which versions are `unsafe` and why, and whom it trusts with C. Under `[deps]` stands for each package that it uses where it is, the lowest `version` that will do, and what it `needs` at most. `[c]` has the C library that is called: its `library`, its `headers`, and either its `sources` or `system = true`; with `vouches = true` the package answers for that C, and with `threads = true` also on several threads. Those paths stay below the folder of the file, and none of that C runs before `main`. A word without a meaning is an error.";
     "E0811", "headers/number_kind", "explain/E0811",
         "A build compares each `extern \"c\"`, each `extern struct` and each constant of a `c_` type with the headers of C, which are those that `wave.toml` lists and those of C and POSIX. Numbers are alike in kind, size and sign, a read parameter is `const` in C and a `mut` one is not, and a struct has the name, the fields and the layout that it has there. What C gives back is declared even if nobody needs it.";
     "E0812", "headers/name_missing", "explain/E0812",
@@ -294,7 +294,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",
         "`import geo.sea` reads the file `geo/sea.wave`, from the folder of the file that `wave` was given. It is a file of its own under exactly that name, which can be read and lies in that folder, also when links are followed.";
     "calls_c", "run/test_of_c", "remark/nothing",
-        "A test that calls C is run by compiled programs only: by `wave ci`, and by what `wave build --tests` makes. `check` runs no C, and says how many tests it left out. An `example` never calls C, since it needs at most `alloc`.";
+        "A test that calls C is run by compiled programs only: by `wave ci`, and by what `wave build --tests` makes. `check` runs no C, and says how many tests it left out. So it is with an `example` that gets to C for which a package answers.";
     "lost", "remark/lost_event", "explain/lost",
         "A handler that takes its state `mut` is not run while the state is in use, and one without a result has no way to say so. Such an event is lost. A `channel.sender` is only read, so all of them get through until the channel is full.";
     "unsaid", "remark/unsaid_field", "remark/nothing",
