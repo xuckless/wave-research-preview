@@ -152,20 +152,9 @@ impl<'a> Emit<'a> {
         matches!(ty, Ty::Named(n, _) if matches!(self.w.types.get(n), Some(t) if matches!(t.shape, ShapeTy::Id)))
     }
 
-    /// An enum of two variants, of which one holds nothing and the other a box or a pointer of C, has no tag: the pointer is
-    /// null for the first. This says which variant has it, and which of its parts that is.
-    pub fn null_box(&self, ty: &Ty) -> Option<(usize, usize)> {
-        let Shape::Enum(variants) = self.shape(ty) else { return None };
-        let full = match &variants[..] {
-            [a, b] if a.1.is_empty() != b.1.is_empty() => usize::from(a.1.is_empty()),
-            _ => return None,
-        };
-        variants[full].1.iter().position(|t| t.is("cptr") || matches!(self.shape(t), Shape::Box(_))).map(|part| (full, part))
-    }
-
     /// The number of the variant that the enum at `place` is.
     pub fn tag(&self, ty: &Ty, place: &str) -> String {
-        match self.null_box(ty) {
+        match self.w.null_box(ty) {
             Some((full, part)) => format!("({place}.as.v{full}._{part} ? {full} : {})", 1 - full),
             None => format!("{place}.tag"),
         }
@@ -173,7 +162,7 @@ impl<'a> Emit<'a> {
 
     /// The variant `i` of an enum as a C initialiser.
     pub fn variant_of(&self, ty: &Ty, i: usize, parts: &[String]) -> String {
-        let tag = self.null_box(ty).is_none().then(|| format!(".tag = {i}"));
+        let tag = self.w.null_box(ty).is_none().then(|| format!(".tag = {i}"));
         let parts = (!parts.is_empty()).then(|| format!(".as.v{i} = {{{}}}", parts.join(", ")));
         let said: Vec<String> = tag.into_iter().chain(parts).collect();
         format!("{{{}}}", if said.is_empty() { "0".into() } else { said.join(", ") })
@@ -282,7 +271,7 @@ impl<'a> Emit<'a> {
                     let fields: String = tys.iter().enumerate().map(|(k, t)| self.part(t, &format!("_{k}"))).collect();
                     parts.push_str(&format!("struct {{ {fields} }} v{i}; "));
                 }
-                let tag = if self.null_box(ty).is_some() { "" } else if variants.len() > 256 { "uint32_t tag;" } else { "uint8_t tag;" };
+                let tag = if self.w.null_box(ty).is_some() { "" } else if variants.len() > 256 { "uint32_t tag;" } else { "uint8_t tag;" };
                 format!("struct {name} {{ {tag}{} }};\n", if parts.is_empty() { String::new() } else { format!(" union {{ {parts}}} as;") })
             }
             Shape::OneOf(tys) => {
@@ -339,6 +328,10 @@ impl<'a> Emit<'a> {
             }
         };
         self.definitions.push_str(&text);
+        // What is second-class is in nothing else.
+        if matches!(ty, Ty::Named(n, _) if !n.starts_with('$')) && !self.is_view(ty) {
+            self.definitions.push_str(&format!("WAVE_SIZED({name}, {});\n", Sizes::new(self.w).layout(ty).0));
+        }
     }
 
     fn part(&mut self, ty: &Ty, name: &str) -> String {

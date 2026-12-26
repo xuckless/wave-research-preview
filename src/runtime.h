@@ -43,6 +43,12 @@ typedef struct { const uint8_t *data; int64_t len; } str;
 /// Text keeps a zero after its last byte.
 typedef struct { uint8_t *data; int64_t len, cap; } string;
 typedef struct { uint32_t index, generation; } handle;
+/// What the checker takes a type to be, in `src/size.rs`.
+#ifdef WAVE_CHECKED
+#define WAVE_SIZED(T, N) _Static_assert(sizeof(struct T) == N, "the size of " #T)
+#else
+#define WAVE_SIZED(T, N) _Static_assert(1, "")
+#endif
 /// What every `vec` and `store` looks like when its element type does not matter.
 typedef struct { void *data; int64_t len, cap; } wave_list;
 

@@ -7,6 +7,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
+use crate::size::Sizes;
 use crate::source::apart;
 use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,10 +46,6 @@ const IO: &str = include_str!("io.h");
 /// The threads of an `await par for`.
 const ACROSS: &str = include_str!("across.h");
 const PROC: &str = include_str!("proc.h");
-/// A type argument made of more types than this comes from a function that calls itself with ever larger ones. All are
-/// counted, not how deep they nest, since two inside each other double at every step.
-pub const MAX_TYPES: usize = 64;
-
 /// How an expression is wanted.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum How {
@@ -326,14 +323,6 @@ fn union(tys: Vec<Ty>) -> Ty {
         0 => Ty::Never,
         1 => all.remove(0),
         _ => Ty::Named("one_of".into(), all),
-    }
-}
-
-pub fn count(ty: &Ty) -> usize {
-    match ty {
-        Ty::Named(_, args) => 1 + args.iter().map(count).sum::<usize>(),
-        Ty::Fn(f) => 1 + f.params.iter().map(|p| count(&p.1)).sum::<usize>() + count(&f.ret),
-        Ty::Param(_) | Ty::Int(_) | Ty::Never => 1,
     }
 }
 
@@ -877,10 +866,6 @@ impl<'a> Emit<'a> {
         // C that waits does so on a helper thread, or blocks this one where there are none.
         sig.waits &= if f.sig.kind == FnKind::C { self.io } else { f.body.waits() };
         sig.waits |= block;
-        if types.iter().any(|t| count(t) > MAX_TYPES) {
-            self.refuse(f.at, format!("type arguments of `{}` made of more than {MAX_TYPES} types", f.name));
-            return (f.name.clone(), sig);
-        }
         let bare = bare || self.bare;
         let mut sorted: Vec<_> = map.iter().collect();
         sorted.sort_by_key(|m| m.0);

@@ -1,0 +1,2 @@
+// E0104 no machine has this array, wherever it is
+fn none_of_them() -> option[box[array[i64, 9223372036854775807]]] needs {} { none }

@@ -1,4 +1,4 @@
-// type arguments of `ask` made of more than 64 types
+// E0104 a type parameter hides which method is called, and that the type grows by one with each call
 type one[a] = struct { a: a }
 
 interface shape { fn area(x: self, n: i64) -> i64 needs { alloc } }

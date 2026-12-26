@@ -1,4 +1,4 @@
-// type arguments of `run` made of more than 64 types
+// E0104 a type parameter hides which method is called, and with each call it is made of twice as many types
 // Two of them inside each other double at every step.
 interface step { fn go(s: self, n: i64) -> i64 needs { alloc } }
 type leaf = struct { x: i64 }

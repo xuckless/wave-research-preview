@@ -1,0 +1,2 @@
+// E0104 a value of more than 16 MiB does not go on a stack
+fn one(a: array[array[i64, 2048], 1025]) -> i64 needs {} { a[0][0] }

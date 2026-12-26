@@ -5,6 +5,7 @@ use crate::clause::{self, Shapes};
 use crate::diag::{Class as Fixer, Diag, Edit};
 use crate::growth;
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
+use crate::size::{MOST_TYPES, count};
 use crate::source::{apart, short, whole};
 use crate::types::*;
 use std::collections::HashMap;
@@ -1349,6 +1350,11 @@ impl Cx<'_> {
     fn expr(&mut self, e: &Expr, want: Option<&Ty>) -> Ex {
         let at = e.at;
         let ex = |ty: Ty, kind: ExKind| Ex { at, ty, kind };
+        let x = self.expression(e, want);
+        if count(&x.ty) > MOST_TYPES { self.bad("E0104", e.at, crate::size::why(self.w, &x.ty)) } else { x }
+    }
+
+    fn expression(&mut self, e: &Expr, want: Option<&Ty>) -> Ex {
         match &e.kind {
             ExprKind::Int(n) => self.int(*n, want.filter(|w| int_range(w).is_some()).cloned().unwrap_or_else(|| Ty::named("i64")), at),
             ExprKind::Char(c) => {

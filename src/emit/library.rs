@@ -448,7 +448,7 @@ impl Emit<'_> {
                     self.tag(&sig.params[0].1, &place)
                 }
                 // Without a tag, what is there says it.
-                "mark" => if self.null_box(&sig.ret).is_some() { "(void)".into() } else { format!("{result}.tag = ") },
+                "mark" => if self.w.null_box(&sig.ret).is_some() { "(void)".into() } else { format!("{result}.tag = ") },
                 "key" => match &sig.params[1].1 {
                     ty if ty.is("str") => format!("(string[1]){{string_lent({})}}", args[1]),
                     ty if sig.params[1].0 != Mode::Move && self.by_pointer(ty, false) => args[1].clone(),

@@ -56,7 +56,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0103", "reject/type_arity", "explain/E0103",
         "A type or function takes exactly as many type arguments as it declares.";
     "E0104", "reject/type_endless", "explain/E0104",
-        "A type cannot hold itself directly, because it would have no size. Put a `box`, a `vec` or an id in between.";
+        "A type cannot hold itself directly, because it would have no size. Put a `box`, a `vec` or an id in between. Nor may a value take more than 16 MiB, or a type be made of more than 256 others.";
     "E0105", "reject/call_method", "explain/E0105",
         "A call names a function and gives one argument for each parameter. There are no methods: the value is the first argument. A variant with values is always written with them.";
     "E0106", "reject/literal_range", "explain/E0106",
@@ -100,7 +100,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0125", "reject/dyn_gives_self", "explain/E0125",
         "A `dyn` hides which type is inside. So each method of its interface takes `self` first, names it nowhere else, and has no type parameters. `eq`, `hash`, `order` and `show` have no method to call, so there is no `dyn` of them.";
     "E0126", "reject/types_ever_larger", "explain/E0126",
-        "A type or function with type parameters does not come back to itself with a type argument that has grown. Each step would need code of its own, for ever larger types without end.";
+        "A type or function with type parameters does not come back to itself with a type argument that has grown. Each step would need code of its own, for ever larger types without end. All calls together need at most 10,000 copies of generic functions.";
     "E0127", "reject/private_field_read" "private_field_read" "units", "explain/E0127" "E0127" "units",
         "Only what is `pub` can be used from another file: types, functions, constants, interfaces, and each field by itself. Whoever builds a struct or takes it apart needs all of its fields. Write `pub` in front of it there, or call a function that does it.";
     "E0128", "reject/impl_of_neither" "impl_of_neither" "shapes" "units", "explain/E0128" "E0128" "shapes",

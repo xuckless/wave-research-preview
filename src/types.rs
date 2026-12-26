@@ -1373,6 +1373,17 @@ impl World {
         }
     }
 
+    /// An enum of two variants, of which one holds nothing and the other a box or a pointer of C, has no tag: the pointer is
+    /// null for the first. This says which variant has it, and which of its parts that is.
+    pub fn null_box(&self, ty: &Ty) -> Option<(usize, usize)> {
+        let variants = self.variants(ty);
+        let full = match &variants[..] {
+            [a, b] if !ty.is("one_of") && a.3.is_empty() != b.3.is_empty() => usize::from(a.3.is_empty()),
+            _ => return None,
+        };
+        variants[full].3.iter().position(|t| t.is("cptr") || t.is("box")).map(|part| (full, part))
+    }
+
     /// An error of the union that has no variants, so that no pattern names it.
     pub fn caseless<'t>(&self, ty: &'t Ty) -> Option<&'t Ty> {
         let Ty::Named(_, all) = ty else { return None };

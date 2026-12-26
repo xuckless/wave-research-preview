@@ -39,6 +39,7 @@ mod scope;
 mod settings;
 mod sha256;
 mod source;
+mod size;
 mod store;
 mod trial;
 mod types;
@@ -886,6 +887,12 @@ fn check_all(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag
         return Err(refused(Stage::Bodies)(diags));
     }
     unbuilt.extend(export::unbuilt(&world, &program));
+    // Only a program that is right in every other way needs a finite number of types.
+    let large = size::limits(&world, &program);
+    if !large.is_empty() {
+        diags.extend(large);
+        return Err(refused(Stage::Bodies)(diags));
+    }
     unbuilt.sort_by_key(|d| d.at.start);
     // One of them is enough to say why it does not run.
     if let Some(first) = unbuilt.into_iter().next() {

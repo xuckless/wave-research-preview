@@ -1,0 +1,7 @@
+// E0126 these come back to themselves with types that do not grow, but there are 16,384 of them
+fn turn[t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13](n: i64) -> i64 needs {} {
+    if n == 0 { return 0 }
+    turn[t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, i64](n - 1) + turn[t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, bool](n - 1)
+}
+
+fn start() -> i64 needs {} { turn[i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64](14) }
