@@ -1118,6 +1118,10 @@ fn object_files_are_kept() {
     });
     assert!(a == b);
     assert!(results(&cache).iter().all(|r| !r.file_name().unwrap().to_str().unwrap().starts_with('.')));
+    // Whoever cleans up may take the whole folder away.
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(kept(&cache), 0);
+    assert!(built(&cache) == built(&none) && kept(&cache) == pieces);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
