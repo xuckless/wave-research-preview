@@ -1,0 +1,154 @@
+// A loop asks for the room of what it pushes before it begins. Nobody may see that: not where a round pushes twice or not at
+// all, not after an early end, and not where there is no such room. A sanitized build sees a push behind the end of a list.
+import isolate
+import term
+
+type odd = enum { odd(i64) }
+type pair = struct { left: vec[i64], right: vec[string], name: string }
+
+fn mixed(v: slice[i64]) -> i64 needs {} {
+    var s = 0
+    for x in v { s = s *% 31 +% x }
+    s
+}
+
+// The same numbers in a list that no loop has asked for.
+fn slowly(n: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    var i = 0
+    while i < n {
+        push(mut out, i)
+        i += 1
+    }
+    out
+}
+
+fn twice_or_once(v: slice[i64]) -> vec[i64] needs { alloc } {
+    var out: vec[i64] = [7]
+    for x in v {
+        push(mut out, x)
+        if x % 3 == 0 { push(mut out, 0 - x) }
+    }
+    out
+}
+
+fn one_way_or_the_other(v: slice[i64], out: mut vec[i64]) needs { alloc } {
+    for x in v {
+        if x % 2 == 0 {
+            push(mut out, x)
+        } else {
+            match x % 3 {
+                0 => push(mut out, 1),
+                1 => push(mut out, 2),
+                _ => { push(mut out, 3) },
+            }
+        }
+    }
+}
+
+fn all_of_them(rows: slice[vec[i64]]) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for r in rows {
+        push(mut out, len(r))
+        for x in r { push(mut out, x) }
+    }
+    out
+}
+
+// Two lists of one struct, and the third field is only read.
+fn split_up(p: mut pair, n: i64) needs { alloc } {
+    for i in 0 - n..n {
+        push(mut p.left, i)
+        push(mut p.right, "{i}")
+    }
+}
+
+fn until(v: slice[i64], last: i64, out: mut vec[string]) fails odd needs { alloc } {
+    for x in v {
+        push(mut out, "a text that is long enough for the heap {x}")
+        if x == last { fail odd(x) }
+    }
+}
+
+fn some_of(n: i64, last: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for i in 0..n {
+        if i == last { break }
+        push(mut out, i)
+    }
+    for i in 0..10 {
+        if i == 3 { continue }
+        push(mut out, i)
+    }
+    out
+}
+
+// What is pushed is made from the length, so the list is not only pushed to.
+fn doubled(n: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for _ in 0..n { push(mut out, len(out) * 2) }
+    out
+}
+
+fn small_numbers() -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    for b in u8(250)..255 { push(mut out, b) }
+    for b in u8(9)..3 { push(mut out, b) }
+    out
+}
+
+// More than most machines have. The room is there or not, and the index is wrong at the same place.
+fn too_many(v: slice[i64], n: i64) -> i64 needs { alloc } {
+    var out = vec.new[i64]()
+    for i in 0..n { push(mut out, v[i]) }
+    len(out)
+}
+
+// Early rounds need for a while what the list gets only later, and both together are over the limit.
+fn beside(n: i64) -> i64 needs { alloc } {
+    var out = vec.new[i64]()
+    for i in 0..n {
+        let room = slowly(if i < 4 { 200_000 } else { 0 })
+        push(mut out, len(room))
+    }
+    len(out)
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.clock, io.term } {
+    for n in 0..20 {
+        let v = slowly(n)
+        let a = twice_or_once(v)
+        assert len(a) == 1 + n + (n + 2) / 3
+        var out = slowly(n)
+        one_way_or_the_other(v, mut out)
+        assert len(out) == 2 * n
+        assert mixed(some_of(n, 100)[0..n]) == mixed(v)
+        assert len(some_of(n, 5)) == min(n, 5) + 9
+        let d = doubled(n)
+        assert n == 0 or d[n - 1] == 2 * n - 2
+    }
+    var rows = vec.new[vec[i64]]()
+    for i in 0..300 { push(mut rows, slowly(i % 7)) }
+    term.print("{mixed(all_of_them(rows))} {len(all_of_them(rows))} {mixed(twice_or_once(slowly(1000)))}")
+
+    var p = pair(left: vec.new[i64](), right: vec.new[string](), name: "both")
+    split_up(mut p, 100)
+    split_up(mut p, 3)
+    term.print("{p.name} {len(p.left)} {mixed(p.left)} {p.right[0]} {p.right[205]}")
+
+    var texts = vec.new[string]()
+    match catch until(slowly(50), 20, mut texts) {
+        ok(_) => term.print("none was odd"),
+        err(odd(x)) => term.print("{x}: {len(texts)}, {texts[20]}"),
+    }
+    term.print("{small_numbers()}")
+
+    match catch isolate.run(3_300_000, sec(20), beside, 200_000) {
+        ok(n) => term.print("fits: {n}"),
+        err(_) => term.print("does not fit"),
+    }
+    if len(args) > 1 {
+        let name = args[1]
+        if name == "index" { term.print("{too_many(slowly(5), 10_000_000_000)}") }
+    }
+}

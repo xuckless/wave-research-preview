@@ -50,6 +50,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// `$sends` whether it has an end of a channel, `$kind` a number for the type
 /// `$tag0` the variant that the first argument is, `$mark(…)` says whether the `option` in the result is `some`
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
+/// `$sure` whether the list of this `push` has room for all that its loop pushes, where the loop asked
 /// `$sort` a function that sorts, by order or by the function given
 /// `$isolated` a function that runs the one given in an isolate
 type Row = (&'static str, &'static str, On, &'static str);
@@ -78,7 +79,7 @@ const ROWS: &[Row] = &[
     ("option", "is_some", Any, "$tag0 == 1"),
     ("option", "unwrap_or", Any, "if ($tag0) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
     ("vec", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
-    ("vec", "push", Any, "$V_push($0, $1)"),
+    ("vec", "push", Any, "$V_put($0, $1, $sure)"),
     // What the new ones own is copied where they lie by then.
     ("vec", "append", Any, "int64_t $t = $0->len; wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); for (; $t < $0->len; $t++) $0->data[$t] = $copy(&$0->data[$t]); (void)$r;"),
     ("vec", "pop", Any, "$V_pop($0, $at)"),
@@ -493,6 +494,7 @@ impl Emit<'_> {
                     ty if self.by_pointer(&ty, false) => self.copy_of(&ty, &args[1]),
                     _ => args[1].clone(),
                 },
+                "sure" => self.sure.get(&span.start).cloned().unwrap_or_else(|| "false".into()),
                 "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
                 "isolated" => {
                     self.works.push(args[2].clone());

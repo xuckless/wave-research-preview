@@ -28,6 +28,7 @@ mod library;
 mod par;
 mod pieces;
 mod quick;
+mod room;
 mod text;
 mod types;
 
@@ -327,6 +328,8 @@ pub struct Emit<'a> {
     naturals: HashSet<usize>,
     /// By the number of a loop, those that stay behind it, and what each starts from.
     behind: HashMap<usize, Vec<(usize, i128)>>,
+    /// By where a `push` stands, the flag that says that its list has the room.
+    sure: HashMap<usize, String>,
     /// The parameters' types, where a function type knows what it can really fail with.
     param_types: Vec<Ty>,
     /// The copy that each `old` of a clause names, its type and its C type.
@@ -530,6 +533,7 @@ fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering,
         locals: &[],
         naturals: HashSet::new(),
         behind: HashMap::new(),
+        sure: HashMap::new(),
         param_types: vec![],
         olds: HashMap::new(),
         declared: HashMap::new(),
@@ -1077,6 +1081,7 @@ impl<'a> Emit<'a> {
         self.locals = locals;
         self.naturals.clear();
         self.behind.clear();
+        self.sure.clear();
         self.param_types = param_types;
         self.olds.clear();
         self.declared.clear();
@@ -1822,6 +1827,9 @@ impl<'a> Emit<'a> {
             let under = if matches!(from.kind, ExKind::Int(0..)) { self.length_of(to) } else { None };
             let numbers = Numbers::All { i: &i, from: &a, end: &b };
             let quick = if ty.is("i64") { self.quick(Turn { at: seq.at, bind: binds[0], list: None, under, numbers, body }) } else { None };
+            if quick.is_none() {
+                self.make_room(body, binds[0], &format!("WAVE_ROUNDS({a}, {b})"));
+            }
             let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
                 cx.bind(binds[0], &i, cx.scopes.len() - 1);
                 cx.round(body, LOOP);
@@ -1872,6 +1880,9 @@ impl<'a> Emit<'a> {
                 let (data, end) = (format!("{over}.data"), format!("{over}.len"));
                 let numbers = Numbers::All { i: &i, from: "0", end: &end };
                 quick = self.quick(Turn { at: seq.at, bind: binds[0], list: Some((seq, &data)), under: None, numbers, body });
+                if quick.is_none() {
+                    self.make_room(body, binds[0], &format!("(uint64_t){end}"));
+                }
                 (format!("for ({} = 0; {i} < {over}.len; {i}++) ", self.declare("int64_t", &i)), vec![format!("{over}.data[{i}]")])
             }
         };

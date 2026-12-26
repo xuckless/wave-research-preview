@@ -963,6 +963,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n18 18\n", 0),
     ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n11\n", 0),
     ("tests/run/lifted", &[], "break 8 20134\nreturn 0 12034\nfail -1 12034\ncontinue 8 23014\nonce 7 12304\nall 8 23014\ntrue 0321\n2031 210\ntrue 0231\nfalse 2301\n", 0),
+    ("tests/run/pushed_in_loops", &[], "8353760180455363601 1197 -4427348674755936910\nboth 206 79402681585151559 -100 2\n20: 21, a text that is long enough for the heap 20\n[250, 251, 252, 253, 254]\nfits: 200000\n", 0),
     ("tests/run/never_below_zero", &[], "2 2 2 5 1 5 4 3 2 7 6\n", 0),
     ("tests/run/behind_the_loop", &[], "3 [1, 4, 7, 3, 9, 6] [0, 19, 15, 17] 9 6 12 5 12 4\n", 0),
     ("tests/run/behind_the_loop", &["x"], "3 [1, 4, 7, 3, 9, 6] [0, 19, 15, 17] 9 6 12 5 12 4\n", 101),
@@ -1703,7 +1704,7 @@ fn stops(source: &str) -> Vec<&str> {
 /// These stop in every way there is, also where several threads run them. Interpreted and compiled, each says the same.
 #[test]
 fn compiled_programs_trap_like_interpreted_ones() {
-    ["tests/run/traps", "tests/run/par_traps", "tests/run/reading", "tests/run/never_below_zero", "tests/run/lifted"].into_iter().for_each(traps_alike);
+    ["tests/run/traps", "tests/run/par_traps", "tests/run/reading", "tests/run/never_below_zero", "tests/run/lifted", "tests/run/pushed_in_loops"].into_iter().for_each(traps_alike);
 }
 
 fn traps_alike(program: &str) {

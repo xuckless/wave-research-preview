@@ -541,6 +541,13 @@ impl<'a> Emit<'a> {
         if self.is_view(&ty) { Got { c: place, ty, form: Form::Value } } else { Got { c: format!("(&{place})"), ty, form: Form::Pointer } }
     }
 
+    /// A pointer to a place whose way there has no index.
+    pub(super) fn lent_whole(&mut self, e: &'a Ex, ty: &Ty) -> String {
+        let (place, from) = self.resolve(e, &mut vec![].into_iter());
+        let got = self.lent(place, from);
+        self.coerce(got, ty, How::Lend(true))
+    }
+
     // ---- everything else
 
     fn raw(&mut self, e: &'a Ex, how: How) -> Got {
