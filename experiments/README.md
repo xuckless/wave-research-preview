@@ -25,6 +25,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/async/` | Tasks lowered to C by hand: an echo server on libratev, both lowerings compared, what a wait costs, and the plan for 0.3; `run.sh DIR` fetches libratev |
 | `experiments/bugs/` | Twenty-one documented bugs (Heartbleed, Binder, Log4Shell and others) in C and again in Wave: what the compiler refuses, what traps and what survives; `RESULTS.md` |
 | `experiments/search/` | `examples/search.wave` against the same steps in C, `rg` and `grep`, on 1 to all cores: time, work and memory; `compare.py`, output in `compare.out` for macOS and `compare-linux.out`, both from before `find` looked for two bytes; `race.py` adds `bgrep` of Blood, output in `race.out` |
+| `experiments/library/` | The modules of the library that are written in Wave, each against the same work in plain C: `compare.py` |
 | `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 
 ```

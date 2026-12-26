@@ -1,0 +1,33 @@
+import bytes
+import clock
+import term
+
+fn plain(v: slice[u8], set: slice[u8]) -> option[i64] needs {} {
+    for i in 0..len(v) { for b in set { if v[i] == b { return some(i) } } }
+    none
+}
+
+// Pieces of `gap` bytes, each ended by a quote: how long it takes to walk over all of them.
+pub fn main(args: vec[string]) needs { alloc, io.term, io.clock } {
+    let gap = unwrap_or(parse_i64(args[1]), 0)
+    var v = vec.new[u8]()
+    for i in 0..1000000 { push(mut v, if i % gap == gap - 1 { '"' } else { u8(97 + i % 26) }) }
+    let set = ['"', '\\', '\n']
+    for way in 0..2 {
+        let start = clock.now()
+        var found = 0
+        for _ in 0..100 {
+            var at = 0
+            while true {
+                match if way == 0 { bytes.find_any(v[at..len(v)], set) } else { plain(v[at..len(v)], set) } {
+                    some(n) => {
+                        found += n
+                        at += n + 1
+                    },
+                    none => { break },
+                }
+            }
+        }
+        term.print("{way} {found} {(clock.now() - start) / 1000}")
+    }
+}

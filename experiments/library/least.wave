@@ -1,0 +1,25 @@
+import clock
+import heap
+import term
+
+pub fn main(args: vec[string]) needs { alloc, io.term, io.clock } {
+    let keep = unwrap_or(parse_i64(args[1]), 0)
+    let start = clock.now()
+    var h = heap.new[i64]()
+    var x: u64 = 1
+    var sum = 0
+    for i in 0..keep {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        push(mut h, i64(x >> 20))
+    }
+    for i in 0..20000000 {
+        x = x *% 6364136223846793005 +% 1442695040888963407
+        push(mut h, i64(x >> 20))
+        match pop(mut h) {
+            some(y) => { sum = (sum *% 31) +% y },
+            none => { },
+        }
+    }
+    let took = i64((clock.now() - start) / 1000)
+    term.print("{sum} {len(h)} {took} us")
+}
