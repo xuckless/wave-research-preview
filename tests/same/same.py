@@ -1,11 +1,11 @@
 """What modules of the library say to random and to awkward input, against Python's own: `binary`, `lines`,
-`paths`, `url` and `dates`, whose zones are the files of this system.
+`paths`, `url`, `csv` and `dates`, whose zones are the files of this system.
 
   python3 tests/same/same.py [CASES] [SEED]    so many for each function, 2000 if it is not said
 
 `cargo build` comes first.
 """
-import calendar, ctypes, email.utils, functools, io, ipaddress, math, os, posixpath, random, re, struct, subprocess, sys, tempfile, urllib.parse, zoneinfo
+import calendar, csv, ctypes, email.utils, functools, io, ipaddress, math, os, posixpath, random, re, struct, subprocess, sys, tempfile, urllib.parse, zoneinfo
 from datetime import MAXYEAR, date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
@@ -80,6 +80,36 @@ def lines(v, how):
             return f"{out}too_long({i})"
         out += f"{i}:{line.hex()}:{whole.hex()} "
     return out
+
+
+def table():
+    """Mostly right, and often with ends of lines and separators in quotes."""
+    separator = random.choice(",;\t")
+    letters = ["a", "é", " ", "\ufeff", ",", ";", "\t"]
+    plain = lambda: "".join(c for c in text(letters, 3) if c != separator)
+    quoted = lambda: '"' + text([*letters, '""', "\n", "\r\n", "\r"], 5) + '"'
+    out = "".join(separator.join(random.choice([plain, plain, quoted])() for _ in range(random.randint(1, 4))) + random.choice(["\n", "\r\n"]) for _ in range(random.randint(0, 5)))
+    out = out[:random.choice([len(out), len(out), random.randint(0, len(out))])]
+    for _ in range(random.choice([0, 0, 0, 1])):
+        at = random.randint(0, len(out))
+        out = out[:at] + random.choice(['"', "\r", "a"]) + out[at:]
+    return out, f"{random.randint(1, 9)} {separator}"
+
+
+def rows(s, how):
+    """Python takes a quote in the middle of a field for itself, `"a"b` for `ab`, a quote that nothing ends for ended, and a carriage return for the end of
+    a row. RFC 4180 has none of these, and here they are refused. An empty line is no field to Python, and an empty one to the RFC."""
+    separator = how[-1]
+    s = s.removeprefix("\ufeff")
+    field = rf'(?:"(?:[^"]|"")*+"|[^"\r\n{separator}]*+)'
+    if not re.fullmatch(rf"(?:{field}(?:{separator}{field})*+(?:\r?\n|$))*+", s):
+        return "refused"
+    found = [row or [""] for row in csv.reader(io.StringIO(s, newline=""), delimiter=separator, strict=True)]
+    out = io.StringIO(newline="")
+    # What begins with the mark gets quotes, so that it is not taken for that of the file.
+    csv.writer(out, delimiter=separator).writerows([f.replace("\ufeff", '"mark"', 1) if f.startswith("\ufeff") else f for f in row] for row in found)
+    again = out.getvalue().replace('"""mark""', '"\ufeff')
+    return "".join(f"<{'|'.join(row)}>" for row in found) + again
 
 
 def pattern():
@@ -387,6 +417,7 @@ CASES = {
     "fractions": (fraction, fractions),
     "varint": (lambda: (bytes(random.choice([0, 1, 2, 127, 128, 255, 255]) for _ in range(random.randint(0, 12))),), varint),
     "lines": (lambda: (bytes(random.choices(b"ab\xff\r\r\n\n", k=random.randint(0, 40))), f"{random.randint(1, 9)} {random.randint(3, 9)}"), lines),
+    "csv": (table, rows),
     # Python lets the second one win if it begins with `/`, which is no way to stay below a folder.
     "join": (lambda: (path(), path()), lambda a, b: a if not b.strip("/") and a else a.rstrip("/") + "/" + b.lstrip("/") if a else b),
     "name": (lambda: (path(),), lambda p: posixpath.basename(p.rstrip("/"))),

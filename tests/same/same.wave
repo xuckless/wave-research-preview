@@ -1,6 +1,7 @@
 // Does what `same.py` asks and prints what comes out. A case is a line of texts in hex: which function, and what it is given.
 import binary
 import clock
+import csv
 import dates
 import encodings
 import fs
@@ -26,6 +27,32 @@ fn in_lines(data: slice[u8], how: str) -> string needs { alloc } {
             ok(line) => append(mut out, "{lines.number(r)}:{encodings.to_hex(lines.raw(r))}:{encodings.to_hex(lines.raw_with_end(r))} "),
             ok(over) => { return out },
             err(e) => { return "{out}{e}" },
+        }
+    }
+}
+
+// All rows, and behind them how they are written.
+fn in_rows(data: slice[u8], how: str) -> string needs { alloc } {
+    var out = ""
+    var again = ""
+    let part = number(how[0..1])
+    let separator = bytes(how)[len(how) - 1]
+    var r = csv.new_reader(1000, separator)
+    var at = 0
+    while true {
+        match catch csv.next(mut r) {
+            ok(more) => {
+                let end = min(at + part, len(data))
+                csv.give(mut r, data[at..end])
+                at = end
+            },
+            ok(row) => {
+                let row = csv.fields(r)
+                append(mut out, "<{join(row, "|")}>")
+                csv.put(mut again, row, separator)
+            },
+            ok(over) => { return "{out}{again}" },
+            err(_) => { return "refused" },
         }
     }
 }
@@ -134,6 +161,7 @@ fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
         "fractions" => in_fractions(a),
         "varint" => varint(raw),
         "lines" => in_lines(raw, b),
+        "csv" => in_rows(raw, b),
         "join" => paths.join(a, b),
         "name" => copy paths.name(a),
         "folder" => paths.folder(a),
