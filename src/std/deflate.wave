@@ -97,8 +97,10 @@ pub type unpacker = struct {
 // How far back a copy may reach.
 const WINDOW: i64 = 32768
 const ROOM: i64 = 131072
-// The longest copy, and the bytes that a copy by sixteen may write too many.
-const LONGEST: i64 = 273
+// The most bytes that a turn of `run` writes: two, the longest copy, and what is copied too many, up to 32.
+const LONGEST: i64 = 292
+// The bytes that a turn may look at. It takes 14 at most.
+const TURN: i64 = 24
 // Any bits of one step are loaded from here on without a look whether they were given. That is looked at afterwards.
 const PADDING: i64 = 16
 
@@ -520,27 +522,117 @@ fn read_codes(u: mut unpacker) -> bool fails unpack_err needs {} {
 type stop = copy enum { starved, full, ended, no_code, no_data }
 type ran = copy struct { bit: i64, end: i64, why: stop }
 
+// The turns follow deflate_decompress.c of libdeflate 1.24, Copyright 2016 Eric Biggers, MIT licence (src/std/LICENSE-LIBDEFLATE).
+//
 // Unpacks until there is no whole step before `limit` or no room, or to the end of the block. A step is one byte, or one
 // copy of what came before. All of its bits are read, and then it is looked whether they were given.
 fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, end: i64, lengths: slice[u32], distances: slice[u32]) -> ran needs {}
     requires len(lengths) == LENGTHS and len(distances) == DISTANCES
 {
     var o = end
-    // `have` bits from `at - have` on are in `bits`. Above them there may be some that are loaded again.
+    // `hold` has the `have` bits in front of the byte `at`. Above them there may be some that are loaded again.
     var at = from >> 3
     var hold = binary.u64_at(src, at, little) >> u64(from & 7)
     var have = 64 - (from & 7)
     at += 8
     let last = len(out) - LONGEST
     let sure = limit >> 3
+    // As long as more is there than a turn takes, nothing has to be asked for each code. At the beginning of a turn `hold`
+    // has 56 bits or more, and `e` is what the first of them stand for. What a turn reads and writes is cut out for it at
+    // once, so one look covers all of its places. A sum that ran over would show there.
+    let inside = sure - TURN
+    if have < 56 {
+        hold |= binary.u64_at(src, at, little) << u64(have & 63)
+        at += (63 - have) >> 3
+        have |= 56
+    }
+    var e = lengths[i64(hold & 2047)]
+    while at <= inside and o <= last {
+        let next = src[at..at + TURN]
+        var n = 0
+        var size = 0
+        var back = 0
+        with mut old, mut rest = split(mut out, o) {
+            with mut new = rest[0..LONGEST] {
+                // 56 bits are enough for three bytes, or for two and a length.
+                if e & LITERAL != 0 {
+                    new[0] = trunc[u8](e >> 16)
+                    n = 1
+                    hold >>= u64(e & 63)
+                    have = have -% i64(e & 63)
+                    e = lengths[i64(hold & 2047)]
+                    if e & LITERAL != 0 {
+                        new[1] = trunc[u8](e >> 16)
+                        n = 2
+                        hold >>= u64(e & 63)
+                        have = have -% i64(e & 63)
+                        e = lengths[i64(hold & 2047)]
+                    }
+                }
+                if e & (LITERAL | SUB | END | WRONG) != 0 {
+                    if e & SUB != 0 { e = lengths[i64(e >> 16) + i64(hold >> 11 & ((1 << u64(e & 15)) - 1))] }
+                    if e & LITERAL != 0 {
+                        new[n] = trunc[u8](e >> 16)
+                        o = o +% n +% 1
+                        hold >>= u64(e & 63)
+                        have = have -% i64(e & 63)
+                        e = lengths[i64(hold & 2047)]
+                        hold |= binary.u64_at(next, 0, little) << u64(have & 63)
+                        at = at +% bytes_free(have)
+                        have |= 56
+                        continue
+                    }
+                    if e & (END | WRONG) != 0 { return ran(bit: at * 8 - have + (if e & END != 0 { i64(e & 63) } else { 0 }), end: o + n, why: if e & END != 0 { ended } else { no_code }) }
+                }
+                size = value(e, hold)
+                let begins = at *% 8 -% have
+                hold >>= u64(e & 63)
+                have = have -% i64(e & 63)
+                // A distance takes 28 bits, and the next entry is looked up behind it.
+                var taken = 0
+                if have < 39 {
+                    hold |= binary.u64_at(next, 0, little) << u64(have & 63)
+                    taken = bytes_free(have)
+                    have |= 56
+                }
+                var d = distances[i64(hold & 255)]
+                if d & (SUB | WRONG) != 0 {
+                    if d & SUB != 0 { d = distances[i64(d >> 16) + i64(hold >> 8 & ((1 << u64(d & 15)) - 1))] }
+                    if d & WRONG != 0 { return ran(bit: begins, end: o + n, why: no_code) }
+                }
+                back = value(d, hold)
+                if back > o +% n -% first { return ran(bit: begins, end: o + n, why: no_data) }
+                hold >>= u64(d & 63)
+                have = have -% i64(d & 63)
+                e = lengths[i64(hold & 2047)]
+                hold |= binary.u64_at(next, taken, little) << u64(have & 63)
+                at = at +% taken +% bytes_free(have)
+                have |= 56
+                // Nearly all copies are short and from further back than they are long.
+                if size <= 32 and back >= 34 {
+                    let begin = o +% n -% back
+                    let there = old[begin..begin + 32]
+                    var some = array.filled[u8, 32](0)
+                    for i in 0..32 { some[i] = there[i] }
+                    for i in 0..32 { new[n + i] = some[i] }
+                    o = o +% n +% size
+                    continue
+                }
+            }
+        }
+        o = o +% n
+        copy_back(mut out, o, back, size)
+        o += size
+    }
+    // The last bytes that were given. Those of a step are looked at once it is read.
     while o <= last {
         if have < 48 {
             hold |= binary.u64_at(src, at, little) << u64(have & 63)
             at += (63 - have) >> 3
             have |= 56
         }
-        var e = lengths[i64(hold & 1023)]
-        if e & SUB != 0 { e = lengths[i64(e >> 16) + i64(hold >> 10 & ((1 << u64(e & 15)) - 1))] }
+        e = lengths[i64(hold & 2047)]
+        if e & SUB != 0 { e = lengths[i64(e >> 16) + i64(hold >> 11 & ((1 << u64(e & 15)) - 1))] }
         let used = i64(e & 63)
         if at > sure and at * 8 - have + used > limit { return ran(bit: at * 8 - have, end: o, why: starved) }
         if e & LITERAL != 0 {
@@ -570,9 +662,14 @@ fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, en
     ran(bit: at * 8 - have, end: o, why: full)
 }
 
+// How many bytes have room above `have` bits of 64.
+fn bytes_free(have: i64) -> i64 needs {} {
+    (63 -% have) >> 3 & 7
+}
+
 // What an entry stands for, with the bits behind its code.
 fn value(e: u32, hold: u64) -> i64 needs {} {
-    i64(e >> 16) + i64((hold & ((1 << u64(e & 63)) - 1)) >> u64(e >> 8 & 15))
+    i64(e >> 16) +% i64((hold & ((1 << u64(e & 63)) - 1)) >> u64(e >> 8 & 15))
 }
 
 // `size` bytes at `o` again from `back` before it. They may overlap, and then what was just copied is copied again.
@@ -613,10 +710,10 @@ const SUB: u32 = 1 << 13
 const END: u32 = 1 << 14
 const WRONG: u32 = 1 << 15
 
-// The bits of the first look, and the entries that any code takes with it: 1334 and 402 at most, by the `enough` of zlib.
-const LENGTH_BITS: i64 = 10
+// The bits of the first look, and the entries that any code takes with it: 2342 and 402 at most, by the `enough` of zlib.
+const LENGTH_BITS: i64 = 11
 const DISTANCE_BITS: i64 = 8
-const LENGTHS: i64 = 2048
+const LENGTHS: i64 = 2400
 const DISTANCES: i64 = 512
 
 // The order in which the lengths of the first code come.
