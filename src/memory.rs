@@ -2,29 +2,54 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 struct Counted;
 
 #[global_allocator]
 static ALL: Counted = Counted;
 
-thread_local! {
-    static HELD: Cell<isize> = const { Cell::new(0) };
+struct Mine {
+    held: Cell<isize>,
+    /// What `TOGETHER` does not know of yet.
+    untold: Cell<isize>,
 }
+
+thread_local! {
+    static MINE: Mine = const { Mine { held: Cell::new(0), untold: Cell::new(0) } };
+}
+
+/// What all threads hold, up to `STEP` for each of them.
+static TOGETHER: AtomicIsize = AtomicIsize::new(0);
+/// A thread tells the others once it is about so many bytes, so that they seldom meet.
+const STEP: usize = 64 << 10;
 
 /// How many bytes were taken on this thread and not given back. Less than none if they came from another one.
 pub fn held() -> isize {
-    HELD.get()
+    MINE.with(|mine| mine.held.get())
+}
+
+/// How many bytes the whole process holds, or nearly.
+pub fn held_together() -> isize {
+    TOGETHER.load(Ordering::Relaxed)
 }
 
 /// Goes on with the count of the thread that did this work so far.
 pub fn go_on_from(held: isize) {
-    HELD.set(held);
+    MINE.with(|mine| mine.held.set(held));
 }
 
 fn count(bytes: isize) {
     // A thread that ends has none any more.
-    let _ = HELD.try_with(|held| held.set(held.get() + bytes));
+    let _ = MINE.try_with(|mine| {
+        mine.held.set(mine.held.get() + bytes);
+        let untold = mine.untold.get() + bytes;
+        let told = untold.unsigned_abs() >= STEP;
+        if told {
+            TOGETHER.fetch_add(untold, Ordering::Relaxed);
+        }
+        mine.untold.set(if told { 0 } else { untold });
+    });
 }
 
 // SAFETY: All is done by `System`, as it was asked for. The count is only a number, and to keep it takes no memory.
