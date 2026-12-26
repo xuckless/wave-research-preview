@@ -1,0 +1,240 @@
+// Lines that say what a program does, for people and for other programs:
+//
+//     let l = log.new(info, json)
+//     log.say(l, warning, "slow", fn() { [log.field("path", path), log.number("ms", n)] })
+//
+// There is no logger that a program has anyway. Whoever writes a log is handed one, and several tasks may use it at once.
+import clock
+import dates
+import numbers
+import term
+import text
+
+pub type level = copy enum { debug, info, warning, error } derives eq, order, show
+
+// `text` is `name=value` with blanks between them, and `json` one object. The names and the order are those of Go's `log/slog`.
+pub type form = copy enum { text, json } derives eq, show
+
+type value = enum { of_text(string), of_i64(i64), of_f64(f64), of_bool(bool) }
+
+// A name and what it is.
+pub type pair = struct { name: string, value: value }
+
+pub type logger = struct {
+    least: level,
+    form: form,
+    // What stands in each line behind the message, as it is written, and the names in it.
+    always: string,
+    names: vec[string],
+}
+
+// The names that each line has.
+const taken: array[string, 3] = ["time", "level", "msg"]
+
+pub fn new(least: level, form: form) -> logger needs { alloc } { logger(least: least, form: form, always: "", names: []) }
+
+pub fn field(name: str, s: str) -> pair needs { alloc } { pair(name: copy name, value: of_text(copy s)) }
+
+pub fn number(name: str, n: i64) -> pair needs { alloc } { pair(name: copy name, value: of_i64(n)) }
+
+// JSON has no number for infinity and for what is no number, so there they are texts.
+pub fn fraction(name: str, x: f64) -> pair needs { alloc } { pair(name: copy name, value: of_f64(x)) }
+
+pub fn truth(name: str, b: bool) -> pair needs { alloc } { pair(name: copy name, value: of_bool(b)) }
+
+// Another logger that writes these in each of its lines, in front of the others.
+pub fn with_fields(l: logger, fields: slice[pair]) -> logger needs { alloc } {
+    var more = logger(least: l.least, form: l.form, always: copy l.always, names: copy l.names)
+    put_fields(l, fields, mut more.always, mut more.names)
+    more
+}
+
+// Whether lines of that level are written.
+pub fn is_on(l: logger, at: level) -> bool needs {} { at >= l.least }
+
+// Writes a line to standard error, with the time of `clock.wall`. If the level is off, `fields` is not called and nothing is made.
+pub fn say(l: logger, at: level, message: str, fields: fn() -> vec[pair] needs { alloc }) needs { io.term, io.clock, alloc } {
+    if is_on(l, at) { term.print_error(line(l, at, message, fields(), clock.wall())) }
+}
+
+// The line itself, without its end, whatever level is on. Nothing in it is a line end or changes a terminal, whoever chose the
+// message, the names and the texts. A name that is there already gets a `_` behind it, or several.
+pub fn line(l: logger, at: level, message: str, fields: slice[pair], m: clock.moment) -> string needs { alloc }
+    requires m.nanos >= 0 and m.nanos < 1_000_000_000
+{
+    // Outside of the years 1 to 9999 there is no date to write.
+    let time = dates.rfc3339(m) catch _ { "{m.seconds}" }
+    let level = match at { debug => "DEBUG", info => "INFO", warning => "WARNING", error => "ERROR" }
+    var out = match l.form { text => "time={time} level={level} msg=", json => "\{\"time\":\"{time}\",\"level\":\"{level}\",\"msg\":" }
+    put_text(mut out, l.form, message)
+    append(mut out, l.always)
+    var names: vec[string] = []
+    put_fields(l, fields, mut out, mut names)
+    if l.form == json { append(mut out, "}") }
+    out
+}
+
+// `names` gets the names that were written.
+fn put_fields(l: logger, fields: slice[pair], out: mut string, names: mut vec[string]) needs { alloc } {
+    for f in fields {
+        var name = copy f.name
+        while has(taken, name) or has(l.names, name) or has(names, name) { append(mut name, "_") }
+        put_name(mut out, l.form, name)
+        match f.value {
+            of_text(s) => put_text(mut out, l.form, s),
+            of_i64(n) => append(mut out, "{n}"),
+            of_f64(x) => if x - x == 0.0 { append(mut out, "{x}") } else { put_text(mut out, l.form, "{x}") },
+            of_bool(b) => append(mut out, "{b}"),
+        }
+        push(mut names, move name)
+    }
+}
+
+fn has(names: slice[string], name: str) -> bool needs {} {
+    for n in names { if n == name { return true } }
+    false
+}
+
+fn put_name(out: mut string, form: form, name: str) needs { alloc } {
+    append(mut out, match form { text => " ", json => "," })
+    put_text(mut out, form, name)
+    append(mut out, match form { text => "=", json => ":" })
+}
+
+// ---- What a stranger may have chosen
+
+// The first and the last of each group of signs that nobody sees as what they are: ends of lines, blanks that are no plain one, and
+// what moves a terminal or turns the direction of what follows. U+FE00 to U+FE0F are left, since
+// they say how the sign before them looks.
+const unseen: array[u32, 40] = [
+    0x80, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680, 0x17b4, 0x17b5, 0x180b, 0x180f,
+    0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000, 0x3164, 0x3164, 0xfeff, 0xfeff,
+    0xffa0, 0xffa0, 0xfff0, 0xfffb, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff,
+]
+
+fn is_unseen(code: u32) -> bool needs {} {
+    if code < 0x80 { return code < 0x20 or code == 0x7f }
+    for i in 0..len(unseen) / 2 { if code >= unseen[2 * i] and code <= unseen[2 * i + 1] { return true } }
+    false
+}
+
+// How many bytes the character has that begins at `at`, and its number.
+type char = copy struct { size: i64, code: u32 }
+
+fn char_at(v: slice[u8], at: i64) -> char needs {} {
+    let first = u32(v[at])
+    if first < 0x80 { return char(size: 1, code: first) }
+    let size = if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+    var code = first & (0x7f >> u32(size))
+    for b in v[at + 1..at + size] { code = code << 6 | u32(b & 0x3f) }
+    char(size: size, code: code)
+}
+
+// In JSON as a text, and otherwise in quotes only where it could be taken for something else.
+fn put_text(out: mut string, form: form, s: str) needs { alloc } {
+    let v = bytes(s)
+    if form == text and is_plain(v) { return append(mut out, s) }
+    append(mut out, "\"")
+    var from = 0
+    var at = 0
+    while at < len(v) {
+        let c = char_at(v, at)
+        if c.code == '"' or c.code == '\\' or is_unseen(c.code) {
+            append(mut out, s[from..at])
+            put_escape(mut out, form, c.code)
+            from = at + c.size
+        }
+        at += c.size
+    }
+    append(mut out, s[from..len(s)])
+    append(mut out, "\"")
+}
+
+fn is_plain(v: slice[u8]) -> bool needs {} {
+    var at = 0
+    while at < len(v) {
+        let c = char_at(v, at)
+        if c.code == ' ' or c.code == '"' or c.code == '=' or is_unseen(c.code) { return false }
+        at += c.size
+    }
+    len(v) > 0
+}
+
+// As Go writes it in a text, and as JSON has it.
+fn put_escape(out: mut string, form: form, code: u32) needs { alloc } {
+    match code {
+        '"' => append(mut out, "\\\""),
+        '\\' => append(mut out, "\\\\"),
+        '\n' => append(mut out, "\\n"),
+        '\r' => append(mut out, "\\r"),
+        '\t' => append(mut out, "\\t"),
+        _ => match form {
+            json => if code < 0x10000 { put_hex(mut out, "\\u", code, 4) } else {
+                put_hex(mut out, "\\u", 0xd800 + ((code - 0x10000) >> 10), 4)
+                put_hex(mut out, "\\u", 0xdc00 + (code & 0x3ff), 4)
+            },
+            text => match code {
+                7 => append(mut out, "\\a"),
+                8 => append(mut out, "\\b"),
+                11 => append(mut out, "\\v"),
+                12 => append(mut out, "\\f"),
+                _ => if code < 0x80 { put_hex(mut out, "\\x", code, 2) } else if code < 0x10000 { put_hex(mut out, "\\u", code, 4) } else { put_hex(mut out, "\\U", code, 8) },
+            },
+        },
+    }
+}
+
+fn put_hex(out: mut string, mark: str, code: u32, digits: i64) needs { alloc } { append(mut out, "{mark}{text.pad_start(numbers.in_base(u64(code), 16), digits, "0")}") }
+
+fn shown(form: form, message: str, fields: slice[pair]) -> string needs { alloc } { line(new(info, form), info, message, fields, clock.moment(seconds: 0, nanos: 0)) }
+
+test "a line has all that was said, in both forms" {
+    let fields = [field("path", "a b"), number("ms", -12), fraction("part", 0.5), truth("last", true), fraction("rest", 0.0 / 0.0)]
+    assert shown(text, "slow", fields) == "time=1970-01-01T00:00:00Z level=INFO msg=slow path=\"a b\" ms=-12 part=0.5 last=true rest=NaN"
+    assert shown(json, "slow", fields) == "\{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"INFO\",\"msg\":\"slow\",\"path\":\"a b\",\"ms\":-12,\"part\":0.5,\"last\":true,\"rest\":\"NaN\"}"
+    let far = clock.moment(seconds: 1 << 60, nanos: 0)
+    assert line(new(error, text), warning, "", [], far) == "time=1152921504606846976 level=WARNING msg=\"\""
+}
+
+test "no name comes twice, whoever chose it" {
+    let l = with_fields(with_fields(new(info, text), [field("user", "a"), field("level", "x")]), [field("user", "b")])
+    let said = line(l, error, "m", [field("user", "c"), field("msg", "d"), field("msg_", "e"), field("n", "f"), field("n", "g")], clock.moment(seconds: 0, nanos: 0))
+    assert said == "time=1970-01-01T00:00:00Z level=ERROR msg=m user=a level_=x user_=b user__=c msg_=d msg__=e n=f n_=g"
+}
+
+test "a stranger forges no line" {
+    let evil = ["\n", "\r", "\u{1b}[2K", "\u{0}", "\u{7f}", "\u{8}", "\u{85}", "\u{9b}2K", "\u{2028}", "\u{202e}", "\u{200b}", "\u{feff}", "\u{3164}", "\u{e0041}"]
+    for form in [form.text, form.json] {
+        for e in evil {
+            let bad = "a{e}time=x level=ERROR \", \"level\":\"ERROR"
+            let said = line(with_fields(new(info, form), [field(bad, bad)]), info, bad, [field("{bad}1", bad)], clock.moment(seconds: 0, nanos: 0))
+            assert not contains(said, e)
+            // What is left in it can be seen, and none of its quotes ends a text.
+            for b in bytes(said) { assert b >= ' ' and b < 0x7f }
+            assert count_of_plain_quotes(said) == if form == text { 10 } else { 20 }
+        }
+    }
+    assert shown(text, "a\u{1b}\u{85}\u{e0041}é", []) == "time=1970-01-01T00:00:00Z level=INFO msg=\"a\\x1b\\u0085\\U000e0041é\""
+    assert shown(json, "a\u{1b}\u{85}\u{e0041}é", []) == "\{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"INFO\",\"msg\":\"a\\u001b\\u0085\\udb40\\udc41é\"}"
+}
+
+// Those with no `\` in front.
+fn count_of_plain_quotes(s: str) -> i64 needs {} {
+    let v = bytes(s)
+    var n = 0
+    var at = 0
+    while at < len(v) {
+        if v[at] == '\\' { at += 1 } else if v[at] == '"' { n += 1 }
+        at += 1
+    }
+    n
+}
+
+test "a level that is off asks for nothing" {
+    let l = new(warning, text)
+    say(l, info, "never", fn() {
+        assert false
+        []
+    })
+    assert is_on(l, warning) and is_on(l, error) and not is_on(l, debug)
+}

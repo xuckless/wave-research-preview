@@ -1,0 +1,55 @@
+// Writes the lines that `said.py` asks for, as `said.go` does, and in `together` many at once.
+import clock
+import fs
+import json
+import log
+import term
+
+fn pairs(v: json, way: str) -> vec[log.pair] fails json_err needs { alloc } {
+    var out: vec[log.pair] = []
+    for f in try json.list_at(v, way) {
+        let name = try json.text_at(f, "name")
+        push(mut out, match try json.text_at(f, "kind") {
+            "text" => log.field(name, try json.text_at(f, "value")),
+            "number" => log.number(name, try json.i64_at(f, "value")),
+            "fraction" => log.fraction(name, try json.f64_at(f, "value")),
+            _ => log.truth(name, try json.truth_at(f, "value")),
+        })
+    }
+    out
+}
+
+fn written(asked: str) -> string fails json_err needs { alloc } {
+    let v = try json.parse(asked)
+    let level = match try json.text_at(v, "level") { "DEBUG" => log.level.debug, "INFO" => log.level.info, "WARN" => log.level.warning, _ => log.level.error }
+    let l = log.new(level, if try json.text_at(v, "form") == "json" { log.form.json } else { log.form.text })
+    let more = log.with_fields(l, try pairs(v, "always"))
+    let millis = try json.i64_at(v, "millis")
+    log.line(more, level, try json.text_at(v, "message"), try pairs(v, "fields"), clock.moment(seconds: millis / 1000, nanos: millis % 1000 * 1_000_000))
+}
+
+// 8,000 lines from items on several threads, and as many from tasks, each of another length.
+fn together() needs { suspend, par, io.term, io.clock, alloc } {
+    let l = log.new(info, json)
+    par for i in 0..8000 { log.say(l, info, "item", fn() { [log.number("i", i), log.field("long", repeat("é\n", i % 700))] }) }
+    await nursery n {
+        for t in 0..8 {
+            spawn(n, fn[move t]() {
+                for i in 0..1000 {
+                    log.say(l, info, "task", fn() { [log.number("i", t * 1000 + i), log.field("long", repeat("x", i % 700))] })
+                    if i % 10 == 0 { await clock.sleep(ms(0)) }
+                }
+            })
+        }
+    }
+}
+
+fn answer(path: str) fails fs_err | json_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    for asked in lines(try await fs.read_all(mut f)) { term.print(try written(asked)) }
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io, alloc } {
+    if args[1] == "together" { await together() } else { await answer(args[1]) catch e { term.print("{e}") } }
+}

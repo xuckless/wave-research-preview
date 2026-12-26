@@ -2033,6 +2033,14 @@ fn python_says_the_same() {
     assert!(ok, "{text}");
 }
 
+/// Lines of `log` that many threads write at once are whole. Where there is a Go, they are also those of its `log/slog`.
+#[test]
+fn logs_are_whole_and_as_go_writes_them() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/log/said.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+    print!("{text}");
+}
+
 /// Archives that Python and `zip` make are read, those that `zip` of the library makes are read by them, and what is made to deceive is refused.
 #[test]
 fn archives_say_one_thing_to_all() {

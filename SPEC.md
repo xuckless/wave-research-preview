@@ -1337,7 +1337,7 @@ fn main() needs { alloc, io.term } {
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `lines` |
-| `os` | `fs`, `folders`, `dates`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
+| `os` | `fs`, `folders`, `dates`, `log`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
 
@@ -1985,6 +1985,7 @@ pub fn main() needs { alloc, io.term } {
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
+| `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
@@ -2098,6 +2099,25 @@ fn reminder(place: dates.zone, now: clock.moment) -> string fails dates_err need
 - **Twice or never.** Where clocks are set back a time comes twice, and where they are put forward one never comes. `moments(zone, local)` says which it is: `once`, `twice` with both, or `never`. Then it has the moment before the change and the one after it that are off by as much as the clock jumped, so 2:30 becomes 1:30 or 3:30. `only(moments(z, l))` fails with `twice` or `never` instead. Nothing chooses in silence.
 - Forms by a pattern, other languages and weeks by their number are not here.
 
+**Logs.** A `log.logger` is handed to whoever writes a log. There is none that a program has anyway, so the signature of a function says that it may write one.
+
+```lang
+import log
+
+fn answer(l: log.logger, path: str, millis: i64) needs { io.term, io.clock, alloc } {
+    let mine = log.with_fields(l, [log.field("path", path)])
+    log.say(mine, info, "answered", fn() { [log.number("ms", millis)] })
+    if millis > 500 { log.say(mine, warning, "slow", fn() { [log.number("ms", millis), log.truth("again", false)] }) }
+}
+```
+
+- **The line.** `time`, `level` and `msg`, then the fields of `with_fields`, then those of the call, as Go's `log/slog` has them: `time=2024-02-29T08:30:00Z level=WARNING msg=slow path=/a ms=612`, or in the form `json` one object. The levels are `DEBUG`, `INFO`, `WARNING` and `ERROR`, where Go says `WARN`. The time is that of `clock.wall` in UTC, written by `dates.rfc3339`; outside of the years 1 to 9999 it is the seconds of the moment. `line` is given the moment, needs no `io` and asks for no level, so a test can say what comes out.
+- **Kinds.** `number` and `truth` have no quotes in JSON, nor has a `fraction`. An infinite one and what is no number are texts there, `"inf"` and `"NaN"`.
+- **Nothing forges a line.** A message, a name or a text may be from a stranger. Ends of lines, `\"`, `\\`, all other control signs, blanks that are no plain one, and signs that nobody sees or that turn the direction of a text are written as escapes, in both forms. In the form `text` whatever is empty or has a blank, a `"`, a `=` or one of those signs stands in quotes. Letters that only look like others are left as they are, and so are U+FE00 to U+FE0F, which say how the sign before them looks.
+- **No name comes twice.** A field gets a `_` behind its name, or several, where the line has that name already: `time`, `level`, `msg`, one of `with_fields`, or one of the same call. Go writes both, and then a reader of JSON takes one of them and does not say which.
+- **At once.** `say` only reads the logger, so tasks and the threads of a `par for` share one. Each line is written whole to standard error; which comes first is open.
+- **A level that is off.** `say` does not call the function, so no field is made and no clock is asked. That costs about 2 ns, for the call and the closure. Asking `is_on` before was not to be told from no log at all, which is for the innermost loops. A line that is made costs about 400 ns, without writing it.
+
 **Lines.** A `lines.reader` takes parts from anywhere, cut anywhere, and gives the same lines.
 
 ```lang
@@ -2147,6 +2167,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
 | `time` | `clock`, `dates` | Forms by a pattern, names of months in other languages, weeks by their number |
+| `log/slog` | `log` | Groups of fields, the place in the program, other levels, and lines that go elsewhere than to standard error: `line` gives them |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
