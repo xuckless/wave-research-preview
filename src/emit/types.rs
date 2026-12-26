@@ -539,14 +539,12 @@ impl<'a> Emit<'a> {
     /// What the work gave, for the caller to own. A large list of plain values changes its owner, and all else is copied.
     pub fn taken_out(&mut self, ty: &Ty, from: &str) -> String {
         let copy = self.copy_of(ty, from);
-        // A `buf` may have free places in front of its first element.
-        let (front, size) = match self.shape(ty) {
-            Shape::Text => ("", "1".into()),
-            Shape::List(elem, kept @ (Kept::Grows | Kept::Fixed)) if !self.needs_drop(&elem) => (if kept == Kept::Fixed { "before" } else { "" }, format!("sizeof({})", self.c(&elem))),
+        match self.shape(ty) {
+            Shape::Text => {}
+            Shape::List(elem, Kept::Grows | Kept::Fixed | Kept::Round) if !self.needs_drop(&elem) => {}
             _ => return copy,
-        };
-        let front = if front.is_empty() { String::new() } else { format!(" - ({from})->{front}") };
-        format!("wave_let_out(({from})->data{front}, (size_t)({from})->cap * {size}) ? *({from}) : {copy}")
+        }
+        format!("wave_let_out(ROOM(*({from}))) ? *({from}) : {copy}")
     }
 
     /// Starts from the same bytes, and replaces what is owned.

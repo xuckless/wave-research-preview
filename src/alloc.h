@@ -137,7 +137,8 @@ static void *wave_get_more(void *p, size_t old, size_t bytes) {
 }
 #ifdef WAVE_ISOLATES
 static void wave_held_free(wave_held *h) { wave_live--, free(h); }
-static bool wave_let_out(void *p, size_t bytes) {
+static bool wave_let_out(void *p, int64_t count, size_t size) {
+  size_t bytes = (size_t)count * size;
   if (bytes <= SMALL) return false;
   wave_charge(bytes);
   wave_made *m = (wave_made *)p - 1;
@@ -410,7 +411,8 @@ static void *wave_more_large(void *p, size_t old, size_t bytes) {
   return new;
 }
 /// Gives a block of an isolate that is over to the one around it, or to nobody. False for a small one, whose slab goes.
-static bool wave_let_out(void *p, size_t bytes) {
+static bool wave_let_out(void *p, int64_t count, size_t size) {
+  size_t bytes = (size_t)count * size;
   if (bytes <= SMALL) return false;
   wave_charge(bytes);
   wave_held_out(&wave_tail_of(p, bytes)->list);
