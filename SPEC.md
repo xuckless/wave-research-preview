@@ -1890,7 +1890,7 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 
 - A name has one spelling. A path with any other zero byte, or with one that hides what is text, is refused: `open_under` says `denied` and the others fail. So a check that looks for a `/` or a `..` in a path misses none.
 - `fs.name_bytes(path)` gives the bytes themselves, or `none` for a path that is refused. That is what another program understands.
-- This is for `fs` alone. An argument of the program that is no UTF-8 ends it before `main` begins.
+- This is for `fs` alone. An argument of the program that is no UTF-8 ends it with 2 before `main` begins, and `argument 1 is not text` is all it says.
 
 **Connections.** What `net` opens is used and closed as a file is.
 

@@ -129,7 +129,15 @@ fn main() -> ExitCode {
 }
 
 fn command() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A program that is built says the same of what it is given.
+    let args: Result<Vec<String>, usize> = std::env::args_os().enumerate().skip(1).map(|(i, a)| a.into_string().map_err(|_| i)).collect();
+    let args = match args {
+        Ok(args) => args,
+        Err(i) => {
+            eprintln!("argument {i} is not text");
+            return ExitCode::from(2);
+        }
+    };
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if let ["explain", code] = words[..] {
         return explained(code);
