@@ -20,11 +20,13 @@ SOURCE = os.path.join(HERE, "..", "..", "src")
 CHANNELS, SIGNALS, MOST_TASKS, MOST_NOTES, MS = 3, 2, 200, 4000, 10**6
 FLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-infinite-recursion", "-fno-strict-aliasing", "-pthread"]
 CHECKED = ["-O1", "-g", "-DWAVE_CHECKED", "-fno-sanitize-recover=all"]
+# One row touches all of a stack, so it is a small one where that row runs.
+SMALL = "-DWAVE_STACK=((size_t)32<<20)"
 BUILDS = {
     "address,undefined": [*CHECKED, "-fsanitize=address,undefined"],
     "thread": [*CHECKED, "-fsanitize=thread"],
-    "plain": ["-O3", "-DWAVE_CHECKED"],
-    "fast": ["-O3"],
+    "plain": ["-O3", SMALL, "-DWAVE_CHECKED"],
+    "fast": ["-O3", SMALL],
 }
 
 # ---- making programs up

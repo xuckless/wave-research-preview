@@ -23,6 +23,7 @@ FLAGS = ["-std=gnu11", "-O1", "-g", "-w", "-fno-strict-aliasing", "-ffp-contract
 # What people get allocates for itself, so the threads are watched with that as well.
 SANITIZERS = {"address,undefined": ["-fsanitize=address,undefined", "-DWAVE_CHECKED"], "thread": ["-fsanitize=thread", "-DWAVE_CHECKED"], "as shipped": ["-fsanitize=thread"]}
 # The sanitizers have an answer of their own to a full stack, and need more of it for each call than there is.
+# "none" has small stacks, since the program that it is for touches all of one.
 # With the last two the system soon has no room for another stack. The program takes the first one itself.
 STACKS = {"no helper": 1, "two helpers": 3}
 # So it does for a driver. The program opens the first one itself.
