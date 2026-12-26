@@ -2053,6 +2053,7 @@ pub fn main() needs { alloc, io.term } {
 | `tar` | Archives in parts: a `reader` with limits and `give`, `next`, `current` and `data`; a `writer` with `add`, `add_folder`, or `begin` and `write`, and `finish`, see Tar below | Grows with the length. A reader keeps the part it was given and the names, and never room for a size it was only told |
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, `stays_below` for a name that came from elsewhere, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
 | `url` | Addresses of RFC 3986: `read`, or `read_with_user`; `scheme`, `user`, `host`, `port`, `authority`, `address` for `net.connect`, `path`, `query`, `fragment`, `target`, `segments` and `pairs` decoded, `same_origin`; `join` for one that is relative; `with_path`, `with_pairs`, `without_fragment`; `encode`, `decode`, `read_pairs`, `write_pairs`. See Addresses below | Grows with the length |
+| `files` | Whole files: `read_text` and `read_bytes` with up to 256 MiB, `read_text_up_to` and `read_bytes_up_to` with a limit of one's own, and `write_whole`, see Whole files below | Grows with the length. For a moment it may take twice the size of the file |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
 | `pattern` | Regular expressions: `new` and `new_within` make a `pattern`; `is_in`, `find`, `all_in` and `replaced` use it on a text; `part_of`, `place_of` and `count_parts` are for the parts of a match, and `quoted` makes a pattern of any text. See Patterns below | At most the text times the pattern, for one search |
@@ -2165,6 +2166,21 @@ fn dial(link: str) -> net.conn fails url_err | net_err needs { suspend, io.net.c
 - **Names of files** have gone through `mime.safe_name`: folders and drives in front are taken off, of `/` and of `\`, each sign that nobody would see is a `_`, and `..` is no name at all. What is left is the name of a file below any folder. It may still be there already, or be one that a system keeps for itself, so whoever writes to a disk does best with names of its own.
 - **Refused** is what two readers would understand in two ways: a name or a type said twice, blanks around a `=`, a line without a carriage return, text in front of the first boundary or behind the last, and a boundary whose line goes on. `filename*`, with letters in UTF-8, goes before `filename`, as in Go.
 - **Writing a form.** `new_writer` with a boundary that nobody can guess, `add` for a field, `add_file`, or `begin_file` and `write` for what is too long to be kept, `finish` and `take`. `content_type(w)` is what the request says. A control sign in a name is refused, and so is a file whose name `safe_name` would change. `new_writer_by(boundary)` gives the same bytes each time.
+
+**Whole files.** `files` is written with `fs`, for what fits into memory.
+
+```lang
+import files
+
+fn renamed(path: str, from: str, to: str) fails fs_err | files_err needs { suspend, io.fs, alloc } {
+    let text = try await files.read_text(path)
+    try await files.write_whole(path, bytes(replace_all(text, from, to)))
+}
+```
+
+- **A limit is always there,** since a path may lead to a file of a stranger, or to one without an end such as `/dev/zero`. What has more than `files.MOST` bytes, 256 MiB, fails with `too_large`, which names the limit. `read_text_up_to(path, most)` and `read_bytes_up_to` take another. Never more than one byte past it is read, whatever the file says about its size.
+- `read_text` fails with `not_text` for what is no UTF-8.
+- `write_whole(path, data)` makes a file or takes the place of the one that is there, by `create_temp` and `persist`, so what stands under Writing a file goes for it too. Whoever opens `path` finds the old one or all of the new one. The new one is a new file: it does not take over who may read the old one, and where `path` was a link, the file stands in the place of the link.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
