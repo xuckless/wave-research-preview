@@ -4,6 +4,7 @@
 // Usage: http [ADDRESS]
 import channel
 import clock
+import isolate
 import net
 import term
 
@@ -23,7 +24,7 @@ const most_connections: i64 = 1000
 // ---- What is said
 
 type status = copy enum {
-    fine, bad_request, not_found, wrong_method, too_slow, too_large, line_too_long, head_too_large, not_built, wrong_version,
+    fine, bad_request, not_found, wrong_method, too_slow, too_large, line_too_long, head_too_large, broken, not_built, wrong_version,
 } derives eq, show
 
 fn words_of(s: status) -> string needs {} {
@@ -36,6 +37,7 @@ fn words_of(s: status) -> string needs {} {
         too_large => "413 Content Too Large",
         line_too_long => "414 URI Too Long",
         head_too_large => "431 Request Header Fields Too Large",
+        broken => "500 Internal Server Error",
         not_built => "501 Not Implemented",
         wrong_version => "505 HTTP Version Not Supported",
     }
@@ -320,6 +322,15 @@ fn let_go(c: mut net.conn) needs { suspend, io.clock, alloc } {
     } catch _ { }
 }
 
+fn page(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] needs { alloc } {
+    written(how(r), r.stays, r.method != "HEAD")
+}
+
+// What `how` answers. A mistake in there is told, and costs nobody else anything.
+fn answered(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] needs { alloc } {
+    isolate.run(mb(16), page, r, how) catch _ { written(plain(broken, "a mistake of ours\n"), r.stays, r.method != "HEAD") }
+}
+
 // Answers one request after the other, until one of the two has enough.
 fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
     var b = inbox(data: [], at: 0)
@@ -327,7 +338,7 @@ fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, io.clock
         let got = catch await nursery n within ms(patience) { try await read_request(mut c, mut b) }
         let why = match got {
             ok(some(r)) => {
-                let out = written(answer(r), r.stays, r.method != "HEAD")
+                let out = answered(r, answer)
                 try await send(mut c, out)
                 if r.stays { continue }
                 // It said that this was its last request, so nothing unread can be left.
@@ -399,6 +410,8 @@ pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io
 }
 
 // ---- Tests, on the network in memory
+
+fn careless(r: request) -> reply needs { alloc } { plain(fine, "{r.body[0]}") }
 
 // Sends the parts, a second between them, and gives back all that is answered until the server closes.
 fn told(addr: str, parts: slice[string]) -> string needs { suspend, io.net.connect, io.clock, alloc } {
@@ -555,4 +568,11 @@ fn sent_away() -> vec[i64] fails net_err needs { suspend, par, io.net, io.clock,
 test "one more than there are places waits for one to leave" {
     let seconds = await sent_away() catch _ { [] }
     assert "{seconds}" == "[10, 10, 20]"
+}
+
+test "a mistake in an answer is told, and the connection goes on" {
+    let r = request(method: "GET", path: "/", headers: vec.new(), body: vec.new(), stays: true)
+    let head = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 18\r\nContent-Type: text/plain\r\n\r\n"
+    assert answered(r, careless) == bytes("{head}a mistake of ours\n")
+    assert answered(r, answer) == page(r, answer)
 }
