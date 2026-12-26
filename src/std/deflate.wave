@@ -126,7 +126,9 @@ pub fn unpack(data: slice[u8], wrap: wrap, most: i64) -> vec[u8] fails unpack_er
     var u = new_unpacker(wrap, most)
     give(mut u, data)
     give(mut u, [])
-    var out = vec.new[u8]()
+    // gzip says at its end how much it was. That may be a lie, so it counts for eight times the data at most.
+    let said = if wrap == gzip and len(data) >= 4 { i64(binary.u32_at(data, len(data) - 4, little)) } else { 0 }
+    var out = vec.with_room[u8](min(said, min(most, 8 * len(data))))
     while true {
         match try next(mut u) {
             part => append(mut out, unpacked(u)),

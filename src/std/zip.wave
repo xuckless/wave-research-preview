@@ -400,7 +400,8 @@ fn folded(name: str) -> string needs { alloc }
 // All that is in an entry of this archive.
 pub fn unpack(data: slice[u8], e: entry) -> vec[u8] fails zip_err needs { alloc } {
     var o = open_entry(e)
-    var out = vec.new[u8]()
+    // The size may be a lie, so it counts for eight times the packed data at most.
+    var out = vec.with_room[u8](min(max(e.size, 0), 8 * min(e.packed_size, len(data))))
     while try next(mut o, data) { append(mut out, unpacked(o, data)) }
     out
 }
