@@ -421,7 +421,7 @@ A `linear` value must be consumed on every path, and so in every arm of an `if` 
 - Reading a part of a new value, as in `open_it().size`, drops the rest, so a linear one needs a name first.
 - A struct or enum that holds a linear value must be declared `linear` itself, so a new private field can never change what callers must do. A generic type is linear when its argument is, which the caller wrote: `option[fs.file]`, `vec[fs.file]`.
 - Assigning over a linear value is an error.
-- `drain(move c, f)` empties a container of linear values, and `f` takes each by `move`. `f` may not fail, and the whole drain is shielded from cancellation.
+- `drain(move c, f)` empties a container of linear values, and `f` takes each by `move`. It may change what it captures, so `drain(move a, fn[mut b](x: move t) { push(mut b, move x) })` puts all of `a` into `b`. `f` may not fail, and the whole drain is shielded from cancellation.
 - Error types may not be linear, because a nursery keeps one of several errors.
 - Every type with a linear value names its consumers in `facts`, so a diagnostic can list them.
 
