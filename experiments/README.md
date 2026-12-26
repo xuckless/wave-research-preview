@@ -20,7 +20,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/atomics.c`, `experiments/twolibs/` | Cost of atomics; two Wave libraries in one process |
 | `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
-| `experiments/away/` | What it costs to begin the work of an isolate again on another thread, tried on `examples/http.wave`; `trial.py` measures |
+| `experiments/away/` | What `await isolate.run` costs on `examples/http.wave`, with several times for the first start; `trial.py` measures |
 | `experiments/bind/` | A prototype of `wave bind` on zlib, SQLite and SDL: what it drafts, what a person must decide and what Wave cannot say, and a program on SQLite; `README.md`, output in `count.out` |
 | `experiments/export/` | A small exported library called from C, C++, Rust, Swift, Go and Python |
 | `experiments/async/` | Tasks lowered to C by hand: an echo server on libratev, both lowerings compared, what a wait costs, and the plan for 0.3; `run.sh DIR` fetches libratev |
