@@ -1,0 +1,6 @@
+// E0119 `open` fails as `odd` does, whatever hands it over
+type no = enum { bad }
+fn odd(x: i64) fails no needs {} { if x > 0 { fail bad } }
+fn same[t](x: move t) -> t needs {} { x }
+fn open(g: fn(i64)) fails g needs { g } { try g(1) }
+fn f() fails no needs {} { open(same(odd)) }

@@ -1,0 +1,6 @@
+// E0502 two calls on the way change nothing about what `loud` does
+import term
+fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
+fn same[t](x: move t) -> t needs {} { x }
+fn open(g: fn(i64)) fails g needs { g } { try g(1) }
+fn f() needs {} { open(same(same(loud))) }
