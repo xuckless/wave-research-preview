@@ -164,7 +164,7 @@ ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": F
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
 # What somebody has typed before they begin.
-TYPED = {"contained": b"x" * 21000 + b"\nthe rest\n"}
+TYPED = {"contained": (b"x" * 21000 + b"\n") * 2 + b"the rest\n"}
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
 CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # They may ignore how children end as well. Only programs that start some change that, and the search for leaks on Linux has
