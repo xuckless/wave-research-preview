@@ -254,11 +254,13 @@ static void too_much(void) { wave_alloc(INT64_MAX, 16); }
 static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1)); }
 
 #ifdef WAVE_ISOLATES
-/// How often the helper was woken.
-static _Atomic int woken;
-#define pthread_cond_signal(C) (woken++, pthread_cond_signal(C))
+/// How often the helper has gone to rest.
+static _Atomic int rested;
+#define pthread_cond_timedwait(C, LOCK, UNTIL) (rested++, pthread_cond_timedwait(C, LOCK, UNTIL))
+#define pthread_cond_timedwait_relative_np(C, LOCK, WITHIN) (rested++, pthread_cond_timedwait_relative_np(C, LOCK, WITHIN))
 #include "isolate.h"
-#undef pthread_cond_signal
+#undef pthread_cond_timedwait
+#undef pthread_cond_timedwait_relative_np
 /// Opens `W`, and says whether its work begins or has ended in a trap.
 #define BEGINS(W, MOST, WITHIN) (wave_isolate_in(W, MOST, WITHIN), (W)->own.back = &(jmp_buf){0}, !_setjmp(*(W)->own.back))
 /// Works with blocks of all sizes until its isolate is full, or stops by itself with half of them in use. The isolates inside
@@ -347,16 +349,6 @@ static void *waits(void *unused) {
   wave_isolate_over(&own);
   return unused;
 }
-static void *short_ones(void *count) {
-  for (uintptr_t i = 0; i < (uintptr_t)count; i++) {
-    wave_work own;
-    wave_isolate_in(&own, 1, MS / 5);
-    wave_isolate_out(&own);
-    wave_isolate_over(&own);
-    for (int64_t until = wave_moment() + 10000; wave_moment() < until;);
-  }
-  return NULL;
-}
 /// Meanwhile the others are seldom asked to look, and still end when they are late.
 static void rests(void) {
   pthread_t one = start(waits, NULL);
@@ -369,20 +361,18 @@ static void rests(void) {
   for_ever(MS, 2 * MS);
   pthread_join(one, NULL);
 }
-/// Short ones that come one after another seldom have to wake the helper, also while one is open that has long.
+/// Behind a short one the helper looks again by itself for a while, so the next need not wake it, also while one is open that has
+/// long. How often it does is no matter of time: with a mistake there it rests until the alarm.
 static void naps(void) {
-  enum { SHORT_ONES = 5000 };
-  wave_work own;
+  wave_work own, brief;
   for (int open = 0; open < 2; open++) {
-    if (open) wave_isolate_in(&own, 1, 5000 * MS);
-    // A busy machine may let the helper sleep for longer, or wake it by chance. That is seldom so in most of the tries.
-    int often = 0;
-    for (int i = 0; i < 5; i++) {
-      woken = 0;
-      pthread_join(start(short_ones, (void *)(uintptr_t)SHORT_ONES), NULL);
-      often += woken > SHORT_ONES / 4;
-    }
-    CHECK(often < 3);
+    if (open) wave_isolate_in(&own, 1, 1000 * 1000 * MS);
+    while (atomic_load(&wave_watch.next) - wave_moment() < 1000 * MS) nanosleep(&(struct timespec){0, MS}, NULL);
+    rested = 0;
+    wave_isolate_in(&brief, 1, MS / 5);
+    wave_isolate_out(&brief);
+    wave_isolate_over(&brief);
+    while (rested < NAPS / 2) nanosleep(&(struct timespec){0, MS}, NULL);
   }
   wave_isolate_out(&own);
   wave_isolate_over(&own);
