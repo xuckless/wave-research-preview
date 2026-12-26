@@ -124,6 +124,7 @@ fn errors_show_the_line_and_its_repair() {
         ("match_uncaught", &["    >     match catch await proc.run(proc.command(\"ls\", [])) {"]),
         ("match_after_try", &["    >     match catch half(3) {"]),
         ("param_mode_first", &["    > fn add(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }"]),
+        ("module_function_unknown", &["    fix: it has `command`, `pretend`, `read`, `run`, `start`, `stop`, `wait`; `wave explain proc` shows each"]),
         ("semicolons", &["    >     let b = a", "    >     if b > 1 { return 1", "    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
         ("variant_names", &["    > type job = enum { waits(i64, text: string), over }"]),
         ("capture_part", &["    fix: a closure takes whole variables; give the part a name first: `with mut part = c.… { … fn[mut part] … }`"]),
@@ -793,6 +794,20 @@ fn every_code_is_explained() {
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", &c]));
         let shown = !c.starts_with('E') || ["//", "#"].iter().any(|mark| text.contains(&format!("\n{mark} {c} "))) && accepted.iter().find(|p| p.file_stem().unwrap() == &*c || p.ends_with(format!("{c}/wave.toml"))).is_some_and(|p| files(p).iter().all(|f| text.contains(&std::fs::read_to_string(f).unwrap())));
         (!ok || !shown).then(|| format!("{c}: {text}"))
+    });
+    report(wrong.collect());
+}
+
+/// Every function of a module is shown as it is declared, and so is each type that has its name in front.
+#[test]
+fn every_module_is_explained() {
+    let library = std::fs::read_to_string("src/std.wave").unwrap();
+    let wrong = library.split("\ninterface ").skip(1).filter_map(|m| {
+        let (name, rest) = m.split_once(" {\n").unwrap();
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", name]));
+        let types = library.lines().filter(|l| l.starts_with(&format!("type {name}.")));
+        let missing = rest.split_once("\n}").unwrap().0.lines().chain(types).find(|l| !text.lines().any(|t| t == *l));
+        (!ok || missing.is_some()).then(|| format!("{name} lacks {missing:?}: {text}"))
     });
     report(wrong.collect());
 }

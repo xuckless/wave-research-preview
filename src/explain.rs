@@ -1,5 +1,7 @@
 //! What each code means, with a program that is refused for it and one that is not. The programs are tests.
 
+use crate::types::LIBRARY;
+
 pub struct Entry {
     pub code: &'static str,
     pub rule: &'static str,
@@ -14,6 +16,14 @@ pub type Files = &'static [(&'static str, &'static str)];
 pub fn shown(files: Files) -> String {
     let more = files[1..].iter().map(|(name, text)| format!("\n`{name}.wave`:\n\n{text}"));
     crate::unseen::harmless(&[files[0].1.to_string()].into_iter().chain(more).collect::<String>())
+}
+
+/// The types and functions of a module of the library, as it declares them.
+pub fn module(name: &str) -> Option<String> {
+    let of = |line: &str| line.strip_prefix("type ").and_then(|l| l.strip_prefix(name)).is_some_and(|l| l.starts_with(['.', '_']));
+    let types: String = LIBRARY.lines().filter(|l| of(l)).map(|l| format!("{l}\n")).collect();
+    let (_, rest) = LIBRARY.split_once(&format!("\ninterface {name} {{\n"))?;
+    Some(format!("{types}\n{}\n", rest.split_once("\n}")?.0))
 }
 
 macro_rules! files {
