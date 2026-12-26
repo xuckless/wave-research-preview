@@ -3020,7 +3020,14 @@ impl Cx<'_> {
             (true, Wait::Inside) | (false, Wait::No) => {}
         }
         for n in &needs {
+            let before = self.diags.len();
             self.need(n, at, &if n == name { format!("calling `{name}`") } else { format!("`{name}`") });
+            if vouched(n) && self.diags.len() > before {
+                // By itself, or by a function that it is given.
+                let own = if let Make::Fn(m) = &make { self.w.reach.get(&(m.to_string(), name.to_string())) } else { None };
+                let way = own.map_or_else(|| done.iter().flatten().map(|e| self.leads_of(e, n)).find(|w| !w.is_empty()).unwrap_or_default(), |p| format!(": {}", p.join(" -> ")));
+                self.diags.last_mut().unwrap().message.push_str(&way);
+            }
         }
         let (mut out, mut heap) = (Vec::new(), false);
         for ((mut e, a), (pname, mode, ty)) in done.into_iter().flatten().zip(args).zip(&sig.params) {

@@ -38,8 +38,9 @@ const CASES: &[Case] = &[
     (&[], &["interface work {\n    fn done(x: self) -> i64 needs { ffi }\n}\n\ntype job = struct { n: i64 }\n\nimpl work for job {\n    fn done(x: job) -> i64 needs {} { calc.twice(x.n) }\n}\n\nfn two[w: work](x: w) -> i64 needs { w.done } { done(x) * 2 }\n\nfn go() -> i64 needs {} { two(job(n: 1)) }\n"], &[]),
     (&[("app/main.wave", "import web\n", "import web\nimport clock\nimport isolate\n")], &["fn go() -> i64 needs { alloc, io.clock } {\n    isolate.run(mb(1), ms(50), eight_times, 1) catch _ { 0 }\n}\n"], &["E0715 the work of an isolate needs C that a package answers for", PATH]),
     // What is computed while checking calls none.
-    (&[], &["const EIGHT: i64 = eight_times(1)\n"], &["E0502 `eight_times` calls C, and what `check` computes calls none"]),
-    (&[], &["fn go(n: i64) -> i64 needs {}\n    requires eight_times(n) > 0\n{\n    n\n}\n"], &["E0502 `eight_times` calls C"]),
+    (&[], &["const EIGHT: i64 = eight_times(1)\n"], &["E0502 `eight_times` calls C, and what `check` computes calls none: eight_times -> four_times -> twice -> calc_twice"]),
+    (&[], &["fn go(n: i64) -> i64 needs {}\n    requires eight_times(n) > 0\n{\n    n\n}\n"], &["E0502 `eight_times` calls C", PATH]),
+    (&[], &["fn once(f: fn(i64) -> i64) -> i64 needs { f } { f(1) }\n\nconst EIGHT: i64 = once(eight_times)\n"], &["E0502 `once` calls C", PATH]),
 ];
 
 fn changed(place: &Path, (edits, behind, _): &Case) {
