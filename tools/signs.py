@@ -692,11 +692,13 @@ class Program:
         if not near:
             return self.use(place, depth)
         f, kind = self.r.choice(near)
-        lied = self.lied
+        lied, before = self.lied, len(place.before)
         call, needs, fails = self.call(place, f, depth=depth, catch=True)
         # Nothing was opened when it fails, and then the block has to be left: `try` does.
         if fails and not fails <= place.may_fail:
+            # Neither the call nor what was made ready for it is written.
             self.lied = lied
+            del place.before[before:]
             return "_ = x"
         place.used |= needs & place.may
         place.failed |= fails
