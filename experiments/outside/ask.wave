@@ -1,0 +1,49 @@
+// What a question to a function outside of an isolate takes. `compare.py` runs this: `ask WHAT TIMES SIZE` prints nanoseconds
+// for each, and the sum of what came, which nobody could know without the answers.
+import clock
+import isolate
+import term
+
+fn numbers(n: i64, ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } {
+    var sum = 0
+    for i in 0..n { sum += await ask(i) }
+    sum
+}
+
+fn texts(n: i64, ask: fn(i64) -> string needs { suspend, alloc }) -> i64 needs { suspend, alloc } {
+    var sum = 0
+    for i in 0..n { sum += len(await ask(i)) }
+    sum
+}
+
+// The same work with a function that it never asks, and without one.
+fn silent(n: i64, _ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } { n }
+fn alone(n: i64) -> i64 needs { suspend } { n }
+
+fn sums(what: str, times: i64, page: str) -> i64 fails isolate.ended needs { suspend, io.clock, alloc } {
+    match what {
+        "call, number" => await numbers(times, fn(i: i64) { i & 1023 }),
+        "ask, number" => try await isolate.run(mb(1), sec(1), numbers, times, isolate.outside(fn(i: i64) { i & 1023 })),
+        "call, text" => await texts(times, fn(_: i64) { copy page }),
+        "ask, text" => try await isolate.run(mb(1), sec(1), texts, times, isolate.outside(fn(_: i64) { copy page })),
+        "isolate, alone" => {
+            var sum = 0
+            for i in 0..times { sum += try await isolate.run(mb(1), sec(1), alone, i & 1) }
+            sum
+        },
+        "isolate, silent" => {
+            var sum = 0
+            for i in 0..times { sum += try await isolate.run(mb(1), sec(1), silent, i & 1, isolate.outside(fn(n: i64) { n & 1023 })) }
+            sum
+        },
+        _ => -1,
+    }
+}
+
+fn main(args: vec[string]) needs { suspend, io.clock, io.term, alloc } {
+    let times = if len(args) > 2 { unwrap_or(parse_i64(args[2]), 1) } else { 1 }
+    let page = repeat("x", if len(args) > 3 { unwrap_or(parse_i64(args[3]), 0) } else { 0 })
+    let begins = clock.now()
+    let sum = await sums(if len(args) > 1 { args[1] } else { "" }, times, page) catch _ { -2 }
+    term.print("{(clock.now() - begins) * 100 / times} {sum}")
+}
