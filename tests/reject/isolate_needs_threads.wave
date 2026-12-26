@@ -1,0 +1,6 @@
+// E0715 a trap would leave the threads of the `par for` behind, so it belongs around the isolates and not into one
+import isolate
+fn looked_at(v: slice[i64]) needs { par } {
+    par for x in v { _ = x }
+}
+fn told(v: slice[i64]) needs { par, io.clock, alloc } { isolate.run(mb(1), ms(100), looked_at, v) catch _ { } }
