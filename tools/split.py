@@ -255,7 +255,7 @@ def mistakes(folder):
     def other_number(files): return {p: re.sub(r"\breplaced \{", "exchanged {", t) for p, t in files.items()}
     rows = [("a text is another one", {"spoil": other_number})]
     wave = mutate.build()
-    rows += [(f"src/{here} is off: {line[:80]}", {"wave": wave, "env": {"MUTE": there}}) for here, there, line in mutate.places() if re.search(r'"E(0127|0901|0902)"', line)]
+    rows += [(f"src/{here} is off: {line[:80]}", {"wave": wave, "env": {"MUTE": there}}) for here, (there, _), line in mutate.places() if re.search(r'"E(0127|0901|0902)"', line)]
     missed = []
     for what, how in rows:
         _, wrong = search(60, 1, folder, enough=1, **how)

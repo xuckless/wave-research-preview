@@ -1016,7 +1016,7 @@ def mistakes(folder):
     """Switches off each of these rules in turn, and says how soon that is found."""
     import mutate
     wave, missed = mutate.build(), []
-    for here, there, line in mutate.places():
+    for here, (there, _), line in mutate.places():
         if GUARDS[0].match(here) and GUARDS[1].search(line) and HARMLESS not in line:
             begun = time.time()
             tried, _, _, wrong, _ = search(180, 0, folder, wave, {"MUTE": there}, enough=1)
