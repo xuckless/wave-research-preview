@@ -5,10 +5,28 @@ import term
 
 type odd = enum { odd(i64) } derives eq, show
 
-// Some of it is long enough to begin again on a helper thread.
+type nest = struct { list: vec[nest] }
+
+// How many numbers a loop has put into a list. It drops lists in each other, deeper than they are dropped where they are found.
+fn filled(n: i64) -> i64 needs { alloc } {
+    var inside = nest(list: [])
+    var numbers: vec[i64] = []
+    for i in 0..n {
+        var next = nest(list: [])
+        push(mut next.list, move inside)
+        inside = move next
+        push(mut numbers, i)
+    }
+    len(numbers) + len(inside.list)
+}
+
+// Some of it is long enough to begin again on a helper thread, wherever it was. The same thread then does it by itself.
 fn turned(n: i64) -> string fails odd needs { alloc } {
     var x = 1
-    for i in 0..if n % 20 == 7 { 1_000_000 } else { n * 100 } { x = (x * 31 + i) % 1_000_003 }
+    for i in 0..if n % 20 == 7 { 1_000_000 } else { n * 100 } {
+        x = (x * 31 + i) % 1_000_003
+        if i % 2_000 == 0 { x += filled(50) }
+    }
     if n % 3 == 0 { fail odd(x) }
     "{n}: {x}"
 }
