@@ -351,7 +351,7 @@ impl<'a> Interp<'a> {
         let a = self.eval(a)?;
         let b = self.eval(b)?;
         let holds = self.binary(*op, &a, &b, e.at)? == Value::Bool(true);
-        Ok((holds, if holds { String::new() } else { format!(": the sides are {} and {}", self.show(&a), self.show(&b)) }))
+        Ok((holds, if holds { String::new() } else { format!(": the sides are {} and {}", self.show(&a), self.show(&b)).replace('\0', "\\0") }))
     }
 
     /// The same for an example, which has no effects and so may run again.

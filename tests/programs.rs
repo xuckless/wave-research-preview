@@ -1401,6 +1401,8 @@ const PLACES: &[(&str, &str)] = &[
     ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
     ("contract", "@:12:14: trap: this `requires` of `half` is false: the sides are 3 and 3\n"),
     ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),
+    // A zero byte would end the text that C prints.
+    ("zero", "#:11:25: trap: this assertion is false: the sides are zero and a\\0b\n"),
     ("stuck", "@:23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at @:23:11\n  task 1, spawned at @:24:18, waits in `recv` at @:24:35; senders are held by the main task\n"),
 ];
 

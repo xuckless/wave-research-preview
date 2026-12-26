@@ -198,7 +198,6 @@ typedef int wave_deep;
 #define WAVE_FULL(depth, most) ((depth) >= (most))
 #define WAVE_ON_THIS(depth) (depth)
 #endif
-COLD static void wave_trap_text(wave_at at, string message) { wave_trap(at, "%.*s", (int)message.len, (const char *)message.data); }
 
 /// Room for the 39 digits, the sign and the end.
 typedef struct { char text[48]; } wave_digits;
@@ -744,6 +743,14 @@ static string string_copy(str s) {
 }
 static inline void string_drop(string *s) { if (s->cap) wave_free(s->data, s->cap, 1); }
 static void string_c(string *s, const char *text) { string_add(s, text, (int64_t)strlen(text)); }
+/// A zero byte would end the message, so it is told as `\0`.
+COLD static void wave_trap_text(wave_at at, string message) {
+  string told = string_empty;
+  int64_t from = 0;
+  for (int64_t i = 0; i < message.len; i++) if (!message.data[i]) string_add(&told, message.data + from, i - from), string_c(&told, "\\0"), from = i + 1;
+  string_add(&told, message.data + from, message.len - from);
+  wave_trap(at, "%.*s", (int)WAVE_LEAST(told.len, INT_MAX), (const char *)told.data);
+}
 
 /// How many bytes the character has that begins here, or 0 where none does.
 static inline int wave_character(const uint8_t *s, int64_t n) {
