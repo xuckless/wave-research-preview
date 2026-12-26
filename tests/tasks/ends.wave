@@ -1,0 +1,168 @@
+// What ends counts at once: whoever waits gets what one end leaves behind before the next one goes.
+import channel
+import clock
+
+type two = struct { first: channel.sender[i64], then: channel.sender[i64] }
+
+fn say(log: channel.sender[string], s: str) needs { par, alloc } { assert offer(log, copy s) }
+
+// All that was said, in order.
+fn told(log: move channel.sender[string], seen: move channel.receiver[string]) -> string needs { suspend, alloc } {
+    _ = move log
+    var out = ""
+    while true {
+        match await recv(seen) {
+            some(s) => { append(mut out, s) },
+            none => { break },
+        }
+    }
+    out
+}
+
+// Waits for room, and gives it back.
+fn asks(name: str, tx: move channel.sender[i64], log: channel.sender[string]) needs { suspend, par, alloc } {
+    with slot = await reserve(tx) catch _ {
+        say(log, "{name} is refused, ")
+        return
+    } {
+        say(log, "{name} has room, ")
+        _ = move slot
+    }
+}
+
+fn takes(name: str, rx: move channel.receiver[i64], log: channel.sender[string]) needs { suspend, par, alloc } { say(log, "{name} {await recv(rx)}, ") }
+
+test "room, then the receiver" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        let channel(tx, rx) = channel.new[i64](1)
+        let one = copy tx
+        with slot = try await reserve(tx) {
+            spawn(n, fn[move one]() { await asks("one", move one, log) })
+            await clock.sleep(ms(1))
+            _ = move slot
+        }
+        _ = move rx
+    } catch _ { return }
+    assert (await told(move log, move seen)) == "one has room, "
+}
+
+test "the receiver, then room" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        let channel(tx, rx) = channel.new[i64](1)
+        let one = copy tx
+        with slot = try await reserve(tx) {
+            spawn(n, fn[move one]() { await asks("one", move one, log) })
+            await clock.sleep(ms(1))
+            _ = move rx
+            _ = move slot
+        }
+    } catch _ { return }
+    assert (await told(move log, move seen)) == "one is refused, "
+}
+
+test "a scope that is cut off with both" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery whole {
+        await nursery short within ms(1) {
+            let channel(tx, rx) = channel.new[i64](1)
+            let one = copy tx
+            spawn(whole, fn[move one]() { await asks("one", move one, log) })
+            with slot = try await reserve(tx) {
+                await clock.sleep(ms(9))
+                _ = move slot
+            }
+            _ = move rx
+        } catch e { say(log, "{e}, ") }
+    }
+    assert (await told(move log, move seen)) == "timed_out, one has room, "
+}
+
+test "room, then `drain`" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        let channel(tx, rx) = channel.new[i64](1)
+        let one = copy tx
+        with slot = try await reserve(tx) {
+            spawn(n, fn[move one]() { await asks("one", move one, log) })
+            await clock.sleep(ms(1))
+            _ = move slot
+        }
+        await drain(move rx, fn(_: move i64) { })
+        say(log, "drained, ")
+    } catch _ { return }
+    assert (await told(move log, move seen)) == "one has room, drained, "
+}
+
+test "an item, then its sender" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn() { say(log, "one {await recv(rx)}, ") })
+        spawn(n, fn() { say(log, "two {await recv(rx)}, ") })
+        await clock.sleep(ms(1))
+        assert offer(tx, 1)
+        _ = move tx
+    }
+    assert (await told(move log, move seen)) == "one some(1), two none, "
+}
+
+test "one channel, another, and the first again" {
+    let channel(log, seen) = channel.new[string](99)
+    await nursery n {
+        let channel(tx, rx) = channel.new[i64](1)
+        let channel(other, from) = channel.new[i64](1)
+        let one = copy tx
+        let two = copy tx
+        with slot = try await reserve(tx) {
+            spawn(n, fn[move one]() { await asks("one", move one, log) })
+            spawn(n, fn[move two]() { await asks("two", move two, log) })
+            spawn(n, fn[move from]() { await takes("three", move from, log) })
+            await clock.sleep(ms(1))
+            _ = move slot
+        }
+        _ = move other
+        _ = move rx
+    } catch _ { return }
+    assert (await told(move log, move seen)) == "one has room, three none, two is refused, "
+}
+
+test "what lies in a channel goes with its receiver" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(tx, rx) = channel.new[channel.sender[i64]](2)
+    let channel(a, from_a) = channel.new[i64](1)
+    let channel(b, from_b) = channel.new[i64](1)
+    let channel(c, from_c) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move from_c]() { await takes("c", move from_c, log) })
+        spawn(n, fn[move from_b]() { await takes("b", move from_b, log) })
+        spawn(n, fn[move from_a]() { await takes("a", move from_a, log) })
+        await clock.sleep(ms(1))
+        assert offer(tx, move a)
+        assert offer(tx, move b)
+        _ = move rx
+        _ = move c
+    }
+    assert (await told(move log, move seen)) == "a none, b none, c none, "
+}
+
+test "the ends in one value" {
+    let channel(log, seen) = channel.new[string](99)
+    let channel(a, from_a) = channel.new[i64](1)
+    let channel(b, from_b) = channel.new[i64](1)
+    let channel(c, from_c) = channel.new[i64](1)
+    let channel(d, from_d) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move from_d]() { await takes("d", move from_d, log) })
+        spawn(n, fn[move from_b]() { await takes("b", move from_b, log) })
+        spawn(n, fn[move from_c]() { await takes("c", move from_c, log) })
+        spawn(n, fn[move from_a]() { await takes("a", move from_a, log) })
+        await clock.sleep(ms(1))
+        let some_of_them = [move a, move b]
+        let others = two(first: move c, then: move d)
+        _ = move some_of_them
+        _ = move others
+    }
+    assert (await told(move log, move seen)) == "a none, b none, c none, d none, "
+}
