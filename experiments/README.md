@@ -29,6 +29,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/library/` | The modules of the library that are written in Wave, each against the same work in plain C: `compare.py` |
 | `experiments/formats/` | `json` and `deflate` against what others use for JSON and gzip, and what the checks cost; `run.py`, output of one machine in `formats.out` |
 | `experiments/pages/` | Pages of 2 MiB on Linux: what they give, how long one touch of memory may then take, and why Wave does not ask for them |
+| `experiments/par/causes.py` | Where a map, a filter and a sort on several threads lose their time, part by part, and what other ways to join give; output of one machine in `causes.out` |
 | `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 
 ```

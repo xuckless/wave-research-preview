@@ -1,0 +1,51 @@
+map 8000000                     room        fill  fill again      pieces    by block    one loop     load 1.9 6.2 6.7
+    1 threads, now              1204        5642        5686        5954       18260        5559
+    1 threads, other            1200        5601        5593        5963       18140        5492
+    2 threads, now              1225        3990        3866        3950       19789        5569
+    2 threads, other            1201        4055        3856        3975       10440        5576
+    4 threads, now              1232        2898        2722        2870       20683        6268
+    4 threads, other            1185        2886        2768        2870        6197        7358
+    8 threads, now              1201        2223        2011        2218       20628        6074
+    8 threads, other            1234        2243        2108        2073        4190        5823
+   16 threads, now              1192        2165        1973        2182       20668        5807
+   16 threads, other            1197        2298        2152        2074        4396        6306
+keep 8000000                  pieces     by push    by block     load 2.1 6.1 6.7
+    1 threads, now             21370        6661        1670
+    1 threads, other           20882        6485        1761
+    2 threads, now             11384        7487        2012
+    2 threads, other           11078        7494        1387
+    4 threads, now              5892        2049        6621
+    4 threads, other            5694        2026        2314
+    8 threads, now              3308        2132        6703
+    8 threads, other            3154        2089        1682
+   16 threads, now              2349        2146        6572
+   16 threads, other            2064        2048        1761
+map_text 1000000              pieces     by push    by block     load 2.1 6.1 6.6
+    1 threads, now             10202        7469        1758
+    1 threads, other           12005        7579        1806
+    2 threads, now              5868        6730        7514
+    2 threads, other            6046        6664        3988
+    4 threads, now              3193        6810        7650
+    4 threads, other            2961        7427        2348
+    8 threads, now              2327        7745        7976
+    8 threads, other            2127        7651        1640
+   16 threads, now              2898        7481        7759
+   16 threads, other            2253        7697        1595
+sort_text 1000000            eighths        to 4        to 2        to 1        look        sort   cut joins     load 2.0 5.9 6.6
+    1 threads, now             76066       13469       15431       24020        5419      105491      124545
+    1 threads, other           76384       25637       25593       26438        6634      105574      123437
+    2 threads, now             40779       11199       14212       30489        6619      110184       77005
+    2 threads, other           42070       12672       12834       12335        8908      110994       78832
+    4 threads, now             22847        7124       13229       26003        5929      110198       44514
+    4 threads, other           22828        5918        6178        5859        7564      111220       45026
+    8 threads, now             13742        7002       13465       23686        5208      109778       28683
+    8 threads, other           13225        4348        4109        3979        6298      110548       29311
+   16 threads, now             13980        7132       13795       24026        5728      110162       28706
+   16 threads, other           13525        2683        2453        2420        6454      109647       29655
+load at the end 2.1 5.2 6.3
+
+cut_joins of 1000000 texts from so many sorted pieces, the median and the least and greatest of 25 rounds in five starts that take turns
+     threads           8 pieces             16 pieces             32 pieces
+           2   76669 72157..82746    83683 77740..89433    87541 78569..92153
+           8   32918 28588..36664    32861 31034..35880    31359 29235..33584
+          16   32702 27972..36631    29704 28722..31844    28931 27076..30898
