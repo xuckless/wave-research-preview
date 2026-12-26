@@ -1,16 +1,33 @@
-"""What `lines` of the library says to random and to awkward input, against Python's own.
+"""What modules of the library say to random and to awkward input, against Python's own: `binary` and `lines`.
 
   python3 tests/same/same.py [CASES] [SEED]    so many for each function, 2000 if it is not said
 
 `cargo build` comes first.
 """
-import os, random, re, subprocess, sys, tempfile
+import os, random, re, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.join(ROOT, "tools"))
 import cache
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
+
+
+def numbers(v):
+    return "".join("%d %d %d %s " % (*struct.unpack(order + "HiQ", v), v.hex()) for order in "<>")
+
+
+def varint(v):
+    value = 0
+    for i, b in enumerate(v):
+        value |= (b & 127) << 7 * i
+        if value >> 64:
+            return "too_large"
+        if b < 128:
+            return f"{value} {i + 1} {(value >> 1) ^ -(value & 1)}"
+        if i == 9:
+            return "too_large"
+    return "cut_short"
 
 
 def lines(v, how):
@@ -24,6 +41,8 @@ def lines(v, how):
 
 
 CASES = {
+    "numbers": (lambda: (random.randbytes(14),), numbers),
+    "varint": (lambda: (bytes(random.choice([0, 1, 2, 127, 128, 255, 255]) for _ in range(random.randint(0, 12))),), varint),
     "lines": (lambda: (bytes(random.choices(b"ab\xff\r\r\n\n", k=random.randint(0, 40))), f"{random.randint(1, 9)} {random.randint(3, 9)}"), lines),
 }
 

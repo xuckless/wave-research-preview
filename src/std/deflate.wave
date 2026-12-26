@@ -14,6 +14,7 @@
 //             over => break,
 //         }
 //     }
+import binary
 import bits
 import checksums
 import encodings
@@ -268,7 +269,7 @@ fn take_number(u: mut unpacker, n: i64) -> u64 needs {}
 {
     let at = (u.bit + 7) >> 3
     u.bit = (at + n) * 8
-    load(u.src, at) << u64(64 - 8 * n) >> u64(64 - 8 * n)
+    binary.u64_at(u.src, at, little) << u64(64 - 8 * n) >> u64(64 - 8 * n)
 }
 
 fn begin(u: mut unpacker) needs {}
@@ -396,15 +397,9 @@ fn look_behind(u: mut unpacker) -> bool fails unpack_err needs {} {
 
 // ---- Blocks
 
-// Eight bytes as one number, the first one lowest.
-fn load(v: slice[u8], at: i64) -> u64 needs {} {
-    let e = v[at..at + 8]
-    u64(e[0]) | u64(e[1]) << 8 | u64(e[2]) << 16 | u64(e[3]) << 24 | u64(e[4]) << 32 | u64(e[5]) << 40 | u64(e[6]) << 48 | u64(e[7]) << 56
-}
-
 // The `n` bits at `at`. Those that were not given yet are 0.
 fn bits_at(u: unpacker, at: i64, n: i64) -> i64 needs {} {
-    i64(load(u.src, at >> 3) >> u64(at & 7) & ((1 << u64(n)) - 1))
+    i64(binary.u64_at(u.src, at >> 3, little) >> u64(at & 7) & ((1 << u64(n)) - 1))
 }
 
 fn read_block(u: mut unpacker) -> bool fails unpack_err needs {} {
@@ -533,14 +528,14 @@ fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, en
     var o = end
     // `have` bits from `at - have` on are in `bits`. Above them there may be some that are loaded again.
     var at = from >> 3
-    var hold = load(src, at) >> u64(from & 7)
+    var hold = binary.u64_at(src, at, little) >> u64(from & 7)
     var have = 64 - (from & 7)
     at += 8
     let last = len(out) - LONGEST
     let sure = limit >> 3
     while o <= last {
         if have < 48 {
-            hold |= load(src, at) << u64(have & 63)
+            hold |= binary.u64_at(src, at, little) << u64(have & 63)
             at += (63 - have) >> 3
             have |= 56
         }
@@ -956,7 +951,7 @@ fn find_steps(
     var held = match_found(size: 0, back: 0)
     var at = from
     while at < end {
-        let x = load(src, at)
+        let x = binary.u64_at(src, at, little)
         let four = hash_four(x)
         let three = hash_three(x)
         var found = match_found(size: 2, back: 0)
@@ -977,7 +972,7 @@ fn find_steps(
             distances[distance_code(held.back)] += 1
             let after = at - 1 + held.size
             for i in at + 1..after {
-                let y = load(src, i)
+                let y = binary.u64_at(src, i, little)
                 before[i & (WINDOW - 1)] = fours[hash_four(y)]
                 fours[hash_four(y)] = i32(i)
                 threes[hash_three(y)] = i32(i)
@@ -1026,7 +1021,7 @@ fn find(src: slice[u8], before: slice[i32], place: i64, at: i64, end: i64, least
 fn same(src: slice[u8], a: i64, b: i64, most: i64) -> i64 needs {} {
     var n = 0
     while n < most {
-        let other = load(src, a + n) ^ load(src, b + n)
+        let other = binary.u64_at(src, a + n, little) ^ binary.u64_at(src, b + n, little)
         if other != 0 { return min(n + bits.trailing_zeros(other) / 8, most) }
         n += 8
     }
@@ -1282,7 +1277,7 @@ fn write_all(steps: slice[u32], table: slice[u32], backs: slice[u32], out: mut s
             hold |= u64(back - i64(meaning >> 16)) << u64(have & 63)
             have += i64(meaning & 63)
         }
-        store(mut out, at, hold)
+        binary.set_u64(mut out, at, hold, little)
         at += have >> 3
         hold >>= u64(have & 56)
         have &= 7
@@ -1300,12 +1295,6 @@ fn distance_code(back: i64) -> i64 needs {}
     if x < 4 { return i64(x) }
     let top = 63 - bits.leading_zeros(x)
     2 * top + i64(x >> u64(top - 1) & 1)
-}
-
-fn store(v: mut slice[u8], at: i64, x: u64) needs {} {
-    with mut e = v[at..at + 8] {
-        for i in 0..8 { e[i] = trunc[u8](x >> u64(8 * i)) }
-    }
 }
 
 const LONGEST_COPY: i64 = 258

@@ -1334,7 +1334,7 @@ fn main() needs { alloc, io.term } {
 
 | Profile | Standard library |
 |---|---|
-| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `lines` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
@@ -1896,7 +1896,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate`, `zip` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate`, `zip` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1928,6 +1928,7 @@ pub fn main() needs { alloc, io.term } {
 | `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `find_where` with a function, `find_least`, `find_greatest`, `sort_least` puts the least few in front, `reverse`, `keep` drops those that do not fit, `dedup` drops repeats that are side by side, `partition` puts those that fit in front. | `find_place` grows with the logarithm of the length, the others with the length. `sort_least` grows with the length, and at worst also with the logarithm of how many are wanted |
 | `parallel` | `each_piece(v, size, f)` hands pieces of `size` elements to `f` on several cores, and gives the results in the order of the pieces, so a sum of fractions is the same on any number of cores. It stands apart from `lists`, since a program with threads pays for them wherever it counts and allocates | It grows with the length, shared out among the cores |
 | `bits` | Of a `u64`: `ones`, `leading_zeros`, `trailing_zeros`, `rotate`, `reverse_bytes`; of a `u32`: `rotate_32` | One instruction where the chip has one |
+| `binary` | Numbers as bytes, `little` or `big` first: `u16_at`, `u32_at` and `u64_at` in a `slice[u8]`, `set_u16`, `set_u32` and `set_u64` over what is there, `put_u16`, `put_u32` and `put_u64` at the end of a list; `varint_at` and `put_varint` for as many bytes as a number needs (LEB128), with `to_zigzag` and `from_zigzag` for those below zero. A place outside traps; a `varint` that is cut short or has more than 64 bits is a failure | The same for every number; as fast as the shifts written out |
 | `bytes` | In a `slice[u8]`: `find_byte`, `find_any` for the first of a few bytes, `find_last_byte`, `trimmed`; `pieces` between one byte and the next and `fields` between spaces give parts to loop over | Grows with what is looked at, for the first two sixteen bytes at a time |
 | `utf8` | `chars` goes through a `str` one character at a time, `count_chars`; of bytes that should be text, `valid_length` says how many are, and `repaired` puts `\u{fffd}` for what is not | Grows with the length |
 | `text` | `before` and `after` a mark, `before_last`, `after_last`, `find_last`, `count_of`, `without_start`, `without_end`, `trim_start` and `trim_end` for a set of characters, `same_letters` compares without the size of `a` to `z`, `pad_start`, `pad_end`, `quoted` as in a program and `unquoted` | Grows with the length. `find_last` grows with the length of both texts multiplied, at worst |
@@ -2027,6 +2028,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
 | `sort`, `slices` | `sort` and `sort_by`, which keep the order of equals, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | Whether any fits is `is_some(find_where(…))`, and a search in part of a list is one in `v[from..to]` |
 | `math/bits` | `bits`, `whole`, shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Turning the bits of a number round, and not its bytes, is left out until somebody needs it. The product of two `u64` in 128 bits is to come with what needs it |
+| `encoding/binary` | `binary` | Whole structs, since no type is looked through while a program runs. An `f64` as its bits: the language has no way to say that yet |
 | `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |

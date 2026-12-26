@@ -1,0 +1,175 @@
+// Numbers as the bytes of a file or a message: of a fixed width, or as many bytes as they need.
+//
+//     let width = binary.u32_at(head, 16, big)
+//
+// Whoever reads beyond the end traps, as with `v[at]`, so one asks for the `len` before. A signed number is
+// `trunc[i32](binary.u32_at(…))`, and `trunc[u32](n)` on the way back.
+
+// Which byte of a number stands first: the lowest, as in most files, or the highest, as in most of what goes over a network.
+pub type endian = copy enum { little, big } derives eq, show
+
+pub fn u16_at(v: slice[u8], at: i64, first: endian) -> u16 needs {}
+    example u16_at([1, 2, 3], 1, little) == 0x0302
+{
+    let b = v[at..at + 2]
+    match first {
+        little => u16(b[0]) | u16(b[1]) << 8,
+        big => u16(b[1]) | u16(b[0]) << 8,
+    }
+}
+
+pub fn u32_at(v: slice[u8], at: i64, first: endian) -> u32 needs {}
+    example u32_at([1, 2, 3, 4], 0, big) == 0x01020304
+{
+    let b = v[at..at + 4]
+    match first {
+        little => u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24,
+        big => u32(b[3]) | u32(b[2]) << 8 | u32(b[1]) << 16 | u32(b[0]) << 24,
+    }
+}
+
+pub fn u64_at(v: slice[u8], at: i64, first: endian) -> u64 needs {}
+    example u64_at([1, 0, 0, 0, 0, 0, 0, 128], 0, little) == 0x8000_0000_0000_0001
+{
+    let b = v[at..at + 8]
+    match first {
+        little => u64(b[0]) | u64(b[1]) << 8 | u64(b[2]) << 16 | u64(b[3]) << 24 | u64(b[4]) << 32 | u64(b[5]) << 40 | u64(b[6]) << 48 | u64(b[7]) << 56,
+        big => u64(b[7]) | u64(b[6]) << 8 | u64(b[5]) << 16 | u64(b[4]) << 24 | u64(b[3]) << 32 | u64(b[2]) << 40 | u64(b[1]) << 48 | u64(b[0]) << 56,
+    }
+}
+
+// These write over what is there, such as a length that is known only at the end.
+pub fn set_u16(v: mut slice[u8], at: i64, x: u16, first: endian) needs {}
+    requires at >= 0 and at <= len(v) - 2
+    audit ensures u16_at(v, at, first) == x
+{
+    set(mut v, at, 2, u64(x), first)
+}
+
+pub fn set_u32(v: mut slice[u8], at: i64, x: u32, first: endian) needs {}
+    requires at >= 0 and at <= len(v) - 4
+    audit ensures u32_at(v, at, first) == x
+{
+    set(mut v, at, 4, u64(x), first)
+}
+
+pub fn set_u64(v: mut slice[u8], at: i64, x: u64, first: endian) needs {}
+    requires at >= 0 and at <= len(v) - 8
+    audit ensures u64_at(v, at, first) == x
+{
+    set(mut v, at, 8, x, first)
+}
+
+fn set(v: mut slice[u8], at: i64, n: i64, x: u64, first: endian) needs {} {
+    with mut b = v[at..at + n] {
+        for i in 0..n { b[i] = trunc[u8](x >> shift(i, n, first)) }
+    }
+}
+
+// And these add to the end.
+pub fn put_u16(out: mut vec[u8], x: u16, first: endian) needs { alloc }
+    audit ensures len(out) == old(len(out)) + 2
+{
+    put(mut out, 2, u64(x), first)
+}
+
+pub fn put_u32(out: mut vec[u8], x: u32, first: endian) needs { alloc }
+    audit ensures len(out) == old(len(out)) + 4
+{
+    put(mut out, 4, u64(x), first)
+}
+
+pub fn put_u64(out: mut vec[u8], x: u64, first: endian) needs { alloc }
+    audit ensures len(out) == old(len(out)) + 8
+{
+    put(mut out, 8, x, first)
+}
+
+fn put(out: mut vec[u8], n: i64, x: u64, first: endian) needs { alloc } {
+    for i in 0..n { push(mut out, trunc[u8](x >> shift(i, n, first))) }
+}
+
+// How far up in a number of `n` bytes the one stands that comes at place `i`.
+fn shift(i: i64, n: i64, first: endian) -> u64 needs {} {
+    8 * u64(match first { little => i, big => n - 1 - i })
+}
+
+// ---- As many bytes as a number needs
+
+// Seven bits in each byte, the lowest first, and the eighth says that another one follows: LEB128, as Protocol Buffers, DWARF
+// and WebAssembly have it. `after` is the place behind it.
+pub type varint = copy struct { pub value: u64, pub after: i64 } derives eq, show
+
+// `cut_short` may only mean that more has to come. `too_large` is what takes more than 64 bits.
+pub type binary_err = enum { cut_short, too_large } derives eq, show
+
+pub fn varint_at(v: slice[u8], at: i64) -> varint fails binary_err needs {}
+    example (catch varint_at([0xac, 2], 0)) == ok(varint(value: 300, after: 2))
+    example (catch varint_at([0xac], 0)) == err(cut_short)
+{
+    var value: u64 = 0
+    for i in 0..10 {
+        if at + i >= len(v) { fail cut_short }
+        let b = v[at + i]
+        // The tenth byte has room for one bit.
+        if i == 9 and b > 1 { fail too_large }
+        value |= u64(b & 127) << u64(7 * i)
+        if b < 128 { return varint(value: value, after: at + i + 1) }
+    }
+    fail too_large
+}
+
+pub fn put_varint(out: mut vec[u8], x: u64) needs { alloc }
+    audit ensures old(len(out)) < len(out) and len(out) <= old(len(out)) + 10
+{
+    var left = x
+    while left >= 128 {
+        push(mut out, trunc[u8](left) | 128)
+        left = left >> 7
+    }
+    push(mut out, u8(left))
+}
+
+// A small number below zero would take ten bytes, so 0, -1, 1, -2 go as 0, 1, 2, 3.
+pub fn to_zigzag(n: i64) -> u64 needs {}
+    example to_zigzag(-1) == 1
+    example to_zigzag(-9223372036854775808) == 18446744073709551615
+{
+    trunc[u64](n) << 1 ^ trunc[u64](n >> 63)
+}
+
+pub fn from_zigzag(x: u64) -> i64 needs {}
+    example from_zigzag(3) == -2
+{
+    trunc[i64](x >> 1) ^ -i64(x & 1)
+}
+
+test "what is written is read, and nothing beside it is touched" {
+    let x: u64 = 0x8877_6655_4433_22f1
+    for first in [little, big] {
+        var v: vec[u8] = [7]
+        put_u16(mut v, trunc[u16](x), first)
+        put_u32(mut v, trunc[u32](x), first)
+        put_u64(mut v, x, first)
+        push(mut v, 7)
+        assert len(v) == 16
+        assert u16_at(v, 1, first) == 0x22f1 and u32_at(v, 3, first) == 0x4433_22f1 and u64_at(v, 7, first) == x
+        var w = copy v
+        for i in 1..15 { w[i] = 0 }
+        set_u16(mut w, 1, trunc[u16](x), first)
+        set_u32(mut w, 3, trunc[u32](x), first)
+        set_u64(mut w, 7, x, first)
+        assert w == v
+    }
+}
+
+test "any number takes the bytes it needs, and none is read from more than ten" {
+    for n in [0, 1, -1, 63, 64, -64, -65, 9223372036854775807, -9223372036854775808] {
+        var v: vec[u8] = []
+        put_varint(mut v, to_zigzag(n))
+        assert (catch varint_at(v, 0)) == ok(varint(value: to_zigzag(n), after: len(v))) and from_zigzag(to_zigzag(n)) == n
+    }
+    assert (catch varint_at([255, 255, 255, 255, 255, 255, 255, 255, 255, 1], 0)) == ok(varint(value: 18446744073709551615, after: 10))
+    assert (catch varint_at([255, 255, 255, 255, 255, 255, 255, 255, 255, 2], 0)) == err(too_large)
+    assert (catch varint_at([128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 1], 0)) == err(too_large)
+}

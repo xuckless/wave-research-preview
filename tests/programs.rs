@@ -1934,7 +1934,7 @@ fn what_zlib_packs_is_unpacked() {
     assert!(ok, "{text}");
 }
 
-/// What `lines` says to random input is what Python says.
+/// What `binary` and `lines` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/same/same.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
