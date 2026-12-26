@@ -35,11 +35,13 @@ const LIBRARY: &str = include_str!("library.h");
 const STACK: &str = include_str!("stack.h");
 /// What C is given of a `hook`.
 const HOOK: &str = include_str!("hook.h");
-/// Only a program with a `par for` has this.
+/// What stands around each call of C.
+const MARKS: &str = include_str!("marks.h");
 /// What a program says when it crashes.
 const CRASH: &str = include_str!("crash.h");
 /// Gives it what it knows of the calls of C.
-const TELL: &str = "wave_sites = sites; wave_known = known;";
+const TELL: &str = "wave_known = known;";
+/// Only a program with a `par for` has this.
 const PAR: &str = include_str!("par.h");
 /// Only a program with tasks has this, and passes the task that runs from function to function.
 const TASKS: &str = include_str!("tasks.h");
@@ -260,9 +262,8 @@ pub struct Emit<'a> {
     copies: Vec<String>,
     /// The types behind the numbers that C is given.
     kinds: Vec<String>,
-    /// Each call of C, as a row of C for `crash.h`, and the C name of the function that makes it.
-    sites: Vec<String>,
-    marks: HashMap<String, usize>,
+    /// What a crash says of a call of C, by the C name of the function that makes it.
+    sites: HashMap<String, String>,
     /// Those of `KNOWN` that it gives a pointer.
     known: BTreeSet<String>,
     /// The call that is being written. Each call of C has a copy of its own of what goes around it.
@@ -403,8 +404,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         shared: None,
         copies: vec![],
         kinds: vec![],
-        sites: vec![],
-        marks: HashMap::new(),
+        sites: HashMap::new(),
         known: BTreeSet::new(),
         calling: Span::default(),
         fns: p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect(),
@@ -470,15 +470,15 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let paths = format!("static const char *const paths[] = {{{}}};\n", paths.join(", "));
     // Where nothing calls C, a program knows whose mistake a crash is. A library is called by others all the same.
     let walks = cx.calls_c || library;
-    let (mut tables, mut tell) = (String::new(), "");
+    let (mut table, mut tell) = (String::new(), "");
     if walks {
         let known: Vec<String> = cx.known.iter().map(|f| format!("`{f}`")).collect();
-        tables = format!("static WAVE_SITES wave_site sites[] = {{\n{}  {{0}}\n}};\nstatic const char *const known = {};\n", cx.sites.iter().map(|s| format!("  {{{s}}},\n")).collect::<String>(), quoted(&known.join(", ")));
+        table = format!("static const char *const known = {};\n", quoted(&known.join(", ")));
         tell = TELL;
     }
-    let main = if library { format!("{tables}{paths}static const char *const *wave_paths = paths;\n{start}") } else {
+    let main = if library { format!("{table}{paths}static const char *const *wave_paths = paths;\n{start}") } else {
         let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
-        format!("{names}{tables}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; {tell} return wave_main(paths, count, args, start); }}\n")
+        format!("{names}{table}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; {tell} return wave_main(paths, count, args, start); }}\n")
     };
     let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
@@ -492,7 +492,8 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let hooks = if p.called_back { fitted(HOOK, &parts(&[])) } else { String::new() };
     let crash = fitted(CRASH, &parts(&[]));
     let calls_c = [(cx.calls_c, "#define WAVE_CALLS_C\n"), (walks, "#define WAVE_WALKS\n")].iter().filter(|d| d.0).map(|d| d.1).collect::<String>();
-    let sections = [defines.as_str(), &calls_c, &runtime, &hooks, &crash, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &main];
+    let marks = if walks { MARKS } else { "" };
+    let sections = [defines.as_str(), &calls_c, &runtime, &hooks, marks, &sizes(), &cx.forward, &cx.definitions, &cx.entries, &(cx.all_frames() + &cx.heads), &cx.methods, &cx.data, &cx.functions, &crash, &main];
     Ok(Emitted { c: sections.join("\n"), copies: cx.copies, driver: cx.io, called_back: p.called_back })
 }
 
@@ -917,8 +918,7 @@ impl<'a> Emit<'a> {
         let name = self.name(&f.name);
         self.instances.insert(key, name.clone());
         if let Some(row) = site {
-            self.sites.push(row);
-            self.marks.insert(name.clone(), self.sites.len() - 1);
+            self.sites.insert(name.clone(), row);
         }
         self.jobs.push_back(Job::Function { name: name.clone(), f, map, sig: sig.clone(), bare });
         (name, sig)

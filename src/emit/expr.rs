@@ -1758,14 +1758,15 @@ impl<'a> Emit<'a> {
         // `facts` measures a function without asking any header.
         let symbol = self.p.symbols.get(&f.name).cloned().unwrap_or_else(|| format!("C_NAME({})", quoted(&f.name)));
         self.heads.push_str(&format!("extern {c} {name}({list}) {};\n", symbol));
-        let marks = self.marks.get(wrapper).map(|&site| {
-            self.sites[site].push_str(&format!(", (const void *){name}"));
+        let marks = self.sites.remove(wrapper).map(|row| {
+            let site = self.name("site");
+            self.heads.push_str(&format!("static WAVE_SITES wave_site {site} = {{{row}, (const void *){name}}};\n"));
             let called = crate::headers::in_c(&f.name);
             let known = [Some(called), called.strip_suffix('f')].iter().flatten().any(|n| KNOWN.contains(n));
             if known && types.iter().any(|c| c.ends_with('*')) {
                 self.known.insert(called.into());
             }
-            [2 * site, 2 * site + 1].map(|what| format!("WAVE_MARK{}({what});", if known { "_KNOWN" } else { "" }))
+            [0, 1].map(|behind| format!("WAVE_MARK{}({site}, {behind});", if known { "_KNOWN" } else { "" }))
         }).unwrap_or_default();
         let out = if self.io && f.sig.needs.iter().any(|n| n == "suspend") {
             self.on_helper(f, given, &name, &types, &args, &marks)
