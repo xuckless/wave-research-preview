@@ -1,0 +1,817 @@
+// The date and the time that people use, and the `clock.moment` that a computer counts. A `local` is what a calendar and a clock
+// on a wall show. Only an offset from UTC or a `zone` tells which moment that was, and nothing here takes one for the other.
+// All days are in the years 1 to 9999 of the calendar of today, also those before it was introduced.
+import binary
+import clock
+import fs
+import lists
+import text
+
+const day_long: i64 = 86_400
+const billion: i64 = 1_000_000_000
+// 1 January of the year 1 and 31 December of 9999, in days since 1 January 1970.
+const first_day: i64 = -719_162
+const last_day: i64 = 2_932_896
+
+const months: array[string, 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const weekdays: array[string, 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+// `malformed` and `not_a_zone` say at which byte, which is the length where something is missing. `no_such_date` is also a time
+// that no clock shows, and `out_of_range` is outside of the years 1 to 9999. `twice` and `never` are what `only` says.
+pub type dates_err = enum { malformed(i64), no_such_date, out_of_range, bad_offset, twice, never, not_a_zone(i64) } derives eq, show
+
+pub type day = copy struct { number: i64 } derives eq, order
+    invariant number >= first_day and number <= last_day
+
+pub type day_name = copy enum { monday, tuesday, wednesday, thursday, friday, saturday, sunday } derives eq, order, show
+
+pub type day_parts = copy struct { pub year: i64, pub month: i64, pub day: i64 } derives eq, order, show
+
+// A time of day, to the nanosecond.
+pub type clock_time = copy struct { nanos: i64 } derives eq, order
+    invariant nanos >= 0 and nanos < day_long * billion
+
+pub type time_parts = copy struct { pub hour: i64, pub minute: i64, pub second: i64, pub nanos: i64 } derives eq, order, show
+
+pub type local = copy struct { pub day: day, pub time: clock_time } derives eq, order
+
+// What was shown where clocks were `offset` seconds ahead of UTC. Two of them may be one moment.
+pub type stamp = copy struct { pub local: local, pub offset: i64 } derives eq
+
+impl show for day {
+    fn show(x: day, out: mut string) needs { alloc } {
+        let p = parts(x)
+        append(mut out, "{wide(p.year, 4)}-{wide(p.month, 2)}-{wide(p.day, 2)}")
+    }
+}
+
+// The fraction has 0, 3, 6 or 9 digits, as few as lose nothing.
+impl show for clock_time {
+    fn show(x: clock_time, out: mut string) needs { alloc } {
+        let p = parts_of_time(x)
+        append(mut out, "{wide(p.hour, 2)}:{wide(p.minute, 2)}:{wide(p.second, 2)}")
+        if p.nanos == 0 { return }
+        append(mut out, if p.nanos % 1_000_000 == 0 { ".{wide(p.nanos / 1_000_000, 3)}" } else if p.nanos % 1000 == 0 { ".{wide(p.nanos / 1000, 6)}" } else { ".{wide(p.nanos, 9)}" })
+    }
+}
+
+impl show for local {
+    fn show(x: local, out: mut string) needs { alloc } { append(mut out, "{x.day}T{x.time}") }
+}
+
+fn day_at(number: i64) -> day needs {} { day(number: number) }
+
+fn wide(n: i64, width: i64) -> string needs { alloc } { text.pad_start("{n}", width, "0") }
+
+// ---- Days
+
+fn is_leap(year: i64) -> bool needs {} { year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) }
+
+// How many days a month has.
+pub fn days_in(year: i64, month: i64) -> i64 fails dates_err needs {}
+    example catch days_in(2024, 2) == ok(29)
+    example catch days_in(2023, 13) == err(no_such_date)
+{
+    if year < 1 or year > 9999 { fail out_of_range }
+    if month < 1 or month > 12 { fail no_such_date }
+    length(year, month)
+}
+
+fn length(year: i64, month: i64) -> i64 needs {} {
+    match month {
+        2 => if is_leap(year) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+// Days since 1970, for the years from -399 on. Counted from March, so that a leap day comes last, in rounds of 400 years.
+fn number_of(year: i64, month: i64, day: i64) -> i64 needs {} {
+    let y = if month > 2 { year + 400 } else { year + 399 }
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+    y * 365 + y / 4 - y / 100 + y / 400 + of_year - 719_468 - 146_097
+}
+
+fn parts_at(number: i64) -> day_parts needs {} {
+    let n = number + 719_468 + 146_097
+    let of_round = n % 146_097
+    let y = (of_round - of_round / 1460 + of_round / 36_524 - of_round / 146_096) / 365
+    let of_year = of_round - (365 * y + y / 4 - y / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    day_parts(year: n / 146_097 * 400 + y - 400 + if month <= 2 { 1 } else { 0 }, month: month, day: of_year - (153 * m + 2) / 5 + 1)
+}
+
+pub fn new_day(year: i64, month: i64, day: i64) -> day fails dates_err needs {}
+    example catch new_day(2023, 2, 29) == err(no_such_date)
+    example catch new_day(10_000, 1, 1) == err(out_of_range)
+{
+    let most = try days_in(year, month)
+    if day < 1 or day > most { fail no_such_date }
+    day_at(number_of(year, month, day))
+}
+
+pub fn parts(d: day) -> day_parts needs {} { parts_at(d.number) }
+
+pub fn weekday(d: day) -> day_name needs {} {
+    match (d.number - first_day) % 7 { 0 => monday, 1 => tuesday, 2 => wednesday, 3 => thursday, 4 => friday, 5 => saturday, _ => sunday }
+}
+
+// How many days after `from` the day `to` comes, and less than 0 if it comes before.
+pub fn days_between(from: day, to: day) -> i64 needs {} { to.number - from.number }
+
+pub fn add_days(d: day, n: i64) -> day fails dates_err needs {} {
+    if n < first_day - d.number or n > last_day - d.number { fail out_of_range }
+    day_at(d.number + n)
+}
+
+// The same day of another month, or its last one if that month is shorter. So 1 month twice may be another day than 2 months:
+// whoever counts on from month to month does it from the first day. A year is 12 months.
+pub fn add_months(d: day, n: i64) -> day fails dates_err needs {} {
+    if n < -120_000 or n > 120_000 { fail out_of_range }
+    let p = parts(d)
+    let all_months = p.year * 12 + p.month - 1 + n
+    if all_months < 12 or all_months >= 120_000 { fail out_of_range }
+    let year = all_months / 12
+    let month = all_months % 12 + 1
+    day_at(number_of(year, month, min(p.day, length(year, month))))
+}
+
+// ---- Times of day
+
+// A second 60, which UTC has now and then, is `no_such_date`: no `clock.moment` tells it from the one behind it.
+pub fn new_time(hour: i64, minute: i64, second: i64, nanos: i64) -> clock_time fails dates_err needs {} {
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 or nanos < 0 or nanos >= billion { fail no_such_date }
+    clock_time(nanos: ((hour * 60 + minute) * 60 + second) * billion + nanos)
+}
+
+pub fn parts_of_time(t: clock_time) -> time_parts needs {} {
+    let s = t.nanos / billion
+    time_parts(hour: s / 3600, minute: s / 60 % 60, second: s % 60, nanos: t.nanos % billion)
+}
+
+// ---- Moments
+
+// The day before for a moment before midnight, also where numbers are below 0.
+fn days_of(seconds: i64) -> i64 needs {} { if seconds >= 0 { seconds / day_long } else { (seconds + 1) / day_long - 1 } }
+
+fn shown_at(m: clock.moment, offset: i64) -> local fails dates_err needs {} {
+    try in_years(m)
+    let seconds = m.seconds + offset
+    let days = days_of(seconds)
+    if days < first_day or days > last_day { fail out_of_range }
+    local(day: day_at(days), time: clock_time(nanos: (seconds - days * day_long) * billion + m.nanos))
+}
+
+// A day more on each side, since elsewhere it may be another year.
+fn in_years(m: clock.moment) fails dates_err needs {} {
+    if m.seconds < (first_day - 2) * day_long or m.seconds > (last_day + 2) * day_long { fail out_of_range }
+}
+
+fn seconds_of(l: local) -> i64 needs {} { l.day.number * day_long + l.time.nanos / billion }
+
+// What clocks show at `m` where UTC is the time.
+pub fn utc(m: clock.moment) -> local fails dates_err needs {}
+    requires m.nanos >= 0 and m.nanos < billion
+{
+    try shown_at(m, 0)
+}
+
+// When `l` was shown where clocks were `offset` seconds ahead of UTC, which is 0 for UTC itself.
+pub fn moment_at(l: local, offset: i64) -> clock.moment needs {} { clock.moment(seconds: seconds_of(l) - offset, nanos: l.time.nanos % billion) }
+
+pub fn moment_of(s: stamp) -> clock.moment needs {} { moment_at(s.local, s.offset) }
+
+// ---- Reading
+
+fn digits(s: slice[u8], at: i64, count: i64) -> i64 fails dates_err needs {} {
+    var n = 0
+    for i in at..at + count {
+        if not is_digit(s, i) { fail malformed(i) }
+        n = n * 10 + i64(s[i] - '0')
+    }
+    n
+}
+
+fn is_digit(s: slice[u8], at: i64) -> bool needs {} { has(s, at) and s[at] >= '0' and s[at] <= '9' }
+
+fn has(s: slice[u8], at: i64) -> bool needs {} { at < len(s) }
+
+fn expect(s: slice[u8], at: i64, c: u8) fails dates_err needs {} { if not has(s, at) or s[at] != c { fail malformed(at) } }
+
+fn time_at(s: slice[u8], at: i64) -> time_parts fails dates_err needs {} {
+    let hour = try digits(s, at, 2)
+    try expect(s, at + 2, ':')
+    let minute = try digits(s, at + 3, 2)
+    try expect(s, at + 5, ':')
+    time_parts(hour: hour, minute: minute, second: try digits(s, at + 6, 2), nanos: 0)
+}
+
+// ---- RFC 3339
+
+// In UTC, as `2024-02-29T08:49:37Z`. The fraction has 0, 3, 6 or 9 digits, as few as lose nothing.
+pub fn rfc3339(m: clock.moment) -> string fails dates_err needs { alloc }
+    requires m.nanos >= 0 and m.nanos < billion
+{
+    "{try utc(m)}Z"
+}
+
+// As a clock shows it that is `offset` seconds ahead of UTC: `2024-02-29T10:49:37+02:00`. Only whole minutes below a day can be
+// written, and anything else is a `bad_offset`.
+pub fn rfc3339_at(m: clock.moment, offset: i64) -> string fails dates_err needs { alloc }
+    requires m.nanos >= 0 and m.nanos < billion
+{
+    if offset <= -day_long or offset >= day_long or offset % 60 != 0 { fail bad_offset }
+    let minutes = abs(offset) / 60
+    "{try shown_at(m, offset)}{if offset < 0 { "-" } else { "+" }}{wide(minutes / 60, 2)}:{wide(minutes % 60, 2)}"
+}
+
+// What `s` says, with 0 for the offset of `Z` and for `-00:00`, which says that nobody knows it. More than nine digits of a
+// fraction are refused and not cut.
+pub fn read_rfc3339(s: str) -> stamp fails dates_err needs {}
+    example catch read_rfc3339("2024-02-29 08:49:37Z") == err(malformed(10))
+    example catch read_rfc3339("2024-02-29T08:49:60Z") == err(no_such_date)
+{
+    let v = bytes(s)
+    let year = try digits(v, 0, 4)
+    try expect(v, 4, '-')
+    let month = try digits(v, 5, 2)
+    try expect(v, 7, '-')
+    let day = try digits(v, 8, 2)
+    if not has(v, 10) or (v[10] != 'T' and v[10] != 't') { fail malformed(10) }
+    let t = try time_at(v, 11)
+    var at = 19
+    var nanos = 0
+    if has(v, at) and v[at] == '.' {
+        at += 1
+        if not is_digit(v, at) { fail malformed(at) }
+        var one = billion / 10
+        while is_digit(v, at) {
+            if one == 0 { fail malformed(at) }
+            nanos += i64(v[at] - '0') * one
+            one /= 10
+            at += 1
+        }
+    }
+    var offset = 0
+    if not has(v, at) { fail malformed(at) }
+    if v[at] == '+' or v[at] == '-' {
+        let hours = try digits(v, at + 1, 2)
+        try expect(v, at + 3, ':')
+        let minutes = try digits(v, at + 4, 2)
+        if has(v, at + 6) { fail malformed(at + 6) }
+        if hours > 23 or minutes > 59 { fail bad_offset }
+        offset = (hours * 60 + minutes) * if v[at] == '-' { -60 } else { 60 }
+    } else {
+        if v[at] != 'Z' and v[at] != 'z' { fail malformed(at) }
+        if has(v, at + 1) { fail malformed(at + 1) }
+    }
+    stamp(local: local(day: try new_day(year, month, day), time: try new_time(t.hour, t.minute, t.second, nanos)), offset: offset)
+}
+
+// ---- HTTP
+
+// As in the head of an answer: `Sun, 06 Nov 1994 08:49:37 GMT`. It has no place for a fraction, which is left out.
+pub fn http_date(m: clock.moment) -> string fails dates_err needs { alloc }
+    requires m.nanos >= 0 and m.nanos < billion
+{
+    let l = try utc(m)
+    let p = parts(l.day)
+    let t = parts_of_time(l.time)
+    "{weekdays[(l.day.number - first_day) % 7][0..3]}, {wide(p.day, 2)} {months[p.month - 1]} {wide(p.year, 4)} {wide(t.hour, 2)}:{wide(t.minute, 2)}:{wide(t.second, 2)} GMT"
+}
+
+// Any of the three forms that a server has to understand:
+//
+//     Sun, 06 Nov 1994 08:49:37 GMT
+//     Sunday, 06-Nov-94 08:49:37 GMT
+//     Sun Nov  6 08:49:37 1994
+//
+// `now` tells the century of the second one, which is never more than 50 years ahead. If the day of the week is another, it is
+// `no_such_date`.
+pub fn read_http_date(s: str, now: clock.moment) -> clock.moment fails dates_err needs {}
+    requires now.nanos >= 0 and now.nanos < billion
+{
+    let v = bytes(s)
+    let day_name = find(s, ",")
+    let is_short = day_name == some(3)
+    let name_end = unwrap_or(day_name, 3)
+    let weekday = try named(v, 0, name_end, weekdays, not is_some(day_name) or is_short)
+    // Where the day, the month, the year and the time begin.
+    if not is_some(day_name) {
+        try expect(v, 3, ' ')
+        let month = 1 + try named(v, 4, 7, months, true)
+        try expect(v, 7, ' ')
+        let day = if has(v, 8) and v[8] == ' ' { try digits(v, 9, 1) } else { try digits(v, 8, 2) }
+        try expect(v, 10, ' ')
+        let t = try time_at(v, 11)
+        try expect(v, 19, ' ')
+        let year = try digits(v, 20, 4)
+        if has(v, 24) { fail malformed(24) }
+        return try on_weekday(year, month, day, t, weekday)
+    }
+    let mark: u8 = if is_short { ' ' } else { '-' }
+    let from = name_end + 2
+    try expect(v, from - 1, ' ')
+    let day = try digits(v, from, 2)
+    try expect(v, from + 2, mark)
+    let month = 1 + try named(v, from + 3, from + 6, months, true)
+    try expect(v, from + 6, mark)
+    let year_long = if is_short { 4 } else { 2 }
+    var year = try digits(v, from + 7, year_long)
+    let rest = from + 7 + year_long
+    try expect(v, rest, ' ')
+    let t = try time_at(v, rest + 1)
+    for i in 0..4 { try expect(v, rest + 9 + i, bytes(" GMT")[i]) }
+    if has(v, rest + 13) { fail malformed(rest + 13) }
+    if not is_short {
+        let l = try utc(now)
+        let p = parts(l.day)
+        let c = parts_of_time(l.time)
+        year += (p.year / 100 + 1) * 100
+        while in_order(year, month, day, t) > in_order(p.year + 50, p.month, p.day, c) { year -= 100 }
+    }
+    try on_weekday(year, month, day, t, weekday)
+}
+
+// A number that is greater for a later time, whether there is such a day or not.
+fn in_order(year: i64, month: i64, day: i64, t: time_parts) -> i64 needs {} { ((((year * 100 + month) * 100 + day) * 100 + t.hour) * 100 + t.minute) * 100 + t.second }
+
+fn on_weekday(year: i64, month: i64, day: i64, t: time_parts, weekday: i64) -> clock.moment fails dates_err needs {} {
+    let d = try new_day(year, month, day)
+    if (d.number - first_day) % 7 != weekday { fail no_such_date }
+    moment_at(local(day: d, time: try new_time(t.hour, t.minute, t.second, 0)), 0)
+}
+
+// Which of the names stands there, of which `is_short` means the first three letters.
+fn named(v: slice[u8], from: i64, to: i64, names: slice[string], is_short: bool) -> i64 fails dates_err needs {} {
+    for i in 0..len(names) {
+        let name = if is_short { names[i][0..3] } else { names[i][0..len(names[i])] }
+        if to <= len(v) and v[from..to] == bytes(name) { return i }
+    }
+    fail malformed(from)
+}
+
+// ---- Zones
+
+// What clocks show for a while: how far they are ahead of UTC, and what that is called.
+type kind = struct { offset: i64, name: string }
+
+// The day of a year on which clocks are set: a month, which of its weeks and a day of the week, where 5 is the last week and 0 a
+// Sunday. Or a day counted from 1 that is never 29 February, or one counted from 0.
+type yearly = copy enum { in_month(i64, i64, i64), from_one(i64), from_zero(i64) }
+
+// Seconds after the midnight that this day begins with, by the clock that is about to be set.
+type turn = copy struct { on: yearly, time: i64 }
+
+// What comes behind the last change: nothing, one kind for ever, or two that take turns each year.
+type ending = copy enum { stays, fixed(i64), turns(i64, i64, turn, turn) }
+
+// The rules of one place, for all time.
+pub type zone = struct {
+    // When clocks were set, and to which of `kinds`. Before that it is the first one.
+    set_at: vec[i64],
+    to: vec[i64],
+    kinds: vec[kind],
+    ending: ending,
+}
+    invariant len(set_at) == len(to) and len(kinds) > 0
+
+// Whether each kind is there, no offset is more than a file may have, and each change comes after the last one.
+fn is_whole(z: zone) -> bool needs {} {
+    for i in 0..len(z.set_at) { if z.to[i] < 0 or z.to[i] >= len(z.kinds) or not is_age(z.set_at[i]) or i > 0 and z.set_at[i] <= z.set_at[i - 1] { return false } }
+    for k in z.kinds { if not is_offset(k.offset) { return false } }
+    match z.ending {
+        stays => true,
+        fixed(k) => k >= 0 and k < len(z.kinds),
+        turns(winter, summer, begin, end) => winter >= 0 and winter < len(z.kinds) and summer >= 0 and summer < len(z.kinds) and is_turn(begin) and is_turn(end),
+    }
+}
+
+fn is_turn(t: turn) -> bool needs {} {
+    let is_day = match t.on {
+        in_month(month, week, weekday) => month >= 1 and month <= 12 and week >= 1 and week <= 5 and weekday >= 0 and weekday <= 6,
+        from_one(n) => n >= 1 and n <= 365,
+        from_zero(n) => n >= 0 and n <= 365,
+    }
+    is_day and abs(t.time / 3600) <= 167
+}
+
+fn is_offset(seconds: i64) -> bool needs {} { seconds > -25 * 3600 and seconds < 26 * 3600 }
+
+// Far more than the age of the world, and a sum with an offset still fits.
+fn is_age(seconds: i64) -> bool needs {} { seconds >= -(1 << 60) and seconds <= 1 << 60 }
+
+// When a clock showed something: once, twice where clocks were set back, or never where they were put forward. There `before` is
+// as long before the change as the clock would have to go back, and `after` is what it was if nobody had set it.
+pub type when = copy enum { once(clock.moment), twice(clock.moment, clock.moment), never(clock.moment, clock.moment) } derives eq
+
+// How a file cannot be read, and at which byte it is no zone.
+pub type zone_err = enum { unread(fs_err), not_a_zone(i64) } derives eq, show
+
+fn year_start(year: i64) -> i64 needs {} { number_of(year, 1, 1) }
+
+// When clocks are set in `year`, by a clock that is `offset` ahead.
+fn turned(t: turn, year: i64, offset: i64) -> i64 needs {} {
+    let day = match t.on {
+        in_month(month, week, weekday) => {
+            let first = number_of(year, month, 1)
+            // The one in the first week. 1 January 1970 was a Thursday.
+            let one = (weekday - (first + 4) % 7 + 14) % 7
+            let day = one + (week - 1) * 7
+            first + if day >= length(year, month) { day - 7 } else { day }
+        },
+        from_one(n) => year_start(year) + n - 1 + if n >= 60 and is_leap(year) { 1 } else { 0 },
+        from_zero(n) => year_start(year) + n,
+    }
+    day * day_long + t.time - offset
+}
+
+fn year_at(seconds: i64) -> i64 needs {} { parts_at(days_of(seconds)).year }
+
+// Which kind holds at a moment, which is in the years that `in_years` takes.
+fn kind_at(z: zone, at: i64) -> i64 needs {} {
+    let n = lists.find_place(z.set_at, at + 1)
+    let last = if n == 0 { 0 } else { z.to[n - 1] }
+    if n < len(z.set_at) { return last }
+    match z.ending {
+        stays => last,
+        fixed(k) => k,
+        turns(winter, summer, begin, end) => {
+            var kind = winter
+            var from = -(1 << 62)
+            let year = year_at(at)
+            for y in year - 1..year + 2 {
+                let a = turned(begin, y, z.kinds[winter].offset)
+                let b = turned(end, y, z.kinds[summer].offset)
+                if b <= at and b > from {
+                    from = b
+                    kind = winter
+                }
+                // Where summer ends as the next one begins it is always summer.
+                if a <= at and a >= from {
+                    from = a
+                    kind = summer
+                }
+            }
+            kind
+        },
+    }
+}
+
+// The next moment at which another kind may hold.
+fn next_change(z: zone, at: i64) -> i64 needs {} {
+    let n = lists.find_place(z.set_at, at + 1)
+    if n < len(z.set_at) { return z.set_at[n] }
+    var next = 1 << 62
+    match z.ending {
+        stays | fixed(_) => { },
+        turns(winter, summer, begin, end) => {
+            let year = year_at(at)
+            for y in year - 1..year + 2 {
+                for t in [turned(begin, y, z.kinds[winter].offset), turned(end, y, z.kinds[summer].offset)] { if t > at { next = min(next, t) } }
+            }
+        },
+    }
+    next
+}
+
+// What clocks show there at `m`, and how far they are ahead of UTC.
+pub fn in_zone(z: zone, m: clock.moment) -> stamp fails dates_err needs {}
+    audit requires is_whole(z)
+    requires m.nanos >= 0 and m.nanos < billion
+{
+    try in_years(m)
+    let offset = z.kinds[kind_at(z, m.seconds)].offset
+    stamp(local: try shown_at(m, offset), offset: offset)
+}
+
+// What the time there is called at `m`, such as `CEST`.
+pub fn short_name(z: zone, m: clock.moment) -> str from z fails dates_err needs {}
+    audit requires is_whole(z)
+{
+    try in_years(m)
+    z.kinds[kind_at(z, m.seconds)].name
+}
+
+// When clocks there showed `l`.
+pub fn moments(z: zone, l: local) -> when needs {}
+    audit requires is_whole(z)
+{
+    let shown = seconds_of(l)
+    let nanos = l.time.nanos % billion
+    // No clock is two days ahead or behind.
+    let until = shown + 2 * day_long
+    var at = shown - 2 * day_long
+    var kind = kind_at(z, at)
+    var first: option[i64] = none
+    var last = 0
+    var gap: option[when] = none
+    while at <= until {
+        let next = next_change(z, at)
+        let offset = z.kinds[kind].offset
+        let m = shown - offset
+        if m >= at and m < next {
+            if not is_some(first) { first = some(m) }
+            last = m
+        }
+        if next > until { break }
+        kind = kind_at(z, next)
+        let other = z.kinds[kind].offset
+        if not is_some(gap) and next + offset <= shown and next + other > shown {
+            gap = some(never(clock.moment(seconds: shown - other, nanos: nanos), clock.moment(seconds: m, nanos: nanos)))
+        }
+        at = next
+    }
+    match first {
+        some(m) => if m == last { once(clock.moment(seconds: m, nanos: nanos)) } else { twice(clock.moment(seconds: m, nanos: nanos), clock.moment(seconds: last, nanos: nanos)) },
+        // The clock got there somehow, so it jumped over it.
+        none => unwrap_or(gap, once(clock.moment(seconds: shown, nanos: nanos))),
+    }
+}
+
+// For whoever needs one moment: `only(moments(z, l))` fails with `twice` or `never` where there is none or another.
+pub fn only(found: when) -> clock.moment fails dates_err needs {} {
+    match found {
+        once(m) => m,
+        twice(_, _) => fail twice,
+        never(_, _) => fail never,
+    }
+}
+
+// ---- Files of zones, see RFC 9636
+
+// How long each head is, and what its numbers count.
+const head: i64 = 44
+
+fn count_at(v: slice[u8], at: i64) -> i64 needs {} { i64(binary.u32_at(v, at, binary.endian.big)) }
+
+// Checks a head and gives where the part behind it ends. Each time in it takes `size` bytes. No count is believed before
+// that end is known to be there.
+fn part_end(v: slice[u8], from: i64, size: i64) -> i64 fails dates_err needs {} {
+    if len(v) - from < head { fail not_a_zone(len(v)) }
+    if v[from..from + 4] != bytes("TZif") { fail not_a_zone(from) }
+    let times = count_at(v, from + 32)
+    let end = from + head + times * (size + 1) + count_at(v, from + 36) * 6 + count_at(v, from + 40) + count_at(v, from + 28) * (size + 4) + count_at(v, from + 24) + count_at(v, from + 20)
+    if end > len(v) { fail not_a_zone(len(v)) }
+    end
+}
+
+// Reads what a system has in `/usr/share/zoneinfo`, from versions 1 to 4. Files that count leap seconds are refused, since no
+// `clock.moment` does.
+pub fn read_zone(v: slice[u8]) -> zone fails dates_err needs { alloc } {
+    let old_end = try part_end(v, 0, 4)
+    // Since version 2 all is there again with longer times.
+    let is_old = v[4] < '2'
+    let from = if is_old { 0 } else { old_end }
+    let size = if is_old { 4 } else { 8 }
+    let end = if is_old { old_end } else { try part_end(v, from, size) }
+    if count_at(v, from + 28) != 0 { fail not_a_zone(from + 28) }
+    let times = count_at(v, from + 32)
+    let kind_count = count_at(v, from + 36)
+    if kind_count == 0 { fail not_a_zone(from + 36) }
+    let to_from = from + head + times * size
+    let kinds_from = to_from + times
+    let names_from = kinds_from + kind_count * 6
+    let names = v[names_from..names_from + count_at(v, from + 40)]
+    var set_at: vec[i64] = []
+    var to: vec[i64] = []
+    var kinds: vec[kind] = []
+    for i in 0..times {
+        let place = from + head + i * size
+        let at = if is_old { i64(trunc[i32](binary.u32_at(v, place, binary.endian.big))) } else { trunc[i64](binary.u64_at(v, place, binary.endian.big)) }
+        if not is_age(at) or i > 0 and at <= set_at[i - 1] { fail not_a_zone(place) }
+        push(mut set_at, at)
+        let kind = i64(v[to_from + i])
+        if kind >= kind_count { fail not_a_zone(to_from + i) }
+        push(mut to, kind)
+    }
+    for i in 0..kind_count {
+        let place = kinds_from + i * 6
+        let offset = i64(trunc[i32](binary.u32_at(v, place, binary.endian.big)))
+        if not is_offset(offset) { fail not_a_zone(place) }
+        let name = i64(v[place + 5])
+        if name >= len(names) { fail not_a_zone(place + 5) }
+        let long = match find_bytes(names[name..len(names)], [0]) { some(n) => n, none => fail not_a_zone(names_from + len(names)) }
+        push(mut kinds, kind(offset: offset, name: try name_in(names[name..name + long], names_from + name)))
+    }
+    let ending = if is_old { stays } else { try read_ending(v, end, mut kinds) }
+    zone(set_at: move set_at, to: move to, kinds: move kinds, ending: ending)
+}
+
+// The name of a kind has only what can be seen.
+fn name_in(v: slice[u8], place: i64) -> string fails dates_err needs { alloc } {
+    for i in 0..len(v) { if v[i] <= ' ' or v[i] > '~' { fail not_a_zone(place + i) } }
+    unwrap_or(string.from_bytes(copy v), "")
+}
+
+// The line at the end says what holds behind the last change, such as `CET-1CEST,M3.5.0,M10.5.0/3`. If nothing stands in it,
+// nothing changes any more.
+fn read_ending(whole: slice[u8], from: i64, kinds: mut vec[kind]) -> ending fails dates_err needs { alloc } {
+    if not has(whole, from) or whole[from] != '\n' { fail not_a_zone(from) }
+    let long = match find_bytes(whole[from + 1..len(whole)], ['\n']) { some(n) => n, none => fail not_a_zone(len(whole)) }
+    let end = from + 1 + long
+    if end + 1 != len(whole) { fail not_a_zone(end + 1) }
+    let v = whole[0..end]
+    var at = from + 1
+    if at == end { return stays }
+    let name = try ending_name(v, mut at)
+    // There the numbers are ahead in the west.
+    let offset = -try ending_time(v, mut at, 24)
+    let winter = len(kinds)
+    push(mut kinds, kind(offset: offset, name: move name))
+    if at == end { return fixed(winter) }
+    let other = try ending_name(v, mut at)
+    let ahead = if has(v, at) and v[at] != ',' { -try ending_time(v, mut at, 24) } else { offset + 3600 }
+    push(mut kinds, kind(offset: ahead, name: move other))
+    let begin = try ending_turn(v, mut at)
+    let stop = try ending_turn(v, mut at)
+    if at != end { fail not_a_zone(at) }
+    turns(winter, winter + 1, begin, stop)
+}
+
+fn ending_name(v: slice[u8], at: mut i64) -> string fails dates_err needs { alloc } {
+    let is_quoted = has(v, at) and v[at] == '<'
+    if is_quoted { at += 1 }
+    let from = at
+    while has(v, at) and if is_quoted { v[at] != '>' } else { is_letter(v[at]) } { at += 1 }
+    let name = try name_in(v[from..at], from)
+    if at == from or is_quoted and not has(v, at) { fail not_a_zone(at) }
+    if is_quoted { at += 1 }
+    name
+}
+
+fn is_letter(c: u8) -> bool needs {} { c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' }
+
+// Hours up to `most`, and minutes and seconds if they are there.
+fn ending_time(v: slice[u8], at: mut i64, most: i64) -> i64 fails dates_err needs {} {
+    let is_less = has(v, at) and v[at] == '-'
+    if is_less or has(v, at) and v[at] == '+' { at += 1 }
+    var seconds = 3600 * try ending_number(v, mut at, 0, most)
+    for one in [60, 1] {
+        if not has(v, at) or v[at] != ':' { break }
+        at += 1
+        seconds += one * try ending_number(v, mut at, 0, 59)
+    }
+    if is_less { -seconds } else { seconds }
+}
+
+fn ending_number(v: slice[u8], at: mut i64, least: i64, most: i64) -> i64 fails dates_err needs {} {
+    let from = at
+    var n = 0
+    while is_digit(v, at) and n <= most {
+        n = n * 10 + i64(v[at] - '0')
+        at += 1
+    }
+    if at == from or n < least or n > most { fail not_a_zone(from) }
+    n
+}
+
+fn ending_mark(v: slice[u8], at: mut i64, c: u8) fails dates_err needs {} {
+    if not has(v, at) or v[at] != c { fail not_a_zone(at) }
+    at += 1
+}
+
+fn ending_turn(v: slice[u8], at: mut i64) -> turn fails dates_err needs {} {
+    try ending_mark(v, mut at, ',')
+    let how = if has(v, at) { v[at] } else { ' ' }
+    if how == 'M' or how == 'J' { at += 1 }
+    let on = if how == 'M' {
+        let month = try ending_number(v, mut at, 1, 12)
+        try ending_mark(v, mut at, '.')
+        let week = try ending_number(v, mut at, 1, 5)
+        try ending_mark(v, mut at, '.')
+        in_month(month, week, try ending_number(v, mut at, 0, 6))
+    } else if how == 'J' { from_one(try ending_number(v, mut at, 1, 365)) } else { from_zero(try ending_number(v, mut at, 0, 365)) }
+    var time = 7200
+    if has(v, at) and v[at] == '/' {
+        at += 1
+        time = try ending_time(v, mut at, 167)
+    }
+    turn(on: on, time: time)
+}
+
+// Reads the zone of that name, such as `Europe/Berlin`, from where systems have them. A name that could lead out of there is
+// `denied`, and so is an empty one.
+pub fn load_zone(name: str) -> zone fails zone_err needs { suspend, io.fs.read, alloc } {
+    for part in split(name, "/") { if part == "" or part == "." or part == ".." { fail unread(denied) } }
+    // The longest have a few thousand bytes.
+    let most = 1 << 20
+    var f = await fs.open("/usr/share/zoneinfo/{name}") catch e { fail unread(move e) }
+    defer await fs.close(move f)
+    let whole = await fs.read(mut f, most + 1) catch e { fail unread(move e) }
+    if len(whole) > most { fail not_a_zone(most) }
+    read_zone(whole) catch e {
+        match e {
+            not_a_zone(at) => fail not_a_zone(at),
+            malformed(_) | no_such_date | out_of_range | bad_offset | twice | never => fail not_a_zone(0),
+        }
+    }
+}
+
+// Each of these goes through to its end, so what fails on the way is no pass.
+test "months end where they end" { months_hold() catch e { assert "{e}" == "" } }
+test "RFC 3339 loses nothing, and says what it cannot" { rfc3339_holds() catch e { assert "{e}" == "" } }
+test "HTTP has three forms, and one knows no century" { http_holds() catch e { assert "{e}" == "" } }
+test "a time may come twice or never" { zones_hold() catch e { assert "{e}" == "" } }
+
+fn months_hold() fails dates_err needs { alloc } {
+    for row in [[2023, 1, 31, 1, 2023, 2, 28], [2024, 1, 31, 1, 2024, 2, 29], [2024, 2, 29, -12, 2023, 2, 28], [2024, 3, 31, -1, 2024, 2, 29], [2023, 11, 30, 3, 2024, 2, 29], [1, 2, 1, -1, 1, 1, 1]] {
+        assert try add_months(try new_day(row[0], row[1], row[2]), row[3]) == try new_day(row[4], row[5], row[6])
+    }
+    let last = try new_day(9999, 12, 31)
+    for n in [1, -4_000_000, 1 << 62, -(1 << 62)] { assert catch add_months(last, n) == err(out_of_range) and catch add_days(last, n) == err(out_of_range) }
+    assert "{try add_days(last, -3_652_058)}" == "0001-01-01" and catch add_days(last, -3_652_059) == err(out_of_range) and weekday(last) == friday
+}
+
+fn rfc3339_holds() fails dates_err needs { alloc } {
+    for s in ["2024-02-29T08:49:37Z", "1969-12-31T23:59:59.999999999Z", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59.120Z", "1970-01-01T00:00:00.000001Z"] {
+        assert try rfc3339(moment_of(try read_rfc3339(s))) == s
+    }
+    assert try rfc3339(moment_of(try read_rfc3339("2024-02-29t08:49:37.12-00:00"))) == "2024-02-29T08:49:37.120Z"
+    let first = clock.moment(seconds: first_day * day_long, nanos: 0)
+    assert catch rfc3339_at(first, -60) == err(out_of_range) and try rfc3339_at(first, 60) == "0001-01-01T00:01:00+00:01"
+    assert catch rfc3339_at(first, 3208) == err(bad_offset) and catch rfc3339_at(first, day_long) == err(bad_offset)
+    for seconds in [1 << 62, -(1 << 62)] { assert catch rfc3339(clock.moment(seconds: seconds, nanos: 0)) == err(out_of_range) }
+    for row in [["2024-02-29T08:49:37", "malformed(19)"], ["2024-02-29T08:49:37.Z", "malformed(20)"], ["2024-02-29T08:49:37.0123456789Z", "malformed(29)"], ["2024-02-29T08:49:37+24:00", "bad_offset"], ["2024-02-29T08:49:37Z ", "malformed(20)"], ["2024-02-29T24:00:00Z", "no_such_date"], ["0000-01-01T00:00:00Z", "out_of_range"]] {
+        assert (match catch read_rfc3339(row[0]) { ok(_) => "", err(e) => "{e}" }) == row[1]
+    }
+}
+
+fn http_read(s: str, now: clock.moment) -> string needs { alloc } {
+    match catch read_http_date(s, now) {
+        ok(m) => http_date(m) catch e { "{e}" },
+        err(e) => "{e}",
+    }
+}
+
+fn http_holds() fails dates_err needs { alloc } {
+    let now = moment_at(local(day: try new_day(2024, 2, 29), time: try new_time(12, 0, 0, 0)), 0)
+    // The third is 50 years ahead to the second, and the fourth is a day more.
+    for row in [["Sunday, 06-Nov-94 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT"], ["Sun Nov  6 08:49:37 1994", "Sun, 06 Nov 1994 08:49:37 GMT"], ["Wednesday, 28-Feb-74 12:00:00 GMT", "Wed, 28 Feb 2074 12:00:00 GMT"], ["Friday, 01-Mar-74 12:00:00 GMT", "Fri, 01 Mar 1974 12:00:00 GMT"], ["Sun, 06 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT"], ["Mon, 06 Nov 1994 08:49:37 GMT", "no_such_date"], ["Sun, 06 Nov 1994 08:49:37 UTC", "malformed(26)"], ["", "malformed(0)"]] {
+        assert http_read(row[0], now) == row[1]
+    }
+}
+
+// A file with one kind, `LMT`, whose line at the end is `line`.
+fn made(line: str) -> vec[u8] needs { alloc } {
+    var v: vec[u8] = []
+    for _ in 0..2 {
+        append(mut v, bytes("TZif2"))
+        append(mut v, array.filled[u8, 30](0))
+        append(mut v, [0, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 60, 0, 0])
+        append(mut v, bytes("LMT\u{0}"))
+    }
+    append(mut v, bytes("\n{line}\n"))
+    v
+}
+
+fn said(z: zone, l: local) -> string fails dates_err needs { alloc } {
+    match moments(z, l) {
+        once(a) => try rfc3339(a),
+        twice(a, b) => "{try rfc3339(a)} {try rfc3339(b)}",
+        never(a, b) => "never {try rfc3339(a)} {try rfc3339(b)}",
+    }
+}
+
+fn zones_hold() fails dates_err needs { alloc } {
+    let z = try read_zone(made("CET-1CEST,M3.5.0,M10.5.0/3"))
+    let time = try new_time(2, 30, 0, 0)
+    let march = local(day: try new_day(2024, 3, 31), time: time)
+    let october = local(day: try new_day(2024, 10, 27), time: time)
+    assert try said(z, local(day: try new_day(2024, 1, 1), time: time)) == "2024-01-01T01:30:00Z"
+    assert try said(z, october) == "2024-10-27T00:30:00Z 2024-10-27T01:30:00Z" and catch only(moments(z, october)) == err(twice)
+    assert try said(z, march) == "never 2024-03-31T00:30:00Z 2024-03-31T01:30:00Z" and catch only(moments(z, march)) == err(never)
+    let m = moment_at(october, 7200)
+    assert try in_zone(z, m) == stamp(local: october, offset: 7200) and try short_name(z, m) == "CEST"
+}
+
+// The byte at which it is no zone, or -1.
+fn place(v: slice[u8]) -> i64 needs { alloc } {
+    _ = read_zone(v) catch e { match e { not_a_zone(at) => return at, malformed(_) | no_such_date | out_of_range | bad_offset | twice | never => return -2 } }
+    -1
+}
+
+test "what is no zone says where" {
+    let v = made("CET-1")
+    assert place(v) == -1 and place(made("")) == -1 and place(v[0..50]) == 50 and place(v[0..54]) == 54 and place(v[0..len(v) - 1]) == len(v) - 1
+    // More than there can be of anything, in each head.
+    for head in [0, 54] {
+        for at in [20, 24, 28, 32, 36, 40] {
+            var w = copy v
+            w[head + at] = 0xff
+            assert place(w) > 0
+        }
+    }
+    for line in ["CET", "<CET-1", "CET-1CEST", "CET-1CEST,M3.5.0", "CET-1CEST,M13.5.0,M10.5.0", "CET-25", "CET-1CEST,M3.5.0,M10.5.0/168", "CET-1 "] { assert place(made(line)) >= 109 }
+}
+
+fn loaded(name: str) -> string needs { suspend, io.fs.read, alloc } {
+    _ = await load_zone(name) catch e { return "{e}" }
+    "a zone"
+}
+
+test "a zone is read by its name, and by no other way" {
+    for name in ["", "/etc/passwd", "../zone", "Europe/../../x", "Europe//Berlin"] { assert await loaded(name) == "unread(denied)" }
+    assert await loaded("Europe/Nowhere") == "unread(not_found)"
+}

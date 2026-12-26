@@ -1,5 +1,7 @@
 // Does what `same.py` asks and prints what comes out. A case is a line of texts in hex: which function, and what it is given.
 import binary
+import clock
+import dates
 import encodings
 import fs
 import lines
@@ -52,6 +54,57 @@ fn varint(v: slice[u8]) -> string needs { alloc } {
     }
 }
 
+fn numbers_in(s: str) -> vec[i64] needs { alloc } {
+    var out: vec[i64] = []
+    for one in split(s, " ") { push(mut out, number(one)) }
+    out
+}
+
+fn day(asked: str) -> string fails dates_err needs { alloc } {
+    let n = numbers_in(asked)
+    let d = try dates.new_day(n[0], n[1], n[2])
+    let later = match catch dates.add_days(d, n[3]) { ok(x) => "{x}", err(e) => "{e}" }
+    let then = match catch dates.add_months(d, n[4]) { ok(x) => "{x}", err(e) => "{e}" }
+    "{d} {dates.weekday(d)} {later} {then} {dates.days_between(d, try dates.new_day(2000, 1, 1))}"
+}
+
+// Written and read again.
+fn rfc3339(asked: str) -> string fails dates_err needs { alloc } {
+    let n = numbers_in(asked)
+    let m = clock.moment(seconds: n[0], nanos: n[1])
+    let s = try dates.rfc3339_at(m, n[2])
+    let again = try dates.read_rfc3339(s)
+    if dates.moment_of(again) == m and again.offset == n[2] { s } else { "{s} is read as another" }
+}
+
+fn read_date(s: str) -> string fails dates_err needs { alloc } {
+    let read = try dates.read_rfc3339(s)
+    let m = dates.moment_of(read)
+    "{m.seconds} {m.nanos} {read.offset}"
+}
+
+fn http(s: str, now: str) -> string fails dates_err needs { alloc } {
+    let m = try dates.read_http_date(s, clock.moment(seconds: number(now), nanos: 0))
+    "{m.seconds} {try dates.http_date(m)}"
+}
+
+fn in_zone(file: slice[u8], asked: str) -> string fails dates_err needs { alloc } {
+    let z = try dates.read_zone(file)
+    let m = clock.moment(seconds: number(asked), nanos: 0)
+    let here = try dates.in_zone(z, m)
+    var out = "{here.local} {here.offset} {try dates.short_name(z, m)}"
+    for shown in [here.local, try dates.utc(m)] {
+        append(mut out, match dates.moments(z, shown) {
+            once(a) => " once({a.seconds})",
+            twice(a, b) => " twice({a.seconds}, {b.seconds})",
+            never(a, b) => " never({a.seconds}, {b.seconds})",
+        })
+    }
+    out
+}
+
+fn said(answer: move result[string, dates_err]) -> string needs { alloc } { match move answer { ok(s) => s, err(e) => "{e}" } }
+
 fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
     match f {
         "numbers" => in_numbers(raw),
@@ -65,6 +118,12 @@ fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
         "relative" => unwrap_or(paths.relative(a, b), "none"),
         "is_within" => "{paths.is_within(a, b)}",
         "matches" => "{paths.matches(a, b)}",
+        "day" => said(catch day(b)),
+        "rfc3339" => said(catch rfc3339(b)),
+        "read_date" => said(catch read_date(a)),
+        "http" => said(catch http(a, b)),
+        "zone" => said(catch in_zone(raw, b)),
+        "damaged" => if said(catch in_zone(raw, b)) == "" { "nothing" } else { "held" },
         _ => "there is no {f}",
     }
 }

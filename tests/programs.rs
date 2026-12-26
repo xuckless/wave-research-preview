@@ -912,7 +912,7 @@ fn every_module_is_explained() {
         let name = p.file_stem().unwrap().to_str().unwrap();
         let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", name]));
         let own = std::fs::read_to_string(&p).unwrap();
-        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.trim_end_matches([' ', '{']));
+        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.split_once("} { ").map_or(l.trim_end_matches([' ', '{']), |(head, _)| &l[..head.len() + 1]));
         heads.find(|l| !text.contains(l)).map(|l| format!("{name} lacks {l}: {text}"))
     });
     report(wrong.collect());
@@ -2026,7 +2026,7 @@ fn what_zlib_packs_is_unpacked() {
     assert!(ok, "{text}");
 }
 
-/// What `binary`, `lines` and `paths` say to random input is what Python says.
+/// What `binary`, `lines`, `paths` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/same/same.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));

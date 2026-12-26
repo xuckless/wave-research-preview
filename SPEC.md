@@ -1337,7 +1337,7 @@ fn main() needs { alloc, io.term } {
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `lines` |
-| `os` | `fs`, `folders`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
+| `os` | `fs`, `folders`, `dates`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
 
@@ -1802,7 +1802,7 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 **The date.** `clock.wall()` gives a `clock.moment`: the whole `seconds` since 1970 began in UTC, and the `nanos` within the second.
 
 - `nanos` is from 0 to 999,999,999 and counts forwards, also before 1970, where `seconds` is negative. So moments compare as they should, and two equal ones are one time.
-- It is what the computer believes. Somebody may set it, and it may jump, also back. So it never tells how long something took: that is for `now`, which never goes back and is a plain `i64`, so nobody takes one for the other.
+- It is what the computer believes. Somebody may set it, and it may jump, also back. So it never tells how long something took: that is for `now`, which never goes back and is a plain `i64`, so nobody takes one for the other. Which day that is tells `dates`.
 - A `test` begins at 0, and the date goes on with its simulated time. `clock.pretend(m)` says another one, and only the block of a `test` can call it (`E0616`). It traps for `nanos` outside of their range, and for `seconds` further from 1970 than 2^62. The time of `now`, and whatever sleeps, notices nothing.
 - Under `wave run --seed` it begins at 0 as well.
 
@@ -1984,6 +1984,7 @@ pub fn main() needs { alloc, io.term } {
 | `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
+| `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
@@ -2070,6 +2071,33 @@ fn total(root: str) -> i64 fails folders_err needs { suspend, io.fs.read, alloc 
 - **Any depth.** Nothing calls itself, so no tree fills the stack.
 - `make(path)` makes a folder and those around it that are missing. It is no failure if it is there, or if another program makes one meanwhile. Whatever else is in the way fails as `fs.make_directory` does, and what was made until then stays. It needs `io.fs.read` too, to see whether what is there is a folder.
 
+**Dates.** A `dates.local` is what a calendar and a clock on a wall show, and a `clock.moment` is when something was. An offset from UTC or a zone leads from one to the other, and nothing in `dates` takes one for the other without it.
+
+```lang
+import clock
+import dates
+
+fn reminder(place: dates.zone, now: clock.moment) -> string fails dates_err needs { alloc } {
+    let today = (try dates.in_zone(place, now)).local.day
+    let at = dates.local(day: try dates.add_days(today, 1), time: try dates.new_time(8, 30, 0, 0))
+    let when = match dates.moments(place, at) {
+        once(m) => m,
+        twice(first, _) => first,
+        never(_, after) => after,
+    }
+    try dates.rfc3339(when)
+}
+```
+
+- **Days.** A `dates.day` is in the years 1 to 9999 of the calendar of today, also before that was introduced, and there is no `day` that no calendar has: `new_day(2023, 2, 29)` is `no_such_date`. `parts`, `weekday` and `days_between` ask it, and a day is written as `2024-02-29`. Whatever would leave those years is `out_of_range` and no trap.
+- **Months.** `add_months` gives the last day where the month is too short, so a month after 31 January is 28 or 29 February. A month after that is the 28th or 29th of March, and not the 31st: whoever goes on from month to month counts them from the first day.
+- **Times.** A `dates.clock_time` ends at 23:59:59.999999999. A second 60, which RFC 3339 allows for the seconds that UTC has now and then, is `no_such_date`: a `clock.moment` does not count it.
+- **RFC 3339.** `rfc3339(m)` is in UTC with a `Z`, and `rfc3339_at(m, offset)` as clocks show it that are `offset` seconds ahead. The form has whole minutes below a day, so any other offset is a `bad_offset` and is not rounded; some zones had seconds in theirs until 1972. A fraction has 0, 3, 6 or 9 digits, as few as lose nothing. `read_rfc3339` gives a `dates.stamp`, which is a `local` and its offset, and `moment_of` the moment. It takes a small `t` and `z`, no space for the `T`, and at most nine digits of a fraction. `-00:00` says that the offset is not known, and is read as 0.
+- **HTTP.** `http_date` writes the form that a server has to write, and `read_http_date` reads the three that it has to understand. One has a year of two digits, for which it asks for `now`: it is the last such year that is not more than 50 years ahead. If the day of the week is another, it is `no_such_date`.
+- **Zones.** `load_zone("Europe/Berlin")` reads what the system has in `/usr/share/zoneinfo`, and it alone needs `io.fs.read`. `read_zone` takes the bytes of such a file from anywhere: no number in it is believed before it was compared with what is there, and `not_a_zone` says at which byte it is wrong. Files that count leap seconds are refused. `in_zone` gives the `stamp` for a moment, and `short_name` what the time is called then, such as `CEST`.
+- **Twice or never.** Where clocks are set back a time comes twice, and where they are put forward one never comes. `moments(zone, local)` says which it is: `once`, `twice` with both, or `never`. Then it has the moment before the change and the one after it that are off by as much as the clock jumped, so 2:30 becomes 1:30 or 3:30. `only(moments(z, l))` fails with `twice` or `never` instead. Nothing chooses in silence.
+- Forms by a pattern, other languages and weeks by their number are not here.
+
 **Lines.** A `lines.reader` takes parts from anywhere, cut anywhere, and gives the same lines.
 
 ```lang
@@ -2118,6 +2146,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
+| `time` | `clock`, `dates` | Forms by a pattern, names of months in other languages, weeks by their number |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
