@@ -82,6 +82,8 @@ enum Kept {
     Part,
     /// Here it is, for all pieces.
     Own,
+    /// Here it is, and no other piece names it. Clang builds it in where it is called once, however long it is.
+    Alone,
     /// Here is a copy, to be built in.
     Copy,
     /// It is elsewhere.
@@ -209,14 +211,21 @@ impl<'e> Parts<'e> {
                 size = 0;
             }
         }
-        let (first, others) = shared(runtime);
-        let start = self.piece(&first, &[], start, &|_| Kept::Named) + "\n" + &self.tables(w, SHARED) + main;
         let short = |i: usize| if sizes[i] <= SHORT { Kept::Copy } else { Kept::Named };
-        [start].into_iter().chain(pieces.iter().filter(|c| !c.is_empty()).map(|c| self.piece(&others, c, "", &short))).collect()
+        let mut all = vec![self.piece(&[], start, &|_| Kept::Named)];
+        all.extend(pieces.iter().filter(|c| !c.is_empty()).map(|c| self.piece(c, "", &short)));
+        let foreign: HashSet<usize> = all.iter().flat_map(|p| &p.1).filter(|m| matches!(m.1, Kept::Copy | Kept::Named)).map(|m| m.0).collect();
+        for m in all.iter_mut().flat_map(|p| &mut p.1).filter(|m| m.1 == Kept::Own && !foreign.contains(&m.0)) {
+            m.1 = Kept::Alone;
+        }
+        let (first, others) = shared(runtime);
+        let mut texts: Vec<String> = all.iter().enumerate().map(|(i, (items, made))| self.written(if i == 0 { &first } else { &others }, items, made)).collect();
+        texts[0] += &format!("\n{}{main}", self.tables(w, SHARED));
+        texts
     }
 
     /// The functions `own`, with all that they and `text` need. `other` says how to have a function of another piece.
-    fn piece(&self, runtime: &str, own: &[usize], text: &str, other: &dyn Fn(usize) -> Kept) -> String {
+    fn piece(&self, own: &[usize], text: &str, other: &dyn Fn(usize) -> Kept) -> (Vec<usize>, Vec<(usize, Kept)>) {
         let mut items = vec![false; self.items.len()];
         let mut made: BTreeMap<usize, Kept> = own.iter().map(|i| (*i, Kept::Own)).collect();
         let mut todo: Vec<usize> = self.named(text).chain(own.iter().flat_map(|i| self.of(*i, Kept::Own))).collect();
@@ -237,7 +246,7 @@ impl<'e> Parts<'e> {
         let items: Vec<usize> = (0..items.len()).filter(|i| items[*i]).collect();
         let mut made: Vec<(usize, Kept)> = made.into_iter().collect();
         made.sort_by_key(|m| &self.made[m.0].name);
-        self.written(runtime, &items, &made)
+        (items, made)
     }
 
     fn of(&self, i: usize, kept: Kept) -> Vec<usize> {
@@ -250,7 +259,7 @@ impl Kept {
     fn head(self, made: &Made) -> String {
         let bare = made.head.strip_prefix("static ").unwrap_or(&made.head);
         match self {
-            Kept::Part => made.head.clone(),
+            Kept::Part | Kept::Alone => made.head.clone(),
             Kept::Own => format!("{SHARED}{bare}"),
             Kept::Copy => format!("extern inline __attribute__((gnu_inline)) {SHARED}{bare}"),
             Kept::Named => format!("extern {SHARED}{bare}"),
