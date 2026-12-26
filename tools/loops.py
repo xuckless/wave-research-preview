@@ -64,10 +64,12 @@ class Program:
             return f"c[{self.index() if self.over == 'range' else 'k'}] {r.choice(['=', '=', '=', '+='])} {self.value()}"
         if k == 3:
             return f"count {r.choice(['+=', '-='])} {r.choice(['1', '1', '3', '4503599627370496', '4503599627370497', '1152921504606846976'])}"
-        if k == 4 and self.ty not in ("i64", "u64", "f64"):
+        if k == 4 and self.ty == "i64":
+            return f"count {r.choice(['+=', '-='])} {self.value(1)}"
+        if k == 4 and self.ty not in ("u64", "f64"):
             return f"count += i64({self.value(1)})"
-        if k == 5 and self.ty != "f64":
-            return f"last = {self.value(1)}"
+        if k == 5:
+            return f"last {r.choice(['=', '+=', '*=']) if self.ty == 'f64' else '='} {self.value(1)}"
         if k == 6 and self.ty != "f64":
             return f"last = last {r.choice(['^', '+%', '|'])} {self.value(1)}"
         return f"if {self.choice()} {{ {self.step()} }}" + (f" else {{ {self.step()} }}" if r.random() < .4 else "")
@@ -84,18 +86,23 @@ class Program:
         lines += [self.step() for _ in range(r.randrange(1, 4))]
         ends = [r.choice(["0", "0", "0", "k", "1", "-1"]), r.choice(["len(a)", "len(a)", "len(c)", "len(a) - k", "len(a) + 1", str(size // 2)])]
         head = f"for i in {ends[0]}..{ends[1]}" if over == "range" else f"for e in a"
+        if over == "range" and r.random() < .5:
+            step = r.choice(["1", "1", "1", "2", "7", "1000", "4611686018427387904", *(["k"] if k > 0 else [])])
+            head, after = f"var i = {ends[0]}\n    while i {r.choice(['<', '<', '<='])} {ends[1]}", [f"i += {step}"]
+        else:
+            after = []
         count = r.choice([0, 0, 5, 2**62 - 1, 2**63 - 1 - r.choice([0, 1, 700, 1024, 3000]), -2**63 + 9])
         lists = "".join(f"""    var {name} = vec.new[{t}]()
     for i in 0..{max(0, size + r.choice([0, 0, 0, 0, 1, 2, -1, size]))} {{ push(mut {name}, if i == {r.randrange(size + 1)} {{ {self.shown(self.number(lo, hi))} }} else {{ {'f64(i % 5)' if t == 'f64' else f'trunc[{t}](i % {r.choice([2, 5, 90])})'} }}) }}
 """ for name in "abc")
-        body = "\n".join("        " + l for l in lines)
+        body = "\n".join("        " + l for l in lines + after)
         return f"""fn loop{i}(c: mut slice[{t}], a: slice[{t}], b: slice[{t}], x: {t}, k: i64, total: mut i64) -> {t} needs {{}} {{
     var count = total
     var last: {t} = x
     {head} {{
 {body}
     }}
-    total = count
+    total = count{" +% i" if after else ""}
     last
 }}
 fn run{i}() needs {{ alloc, io.term }} {{

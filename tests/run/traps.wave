@@ -2,7 +2,8 @@
 import term
 
 type cell_id = id
-type span = struct { low: i64, high: i64 } invariant low <= high
+type span = struct { low: i64, high: i64 }
+    invariant low <= high
 
 const LIMIT: i64 = 10
 
@@ -51,9 +52,11 @@ iter fn below(n: i64) -> i64 needs {} { for i in 0..n { yield i } }
 // The clause is the first to need the table of `grade` for `i64`. Its contracts rest there, and not in the body.
 // No input is made for a function, so the checker does not find the trap itself.
 interface grade { fn mark(t: self) -> i64 needs {} }
-impl grade for i64 { fn mark(t: i64) -> i64 needs {}
+impl grade for i64 {
+    fn mark(t: i64) -> i64 needs {}
         requires t > 5
-    { t } }
+    { t }
+}
 fn boxed(n: i64) -> i64 needs { alloc } { mark(dyn[grade](n)) }
 fn graded(_untried: fn(), n: i64) -> i64 needs { alloc }
     requires boxed(n) == n
@@ -191,7 +194,7 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
         push(mut v, big)
         return sum(v)
     }
-    if name == "dyn_after_clause" { return graded(fn() {}, 1) }
+    if name == "dyn_after_clause" { return graded(fn() { }, 1) }
     // Sums are checked in blocks of 1,024, and still say where it went wrong.
     if name == "sum_block" { return sum(many(2047, big)) }
     if name == "loop_block" { return added(many(1024, -big), -4000) }
@@ -315,6 +318,37 @@ fn hill(c: mut slice[i32], a: slice[i32]) needs {} {
     for i in 0..61 { c[i] = a[i * (60 - i)] }
 }
 
+// Past the end, or with a step below zero in front of the start.
+fn every(c: mut slice[i32], end: i64, by: i64) needs {} {
+    var i = 0
+    while i < end {
+        c[i] = 1
+        i += by
+    }
+}
+
+// The last step has no room.
+fn to_the_edge(v: slice[i32], from: i64, by: i64) -> i64 needs {} {
+    var n = 0
+    var i = from
+    while i <= 9223372036854775807 {
+        if v[i & 1023] == 3 { n += 1 }
+        i += by
+    }
+    n
+}
+
+// Nobody knows how large the numbers are that a total has added.
+fn whole(v: slice[i64], less: bool) -> i64 needs {} {
+    var n = 5
+    var i = 0
+    while i < len(v) {
+        if less { n -= v[i] } else { n += v[i] }
+        i += 1
+    }
+    n
+}
+
 fn in_loops(name: str, n: i64) -> i64 needs { alloc } {
     let a = long_list(3000, 1500, 2147483647)
     var c = long_list(3000, 0, 0)
@@ -330,6 +364,12 @@ fn in_loops(name: str, n: i64) -> i64 needs { alloc } {
     if name == "loop_leaps" { return leaps(a) }
     if name == "loop_hill" { hill(mut c, a[0..500]) }
     if name == "loop_adding" { return summed(a, -9223372036854775807 + 6000) }
+    if name == "while_past" { every(mut c, 3001, 10) }
+    if name == "while_back" { every(mut c, 3000, -1) }
+    if name == "while_edge" { return to_the_edge(a, 9223372036854775807 - 5000, 3) }
+    if name == "while_edge_by_one" { return to_the_edge(a, 9223372036854775807 - 5000, 1) }
+    if name == "while_total" { return whole(many(1500, 9223372036854775807), false) }
+    if name == "while_less" { return whole(many(1500, 9223372036854775807), true) }
     n
 }
 
@@ -342,12 +382,16 @@ impl show for mine {
     }
 }
 type pair_of = struct { a: mine, b: vec[mine] } derives show, eq
-fn told(n: i64) -> i64 needs { alloc, io.term } { term.print("told {n}")
-    n }
+fn told(n: i64) -> i64 needs { alloc, io.term } {
+    term.print("told {n}")
+    n
+}
 fn pair_with(n: i64) -> pair_of needs { alloc } { pair_of(a: mine(n: 5), b: vec_of(n)) }
-fn vec_of(n: i64) -> vec[mine] needs { alloc } { var v = vec.new[mine]()
+fn vec_of(n: i64) -> vec[mine] needs { alloc } {
+    var v = vec.new[mine]()
     push(mut v, mine(n: n))
-    v }
+    v
+}
 
 fn in_shows(name: str) needs { alloc, io.term } {
     var s = "s"

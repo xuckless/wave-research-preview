@@ -500,6 +500,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["facts", "shop.clear"], &[r#"{"text": "for i in from..to { v[i] = 0 }", "nth": 1, "why": "Clang calls `memset` instead"}"#]),
     // One with checks that are looked at before it or once in a while, and still listed.
     ("shop", &["facts", "shop.plus"], &[r#"{"text": "for i in 0..len(v) { v[i] = by[i] + 1 }", "nth": 1, "width": "#, r#"{"trap": "index", "text": "by[i]", "nth": [1]}"#]),
+    ("shop", &["facts", "shop.walked"], &[r#"{"text": "while i < len(v) {", "nth": 1, "width": "#, r#"{"trap": "index", "text": "by[i]", "nth": [1]}"#]),
     ("shop", &["facts", "shop.sum_evens"], &["`evens` runs it, in loops of its own"]),
     ("shop", &["facts", "shop.evens"], &[r#""traps": []"#, r#""frame": {"why": "it becomes part of each function that opens it"}"#]),
     ("shop", &["facts", "shop.unused"], &[r#""frame": {"why": "no function here uses it with types that are known"#]),

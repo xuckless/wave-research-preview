@@ -17,6 +17,7 @@ pub use library::traps as library_traps;
 pub use types::{named, quoted};
 use frames::*;
 use pieces::{Item, Made, Part};
+use quick::{Numbers, Turn};
 use types::*;
 
 mod callback;
@@ -1652,7 +1653,10 @@ impl<'a> Emit<'a> {
                     cx.line("if (!go) break;".into());
                     cx.round(body, LOOP);
                 });
-                self.looped(self.marked(mark(cond.at)), "for (bool go;;) ", code);
+                let quick = self.quick_while(cond, body);
+                let mark = if quick.is_some() { rest(cond.at) } else { mark(cond.at) };
+                self.line(quick.unwrap_or_default());
+                self.looped(self.marked(mark), "for (bool go;;) ", code);
                 // Every way out of `while true` is a jump or a `break`, and flow.rs found where nothing follows.
                 self.state.dead |= matches!(cond.kind, ExKind::Bool(true)) && !leaves(body);
             }
@@ -1687,17 +1691,20 @@ impl<'a> Emit<'a> {
             return;
         }
         let i = self.name("i");
-        if let ExKind::Range(a, b) = &seq.kind {
-            let ty = self.real(&a.ty);
-            let (a, b) = (self.value(a, &ty, How::Own), self.value(b, &ty, How::Own));
+        if let ExKind::Range(from, to) = &seq.kind {
+            let ty = self.real(&from.ty);
+            let (a, b) = (self.value(from, &ty, How::Own), self.value(to, &ty, How::Own));
             let c = self.c(&ty);
-            let quick = if ty.is("i64") { self.quick(binds[0], seq, None, body, (&i, &a, &b)) } else { None };
+            let under = if matches!(from.kind, ExKind::Int(0..)) { self.length_of(to) } else { None };
+            let numbers = Numbers::All { i: &i, from: &a, end: &b };
+            let quick = if ty.is("i64") { self.quick(Turn { at: seq.at, bind: binds[0], list: None, under, numbers, body }) } else { None };
             let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
                 cx.bind(binds[0], &i, cx.scopes.len() - 1);
                 cx.round(body, LOOP);
             }));
-            if let Some((quick, head)) = quick {
+            if let Some((quick, end)) = quick {
                 self.line(quick);
+                let head = format!("for (; {i} < {end}; {i}++) ");
                 return self.looped(self.marked(rest(seq.at)), &head, code);
             }
             // Loops share the name `end`, unless it may have to go into a frame.
@@ -1735,7 +1742,9 @@ impl<'a> Emit<'a> {
                     let total = self.local(total);
                     return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", self.marked(mark(seq.at))));
                 }
-                quick = self.quick(binds[0], seq, Some(&format!("{over}.data")), body, (&i, "0", &format!("{over}.len")));
+                let (data, end) = (format!("{over}.data"), format!("{over}.len"));
+                let numbers = Numbers::All { i: &i, from: "0", end: &end };
+                quick = self.quick(Turn { at: seq.at, bind: binds[0], list: Some((seq, &data)), under: None, numbers, body });
                 (format!("for ({} = 0; {i} < {over}.len; {i}++) ", self.declare("int64_t", &i)), vec![format!("{over}.data[{i}]")])
             }
         };
@@ -1749,8 +1758,9 @@ impl<'a> Emit<'a> {
             cx.round(body, LOOP);
         }));
         match quick {
-            Some((quick, head)) => {
+            Some((quick, end)) => {
                 self.line(quick);
+                let head = format!("for (; {i} < {end}; {i}++) ");
                 self.looped(self.marked(rest(seq.at)), &head, code);
             }
             None => self.looped(self.marked(mark(seq.at)), &head, code),
