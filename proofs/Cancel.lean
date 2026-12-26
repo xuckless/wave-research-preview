@@ -1594,6 +1594,61 @@ theorem exactly_once {c σ} (ok : Accepted c) (st : Steps real (init c) σ) (don
     · exact absurd h1 (no u U)
     · exact .inr (.inr h)
 
+/-! ## A value given away on one path only -/
+
+/- "Where a plain value was moved on some of the paths that meet, each of the others drops it at its end." The compiler
+   writes that drop, so what runs is a program of this file, and all the theorems hold for it. What is proved here is that the
+   drop is always one that the rules accept, and that the paths agree after it. Linear values never get here: E0207. -/
+
+/-- `_ = move x` for each of `xs`. -/
+def letGo : List Name → Cmd
+  | [] => .skip
+  | x :: xs => .seq (.con x) (letGo xs)
+
+def S.lets (s : S) (xs : List Name) : S := ⟨fun x => if x ∈ xs then .dead else s.m x, s.h⟩
+
+theorem letGo_ok {f} : ∀ {xs : List Name} {s : S}, xs.Nodup → (∀ x ∈ xs, s.free x) → Ok f s (letGo xs) (s.lets xs)
+  | [], s, _, _ => by have : s.lets [] = s := by simp [S.lets]
+                      rw [this]; exact .skip
+  | x :: xs, s, nd, h => by
+    have nd := List.nodup_cons.1 nd
+    have rest : Ok f (s.set x .dead) (letGo xs) ((s.set x .dead).lets xs) := by
+      refine letGo_ok nd.2 fun y hy => ⟨?_, (h y (List.mem_cons_of_mem _ hy)).2⟩
+      have ne : y ≠ x := fun e => nd.1 (e ▸ hy)
+      simp only [S.set]; rw [upd_ne _ _ ne]; exact (h y (List.mem_cons_of_mem _ hy)).1
+    have same : (s.set x .dead).lets xs = s.lets (x :: xs) := by
+      simp only [S.lets, S.set, S.mk.injEq, and_true]
+      funext y; by_cases e : y = x <;> by_cases i : y ∈ xs <;> simp [upd, e, i]
+    exact same ▸ .seq (.con (h x List.mem_cons_self)) rest
+
+/-- Two arms may leave a name in different states if one has given it away and the other still owns it, lent to nobody:
+    `xs` are those that only the second arm gave away, and `ys` those that only the first did. Then the arms with their drops
+    are accepted, and behind them each such name is gone and every other one is as both left it. -/
+theorem arms_meet {f s a b s1 s2} {xs ys : List Name} (ha : Ok f s a s1) (hb : Ok f s b s2)
+    (nx : xs.Nodup) (ny : ys.Nodup) (fx : ∀ x ∈ xs, s1.free x ∧ s2.m x = .dead) (fy : ∀ y ∈ ys, s2.free y ∧ s1.m y = .dead)
+    (same : ∀ x, x ∉ xs → x ∉ ys → s1.m x = s2.m x) :
+    Ok f s (.ite (.seq a (letGo xs)) (.seq b (letGo ys))) ⟨(s1.lets xs).m, s1.h ++ s2.h⟩ ∧
+      ∀ x, (s1.lets xs).m x = if x ∈ xs ∨ x ∈ ys then .dead else s1.m x := by
+  have agree : (s2.lets ys).m = (s1.lets xs).m := by
+    funext x; simp only [S.lets]
+    by_cases i : x ∈ xs <;> by_cases j : x ∈ ys <;> simp only [i, j, ite_true, ite_false]
+    · exact (fx x i).2
+    · exact (fy x j).2.symm
+    · exact (same x i j).symm
+  refine ⟨.ite (.seq ha (letGo_ok nx fun x h => (fx x h).1)) (.seq hb (letGo_ok ny fun y h => (fy y h).1))
+    ⟨rfl, fun e h => List.mem_append_left _ h⟩ ⟨agree, fun e h => List.mem_append_right _ h⟩, fun x => ?_⟩
+  simp only [S.lets]
+  by_cases i : x ∈ xs <;> by_cases j : x ∈ ys <;> simp only [i, j, ite_true, ite_false, or_true, or_false]
+  exact (fy x j).2
+
+/-- An arm that leaves meets nobody, so the other one keeps what it has. -/
+theorem arm_leaves {f s a b s1} (ha : ∀ t, Ok f s a t) (hb : Ok f s b s1) : Ok f s (.ite a b) s1 :=
+  .ite (ha s1) hb (S.le_refl _) (S.le_refl _)
+
+/-- While a task may still use a value, the other arm cannot let go of it: this is E0312. -/
+theorem held_stays {f s s'} {x : Name} {l} (h : (l, x) ∈ s.h) : ¬ Ok f s (.con x) s' := by
+  intro o; cases o with | con free => exact free.2 l h
+
 /-! ## Every accepted program can still reach its end from wherever it is -/
 
 /-- A nursery is open in one task only. -/
@@ -2315,6 +2370,27 @@ example : ¬ Accepted again := by
 example : Ends real again [[.con, .con, .acq]] :=
   ends (gos 0 3 ++ [.alt 0] ++ gos 0 2 ++ [.alt 0] ++ gos 0 4) rfl
 
+/-- "A plain value given away on one path is dropped at the end of the other." The program as written, and as it runs. -/
+def oneWay : Cmd := .seq (.acq 0) (.ite (.con 0) .skip)
+def oneWayRuns : Cmd := .seq (.acq 0) (.ite (.seq (.con 0) (letGo [])) (.seq .skip (letGo [0])))
+example : ¬ Accepted oneWay := by
+  rintro ⟨s, a, _⟩
+  cases a with | seq a1 a => cases a with | ite x y l r =>
+  cases a1 with | acq => cases x with | con => cases y with | skip =>
+  have := congrFun (l.1.trans r.1.symm) 0; simp [S.set, upd] at this
+example : Accepted oneWayRuns := by
+  let s := (kid [] []).set 0 .own
+  have a : Ok [.root true] s (.con 0) (s.set 0 .dead) := .con ⟨by simp [s, S.set, upd], by simp [s, S.set, kid]⟩
+  have m := arms_meet (xs := []) (ys := [0]) a .skip (by simp) (by simp) (by simp)
+    (by simp [s, S.free, S.set, upd, kid])
+    (by intro x _ h; have : x ≠ 0 := by simpa using h
+        simp [S.set, upd, this])
+  refine ⟨_, .seq (.acq (by simp [kid])) m.1, fun x => ?_⟩
+  show ((s.set 0 .dead).lets []).m x ≠ .own
+  rw [m.2 x]; by_cases h : x = 0 <;> simp [h, s, S.set, upd, kid]
+
+#print axioms arms_meet
+#print axioms held_stays
 #print axioms always
 #print axioms nursery_over
 #print axioms exactly_once
