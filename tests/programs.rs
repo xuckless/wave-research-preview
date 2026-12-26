@@ -712,6 +712,8 @@ const OPTIONS: &[(&[&str], &str, bool, &[&str])] = &[
     // Two items that read and store in separate steps.
     (&[], "lost", true, &[]),
     (&["--seed", "3"], "lost", false, &["E0613"]),
+    (&[], "turns", true, &[]),
+    (&["--seed", "3"], "turns", false, &["E0613"]),
     (&["--mutate"], "unreached", true, &["untested", "untested"]),
     (&["--fuzz"], "unreached", true, &["untested", "untested"]),
 ];
