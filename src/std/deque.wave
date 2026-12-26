@@ -15,15 +15,23 @@ pub fn len[t: any](d: deque[t]) -> i64 needs {} {
 pub fn push_back[t: any](d: mut deque[t], x: move t) needs { alloc }
     audit ensures len(d) == old(len(d)) + 1
 {
-    if len(d) == ringbuf.cap(d.items) { grow(mut d) }
-    ringbuf.push_back(mut d.items, move x)
+    if len(d) == ringbuf.cap(d.items) {
+        grow(mut d)
+        ringbuf.push_back(mut d.items, move x)
+    } else {
+        ringbuf.push_back(mut d.items, move x)
+    }
 }
 
 pub fn push_front[t: any](d: mut deque[t], x: move t) needs { alloc }
     audit ensures len(d) == old(len(d)) + 1
 {
-    if len(d) == ringbuf.cap(d.items) { grow(mut d) }
-    ringbuf.push_front(mut d.items, move x)
+    if len(d) == ringbuf.cap(d.items) {
+        grow(mut d)
+        ringbuf.push_front(mut d.items, move x)
+    } else {
+        ringbuf.push_front(mut d.items, move x)
+    }
 }
 
 pub fn pop_back[t: any](d: mut deque[t]) -> t needs {}
