@@ -15,11 +15,11 @@ FILES = ["callback.rs", "check.rs", "check/par.rs", "export.rs", "flow.rs", "sou
 # What is wrong here shows with one of these, and with nothing else.
 BUILT = {"settings.rs": "settings packages", "native.rs": "settings packages", "headers.rs": "checked headers settings libraries",
          "source.rs": "checked packages", "package.rs": "packages", "project.rs": "packages", "ceiling.rs": "packages"}
-REPORTERS = "say|bad|leak|outlives|ask|count|put"
+REPORTERS = "say|bad|leak|outlives|ask|count|put|unmarked"
 # Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
-FORWARDERS = re.compile(r"fn (bad|leak|outlives|ask|count)\(")
+FORWARDERS = re.compile(r"fn (bad|leak|outlives|ask|count|unmarked)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rsplit(\'/\').next().unwrap(), place.1))')
 # The endless ones would only cost time.
 SKIP_CODES = {"nothing"}
