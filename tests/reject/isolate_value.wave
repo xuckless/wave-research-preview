@@ -1,0 +1,8 @@
+// E0113 what holds a channel inside stays out of an isolate, and the field is named
+import channel
+import isolate
+type sink = struct { name: string, to: channel.sender[i64] }
+type settings = struct { size: i64, sink: sink }
+fn safely[s: isolate.value](given: s, f: fnptr(s) -> i64 needs { alloc }) -> i64 needs { io.clock, alloc } { isolate.run(mb(1), ms(100), f, given) catch _ { 0 } }
+fn size(s: settings) -> i64 needs { alloc } { s.size }
+fn told(s: settings) -> i64 needs { io.clock, alloc } { safely(s, size) }

@@ -104,6 +104,8 @@ const CHANGES: &[(&str, &str, &[&str])] = &[
     ("    pub right: i64,\n", "    pub right: i64,\n    more: bool,\n", &["weakened kit.pair `plain owned type with private fields`"]),
     ("    x: i32,\n    y: i32,\n", "    y: i32,\n    x: i32,\n", &["weakened kit.spot has the same parts in another order"]),
     ("fn size(self: self) -> i64 needs {}\n", "fn size(self: self) -> i64 needs { alloc }\n", &["weakened kit.sized `fn size("]),
+    // Nothing public changed, and yet nobody may take one into an isolate any more.
+    ("inside: i64", "inside: blob", &["weakened kit.hidden stays `out of isolates` is new"]),
     // Only a person can tell.
     ("changes t.seen", "changes t.seen, t.name", &["unknown kit.add ensures `changes something private of t, t.name`, and before `changes something private of t`"]),
     ("ensures result <= n", "ensures result < n + 1", &["unknown kit.half ensures `result < n + 1`, and before `result <= n`"]),

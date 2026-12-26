@@ -15,13 +15,6 @@ const IN_ISOLATES: &[(&str, Fit)] = &[
     ("ffi", Err("and a trap would leave what C holds as it is")),
 ];
 
-/// What neither goes in nor comes out, besides what is shared.
-const STAYS_OUT: &[(&str, &str)] = &[
-    ("blob", "whose count would be wrong after a trap; lend or give a list"),
-    ("dyn", "and nothing says what else is in that"),
-    ("cptr", "and only C knows whose memory that is"),
-];
-
 const SUCH_AS: &str = "such as `isolate.run(mb(16), ms(500), page, r)` for `page(r)`";
 
 impl Cx<'_> {
@@ -118,23 +111,10 @@ impl Cx<'_> {
     }
 
     fn crosses(&mut self, ty: &Ty, at: Span, what: &str) {
-        let inside = self.w.inside(peel(ty));
-        let why = match STAYS_OUT.iter().find(|s| inside.iter().any(|n| n == s.0)) {
-            Some((name, why)) => format!("holds a `{name}`, {why}"),
-            None if self.w.holds_shared(ty) => "can change while others have it".into(),
-            None if open(ty) => "has a type that is not known here, so it may hold what others can change".into(),
-            None => return,
-        };
-        self.say("E0714", at, format!("{what}, a `{ty}`, does not cross the border of an isolate: it {why}"));
-    }
-}
-
-/// Whether part of it is up to a caller.
-fn open(ty: &Ty) -> bool {
-    match ty {
-        Ty::Param(_) => true,
-        Ty::Named(_, args) => args.iter().any(open),
-        Ty::Fn(f) => !f.pointer,
-        Ty::Int(_) | Ty::Never => false,
+        let Some(why) = self.w.stays_out(peel(ty), &self.generics) else { return };
+        let told = self.say("E0714", at, format!("{what}, a `{ty}`, does not cross the border of an isolate: {why}"));
+        if let Ty::Param(p) = peel(ty) {
+            told.hint(format!("write `[{p}: {CROSSES}]`, and whoever calls this gives a type that may"));
+        }
     }
 }

@@ -48,6 +48,7 @@ brotli.pack
 
 brotli.packer
     is linear linear type with private fields
+    stays out of isolates
 
 brotli.show for unpack_err
     is implemented
@@ -86,6 +87,7 @@ brotli.unpacked
 
 brotli.unpacker
     is linear linear type with private fields
+    stays out of isolates
 
 brotli.write
     is fn(p: mut brotli.packer, part: slice[u8]) -> unit

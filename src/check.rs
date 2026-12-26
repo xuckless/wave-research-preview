@@ -2958,6 +2958,8 @@ impl Cx<'_> {
                     c.2.into()
                 } else if let Some(way) = orderless(&ty, &b) {
                     way.into()
+                } else if b == CROSSES && !matches!(ty, Ty::Param(_)) {
+                    format!("no value of it crosses the border of an isolate: {}", self.w.stays_out(&ty, &self.generics).expect("it does not meet that"))
                 } else if matches!(&ty, Ty::Named(d, of) if d == "dyn" && of[0].is(&b)) {
                     format!("a call through a `dyn` takes its frame from the heap, so each method of `{b}` that may pause has to say `alloc`")
                 } else {

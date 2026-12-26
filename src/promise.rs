@@ -11,7 +11,7 @@ use crate::lex::Tok;
 use crate::project::Project;
 use crate::sha256::sha256;
 use crate::source::Source;
-use crate::types::{ShapeTy, Sig, THREADS, Ty, World, vouched};
+use crate::types::{CROSSES, ShapeTy, Sig, THREADS, Ty, World, vouched};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ pub enum Kind {
     Ensures,
     Example,
     Derives,
+    Stays,
     Value,
 }
 
@@ -55,6 +56,7 @@ const KINDS: &[Row] = &[
     (Kind::Ensures, "ensures", Class::Strengthened, Class::Weakened, Class::Unknown),
     (Kind::Example, "example", Class::Strengthened, Class::Weakened, Class::Unknown),
     (Kind::Derives, "derives", Class::Strengthened, Class::Weakened, Class::Weakened),
+    (Kind::Stays, "stays", Class::Weakened, Class::Strengthened, Class::Weakened),
     (Kind::Value, "value", Class::Unknown, Class::Unknown, Class::Unknown),
 ];
 type Row = (Kind, &'static str, Class, Class, Class);
@@ -242,6 +244,12 @@ impl Reader<'_> {
                     ShapeTy::Id => lines.push((Kind::Is, "id".into())),
                 }
                 lines.extend(info.derives.iter().map(|d| (Kind::Derives, d.clone())));
+                // No declaration says it, and one more private field can decide it for all who have such a value in an isolate.
+                let mut known = info.generics.clone();
+                known.iter_mut().for_each(|g| g.bounds.push(ast::Path { at: g.name.at, parts: vec![CROSSES.into()] }));
+                if self.w.stays_out(&ty, &known).is_some() {
+                    lines.push((Kind::Stays, "out of isolates".into()));
+                }
                 // An `invariant` speaks only of private fields, and what nobody outside can see is no promise.
                 t.name.text.clone()
             }

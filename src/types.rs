@@ -7,7 +7,7 @@ use crate::export;
 use crate::headers;
 use crate::source::{Source, apart, short, whole};
 use crate::table::Table;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -131,6 +131,15 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 /// tasks.
 const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false)];
 
+/// What a type parameter has to say so that its values may cross the border of an isolate.
+pub const CROSSES: &str = "isolate.value";
+/// What neither goes into an isolate nor comes out, besides what is shared.
+const STAYS_OUT: &[(&str, &str)] = &[
+    ("blob", "whose count would be wrong after a trap; lend or give a list"),
+    ("dyn", "and nothing says what else is in that"),
+    ("cptr", "and only C knows whose memory that is"),
+];
+
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
 const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
 
@@ -178,7 +187,7 @@ const LATER_MODULES: &[&str] = &["board"];
 pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
-const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
+const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", CROSSES];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
 const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("fs.opened", &["fs.file", "fs.appended"], "only a `fs.file` and a `fs.appended` have it, and a `fs.temp_file` ends with `persist` or `discard`"),
@@ -988,6 +997,39 @@ impl World {
         !self.shared(ty).is_empty()
     }
 
+    /// Why no `ty` crosses the border of an isolate, if that is so, for the part of it that is nearest.
+    pub fn stays_out(&self, ty: &Ty, generics: &[Generic]) -> Option<String> {
+        let (mut todo, mut seen) = (VecDeque::from([(String::new(), ty.clone())]), Vec::new());
+        while let Some((path, ty)) = todo.pop_front() {
+            let part = if path.is_empty() { "it".into() } else { format!("its `{path}`") };
+            let Ty::Named(name, args) = &ty else {
+                if self.meets(&ty, CROSSES, generics) || matches!(ty, Ty::Int(_)) {
+                    continue;
+                }
+                return Some(format!("{part} has a type that is not known here, so it may hold what others can change"));
+            };
+            if let Some((name, why)) = STAYS_OUT.iter().find(|s| s.0 == name) {
+                return Some(format!("{part} holds a `{name}`, {why}"));
+            }
+            if SHARED.iter().any(|s| s.0 == name) {
+                return Some(format!("{part} can change while others have it"));
+            }
+            // A number says which hook it is, and has nothing of the state.
+            if name == "hook.id" {
+                continue;
+            }
+            // By name, since a type may hold ever larger ones of its own kind. Whatever differs in those is an argument.
+            if self.types.contains_key(name) && !seen.contains(name) {
+                seen.push(name.clone());
+                let variants = self.variants(&ty).into_iter().flat_map(|(_, _, own, tys)| tys.into_iter().map(move |t| (own.clone(), t)));
+                let under = |(own, t): (String, Ty)| (if path.is_empty() { own } else { format!("{path}.{own}") }, t);
+                todo.extend(self.fields(&ty).into_iter().flatten().chain(variants).map(under));
+            }
+            todo.extend(args.iter().map(|a| (path.clone(), a.clone())));
+        }
+        None
+    }
+
     /// Whether it holds what the runtime of tasks looks after.
     pub fn on_tasks(&self, ty: &Ty) -> bool {
         self.shared(ty).iter().any(|s| s.2)
@@ -1582,10 +1624,11 @@ impl World {
         let (name, args) = match ty {
             Ty::Never => return true,
             Ty::Int(_) => return bound == "int",
-            Ty::Fn(_) => return bound == "any",
+            // One that may be a closure has something with it.
+            Ty::Fn(f) => return bound == "any" || bound == CROSSES && f.pointer,
             Ty::Param(p) => {
                 let has = |b: &str| generics.iter().any(|g| g.name.text == *p && g.bounds.iter().any(|x| x.text() == b));
-                return has(bound) || bound == "any" || (["eq", "order", "show", "hash"].contains(&bound) && has("number") && bound != "hash");
+                return has(bound) || bound == "any" || (["eq", "order", "show", "hash"].contains(&bound) && has("number") && bound != "hash") || bound == CROSSES && ["number", "int", "atomic.value"].iter().any(|b| has(b));
             }
             Ty::Named(name, args) => (name.as_str(), args),
         };
@@ -1600,6 +1643,7 @@ impl World {
             "int" => false,
             "atomic.value" => name == "bool" || int_range(ty).is_some() || matches!(self.types.get(name), Some(TypeInfo { shape: ShapeTy::Id, .. })),
             "atomic.bits" => name == "bool" || int_range(ty).is_some(),
+            CROSSES => self.stays_out(ty, generics).is_none(),
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
