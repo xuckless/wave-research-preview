@@ -237,13 +237,13 @@ class Library:
                 traps.append(f"{' '.join(before)} lib_{name}({', '.join(args)});")
                 says.append(why)
             for i, (pname, how, t, _) in enumerate(params):
-                by = by_c(name)
+                by = from_outside(name)
                 if how in ("struct", "object", "back"): spoiled(i, ["NULL"], f"{by} a null pointer for `{pname}`")
                 if how == "list":
                     spoiled(i, ["NULL", "1"], f"{by} a null pointer for `{pname}`")
                     spoiled(i, ["NULL", "-1"], f"{by} a negative length for `{pname}`")
                 if pname == needs: spoiled(i, ["-100"], f"this `requires` of `{name}` is false")
-            if gives[0] != "unit" and fails: spoiled("out", [], f"{by_c(name)} a null pointer for its result")
+            if gives[0] != "unit" and fails: spoiled("out", [], f"{from_outside(name)} a null pointer for its result")
         rows = "\n".join(f"case {i}: {{ {t} break; }}" for i, t in enumerate(traps))
         return CALLER % ("\n  ".join(body), rows), says
 
@@ -251,7 +251,7 @@ class Library:
         return C_TYPES.get(t) or f"lib_{t}"
 
 
-def by_c(name): return f"`{name}` was called by C with"
+def from_outside(name): return f"`{name}` was called from outside with"
 
 
 C_TYPES = {
