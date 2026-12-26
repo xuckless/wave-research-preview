@@ -1,6 +1,6 @@
 // Adds up a listing of `size path` lines by folder, and prints the folders that a filter lets through.
+import files
 import flags
-import fs
 import term
 
 type node_id = id
@@ -112,7 +112,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
     let path = flags.text(asked, "LISTING")
     let n = flags.number_of(asked, "N")
     let wanted = if flags.text(asked, "BY") == "size" { dyn[filter](at_least(size: n)) } else { dyn[filter](no_deeper(depth: n)) }
-    let text = await load(path) catch e {
+    let text = await files.read_text(path) catch e {
         term.print_error("cannot read {path}: {e}")
         return 1
     }
@@ -122,12 +122,6 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
     }
     term.print(trim(report(t, wanted)))
     0
-}
-
-fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
-    var f = try await fs.open(path)
-    defer await fs.close(move f)
-    try await fs.read_all(mut f)
 }
 
 test "sizes add up to the root" {

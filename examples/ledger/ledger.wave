@@ -1,16 +1,10 @@
 // Adds up a journal of money spent and earned: what each account comes to, or one account line by line.
 // Its lines look like `2026-03-01 food -12.50 lunch with Sam`.
+import files
 import flags
-import fs
 import journal
 import report
 import term
-
-fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
-    var f = try await fs.open(path)
-    defer await fs.close(move f)
-    try await fs.read_all(mut f)
-}
 
 fn program() -> flags.program needs { alloc } {
     flags.program(name: "ledger", version: "", about: "Adds up a journal of money spent and earned.", more: "", rows: [
@@ -22,7 +16,7 @@ fn program() -> flags.program needs { alloc } {
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
     let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     let path = flags.text(asked, "JOURNAL")
-    let src = await load(path) catch e {
+    let src = await files.read_text(path) catch e {
         term.print_error("cannot read {path}: {e}")
         return 2
     }
