@@ -1,0 +1,8 @@
+[package]
+name = "asked"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi", "suspend", "io.fs.read", "io.term"]
+
+[deps]
+brotli = { path = "../../packages/brotli", needs = ["alloc", "ffi"] }

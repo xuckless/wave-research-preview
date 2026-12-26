@@ -1,0 +1,56 @@
+// Packs or unpacks a file, one part at a time: squeeze pack|unpack FROM TO
+import brotli
+import fs
+import term
+
+// No more than this comes out of a packed file, whoever made it.
+const MOST: i64 = 1 << 30
+
+fn packed(from: str, to: mut fs.temp_file) fails fs_err needs { suspend, io.fs.read, ffi, alloc } {
+    var f = try await fs.open(from)
+    defer await fs.close(move f)
+    var p = brotli.new_packer(5)
+    defer brotli.close_packer(move p)
+    while true {
+        let part = try await fs.read(mut f, 65536)
+        if len(part) == 0 { break }
+        brotli.write(mut p, part)
+        try await fs.write(mut to, brotli.take(mut p))
+    }
+    brotli.finish(mut p)
+    try await fs.write(mut to, brotli.take(mut p))
+}
+
+fn unpacked(from: str, to: mut fs.temp_file) fails fs_err | brotli.unpack_err needs { suspend, io.fs.read, ffi, alloc } {
+    var f = try await fs.open(from)
+    defer await fs.close(move f)
+    var u = try brotli.new_unpacker(MOST)
+    defer brotli.close_unpacker(move u)
+    while true {
+        match try brotli.next(mut u) {
+            more => brotli.give(mut u, try await fs.read(mut f, 65536)),
+            part => { try await fs.write(mut to, brotli.unpacked(u)) },
+            over => break,
+        }
+    }
+}
+
+// Nothing is at `to` until all of it is right.
+fn squeezed(how: str, from: str, to: str) fails fs_err | brotli.unpack_err needs { suspend, io.fs, ffi, alloc } {
+    var made = try await fs.create_temp(to)
+    errdefer await fs.discard(move made)
+    if how == "pack" { try await packed(from, mut made) } else { try await unpacked(from, mut made) }
+    try await fs.persist(move made, to)
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs, io.term, ffi, alloc } {
+    if len(args) != 4 or args[1] != "pack" and args[1] != "unpack" {
+        term.print_error("usage: squeeze pack|unpack FROM TO")
+        return 2
+    }
+    await squeezed(args[1], args[2], args[3]) catch e {
+        term.print_error("{args[2]}: {e}")
+        return 1
+    }
+    0
+}

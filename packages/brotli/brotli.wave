@@ -1,0 +1,345 @@
+// Packs and unpacks by Brotli, RFC 7932: `pack` and `unpack` for all of it at once, a `packer` and
+// an `unpacker` for one part at a time, in the same way as `deflate`.
+//
+// A few bytes of a stranger can unpack to a million times as many. So whoever unpacks says how much may come out at most. There
+// is no checksum, so broken data can also come out as other data, unnoticed.
+//
+// An `unpacker` or a `packer` holds up to some 16 MB that nobody frees by itself, so it has to be closed:
+//
+//     var u = brotli.new_unpacker(1 << 30)
+//     defer brotli.close_unpacker(move u)
+//     while true {
+//         match try brotli.next(mut u) {
+//             more => brotli.give(mut u, try await fs.read(mut f, 65536)),
+//             part => use(brotli.unpacked(u)),
+//             over => break,
+//         }
+//     }
+//
+// The work is done by the C library of Google, see `ORIGIN`. Nothing public shows it, so that it can be patched or replaced and
+// no program has to change.
+
+type BrotliDecoderState = linear extern struct {}
+type BrotliEncoderState = linear extern struct {}
+type text = extern struct {}
+type wave_brotli_went = extern struct { used: c_size, made: c_size }
+
+extern "c" fn wave_brotli_unpacker() -> option[cptr[BrotliDecoderState]] needs { ffi, alloc }
+extern "c" fn wave_brotli_packer(quality: c_int) -> cptr[BrotliEncoderState] needs { ffi, alloc }
+extern "c" fn BrotliDecoderDestroyInstance(state: move cptr[BrotliDecoderState]) needs { ffi }
+extern "c" fn BrotliEncoderDestroyInstance(state: move cptr[BrotliEncoderState]) needs { ffi }
+extern "c" fn wave_brotli_said(code: c_int) -> cptr[text] needs { ffi }
+
+extern "c" fn wave_brotli_unpack(state: cptr[BrotliDecoderState], from: slice[u8], have: c_size, to: mut slice[u8], room: c_size, went: mut wave_brotli_went) -> c_int needs { ffi, alloc }
+    requires i64(have) <= len(from) and i64(room) <= len(to)
+
+extern "c" fn wave_brotli_pack(state: cptr[BrotliEncoderState], last: c_int, from: slice[u8], have: c_size, to: mut slice[u8], room: c_size, went: mut wave_brotli_went) -> c_int needs { ffi, alloc }
+    requires i64(have) <= len(from) and i64(room) <= len(to)
+
+// `broken` has the words of whatever read the data. They are for people, and another version may have others. Data that is
+// broken and too long can end as either of the two. `not_the_end` has the place of the first byte that does not belong to it.
+pub type unpack_err = enum { broken(string), cut_short, not_the_end(i64), too_large(i64), no_memory } derives eq
+
+impl show for unpack_err {
+    fn show(x: unpack_err, out: mut string) needs { alloc } {
+        match x {
+            broken(name) => append(mut out, "the data is broken: {name}"),
+            cut_short => append(mut out, "the end is missing"),
+            not_the_end(at) => append(mut out, "byte {at}: nothing may follow the data"),
+            too_large(most) => append(mut out, "more than {most} bytes come out"),
+            no_memory => append(mut out, "there is no memory to unpack it"),
+        }
+    }
+}
+
+// What `next` found: it wants another part, a part of the data is there for `unpacked`, or that was all.
+pub type step = copy enum { more, part, over } derives eq, show
+
+// Within the data, behind its end, or stopped by a failure.
+type stage = enum { inside, behind, failed(unpack_err) }
+
+pub type unpacker = linear struct {
+    state: cptr[BrotliDecoderState],
+    most: i64,
+    stage: stage,
+    // What was given and is still needed begins at `at`, and `passed` bytes were there before it.
+    src: vec[u8],
+    at: i64,
+    passed: i64,
+    ended: bool,
+    out: vec[u8],
+    // How much of `out` the last step gave, and all steps together.
+    made: i64,
+    total: i64,
+}
+
+const ROOM: i64 = 65536
+
+pub fn new_unpacker(most: i64) -> unpacker fails unpack_err needs { ffi, alloc }
+    requires most >= 0
+{
+    match wave_brotli_unpacker() {
+        some(state) => unpacker(state: move state, most: most, stage: inside, src: [], at: 0, passed: 0, ended: false, out: zeros(ROOM), made: 0, total: 0),
+        none => { fail no_memory },
+    }
+}
+
+pub fn close_unpacker(u: move unpacker) needs { ffi } {
+    let unpacker(state, _, _, _, _, _, _, _, _, _) = move u
+    BrotliDecoderDestroyInstance(move state)
+}
+
+fn zeros(n: i64) -> vec[u8] needs { alloc } {
+    var v = vec.new[u8]()
+    for _ in 0..n { push(mut v, 0) }
+    v
+}
+
+// All of `data` at once.
+pub fn unpack(data: slice[u8], most: i64) -> vec[u8] fails unpack_err needs { ffi, alloc }
+    requires most >= 0
+{
+    var u = try new_unpacker(most)
+    defer close_unpacker(move u)
+    give(mut u, data)
+    give(mut u, [])
+    var out = vec.new[u8]()
+    while true {
+        match try next(mut u) {
+            part => append(mut out, unpacked(u)),
+            more | over => break,
+        }
+    }
+    out
+}
+
+// The next part, cut anywhere. An empty one says that there are no more, which is what a `read` gives at the end.
+pub fn give(u: mut unpacker, part: slice[u8]) needs { alloc }
+    changes u
+{
+    if u.ended { return }
+    if len(part) == 0 {
+        u.ended = true
+        return
+    }
+    let left = copy u.src[u.at..len(u.src)]
+    u.passed += u.at
+    u.at = 0
+    clear(mut u.src)
+    append(mut u.src, left)
+    append(mut u.src, part)
+}
+
+// Goes on until there is a part of the data, or another part is needed. After a failure it fails in the same way again.
+pub fn next(u: mut unpacker) -> step fails unpack_err needs { ffi, alloc }
+    changes u
+{
+    match catch go_on(mut u) {
+        ok(found) => found,
+        err(e) => {
+            u.stage = failed(copy e)
+            u.made = 0
+            fail e
+        },
+    }
+}
+
+fn go_on(u: mut unpacker) -> step fails unpack_err needs { ffi, alloc }
+    changes u
+{
+    u.made = 0
+    match u.stage {
+        failed(e) => { fail copy e },
+        behind => { return try look_behind(u) },
+        inside => { },
+    }
+    // Room for one byte too many shows whether there are more than allowed.
+    let room = min(ROOM - 1, u.most - u.total) + 1
+    var went = wave_brotli_went(used: 0, made: 0)
+    let result = i64(wave_brotli_unpack(u.state, u.src[u.at..len(u.src)], c_size(len(u.src) - u.at), mut u.out, c_size(room), mut went))
+    u.at += i64(went.used)
+    let made = i64(went.made)
+    if result < 0 { fail failure(result) }
+    if made > u.most - u.total { fail too_large(u.most) }
+    u.made = made
+    u.total += made
+    if result == FINISHED { u.stage = behind }
+    if made > 0 { return part }
+    if result == FINISHED { return try look_behind(u) }
+    if u.ended { fail cut_short }
+    more
+}
+
+// Nothing may follow the data, and that is only known when no part is left.
+fn look_behind(u: unpacker) -> step fails unpack_err needs {} {
+    if u.at < len(u.src) { fail not_the_end(u.passed + u.at) }
+    if u.ended { over } else { more }
+}
+
+// `BrotliDecoderResult`, and the names of its errors that say that there was no memory.
+const FINISHED: i64 = 1
+const NO_MEMORY: str = "_ERROR_ALLOC_"
+
+fn failure(code: i64) -> unpack_err needs { ffi, alloc } {
+    let name = unwrap_or(string.from_c(wave_brotli_said(c_int(code)), 100), "{code}")
+    if starts_with(name, NO_MEMORY) { no_memory } else { broken(move name) }
+}
+
+// The data that the last `next` found, until it is asked again.
+pub fn unpacked(u: unpacker) -> slice[u8] from u needs {} {
+    u.out[0..u.made]
+}
+
+// ---- Packing
+
+pub type packer = linear struct { state: cptr[BrotliEncoderState], out: vec[u8], room: vec[u8], finished: bool }
+
+// From 0, the fastest, to 11, which takes a hundred times as long and is for what is packed once and sent often. A server that
+// packs while somebody waits takes about 5. It stops the program if there is no memory, as anything here does that allocates.
+pub fn new_packer(quality: i64) -> packer needs { ffi, alloc }
+    requires quality >= 0 and quality <= 11
+{
+    packer(state: wave_brotli_packer(c_int(quality)), out: [], room: zeros(ROOM), finished: false)
+}
+
+pub fn close_packer(p: move packer) needs { ffi } {
+    let packer(state, _, _, _) = move p
+    BrotliEncoderDestroyInstance(move state)
+}
+
+// All of `data` at once.
+pub fn pack(data: slice[u8], quality: i64) -> vec[u8] needs { ffi, alloc }
+    requires quality >= 0 and quality <= 11
+{
+    var p = new_packer(quality)
+    defer close_packer(move p)
+    write(mut p, data)
+    finish(mut p)
+    take(mut p)
+}
+
+pub fn write(p: mut packer, part: slice[u8]) needs { ffi, alloc }
+    requires not p.finished
+    changes p
+{
+    put(mut p, part, false)
+}
+
+// Nothing can be written after that.
+pub fn finish(p: mut packer) needs { ffi, alloc }
+    requires not p.finished
+    changes p
+{
+    put(mut p, [], true)
+    p.finished = true
+}
+
+// What was packed so far, and lets go of it.
+pub fn take(p: mut packer) -> vec[u8] needs { alloc }
+    changes p
+{
+    replace(mut p.out, [])
+}
+
+fn put(p: mut packer, part: slice[u8], last: bool) needs { ffi, alloc }
+    changes p
+{
+    var at = 0
+    while true {
+        var went = wave_brotli_went(used: 0, made: 0)
+        let left = part[at..len(part)]
+        let result = i64(wave_brotli_pack(p.state, if last { 1 } else { 0 }, left, c_size(len(left)), mut p.room, c_size(ROOM), mut went))
+        assert result != 0
+        at += i64(went.used)
+        append(mut p.out, p.room[0..i64(went.made)])
+        // It has more to give as long as it fills all the room.
+        if at == len(part) and i64(went.made) < ROOM and (not last or result == 2) { return }
+    }
+}
+
+// ---- Tests. They call C, so `wave ci` runs them.
+
+// What comes out when it is given in parts of so many bytes, and the parts that go in to pack it.
+fn in_parts(data: slice[u8], size: i64, most: i64) -> vec[u8] fails unpack_err needs { ffi, alloc } {
+    var u = try new_unpacker(most)
+    defer close_unpacker(move u)
+    var out = vec.new[u8]()
+    var at = 0
+    while true {
+        match try next(mut u) {
+            more => {
+                let end = min(at + size, len(data))
+                give(mut u, data[at..end])
+                at = end
+            },
+            part => append(mut out, unpacked(u)),
+            over => break,
+        }
+    }
+    out
+}
+
+fn packed_in_parts(data: slice[u8], size: i64, quality: i64) -> vec[u8] needs { ffi, alloc } {
+    var p = new_packer(quality)
+    defer close_packer(move p)
+    var out = vec.new[u8]()
+    var at = 0
+    while at < len(data) {
+        let end = min(at + size, len(data))
+        write(mut p, data[at..end])
+        append(mut out, take(mut p))
+        at = end
+    }
+    finish(mut p)
+    append(mut out, take(mut p))
+    out
+}
+
+fn sample(n: i64) -> vec[u8] needs { alloc } {
+    var v = vec.new[u8]()
+    for i in 0..n { push(mut v, trunc[u8](i * i / 97 & 63)) }
+    v
+}
+
+test "what is packed comes out the same, all at once and in parts" {
+    for n in [0, 1, 1000, 200000] {
+        let data = sample(n)
+        for quality in [0, 5, 11] {
+            let small = pack(data, quality)
+            assert (catch unpack(small, n)) == ok(copy data)
+            for size in [1, 777, 1 << 20] {
+                if size > 1 or n <= 1000 { assert (catch in_parts(packed_in_parts(data, size, quality), size, n)) == ok(copy data) }
+            }
+        }
+    }
+}
+
+test "what the tool `brotli` makes, and what is broken" {
+    let small: vec[u8] = [0x1b, 0x12, 0x00, 0xf8, 0xa5, 0x40, 0x58, 0x6a, 0x90, 0x68, 0x2a, 0x01, 0x09, 0x2c]
+    assert (catch unpack(small, 19)) == ok(copy bytes("light, light, light"))
+    assert (catch unpack(small[0..len(small) - 1], 100)) == err(cut_short)
+    assert (catch unpack([], 100)) == err(cut_short)
+    var more_behind = copy small
+    push(mut more_behind, 0)
+    assert (catch unpack(more_behind, 100)) == err(not_the_end(len(small)))
+    assert (catch in_parts(more_behind, 1, 100)) == err(not_the_end(len(small)))
+    assert (catch unpack([0xff, 0xff, 0xff], 100)) == err(broken("_ERROR_FORMAT_PADDING_2"))
+}
+
+test "no more comes out than is allowed, and it stays at that" {
+    let small = pack(sample(100000), 5)
+    assert is_right(small) and (catch unpack(small, 99999)) == err(too_large(99999)) and (catch in_parts(small, 100, 0)) == err(too_large(0))
+    stays(small) catch e { assert e == too_large(99999) }
+}
+
+fn is_right(small: slice[u8]) -> bool needs { ffi, alloc } {
+    (catch unpack(small, 9223372036854775807)) == ok(sample(100000))
+}
+
+fn stays(small: slice[u8]) fails unpack_err needs { ffi, alloc } {
+    var u = try new_unpacker(99999)
+    defer close_unpacker(move u)
+    give(mut u, small)
+    while (catch next(mut u)) == ok(part) { }
+    assert (catch next(mut u)) == err(too_large(99999)) and len(unpacked(u)) == 0
+}
