@@ -80,7 +80,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0102", "reject/type_builtin_name", "explain/E0102",
         "A name is defined once in a file, and a built-in type keeps its name.";
     "E0103", "reject/type_arity", "explain/E0103",
-        "A type or function takes exactly as many type arguments as it declares.";
+        "A type or function takes exactly as many type arguments as it declares, and a number where it declares `[n: int]`.";
     "E0104", "reject/type_endless", "explain/E0104",
         "A type cannot hold itself directly, because it would have no size. Put a `box`, a `vec` or an id in between. Nor may a value take more than 16 MiB, or a type be made of more than 256 others.";
     "E0105", "reject/call_method", "explain/E0105",

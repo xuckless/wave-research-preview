@@ -2032,7 +2032,7 @@ impl Cx<'_> {
             _ => {}
         }
         let this = |name: &str, info: &TypeInfo| Ty::Named(name.into(), info.generics.iter().map(|g| param(&g.name.text)).collect());
-        let any = |info: &TypeInfo| info.generics.iter().map(|g| generic(&g.name.text)).collect::<Vec<_>>();
+        let any = |info: &TypeInfo| info.generics.iter().map(|g| if is_int(g) { g.clone() } else { generic(&g.name.text) }).collect::<Vec<_>>();
         let full = self.w.whole(n, at).filter(|_| of.is_none());
         if let Some((full, info, fields)) = full.and_then(|full| {
             let info = self.w.types.get(&full)?;
@@ -2503,7 +2503,7 @@ impl Cx<'_> {
                     Bracket::Expr(e) => expr_type(e),
                 };
                 let types: Option<Vec<Type>> = items.iter().map(as_type).collect();
-                let types = types.map(|ts| ts.iter().map(|t| self.w.ty(t, &self.generics, &mut self.diags)).collect::<Vec<Ty>>());
+                let types = types.map(|ts| ts.iter().map(|t| self.w.argument(t, &self.generics, &mut self.diags)).collect::<Vec<Ty>>());
                 (&**base, types.unwrap_or_default())
             }
             _ => (callee, vec![]),
@@ -2947,6 +2947,11 @@ impl Cx<'_> {
                 };
                 return self.bad("E0116", at, format!("nothing here decides `{}`; {how}", g.name.text));
             };
+            if ty != Ty::Never && is_size(&ty, &self.generics) != is_int(g) {
+                let d = mistaken(name, &ty, is_int(g), at);
+                self.diags.push(d);
+                return Ex { at, ty: Ty::Never, kind: ExKind::Bad };
+            }
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {
                 let hint = if let Some(c) = closed_bound(&b) {

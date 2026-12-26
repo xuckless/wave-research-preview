@@ -1,0 +1,2 @@
+// E0103 t stands for a type
+type digest[t] = struct { bytes: array[u8, t] }

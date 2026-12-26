@@ -1,0 +1,4 @@
+// E0110 a digest of 4 bytes is none of 5
+type digest[n: int] = struct { bytes: array[u8, n] }
+fn same[n: int](a: digest[n], b: digest[n]) -> bool needs {} { len(a.bytes) == len(b.bytes) }
+fn f(a: digest[4], b: digest[5]) -> bool needs {} { same(a, b) }

@@ -346,6 +346,29 @@ pub struct World {
     pub reach: Table<(String, String), Vec<String>>,
 }
 
+/// Whether a type parameter stands for a number.
+pub fn is_int(g: &Generic) -> bool {
+    g.bounds.iter().any(|b| b.text() == "int")
+}
+
+/// Whether this is a number and no type: `32`, or the `n` of `[n: int]`.
+pub fn is_size(ty: &Ty, generics: &[Generic]) -> bool {
+    match ty {
+        Ty::Int(_) => true,
+        Ty::Param(p) => generics.iter().any(|g| g.name.text == *p && is_int(g)),
+        Ty::Named(..) | Ty::Fn(_) | Ty::Never => false,
+    }
+}
+
+/// `of` has a type in its brackets where a number belongs, or the other way round.
+pub fn mistaken(of: &str, given: &Ty, size: bool, at: Span) -> Diag {
+    let mut d = Diag::new("E0103", at, if size { format!("`{of}` takes a number here, and `{given}` is a type") } else { format!("`{of}` takes a type here, and `{given}` is a number") });
+    if let (true, Ty::Param(p)) = (size, given) {
+        d.hint(format!("write `[{p}: int]` where it is declared"));
+    }
+    d
+}
+
 pub fn unit() -> Ty {
     Ty::Named("unit".into(), Vec::new())
 }
@@ -923,6 +946,11 @@ impl World {
         self.class(&ty.with(&any.map(|g| (g.name.text.clone(), Ty::named("fs.file"))).collect()))
     }
 
+    /// Whether a number stands at this place in the brackets of a type, and not a type.
+    fn takes_size(&self, name: &str, i: usize) -> bool {
+        if name == "array" { i == 1 } else { self.types.get(name).and_then(|t| t.generics.get(i)).is_some_and(is_int) }
+    }
+
     /// The names of all types in `ty`, however far inside.
     pub fn inside(&self, ty: &Ty) -> Vec<String> {
         let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
@@ -1010,7 +1038,8 @@ impl World {
                 Ty::Fn(_) | Ty::Int(_) | Ty::Never | Ty::Named(..) => Class::Copy,
             };
         };
-        let of_args = args.iter().map(|a| self.class(a)).max().unwrap_or(Class::Copy);
+        // How many there are says nothing of what they are.
+        let of_args = args.iter().enumerate().filter(|(i, _)| !self.takes_size(name, *i)).map(|(_, a)| self.class(a)).max().unwrap_or(Class::Copy);
         // This is asked for each argument that the interpreter passes, and most names differ at their start.
         let start = name.as_bytes().first();
         if let Some((_, _, b)) = BUILTIN.iter().find(|b| b.0.as_bytes().first() == start && b.0 == name) {
@@ -1117,6 +1146,21 @@ impl World {
     }
 
     pub fn ty(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
+        let ty = self.argument(t, generics, diags);
+        World::of_values(t, ty, generics, diags)
+    }
+
+    /// `ty`, unless it is a number.
+    fn of_values(t: &Type, ty: Ty, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
+        if !is_size(&ty, generics) {
+            return ty;
+        }
+        diags.push(Diag::new("E0103", t.at, format!("`{ty}` is a number and no type, so it stands only in the brackets of one, such as `array[u8, {ty}]`")));
+        Ty::Never
+    }
+
+    /// A type or a number, as both stand in brackets.
+    pub fn argument(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
         let ty = self.written(t, generics, diags);
         if self.opaque(&ty) {
             diags.push(Diag::new("E0801", t.at, format!("only C knows what a `{ty}` is, so it is always behind a `cptr[{ty}]`")));
@@ -1132,11 +1176,14 @@ impl World {
             TypeKind::Path(name, of) if *name == ["option"] && matches!(&of[..], [Type { kind: TypeKind::Path(view, _), .. }] if *view == ["cstr"] || *view == ["slice"]) => {
                 Ty::of("option", self.written(&of[0], generics, diags))
             }
-            _ => self.written(t, generics, diags),
+            _ => {
+                let ty = self.written(t, generics, diags);
+                World::of_values(t, ty, generics, diags)
+            }
         }
     }
 
-    /// Like `ty`, where also those types may stand that only C can use.
+    /// Like `argument`, where also those types may stand that only C can use.
     fn written(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
         match &t.kind {
             TypeKind::Int(n) => Ty::Int(*n),
@@ -1173,7 +1220,8 @@ impl World {
                     }
                     return Ty::of("cptr", ty);
                 }
-                let args: Vec<Ty> = args.iter().map(|a| self.ty(a, generics, diags)).collect();
+                let given = args;
+                let args: Vec<Ty> = given.iter().map(|a| self.argument(a, generics, diags)).collect();
                 if generics.iter().any(|g| g.name.text == name) && args.is_empty() {
                     return Ty::Param(name);
                 }
@@ -1201,6 +1249,17 @@ impl World {
                 if arity != args.len() {
                     diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
                     return Ty::Never;
+                }
+                for (i, (a, t)) in args.iter().zip(given).enumerate() {
+                    let size = self.takes_size(&name, i);
+                    if *a == Ty::Never {
+                        if let Some(d) = diags.iter_mut().rev().find(|d| size && d.at == t.at) {
+                            d.hint("write the number itself, or a parameter such as `[n: int]`; no constant and no variable stands in a type");
+                        }
+                    } else if is_size(a, generics) != size {
+                        diags.push(mistaken(&name, a, size, t.at));
+                        return Ty::Never;
+                    }
                 }
                 for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str())) {
                     let mut d = Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument"));
@@ -1551,7 +1610,7 @@ impl World {
                 _ if bound == "show" && self.implemented(ty, bound, generics) => true,
                 _ => match self.types.get(name) {
                     Some(TypeInfo { shape: ShapeTy::Id, .. }) => bound != "show",
-                    Some(info) => info.derives.iter().any(|d| d == bound) && all(args),
+                    Some(info) => info.derives.iter().any(|d| d == bound) && args.iter().enumerate().all(|(i, t)| self.takes_size(name, i) || self.meets(t, bound, generics)),
                     None => false,
                 },
             },

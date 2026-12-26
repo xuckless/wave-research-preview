@@ -1,0 +1,45 @@
+// A type of the program takes a number in its brackets, as `array` does. Two numbers make two types.
+import map
+import term
+
+type digest[n: int] = struct { bytes: array[u8, n] } derives eq, hash, show
+
+type key[t, n: int] = enum { missing, given(array[t, n]) } derives eq
+
+// The number is no type, so it does not keep `mark` from being `copy`.
+type mark[n: int] = copy struct { at: i64 }
+
+type marked[n: int] = copy struct { first: mark[n] }
+
+interface sized { fn size(d: self) -> i64 needs {} }
+
+impl[n: int] sized for digest[n] { fn size(d: digest[n]) -> i64 needs {} { len(d.bytes) } }
+
+fn zero[n: int]() -> digest[n] needs {} { digest(bytes: array.filled(0)) }
+
+fn same[n: int](a: digest[n], b: digest[n]) -> bool needs {} { a == b }
+
+test "the number says how long it is" {
+    let long: digest[32] = zero()
+    assert size(long) == 32
+    let short = digest(bytes: [1, 2, 3])
+    assert size(short) == 3
+    assert not same(short, zero())
+}
+
+test "such a type is a key, an element and a part" {
+    var seen: map[digest[3], i64] = map.new()
+    map.insert(mut seen, digest(bytes: [1, 2, 3]), 7)
+    assert map.contains(seen, digest(bytes: [1, 2, 3]))
+    let all_of: vec[digest[3]] = [zero(), digest(bytes: [4, 5, 6])]
+    assert len(all_of) == 2
+    let k: key[u8, 2] = given([1, 2])
+    assert k != missing
+}
+
+fn main() needs { io.term, alloc } {
+    let long: digest[32] = zero()
+    let m: marked[4] = marked(first: mark(at: 1))
+    let n = m
+    term.print("{size(long)} {size(digest(bytes: [1, 2, 3]))} {m.first.at + n.first.at} {digest(bytes: [1, 2, 3])}")
+}

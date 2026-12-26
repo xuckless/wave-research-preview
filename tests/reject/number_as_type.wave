@@ -1,0 +1,2 @@
+// E0103 no value is an n
+fn f[n: int](a: n) needs {} { }

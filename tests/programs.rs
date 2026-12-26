@@ -970,6 +970,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/pushed_in_loops", &[], "8353760180455363601 1197 -4427348674755936910\nboth 206 79402681585151559 -100 2\n20: 21, a text that is long enough for the heap 20\n[250, 251, 252, 253, 254]\nfits: 200000\n", 0),
     ("tests/run/place_in_loop", &[], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 0),
     ("tests/run/place_in_loop", &["x"], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 101),
+    ("tests/run/number_in_a_type", &[], "32 3 2 digest(bytes: [1, 2, 3])\n", 0),
     ("tests/run/array_from_fn", &[], "0 a name that lies on the heap, 0\n1 a name that lies on the heap, 1\n4 a name that lies on the heap, 2\nasked for 0\nasked for 1\nasked for 2\nno 2\nasked for 0\nno 0\nasked for 0\nasked for 1\nasked for 2\nasked for 3\na name that lies on the heap, 3\n[2, 4, 8, 16, 32, 64] [0, 3, 6, 9] 0\n[none, some(1)]\n", 0),
     ("tests/run/append_moved", &[], "true\n0 a 0\n1 b 1\n2 d 0\n2\n", 0),
     ("tests/run/joined", &[], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", 0),
