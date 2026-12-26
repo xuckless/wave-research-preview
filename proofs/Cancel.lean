@@ -1649,6 +1649,49 @@ theorem arm_leaves {f s a b s1} (ha : ∀ t, Ok f s a t) (hb : Ok f s b s1) : Ok
 theorem held_stays {f s s'} {x : Name} {l} (h : (l, x) ∈ s.h) : ¬ Ok f s (.con x) s' := by
   intro o; cases o with | con free => exact free.2 l h
 
+/-! ## Work that another thread goes on with -/
+
+/- `await isolate.run(…)` begins the work here, and begins it again as the only task of a nursery if that takes too long. So
+   it needs no rule of its own: what it was lent is held until the thread has let go, also after a cancel, and `always`,
+   `nursery_over` and `exactly_once` hold for it as it stands. That the helper runs beside all tasks is one of the orders of
+   turns: only it and those who read touch what is lent. A deadline is a trap, and a trap is a `fail`. -/
+
+/-- The work looks at each of `xs`. -/
+def reads : List Name → Cmd
+  | [] => .skip
+  | x :: xs => .seq (.use x) (reads xs)
+def work (xs : List Name) : Cmd := .seq (.loop (reads xs)) (.ite .skip .fail)
+def away (xs : List Name) : Cmd :=
+  .seq (.loop (reads xs)) (.ite .skip (.ite .fail (.nursery true false (.spawn 0 [] xs (work xs)))))
+
+theorem reads_ok {f s} : ∀ {xs : List Name}, (∀ x ∈ xs, s.m x ≠ .dead) → Ok f s (reads xs) s
+  | [], _ => .skip
+  | x :: _, h => .seq (.use (h x List.mem_cons_self)) (reads_ok fun y hy => h y (List.mem_cons_of_mem _ hy))
+
+/-- It is accepted wherever a pause and a failure are and all that is lent is there, and changes nothing for the caller.
+    `new`: every hold is that of a nursery that is open already. -/
+theorem away_ok {f s xs} (there : ∀ x ∈ xs, s.m x ≠ .dead) (new : ∀ e ∈ s.h, e.1 ≠ lvl f)
+    (canc : Out f .canc s) (err : Out f .err s) : Ok f s (away xs) s := by
+  have le := S.le_refl s
+  have back : (gave s (lvl f) [] xs).rel (lvl f) = s := by
+    have a : (xs.map fun x => (lvl f, x)).filter (fun e => e.1 != lvl f) = [] := by
+      simp [List.filter_eq_nil_iff]
+    have b : s.h.filter (fun e => e.1 != lvl f) = s.h := by
+      rw [List.filter_eq_self]; intro e h; simpa using new e h
+    simp [S.rel, gave, a, b]
+  have lent : ∀ x ∈ xs, (kid [] xs).m x ≠ .dead := fun x h => by simp [kid, h]
+  have none : (kid [] xs).none := fun x => by by_cases h : x ∈ xs <;> simp [kid, h]
+  have child : Ok [.root true] (kid [] xs) (work xs) (kid [] xs) :=
+    .seq (.loop (S.le_refl _) (reads_ok lent) (S.le_refl _))
+      (.ite .skip (.fail (.root none (by simp) (by simp) fun _ => rfl)) (S.le_refl _) (S.le_refl _))
+  refine .seq (.loop le (reads_ok there) le) (.ite .skip (.ite (.fail err) ?_ le le) le le)
+  refine .nursery (t := s) (s1 := gave s (lvl f) [] xs) (by simp) (.spawn rfl (by simp) (fun x h => ⟨there x h, by simp⟩) child none) ?_ ?_ ?_ ?_ ?_
+  · rw [back]; exact le
+  · rw [back]; exact canc
+  · intro _; rw [back]; exact le
+  · intro _; exact canc
+  · intro _; exact err
+
 /-! ## Every accepted program can still reach its end from wherever it is -/
 
 /-- A nursery is open in one task only. -/
@@ -2391,6 +2434,7 @@ example : Accepted oneWayRuns := by
 
 #print axioms arms_meet
 #print axioms held_stays
+#print axioms away_ok
 #print axioms always
 #print axioms nursery_over
 #print axioms exactly_once
