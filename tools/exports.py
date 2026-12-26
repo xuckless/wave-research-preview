@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cache
 
+import verdict
+
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
 JOBS = int(os.environ.get("JOBS", 2))
@@ -359,11 +361,9 @@ def main():
     if sys.argv[1:2] == ["mistakes"]: return mistakes(folder)
     seconds, first = float((sys.argv[1:2] or [60])[0]), int((sys.argv[2:3] or [random.randrange(10**6)])[0])
     kinds, wrong = search(seconds, first, folder)
-    print(f"from seed {first}: {kinds['libraries']} libraries, {kinds['exports']} exports, {kinds['calls']} calls, {kinds['traps']} traps, {len(wrong)} findings")
     print("taken:", ", ".join(f"{k} {n}" for k, n in sorted(kinds.items()) if k not in ("libraries", "exports", "calls", "traps")))
-    print("\n".join(wrong))
     if not wrong: shutil.rmtree(folder)
-    return bool(wrong)
+    return verdict.over(kinds["calls"], wrong, f"from seed {first}: {kinds['libraries']} libraries, {kinds['exports']} exports, {kinds['calls']} calls, {kinds['traps']} traps, {len(wrong)} findings")
 
 
 if __name__ == "__main__":

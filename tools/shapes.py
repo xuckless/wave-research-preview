@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cache
 
+import verdict
+
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
 JOBS = int(os.environ.get("JOBS", 2))
@@ -1191,13 +1193,12 @@ def main():
     if sys.argv[1:2] == ["mistakes"]: return mistakes(folder)
     seconds, first = float((sys.argv[1:2] or [60])[0]), int((sys.argv[2:3] or [random.randrange(10**6)])[0])
     tried, drawn, codes, wrong, traps = search(seconds, first, folder)
-    print(f"from seed {first}: {tried} functions, {sum(drawn.values())} of them accepted and run, {len(traps)} programs that trap, {len(wrong)} findings")
     print("refused with:", ", ".join(f"{c} {n}" for c, n in codes.most_common()))
     never = [f"{b} in {a}" for a, b in PAIRS if not drawn[a, b]]
     print(f"{len(PAIRS) - len(never)} of {len(PAIRS)} pairs in what was accepted; never: {', '.join(never[:60])}")
-    print("\n".join(wrong + traps[:3]))
+    print("\n".join(traps[:3]))
     if not wrong: shutil.rmtree(folder)
-    return bool(wrong)
+    return verdict.over(sum(drawn.values()), wrong, f"from seed {first}: {tried} functions, {sum(drawn.values())} of them accepted and run, {len(traps)} programs that trap, {len(wrong)} findings")
 
 
 if __name__ == "__main__":

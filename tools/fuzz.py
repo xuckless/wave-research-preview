@@ -12,7 +12,7 @@ loops on every core, of cores.py, whose model knows what they print.
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import cache, cores, frames, loops, tasks, texts, turns
+import cache, cores, frames, loops, tasks, texts, turns, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -611,11 +611,9 @@ def main():
                 seen[got is None] += 1
                 wrong += [got] if got else []
             seed += 4 * JOBS
-    print(f"from seed {first}: {seen[0]} programs ran on {len(INPUTS)} inputs, {seen[1]} were refused by the checker, {len(wrong)} differed")
-    print("\n".join(wrong))
     if not wrong:
         shutil.rmtree(folder)
-    sys.exit(bool(wrong))
+    sys.exit(verdict.over(seen[0], wrong, f"from seed {first}: {seen[0]} programs ran on {len(INPUTS)} inputs, {seen[1]} were refused by the checker, {len(wrong)} differed"))
 
 
 if __name__ == "__main__":

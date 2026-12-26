@@ -7,6 +7,8 @@ Interpolated "{expr}" parts of strings are parsed too.
 """
 import re, sys, threading
 
+import verdict
+
 KEYWORDS = set("""import pub type const interface impl for test struct enum copy linear derives
 invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
 return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
@@ -380,7 +382,7 @@ class Parser:
 
 
 def main(paths):
-    bad = n = 0
+    n, wrong = 0, []
     for path in paths:
         text = open(path).read()
         units = [(text, 1)]
@@ -389,9 +391,8 @@ def main(paths):
         for src, line in units:
             n += 1
             try: Parser(src, line).file()
-            except SyntaxErr as e: bad += 1; print(f"{path}: {e}")
-    print(f"{n} units parsed, {bad} rejected")
-    return bad
+            except SyntaxErr as e: wrong.append(f"{path}: {e}")
+    return verdict.over(n, wrong, f"{n} units parsed, {len(wrong)} rejected")
 
 
 def with_room(run):
@@ -403,4 +404,4 @@ def with_room(run):
     return out[0]
 
 
-if __name__ == "__main__": sys.exit(bool(with_room(lambda: main(sys.argv[1:]))))
+if __name__ == "__main__": sys.exit(with_room(lambda: main(sys.argv[1:])))

@@ -14,7 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import fuzz, holes, parse, shapes
+import fuzz, holes, parse, shapes, verdict
 from shapes import JOBS, WAVE, told
 
 # The files besides the root, lowest first: each may import those before it.
@@ -273,11 +273,9 @@ def main():
     if sys.argv[1:2] == ["mistakes"]: return mistakes(folder)
     seconds, first = float((sys.argv[1:2] or [60])[0]), int((sys.argv[2:3] or [random.randrange(10**6)])[0])
     kinds, wrong = search(seconds, first, folder)
-    print(f"from seed {first}: {kinds['ran']} programs cut into {len(MODULES) + 1} files and run, {kinds['built']} of them compiled too, {len(wrong)} findings")
     print("refused as they must be:", ", ".join(f"{s.__name__} {kinds[s.__name__]}" for s, _ in SPOILS))
-    print("\n".join(wrong))
     if not wrong: shutil.rmtree(folder)
-    return bool(wrong)
+    return verdict.over(kinds["ran"], wrong, f"from seed {first}: {kinds['ran']} programs cut into {len(MODULES) + 1} files and run, {kinds['built']} of them compiled too, {len(wrong)} findings")
 
 
 if __name__ == "__main__":
