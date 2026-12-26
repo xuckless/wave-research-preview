@@ -24,7 +24,7 @@ const most_connections: i64 = 1000
 // ---- What is said
 
 type status = copy enum {
-    fine, bad_request, not_found, wrong_method, too_slow, too_large, line_too_long, head_too_large, broken, not_built, wrong_version,
+    fine, bad_request, not_found, wrong_method, too_slow, too_large, line_too_long, head_too_large, broken, not_built, too_busy, wrong_version,
 } derives eq, show
 
 fn words_of(s: status) -> string needs {} {
@@ -39,6 +39,7 @@ fn words_of(s: status) -> string needs {} {
         head_too_large => "431 Request Header Fields Too Large",
         broken => "500 Internal Server Error",
         not_built => "501 Not Implemented",
+        too_busy => "503 Service Unavailable",
         wrong_version => "505 HTTP Version Not Supported",
     }
 }
@@ -326,19 +327,26 @@ fn page(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] nee
     written(how(r), r.stays, r.method != "HEAD")
 }
 
-// What `how` answers. A mistake in there is told, and costs nobody else anything.
-fn answered(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] needs { io.clock, alloc } {
-    isolate.run(mb(16), ms(500), page, r, how) catch _ { written(plain(broken, "a mistake of ours\n"), r.stays, r.method != "HEAD") }
+// What `how` answers. A mistake in there is told, and costs nobody else anything. One that takes long is made elsewhere, so the
+// others here do not wait for it.
+fn answered(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] needs { suspend, par, io.clock, alloc } {
+    await isolate.run(mb(16), ms(500), page, r, how) catch why {
+        let instead = match why {
+            no_place => plain(too_busy, "too much to do, so come again\n"),
+            trapped | too_much | too_late => plain(broken, "a mistake of ours\n"),
+        }
+        written(instead, r.stays, r.method != "HEAD")
+    }
 }
 
 // Answers one request after the other, until one of the two has enough.
-fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
+fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, par, io.clock, alloc } {
     var b = inbox(data: [], at: 0)
     while true {
         let got = catch await nursery n within ms(patience) { try await read_request(mut c, mut b) }
         let why = match got {
             ok(some(r)) => {
-                let out = answered(r, answer)
+                let out = await answered(r, answer)
                 try await send(mut c, out)
                 if r.stays { continue }
                 // It said that this was its last request, so nothing unread can be left.
@@ -359,7 +367,7 @@ fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, io.clock
     }
 }
 
-fn session(c: move net.conn) needs { suspend, io.clock, alloc } {
+fn session(c: move net.conn) needs { suspend, par, io.clock, alloc } {
     var sock = move c
     defer await net.close(move sock)
     // Whoever left does not hear why it ended.
@@ -578,7 +586,7 @@ test "one more than there are places waits for one to leave" {
 test "a mistake in an answer is told, and the connection goes on" {
     let r = request(method: "GET", path: "/", headers: vec.new(), body: vec.new(), stays: true)
     let head = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 18\r\nContent-Type: text/plain\r\n\r\n"
-    assert answered(r, careless) == bytes("{head}a mistake of ours\n")
-    assert answered(r, endless) == bytes("{head}a mistake of ours\n")
-    assert answered(r, answer) == page(r, answer)
+    assert await answered(r, careless) == bytes("{head}a mistake of ours\n")
+    assert await answered(r, endless) == bytes("{head}a mistake of ours\n")
+    assert await answered(r, answer) == page(r, answer)
 }

@@ -12,7 +12,7 @@ mod c;
 mod packages;
 
 use json::{Json, list, map, text};
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -1574,6 +1574,43 @@ fn text_is_made_only_where_it_must_be() {
         body.split("\n}\n").next().unwrap().contains(" kept$") != name.starts_with("made_")
     });
     report(wrong.map(String::from).collect());
+}
+
+/// `examples/http.wave` with something to ask for that has no end: twelve who do keep nobody else waiting.
+#[test]
+fn a_server_goes_on_while_answers_take_long() {
+    const HELLO: &str = "fn hello(_r: request) -> reply needs { alloc } {";
+    let path = copy(&wave("examples/http"), "endless");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(HELLO));
+    std::fs::write(&path, text.replace(HELLO, "fn hello(r: request) -> reply needs { alloc } {\n    if count_of(r.headers, \"endless\") > 0 { return endless(r) }\n   ")).unwrap();
+    let program = build(&path, "endless", &[]).unwrap();
+    let mut server = Command::new(program).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(server.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("port ").unwrap().parse().unwrap();
+    let asks = |more: &str| {
+        let mut to = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        to.write_all(format!("GET / HTTP/1.1\r\nHost: a\r\n{more}\r\n").as_bytes()).unwrap();
+        to
+    };
+    let hears = |mut from: std::net::TcpStream| {
+        let mut said = [0; 64];
+        let n = from.read(&mut said).unwrap();
+        String::from_utf8_lossy(&said[..n]).split("\r\n").next().unwrap().to_string()
+    };
+    let endless: Vec<_> = (0..12).map(|_| asks("Endless: yes\r\n")).collect();
+    let good = hears(asks(""));
+    // On one thread, one after the other, the last of them would have its answer by now.
+    let last = endless.last().unwrap();
+    last.set_nonblocking(true).unwrap();
+    let waits = last.peek(&mut [0]).is_err();
+    last.set_nonblocking(false).unwrap();
+    let bad: Vec<_> = endless.into_iter().map(hears).collect();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert_eq!((good.as_str(), waits), ("HTTP/1.1 200 OK", true));
+    assert!(bad.iter().all(|b| ["HTTP/1.1 500 Internal Server Error", "HTTP/1.1 503 Service Unavailable"].contains(&b.as_str())), "{bad:?}");
 }
 
 /// What no work of an isolate can reach is the same C as in a program without any.
