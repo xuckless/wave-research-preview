@@ -655,8 +655,7 @@ fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, en
         hold >>= u64(more_used)
         have -= more_used
         if back > o - first { return ran(bit: at * 8 - have - used - more_used, end: o, why: no_data) }
-        // Most are short, and a call would take as long as the copy.
-        if size <= 16 and back >= 16 { copy_16(mut out, o, o - back) } else { copy_back(mut out, o, back, size) }
+        copy_back(mut out, o, back, size)
         o += size
     }
     ran(bit: at * 8 - have, end: o, why: full)
@@ -672,24 +671,32 @@ fn value(e: u32, hold: u64) -> i64 needs {} {
     i64(e >> 16) +% i64((hold & ((1 << u64(e & 63)) - 1)) >> u64(e >> 8 & 15))
 }
 
-// `size` bytes at `o` again from `back` before it. They may overlap, and then what was just copied is copied again.
+// `size` bytes at `o` again from `back` before it, and up to 15 more. They may overlap, and then what was just copied is
+// copied again.
 fn copy_back(out: mut slice[u8], o: i64, back: i64, size: i64) needs {} {
-    if back < 16 {
-        for k in 0..size { out[o + k] = out[o + k - back] }
+    var k = 0
+    if back >= 16 {
+        while k < size {
+            // By way of an array, since nobody tells Clang that the two places are apart.
+            let old = load_16(out, o + k - back)
+            store_16(mut out, o + k, old)
+            k += 16
+        }
         return
     }
-    var k = 0
+    // The bytes from there on come again and again. So many whole times as fit into sixteen bytes are written at once.
+    var again = load_16(out, o - back)
+    for i in back..16 { again[i] = again[i - back] }
+    let step = 16 - 16 % back
     while k < size {
-        copy_16(mut out, o + k, o + k - back)
-        k += 16
+        store_16(mut out, o + k, again)
+        k += step
     }
 }
 
-// By way of an array, since nobody tells Clang that the two places are apart.
-fn copy_16(out: mut slice[u8], to: i64, from: i64) needs {} {
-    let old = load_16(out, from)
-    with mut new = out[to..to + 16] {
-        for i in 0..16 { new[i] = old[i] }
+fn store_16(out: mut slice[u8], at: i64, x: array[u8, 16]) needs {} {
+    with mut new = out[at..at + 16] {
+        for i in 0..16 { new[i] = x[i] }
     }
 }
 
