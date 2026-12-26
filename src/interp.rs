@@ -207,6 +207,18 @@ struct Resume {
     left: Option<Run<Value>>,
 }
 
+/// What an isolate may do, and what goes with it. While its task waits, `most` and `frames` say how much more than others
+/// hold.
+struct Isolate {
+    most: isize,
+    frames: usize,
+    due: i128,
+    /// For so long it may go on without waiting.
+    within: i128,
+    /// What was opened in it or taken along, by its place in `Interp::open`. Some may be closed again.
+    open: Vec<usize>,
+}
+
 pub struct Interp<'a> {
     w: &'a World,
     p: &'a Program,
@@ -223,11 +235,14 @@ pub struct Interp<'a> {
     consts: HashMap<&'a str, Value>,
     contracts: Contracts,
     steps_left: Cell<u64>,
-    /// How much this thread may hold, while the program is only checked or in an isolate, and what it means if that is over.
+    /// How much this thread may hold while the program is only checked.
+    whole: isize,
+    /// Those that the task is in, innermost last.
+    isolates: Vec<Isolate>,
+    /// How much this thread may hold now, and what it means if that is over.
     most: isize,
     full: Cause,
-    isolates: usize,
-    /// When the first of them has to end, and what it means if that is over. The clock is not asked at every step.
+    /// When the first isolate has to end, and what it means if that is over. The clock is not asked at every step.
     due: (i128, Cause),
     looks: Cell<u32>,
     /// How many steps the last isolate had before it was cut off, and how many this one has. See `WAVE_CUT` in alloc.h.
@@ -259,6 +274,15 @@ pub struct Interp<'a> {
     turn: Option<Turn>,
 }
 
+/// The numbers of what is open in `v`, and not only lent to it.
+fn opened(v: &Value) -> Vec<usize> {
+    match v {
+        Value::File(i) => vec![*i],
+        Value::Struct(_, vs) | Value::Closure(_, _, vs) => vs.iter().flat_map(opened).collect(),
+        _ => vec![],
+    }
+}
+
 const MAX_CALLS: usize = 10_000;
 const NO_VALUE: &str = "internal error: a byte of a text was asked for as a value";
 /// Enough for any example, and a stop for one that never ends.
@@ -273,13 +297,13 @@ const FRAMES: usize = 1 << 30;
 
 impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
-        let (steps_left, most) = if matches!(files, Files::Real) { (u64::MAX, isize::MAX) } else { (CHECK_STEPS, held() + (memory() << 20)) };
-        Interp { steps_left: steps_left.into(), most, files, tasks: Tasks::new(), turn: Turn::mine(), ..Interp::hollow(w, p) }
+        let (steps_left, whole) = if matches!(files, Files::Real) { (u64::MAX, isize::MAX) } else { (CHECK_STEPS, held() + (memory() << 20)) };
+        Interp { steps_left: steps_left.into(), whole, most: whole, files, tasks: Tasks::new(), turn: Turn::mine(), ..Interp::hollow(w, p) }
     }
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), began: 0, roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, needs_c: false, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), whole: 0, isolates: vec![], most: 0, full: Cause::Machine, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), began: 0, roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, needs_c: false, turn: None }
     }
 
     /// One that the checker saw.
@@ -378,14 +402,14 @@ impl<'a> Interp<'a> {
     fn spend(&mut self, steps: usize, at: Span) -> Run<()> {
         self.pay(steps);
         self.room(0, at)?;
-        if cfg!(debug_assertions) && self.isolates > 0 && self.cut.1.get() > 0 {
+        if cfg!(debug_assertions) && !self.isolates.is_empty() && self.cut.1.get() > 0 {
             self.cut.1.set(self.cut.1.get() - 1);
             if self.cut.1.get() == 0 {
                 return self.trap(at, "cut off".into());
             }
         }
         self.looks.set(self.looks.get().wrapping_add(1));
-        if self.isolates > 0 && self.looks.get().is_multiple_of(LOOK_EVERY) && self.moment() >= self.due.0 {
+        if !self.isolates.is_empty() && self.looks.get().is_multiple_of(LOOK_EVERY) && self.moment() >= self.due.0 {
             return self.exhausted(self.due.1, at, "the isolate took longer than it was given".into());
         }
         if self.steps_left.get() == 0 { self.exhausted(Cause::Machine, at, "still running after all the steps it was given".into()) } else { Ok(()) }
@@ -1759,31 +1783,28 @@ impl<'a> Interp<'a> {
     /// Runs `work` with so many bytes, rounded up as in C, for so many nanoseconds, and goes on behind it if it traps. A
     /// value here takes as much as the largest in C or more, so whatever has room there has it here.
     fn isolate(&mut self, bytes: usize, within: i128, work: &Value) -> Run<Result<Value, Value>> {
-        self.isolates += 1;
         if cfg!(debug_assertions) && std::env::var_os("WAVE_CUT").is_some() {
             self.cut.0 += 1 + self.cut.0 / 16;
             self.cut.1.set(self.cut.0);
         }
-        let outer = (self.most, self.full, self.due);
-        let due = self.moment() + within;
-        if due < self.due.0 {
-            self.due = (due, Cause::Late(self.isolates));
-        }
         let most = held().saturating_add_unsigned(bytes.next_multiple_of(1 << 16).saturating_mul(size_of::<Value>()));
-        if most < self.most {
-            (self.most, self.full) = (most, Cause::Full(self.isolates));
-        }
-        let (base, contracts, frames) = (self.base, self.contracts, self.frames);
+        self.isolates.push(Isolate { most, frames: self.frames, due: self.moment() + within, within, open: opened(work) });
+        self.tighten();
+        let (base, contracts, scopes) = (self.base, self.contracts, self.tasks.stands());
         let marks = (self.slots.len(), self.calls.len(), self.types.len(), self.resumes.len());
         let out = self.apply(work, vec![]);
-        let ends = [Cause::Program, Cause::Stack, Cause::Full(self.isolates), Cause::Late(self.isolates)];
-        (self.most, self.full, self.due) = outer;
-        self.isolates -= 1;
+        let number = self.isolates.len();
+        let ends = [Cause::Program, Cause::Stack, Cause::Full(number), Cause::Late(number)];
+        let own = self.isolates.pop().expect("it was put there");
+        self.tighten();
         let trap = match out {
-            Err(Leave::Trap(t)) if ends.contains(&t.cause) => t,
+            // What ends all tasks ends this one too.
+            Err(Leave::Trap(t)) if ends.contains(&t.cause) && !self.tasks.ends() => t,
             out => return out,
         };
-        (self.base, self.contracts, self.frames) = (base, contracts, frames);
+        own.open.into_iter().for_each(|i| self.shut(i));
+        self.tasks.back_to(scopes);
+        (self.base, self.contracts, self.frames) = (base, contracts, own.frames);
         self.slots.truncate(marks.0);
         self.calls.truncate(marks.1);
         self.types.truncate(marks.2);
@@ -1800,6 +1821,58 @@ impl<'a> Interp<'a> {
             Cause::Late(_) => 2,
         };
         Ok(Err(Value::Variant("isolate.ended".into(), why, vec![])))
+    }
+
+    /// Looks up which limits hold now.
+    fn tighten(&mut self) {
+        (self.most, self.full, self.due) = (self.whole, Cause::Machine, (i128::MAX, Cause::Machine));
+        for (i, own) in self.isolates.iter().enumerate() {
+            if own.most < self.most {
+                (self.most, self.full) = (own.most, Cause::Full(i + 1));
+            }
+            if own.due < self.due.0 {
+                self.due = (own.due, Cause::Late(i + 1));
+            }
+        }
+    }
+
+    /// The task lets others go on, whose memory and time are not those of its isolates.
+    fn steps_out(&mut self) -> Vec<Isolate> {
+        let mut all = std::mem::take(&mut self.isolates);
+        for i in &mut all {
+            i.most = i.most.saturating_sub(held());
+            i.frames = self.frames - i.frames;
+        }
+        self.tighten();
+        all
+    }
+
+    /// It goes on, and what limits its time begins again.
+    fn steps_in(&mut self, all: Vec<Isolate>) {
+        let now = self.moment();
+        self.isolates = all;
+        for i in &mut self.isolates {
+            i.most = i.most.saturating_add(held());
+            i.frames = self.frames - i.frames;
+            i.due = now + i.within;
+        }
+        self.tighten();
+    }
+
+    /// `v` came from outside of the program. It goes with the isolate that has it, if any.
+    fn takes_over(&mut self, v: &Value) {
+        if let Some(own) = self.isolates.last_mut() {
+            own.open.extend(opened(v));
+        }
+    }
+
+    /// Closes what a trap left open.
+    fn shut(&mut self, i: usize) {
+        match &self.open[i] {
+            Open::Port(..) | Open::End(_) | Open::Listener(_) | Open::Conn(..) => self.hang_up(i),
+            Open::Reading(_) | Open::Writing(_) | Open::Child(_) => self.open[i] = Open::Closed,
+            Open::Closed => {}
+        }
     }
 
     /// The slots of a closure that runs apart from the function around it: references to what it uses there, and then

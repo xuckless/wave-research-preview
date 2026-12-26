@@ -464,7 +464,9 @@ impl Interp<'_> {
 
     fn child(&mut self, c: Child) -> Value {
         self.open.push(Open::Child(Box::new(c)));
-        Value::File(self.open.len() - 1)
+        let child = Value::File(self.open.len() - 1);
+        self.takes_over(&child);
+        child
     }
 
     fn child_at(&mut self, i: usize) -> &mut Child {
