@@ -1050,7 +1050,7 @@ COLD static void wave_overrun(nursery *n) { wave_trap_text(n->at, wave_list_task
 
 // ---- a thread for each task
 
-/// Room for MAX_CALLS ordinary calls. Untouched pages cost nothing.
+/// Room for MAX_CALLS calls of 25 KB.
 #define WAVE_TASK_STACK ((size_t)256 << 20)
 
 /// Waits for the baton, or for the end of the program.

@@ -1714,8 +1714,8 @@ enum { GUARD = 1 << 20 };
 /// The process may not have so much room for threads that it did not ask for, and here the place counts, not only the calls.
 #define WAVE_STACK ((size_t)64 << 20)
 #else
-/// Large enough for MAX_CALLS ordinary calls. Untouched pages cost nothing.
-#define WAVE_STACK ((size_t)4 << 30)
+/// Room for MAX_CALLS calls of 100 KB. Pages that no call has reached cost nothing, but a large frame touches all of its own.
+#define WAVE_STACK ((size_t)1 << 30)
 #endif
 #endif
 /// Null when there is no room.
@@ -1790,14 +1790,14 @@ static void wave_fault(int which, siginfo_t *info, void *context) {
   const uint8_t *end = wave_full_at(info->si_addr);
   if (end) {
     wave_last_words();
+    // Another thread may be printing, and not go on.
+    if (!ftrylockfile(stdout)) fflush(stdout);
     const wave_function *f = wave_culprit(context, end);
     char text[1024];
     int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", WAVE_PATH(f->at), WAVE_LINE(f->at), WAVE_COL(f->at), f->name)
               : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
     (void)!write(2, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
 #ifdef WAVE_PROC
-    // Another thread may be printing, and not go on.
-    if (!ftrylockfile(stdout)) fflush(stdout);
     wave_children_end();
 #endif
     _Exit(TRAPPED);

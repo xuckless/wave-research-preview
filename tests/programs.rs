@@ -1580,8 +1580,8 @@ fn a_loop_does_with_the_helpers_it_can_get() {
     let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&out));
     assert!(ok, "{text}");
     let (_, _, prints, _) = RUNS.iter().find(|run| run.0 == "tests/run/par_for").unwrap();
-    // In KiB. A stack takes 4 GiB, and the program has one itself.
-    for limit in [5 << 20, 10 << 20] {
+    // In KiB. A stack takes 1 GiB, and the program has one itself.
+    for limit in [5 << 18, 10 << 18] {
         let ran = Command::new("sh").arg("-c").arg(format!("ulimit -v {limit} && exec \"$0\"")).arg(&out).output().unwrap();
         assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), String::from_utf8_lossy(&ran.stderr).as_ref()), (Some(0), *prints, ""), "{limit}");
     }
