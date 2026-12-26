@@ -2523,7 +2523,8 @@ impl Cx<'_> {
         if found.len() > 1 {
             let homes: Vec<&str> = found.iter().filter_map(|(_, m)| if let Make::Fn(home) | Make::Method(home) = m { Some(home.split(" for ").next().unwrap()) } else { None }).collect();
             if homes.contains(&here.as_str()) {
-                return self.bad("E0107", head.at, format!("`{n}` is both a function here and one of the argument's type; rename yours"));
+                let library = homes.iter().find(|h| self.w.modules.iter().any(|m| m == *h)).map(|h| format!(", or write `{h}.{n}(…)` for the other")).unwrap_or_default();
+                return self.bad("E0107", head.at, format!("`{n}` is both a function here and one of the argument's type; rename yours{library}"));
             }
             let bad = self.bad("E0107", head.at, format!("`{}` each have a `{n}` for this argument, and the call does not say which", homes.join("` and `")));
             let one = homes.iter().find(|h| self.w.interfaces.contains_key(**h));
