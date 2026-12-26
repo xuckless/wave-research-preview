@@ -120,6 +120,15 @@ fn errors_show_the_line_and_its_repair() {
         ("modules_same_type_name", &["the two sides differ: `land.mile` and `sea.mile` (in `f`)"]),
         ("private_field_read", &["E0127 the field `n` of `units.length` is private to the module `units` (in `f`)", "    fix: write `pub` in front of it there, or let a public function of `units` do this"]),
         ("impl_of_neither", &["    fix: move this to `shapes` or `units`"]),
+        ("comma_missing", &["    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
+        ("match_uncaught", &["    >     match catch await proc.run(proc.command(\"ls\", [])) {"]),
+        ("move_part", &["    fix: take it apart with `let proc.finished(ending, out, error) = move …`, or swap it with `replace`"]),
+        ("effect_carried", &[
+            "    fix: add `suspend` to its `needs`, and so for what calls it: `middle`, `high`; `top` is public and needs it too, which is for its owner to allow",
+            "    > fn low(n: i64) -> i64 needs { alloc, suspend, io.clock } {", "    > fn middle() -> i64 needs { alloc, suspend, io.clock } { await low(1) + await low(2) }",
+            "    > fn high() needs { suspend, alloc, io.clock } {", "    >     await nursery n { spawn(n, fn() { _ = await middle() }) }",
+            "    fix: add `io.clock` to its `needs`, which the change above does",
+        ]),
     ];
     let wrong = ROWS.iter().flat_map(|(name, lines)| {
         let text = check(&programs("tests/reject").into_iter().find(|p| p.file_stem().unwrap() == *name).unwrap()).1;
@@ -131,7 +140,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)

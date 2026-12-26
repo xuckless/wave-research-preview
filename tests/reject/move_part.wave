@@ -1,0 +1,7 @@
+// E0213 a value with a hole in it would be left behind
+import proc
+
+fn f() -> vec[u8] fails proc_err needs { suspend, io.proc, alloc } {
+    let done = try await proc.run(proc.command("ls", []))
+    move done.out
+}

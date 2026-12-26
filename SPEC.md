@@ -904,11 +904,13 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 | Class | Examples | Who applies it |
 |---|---|---|
-| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate | `check --fix` |
+| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` in front of a `catch`, a `catch` that a `match` with `ok` and `err` needs | `check --fix` |
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 
 An effect below the ceiling on a private function is `semantic`. This keeps approvals rare enough to be read.
+
+What a private function begins to need, its callers need too. So the suggestion shows the whole change: every effect the function lacks, the same for each private caller, and the `await` at each call that can pause now. It names the callers, and the public functions that would need the effect too, which it leaves to their owner. `check --fix` makes none of it.
 
 ### The spec lock
 
