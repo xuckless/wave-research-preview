@@ -221,6 +221,17 @@ struct Isolate {
     open: Vec<usize>,
 }
 
+impl Isolate {
+    /// Others hold what they like meanwhile. `frames` is what the task has open now.
+    fn stands(&mut self, frames: usize) {
+        (self.most, self.frames) = (self.most.saturating_sub(held()), frames - self.frames);
+    }
+
+    fn goes_on(&mut self, frames: usize) {
+        (self.most, self.frames) = (self.most.saturating_add(held()), frames - self.frames);
+    }
+}
+
 pub struct Interp<'a> {
     w: &'a World,
     p: &'a Program,
@@ -1796,8 +1807,12 @@ impl<'a> Interp<'a> {
         self.tighten();
         let (base, contracts, scopes) = (self.base, self.contracts, self.tasks.stands());
         let marks = (self.slots.len(), self.calls.len(), self.types.len(), self.resumes.len());
-        let out = self.apply(work, vec![]);
         let number = self.isolates.len();
+        let out = self.apply(work, vec![]);
+        if self.isolates.len() < number {
+            // What it asked trapped, and that is a trap of the caller.
+            return out;
+        }
         let ends = [Cause::Program, Cause::Stack, Cause::Full(number), Cause::Late(number)];
         let own = self.isolates.pop().expect("it was put there");
         self.tighten();
@@ -1827,6 +1842,32 @@ impl<'a> Interp<'a> {
         Ok(Err(Value::Variant("isolate.ended".into(), why, vec![])))
     }
 
+    /// Work that waits asks `f`, which runs outside of its isolate. The answer counts for the isolate as a copy would.
+    fn asks(&mut self, f: &Value, question: Vec<Value>, at: Span) -> Run<Result<Value, Value>> {
+        let mut own = self.isolates.pop().expect("only work asks");
+        let (left, waited) = (own.due - self.moment(), self.waited());
+        own.stands(self.frames);
+        self.tighten();
+        let out = self.apply(f, question);
+        if let Err(Leave::Trap(_)) = out {
+            own.open.into_iter().for_each(|i| self.shut(i));
+            return out;
+        }
+        let before = held();
+        let copy = out.as_ref().ok().cloned();
+        let answer = held() - before;
+        drop(copy);
+        own.goes_on(self.frames);
+        own.most -= answer;
+        own.due = self.moment() + if self.waited() == waited { left } else { own.within };
+        self.isolates.push(own);
+        self.tighten();
+        let out = out?;
+        let (Ok(v) | Err(v)) = &out;
+        self.spend(weight(v), at)?;
+        Ok(out)
+    }
+
     /// Looks up which limits hold now.
     fn tighten(&mut self) {
         (self.most, self.full, self.due) = (self.whole, Cause::Machine, (i128::MAX, Cause::Machine));
@@ -1843,10 +1884,7 @@ impl<'a> Interp<'a> {
     /// The task lets others go on, whose memory and time are not those of its isolates.
     fn steps_out(&mut self) -> Vec<Isolate> {
         let mut all = std::mem::take(&mut self.isolates);
-        for i in &mut all {
-            i.most = i.most.saturating_sub(held());
-            i.frames = self.frames - i.frames;
-        }
+        all.iter_mut().for_each(|i| i.stands(self.frames));
         self.tighten();
         all
     }
@@ -1854,10 +1892,7 @@ impl<'a> Interp<'a> {
     /// It goes on, and what limits its time begins again.
     fn steps_in(&mut self, all: Vec<Isolate>) {
         self.isolates = all;
-        for i in &mut self.isolates {
-            i.most = i.most.saturating_add(held());
-            i.frames = self.frames - i.frames;
-        }
+        self.isolates.iter_mut().for_each(|i| i.goes_on(self.frames));
         self.rests(false);
     }
 

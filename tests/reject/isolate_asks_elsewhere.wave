@@ -1,0 +1,6 @@
+// E0714 there is no isolate here that this could be outside of
+import isolate
+
+fn asks(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } { await ask(1) }
+
+fn f() -> i64 needs { suspend } { await asks(isolate.outside(fn(n: i64) { n })) }

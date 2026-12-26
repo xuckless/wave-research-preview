@@ -13,6 +13,10 @@ typedef struct wave_stay {
   scope *scope;             // and where that stands
   int64_t within;           // for so long it may go on without waiting
   bool ended;               // in a trap
+  int64_t left;             // while it asks what is outside: how much of its time there was
+  uint64_t waits;           // and how often the task had waited
+  void *answer;             // of the caller, until there is a copy
+  void (*answered)(void *); // drops and frees it
 #ifdef WAVE_AWAY
   jmp_buf *here;            // the way back on the thread of the task, while a helper has its side
 #endif
@@ -157,12 +161,47 @@ static void wave_stay_in(task *t, wave_stay *s, jmp_buf *back, int64_t most, int
   if (!s->outer) t->side = &s->work.before;
   for (int i = 0; i < count; i++) wave_thing_gone(s->outer, takes[i]), wave_thing_in(t, takes[i]);
 }
+/// Outside. Frees an answer that was copied, or whose copy ended in a trap.
+static void wave_answer_ends(wave_stay *s) {
+  if (s->answer) s->answered(s->answer), s->answer = NULL;
+}
 /// From here on memory is that of the caller, as in `wave_isolate_out`.
 static void wave_stay_out(wave_stay *s) {
   task *t = s->who;
   t->stay = s->outer;
   if (s->outer) s->work.due = wave_stay_due(s->outer); else t->side = NULL;
   wave_isolate_out(&s->work);
+  wave_answer_ends(s);
+}
+/// The work asks a function outside: until `wave_answers` the task goes on there, as if the call of `isolate.run` had not
+/// begun. A trap meanwhile is one of the caller, and throws this isolate away with all that is `under` whatever ends.
+static wave_stay *wave_asks(task *t) {
+  wave_stay *s = t->stay;
+  s->left = s->work.own.due - wave_moment(), s->waits = t->waits;
+  wave_side_swap(&s->work.before);
+  t->stay = s->outer;
+  if (s->outer) wave_opened = &s->work.own; else t->side = NULL;
+  atomic_store_explicit(&wave_mine_watched->due, s->outer ? wave_stay_due(s->outer) : s->work.due, memory_order_relaxed);
+  return s;
+}
+/// The work goes on. Its time stood still, and begins again if the task has waited.
+static void wave_answers(wave_stay *s) {
+  task *t = s->who;
+  wave_opened = s->work.own.under;
+  wave_side_swap(&s->work.before);
+  t->stay = s;
+  if (!s->outer) t->side = &s->work.before;
+  int64_t left = t->waits == s->waits ? s->left : s->within;
+  s->work.own.due = wave_due(wave_moment(), left);
+  int64_t due = wave_stay_due(s);
+  atomic_store(&wave_mine_watched->due, due);
+  if (UNLIKELY(due < atomic_load(&wave_watch.next))) wave_watch_call(left);
+}
+/// `wave_answer_ends` from inside.
+static void wave_answer_taken(wave_stay *s) {
+  wave_side_swap(&s->work.before);
+  wave_answer_ends(s);
+  wave_side_swap(&s->work.before);
 }
 /// Its isolate is over, and what it left goes the same way whether or not it ended in a trap.
 static void wave_stay_empty(wave_stay *s) {

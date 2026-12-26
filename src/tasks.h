@@ -90,6 +90,7 @@ struct task {
 #ifdef WAVE_STAYS
   struct wave_stay *stay; // the innermost isolate whose work this is, see stay.h
   wave_side *side;        // of the thread while the task goes on in there, and of the work while it waits
+  uint64_t waits;         // how often others had their turn meanwhile
 #endif
   uint64_t id;
   wave_at at;
@@ -547,6 +548,7 @@ static task *wave_next(wave_tasks *x) {
 /// The same for `t`, which has paused.
 static task *wave_next_after(task *t) {
   if (t->stay) wave_turn_ends(t);
+  t->waits++;
   return wave_next(t->x);
 }
 static void wave_goes_on(task *t) { if (t->stay) wave_turn_begins(t); }

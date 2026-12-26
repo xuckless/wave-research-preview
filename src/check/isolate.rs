@@ -21,6 +21,8 @@ const IN_WAITING: &[(&str, Fit)] = &[("io", Ok(())), ("par", Ok(()))];
 /// What work that waits may take along by `move`, since a trap can close it.
 const TAKEN_ALONG: &[&str] = &["net.conn", "fs.file", "fs.appended", "proc.child"];
 
+const ONLY_ASKED: &str = "write `isolate.outside(f)` right among what the work of an `await isolate.run` takes";
+
 const SUCH_AS: &str = "such as `isolate.run(mb(16), ms(500), page, r)` for `page(r)`";
 
 impl Cx<'_> {
@@ -42,7 +44,9 @@ impl Cx<'_> {
                 taken.push((i, self.take_along(i), a.value.at));
             }
         }
+        let around = std::mem::replace(&mut self.asked, given.iter().map(|a| a.value.at).collect());
         let mut call = self.call(&f.value, given, want, Span { start: f.value.at.start, ..at }, Marks { handled: true, wait: Wait::No, front: at });
+        self.asked = around;
         let waits = self.frame().needs.iter().any(|n| pauses(n));
         if let ExKind::Call { wait, .. } = &mut call.kind && waits {
             *wait = Wait::Inside;
@@ -91,17 +95,30 @@ impl Cx<'_> {
         }
         self.crosses(&call.ty, call.at, "what the work gives");
         fails.iter().for_each(|ty| self.crosses(ty, call.at, "what the work fails with"));
-        let mut lent: Vec<(usize, Span)> = vec![];
-        call.walk(&mut |e| if let ExKind::Local(i) = e.kind && i < first && !lent.iter().any(|l| l.0 == i) { lent.push((i, e.at)) });
+        let (mut lent, mut outside): (Vec<(usize, Span)>, _) = (vec![], vec![]);
+        let bare = if let ExKind::Try(call) = &call.kind { call } else { &call };
+        if let ExKind::Call { args, .. } = &bare.kind {
+            for (_, a) in args {
+                match asks(a) {
+                    Some(f) => outside.push(f.clone()),
+                    None => a.walk(&mut |e| if let ExKind::Local(i) = e.kind && i < first && !lent.iter().any(|l| l.0 == i) { lent.push((i, e.at)) }),
+                }
+            }
+        }
+        if let (false, [f, ..]) = (waits, &outside[..]) {
+            return self.no_work("E0714", f.at, "this work never waits, and only work that does can ask what is outside of it", "let the function say `suspend`, and take a function that does");
+        }
         for (i, at) in lent {
             let Local { name, ty, .. } = self.locals[i].clone();
             self.crosses(&ty, at, &format!("`{name}`"));
         }
         let (at_work, ret) = (call.at, call.ty.clone());
         let body = hir::Block { at: at_work, end: Span { start: at_work.end, ..at_work }, stmts: vec![], value: Some(Box::new(call)), ty: ret.clone() };
-        let mode = if taken.is_empty() { Mode::Read } else { Mode::Move };
+        // What the functions outside change is lent to them through the work.
+        let changed: Vec<(Mode, usize)> = outside.iter().filter_map(|f| if let ExKind::Closure { captures, .. } = &f.kind { Some(captures) } else { None }).flatten().copied().collect();
+        let mode = if !taken.is_empty() { Mode::Move } else if !changed.is_empty() { Mode::Mut } else { Mode::Read };
         let ty = FnTy { pointer: false, mode, params: vec![], ret, fails, needs: Some(needs) };
-        let captures = taken.iter().map(|t| (Mode::Move, t.0)).collect();
+        let captures = taken.iter().map(|t| (Mode::Move, t.0)).chain(changed).collect();
         let work = Ex { at: at_work, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures, params: taken.iter().map(|t| t.1).collect(), locals: (first, self.locals.len()), body } };
         let mut sig = sig.clone();
         if waits {
@@ -112,7 +129,66 @@ impl Cx<'_> {
             // Another thread may do the work meanwhile.
             sig.needs.extend(["suspend", "par"].map(String::from));
         }
+        for f in &outside {
+            for n in self.does(f).1 {
+                self.need(&n, f.at, "the function that the work asks");
+            }
+        }
         self.through(&sig, Make::Fn("isolate".into()), types, &[most.clone(), within.clone(), f.clone()], Some((2, work)), want, at, marks)
+    }
+
+    /// `isolate.outside(f)`: a function for the work that waits while `f` runs on this side of the border.
+    pub(super) fn outside(&mut self, args: &[ast::Arg], want: Option<&Ty>, at: Span) -> Ex {
+        let Some(place) = self.asked.iter().position(|a| *a == at) else {
+            return self.no_work("E0714", at, "`isolate.outside` is for the work of an isolate, and says that `f` stays with the caller", ONLY_ASKED);
+        };
+        self.asked.remove(place);
+        let [f] = args else {
+            return self.no_work("E0105", at, "`isolate.outside` takes one function", ONLY_ASKED);
+        };
+        let first = self.locals.len();
+        let f = self.expr(&f.value, want);
+        let Ty::Fn(ty) = &f.ty else {
+            return if f.ty == Ty::Never { f } else { self.no_work("E0110", f.at, &format!("`isolate.outside` takes a function, and this is a `{}`", f.ty), ONLY_ASKED) };
+        };
+        let ty = ty.clone();
+        let written = matches!(f.kind, ExKind::Closure { .. });
+        match ty.mode {
+            Mode::Read => {}
+            Mode::Mut if written => {}
+            Mode::Mut => return self.no_work("E0714", f.at, "this function changes what it has with it, so what that is has to be seen here", "write a closure that calls it: `isolate.outside(fn[mut f](q: …) { … f(q) })`"),
+            Mode::Move => return self.no_work("E0714", f.at, "the work may ask any number of times, and this function runs once", "let it change what it takes, by `mut`, or `copy` it"),
+        }
+        for (mode, asked) in &ty.params {
+            if *mode != Mode::Read {
+                return self.no_work("E0714", f.at, "a question is only lent, since what is in the isolate goes when that ends", "take it to read, and `copy` what stays outside");
+            }
+            self.crosses(asked, f.at, "the question");
+        }
+        if self.w.class(&ty.ret) == Class::View || !self.w.copyable(&ty.ret, &self.generics) {
+            return self.no_work("E0714", f.at, &format!("an answer is copied into the isolate, and a `{}` cannot be", ty.ret), "answer with what the work wants to know of it");
+        }
+        self.crosses(&ty.ret, f.at, "the answer");
+        let (fails, needs) = self.does(&f);
+        fails.iter().filter(|ty| !matches!(ty, Ty::Param(_))).for_each(|ty| self.crosses(ty, f.at, "what it fails with"));
+        let pause = || vec!["suspend".to_string()];
+        let inner = FnTy { pointer: false, needs: Some([needs, pause()].concat()), fails: fails.clone(), ..(*ty).clone() };
+        let outer = FnTy { needs: Some(pause()), ..inner.clone() };
+        let mut sig = Sig { kind: FnKind::Plain, name: "outside".into(), generics: vec![], params: vec![("f".into(), ty.mode, Ty::Fn(Arc::new(inner)))], ret: ty.ret.clone(), lends: None, from: vec![], fails: fails.clone(), fails_like: vec![], needs: pause() };
+        let captures = if let ExKind::Closure { captures, .. } = &f.kind { captures.clone() } else { vec![] };
+        let (mut given, mut params) = (vec![(ty.mode, f)], vec![]);
+        for (_, asked) in &ty.params {
+            self.locals.push(Local { name: "asked".into(), at, ty: asked.clone(), origin: Origin::Ref { mutable: false } });
+            params.push(self.locals.len() - 1);
+            given.push((Mode::Read, Ex { at, ty: asked.clone(), kind: ExKind::Local(self.locals.len() - 1) }));
+            sig.params.push((String::new(), Mode::Read, asked.clone()));
+        }
+        let mut call = Ex { at, ty: ty.ret.clone(), kind: ExKind::Call { callee: Callee::Fn("isolate".into(), "outside".into(), Arc::new(sig)), types: vec![], args: given, fails: fails.clone(), wait: Wait::Inside, heap: false } };
+        if !fails.is_empty() {
+            call = Ex { at, ty: ty.ret.clone(), kind: ExKind::Try(Box::new(call)) };
+        }
+        let body = hir::Block { at, end: Span { start: at.end, ..at }, stmts: vec![], value: Some(Box::new(call)), ty: ty.ret.clone() };
+        Ex { at, ty: Ty::Fn(Arc::new(outer)), kind: ExKind::Closure { captures, params, locals: (first, self.locals.len()), body } }
     }
 
     /// The function is named, so that what it can reach is known here.
@@ -146,27 +222,54 @@ impl Cx<'_> {
     }
 }
 
-/// Every call and block that the program may come to from `body`, however far down, with the function that it is in.
-fn reached<'a>(p: &'a Program, body: &'a hir::Block, see: &mut dyn FnMut(&str, &'a hir::Block, &[&'a Ex])) {
+/// Every call and block that the program may come to from `body`, however far down, with the function that it is in. What work
+/// asks of a function outside is done there, so without `with_asked` that is left out. Then `body` is such work, and what it
+/// calls was made in there too, but for pointers.
+fn reached<'a>(p: &'a Program, body: &'a hir::Block, with_asked: bool, see: &mut dyn FnMut(&str, &[&'a Ex], &[&'a hir::St])) {
     let fns = by_name(p);
     let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
     // A pointer may be any of its type that a program makes.
     let named: Vec<(&str, &Ty)> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some((&**f, &e.ty)) } else { None }).collect();
     let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![(String::new(), body)]);
     while let Some((of, b)) = todo.pop() {
-        let all = b.exprs();
+        let (mut all, mut statements) = (b.exprs(), b.statements());
+        if !with_asked {
+            let apart: Vec<Span> = all.iter().filter_map(|e| asked(e)).map(|f| f.at).collect();
+            let here = |at: Span| !apart.iter().any(|a| a.start <= at.start && at.end <= a.end);
+            all.retain(|e| here(e.at));
+            statements.retain(|s| here(s.at));
+        }
         let mut found: Vec<usize> = vec![];
         for inner in &all {
+            let held = match &inner.kind {
+                ExKind::FnName(_) => None,
+                ExKind::Call { callee: Callee::Value(held), .. } if with_asked => Some(&held.ty),
+                _ => Some(&inner.ty).filter(|ty| matches!(peel(ty), Ty::Fn(f) if f.pointer) && peel(ty).waits()),
+            };
+            found.extend(held.iter().flat_map(|held| named.iter().filter(|(_, ty)| alike(ty, held))).flat_map(|(f, _)| known(f)));
             match &inner.kind {
-                ExKind::Call { callee: Callee::Value(held), .. } => found.extend(named.iter().filter(|(_, ty)| alike(ty, &held.ty)).flat_map(|(f, _)| known(f))),
                 ExKind::Call { callee, .. } => found.extend(meant(&fns, callee)),
                 ExKind::FnName(f) => found.extend(known(f)),
                 _ => {}
             }
         }
         todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| (format!(" in `{}`", p.fns[f].name), &p.fns[f].body)));
-        see(&of, b, &all);
+        see(&of, &all, &statements);
     }
+}
+
+/// The function outside, if this is the call of it that `Cx::outside` made.
+pub fn asked(e: &Ex) -> Option<&Ex> {
+    match &e.kind {
+        ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if module == "isolate" && name == "outside" => Some(&args[0].1),
+        _ => None,
+    }
+}
+
+/// The function outside that an argument of some work asks, if it is one that does.
+pub(super) fn asks(e: &Ex) -> Option<&Ex> {
+    let ExKind::Closure { body: hir::Block { value: Some(value), .. }, .. } = &e.kind else { return None };
+    asked(if let ExKind::Try(call) = &value.kind { call } else { value })
 }
 
 fn is_asked(e: &Ex) -> bool {
@@ -179,7 +282,7 @@ pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, String)> {
     let mut out = vec![];
     for (i, e) in bodies(p).enumerate().flat_map(|(i, b)| b.exprs().into_iter().map(move |e| (i, e))) {
         let Some(Ex { kind: ExKind::Closure { body, .. }, .. }) = isolates(e).filter(|work| work.ty.waits()) else { continue };
-        reached(p, body, &mut |of, b, all| {
+        reached(p, body, false, &mut |of, all, statements| {
             for inner in all {
                 match &inner.kind {
                     ExKind::Spawn { times, .. } => out.push((i, e.at, format!("{}{of}, which a trap would leave running", if *times == 1 { "`spawn`" } else { "`await par for`" }))),
@@ -187,7 +290,7 @@ pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, String)> {
                     _ => {}
                 }
             }
-            out.extend(b.statements().iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, format!("`par for`{of}, which a trap would leave running"))));
+            out.extend(statements.iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, format!("`par for`{of}, which a trap would leave running"))));
         });
     }
     out.dedup();
@@ -201,7 +304,7 @@ pub(super) fn asked_by_items(p: &Program) -> Vec<(usize, Span)> {
         let StKind::AwaitPar { run, .. } = &s.kind else { continue };
         let run = if let ExKind::Try(run) = &run.kind { run } else { run };
         let ExKind::Nursery { body, .. } = &run.kind else { unreachable!("see `hands`") };
-        reached(p, body, &mut |_, _, all| out.extend(all.iter().filter(|e| is_asked(e)).map(|_| (i, s.at))));
+        reached(p, body, true, &mut |_, all, _| out.extend(all.iter().filter(|e| is_asked(e)).map(|_| (i, s.at))));
     }
     out.dedup();
     out

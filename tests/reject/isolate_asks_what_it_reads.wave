@@ -1,0 +1,11 @@
+// E0312 the work reads the list while the function outside may move it
+import isolate
+
+fn reads(names: vec[string], ask: mut fn(i64) needs { suspend }) -> i64 needs { suspend } {
+    await ask(1)
+    len(names[0])
+}
+
+fn f(names: mut vec[string]) -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), reads, names, isolate.outside(fn[mut names](n: i64) { push(mut names, "{n}") })) catch _ { 0 }
+}

@@ -64,7 +64,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | A `hook` is safe whatever C does with its number: the state is never used after it is freed, never shared while it changes, and freed once | Proved for the protocol, for any number of threads and hooks; tested | `proofs/Hook.lean`, theorems `safe` and `safe_all`. `src/hook.h` says which line is which step. `tests/c/hooks.py` closes 120,000 hooks while six threads call them, also with old numbers, and runs clean under the address and thread sanitizers. Each of 33 planted mistakes is noticed. Not proved: the list of free slots and the memory order |
 | Contracts with examples find as many bugs as Frama-C's prover does | Measured on 16 small functions, with the contracts translated to C by hand | 175 planted bugs: 170 found here; 156 by Frama-C's prover, and 171 when it is given the same examples (`experiments/framac`) |
 | What runs in an isolate may trap at any moment, with tasks inside and around it, lose all that it made, begin again on another thread, and leave no dead reference behind | Proved for the joined core | `proofs/Joined.lean`, theorem `program_safe`, with `iso`. `writer_rejected` refuses one that changes what it was lent. `twice_accepted` is an `await isolate.run` that begins twice, and `meddler_rejected` a task that changes what is lent to it meanwhile. `proofs/Cancel.lean`, `away_ok`, does the same with cancels. Not modelled: the copy of the result, moved values, and the runtime that gives the memory back |
-| Work in an isolate may ask its caller, by a function that runs as part of the caller while the work stands still, and may trap before and after each question. What that function made or changed stays, and no dead reference is left on either side. Not built yet | Proved for the joined core | `proofs/Joined.lean`, `asked_runs`, `outside_ok` and `spared`. `asks_accepted` changes a pool and has an isolate of its own in the function; `peeks_rejected` refuses work that may look at what the function changes, and `both_change_rejected` two such functions at the same time. Not modelled: the copies of question and answer, moved values, a cancel with its cleanup, and the change of heaps |
+| Work in an isolate may ask its caller, by a function that runs as part of the caller while the work stands still, and may trap before and after each question. What that function made or changed stays, and no dead reference is left on either side | Proved for the joined core | `proofs/Joined.lean`, `asked_runs`, `outside_ok` and `spared`. `asks_accepted` changes a pool and has an isolate of its own in the function; `peeks_rejected` refuses work that may look at what the function changes, and `both_change_rejected` two such functions at the same time. Not modelled: the copies of question and answer, moved values, a cancel with its cleanup, and the change of heaps, which are tested |
 | `lock` guards are sound | Argued | No model yet |
 | `needs` on private functions shows effects that public clauses miss | Measured on Go code | 19% to 69% of planted effects, across ten programs, depending on how dynamic calls are resolved (`experiments/effhide`) |
 | A solver discharges most index, range and call obligations | Measured on Dafny | 654 programs with their hints removed: 92.5% of index checks, 97.6% of preconditions, 78.5% of postconditions (`experiments/dafny_rates.py`) |
@@ -360,7 +360,7 @@ fn depth(t: tree) -> i64 needs {}
 
 ### Names and calls
 
-- There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.run` take a varying number of arguments, and are built-in forms, not functions a program can define.
+- There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.run` take a varying number of arguments, and `isolate.outside` stands only among those of `isolate.run`. They are built-in forms, not functions a program can define.
 - `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the one whose first parameter takes that type is meant. If both do, the call is an error, so a dependency can never capture a local name.
 - Only a type's own module adds to its namespace.
 - Every non-unit result is used, or discarded with `_ = f()`. Where the value may say that something failed, which is a `bool`, an `option`, a `result` and whatever C gives back, or hold an item that `poll` took, the error offers no edit. It says how to look at the value, and names `_ =` last.
@@ -840,6 +840,36 @@ fn contained(c: move net.conn) needs { suspend, io.clock, alloc } {
 - **Memory.** Its heap begins with 1 KB instead of 64, since many that wait hold little. What the runtime keeps for it, such as a timer, is not counted. An answer is counted as soon as the work has it, and one that is larger than what is left is refused before it is there.
 - **Cost.** The example server before `http` answered 4% fewer requests a second with each session in one, on top of each answer, and a connection that has asked once and waits holds 8.8 KB instead of 6.9 (an i7-14700F, the middle of seven runs in turns). A program without such work has nothing of this in it.
 
+**What stays with the caller** is what several sessions share, or what a trap in one must not end: connections to a database, a cache, the connection of the session itself. The work gets a function that runs there, marked by `isolate.outside`.
+
+```lang
+type row = struct { id: i64, name: string }
+
+fn look_up(names: slice[string], id: i64) -> row fails missing needs { alloc } {
+    if id < 0 or id >= len(names) { fail missing }
+    row(id: id, name: copy names[id])
+}
+
+fn session(ask: fn(i64) -> row fails missing needs { suspend }) -> i64 needs { suspend } {
+    let r = await ask(3) catch _ { return 0 }
+    len(r.name)
+}
+
+fn served(names: slice[string]) -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), session, isolate.outside(fn(id: i64) { try look_up(names, id) })) catch _ { 0 }
+}
+```
+
+- **For the work** it is a function like any other, with `needs { suspend }` in its type, or more. So a `test` can run the same `session` without an isolate. Where that lets it make something, the type says `alloc` too.
+- **It runs on the side of the caller,** in the same task, while the work stands still. What it makes and opens is the caller's, what it needs stands in the caller's `needs`, and it may wait, start tasks and begin isolates of its own.
+- **The question** is only lent, so a parameter by `mut` or `move` is refused with `E0714`. The function reads it where it lies, and keeps a `copy` or nothing. **The answer,** and what the function fails with, are copied into the isolate and count for it. The types of all three obey "Never across".
+- **What it changes** is captured by `mut`, as in any closure, and the work says `mut fn`. The work cannot be lent the same thing, not even to read (`E0312`), and two sessions at once cannot both change it. What sessions share goes through a channel, an atomic or a task that owns it. A closure that takes something along by `move` runs once, and is refused.
+- **If it traps,** that is a trap of the caller: the work is thrown away with all that it has, and then the isolate around the caller ends, or the program. A part that may trap gets an `isolate.run` of its own in there, as in `examples/orders.wave`.
+- **Time.** That of the work stands still, and begins again if the function has waited. Whoever wants a limit for the question writes `await nursery n within …` in the function.
+- **Cancelled** in the middle of a question, the function ends first, with its `defer`s, which may still read the question. Then the work ends with its own.
+- **Only work that waits** can ask. Other work may be on another thread, and may begin twice. `isolate.outside` stands right among what the work takes, and nowhere else.
+- **Cost.** A question changes heaps twice and copies its answer once, and each session has room for the frame of the function. Work that never asks does nothing more. `experiments/outside` measures both, and no figures are recorded yet.
+
 ### Interrupts
 
 With no globals, a handler receives what it may touch. It may need only `par` and `ffi`: it can never allocate, wait or fail. It takes no `move` parameters, because it runs many times. The binding is a hold, so the atomic and the signal outlive the handler.
@@ -866,7 +896,7 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 
 - Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
-- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out. To survive a mistake in what reads the requests, put the whole session into one.
+- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out, or let a session ask for what it needs of the map by `isolate.outside`. To survive a mistake in what reads the requests, put the whole session into one.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
 - A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 0.2 ms, unless its work waits.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
@@ -1788,7 +1818,7 @@ const usage: str = r##"usage: raw FILE
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
-| `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
+| `isolate` | `run` and `outside`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
 | `clock` | `now`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
@@ -2482,7 +2512,7 @@ fn until_asked(l: mut net.listener) fails ends needs { suspend, io.net.listen, i
 - Several tasks that wait all get the same wish. Of a `TERM` and an `INT` that come before any of them runs, the first counts.
 - The handler notes which it was, writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
 - A key at the terminal reaches the children of the program as well. What they do about it is theirs.
-- **Refused** in a library for other languages, where the process is not ours, in an isolate (`E0715`), and in the items of an `await par for` (`E0712`), since only the first thread waits for signals. That goes for the functions they call too.
+- **Refused** in a library for other languages, where the process is not ours, in an isolate (`E0715`), and in the items of an `await par for` (`E0712`), since only the first thread waits for signals. That goes for the functions they call too. Work of an isolate may ask a function outside that waits for a signal.
 - **In a `test`** no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time, and only the block of a `test` calls it (`E0616`). If it comes while nobody waits and would end the program, the test traps there. Under `wave run --seed` it is the real one.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.

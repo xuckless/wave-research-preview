@@ -1,0 +1,13 @@
+// E0714 what the function fails with goes in as an answer does
+import isolate
+
+type no_page = struct { page: blob } derives eq
+
+fn asks(ask: fn(i64) -> i64 fails no_page needs { suspend }) -> i64 needs { suspend } { await ask(1) catch _ { 0 } }
+
+fn f(page: blob) -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), asks, isolate.outside(fn(n: i64) {
+        if n == 0 { fail no_page(page: copy page) }
+        n
+    })) catch _ { 0 }
+}

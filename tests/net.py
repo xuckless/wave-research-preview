@@ -199,8 +199,8 @@ ASKED = [
     # What `nohup` has a program ignore stays ignored.
     ("ends", [HUP], [("waits", [HUP, TERM])], 0, "waits stop"),
 ]
-# Programs of tests/tasks that have the network of a test.
-IN_MEMORY = ["loopback", "halves", "limits"]
+# Programs of tests/tasks that have the network of a test, or none.
+IN_MEMORY = ["loopback", "halves", "limits", "isolates_ask"]
 # Programs whose tests have children that are made up, and what stands in front of what the seeds may change.
 TESTED = {"processes": None, "cut": "the sides are "}
 
@@ -449,10 +449,15 @@ def at_random(command):
         assert (out.returncode, out.stdout, out.stderr) == (0, "over\n", ""), f"seed {seed}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
 
 
+def told(errors):
+    """What it said of traps, without where: the interpreter alone knows the calls."""
+    return [line.partition(": trap: ")[2] or line for line in errors.splitlines() if not line.startswith("    in `")]
+
+
 def in_memory(command, name):
     for seed in map(str, range(2 * SEEDS)):
         wanted, got = (subprocess.run(c, env={**os.environ, "WAVE_SEED": seed}, input="", capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "run", "--seed", seed, program(name)], command))
-        assert (got.returncode, got.stdout, got.stderr) == (0, wanted.stdout, ""), f"seed {seed}: code {got.returncode}, " + next((f"{b!r}, not {a!r}" for a, b in zip([*wanted.stdout.splitlines(), None], [*got.stdout.splitlines(), None]) if a != b), "") + got.stderr[:1500]
+        assert (got.returncode, got.stdout, told(got.stderr)) == (0, wanted.stdout, told(wanted.stderr)), f"seed {seed}: code {got.returncode}, " + next((f"{b!r}, not {a!r}" for a, b in zip([*wanted.stdout.splitlines(), None], [*got.stdout.splitlines(), None]) if a != b), "") + got.stderr[:1500]
 
 
 def rows(run, built, only=None):
@@ -539,6 +544,12 @@ MISTAKES = [
     ("a file to write to outlives the isolate that has it", "case AN_APPENDED: append_close(g->appended); return;", "case AN_APPENDED: return;", "address,undefined", ["contained"]),
     ("a file that was read is not known any more", "  if (at) at->file = *is;\n", "", "address,undefined", ["contained"]),
     ("a child outlives the isolate that has it", "case A_CHILD: wave_child_end(t, g->child); return;", "case A_CHILD: return;", "address,undefined", ["contained"]),
+    ("what is asked runs on the memory of the isolate", "  s->left = s->work.own.due - wave_moment(), s->waits = t->waits;\n  wave_side_swap(&s->work.before);\n", "  s->left = s->work.own.due - wave_moment(), s->waits = t->waits;\n", "address,undefined", ["isolates_ask in memory"]),
+    ("what the caller opens for the work is the work's", "  t->stay = s->outer;\n  if (s->outer) wave_opened", "  if (s->outer) wave_opened", "address,undefined", ["contained"]),
+    ("a trap outside forgets the work that asked", "  if (s->outer) wave_opened = &s->work.own; else t->side = NULL;", "  if (!s->outer) t->side = NULL;", "address,undefined", ["contained"]),
+    ("the time of the work goes on while it asks", "  int64_t left = t->waits == s->waits ? s->left : s->within;", "  int64_t left = s->left - 25000000;", "address,undefined", ["isolates_ask in memory"]),
+    ("an answer stays in the memory of the caller", "  wave_side_swap(&s->work.before);\n  wave_answer_ends(s);\n", "  wave_side_swap(&s->work.before);\n  s->answer = NULL;\n", "address,undefined", ["isolates_ask in memory"]),
+    ("an answer that is too large stays there", "  wave_isolate_out(&s->work);\n  wave_answer_ends(s);\n", "  wave_isolate_out(&s->work);\n", "address,undefined", ["isolates_ask in memory"]),
     ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
     ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback in memory"]),
