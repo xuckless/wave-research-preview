@@ -664,6 +664,7 @@ The body may read anything outside it and mutate only its own item. The item seq
 - **Failures.** When several items fail, the function fails with the error of the first of them in the list. All items before that one have run, so it is the same error every time. Some after it may have run too.
 - **Traps.** The first trap in time ends the program, and nothing of a second one is printed. Which it is, when several items trap or when one fails and one traps, may change from run to run.
 - **Order of results.** Nothing is added up behind the program's back. A sum of fractions over parts is written as a loop over the parts, and gives the same bits on any number of cores.
+- **The first that fits** is the first that fails: `par for i, x in v { if fits(x) { fail at(i) } }`. No item behind it begins once it is found, and it is the same one every time.
 - **Threads.** A `par for` starts one helper for each other core, at most 64 in all, and no more than it has items to give away. What counts are the cores that the program may run on when its first loop begins: on Linux those that `taskset` or a container leaves it, elsewhere those that are online. A limit on processor time, as a cgroup sets it, is not looked at yet. A helper without work sleeps. The loop allocates nothing: helpers and their stacks belong to the runtime, as those for files do. If the system gives no thread, the caller does the items.
 - **Stack.** An item counts its calls from where its loop stands, so "the stack is full" comes at the same depth on every thread.
 - **In a test** and under `run --seed`, items take turns on one thread. A seed may go on with another item at each atomic and at the end of each item; without one they run in order. The other tasks of the thread stand still until the loop ends, compiled as well. What the seed says of items changes nothing about which task goes next.
@@ -1325,7 +1326,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `set`, `bitset`, `sorted_map`, `encodings`, `json` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1861,7 +1862,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings` and `json` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings` and `json` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1890,7 +1891,8 @@ pub fn main() needs { alloc, io.term } {
 |---|---|---|
 | `heap` | The least comes out first, by the order of the type: `new`, `from_vec`, `push`, `pop`, `first`, `len` | `push` and `pop` grow with the logarithm of the length |
 | `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls: when all places are taken, all move into a room of twice the size. Only a `push` allocates |
-| `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `find_where` with a function, `find_least`, `find_greatest`, `sort_least` puts the least few in front, `reverse`, `keep` drops those that do not fit, `dedup` drops repeats that are side by side, `partition` puts those that fit in front | `find_place` grows with the logarithm of the length, the others with the length. `sort_least` grows with the length, and at worst also with the logarithm of how many are wanted |
+| `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `find_where` with a function, `find_least`, `find_greatest`, `sort_least` puts the least few in front, `reverse`, `keep` drops those that do not fit, `dedup` drops repeats that are side by side, `partition` puts those that fit in front. | `find_place` grows with the logarithm of the length, the others with the length. `sort_least` grows with the length, and at worst also with the logarithm of how many are wanted |
+| `parallel` | `each_piece(v, size, f)` hands pieces of `size` elements to `f` on several cores, and gives the results in the order of the pieces, so a sum of fractions is the same on any number of cores. It stands apart from `lists`, since a program with threads pays for them wherever it counts and allocates | It grows with the length, shared out among the cores |
 | `bits` | Of a `u64`: `ones`, `leading_zeros`, `trailing_zeros`, `rotate`, `reverse_bytes`; of a `u32`: `rotate_32` | One instruction where the chip has one |
 | `bytes` | In a `slice[u8]`: `find_byte`, `find_any` for the first of a few bytes, `find_last_byte`, `trimmed`; `pieces` between one byte and the next and `fields` between spaces give parts to loop over | Grows with what is looked at, for the first two sixteen bytes at a time |
 | `utf8` | `chars` goes through a `str` one character at a time, `count_chars`; of bytes that should be text, `valid_length` says how many are, and `repaired` puts `\u{fffd}` for what is not | Grows with the length |
