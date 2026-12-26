@@ -1283,7 +1283,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1800,7 +1800,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque` and `bytes` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists` and `bytes` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1828,7 +1828,22 @@ pub fn main() needs { alloc, io.term } {
 |---|---|---|
 | `heap` | The least comes out first, by the order of the type: `new`, `from_vec`, `push`, `pop`, `first`, `len` | `push` and `pop` grow with the logarithm of the length |
 | `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls: all move at once when an end is out of room, which leaves room for many. Only a `push` allocates |
+| `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `dedup` drops repeats that are side by side, `partition` puts those that fit in front | `find_place` grows with the logarithm of the length, the others with the length |
 | `bytes` | Searches through a `slice[u8]`, sixteen bytes at a time: `find_byte`, `find_any` for the first of a few bytes | Grows with what is looked at |
+
+**What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
+
+| Go | Here already | To be written |
+|---|---|---|
+| `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
+| `sort`, `slices` | `sort`, `sort_by`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
+| `math/bits` | Shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Ones, leading and trailing zeros, rotation. `simd` and the next maps count with them |
+| `bytes` | `same_bytes`, `find_bytes`, `find_byte`, `find_any` | `trim`, `split` and `fields` on bytes, the last place of something |
+| `unicode/utf8` | `string.from_bytes` checks, `string.from_code` makes a character | Going through the characters of a `str`, how many there are, and the same check on lanes |
+| `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }` | `cut` at a separator, trimming what is named, the last place of something, comparing without case |
+| `strconv` | `parse_i64`, `parse_f64`, text in `{ }` | Other bases and types of numbers, a chosen number of digits, quoting |
+| `maps` | `map` with `for`, `lookup`, `entry`, `remove` | Keys and values as a `vec`, a set, a map that is kept in order |
+| `container/ring` | `deque`: what comes out in front goes in behind | |
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 

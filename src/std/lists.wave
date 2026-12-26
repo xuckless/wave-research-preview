@@ -1,0 +1,100 @@
+// What is often done with a list in order, and with a list that is to be cut into those that fit and the rest.
+
+// Whether none is less than the one before it.
+pub fn is_sorted[t: order](v: slice[t]) -> bool needs {} {
+    for i in 1..len(v) { if v[i] < v[i - 1] { return false } }
+    true
+}
+
+// How many are less than `x` in a list in order. That is where the first `x` stands, or where one would go.
+pub fn find_place[t: order](v: slice[t], x: t) -> i64 needs {}
+    audit requires is_sorted(v)
+    audit ensures result == len(v) or v[result] >= x
+    audit ensures result == 0 or v[result - 1] < x
+    example find_place([10, 20, 20, 30], 20) == 1
+    example find_place([10, 20, 20, 30], 40) == 4
+{
+    var from = 0
+    var left = len(v)
+    while left > 0 {
+        // Both ways are worked out first: a jump that nobody can foresee costs more.
+        let half = left / 2
+        let middle = from + half
+        let below = v[middle] < x
+        let after = middle + 1
+        let rest = left - half - 1
+        from = if below { after } else { from }
+        left = if below { rest } else { half }
+    }
+    from
+}
+
+// One list in order out of two. Of equal ones, those of `a` come first.
+pub fn merge[t: order](a: move vec[t], b: move vec[t]) -> vec[t] needs { alloc }
+    audit requires is_sorted(a) and is_sorted(b)
+    audit ensures is_sorted(result)
+{
+    var left = move a
+    var right = move b
+    // From the end, since only there a `vec` gives without moving the rest.
+    var joined = vec.new[t]()
+    while len(left) > 0 and len(right) > 0 {
+        let next = if left[len(left) - 1] > right[len(right) - 1] { pop(mut left) } else { pop(mut right) }
+        push(mut joined, move next)
+    }
+    while len(right) > 0 { push(mut joined, pop(mut right)) }
+    while len(left) > 0 { push(mut joined, pop(mut left)) }
+    for i in 0..len(joined) / 2 { swap(mut joined, i, len(joined) - 1 - i) }
+    joined
+}
+
+// Drops each that is equal to the one before it. In a list in order, that leaves one of each.
+pub fn dedup[t: eq](v: mut vec[t]) needs {}
+    audit ensures all i in 1..len(v): v[i - 1] != v[i]
+{
+    if len(v) == 0 { return }
+    var kept = 1
+    for i in 1..len(v) {
+        if v[i] != v[kept - 1] {
+            swap(mut v, kept, i)
+            kept += 1
+        }
+    }
+    while len(v) > kept { _ = pop(mut v) }
+}
+
+// Puts those that fit in front of the others, and gives how many they are. They keep their order, the others do not.
+pub fn partition[t](v: mut slice[t], fits: fn(t) -> bool) -> i64 needs { fits }
+    audit ensures 0 <= result and result <= len(v)
+{
+    var front = 0
+    for i in 0..len(v) {
+        if fits(v[i]) {
+            swap(mut v, front, i)
+            front += 1
+        }
+    }
+    front
+}
+
+test "two lists become one without repeats, and part again" {
+    for n in 0..20 {
+        var a = vec.new[i64]()
+        var b = vec.new[i64]()
+        for i in 0..n { push(mut a, i * i % 13) }
+        for i in 0..20 - n { push(mut b, i * 5 % 17) }
+        sort(mut a)
+        sort(mut b)
+        var joined = copy a
+        append(mut joined, b)
+        sort(mut joined)
+        var merged = merge(move a, move b)
+        assert merged == joined
+        dedup(mut merged)
+        for x in joined { assert merged[find_place(merged, x)] == x }
+        for i in 1..len(merged) { assert merged[i - 1] < merged[i] }
+        let odd = partition(mut merged, fn(x: i64) { x % 2 == 1 })
+        for i in 0..len(merged) { assert (merged[i] % 2 == 1) == (i < odd) }
+        for i in 1..odd { assert merged[i - 1] < merged[i] }
+    }
+}
