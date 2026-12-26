@@ -2360,10 +2360,11 @@ Each of these was accepted. Those with an error code are refused now; the others
 | 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `for await`, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
 | 0.4 | Programs of several files, `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
-| 0.6 | The library in the order serial, parallel, formats, network; `wave ci`; the action for GitHub, once there are ready-made downloads of `wave` |
+| 0.6 | The library in the order serial, parallel, formats, network, which means HTTP/1.1, and TLS as a package around AWS-LC; `wave ci`; the action for GitHub, once there are ready-made downloads of `wave` |
 | 0.7 | What is decided under Open about `derives`, and the forms that the counts ask for; the last changes of words and punctuation |
 | 0.8 | The tree-sitter grammar with its queries for highlighting, `wave lsp` |
 | 0.9 | `--prove` |
+| Once the language is ready | HTTP/2 with HPACK, QUIC with HTTP/3, and gRPC, in this language and together. Their cryptography stays that of the TLS package |
 
 ### From the library to the compiler
 
