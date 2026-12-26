@@ -1823,7 +1823,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists` and `bytes` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `bytes`, `bits` and `whole` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1854,6 +1854,8 @@ pub fn main() needs { alloc, io.term } {
 | `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls: all move at once when an end is out of room, which leaves room for many. Only a `push` allocates |
 | `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `dedup` drops repeats that are side by side, `partition` puts those that fit in front | `find_place` grows with the logarithm of the length, the others with the length |
 | `bytes` | Searches through a `slice[u8]`, sixteen bytes at a time: `find_byte`, `find_any` for the first of a few bytes | Grows with what is looked at |
+| `bits` | Of a `u64`: `ones`, `leading_zeros`, `trailing_zeros` | One or a few instructions |
+| `whole` | `gcd`, `checked_power`, and `root` for the whole part of a square root, which `math.sqrt` alone gets wrong for large numbers | Grows with the number of digits; `root` is one square root and two divisions |
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -1861,7 +1863,7 @@ pub fn main() needs { alloc, io.term } {
 |---|---|---|
 | `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
 | `sort`, `slices` | `sort`, `sort_by`, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
-| `math/bits` | Shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Ones, leading and trailing zeros, rotation. `simd` and the next maps count with them |
+| `math/bits` | `bits`, `whole`, shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | A rotation by a fixed number is `x << 7 \| x >> 25`, one instruction. The product of two `u64` in 128 bits is to come with what needs it |
 | `bytes` | `same_bytes`, `find_bytes`, `find_byte`, `find_any` | `trim`, `split` and `fields` on bytes, the last place of something |
 | `unicode/utf8` | `string.from_bytes` checks, `string.from_code` makes a character | Going through the characters of a `str`, how many there are, and the same check on lanes |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }` | `cut` at a separator, trimming what is named, the last place of something, comparing without case |
