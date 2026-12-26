@@ -1893,7 +1893,15 @@ impl Cx<'_> {
         if let (FnKind::Handler, Some(state)) = (sig.kind, params.first_mut()) {
             *state = (Mode::Read, Ty::of("hook.id", state.1.clone()));
         }
-        let ty = FnTy { pointer: true, mode: Mode::Read, params, ret: sig.ret.clone(), fails: sig.fails.clone(), needs: Some(sig.needs.clone()) };
+        // Its parameters have no names there, and one here may have the same.
+        let limit = |n: &str| sig.params.iter().find(|p| p.0 == passed(n)).and_then(|p| if let Ty::Fn(f) = &p.2 { f.needs.clone() } else { None });
+        let mut needs: Vec<String> = vec![];
+        for n in sig.needs.iter().flat_map(|n| limit(n).unwrap_or(vec![n.clone()])) {
+            if !needs.contains(&n) {
+                needs.push(n);
+            }
+        }
+        let ty = FnTy { pointer: true, mode: Mode::Read, params, ret: sig.ret.clone(), fails: sig.fails.clone(), needs: Some(widest(needs)) };
         Some(Ex { at, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::FnName(whole(module, n)) })
     }
 

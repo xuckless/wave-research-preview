@@ -35,12 +35,19 @@ fn broken(n: i64) -> i64 needs {} { 10 / n }
 fn pure(v: slice[i64]) -> i64 needs {} { at_once(v, twice) }
 fn no_clock(n: i64) -> i64 needs { suspend, alloc } { await told(n, twice) }
 
-pub fn main() needs { suspend, par, io.clock, io.term, alloc } {
+// As a value it needs what its type allows `how`, since no name is there that would stand for it.
+fn as_value(n: i64) -> i64 needs { suspend, io, alloc } {
+    let go: fnptr(i64, fnptr(i64) -> i64 needs { suspend, io, alloc }) -> i64 needs { suspend, io, alloc } = told
+    await box go(n, later)
+}
+
+pub fn main() needs { suspend, par, io, alloc } {
     assert pure([1, 2, 3]) == 12
     assert await no_clock(5) == 20
     assert await contained(5, twice) == 20
     assert await contained(5, later) == 12
     assert await contained(0, broken) == -1
+    assert await as_value(5) == 12
     var each = [1, 2, 3]
     await on_all(mut each, later)
     assert "{each}" == "[2, 3, 4]"
