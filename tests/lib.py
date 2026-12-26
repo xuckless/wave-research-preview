@@ -42,8 +42,8 @@ REQUIRES = "71:14: trap: this `requires` of `half` is false: the sides are 1 and
 RECORD = "this `requires` of `half` is false: the sides are 1 and 0|71|14\n"
 
 
-def by_c(line, name, why):
-    return f"{line}:15: trap: `{name}` was called by C with {why}\n"
+def from_outside(line, name, why):
+    return f"{line}:15: trap: `{name}` was called from outside with {why}\n"
 
 
 # What a case prints, and what it says when it traps. The others print nothing and end well.
@@ -53,13 +53,13 @@ SAYS = {
     "kit trap_overflow": ("", "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
     "kit trap_requires": ("", REQUIRES), "kit trap_line_held": ("", REQUIRES), "kit hook_gone": ("", REQUIRES),
     "kit hook": (RECORD, REQUIRES), "kit trap_together": (RECORD, REQUIRES), "kit hook_traps": ("hook\n", REQUIRES),
-    "kit trap_null_list": ("", by_c(23, "mean", "a null pointer for `v`")), "kit trap_negative": ("", by_c(23, "mean", "a negative length for `v`")),
-    "kit trap_no_out": ("", by_c(23, "mean", "a null pointer for its result")), "kit trap_null_struct": ("", by_c(47, "shift", "a null pointer for `by`")),
-    "kit trap_null_object": ("", by_c(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", by_c(102, "counter_end", "a null pointer for `c`")),
+    "kit trap_null_list": ("", from_outside(23, "mean", "a null pointer for `v`")), "kit trap_negative": ("", from_outside(23, "mean", "a negative length for `v`")),
+    "kit trap_no_out": ("", from_outside(23, "mean", "a null pointer for its result")), "kit trap_null_struct": ("", from_outside(47, "shift", "a null pointer for `by`")),
+    "kit trap_null_object": ("", from_outside(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", from_outside(102, "counter_end", "a null pointer for `c`")),
     "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "busy trap_deep_item": ("", f"23:4: trap: {FULL}`deeper`\n"), "busy said_before_trap": ("part 1 ", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "parts trap_elsewhere": ("shapes.wave:28:14: this `requires` of `half` is false: the sides are 1 and 0\n", "28:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"),
-    "parts trap_here": ("parts.wave:11:15: `area` was called by C with a null pointer for `s`\n", by_c(11, "area", "a null pointer for `s`")),
+    "parts trap_here": ("parts.wave:11:15: `area` was called from outside with a null pointer for `s`\n", from_outside(11, "area", "a null pointer for `s`")),
     "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
 }
 # What the header says of a function, above it.

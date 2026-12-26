@@ -79,7 +79,7 @@ impl<'a> Emit<'a> {
 
     /// A check of what C gave to `f`.
     fn insist(&self, f: &Func, wrong: &str, why: &str) -> String {
-        format!("if (UNLIKELY({wrong})) wave_trap({}, \"%s\", {});\n", self.at(f.at), quoted(&format!("`{}` was called by C with {why}", f.name)))
+        format!("if (UNLIKELY({wrong})) wave_trap({}, \"%s\", {});\n", self.at(f.at), quoted(&format!("`{}` was called from outside with {why}", f.name)))
     }
 
     /// How C gives the parameters of `f` from place `first` on.
