@@ -1768,8 +1768,8 @@ impl<'a> Emit<'a> {
     }
 
     /// Where work of an isolate can go on for ever, it looks whether that is late.
-    fn look(&mut self, at: Span) -> String {
-        if self.writer.looks { format!("WAVE_LOOK({});\n", self.at(at)) } else { String::new() }
+    fn look(&mut self, how: &str, at: Span) -> String {
+        if self.writer.looks { format!("{how}({});\n", self.at(at)) } else { String::new() }
     }
 
     /// Writes a loop with its mark.
@@ -1780,7 +1780,7 @@ impl<'a> Emit<'a> {
     /// A loop body, after which every variable of the outside is as it was.
     fn round(&mut self, body: &'a Block, jumps: Jumps) {
         let before = self.state.clone();
-        let look = self.look(body.at);
+        let look = self.look("WAVE_LOOK", body.at);
         self.line(look);
         self.bodies.last_mut().unwrap().loops.push((self.scopes.len(), jumps));
         self.inside(body, &unit(), How::Own, "");

@@ -226,7 +226,7 @@ impl<'a> Emit<'a> {
             Numbers::All { .. } => format!("(uint64_t){stop_all} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {stop_all}"),
             Numbers::While { .. } => format!("((uint64_t){last} - (uint64_t){i}) / (uint64_t)by >= {BLOCK} ? {i} + {BLOCK} * by : {stop_all}"),
         };
-        let look = self.look(turn.at);
+        let look = self.look("WAVE_LOOK", turn.at);
         if undo.is_some() {
             out += &format!("if ((uint64_t){stop_all} - (uint64_t){i} < {FEW}) sure = false;\n");
         }
