@@ -1464,7 +1464,7 @@ impl Cx<'_> {
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
                     self.own(&mut value, false);
                 }
-                let error = self.error_of(&value);
+                let error = self.error_of(&value, Some((Fixer::Semantic, Edit::Replace(Span { start: inner.at.end, ..at }, String::new()))));
                 self.scopes.push(Vec::new());
                 let local = self.declare(name, error, Origin::Owned { mutable: false });
                 // A nursery that ends only by failing gives nothing, and what comes after `catch` still runs.
@@ -1892,11 +1892,11 @@ impl Cx<'_> {
                 };
                 if op == UnOp::Catch {
                     self.own(&mut call, false);
-                    let error = self.error_of(&call);
+                    let error = self.error_of(&call, None);
                     let ty = if call.ty == Ty::Never { unit() } else { call.ty.clone() };
                     return ex(Ty::Named("result".into(), vec![ty, error]), ExKind::CatchResult(Box::new(call)));
                 }
-                self.error_of(&call);
+                self.error_of(&call, Some((Fixer::Mechanical, Edit::up_to(at, inner.at, ""))));
                 if let ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } = &call.kind {
                     fails.clone().iter().for_each(|f| self.may_fail(f, at));
                 }
@@ -1963,7 +1963,7 @@ impl Cx<'_> {
     }
 
     /// The type a failing call fails with. Reports a call that cannot fail.
-    fn error_of(&mut self, call: &Ex) -> Ty {
+    fn error_of(&mut self, call: &Ex, without: Option<(Fixer, Edit)>) -> Ty {
         match &call.kind {
             ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty() => {
                 // Two type parameters may stand for one error.
@@ -1986,7 +1986,11 @@ impl Cx<'_> {
                 self.diags.last_mut().unwrap().hint("a task that fails ends its nursery, so mark that: `try await nursery n { … }`");
                 bad
             }
-            _ => self.bad("E0120", call.at, "this cannot fail, so it takes no `try` or `catch`".into()).ty,
+            _ => {
+                let d = self.say("E0120", call.at, "this cannot fail, so it takes no `try` or `catch`".into());
+                without.into_iter().for_each(|(class, edit)| drop(d.fix(class, "leave it out", vec![edit])));
+                Ty::Never
+            }
         }
     }
 
@@ -2722,7 +2726,7 @@ impl Cx<'_> {
                 }
                 (Mode::Read, false) if matches!(e.kind, ExKind::Move(_)) => {
                     let ExKind::Move(inner) = &e.kind else { unreachable!() };
-                    self.say("E0211", e.at, format!("`{name}` only reads this argument, so it takes no `move`")).fix(Fixer::Semantic, "leave the `move` out", vec![Edit::up_to(e.at, inner.at, "")]);
+                    self.say("E0211", e.at, format!("`{name}` only reads this argument, so it takes no `move`")).fix(Fixer::Mechanical, "leave the `move` out", vec![Edit::up_to(e.at, inner.at, "")]);
                 }
                 (Mode::Read, false) => {}
             }

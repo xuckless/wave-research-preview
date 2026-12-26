@@ -1,0 +1,7 @@
+// E0120 nothing can go wrong here, so there is nothing to handle
+import clock
+
+fn f() -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(1)) catch _ { }
+    abs(-3) catch e { return 0 }
+}
