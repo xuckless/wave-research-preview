@@ -33,6 +33,7 @@ unsafe extern "C" {
 const SIGKILL: c_int = 9;
 /// What asks a program to end: that its terminal is gone, a key, and whoever stops a job.
 const ENDS: [c_int; 3] = [1, 2, 15];
+const IGNORED: usize = 1;
 const P_PID: c_int = 1;
 /// Whether it has ended (4), without waiting for it (1) and without giving its number back.
 const HAS_ENDED: c_int = 4 | 1 | if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
@@ -160,7 +161,12 @@ pub fn ci() -> ExitCode {
         println!("::stop-commands::{word}");
     }
     // SAFETY: `ended_by` does only what a handler may.
-    ENDS.iter().for_each(|which| unsafe { signal(*which, ended_by as extern "C" fn(c_int) as usize); });
+    ENDS.iter().for_each(|which| unsafe {
+        // Who calls it with `nohup` wants it to go on.
+        if signal(*which, ended_by as extern "C" fn(c_int) as usize) == IGNORED {
+            signal(*which, IGNORED);
+        }
+    });
     let mut work = Work { folder, scratch, project: None, programs: None, failed: HashSet::new() };
     let (mut lines, mut found, mut fine) = (Vec::new(), Vec::new(), true);
     for (name, needs, run) in STEPS {
