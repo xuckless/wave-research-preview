@@ -1014,8 +1014,9 @@ const EACH_ITS_OWN: &[&str] = &["most", "piece", "room", "here", "there"];
 #[test]
 fn pieces_share_what_can_change() {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shared-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
     for program in ["tests/tasks/par_across", "tests/tasks/deadlocks", "tests/run/memory", "examples/http", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
-        let out = cache.with_extension("out");
+        let out = cache.join("out");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave(program)).arg("--pieces").arg("-o").arg(out));
         assert!(ok, "{program}: {text}");
     }
