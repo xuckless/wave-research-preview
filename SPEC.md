@@ -1839,7 +1839,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `bits`, `bytes`, `utf8`, `text` and `numbers` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `bits`, `bytes`, `utf8`, `text`, `numbers` and `whole` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1874,6 +1874,7 @@ pub fn main() needs { alloc, io.term } {
 | `utf8` | `chars` goes through a `str` one character at a time, `count_chars`; of bytes that should be text, `valid_length` says how many are, and `repaired` puts `\u{fffd}` for what is not | Grows with the length |
 | `text` | `before` and `after` a mark, `before_last`, `after_last`, `find_last`, `count_of`, `without_start`, `without_end`, `trim_start` and `trim_end` for a set of characters, `same_letters` compares without the size of `a` to `z`, `pad_start`, `pad_end`, `quoted` as in a program and `unquoted` | Grows with the length. `find_last` grows with the length of both texts multiplied, at worst |
 | `numbers` | `parse_in` and `in_base` for bases from 2 to 36, `fixed` for so many digits behind the point | `fixed` is exact, so it grows with the size of the exponent |
+| `whole` | `gcd`, `checked_power`, and `root` for the whole part of a square root, which `math.sqrt` alone gets wrong for large numbers | Grows with the number of digits; `root` is one square root and two divisions |
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -1881,7 +1882,7 @@ pub fn main() needs { alloc, io.term } {
 |---|---|---|
 | `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
 | `sort`, `slices` | `sort` and `sort_by`, which keep the order of equals, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | Whether any fits is `is_some(find_where(…))`, and a search in part of a list is one in `v[from..to]` |
-| `math/bits` | `bits`, shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Turning the bits of a number round, and not its bytes, is left out until somebody needs it. The product of two `u64` in 128 bits is to come with what needs it |
+| `math/bits` | `bits`, `whole`, shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Turning the bits of a number round, and not its bytes, is left out until somebody needs it. The product of two `u64` in 128 bits is to come with what needs it |
 | `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |

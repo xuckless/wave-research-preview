@@ -1,0 +1,63 @@
+// What is done with whole numbers beyond `+` and `/`.
+//
+// Often one line is enough: `unwrap_or(checked_add(a, b), 9223372036854775807)` stays at the largest number, and
+// `a / gcd(a, b) * b` is the least that both divide.
+import math
+
+// The largest that divides both. It is 0 only for 0 and 0.
+pub fn gcd(a: i64, b: i64) -> i64 needs {}
+    requires a > -9223372036854775808 and b > -9223372036854775808
+    audit ensures result == 0 or (a % result == 0 and b % result == 0)
+    example gcd(12, -18) == 6
+    example gcd(0, 5) == 5
+{
+    var x = abs(a)
+    var y = abs(b)
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+// `base` times itself, so often, or nothing when that does not fit.
+pub fn checked_power(base: i64, times: i64) -> option[i64] needs {}
+    requires times >= 0
+    example checked_power(3, 4) == some(81)
+    example checked_power(-2, 63) == some(-9223372036854775808)
+    example checked_power(-2, 64) == none
+    example checked_power(0, 0) == some(1)
+{
+    var power = 1
+    var square = base
+    var left = times
+    while true {
+        if left & 1 == 1 { power = match checked_mul(power, square) { some(n) => n, none => return none } }
+        left = left >> 1
+        // Only now is it known that the next square is needed.
+        if left == 0 { return some(power) }
+        square = match checked_mul(square, square) { some(n) => n, none => return none }
+    }
+}
+
+// The largest whole number whose square is not above `n`. `math.sqrt` rounds, and is wrong for some large `n`.
+pub fn root(n: i64) -> i64 needs {}
+    requires n >= 0
+    audit ensures result * result <= n and n < (result + 1) * (result + 1)
+    example root(24) == 4
+    example root(9223372036854775807) == 3037000499
+{
+    var r = i64(math.floor(math.sqrt(f64(n))))
+    while r > 0 and r > n / r { r -= 1 }
+    while r + 1 <= n / (r + 1) { r += 1 }
+    r
+}
+
+test "roots and powers belong together" {
+    for r in [0, 1, 2, 94906265, 94906266, 94906267, 3037000498, 3037000499] {
+        let square = unwrap_or(checked_power(r, 2), -1)
+        assert root(square) == r
+        if r > 0 { assert root(square - 1) == r - 1 }
+    }
+}
