@@ -1,0 +1,56 @@
+// A task whose message is always there gives the others their turns, and timers and sockets are looked at meanwhile.
+import atomic
+import channel
+import clock
+import net
+import term
+
+// Never waits, until the others have ended. Says whether they did within two seconds.
+fn busy(left: atomic[i64]) -> bool needs { suspend, alloc, par, io.clock } {
+    let channel(tx, rx) = channel.new[i64](1)
+    let last = clock.now() + 2_000_000_000
+    while load(left) > 0 {
+        if clock.now() > last { return false }
+        _ = offer(tx, 1)
+        _ = await recv(rx)
+    }
+    true
+}
+
+// A byte goes there and back a hundred times.
+fn throws(conn: mut net.conn, first: bool) fails net_err needs { suspend, alloc } {
+    if first { try await net.write(mut conn, bytes("x")) }
+    for _ in 0..100 {
+        _ = try await net.read(mut conn, 1)
+        try await net.write(mut conn, bytes("x"))
+    }
+}
+
+fn go() fails net_err needs { suspend, alloc, par, io } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    var here = try await net.connect("127.0.0.1:{net.port(l)}")
+    defer await net.close(move here)
+    var there = try await net.accept(mut l)
+    defer await net.close(move there)
+    let left = atomic.new(3)
+    try await nursery n {
+        spawn(n, fn() { term.print("the others ended: {await busy(left)}") })
+        spawn(n, fn() {
+            await clock.sleep(ms(5))
+            _ = add(left, -1)
+        })
+        spawn(n, fn[mut here] {
+            try await throws(mut here, true)
+            _ = add(left, -1)
+        })
+        try await throws(mut there, false)
+        _ = add(left, -1)
+    }
+}
+
+pub fn main() needs { suspend, alloc, par, io } {
+    await go() catch e { term.print("{e}") }
+    term.print("over")
+    _ = term.read_line()
+}

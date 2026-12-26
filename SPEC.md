@@ -2148,7 +2148,7 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | C through Clang, seeded maps, `store` as the default container for graphs, one memory order for atomics | Decided, unless the evaluation says otherwise |
 | Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the JSON tool of 0.2 is finished |
 | Standard library names and signatures | Draft |
-| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. The count of 64 turns and the five seconds are neither proved nor tried |
+| Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. That 64 turns and five seconds are kept is tried by `tests/c/tasks.py` and `tests/net.py`, and not proved. Whether other numbers would be better is open |
 | Isolates, locks and interrupts | Designed and reviewed, with no proof. Each waits for its version |
 | `hook` | Built. Its protocol is proved, and one window of AppKit runs through it. Not yet reviewed, or tried in a whole framework |
 | The questions under Open | Undecided |
