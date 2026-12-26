@@ -1,0 +1,3 @@
+all answered: true
+the others trapped: true
+trapped
