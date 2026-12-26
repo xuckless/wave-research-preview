@@ -2,7 +2,7 @@
 //! outside of it has the driver. It stays apart from the program's own C, since both use short names.
 
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 /// What a program sees of it.
 pub const HEADER: &str = include_str!("../vendor/libratev/ratev.h");
@@ -38,6 +38,13 @@ pub fn compile(dir: &str, flags: &[&str]) -> std::io::Result<Option<Vec<String>>
     };
     let refused = refused(PARTS.iter().map(one).collect())?;
     Ok(refused.is_none().then(|| PARTS.iter().map(|p| format!("{dir}/{p}.o")).collect()))
+}
+
+/// Waits for a tool, tells what it said as it said it, and gives that if it failed.
+pub fn failed(tool: Child) -> std::io::Result<Option<String>> {
+    let done = tool.wait_with_output()?;
+    std::io::stderr().write_all(&done.stderr)?;
+    Ok((!done.status.success()).then(|| String::from_utf8_lossy(&done.stderr).into_owned()))
 }
 
 /// Runs each `clang`, as many at the same time as there are cores. Gives the first in the list that ends badly, whichever

@@ -94,7 +94,7 @@ pub enum Wrong {
 }
 
 /// The name that something has in C, which knows no modules. One that is a word of Wave has a `_` behind it here.
-fn in_c(name: &str) -> &str {
+pub fn in_c(name: &str) -> &str {
     let name = apart(name).1;
     name.strip_suffix('_').filter(|n| KEYWORDS.contains(n) || crate::types::is_builtin(n)).unwrap_or(name)
 }

@@ -1,0 +1,5 @@
+# E0814 the headers promise more than the sources have
+[c]
+library = "missed"
+headers = ["missed.h"]
+sources = ["missed.c"]

@@ -3,9 +3,10 @@
 //! All of it becomes one object first, in which only the exports are still seen, so that two libraries written in Wave can
 //! be in one process, each with a runtime of its own.
 
+use crate::driver;
 use std::io::{Error, Result};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Code for any place, which shows nothing that does not ask for it. A variable that is `common` is seen in spite of it.
 pub const HIDDEN: &[&str] = &["-fPIC", "-fvisibility=hidden", "-fno-common"];
@@ -32,13 +33,13 @@ pub fn name(out: &str) -> Option<&str> {
     word.then_some(name)
 }
 
-/// Runs the first of `tools` that this system has. Clang has said by itself what it did not like.
-fn first_of(tools: &[&str], args: &[&str]) -> Result<bool> {
+/// Runs the first of `tools` that this system has. Gives what it said if it failed.
+fn first_of(tools: &[&str], args: &[&str]) -> Result<Option<String>> {
     for tool in tools {
         // Without the time of day in it, an archive is the same every time.
-        match Command::new(tool).args(args).env("ZERO_AR_DATE", "1").status() {
+        match Command::new(tool).args(args).env("ZERO_AR_DATE", "1").stderr(Stdio::piped()).spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            done => return Ok(done?.success()),
+            started => return driver::failed(started?),
         }
     }
     Err(Error::other(format!("there is no {} on this system, which a library needs", tools.join(" and no "))))
@@ -55,29 +56,32 @@ pub struct Parts<'a> {
 }
 
 /// Writes `libNAME.a` and the shared library beside each other, through the folder `dir`. `flags` are those for all code.
-pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sanitized: bool) -> Result<bool> {
+/// Gives what a tool said if one failed.
+pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sanitized: bool) -> Result<Option<String>> {
     let (whole, list) = (format!("{dir}/{name}.o"), format!("{dir}/seen"));
     let mac = cfg!(target_os = "macos");
     std::fs::write(&list, parts.seen.iter().map(|n| format!("{}{n}\n", if mac { "_" } else { "" })).collect::<String>())?;
     let only = format!("-Wl,-exported_symbols_list,{list}");
     let all: Vec<&str> = parts.objects.iter().map(String::as_str).chain(mac.then_some(only.as_str())).collect();
     // Without the flags, or Clang would put the sanitizers themselves inside.
-    if !first_of(&["clang"], &[&["-r", "-nostdlib", "-o", &whole], &all[..]].concat())? {
-        return Ok(false);
+    if let Some(said) = first_of(&["clang"], &[&["-r", "-nostdlib", "-o", &whole], &all[..]].concat())? {
+        return Ok(Some(said));
     }
-    if !LOCALIZERS.is_empty() && !first_of(LOCALIZERS, &[&format!("--keep-global-symbols={list}"), &whole])? {
-        return Ok(false);
+    if !LOCALIZERS.is_empty() && let Some(said) = first_of(LOCALIZERS, &[&format!("--keep-global-symbols={list}"), &whole])? {
+        return Ok(Some(said));
     }
     let (archive, file) = (format!("lib{name}.a"), format!("lib{name}.{SHARED}"));
     let (made, shared) = (format!("{dir}/{archive}"), format!("{dir}/{file}"));
     let link = linking(&file, sanitized);
     let link: Vec<&str> = link.iter().map(String::as_str).collect();
-    if !first_of(ARCHIVERS, &["rcs", &made, &whole])? || !first_of(&["clang"], &[flags, &["-o", &shared, &whole], parts.system, &link].concat())? {
-        return Ok(false);
+    for (tools, args) in [(ARCHIVERS, vec!["rcs", &made, &whole]), (&["clang"], [flags, &["-o", &shared, &whole], parts.system, &link].concat())] {
+        if let Some(said) = first_of(tools, &args)? {
+            return Ok(Some(said));
+        }
     }
     // Whoever has the old ones open keeps them.
     let beside = Path::new(out).with_file_name("");
     std::fs::rename(made, beside.join(archive))?;
     std::fs::rename(shared, beside.join(file))?;
-    Ok(true)
+    Ok(None)
 }

@@ -70,7 +70,7 @@ NOTES = {
 }
 # What `wave build` does not make, and why.
 REFUSED = [
-    (["build", "--lib", "tests/lib/refused/absent/absent.wave"], "absent.wave was not built. Where Clang names a C function above that it did not find"),
+    (["build", "--lib", "tests/lib/refused/absent/absent.wave"], "absent.wave:2:15: E0814 nothing that the program is linked with has the C function `half`"),
     (["build", "--lib", "tests/lib/kit.wave", "-o", "Kit-1"], "`Kit-1` is no name for a library"),
     (["build", "--lib", "tests/lib/kit.wave", "-o", "somewhere/1kit"], "`somewhere/1kit` is no name for a library"),
     (["build", "--lib", "tests/run/names.wave"], "it has no `pub extern fn`, so there is nothing to call"),

@@ -255,6 +255,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "Nothing can be said of a C function or struct that no header in reach has. A struct may be the program's own, if C has nothing but a `void *` wherever it goes. Where a library is not that of C or POSIX, `wave.toml` lists its headers.";
     "E0813", "reject/extern_twice" "extern_twice" "clock_c", "explain/E0813" "E0813" "letters",
         "Files that declare the same function of C declare it word for word alike, and the same type of C is `linear` in all of them or in none. A header is no judge of that: which function ends something, what a call waits for and which lengths it needs, only the declaration says.";
+    "E0814", "c/missed" toml "missed", "explain/E0814",
+        "A header only says that a function is there. What a program is linked with has to have it: the C library, a file among the `sources` of `wave.toml`, or the `library` of the system that it names. The same holds for what those sources use.";
     "E0901", "reject/module_circle" "module_circle" "land" "geo/units", "explain/E0901" "E0901" "land" "units",
         "Files do not import each other in a circle. What both need goes into a third.";
     "E0902", "reject/module_same_last_part" "module_same_last_part" "geo/units" "sea/units", "explain/E0902" "E0902" "geo/land" "geo/sea",
