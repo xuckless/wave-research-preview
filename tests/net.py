@@ -32,6 +32,9 @@ COLD_FILES = [
     ("a file is not in memory", "  struct open_how how = {", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = WOULD_WAIT, -1;\n  struct open_how how = {"),
     ("a few bytes are", "  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, -1L, -1L, 8);", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = EAGAIN, -1;\n  return syscall(SYS_preadv2, fd, &(struct iovec){to, WAVE_LEAST(most, 777)}, 1, -1L, -1L, 8);"),
 ]
+# What a program is built with that may not ask again and again whether anything has happened. It looks about 14 times in
+# all, and one that does not wait 40,000 times: how much of the processor either gets changes nothing about that.
+LOOKS = {"quiet": ("a program looks again and again", "  int got = ratev_driver_poll(", "  static int looks;\n  if (++looks > 200) wave_trap(0, \"it looks again and again\");\n  int got = ratev_driver_poll(")}
 CHECKS = {**SANITIZERS, COLD: SANITIZERS["address,undefined"]}
 
 # ---- peers: what each connection does, and what the server then says of it
@@ -164,7 +167,8 @@ CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 STARTS = {"children", "quiet", "crowd"}
 IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
 # The most seconds of the processor that it may need. Its children say nothing for two seconds each, and whoever asks
-# again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do.
+# again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do. Where a
+# program is not built here, this is all that can be seen. `LOOKS` sees more.
 MOST_WORK = {"quiet": 1.5}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
@@ -393,7 +397,7 @@ def compiled(folder, how, lowering, mistake=None, names=("serve", *NAMED, "rando
         c = os.path.join(folder, name + ".c")
         subprocess.run([WAVE, "build", program(name), *lowering, *(["--tests"] if name in TESTED else []), "-o", c], check=True, timeout=60)
         text = open(c).read()
-        for what, old, new in changes:
+        for what, old, new in [*changes, *([LOOKS[name]] if name in LOOKS else [])]:
             assert text.count(old) == 1, f"{what}: {text.count(old)} places are like that"
             text = text.replace(old, new)
         clang([*FLAGS, CHECKS[how], "-x", "c", "-", "-x", "none", *([stand_in] if name == "random" else driver), "-lm", "-o", os.path.join(folder, name)], text)
