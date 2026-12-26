@@ -1,20 +1,16 @@
 // Reads JSON from a file and answers a query about it, in the style of `jq`.
 import fs
+import json
 import math
 import term
 
-// A number keeps the digits it was written with, and a text its escapes, so both print back as they came.
-type json = enum { null, truth(bool), number(string), text(string), list(vec[json]), object(vec[member]) }
-type member = struct { name: string, value: json }
-
-// The line, the column and what is wrong there.
-type syntax_err = enum { misread(i64, i64, string) } derives eq, show
+type syntax_err = enum { unclear(i64, string) } derives eq, show
 type query_err = enum { refused(string) } derives eq, show
 
-// ---- Reading JSON
+// ---- Going through a query
 
-// How deep a value may nest, and how many steps a query may have. Each takes several calls, and 10,000 fill the stack.
-const deepest: i64 = 1000
+// How many steps a query may have. Each takes several calls, and 10,000 fill the stack.
+const most_steps: i64 = 1000
 
 type reader = struct { src: string, at: i64, steps: i64 }
     invariant steps >= 0 and at >= 0 and at <= len(src)
@@ -22,19 +18,12 @@ type reader = struct { src: string, at: i64, steps: i64 }
 
 fn reader_of(src: move string) -> reader needs {} { reader(src: move src, at: 0, steps: 0) }
 
+// The column and what is wrong there.
 fn wrong(r: reader, why: str) -> syntax_err needs { alloc } {
-    var line = 1
     var col = 1
-    for c in bytes(r.src)[0..r.at] {
-        if c == '\n' {
-            line += 1
-            col = 1
-        } else if not is_inside_character(c) {
-            col += 1
-        }
-    }
+    for c in bytes(r.src)[0..r.at] { if not is_inside_character(c) { col += 1 } }
     let end = if r.at == len(r.src) { ", and the text ends here" } else { "" }
-    misread(line, col, "{why}{end}")
+    unclear(col, "{why}{end}")
 }
 
 fn is_inside_character(c: u8) -> bool needs {} { c & 0xc0 == 0x80 }
@@ -87,12 +76,6 @@ fn read_name(r: mut reader) -> str from r needs {} {
     r.src[start..r.at]
 }
 
-fn take_word(r: mut reader, word: str) -> bool needs {} {
-    if not has_word(r.src, r.at, word) { return false }
-    r.at += len(word)
-    true
-}
-
 // Whether `word` stands at `at`, and is not the start of a longer name.
 fn has_word(s: str, at: i64, word: str) -> bool needs {}
     requires at >= 0 and at <= len(s) and len(word) > 0
@@ -105,253 +88,36 @@ fn has_word(s: str, at: i64, word: str) -> bool needs {}
     not is_name(word[0]) or end == len(s) or not is_name(s[end])
 }
 
-// Every value in the file, one after the other.
-iter fn values(r: mut reader) -> json fails syntax_err needs { alloc } {
-    // Some programs start a file with a mark that says it is Unicode.
-    _ = take_word(mut r, "\u{feff}")
-    skip_space(mut r)
-    while r.at < len(r.src) {
-        yield try read_value(mut r, 0)
-        skip_space(mut r)
-    }
-}
-
-fn read_value(r: mut reader, depth: i64) -> json fails syntax_err needs { alloc } {
-    if depth > deepest { fail wrong(r, "this is nested more than {deepest} deep") }
-    skip_space(mut r)
-    let c = peek(r)
-    if c == '"' { return text(try read_text(mut r)) }
-    if c == '[' { return list(try read_list(mut r, depth)) }
-    if c == '{' { return object(try read_object(mut r, depth)) }
-    if c == '-' or is_digit(c) { return number(try read_number(mut r)) }
-    if take_word(mut r, "null") { return null }
-    if take_word(mut r, "true") { return truth(true) }
-    if take_word(mut r, "false") { return truth(false) }
-    fail wrong(r, "expected a value")
-}
-
-fn read_list(r: mut reader, depth: i64) -> vec[json] fails syntax_err needs { alloc } {
-    var items = vec.new[json]()
-    r.at += 1
-    skip_space(mut r)
-    if take(mut r, ']') { return items }
-    while true {
-        push(mut items, try read_value(mut r, depth + 1))
-        if try ends(mut r, ']', "expected `,` or `]`") { return items }
-    }
-}
-
-fn read_object(r: mut reader, depth: i64) -> vec[member] fails syntax_err needs { alloc } {
-    var members = vec.new[member]()
-    r.at += 1
-    skip_space(mut r)
-    if take(mut r, '}') { return members }
-    while true {
-        skip_space(mut r)
-        let name = try read_text(mut r)
-        try expect(mut r, ':', "expected `:`")
-        push(mut members, member(name: move name, value: try read_value(mut r, depth + 1)))
-        if try ends(mut r, '}', "expected `,` or `}`") { return without_doubles(move members) }
-    }
-}
-
-fn read_number(r: mut reader) -> string fails syntax_err needs { alloc } {
+// As JSON has it. What a number or a text looks like is found here, and what it means is asked of `json`.
+fn read_number(r: mut reader) -> json fails syntax_err needs { alloc } {
     let start = r.at
-    _ = take(mut r, '-')
-    if not take(mut r, '0') { try read_digits(mut r) }
-    if take(mut r, '.') { try read_digits(mut r) }
+    skip_digits(mut r)
+    if take(mut r, '.') { skip_digits(mut r) }
     if take(mut r, 'e') or take(mut r, 'E') {
         _ = take(mut r, '+') or take(mut r, '-')
-        try read_digits(mut r)
+        skip_digits(mut r)
     }
-    if is_name(peek(r)) { fail wrong(r, "this does not belong in a number") }
-    copy r.src[start..r.at]
+    match json.numeral_of(r.src[start..r.at]) {
+        some(n) => number(move n),
+        none => fail wrong(r, "this is no number"),
+    }
 }
 
-fn read_digits(r: mut reader) fails syntax_err needs { alloc } {
-    if not is_digit(peek(r)) { fail wrong(r, "expected a digit") }
-    while is_digit(peek(r)) { r.at += 1 }
-}
-
-// ---- Text
-// A text is kept as it stands between its quotes, with each escape in one spelling. Some characters are still written as
-// escapes, so `order_text` compares what texts mean.
+fn skip_digits(r: mut reader) needs {} { while is_digit(peek(r)) { r.at += 1 } }
 
 fn read_text(r: mut reader) -> string fails syntax_err needs { alloc } {
-    if not take(mut r, '"') { fail wrong(r, "expected a text in quotes") }
     let start = r.at
-    var escapes = false
+    r.at += 1
     while peek(r) != '"' {
-        if peek(r) < ' ' { fail wrong(r, "a text may not hold a line break or another control character") }
-        if peek(r) == '\\' {
-            escapes = true
-            try skip_escape(mut r)
-        } else {
-            r.at += 1
-        }
+        if peek(r) == '\\' { r.at += 1 }
+        if r.at >= len(r.src) { fail wrong(r, "this text has no end") }
+        r.at += 1
     }
-    let body = r.src[start..r.at]
     r.at += 1
-    if escapes { one_spelling(body) } else { copy body }
-}
-
-fn skip_escape(r: mut reader) fails syntax_err needs { alloc } {
-    r.at += 1
-    match peek(r) {
-        '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => { r.at += 1 },
-        'u' => {
-            r.at += 1
-            if not is_some(hex(r.src, r.at)) { fail wrong(r, "expected four hexadecimal digits") }
-            r.at += 4
-        },
-        _ => fail wrong(r, "there is no such escape"),
+    match json.parse(r.src[start..r.at]) catch e { fail wrong(r, "{e}") } {
+        text(s) => s,
+        _ => "",
     }
-}
-
-// The number that four digits at `at` spell.
-fn hex(s: str, at: i64) -> option[u32] needs {}
-    requires at >= 0 and at <= len(s)
-    example hex("00e9", 0) == some(233)
-    example hex("00g9", 0) == none
-    example hex("00E", 0) == none
-{
-    var n: u32 = 0
-    for i in at..at + 4 {
-        if i >= len(s) { return none }
-        let c = s[i]
-        let digit = if is_digit(c) { c - '0' } else if c >= 'a' and c <= 'f' { c - 'a' + 10 } else if c >= 'A' and c <= 'F' { c - 'A' + 10 } else { return none }
-        n = n << 4 | u32(digit)
-    }
-    some(n)
-}
-
-type character = copy struct { code: u32, start: i64, end: i64 } derives eq, show
-
-// What a text means, one character at a time, and where each is written.
-iter fn characters(body: str) -> character needs {}
-    audit requires is_text(body)
-{
-    var at = 0
-    while at < len(body) {
-        let start = at
-        var code = read_code(body, mut at)
-        if is_first_half(code) and at < len(body) {
-            var after = at
-            let low = read_code(body, mut after)
-            if is_second_half(low) {
-                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
-                at = after
-            }
-        }
-        yield character(code: code, start: start, end: at)
-    }
-}
-
-fn is_first_half(code: u32) -> bool needs {} { code >= 0xd800 and code < 0xdc00 }
-fn is_second_half(code: u32) -> bool needs {} { code >= 0xdc00 and code < 0xe000 }
-
-fn is_text(body: str) -> bool needs { alloc }
-    example is_text("a\\n\u{e9}")
-    example not is_text("a\\")
-    example not is_text("a\"b")
-{
-    var r = reader_of("\"{body}\"")
-    match catch read_text(mut r) {
-        ok(_) => r.at == len(r.src),
-        err(_) => false,
-    }
-}
-
-// One escape, or one character in UTF-8.
-fn read_code(body: str, at: mut i64) -> u32 needs {}
-    requires at >= 0 and at < len(body) and not is_inside_character(body[at])
-    requires body[at] != '\\' or at + 1 < len(body)
-    ensures at > old(at)
-{
-    let c = body[at]
-    if c == '\\' {
-        at += 2
-        return match body[at - 1] {
-            'b' => 8,
-            't' => 9,
-            'n' => 10,
-            'f' => 12,
-            'r' => 13,
-            'u' => {
-                at += 4
-                unwrap_or(hex(body, at - 4), 0xfffd)
-            },
-            other => u32(other),
-        }
-    }
-    let size = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
-    var code = if size == 1 { u32(c) } else { u32(c & (0x7f >> u8(size))) }
-    for i in 1..size { code = code << 6 | u32(body[at + i] & 0x3f) }
-    at += size
-    code
-}
-
-fn one_spelling(body: str) -> string needs { alloc }
-    audit requires is_text(body)
-    example one_spelling("a\\/\\u0041\\u000a\\u00E9") == "a/A\\n\u{e9}"
-    example one_spelling("\\uD83D\\ude00\\u0001\\u0022") == "\u{1f600}\\u0001\\\""
-    example one_spelling("\\ud83d") == "\u{fffd}"
-{
-    var out = ""
-    var done = 0
-    for c in characters(body) {
-        if body[c.start] != '\\' { continue }
-        append(mut out, body[done..c.start])
-        write_code(mut out, c.code)
-        done = c.end
-    }
-    append(mut out, body[done..len(body)])
-    out
-}
-
-fn write_code(out: mut string, code: u32) needs { alloc } {
-    match code {
-        8 => append(mut out, "\\b"),
-        9 => append(mut out, "\\t"),
-        10 => append(mut out, "\\n"),
-        12 => append(mut out, "\\f"),
-        13 => append(mut out, "\\r"),
-        '"' => append(mut out, "\\\""),
-        '\\' => append(mut out, "\\\\"),
-        _ => if code < ' ' or code == 0x7f {
-            write_hex(mut out, code)
-        } else {
-            // Half of a pair stands for no character.
-            append(mut out, unwrap_or(string.from_code(code), "\u{fffd}"))
-        },
-    }
-}
-
-fn write_hex(out: mut string, unit: u32) needs { alloc } {
-    let digits = "0123456789abcdef"
-    append(mut out, "\\u")
-    for i in 0..4 {
-        let digit = i64(unit >> (12 - 4 * u32(i)) & 15)
-        append(mut out, digits[digit..digit + 1])
-    }
-}
-
-fn codes(body: str) -> vec[u32] needs { alloc }
-    audit requires is_text(body)
-{
-    var out = vec.new[u32]()
-    for c in characters(body) { push(mut out, c.code) }
-    out
-}
-
-// Below, at or above zero, as `a` comes before, with or after `b`.
-fn order_text(a: str, b: str) -> i64 needs { alloc }
-    example order_text("\\u00e9", "\u{e9}") == 0
-    example order_text("a\\n", "a ") == -1
-    example order_text("b", "ab") == 1
-{
-    if is_some(find(a, "\\")) or is_some(find(b, "\\")) { return order_lists(codes(a), codes(b), fn(x: u32, y: u32) { order_of(x, y) }) }
-    if a == b { 0 } else if a < b { -1 } else { 1 }
 }
 
 fn order_of[t: order](a: t, b: t) -> i64 needs {} { if a < b { -1 } else if a > b { 1 } else { 0 } }
@@ -424,11 +190,12 @@ fn order_numbers(a: str, b: str) -> i64 needs { alloc }
     size * sign_of(x)
 }
 
-fn opposite(n: str) -> string needs { alloc }
-    example opposite("-1.50") == "1.50"
-    example opposite("2") == "-2"
-{
-    if is_negative(n) { copy n[1..len(n)] } else { "-{n}" }
+fn opposite(n: json.numeral) -> json needs { alloc } {
+    let digits = json.digits(n)
+    match json.numeral_of(if is_negative(digits) { copy digits[1..len(digits)] } else { "-{digits}" }) {
+        some(x) => number(move x),
+        none => null,
+    }
 }
 
 const largest: f64 = 1.7976931348623157e308
@@ -446,7 +213,7 @@ fn float_of(n: str) -> f64 needs {}
 
 fn computed(x: f64) -> json needs { alloc } {
     let kept = max(-largest, min(largest, x))
-    number(if kept == math.floor(kept) and abs(kept) < 1e17 { "{i64(kept)}" } else { "{kept}" })
+    if kept == math.floor(kept) and abs(kept) < 1e17 { json.from_i64(i64(kept)) } else { json.from_f64(kept) }
 }
 
 // ---- Values
@@ -455,17 +222,6 @@ fn is_true(v: json) -> bool needs {} {
     match v {
         null | truth(false) => false,
         _ => true,
-    }
-}
-
-fn kind(v: json) -> string needs {} {
-    match v {
-        null => "null",
-        truth(_) => "a boolean",
-        number(_) => "a number",
-        text(_) => "a text",
-        list(_) => "a list",
-        object(_) => "an object",
     }
 }
 
@@ -486,36 +242,36 @@ fn order(a: json, b: json) -> i64 needs { alloc }
     if rank(a) != rank(b) { return order_of(rank(a), rank(b)) }
     match a {
         null | truth(_) => 0,
-        number(x) => match b { number(y) => order_numbers(x, y), _ => 0 },
-        text(x) => match b { text(y) => order_text(x, y), _ => 0 },
+        number(x) => match b { number(y) => order_numbers(json.digits(x), json.digits(y)), _ => 0 },
+        text(x) => match b { text(y) => order_of(x, y), _ => 0 },
         list(x) => match b { list(y) => order_lists(x, y, order), _ => 0 },
         object(x) => match b { object(y) => order_objects(x, y), _ => 0 },
     }
 }
 
 // By their names first, and by their values only when those are the same.
-fn order_objects(a: slice[member], b: slice[member]) -> i64 needs { alloc } {
+fn order_objects(a: slice[json.member], b: slice[json.member]) -> i64 needs { alloc } {
     let x = by_name(a)
     let y = by_name(b)
-    let names = order_lists(x, y, fn(i: i64, j: i64) { order_text(a[i].name, b[j].name) })
+    let names = order_lists(x, y, fn(i: i64, j: i64) { order_of(a[i].name, b[j].name) })
     if names != 0 { return names }
     order_lists(x, y, fn(i: i64, j: i64) { order(a[i].value, b[j].value) })
 }
 
 // Where the members are, in the order of their names. Two of one name stay as they were.
-fn by_name(members: slice[member]) -> vec[i64] needs { alloc }
+fn by_name(members: slice[json.member]) -> vec[i64] needs { alloc }
     ensures len(result) == len(members)
-    audit ensures all i in 1..len(result): order_text(members[result[i - 1]].name, members[result[i]].name) <= 0
+    audit ensures all i in 1..len(result): members[result[i - 1]].name <= members[result[i]].name
 {
     var out = vec.new[i64]()
     for i in 0..len(members) { push(mut out, i) }
-    sort_by(mut out, fn(i: i64, j: i64) { order_text(members[i].name, members[j].name) < 0 })
+    sort_by(mut out, fn(i: i64, j: i64) { members[i].name < members[j].name })
     out
 }
 
 // Of two members with one name, the later value counts, in the earlier place.
-fn without_doubles(members: move vec[member]) -> vec[member] needs { alloc }
-    audit ensures all i in 0..len(result): all j in 0..i: order_text(result[i].name, result[j].name) != 0
+fn without_doubles(members: move vec[json.member]) -> vec[json.member] needs { alloc }
+    audit ensures all i in 0..len(result): all j in 0..i: result[i].name != result[j].name
 {
     let sorted = by_name(members)
     var out = move members
@@ -523,7 +279,7 @@ fn without_doubles(members: move vec[member]) -> vec[member] needs { alloc }
     for m in out { push(mut gone, false) }
     var first = 0
     for i in 1..len(sorted) {
-        if order_text(out[sorted[first]].name, out[sorted[i]].name) != 0 {
+        if out[sorted[first]].name != out[sorted[i]].name {
             first = i
             continue
         }
@@ -540,11 +296,6 @@ fn without_doubles(members: move vec[member]) -> vec[member] needs { alloc }
     out
 }
 
-fn find_member(members: slice[member], name: str) -> json? from members needs { alloc } {
-    for m in members { if order_text(m.name, name) == 0 { return some(m.value) } }
-    none
-}
-
 fn child(v: json, key: json) -> json? from v fails query_err needs { alloc } {
     match v {
         null => match key {
@@ -552,12 +303,12 @@ fn child(v: json, key: json) -> json? from v fails query_err needs { alloc } {
             _ => { },
         },
         object(members) => match key {
-            text(name) => return find_member(members, name),
+            text(name) => return json.member_called(v, name),
             _ => { },
         },
         list(items) => match key {
             number(n) => {
-                let at = position(n, len(items))
+                let at = position(json.digits(n), len(items))
                 if at < 0 { return none }
                 return some(items[at])
             },
@@ -565,7 +316,7 @@ fn child(v: json, key: json) -> json? from v fails query_err needs { alloc } {
         },
         _ => { },
     }
-    fail refused("cannot take {show_short(key)} of {kind(v)}")
+    fail refused("cannot take {show_short(key)} of {json.kind(v)}")
 }
 
 // Where `n` points in a list, counted from the end when it is below zero, or -1 when it points outside.
@@ -585,14 +336,14 @@ iter fn elements(v: json) -> json from v fails query_err needs { alloc } {
     match v {
         list(items) => { for x in items { yield x } },
         object(members) => { for m in members { yield m.value } },
-        _ => fail refused("cannot go through {kind(v)}"),
+        _ => fail refused("cannot go through {json.kind(v)}"),
     }
 }
 
 fn show_short(v: json) -> string needs { alloc } {
     match v {
-        text(_) | number(_) => written(v, compact),
-        _ => kind(v),
+        text(_) | number(_) => "{v}",
+        _ => json.kind(v),
     }
 }
 
@@ -601,9 +352,9 @@ fn show_short(v: json) -> string needs { alloc } {
 fn keys(v: json) -> json fails query_err needs { alloc } {
     var out = vec.new[json]()
     match v {
-        list(items) => { for i in 0..len(items) { push(mut out, number("{i}")) } },
+        list(items) => { for i in 0..len(items) { push(mut out, json.from_i64(i)) } },
         object(members) => { for i in by_name(members) { push(mut out, text(copy members[i].name)) } },
-        _ => fail refused("{kind(v)} has no keys"),
+        _ => fail refused("{json.kind(v)} has no keys"),
     }
     list(move out)
 }
@@ -612,24 +363,24 @@ fn length(v: json) -> json fails query_err needs { alloc } {
     let n = match v {
         null => 0,
         truth(_) => fail refused("a boolean has no length"),
-        number(n) => return number(if is_negative(n) { opposite(n) } else { copy n }),
+        number(n) => return if is_negative(json.digits(n)) { opposite(n) } else { copy v },
         text(body) => {
             var n = 0
-            for c in characters(body) { n += 1 }
+            for c in bytes(body) { if not is_inside_character(c) { n += 1 } }
             n
         },
         list(items) => len(items),
         object(members) => len(members),
     }
-    number("{n}")
+    json.from_i64(n)
 }
 
 fn not_true(v: json) -> json fails query_err needs { alloc } { truth(not is_true(v)) }
 
 fn negated(v: json) -> json fails query_err needs { alloc } {
     match v {
-        number(n) => number(opposite(n)),
-        _ => fail refused("cannot negate {kind(v)}"),
+        number(n) => opposite(n),
+        _ => fail refused("cannot negate {json.kind(v)}"),
     }
 }
 
@@ -709,7 +460,7 @@ fn read_query(r: mut reader, least: i64) -> query fails syntax_err needs { alloc
 
 fn read_term(r: mut reader) -> query fails syntax_err needs { alloc } {
     r.steps += 1
-    if r.steps > deepest { fail wrong(r, "this query has more than {deepest} parts") }
+    if r.steps > most_steps { fail wrong(r, "this query has more than {most_steps} parts") }
     skip_space(mut r)
     let c = peek(r)
     var q = if c == '.' {
@@ -728,7 +479,7 @@ fn read_term(r: mut reader) -> query fails syntax_err needs { alloc } {
     } else if c == '"' {
         always(text(try read_text(mut r)))
     } else if is_digit(c) {
-        always(number(try read_number(mut r)))
+        always(try read_number(mut r))
     } else if c == '-' {
         r.at += 1
         join(op_pipe, box try read_term(mut r), box call(negated))
@@ -865,13 +616,13 @@ fn answer_join(o: op, a: query, b: query, v: json, out: mut fn(json) fails query
 }
 
 // One object for each way to choose an answer for every entry.
-fn answer_object(entries: slice[entry], v: json, made: move vec[member], out: mut fn(json) fails query_err) fails query_err needs { alloc, out } {
+fn answer_object(entries: slice[entry], v: json, made: move vec[json.member], out: mut fn(json) fails query_err) fails query_err needs { alloc, out } {
     if len(entries) == 0 { return try out(object(without_doubles(move made))) }
     try answer(entries[0].name, v, fn[mut out](k: json) {
         try answer(entries[0].value, v, fn[mut out](x: json) {
-            let name = match k { text(name) => copy name, _ => fail refused("{kind(k)} cannot name a member") }
+            let name = match k { text(name) => copy name, _ => fail refused("{json.kind(k)} cannot name a member") }
             var more = copy made
-            push(mut more, member(name: move name, value: copy x))
+            push(mut more, json.member(name: move name, value: copy x))
             try answer_object(entries[1..len(entries)], v, move more, mut out)
         })
     })
@@ -889,7 +640,7 @@ fn combine(o: op, a: json, b: json) -> json fails query_err needs { alloc } {
     }
     match a {
         null => if o == op_add { return copy b },
-        number(x) => match b { number(y) => return try compute(o, float_of(x), float_of(y)), _ => { } },
+        number(x) => match b { number(y) => return try compute(o, float_of(json.digits(x)), float_of(json.digits(y))), _ => { } },
         text(x) => match b { text(y) => if o == op_add { return text("{x}{y}") }, _ => { } },
         list(x) => match b {
             list(y) => {
@@ -945,61 +696,6 @@ fn contains(v: slice[json], x: json) -> bool needs { alloc } {
     false
 }
 
-// ---- Writing JSON
-
-type layout = copy enum { compact, indented } derives eq, show
-
-fn written(v: json, how: layout) -> string needs { alloc } {
-    var out = ""
-    write(mut out, v, how, 0)
-    out
-}
-
-fn write(out: mut string, v: json, how: layout, depth: i64) needs { alloc }
-    requires depth >= 0 and depth < 1000000
-{
-    match v {
-        null => append(mut out, "null"),
-        truth(b) => append(mut out, if b { "true" } else { "false" }),
-        number(n) => append(mut out, n),
-        text(body) => write_text(mut out, body),
-        list(items) => {
-            append(mut out, "[")
-            for i in 0..len(items) {
-                if i > 0 { append(mut out, ",") }
-                write_break(mut out, how, depth + 1)
-                write(mut out, items[i], how, depth + 1)
-            }
-            if len(items) > 0 { write_break(mut out, how, depth) }
-            append(mut out, "]")
-        },
-        object(members) => {
-            append(mut out, "\{")
-            for i in 0..len(members) {
-                if i > 0 { append(mut out, ",") }
-                write_break(mut out, how, depth + 1)
-                write_text(mut out, members[i].name)
-                append(mut out, if how == indented { ": " } else { ":" })
-                write(mut out, members[i].value, how, depth + 1)
-            }
-            if len(members) > 0 { write_break(mut out, how, depth) }
-            append(mut out, "}")
-        },
-    }
-}
-
-fn write_text(out: mut string, body: str) needs { alloc } {
-    append(mut out, "\"")
-    append(mut out, body)
-    append(mut out, "\"")
-}
-
-fn write_break(out: mut string, how: layout, depth: i64) needs { alloc } {
-    if how == compact { return }
-    append(mut out, "\n")
-    for i in 0..depth { append(mut out, "  ") }
-}
-
 // ---- The program
 
 fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
@@ -1008,10 +704,13 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     try await fs.read_all(mut f)
 }
 
-fn answer_all(q: query, src: move string, how: layout, print: mut fn(str)) fails syntax_err | query_err needs { alloc, print } {
-    var r = reader_of(move src)
-    for v in try values(mut r) {
-        try answer(q, v, fn[mut print](x: json) { print(written(x, how)) })
+fn answer_all(q: query, src: move string, how: json.layout, print: mut fn(str)) fails json_err | query_err needs { alloc, print } {
+    var r = json.reader_of(move src)
+    r.several = true
+    r.doubled = last_kept
+    while true {
+        let v = match try json.next_value(mut r) { some(v) => v, none => break }
+        try answer(q, v, fn[mut print](x: json) { print(json.written(x, how) catch e { fail refused("{e}") }) })
     }
 }
 
@@ -1020,14 +719,14 @@ const bad_query: u8 = 3
 const bad_input: u8 = 5
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
-    let how = if len(args) > 1 and args[1] == "-c" { compact } else { indented }
+    let how: json.layout = if len(args) > 1 and args[1] == "-c" { compact } else { indented }
     let first = if how == compact { 2 } else { 1 }
     if len(args) != first + 2 {
         term.print_error("usage: jq [-c] <query> <file>")
         return bad_usage
     }
     let q = parse_query(copy args[first]) catch e {
-        match e { misread(_, col, why) => term.print_error("query, column {col}: {why}") }
+        match e { unclear(col, why) => term.print_error("query, column {col}: {why}") }
         return bad_query
     }
     let src = await load(args[first + 1]) catch e {
@@ -1036,8 +735,9 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
     }
     answer_all(q, move src, how, fn(s: str) { term.print(s) }) catch e {
         term.print_error(match e {
-            misread(line, col, why) => "{args[first + 1]}:{line}:{col}: {why}",
+            misread(spot, why) => "{args[first + 1]}:{spot.line}:{spot.column}: {why}",
             refused(why) => "{args[first + 1]}: {why}",
+            other => "{args[first + 1]}: {other}",
         })
         return bad_input
     }
@@ -1049,12 +749,13 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
 fn try_out(q: str, src: str) -> string needs { alloc } {
     var out = ""
     let parsed = parse_query(copy q) catch e {
-        return match e { misread(_, col, why) => "query {col}: {why}" }
+        return match e { unclear(col, why) => "query {col}: {why}" }
     }
     answer_all(parsed, copy src, compact, fn[mut out](s: str) { append(mut out, "{s} ") }) catch e {
         match e {
-            misread(line, col, why) => append(mut out, "{line}:{col}: {why}"),
+            misread(spot, why) => append(mut out, "{spot.line}:{spot.column}: {why}"),
             refused(why) => append(mut out, why),
+            other => append(mut out, "{other}"),
         }
     }
     copy trim(out)
@@ -1072,7 +773,7 @@ test "values print back as they came" {
         [".", "", ""],
         [".", "\u{feff}1", "1"],
         [".", r#"{"a":1,"b":2,"\u0061":3}"#, r#"{"a":3,"b":2}"#],
-        [".", r#""\/\u0041\ud83d\ude00\ud800""#, "\"/A\u{1f600}\u{fffd}\""],
+        [".", r#""\/\u0041\ud83d\ude00""#, "\"/A\u{1f600}\""],
     ])
 }
 
@@ -1093,27 +794,18 @@ test "what is not JSON is refused where it goes wrong" {
     expect_all([
         [".", "[1,\n \u{e9}]", "2:2: expected a value"],
         [".", "nul\u{e9}", "1:1: expected a value"],
-        [".", "[1 2]", "1:4: expected `,` or `]`"],
-        [".", r#"{"a" 1}"#, "1:6: expected `:`"],
-        [".", r#"{a:1}"#, "1:2: expected a text in quotes"],
-        [".", "[1", "1:3: expected `,` or `]`, and the text ends here"],
-        [".", "\"a", "1:3: a text may not hold a line break or another control character, and the text ends here"],
-        [".", r#""\x""#, "1:3: there is no such escape"],
-        [".", r#""\u00g0""#, "1:4: expected four hexadecimal digits"],
-        [".", "01", "1:2: this does not belong in a number"],
-        [".", "1.", "1:3: expected a digit, and the text ends here"],
+        [".", r#"{"a":"\ud800"}"#, "1:7: this is half of a pair and stands for no character"],
         [".", "1 [}", "1 1:4: expected a value"],
     ])
 }
 
 test "nesting ends in an error, not in a full stack" {
     var deep = ""
-    for i in 0..deepest + 2 { append(mut deep, "[") }
-    assert try_out(".", deep) == "1:1002: this is nested more than 1000 deep, and the text ends here"
-        or try_out(".", deep) == "1:1002: this is nested more than 1000 deep"
+    for i in 0..most_steps + 2 { append(mut deep, "[") }
+    assert try_out(".", deep) == "1:1001: this is nested more than 1000 deep"
     assert try_out(deep, "1") == "query 1001: this query has more than 1000 parts"
     var long = "1"
-    for i in 0..deepest { append(mut long, "+1") }
+    for i in 0..most_steps { append(mut long, "+1") }
     assert try_out(long, "1") == "query 2001: this query has more than 1000 parts"
 }
 
