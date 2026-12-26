@@ -1914,6 +1914,8 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 
 - Whoever opens `path` finds the file that was there before or all of the new one, never a half. When `persist` fails, the old one stays and nothing is left of the new one.
 - It is written beside its target, in a file of its own whose name begins with `.wave-`, and then renamed. A program that is killed in the middle leaves that file, and no other program uses it again. It is safe to remove once its program is gone.
+- **Who may read it.** While it is written, its owner alone may. Then it gets the rights of the file whose place it takes, so a secret stays one, and where there was none, those that any new file of the program gets. Whoever runs the program with the right to do so also keeps the owner and the group. Otherwise the new file belongs to whoever writes it, and if that changes the owner or the group, the group and all others may do only what both could before. The bits that let a program run as somebody else are not taken over, nor are lists of rights that go beyond owner, group and others.
+- **A link** at `path` stays, and the file it leads to is replaced, as when one writes through it, also if that file is not there yet. A new file is made beside that one, so this needs the right to write in its folder.
 - This protects from a program that ends, not from a computer that loses its power: `persist` does not wait until the disk has everything.
 
 - `open_append(path)` opens a file to write behind its end, or makes one that is empty. That is a `fs.appended`, and `write` and `close` take it as they take the others. Each `write` goes to the end as it is by then, so programs that write into one log do not write over each other. When one fails, a part of it may be there. Nobody waits for the disk here either.
@@ -2180,7 +2182,7 @@ fn renamed(path: str, from: str, to: str) fails fs_err | files_err needs { suspe
 
 - **A limit is always there,** since a path may lead to a file of a stranger, or to one without an end such as `/dev/zero`. What has more than `files.MOST` bytes, 256 MiB, fails with `too_large`, which names the limit. `read_text_up_to(path, most)` and `read_bytes_up_to` take another. Never more than one byte past it is read, whatever the file says about its size.
 - `read_text` fails with `not_text` for what is no UTF-8.
-- `write_whole(path, data)` makes a file or takes the place of the one that is there, by `create_temp` and `persist`, so what stands under Writing a file goes for it too. Whoever opens `path` finds the old one or all of the new one. The new one is a new file: it does not take over who may read the old one, and where `path` was a link, the file stands in the place of the link.
+- `write_whole(path, data)` makes a file or takes the place of the one that is there, by `create_temp` and `persist`, so what stands under Writing a file goes for it too. Whoever opens `path` finds the old one or all of the new one. Who may read it stays as it was, and a link stays a link.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
@@ -2883,6 +2885,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
+| `fs.persist` in the place of a file that its owner alone may read | The new file was readable for everyone, with the secret in it | It takes over the rights of the old one, and is its owner's alone while it is written |
 | The same `import` twice | Nothing. It is listed because it was accepted | `E0902` |
 | `row(v)[clear_all(mut v)]`, where a call lends what an index is taken of, and the index changes what it comes from | Memory was used after it was freed | `E0312` |
 | `while used(move x) { }` | The value was moved, and freed, once for each round | `E0208` |

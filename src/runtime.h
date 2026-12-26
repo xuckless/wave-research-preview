@@ -2226,26 +2226,78 @@ static int dir_read(str path, wave_names *out, wave_pace pace) {
 }
 static _Atomic uint32_t wave_beside;
 /// Opens a new file in the folder of `name`, under a name that nobody else has.
-static int file_beside(str name, string *out) {
+static int file_beside(str name, mode_t mode, string *out) {
   for (;;) {
     char own[64];
     snprintf(own, sizeof own, ".wave-%lld-%u", (long long)getpid(), atomic_fetch_add(&wave_beside, 1));
     *out = string_copy((str){name.data, name.len - path_last(name).len});
     string_c(out, own);
-    int fd = file_at(AT_FDCWD, out->data, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, MAY_WAIT);
+    int fd;
+    do fd = openat(AT_FDCWD, (const char *)out->data, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    while (fd < 0 && errno == EINTR);
     // Another program may have had this number, and left it there when it was killed.
     if (fd >= 0 || errno != EEXIST) return fd;
     string_drop(out);
   }
 }
-/// Written beside the target and renamed, so nobody ever sees half a file.
+/// Where the links end that begin at `name`, also if nothing is there yet.
+static int path_followed(string *name) {
+  char to[PATH_MAX];
+  for (int links = 0;; links++) {
+    ssize_t n = readlink((const char *)name->data, to, sizeof to);
+    // No link, or nothing there, or a folder that is shut: whoever goes on hears of it.
+    if (n < 0) return 0;
+    // As many as Linux follows.
+    if (links == 40) return ELOOP;
+    if (n == sizeof to) return ENAMETOOLONG;
+    str own = str_of(*name);
+    string next = string_copy((str){own.data, *to == '/' ? 0 : own.len - path_last(own).len});
+    string_add(&next, to, n);
+    string_drop(name), *name = next;
+  }
+}
+/// Who may do what with the new file: as with the old one, or as with any new file of this program if there was none. The
+/// system tells the latter only by making one, since asking for the mask changes it for all threads.
+static int file_mode(const string *name, int fd, bool was, const struct stat *old) {
+  struct stat own;
+  mode_t mode;
+  if (was) {
+    // Whoever may do so keeps the owner, and otherwise perhaps the group.
+    if (fchown(fd, old->st_uid, old->st_gid) && fchown(fd, (uid_t)-1, old->st_gid)) {}
+    if (fstat(fd, &own)) return errno;
+    mode = old->st_mode & 0777;
+    // The rights of a group are for its members, who now count among all others, and the other way round.
+    if (own.st_uid != old->st_uid || own.st_gid != old->st_gid) {
+      mode_t both = mode & mode >> 3 & 7;
+      mode = (mode & 0700) | both << 3 | both;
+    }
+  } else {
+    string beside;
+    int any = file_beside(str_of(*name), 0666, &beside), code = any < 0 || fstat(any, &own) ? errno : 0;
+    if (any >= 0) close(any), disk_remove(&beside);
+    string_drop(&beside);
+    if (code) return code;
+    mode = own.st_mode & 0777;
+  }
+  return fchmod(fd, mode) ? errno : 0;
+}
+/// Written beside the target and renamed, so nobody ever sees half a file. Until then only its owner may read it.
 static int disk_put(const string *name, str bytes) {
-  string beside;
-  int fd = file_beside(str_of(*name), &beside), code = fd < 0 ? errno : append_write(fd, bytes);
-  if (fd >= 0) close(fd);
-  if (!code) code = disk_rename(&beside, name);
-  if (code && fd >= 0) disk_remove(&beside);
-  string_drop(&beside);
+  struct stat old;
+  string target = string_copy(str_of(*name)), beside;
+  int code = path_followed(&target);
+  bool was = !code && !lstat((const char *)target.data, &old);
+  if (!code && was && S_ISDIR(old.st_mode)) code = EISDIR;
+  if (!code) {
+    int fd = file_beside(str_of(target), 0600, &beside);
+    code = fd < 0 ? errno : append_write(fd, bytes);
+    if (!code) code = file_mode(&target, fd, was, &old);
+    if (fd >= 0) close(fd);
+    if (!code) code = disk_rename(&beside, &target);
+    if (code && fd >= 0) disk_remove(&beside);
+    string_drop(&beside);
+  }
+  string_drop(&target);
   return code;
 }
 #endif

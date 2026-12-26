@@ -1,0 +1,14 @@
+// Writes each file that it is given, one after the other, in the place of what is there.
+import fs
+import term
+
+fn replaced(path: str) fails fs_err needs { suspend, io.fs.write } {
+    var f = try await fs.create_temp(path)
+    errdefer await fs.discard(move f)
+    try await fs.write(mut f, bytes("new"))
+    try await fs.persist(move f, path)
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs, io.term, alloc } {
+    for i in 1..len(args) { await replaced(args[i]) catch e { term.print("{e}") } }
+}

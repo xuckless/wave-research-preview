@@ -3,9 +3,9 @@
 
 use super::disk::{self, Disk};
 use super::under;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{Error, Read, Result, Write};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -19,6 +19,10 @@ pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
 /// And this is not.
 pub const ENOTEMPTY: i32 = if cfg!(target_os = "macos") { 66 } else { 39 };
+
+const ELOOP: i32 = if cfg!(target_os = "macos") { 62 } else { 40 };
+/// As many links as Linux follows.
+const LINKS: usize = 40;
 
 pub fn no<T>(why: i32) -> Result<T> {
     Err(Error::from_raw_os_error(why))
@@ -287,21 +291,13 @@ impl Files {
         no(if self.is_folder(&from).is_ok() { ENOTEMPTY } else { EISDIR })
     }
 
-    /// Written beside the target and renamed, so nobody ever sees half a file.
     pub fn persist(&mut self, path: &str, bytes: Vec<u8>, now: i128) -> Result<()> {
         let path = under::path(path)?;
         if !names(&path) {
             return self.no_file(&path);
         }
         match self {
-            Files::Real => {
-                let (mut file, own) = beside(&path)?;
-                let done = file.write_all(&bytes).and_then(|()| std::fs::rename(&own, &path));
-                if done.is_err() {
-                    let _ = std::fs::remove_file(&own);
-                }
-                done
-            }
+            Files::Real => put(followed(path)?, &bytes),
             Files::Memory(disk) => disk.put(self::bytes(&path), bytes, now),
         }
     }
@@ -326,12 +322,62 @@ impl Files {
     }
 }
 
+/// Written beside the target and renamed, so nobody ever sees half a file. Until then only its owner may read it.
+fn put(path: PathBuf, bytes: &[u8]) -> Result<()> {
+    let old = std::fs::symlink_metadata(&path).ok();
+    if old.as_ref().is_some_and(|old| old.is_dir()) {
+        return no(EISDIR);
+    }
+    let (mut file, own) = beside(&path, 0o600)?;
+    let done = file
+        .write_all(bytes)
+        .and_then(|()| mode(&path, &file, old))
+        .and_then(|mode| file.set_permissions(Permissions::from_mode(mode)))
+        .and_then(|()| std::fs::rename(&own, &path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&own);
+    }
+    done
+}
+
+/// Who may do what with the new file: as with the old one, or as with any new file of this program if there was none. The
+/// system tells the latter only by making one, since asking for the mask changes it for all threads.
+fn mode(path: &Path, file: &File, old: Option<Metadata>) -> Result<u32> {
+    let Some(old) = old else {
+        let (any, own) = beside(path, 0o666)?;
+        let made = any.metadata();
+        std::fs::remove_file(own)?;
+        return Ok(made?.mode() & 0o777);
+    };
+    // Whoever may do so keeps the owner, and otherwise perhaps the group.
+    let _ = fchown(file, Some(old.uid()), Some(old.gid())).or_else(|_| fchown(file, None, Some(old.gid())));
+    let (own, mode) = (file.metadata()?, old.mode() & 0o777);
+    if (own.uid(), own.gid()) == (old.uid(), old.gid()) {
+        return Ok(mode);
+    }
+    // The rights of a group are for its members, who now count among all others, and the other way round.
+    let both = mode & mode >> 3 & 7;
+    Ok(mode & 0o700 | both << 3 | both)
+}
+
+/// Where the links end that begin at `path`, also if nothing is there yet.
+fn followed(mut path: PathBuf) -> Result<PathBuf> {
+    for _ in 0..LINKS {
+        match std::fs::read_link(&path) {
+            Ok(to) => path = path.parent().unwrap_or(Path::new("")).join(to),
+            // No link, or nothing there, or a folder that is shut: whoever goes on hears of it.
+            Err(_) => return Ok(path),
+        }
+    }
+    no(ELOOP)
+}
+
 /// Opens a new file in the folder of `path`, under a name that nobody else has.
-fn beside(path: &Path) -> Result<(File, PathBuf)> {
+fn beside(path: &Path, mode: u32) -> Result<(File, PathBuf)> {
     static MADE: AtomicU32 = AtomicU32::new(0);
     loop {
         let own = path.with_file_name(format!(".wave-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
-        match OpenOptions::new().write(true).create_new(true).open(&own) {
+        match OpenOptions::new().write(true).create_new(true).mode(mode).open(&own) {
             // Another program may have had this number, and left it there when it was killed.
             opened if is(&opened, EEXIST) => {}
             opened => return opened.map(|file| (file, own)),
