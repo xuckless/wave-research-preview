@@ -156,13 +156,17 @@ fn merge(v: &mut [Value], half: usize, less: &mut dyn FnMut(&Value, &Value) -> R
     Ok(())
 }
 
-pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex) -> Run<Result<Value, Value>> {
+pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: &Ex) -> Run<Result<Value, Value>> {
     let at = e.at;
     let place = |i: usize| match &args[i] {
         Value::Ref(p) => p.clone(),
         _ => unreachable!("lent arguments are references"),
     };
     let own = |cx: &Interp, i: usize| cx.own(args[i].clone());
+    // What is kept is taken along, since a copy of it takes as long as all that it holds.
+    macro_rules! last {
+        () => { cx.own(args.pop().unwrap()) };
+    }
     Ok(Ok(match (module, name) {
         ("core", "min") => if cx.order_numbers(&args).is_gt() { own(cx, 1) } else { own(cx, 0) },
         ("core", "max") => if cx.order_numbers(&args).is_lt() { own(cx, 1) } else { own(cx, 0) },
@@ -193,8 +197,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.fit(n << 20, int_kind("i64"), at, || format!("mb({n}) in bytes"))?
         }
         ("core", "replace") => {
-            let new = own(cx, 1);
-            std::mem::replace(cx.at_mut(&place(0)), new)
+            let (to, new) = (place(0), last!());
+            std::mem::replace(cx.at_mut(&to), new)
         }
         ("core", "swap_places") => {
             let first = std::mem::replace(cx.at_mut(&place(0)), Value::Unit);
@@ -212,8 +216,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("vec" | "store", "new") => Value::List(vec![]),
         ("vec", "push") => {
-            let x = own(cx, 1);
-            cx.whole_list(&place(0)).push(x);
+            let (to, x) = (place(0), last!());
+            cx.whole_list(&to).push(x);
             Value::Unit
         }
         ("vec", "append" | "append_moved") => {
@@ -226,12 +230,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             n => return cx.trap(at, format!("a `{module}` cannot hold {n} values")),
         },
         ("buf", "from_vec") => {
-            let Value::List(vs) = own(cx, 0) else { unreachable!("a list was asked for") };
+            let Value::List(vs) = last!() else { unreachable!("a list was asked for") };
             let all = vs.len();
             Value::Buf(vs, all)
         }
         ("vec", "from_buf") => {
-            let Value::Buf(vs, _) = own(cx, 0) else { unreachable!("a buf was asked for") };
+            let Value::Buf(vs, _) = last!() else { unreachable!("a buf was asked for") };
             Value::List(vs)
         }
         ("buf" | "ringbuf", "cap") => {
@@ -239,8 +243,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             whole(*all as i128)
         }
         ("buf", "push") | ("ringbuf", "push_back" | "push_front") => {
-            let x = own(cx, 1);
-            let Value::Buf(v, all) = cx.at_mut(&place(0)) else { unreachable!("a room was asked for") };
+            let (to, x) = (place(0), last!());
+            let Value::Buf(v, all) = cx.at_mut(&to) else { unreachable!("a room was asked for") };
             if v.len() == *all {
                 let why = format!("`{name}` on a `{module}` of {all} with no place left");
                 return cx.trap(at, why);
@@ -505,7 +509,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("map", "insert" | "entry") => {
             let p = place(0);
-            let (key, k, v) = (cx.key(&args[1]), own(cx, 1), own(cx, 2));
+            let (key, v, k) = (cx.key(&args[1]), last!(), last!());
             let Value::Map(m) = cx.at_mut(&p) else { unreachable!() };
             let i = match m.index.get(&key) {
                 Some(i) => {
@@ -528,15 +532,15 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             option(m.index.remove(&key).and_then(|i| m.entries[i].take()).map(|kv| kv.1))
         }
         ("store", "add") => {
-            let x = own(cx, 1);
-            let v = cx.whole_list(&place(0));
+            let (to, x) = (place(0), last!());
+            let v = cx.whole_list(&to);
             v.push(x);
             Value::Id(v.len() - 1)
         }
         ("pool", "new") => Value::Pool(vec![]),
         ("pool", "add") => {
-            let x = own(cx, 1);
-            let v = cx.pool(&place(0));
+            let (to, x) = (place(0), last!());
+            let v = cx.pool(&to);
             // A slot whose generation has run out is never used again.
             let i = v.iter().position(|s| s.1.is_none() && s.0 < u32::MAX).unwrap_or(v.len());
             if i == v.len() {
