@@ -44,6 +44,7 @@ static inline size_t wave_rounded(size_t bytes) { return bytes > SMALL ? bytes :
 typedef struct wave_held { struct wave_held *prev, *next; } wave_held;
 struct wave_isolate {
   wave_isolate *outer;
+  wave_isolate *under;       // opened before it: the same, or one whose work asks what is outside of it, see `wave_asks`
   size_t most, used;         // bytes, with those of the isolates inside
   wave_held held;
   struct wave_slab *slabs;   // the one in front has room
@@ -538,9 +539,9 @@ static void wave_isolate_empty(wave_isolate *i) {
 COLD static void wave_isolate_ends(void) {
 #ifdef WAVE_STAYS
   bool stops = wave_in->stay && wave_stay_ends(wave_in->stay);
-  for (; wave_opened != wave_in && !(stops && wave_opened->stay); wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);
+  for (; wave_opened != wave_in && !(stops && wave_opened->stay); wave_opened = wave_opened->under) wave_isolate_empty(wave_opened);
 #else
-  for (; wave_opened != wave_in; wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);
+  for (; wave_opened != wave_in; wave_opened = wave_opened->under) wave_isolate_empty(wave_opened);
 #endif
   _longjmp(*wave_in->back, 1);
 }

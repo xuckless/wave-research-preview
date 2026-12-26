@@ -1,6 +1,10 @@
 all answered: true
 all others trapped
 trapped
+in there: trapped
+around it: trapped
+trapped
+5 read
 too_much
 1000 typed
 too_much

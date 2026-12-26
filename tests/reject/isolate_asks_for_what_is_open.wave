@@ -1,0 +1,9 @@
+// E0714 an answer is copied, and a connection cannot be
+import isolate
+import net
+
+fn asks(ask: fn(i64) -> net.conn fails net_err needs { suspend }) needs { suspend } { }
+
+fn f() needs { suspend, io.clock, io.net.connect, alloc } {
+    await isolate.run(mb(1), ms(100), asks, isolate.outside(fn(port: i64) { try await net.connect("127.0.0.1:{port}") })) catch _ { }
+}

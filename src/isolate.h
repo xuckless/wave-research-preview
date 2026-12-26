@@ -253,7 +253,7 @@ static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
     if (UNLIKELY(own->due < atomic_load(&wave_watch.next))) wave_watch_call(within);
   }
   // Memory comes in slabs, so that is how it is counted.
-  own->outer = wave_in, own->most = ((size_t)most + 0xFFFF) & ~(size_t)0xFFFF, own->used = 0;
+  own->outer = wave_in, own->under = wave_opened, own->most = ((size_t)most + 0xFFFF) & ~(size_t)0xFFFF, own->used = 0;
   own->held.prev = own->held.next = &own->held;
   own->slabs = NULL, own->foreign = NULL, own->why = 0;
 #ifdef WAVE_STAYS
@@ -277,6 +277,6 @@ static void wave_isolate_out(wave_work *w) {
   wave_opened = &w->own;
 }
 static void wave_isolate_over(wave_work *w) {
-  wave_opened = w->own.outer;
+  wave_opened = w->own.under;
   wave_isolate_empty(&w->own);
 }

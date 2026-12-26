@@ -142,6 +142,48 @@ fn goes_along() fails fs_err | proc_err needs { suspend, io, alloc } {
     await isolate.run(mb(1), ms(200), takes, move f, move log, move c, move d) catch why { term.print("{why}") }
 }
 
+// Asks with a file and a child of its own, twice, and has no use for the second answer.
+fn asks(f: move fs.file, c: move proc.child, ask: fn(i64) -> string needs { suspend, io, alloc }) needs { suspend, io, alloc } {
+    defer await fs.close(move f)
+    defer await proc.stop(move c)
+    let one = await ask(1)
+    let two = await ask(2)
+    let list: vec[i64] = []
+    term.print("{one} {two} {list[0]}")
+}
+
+// What it asks reads a file of its own out here. `last` is the question that this answers with a trap, which ends both isolates.
+fn answers(last: i64) fails fs_err | proc_err needs { suspend, io, alloc } {
+    let f = try await fs.open("here")
+    errdefer await fs.close(move f)
+    let c = try await proc.start(sleeper())
+    await isolate.run(mb(1), ms(200), asks, move f, move c, isolate.outside(fn(n: i64) {
+        var mine = await fs.open("here") catch _ { return "nothing" }
+        defer await fs.close(move mine)
+        let text = await fs.read(mut mine, 5) catch _ { return "nothing" }
+        assert n != last
+        repeat("{text}", 1000)
+    })) catch why { term.print("in there: {why}") }
+}
+
+fn wants(ask: mut fn(i64) -> bool needs { suspend, io, alloc }) needs { suspend, io, alloc } {
+    _ = await ask(1)
+    let list: vec[i64] = []
+    term.print("{list[0]}")
+}
+
+// What is opened for the work out here is not the work's, and is there after that trapped.
+fn keeps() fails fs_err needs { suspend, io, alloc } {
+    var kept: vec[fs.file] = []
+    defer await drain(move kept, fn(f: move fs.file) { await fs.close(move f) })
+    await isolate.run(mb(1), ms(200), wants, isolate.outside(fn[mut kept](_: i64) {
+        let f = await fs.open("here") catch _ { return false }
+        push(mut kept, move f)
+        true
+    })) catch why { term.print("{why}") }
+    term.print("{len(try await fs.read(mut kept[0], 5))} read")
+}
+
 // These have no room for what they read. Whoever reads after them is not held up, and misses nothing but that.
 fn typed() -> i64 needs { suspend, io, alloc } {
     let held = repeat("much", 12_000)
@@ -169,10 +211,12 @@ fn main(args: vec[string]) needs { suspend, io, par, alloc } {
         0
     }
     await goes_along() catch e { term.print("{e}") }
+    for last in [0, 2] { await isolate.run(mb(4), ms(200), answers, last) catch why { term.print("around it: {why}") } }
+    await keeps() catch e { term.print("{e}") }
     await reads(typed)
     await reads(a_line)
-    // Besides those there is one further in for each that goes deeper, and the last three.
-    term.print_error("{trapped + n / 7 + 3} traps")
+    // Besides those there is one further in for each that goes deeper, and the last six.
+    term.print_error("{trapped + n / 7 + 6} traps")
     term.print("over")
     _ = term.read_line()
 }

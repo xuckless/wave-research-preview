@@ -1,0 +1,6 @@
+// E0110 only a function can be asked, and anything else is lent as it is
+import isolate
+
+fn shows(n: i64) -> i64 needs { suspend } { n }
+
+fn f() -> i64 needs { suspend, io.clock, alloc } { await isolate.run(mb(1), ms(100), shows, isolate.outside(3)) catch _ { 0 } }

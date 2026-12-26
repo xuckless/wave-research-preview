@@ -1,0 +1,8 @@
+// E0212 what stays outside of the question has to be a copy
+import isolate
+
+fn tells(name: string, ask: mut fn(string) needs { suspend }) needs { suspend } { await ask(name) }
+
+fn f(names: mut vec[string]) needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), tells, "a", isolate.outside(fn[mut names](name: string) { push(mut names, name) })) catch _ { }
+}

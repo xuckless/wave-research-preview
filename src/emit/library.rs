@@ -203,6 +203,8 @@ const ROWS: &[Row] = &[
     ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
         string $t; WAVE_OUTSIDE(t); term_read($0, &$t, MAY_WAIT); WAVE_INSIDE(t); $t = wave_taken_in(t, $t); $r = ($R){$t.data, $t.len, $t.cap};"),
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($2, $0, $1, $depth);"),
+    // See `Emit::asks`.
+    ("isolate", "outside", Any, "0"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
     ("clock", "wall", Any, "wave_date $t = wave_wall(); $r = ($R){$t.seconds, $t.nanos};"),
@@ -685,6 +687,48 @@ impl Emit<'_> {
         let code = self.comes_out(&from, sig, &name, &format!("{stay}.work"), &format!("{called}->ret"));
         self.line(format!("if (!{stay}.ended) {{\n{code}wave_isolate_over(&{stay}.work);\nwave_box_close({called});"));
         (name, Form::Owned)
+    }
+
+    /// The call of a function outside by work that waits. The answer is copied once the work goes on, and that may be more
+    /// than it has room for. So until then the isolate knows where the caller has it.
+    pub(super) fn asks(&mut self, sig: &Signature, args: &[String], told: String) -> (String, Form) {
+        if self.state.dead {
+            return ("0".into(), Form::Value);
+        }
+        let stay = self.name("stay");
+        let declared = self.declare("wave_stay *", &stay);
+        self.line(format!("{declared} = wave_asks(t);"));
+        let ty = sig.params[0].1.clone();
+        let Ty::Fn(f) = &ty else { unreachable!("the checker made it") };
+        let inner = Signature { ret: sig.ret.clone(), err: sig.err.clone(), ..Signature::of_type(f) };
+        let out = if inner.waits {
+            let to = self.through(&args[0], &ty, told);
+            self.awaited(to, &inner, &args[1..], Given::Plain(String::new()))
+        } else {
+            let list: String = args[1..].iter().map(|a| format!(", {a}")).collect();
+            let call = format!("{0}.call({0}.env, {1}{list})", args[0], self.deeper());
+            self.outcome(&inner, &call)
+        };
+        let parts: Vec<(&str, Ty)> = [("ok", sig.ret.clone()), ("err", sig.err.clone())].into_iter().filter(|(_, ty)| *ty != Ty::Never && self.needs_drop(ty)).collect();
+        if parts.is_empty() || gives_nothing(sig) {
+            self.line(format!("wave_answers({stay});"));
+        } else {
+            let whole = self.out_type(sig);
+            let (c, can_fail) = (self.c(&whole), sig.err != Ty::Never);
+            let place = |of: &str, part: &str| if can_fail { format!("{of}.{part}") } else { of.to_string() };
+            let when = |of: &str, part: &str| if !can_fail { String::new() } else { format!("if ({}{of}.failed) ", if part == "ok" { "!" } else { "" }) };
+            let key = format!("answered {whole:?}");
+            let ends = known("answered", &key);
+            if self.instances.insert(key, ends.clone()).is_none() {
+                let drops: String = parts.iter().map(|(part, ty)| format!("{}{}\n", when("(*a)", part), self.drop_of(ty, &place("(*a)", part)))).collect();
+                self.item(Part::Methods, &ends, format!("static void {ends}(void *answer) {{\n{c} *a = answer;\n{drops}wave_free(a, 1, sizeof *a);\n}}\n"));
+            }
+            let held = self.name("held");
+            let copies: String = parts.iter().map(|(part, ty)| format!("{}{} = {};\n", when(&out, part), place(&out, part), self.copy_of(ty, &format!("&{}", place(&format!("(*{held})"), part))))).collect();
+            self.line(format!("if (t->gone) wave_answers({stay}); else {{\n{c} *{held} = wave_alloc(1, sizeof *{held});\n*{held} = {out};\n{stay}->answer = {held}, {stay}->answered = {ends};\nwave_answers({stay});\n{copies}wave_answer_taken({stay});\n}}"));
+        }
+        self.cut("t->gone");
+        (out, Form::Owned)
     }
 
     /// The C type of an `await` of an isolate, with what the work is and what it gives. `run_` in front names the function

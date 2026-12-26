@@ -1,0 +1,11 @@
+// E0712 only the tasks of the first thread hear of a signal, also those outside of an isolate
+import isolate
+import proc
+
+fn session(ask: fn() needs { suspend }) needs { suspend } { await ask() }
+
+fn f() needs { suspend, par, io.proc, io.clock, alloc } {
+    await par for i in 0..3 {
+        await isolate.run(mb(1), ms(100), session, isolate.outside(fn() { _ = await proc.asked() })) catch _ { }
+    }
+}
