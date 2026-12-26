@@ -1,0 +1,140 @@
+// Sessions that trap while they have a connection, a file and a child, some of them their own. `tests/net.py` reads what this
+// prints, and sees that nothing stays open. The argument says how many of them there are.
+import atomic
+import clock
+import fs
+import isolate
+import net
+import proc
+import term
+
+fn sleeper() -> proc.command needs { alloc } { proc.command("sh", ["-c", "echo here; exec sleep 60"]) }
+
+// It takes long, so another thread does it.
+fn turned(times: i64) -> string needs { alloc } {
+    var x = 1
+    for i in 0..3_000_000 { x = (x * 31 + i) % 1_000_003 }
+    repeat("{x} ", times)
+}
+
+// Ends in the way that the other end asks for. The answer comes before that, so nothing was wrong until then.
+fn session(c: move net.conn) needs { suspend, io, par, alloc } {
+    defer await net.close(move c)
+    let asked = await net.read(mut c, 100) catch _ { return }
+    let asks = unwrap_or(string.from_bytes(copy asked), "")
+    var f = await fs.open("here") catch _ { return }
+    defer await fs.close(move f)
+    let line = await fs.read(mut f, 5) catch _ { return }
+    await net.write(mut c, line) catch _ { return }
+    match asks {
+        "index" => { term.print("{asked[len(line)]}") },
+        "endless" => {
+            var x = 7
+            while x != 0 { x = x * 3 % 1_000_003 }
+        },
+        // More than it may have comes in one answer, and that is refused before it is here.
+        "answer" => {
+            await nursery n within sec(20) {
+                _ = await proc.run(proc.command("head", ["-c", "3000000", "/dev/zero"])) catch _ { return }
+            } catch _ { }
+        },
+        // The text comes back into the heap of this one.
+        "helper" => {
+            let text = await isolate.run(mb(1), sec(20), turned, 1000) catch _ { return }
+            term.print("{text[len(text)..len(text) + 1]}")
+        },
+        // That one may have more, and it is this one which has no room.
+        "outgrows" => {
+            await nursery n within sec(20) { _ = await isolate.run(mb(64), sec(20), turned, 1_000_000) catch _ { return } } catch _ { }
+        },
+        "deeper" => {
+            // Only the inner one ends then, though the outer one pays for both.
+            let one = await fs.open("here") catch _ { return }
+            await isolate.run(500_000, ms(200), hoards, move one) catch _ { }
+            let two = await fs.open("here") catch _ { return }
+            await hoards(move two)
+        },
+        _ => { },
+    }
+}
+
+// Until the isolate has no room left, while it has a child too.
+fn hoards(f: move fs.file) needs { suspend, io, alloc } {
+    defer await fs.close(move f)
+    var c = await proc.start(sleeper()) catch _ { return }
+    defer await proc.stop(move c)
+    _ = await proc.read(mut c)
+    var list: vec[string] = []
+    while true {
+        await clock.sleep(ms(0))
+        push(mut list, repeat("much", 10_000))
+    }
+}
+
+fn way(i: i64) -> string needs { alloc } {
+    match i % 7 { 0 => "fine", 1 => "index", 2 => "endless", 3 => "answer", 4 => "helper", 5 => "outgrows", _ => "deeper" }
+}
+
+fn all_of_them(n: i64) -> i64 fails net_err needs { suspend, io, par, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    let port = net.port(l)
+    let trapped = atomic.new(0)
+    let right = atomic.new(0)
+    try await nursery everybody {
+        spawn(everybody, fn[mut l]() {
+            try await nursery sessions {
+                for i in 0..n {
+                    let c = try await net.accept(mut l)
+                    spawn(sessions, fn[move c]() { await isolate.run(mb(1), ms(200), session, move c) catch _ { _ = add(trapped, 1) } })
+                }
+            }
+        })
+        for first in 0..8 {
+            spawn(everybody, fn[move first]() {
+                for i in 0..n {
+                    if i % 8 != first { continue }
+                    var c = try await net.connect("127.0.0.1:{port}")
+                    defer await net.close(move c)
+                    try await net.write(mut c, bytes(way(i)))
+                    let answer = try await net.read_all(mut c, 100)
+                    if answer == "#!/bi" { _ = add(right, 1) }
+                }
+            })
+        }
+    }
+    term.print("all answered: {load(right) == n}")
+    term.print("the others trapped: {load(trapped) == n - (n + 6) / 7}")
+    load(trapped)
+}
+
+// What is open here goes in, and one of the two is ended in there.
+fn takes(f: move fs.file, c: move proc.child, d: move proc.child) needs { suspend, io, alloc } {
+    defer await fs.close(move f)
+    defer await proc.stop(move c)
+    await proc.stop(move d)
+    let list: vec[i64] = []
+    term.print("{list[0]}")
+}
+
+fn goes_along() fails fs_err | proc_err needs { suspend, io, alloc } {
+    let f = try await fs.open("here")
+    errdefer await fs.close(move f)
+    let c = try await proc.start(sleeper())
+    errdefer await proc.stop(move c)
+    let d = try await proc.start(sleeper())
+    await isolate.run(mb(1), ms(200), takes, move f, move c, move d) catch why { term.print("{why}") }
+}
+
+fn main(args: vec[string]) needs { suspend, io, par, alloc } {
+    let n = if len(args) > 1 { unwrap_or(parse_i64(args[1]), 0) } else { 28 }
+    let trapped = await all_of_them(n) catch e {
+        term.print("{e}")
+        0
+    }
+    await goes_along() catch e { term.print("{e}") }
+    // Besides those there is one further in for each that goes deeper, and the last one.
+    term.print_error("{trapped + n / 7 + 1} traps")
+    term.print("over")
+    _ = term.read_line()
+}

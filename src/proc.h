@@ -123,6 +123,7 @@ static void wave_child_free(wave_child *c) {
 }
 /// The same where a program goes on without it.
 static void wave_child_done(task *t, wave_child *c) {
+  WAVE_HAD(t, A_CHILD, .child = c);
   WAVE_OUTSIDE(t);
   wave_child_free(c);
   WAVE_INSIDE(t);
@@ -540,6 +541,17 @@ static step wave_child_play(wave_tasks *x, wave_net *n, wave_child *c) {
   return wave_pause(w);
 }
 
+#ifdef WAVE_STAYS
+/// The isolate that had it is over.
+static void wave_child_end(task *t, wave_child *c) {
+#ifdef WAVE_IO
+  if (t->x->clock == REAL && !c->ended) wave_child_kill(c), wave_child_collect(c);
+#endif
+  (void)t;
+  wave_child_free(c);
+}
+#endif
+
 // ---- every operation
 
 /// `fd` of `n` says afterwards which output a `read` gave, or is -1 once the child has ended. The caller frees `c`, unless
@@ -571,8 +583,10 @@ static void wave_child_call_back(wave_net *n) {
 }
 /// Sets a `finished` in `R`.
 #define WAVE_FINISHED(R, C) \
-  for (int i = 0; i < 2; i++) (C)->got[i] = wave_taken_in(t, (C)->got[i]); \
   (R).f_ending.tag = (C)->ending.how, (R).f_ending.as.v0._0 = (C)->ending.with; \
-  (R).f_out.data = (C)->got[0].data, (R).f_out.len = (C)->got[0].len, (R).f_out.cap = (C)->got[0].cap; \
-  (R).f_error.data = (C)->got[1].data, (R).f_error.len = (C)->got[1].len, (R).f_error.cap = (C)->got[1].cap; \
-  (C)->got[0] = (C)->got[1] = string_empty;
+  for (int i = 0; i < 2; i++) { \
+    string got = (C)->got[i]; \
+    (C)->got[i] = string_empty, got = wave_taken_in(t, got); \
+    __typeof__(&(R).f_out) to = i ? &(R).f_error : &(R).f_out; \
+    to->data = got.data, to->len = got.len, to->cap = got.cap; \
+  }

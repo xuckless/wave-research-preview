@@ -160,7 +160,7 @@ PAUSES = {"is_stopped": 40}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C or works on two threads. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False, "away": True}
+ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False, "away": True, "contained": True}
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
@@ -172,9 +172,9 @@ IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
 # The most seconds of the processor that it may need. Its children say nothing for two seconds each, and whoever asks
 # again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do. Where a
 # program is not built here, this is all that can be seen. `LOOKS` sees more.
-MOST_WORK = {"quiet": 1.5, "away": 20}
+MOST_WORK = {"quiet": 1.5, "away": 20, "contained": 20}
 # These trap in isolates, and say in the last line how often. Each trap is told once.
-TRAPS = {"away"}
+TRAPS = {"away", "contained"}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
 # Programs of tests/tasks that have the network of a test.
@@ -331,6 +331,8 @@ def alone(command, name):
     try:
         said = server.until("over")
         left = [kind for fd, kind in server.open_files() if int(fd) > 2 and kind in LEFT]
+        children = [line for line in subprocess.run(["ps", "-axo", "ppid=,stat=,args="], capture_output=True, text=True).stdout.splitlines() if line.split()[0] == str(server.p.pid)]
+        assert not children, f"{children} are its children in the end"
         # What a child has needed counts once it has ended, so this leaves out `lsof` and not the program.
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert not left, f"{left} are open in the end"
@@ -425,7 +427,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready", "away")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready", "away", "contained")
 
 
 def program(name):
@@ -484,6 +486,13 @@ MISTAKES = [
     ("whoever is called off takes the next with it", "  w->there = NULL;\n  atomic_store_explicit(&wave_mine_watched->off, INT64_MAX, memory_order_relaxed);\n", "  w->there = NULL;\n", "address,undefined", ["away"]),
     ("work waits for a place for ever", "  wave_timer_set(t->x, &w->call.w.timer, PLACE, wave_later(t->x, within));\n", "", "address,undefined", ["away"]),
     ("the wait for a place outlives the work", "  if (w->call.w.timer.place) wave_timer_unset(t->x, &w->call.w.timer);\n", "", "address,undefined", ["away"]),
+    ("what an operation makes for all tasks lies in an isolate", "  wave_side_is(other);\n  *other = now;\n", "  (void)now;\n", "address,undefined", ["contained"]),
+    ("a deadline outlives the isolate that it is in", "    if (t->scope->kind == NURSERY) wave_timer_unset(t->x, &((nursery *)t->scope)->timer);\n", "", "address,undefined", ["contained"]),
+    ("an answer is not counted", "  if (!t->stay || !text.cap) return text;\n", "  return text;\n", "address,undefined", ["contained"]),
+    ("a helper ends the isolate around its work", "  if (s->here) return true;\n", "", "thread", ["contained"]),
+    ("what a helper made is not the isolate's", "  if (!t->side) return w->run(w);\n", "  return w->run(w);\n", "address,undefined", ["contained"]),
+    ("a file outlives the isolate that has it", "case A_FILE: { wave_source file = g->file; file_close(&file); return; }", "case A_FILE: return;", "address,undefined", ["contained"]),
+    ("a child outlives the isolate that has it", "case A_CHILD: wave_child_end(t, g->child); return;", "case A_CHILD: return;", "address,undefined", ["contained"]),
     ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
     ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback in memory"]),

@@ -276,8 +276,10 @@ static void wave_net_call_back(wave_wait *w) {
   wave_over(w, CALLED_OFF);
 }
 static int64_t wave_net_port(task *t, int listener) { return wave_on_loop(t->x) ? t->x->loop.sockets.data[listener].port : ratev_local_port(listener); }
+static void wave_socket_close(task *t, int socket) { if (wave_on_loop(t->x)) wave_hang_up(&t->x->loop, socket); else ratev_close(socket); }
 static void wave_net_close(task *t, int socket) {
+  WAVE_HAD(t, A_SOCKET, .socket = socket);
   WAVE_OUTSIDE(t);
-  if (wave_on_loop(t->x)) wave_hang_up(&t->x->loop, socket); else ratev_close(socket);
+  wave_socket_close(t, socket);
   WAVE_INSIDE(t);
 }
