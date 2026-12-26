@@ -15,8 +15,7 @@ fn is_before(a: sized, b: sized) -> bool needs {}
 // read is counted in `missed` and does not stop the rest.
 fn sizes(root: str, missed: mut i64) -> vec[sized] needs { suspend, io.fs.read, io.term, alloc } {
     var found = vec.new[sized]()
-    var todo = vec.new[string]()
-    push(mut todo, copy root)
+    var todo: vec[string] = [copy root]
     while len(todo) > 0 {
         let at = pop(mut todo)
         let entries = await fs.list(at) catch e {

@@ -23,7 +23,7 @@ extern "c" fn canvas_fill(on: cptr[canvas], x: f64, y: f64, width: f64, height: 
 type board = struct { lit: vec[bool], painted: atomic[i64] }
 
 fn board_new() -> board needs { alloc, par } {
-    var lit: vec[bool] = vec.new()
+    var lit: vec[bool] = []
     for _ in 0..ACROSS * DOWN { push(mut lit, false) }
     board(lit: move lit, painted: atomic.new(0))
 }

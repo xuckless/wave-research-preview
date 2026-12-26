@@ -89,7 +89,7 @@ fn total(t: tree) -> i64 needs {} {
 
 test "values" {
     let p = point(x: 1, y: 2)
-    var someone = person(name: "Ann", tags: vec.new[string]())
+    var someone = person(name: "Ann", tags: [])
     push(mut someone.tags, "a")
     someone.name = "Bo"
     assert p.x + p.y == 3
@@ -492,7 +492,7 @@ written in front, as in `term.print`. `channel`, `signal` and `atomic` are impor
 | For | Functions |
 |---|---|
 | all numbers | `min(a, b)`, `max(a, b)`, `abs(a)`, `checked_add(a, b) -> option` |
-| `vec` | `vec.new[t]()`, `push(mut v, x)`, `pop(mut v)`, `insert_at(mut v, i, x)`, `remove_at(mut v, i)`, `clear(mut v)` |
+| `vec` | `[a, b]` and `[]` where a `vec` is wanted, `vec.new[t]()`, `push(mut v, x)`, `pop(mut v)`, `insert_at(mut v, i, x)`, `remove_at(mut v, i)`, `clear(mut v)` |
 | `slice`, and so `vec` | `len(v)`, `v[i]`, `v[a..b]`, `swap(mut v, i, j)`, `sort(mut v)`, `sort_by(mut v, fn(a: t, b: t) { … })`, `sum(v)`; for text `join(v, between) -> string` |
 | `map` | `map.new[k, v]()`, `insert(mut m, key, value)`, `lookup(m, key)`, `entry(mut m, key, first)`, `remove(mut m, key) -> option`, `contains(m, key)`, `len(m)` |
 | `str` | `len(s)`, `bytes(s)`, `trim(s)`, `find(s, what) -> option[i64]`, `contains(s, what)`, `starts_with(s, what)`, `ends_with(s, what)`, `parse_i64(s)`, `parse_f64(s)`, both `option` |

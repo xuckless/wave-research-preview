@@ -32,7 +32,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
 const sample: str = "2026-03-01 work 2100 March\n\n2026-03-02 food -12.50 lunch with Sam\n2026-03-04 food -7.05\n"
 
 test "a journal and what it comes to" {
-    let entries = journal.read(sample) catch _ { vec.new() }
+    let entries = journal.read(sample) catch _ { [] }
     assert "{report.totals(entries)}" == "[work     2100.00, food      -19.55,          2080.45]"
     assert "{report.account(entries, "food")}" == "[2026-03-02      -12.50  lunch with Sam, 2026-03-04       -7.05,                 -19.55]"
 }

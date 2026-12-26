@@ -53,7 +53,7 @@ fn answer(addr: str, text: str) -> string fails net_err needs { suspend, io.net.
     var c = try await net.connect(addr)
     defer await net.close(move c)
     try await net.write(mut c, bytes(text))
-    var got: vec[u8] = vec.new()
+    var got: vec[u8] = []
     while len(got) < len(text) {
         let some = try await net.read(mut c, 4096)
         if len(some) == 0 { break }

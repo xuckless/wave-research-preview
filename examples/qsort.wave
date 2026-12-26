@@ -23,7 +23,7 @@ test "the faster one is first, and then the one that started first" {
 }
 
 pub fn main(args: vec[string]) needs { ffi, io.term, alloc } {
-    var laps: vec[lap] = vec.new()
+    var laps: vec[lap] = []
     for i in 1..len(args) {
         match parse_f64(args[i]) {
             some(seconds) => push(mut laps, lap(seconds: seconds, runner: i32(i))),

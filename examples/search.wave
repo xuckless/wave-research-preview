@@ -62,7 +62,7 @@ fn named(path: str, after: str) -> vec[u8] needs { alloc } {
 // Adds what is to be seen of `data` to `out`, and gives how many of its lines have what is looked for. `first` is the
 // number of its first line. Where only names are shown, one hit is enough.
 fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> i64 needs { alloc } {
-    let folded = if w.any_case { lower(data) } else { vec.new[u8]() }
+    let folded = if w.any_case { lower(data) } else { [] }
     let text = if w.any_case { folded[0..len(folded)] } else { data }
     let name = named(path, ":")
     var hits = 0
@@ -95,7 +95,7 @@ fn is_binary(data: slice[u8]) -> bool needs {} { is_some(find_bytes(data[0..min(
 // ---- Files
 
 fn no_report(path: str, wrong: move string) -> report needs { alloc } {
-    report(path: copy path, hits: 0, out: vec.new[u8](), wrong: move wrong)
+    report(path: copy path, hits: 0, out: [], wrong: move wrong)
 }
 
 // What the whole file adds to the output, or that it is too long to be kept.
@@ -117,7 +117,7 @@ fn parts(data: slice[u8]) -> vec[part] needs { alloc } {
     var from = 0
     while from < len(data) {
         let to = min(line_end(data, min(from + part_of_piece, len(data))) + 1, len(data))
-        push(mut cut, part(from: from, to: to, first: 0, hits: 0, out: vec.new[u8]()))
+        push(mut cut, part(from: from, to: to, first: 0, hits: 0, out: []))
         from = to
     }
     cut
@@ -248,7 +248,7 @@ fn search_all(w: wish, paths: slice[string], say: mut fn(slice[u8]) -> bool, com
                         some(0)
                     }
                     match hits {
-                        some(n) => show_file(w, report(path: copy path, hits: n, out: vec.new[u8](), wrong: ""), mut sum, mut say, mut complain),
+                        some(n) => show_file(w, report(path: copy path, hits: n, out: [], wrong: ""), mut sum, mut say, mut complain),
                         none => false,
                     }
                 },
@@ -282,7 +282,7 @@ type mistake = enum { mistake(string), asks_help } derives eq, show
 fn is_option(arg: str) -> bool needs {} { len(arg) > 1 and arg[0] == '-' }
 
 fn understand(args: slice[string], paths: mut vec[string]) -> wish fails mistake needs { alloc } {
-    var w = wish(what: vec.new[u8](), any_case: false, shown: lines, numbered: true, hidden: false)
+    var w = wish(what: [], any_case: false, shown: lines, numbered: true, hidden: false)
     var options = true
     var has_text = false
     for arg in args {

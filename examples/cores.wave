@@ -13,7 +13,7 @@ fn hash(line: slice[u8]) -> i64 needs {} {
 }
 
 fn answer(c: mut net.conn) fails net_err needs { suspend, alloc } {
-    var line: vec[u8] = vec.new()
+    var line: vec[u8] = []
     while true {
         let got = try await net.read(mut c, 4096)
         if len(got) == 0 { return }

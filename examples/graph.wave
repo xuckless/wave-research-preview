@@ -36,8 +36,8 @@ fn erase(v: mut vec[handle[node]], x: handle[node]) needs {} {
 fn add_node(g: mut graph, name: move string) -> handle[node] needs { alloc } {
     add(mut g.nodes, node(
         name: move name,
-        outs: vec.new[handle[node]](),
-        ins: vec.new[handle[node]](),
+        outs: [],
+        ins: [],
     ))
 }
 

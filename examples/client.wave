@@ -54,7 +54,7 @@ pub fn main(args: vec[string])
 fn answer_once(server: mut net.listener, reply: str) -> string fails net_err needs { suspend, io.net.listen, alloc } {
     var c = try await net.accept(mut server)
     defer await net.close(move c)
-    var request: vec[u8] = vec.new()
+    var request: vec[u8] = []
     while not ends_with(unwrap_or(string.from_bytes(request), ""), "\r\n\r\n") {
         let some = try await net.read(mut c, 100)
         if len(some) == 0 { break }

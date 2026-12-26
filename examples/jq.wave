@@ -721,7 +721,7 @@ fn read_term(r: mut reader) -> query fails syntax_err needs { alloc } {
     } else if c == '[' {
         r.at += 1
         skip_space(mut r)
-        if take(mut r, ']') { always(list(vec.new[json]())) } else { gather(box try read_to(mut r, ']')) }
+        if take(mut r, ']') { always(list([])) } else { gather(box try read_to(mut r, ']')) }
     } else if c == '{' {
         r.at += 1
         build(try read_entries(mut r))
@@ -841,7 +841,7 @@ fn answer(q: query, v: json, out: mut fn(json) fails query_err) fails query_err 
             try answer(from, v, fn[mut items](x: json) { push(mut items, copy x) })
             try out(list(move items))
         },
-        build(entries) => try answer_object(entries, v, vec.new[member](), mut out),
+        build(entries) => try answer_object(entries, v, [], mut out),
         join(o, a, b) => try answer_join(o, a, b, v, mut out),
     }
 }

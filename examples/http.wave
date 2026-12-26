@@ -53,9 +53,7 @@ type request = struct { method: string, path: string, headers: vec[header], body
 type reply = struct { status: status, headers: vec[header], body: vec[u8] }
 
 fn plain(s: status, text: str) -> reply needs { alloc } {
-    var headers: vec[header] = vec.new()
-    push(mut headers, header(name: "Content-Type", value: "text/plain"))
-    reply(status: s, headers: move headers, body: copy bytes(text))
+    reply(status: s, headers: [header(name: "Content-Type", value: "text/plain")], body: copy bytes(text))
 }
 
 // ---- What is on offer
@@ -66,12 +64,12 @@ const routes: array[route, 2] = [route(method: "GET", path: "/", run: hello), ro
 
 fn hello(_r: request) -> reply needs { alloc } { plain(fine, "Hello, World!") }
 
-fn echo(r: request) -> reply needs { alloc } { reply(status: fine, headers: vec.new(), body: copy r.body) }
+fn echo(r: request) -> reply needs { alloc } { reply(status: fine, headers: [], body: copy r.body) }
 
 fn answer(r: request) -> reply needs { alloc } {
     // A HEAD asks for what a GET would get. `written` leaves the body out.
     let method = if r.method == "HEAD" { "GET" } else { copy r.method }
-    var others: vec[string] = vec.new()
+    var others: vec[string] = []
     for x in routes {
         if x.path != r.path { continue }
         if x.method == method {
@@ -213,7 +211,7 @@ fn lists(headers: slice[header], name: str, word: str) -> bool needs { alloc }
 // Everything that says where a request ends is judged here, and in one place only.
 fn read_framing(minor: i64, headers: slice[header]) -> framing fails refusal needs { alloc }
     ensures minor > 0 or not result.stays
-    example (catch read_framing(0, vec.new[header]())) == ok(framing(length: 0, stays: false, waits: false))
+    example (catch read_framing(0, [])) == ok(framing(length: 0, stays: false, waits: false))
 {
     let hosts = count_of(headers, "host")
     let lengths = count_of(headers, "content-length")
@@ -276,7 +274,7 @@ fn line_of(data: slice[u8]) -> string fails refusal needs { alloc }
 }
 
 fn read_headers(c: mut net.conn, b: mut inbox) -> vec[header] fails net_err | refusal needs { suspend, alloc } {
-    var headers: vec[header] = vec.new()
+    var headers: vec[header] = []
     var size = 0
     while true {
         let line = try await read_line(mut c, mut b, head_too_large)
@@ -324,7 +322,7 @@ fn let_go(c: mut net.conn) needs { suspend, io.clock, alloc } {
 
 // Answers one request after the other, until one of the two has enough.
 fn converse(c: mut net.conn) fails net_err | timed_out needs { suspend, io.clock, alloc } {
-    var b = inbox(data: vec.new(), at: 0)
+    var b = inbox(data: [], at: 0)
     while true {
         let got = catch await nursery n within ms(patience) { try await read_request(mut c, mut b) }
         let why = match got {
@@ -549,12 +547,12 @@ fn sent_away() -> vec[i64] fails net_err needs { suspend, par, io.net, io.clock,
             })
         }
     } catch _ { }
-    var after: vec[i64] = vec.new()
+    var after: vec[i64] = []
     for _ in 0..3 { push(mut after, unwrap_or(await recv(rx), 0)) }
     after
 }
 
 test "one more than there are places waits for one to leave" {
-    let seconds = await sent_away() catch _ { vec.new() }
+    let seconds = await sent_away() catch _ { [] }
     assert "{seconds}" == "[10, 10, 20]"
 }

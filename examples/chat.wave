@@ -48,7 +48,7 @@ fn pass_on(members: mut vec[member], from: i64, text: str) needs { par, alloc } 
 }
 
 fn run_hub(events: channel.receiver[event], most: i64) needs { suspend, par, alloc } {
-    var members: vec[member] = vec.new()
+    var members: vec[member] = []
     while true {
         match await recv(events) {
             some(came(id, out)) => {
@@ -80,7 +80,7 @@ fn run_hub(events: channel.receiver[event], most: i64) needs { suspend, par, all
 
 // Hands on each line, and gives what is wrong when the member is to be let go, or nothing when it said all it had to say.
 fn listen_to(r: mut net.reading, id: i64, hub: channel.sender[event]) -> string fails net_err | channel.closed needs { suspend, alloc } {
-    var now: vec[u8] = vec.new()
+    var now: vec[u8] = []
     while true {
         let data = try await net.read(mut r, 4096)
         if len(data) == 0 { return "" }
