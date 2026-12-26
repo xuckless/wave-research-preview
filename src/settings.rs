@@ -6,6 +6,7 @@
 use crate::ast::Span;
 use crate::diag::{Diag, distance};
 use crate::lex::unseen;
+use crate::native;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "wave.toml";
@@ -331,10 +332,10 @@ fn header(folder: &Path, name: &str, system: bool) -> Result<String, String> {
     }
 }
 
-/// The C files that `pattern` stands for: one, or all of a folder, as in `zlib/*.c`.
+/// The sources that `pattern` stands for: one, or all of a folder, as in `zlib/*.c`.
 fn matching(folder: &Path, pattern: &str) -> Result<Vec<String>, String> {
-    if !pattern.ends_with(".c") {
-        return Err(format!("`{pattern}` is no C file: `sources` lists names that end in `.c`"));
+    if !native::KINDS.iter().any(|k| pattern.ends_with(k.0)) {
+        return Err(format!("`{pattern}` is neither C nor assembly: `sources` lists names that end in `.c` or `.S`"));
     }
     let (within, last) = pattern.rsplit_once('/').map_or(("", pattern), |(within, last)| (within, last));
     let Some((first, rest)) = last.split_once('*') else {

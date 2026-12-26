@@ -103,6 +103,7 @@ fn packages_run_and_are_built() {
     const ROWS: &[(&str, &str)] = &[
         ("cases/tool_and_front", "42\n"), ("cases/ceiling_covers", "hello\n"), ("cases/two_majors", "101 320 1000\n"),
         ("built/c_of_two", "3 5\n"), ("built/c_of_system", "1.0 3.0\n"), ("built/c_twice", ""), ("built/c_same_name", ""),
+        ("built/assembly", "16777216 77\n"),
     ];
     all_of(&ROWS.iter().flat_map(|r| [(r, &["--sanitize"][..]), (r, &["--sanitize", "--pieces"])]).collect::<Vec<_>>(), |((case, prints), how)| {
         let folder = package(&here(case));

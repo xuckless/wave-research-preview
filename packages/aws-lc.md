@@ -3,7 +3,7 @@
 Tried on 26 December 2026 with v5.19.0 (21 December 2026, commit 99ba0591) on a Mac with arm64. For Linux only the assembly was
 tried. Not decided yet: its TLS half, `libssl`, is C++, and `SPEC.md` leaves C++ for later.
 
-- **To compile it** takes no CMake, Go or Perl: 252 C files and 125 `.S` for `libcrypto`. `sources` has to take `.S`, and no way to
+- **To compile it** takes no CMake, Go or Perl: 252 C files and 125 `.S` for `libcrypto`. `sources` takes `.S`, and no way to
   choose is needed: the files in `generated-src` guard themselves by system and chip, and around each of the other 207 goes a file of
   three lines (`#if`, `#include`, `#endif`) that `fetch.py` can write. `bignum_emontredc_8n.S` fails for macOS on x86-64 with the
   Clang of Apple 21.0.0, and nobody knows yet why.

@@ -1,0 +1,11 @@
+# nothing a file of assembly for each chip, of which one is empty
+[package]
+name = "swapped"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi", "io.term"]
+
+[c]
+library = "swap"
+headers = ["swap.h"]
+sources = ["swap_*.S"]

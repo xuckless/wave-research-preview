@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-/// Assembly inside of C that reads a file which Clang does not name.
+/// Assembly that reads a file which Clang does not name. It may be written in capitals too.
 const READS: &[&str] = &[".incbin", ".include"];
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -31,7 +31,7 @@ const SUM: &str = "sum";
 /// Its time is when somebody last looked for results that nobody uses.
 const SWEPT: &str = "swept";
 
-/// A file of C to be compiled.
+/// A file of C or of assembly to be compiled.
 pub struct Unit {
     /// What its object is called, without the ending.
     pub name: String,
@@ -107,9 +107,13 @@ fn object(dir: &str, unit: &Unit, results: Option<&Path>) -> Result<(String, Opt
 
 /// Everything that an object depends on, except for the system's headers, which only Clang can name. Nothing if there may be more.
 fn key(unit: &Unit) -> Option<String> {
+    let reads = || {
+        let text = unit.text.to_ascii_lowercase();
+        READS.iter().any(|r| text.windows(r.len()).any(|w| w == r.as_bytes()))
+    };
     let from = match &unit.from {
         From::Wave(beside) => beside.as_bytes(),
-        From::Folder(_) if READS.iter().any(|r| unit.text.windows(r.len()).any(|w| w == r.as_bytes())) => return None,
+        From::Folder(_) if reads() => return None,
         From::Folder(folder) => folder.as_os_str().as_encoded_bytes(),
     };
     let parts = [env!("CARGO_PKG_VERSION").as_bytes(), clang(&unit.flags)?.as_bytes(), from, &unit.text].map(|p| [format!("{}:", p.len()).as_bytes(), p].concat());

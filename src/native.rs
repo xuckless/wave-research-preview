@@ -1,4 +1,4 @@
-//! The C files that `wave.toml` lists: compiled by the Clang that compiles the program, and looked at before they are linked.
+//! The files of C and of assembly that `wave.toml` lists: compiled by the Clang that compiles the program, and looked at before they are linked.
 
 use crate::CLANG;
 use crate::cache::{self, From, Unit};
@@ -13,6 +13,12 @@ use std::process::Command;
 /// Where C finds the headers of its folder: in quotes before those of the system, and in angles behind them, so that none takes
 /// the place of a `<string.h>`.
 pub const FINDS: &[&str] = &["-iquote", ".", "-idirafter", "."];
+
+/// How a source ends, and what Clang calls it as it is written and once the preprocessor is through with it.
+pub const KINDS: &[(&str, &str, &str)] = &[(".c", "c", "cpp-output"), (".S", "assembler-with-cpp", "assembler")];
+
+/// Assembly that says nothing of the stack would else let code run on it, in the whole program.
+const STACK: &str = "-Wa,--noexecstack";
 
 /// Compiles the C of every package in the empty folder `dir`, and gives the objects.
 pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
@@ -47,7 +53,7 @@ fn compile(c: &C, dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result
     };
     // What sanitizers put into an object runs early too, so the one without them is looked at.
     for (i, object) in plain.iter().enumerate() {
-        if let Some(what) = early(&std::fs::read(object)?) {
+        if let Some(what) = unfit(&std::fs::read(object)?) {
             return Ok(Err(refused(c, i, what)));
         }
     }
@@ -63,9 +69,10 @@ fn refused(c: &C, i: usize, why: &str) -> Refused {
 /// also where a new header hides another one.
 fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Result<Vec<String>, (usize, String)>> {
     let dir = Path::new(dir).canonicalize()?.display().to_string();
-    let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(FINDS.iter().copied());
+    let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(FINDS.iter().copied()).chain([STACK]);
+    let kinds: Vec<_> = c.sources.iter().map(|s| KINDS.iter().find(|k| s.0.ends_with(k.0)).expect("settings take no other")).collect();
     let rule = |i: usize| format!("{dir}/{i}.{end}.d");
-    let read = crew::all(c.sources.len(), || (), |(), i| Command::new("clang").current_dir(&c.folder).args(own("c")).args(["-E", "-MMD", "-MF", &rule(i)]).arg(format!("./{}", c.sources[i].0)).output());
+    let read = crew::all(c.sources.len(), || (), |(), i| Command::new("clang").current_dir(&c.folder).args(own(kinds[i].1)).args(["-E", "-MMD", "-MF", &rule(i)]).arg(format!("./{}", c.sources[i].0)).output());
     let mut units = Vec::new();
     for (i, read) in read.into_iter().enumerate() {
         let read = read?;
@@ -79,7 +86,7 @@ fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Resul
         if let Some(file) = outside(&c.folder, &std::fs::read_to_string(rule(i))?, entered) {
             return Ok(Err((i, format!("includes `{file}`, which is outside of the folder of `wave.toml`"))));
         }
-        units.push(Unit { name: format!("{i}.{end}"), text: read.stdout, from: From::Folder(c.folder.clone()), flags: own("cpp-output").chain(["-"]).map(String::from).collect() });
+        units.push(Unit { name: format!("{i}.{end}"), text: read.stdout, from: From::Folder(c.folder.clone()), flags: own(kinds[i].2).chain(["-"]).map(String::from).collect() });
     }
     Ok(cache::objects(&dir, &units)?.map_err(|i| (i, REFUSED.into())))
 }
@@ -116,11 +123,16 @@ pub fn missed(said: &str) -> Vec<String> {
 
 const ELF: &[u8] = b"\x7fELF\x02\x01";
 const MACH_O: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe];
-/// Sections of ELF by their type, and by how their name starts, whose content runs before `main`.
-const EARLY_TYPES: &[u64] = &[14, 16];
-const EARLY_NAMES: &[&str] = &[".init", ".preinit_array", ".ctors"];
-/// The same for Mach-O, by what the lowest byte of its flags says: pointers, those of a thread, and offsets.
+const RUNS: &str = "would run code before `main`, and nothing may do that by being linked";
+const TELLS: &str = "tells the linker what to do, and only `library` in `wave.toml` may name one";
+/// What no object may have: sections of ELF by their type, and by how their name starts.
+const BARRED_TYPES: &[(u64, &str)] = &[(14, RUNS), (16, RUNS), (0x6fff_4c01, TELLS), (0x6fff_4c04, TELLS)];
+const BARRED_NAMES: &[(&str, &str)] = &[(".init", RUNS), (".preinit_array", RUNS), (".ctors", RUNS), (".interp", TELLS)];
+/// The same for sections of Mach-O whose content runs, by what the lowest byte of its flags says: pointers, those of a thread, and
+/// offsets.
 const EARLY_KINDS: &[u64] = &[0x9, 0x15, 0x16];
+/// The command of Mach-O that has options for the linker.
+const OPTIONS: u64 = 0x2d;
 const SYMBOLS: u64 = 2;
 /// A symbol whose value is found by running a function.
 const FOUND_BY_CODE: u64 = 10;
@@ -190,39 +202,46 @@ fn named(object: &[u8], what: Has) -> Option<Vec<String>> {
     Some(found)
 }
 
-/// What in an object would run before `main`, if something does. One that cannot be read is no better.
-fn early(object: &[u8]) -> Option<&'static str> {
-    const RUNS: &str = "would run code before `main`, and nothing may do that by being linked";
+/// Why an object may not be linked, if it may not. One that cannot be read is no better.
+fn unfit(object: &[u8]) -> Option<&'static str> {
+    const UNREAD: &str = "became an object that cannot be searched for code that runs before `main`";
+    let found = if object.starts_with(ELF) { in_elf(object) } else if object.starts_with(MACH_O) { in_mach_o(object) } else { None };
+    found.map_or(Some(UNREAD), |all| all.first().copied())
+}
+
+/// All that is wrong with an object of ELF, or nothing if it cannot be read.
+fn in_elf(object: &[u8]) -> Option<Vec<&'static str>> {
     let number = |at, bytes| number(object, at, bytes);
-    let in_elf = || {
-        let (table, size, count, names) = (number(0x28, 8)?, number(0x3a, 2)?, number(0x3c, 2)?, number(0x3e, 2)?);
-        let names = number(table + names * size + 24, 8)?;
-        let mut found = count == 0;
-        for section in (0..count).map(|i| table + i * size) {
-            let (name, of, from, long) = (names + number(section, 4)?, number(section + 4, 4)?, number(section + 24, 8)?, number(section + 32, 8)?);
-            found |= EARLY_TYPES.contains(&of) || EARLY_NAMES.iter().any(|n| object.get(name as usize..).is_some_and(|o| o.starts_with(n.as_bytes())));
-            for symbol in (from..from + if of == SYMBOLS { long } else { 0 }).step_by(24) {
-                found |= number(symbol + 4, 1)? & 0xf == FOUND_BY_CODE;
-            }
-        }
-        Some(found)
-    };
-    let in_mach_o = || {
-        let (mut found, mut command) = (false, 32);
-        for _ in 0..number(16, 4)? {
-            if number(command, 4)? == 0x19 {
-                for section in (0..number(command + 64, 4)?).map(|i| command + 72 + 80 * i) {
-                    found |= EARLY_KINDS.contains(&(number(section + 64, 4)? & 0xff));
-                }
-            }
-            command += number(command + 4, 4)?;
-        }
-        Some(found)
-    };
-    let found = if object.starts_with(ELF) { in_elf() } else if object.starts_with(MACH_O) { in_mach_o() } else { None };
-    match found {
-        Some(false) => None,
-        Some(true) => Some(RUNS),
-        None => Some("became an object that cannot be searched for code that runs before `main`"),
+    let (table, size, count, names) = (number(0x28, 8)?, number(0x3a, 2)?, number(0x3c, 2)?, number(0x3e, 2)?);
+    let names = number(table + names * size + 24, 8)?;
+    if count == 0 {
+        return None;
     }
+    let mut found = Vec::new();
+    for section in (0..count).map(|i| table + i * size) {
+        let (name, of, from, long) = (names + number(section, 4)?, number(section + 4, 4)?, number(section + 24, 8)?, number(section + 32, 8)?);
+        found.extend(BARRED_TYPES.iter().filter(|t| t.0 == of).map(|t| t.1));
+        found.extend(BARRED_NAMES.iter().filter(|n| object.get(name as usize..).is_some_and(|o| o.starts_with(n.0.as_bytes()))).map(|n| n.1));
+        for symbol in (from..from + if of == SYMBOLS { long } else { 0 }).step_by(24) {
+            found.extend((number(symbol + 4, 1)? & 0xf == FOUND_BY_CODE).then_some(RUNS));
+        }
+    }
+    Some(found)
+}
+
+/// The same for Mach-O.
+fn in_mach_o(object: &[u8]) -> Option<Vec<&'static str>> {
+    let number = |at, bytes| number(object, at, bytes);
+    let (mut found, mut command) = (Vec::new(), 32);
+    for _ in 0..number(16, 4)? {
+        let kind = number(command, 4)?;
+        found.extend((kind == OPTIONS).then_some(TELLS));
+        if kind == 0x19 {
+            for section in (0..number(command + 64, 4)?).map(|i| command + 72 + 80 * i) {
+                found.extend(EARLY_KINDS.contains(&(number(section + 64, 4)? & 0xff)).then_some(RUNS));
+            }
+        }
+        command += number(command + 4, 4)?;
+    }
+    Some(found)
 }

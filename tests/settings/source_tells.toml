@@ -1,0 +1,5 @@
+# E0810 a library that is needed stands in `wave.toml`
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/tells.S"]

@@ -1,0 +1,5 @@
+import term
+
+extern "c" fn swap_bytes(n: u32) -> u32 needs { ffi }
+
+fn main() needs { alloc, ffi, io.term } { term.print("{swap_bytes(1)} {swap_bytes(swap_bytes(77))}") }

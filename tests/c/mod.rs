@@ -26,7 +26,7 @@ fn beside(toml: &Path) -> (bool, String) {
     let _ = std::fs::remove_dir_all(&around);
     let folder = around.join("folder");
     std::fs::create_dir_all(folder.join("lib")).unwrap();
-    for file in listed("tests/settings/lib", "c").into_iter().chain(listed("tests/settings/lib", "h")) {
+    for file in listed("tests/settings/lib", "c").into_iter().chain(listed("tests/settings/lib", "h")).chain(listed("tests/settings/lib", "S")) {
         std::fs::copy(&file, folder.join("lib").join(file.file_name().unwrap())).unwrap();
     }
     std::fs::write(around.join("outside.h"), "int outside(void);\n").unwrap();
@@ -105,17 +105,19 @@ fn real_c_finds_what_it_expects() {
 /// What the C beside a program is made of, and around it: what is changed, and what the program prints from then on. Clang
 /// names a header, but not one that hides it, nor what assembly reads, nor what it is told by its surroundings.
 const MADE_OF: &[(&str, &str, &str, &str)] = &[
-    ("nothing", "wave.toml", TOML, "1 1 0 0 1\n"),
-    ("a source", "c/part.c", "#include \"part.h\"\nint part(void) { return PART + 1; }\n", "2 1 0 0 1\n"),
-    ("a header", "c/part.h", "#include \"inner.h\"\n#define PART (INNER * 10)\n", "11 1 0 0 1\n"),
-    ("a header of a header", "c/inner.h", "#define INNER 2\n", "21 1 0 0 1\n"),
-    ("a header that hides one of the system", "system.h", "#define SYSTEM 5\n", "21 5 0 0 1\n"),
-    ("a header that is asked for", "maybe.h", "", "21 5 1 0 1\n"),
-    ("what assembly reads", "data.bin", "\x07", "21 5 1 7 1\n"),
-    ("a header in angles that the system does not have", "c/own.h", "#define OWN 9\n", "21 5 1 7 91\n"),
+    ("nothing", "wave.toml", TOML, "1 1 0 0 1 0 0\n"),
+    ("a source", "c/part.c", "#include \"part.h\"\nint part(void) { return PART + 1; }\n", "2 1 0 0 1 0 0\n"),
+    ("a header", "c/part.h", "#include \"inner.h\"\n#define PART (INNER * 10)\n", "11 1 0 0 1 0 0\n"),
+    ("a header of a header", "c/inner.h", "#define INNER 2\n", "21 1 0 0 1 0 0\n"),
+    ("a header that hides one of the system", "system.h", "#define SYSTEM 5\n", "21 5 0 0 1 0 0\n"),
+    ("a header that is asked for", "maybe.h", "", "21 5 1 0 1 0 0\n"),
+    ("what assembly reads", "data.bin", "\x07", "21 5 1 7 1 0 0\n"),
+    ("a header in angles that the system does not have", "c/own.h", "#define OWN 9\n", "21 5 1 7 91 0 0\n"),
+    ("a header of assembly", "c/asm.h", "#define KEPT 4\n", "21 5 1 7 91 4 0\n"),
+    ("what a file of assembly reads", "read.bin", "\x06", "21 5 1 7 91 4 6\n"),
 ];
-const DECLARED: &str = "int part(void);\nint of_system(void);\nint maybe(void);\nint of_data(void);\nint angled(void);\n";
-const TOML: &str = "[c]\nlibrary = \"part\"\nheaders = [\"c/part.h\"]\nsources = [\"c/part.c\", \"c/system.c\", \"c/maybe.c\", \"c/data.c\", \"c/angled.c\"]\n";
+const DECLARED: &str = "int part(void);\nint of_system(void);\nint maybe(void);\nint of_data(void);\nint angled(void);\nint kept(void);\nint reads(void);\n";
+const TOML: &str = "[c]\nlibrary = \"part\"\nheaders = [\"c/part.h\"]\nsources = [\"c/part.c\", \"c/system.c\", \"c/maybe.c\", \"c/data.c\", \"c/angled.c\", \"c/kept.S\", \"c/reads.S\"]\n";
 
 /// Whatever a change is in, the next build has it. What Clang reads from the system and is told by it counts as well.
 #[test]
@@ -132,12 +134,18 @@ fn changed_c_is_compiled_again() {
     write(folder.join("c/part.c"), "#include \"part.h\"\nint part(void) { return PART; }\n");
     write(folder.join("c/system.c"), "#include <stdint.h>\n#include \"system.h\"\n#ifdef MORE\nint of_system(void) { return MORE; }\n#else\nint of_system(void) { return SYSTEM; }\n#endif\n");
     write(folder.join("c/maybe.c"), "#if __has_include(\"maybe.h\")\nint maybe(void) { return 1; }\n#else\nint maybe(void) { return 0; }\n#endif\n");
-    write(folder.join("c/data.c"), "__asm__(\".data\\n.globl \" NAME \"\\n\" NAME \":\\n.incbin \\\"data.bin\\\"\\n.text\\n\");\nextern const unsigned char data[];\nint of_data(void) { return data[0]; }\n".replace("NAME", if cfg!(target_os = "macos") { "\"_data\"" } else { "\"data\"" }).as_str());
+    write(folder.join("c/data.c"), "__asm__(\".data\\n.globl \" NAME \"\\n\" NAME \":\\n.incbin \\\"data.bin\\\"\\n.text\\n\");\nextern const unsigned char data[];\nint of_data(void) { return data[0]; }\nextern const unsigned char kept_byte[], read_byte[];\nint kept(void) { return kept_byte[0]; }\nint reads(void) { return read_byte[0]; }\n".replace("NAME", if cfg!(target_os = "macos") { "\"_data\"" } else { "\"data\"" }).as_str());
     write(folder.join("c/angled.c"), "#include <c/own.h>\n#include <system.h>\nint angled(void) { return OWN * 10 + SYSTEM; }\n");
     write(folder.join("c/own.h"), "#define OWN 0\n");
     write(folder.join("data.bin"), "\0");
+    let bytes = |name: &str, says: &str| format!("#include \"asm.h\"\n#ifdef __APPLE__\n#define NAME _{name}\n#else\n#define NAME {name}\n#endif\n.data\n.globl NAME\nNAME:\n{says}\n");
+    write(folder.join("c/asm.h"), "#define KEPT 0\n");
+    write(folder.join("c/kept.S"), &bytes("kept_byte", ".byte KEPT"));
+    // Clang takes the names of directives in capitals too.
+    write(folder.join("c/reads.S"), &bytes("read_byte", ".INCBIN \"read.bin\""));
+    write(folder.join("read.bin"), "\0");
     write(system.join("system.h"), "#define SYSTEM 1\n");
-    let names = ["part", "of_system", "maybe", "of_data", "angled"];
+    let names = ["part", "of_system", "maybe", "of_data", "angled", "kept", "reads"];
     let externs: String = names.iter().map(|n| format!("extern \"c\" fn {n}() -> c_int needs {{ ffi }}\n")).collect();
     let calls: Vec<String> = names.iter().map(|n| format!("{{{n}()}}")).collect();
     write(folder.join("main.wave"), &format!("import term\n{externs}fn main() needs {{ ffi, io.term, alloc }} {{ term.print(\"{}\") }}\n", calls.join(" ")));
@@ -146,10 +154,10 @@ fn changed_c_is_compiled_again() {
         let (ok, text) = output(build.env("WAVE_CACHE", dir.join("cache")).env("C_INCLUDE_PATH", &system).envs(more.iter().copied()).arg("build").arg(folder.join("main.wave")).args(how).arg("-o").arg(folder.join("main")));
         if ok { output(&mut Command::new(folder.join("main"))).1 } else { text }
     };
-    // The program and four of the sources, each with and without the sanitizers. Nobody knows what the assembly of the other one reads.
+    // The program and five of the sources, each with and without the sanitizers. Nobody knows what the assembly of the other two reads.
     prints(&[], &["--sanitize"]);
     prints(&[], &[]);
-    assert_eq!(kept(&dir.join("cache")), 10);
+    assert_eq!(kept(&dir.join("cache")), 12);
     for (what, file, text, wanted) in MADE_OF {
         write(folder.join(file), &if *file == "c/part.h" { text.to_string() + DECLARED } else { text.to_string() });
         for how in [&[][..], &["--sanitize"]] {
@@ -157,11 +165,11 @@ fn changed_c_is_compiled_again() {
         }
     }
     std::fs::remove_file(folder.join("system.h")).unwrap();
-    assert_eq!(prints(&[], &[]), "21 1 1 7 91\n", "after the header that hid another one is gone");
+    assert_eq!(prints(&[], &[]), "21 1 1 7 91 4 6\n", "after the header that hid another one is gone");
     write(system.join("system.h"), "#define SYSTEM 3\n");
-    assert_eq!(prints(&[], &[]), "21 3 1 7 93\n", "after a change of a header of the system");
-    assert_eq!(prints(&[("CCC_OVERRIDE_OPTIONS", "#+-DMORE=8")], &[]), "21 8 1 7 93\n", "after an option from around Clang");
-    assert_eq!(prints(&[], &[]), "21 3 1 7 93\n", "without that option");
+    assert_eq!(prints(&[], &[]), "21 3 1 7 93 4 6\n", "after a change of a header of the system");
+    assert_eq!(prints(&[("CCC_OVERRIDE_OPTIONS", "#+-DMORE=8")], &[]), "21 8 1 7 93 4 6\n", "after an option from around Clang");
+    assert_eq!(prints(&[], &[]), "21 3 1 7 93 4 6\n", "without that option");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
