@@ -1,5 +1,5 @@
 // Whose methods a call finds, where several files implement some for one type.
-import numbers
+import counts
 import term
 import things
 
@@ -12,5 +12,5 @@ impl big for i64 {
 }
 
 fn main() needs { alloc, io.term } {
-    term.print("{size(5)} {things.word()} {numbers.two(5)} {size(things.new())}")
+    term.print("{size(5)} {things.word()} {counts.two(5)} {size(things.new())}")
 }
