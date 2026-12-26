@@ -845,8 +845,9 @@ typedef struct { wave_channel *in; } wave_slot;
 #define WAVE_WHO(C) ((C)->x ? (C)->x->runs->id : NOBODY)
 #endif
 static wave_sender *wave_sender_new(wave_channel *c) {
-  WAVE_SHARED;
+  // Before the lock, which a trap would not give back.
   wave_sender *s = wave_alloc(1, sizeof *s);
+  WAVE_SHARED;
   WAVE_LOCK(c);
   *s = (wave_sender){.to = c, .prev = c->last, .holder = WAVE_WHO(c)};
   if (c->last) c->last->next = s; else c->first = s;

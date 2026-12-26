@@ -2304,6 +2304,19 @@ static int file_rename(str path, str new_path) {
   string_drop(&to);
   return code;
 }
+#ifndef WAVE_TESTS
+/// Takes the lock of what was read ahead, and says how much there is, up to `most`. Negative, and without the lock, where it
+/// would have to wait.
+static int64_t wave_input_some(int64_t most, wave_pace pace) {
+  if (pace == AT_ONCE) {
+    // Whoever has the lock may wait with it.
+    if (pthread_mutex_trylock(&wave_input.lock)) return -1;
+    if (wave_input.at == wave_input.len) return pthread_mutex_unlock(&wave_input.lock), -1;
+  } else pthread_mutex_lock(&wave_input.lock);
+  int64_t n = wave_input_more();
+  return n < most ? n : most;
+}
+#endif
 /// What standard input has, up to `most` bytes. Waits until there is something, and nothing says that it has ended.
 static int term_read(int64_t most, string *out, wave_pace pace) {
   WAVE_HEARD;
@@ -2311,19 +2324,20 @@ static int term_read(int64_t most, string *out, wave_pace pace) {
 #ifdef WAVE_TESTS
   (void)most, (void)pace;
 #else
-  if (pace == AT_ONCE) {
-    // Whoever has the lock may wait with it.
-    if (pthread_mutex_trylock(&wave_input.lock)) return WOULD_WAIT;
-    if (wave_input.at == wave_input.len) return pthread_mutex_unlock(&wave_input.lock), WOULD_WAIT;
-  } else {
-    wave_flush();
-    pthread_mutex_lock(&wave_input.lock);
-  }
-  int64_t n = wave_input_more();
-  if (n > most) n = most;
-  if (n) *out = string_copy((str){wave_input.data + wave_input.at, n});
+  if (pace == MAY_WAIT) wave_flush();
+  int64_t n = wave_input_some(most, pace);
+  if (n < 0) return WOULD_WAIT;
+  pthread_mutex_unlock(&wave_input.lock);
+  if (!n) return 0;
+  // There may be no memory, and a trap gives no lock back. So nothing is taken yet, and somebody else may be first.
+  string room = string_empty;
+  string_room(&room, n);
+  n = wave_input_some(n, pace);
+  if (n < 0) return string_drop(&room), WOULD_WAIT;
+  string_add(&room, wave_input.data + wave_input.at, n);
   wave_input.at += n;
   pthread_mutex_unlock(&wave_input.lock);
+  if (n) *out = room; else string_drop(&room);
 #endif
   return 0;
 }
