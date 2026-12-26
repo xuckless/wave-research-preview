@@ -1663,14 +1663,15 @@ static void file_close(wave_source *f) { file_stop(f), string_drop(&f->next); }
 /// A guard page under the stack. It is the second line of defence, after counting calls.
 static uint8_t *wave_stack_end;
 enum { GUARD = 1 << 20 };
-#ifdef WAVE_STACK
 // A test gives its own, so that it need not fill a large one.
-#elif defined WAVE_LIBRARY
+#ifndef WAVE_STACK
+#ifdef WAVE_LIBRARY
 /// The process may not have so much room for threads that it did not ask for, and here the place counts, not only the calls.
 #define WAVE_STACK ((size_t)64 << 20)
 #else
 /// Large enough for MAX_CALLS ordinary calls. Untouched pages cost nothing.
 #define WAVE_STACK ((size_t)4 << 30)
+#endif
 #endif
 /// Null when there is no room.
 static uint8_t *wave_stack_new(void) {

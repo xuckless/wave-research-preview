@@ -490,6 +490,8 @@ fn fitted(text: &str, parts: &[&str]) -> String {
             ("#else", Some(Some(kept))) => *kept = !*kept,
             ("#endif", Some(Some(_))) => _ = around.pop(),
             _ => {
+                let missed = (line.starts_with("#if ") || line.starts_with("#elif")) && PARTS.iter().any(|p| line.contains(p));
+                assert!(!missed, "only `#ifdef` and `#ifndef` choose a part: {line}");
                 if line.starts_with("#if") {
                     around.push(None);
                 }
