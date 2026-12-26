@@ -443,6 +443,13 @@ fn offered_fixes_can_be_made_by_edit() {
     assert!(made > 45, "only {made} fixes with a change");
 }
 
+/// People see no change that does not help, as agents do not.
+#[test]
+fn a_change_that_does_not_help_is_not_shown() {
+    let said = check(&wave("tests/reject/clause_calls_given")).1;
+    assert!(said.contains("fix: add `f` to its `needs`") && !said.contains("await f"), "{said}");
+}
+
 /// In a program of several files each is changed, or none is.
 #[test]
 fn edits_reach_every_file() {
