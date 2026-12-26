@@ -615,9 +615,7 @@ fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, en
                 if size <= 32 and back >= 34 {
                     let begin = o +% n -% back
                     let there = old[begin..begin + 32]
-                    var some = array.filled[u8, 32](0)
-                    for i in 0..32 { some[i] = there[i] }
-                    for i in 0..32 { new[n + i] = some[i] }
+                    for i in 0..32 { new[n + i] = there[i] }
                     o = o +% n +% size
                     continue
                 }
