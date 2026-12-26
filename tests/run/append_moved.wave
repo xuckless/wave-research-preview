@@ -1,0 +1,32 @@
+// `append_moved` puts a whole list behind another. Its elements may be such that nobody can copy them.
+import term
+
+type tree = struct { name: string, below: vec[tree] }
+
+fn leaf(name: string) -> tree needs { alloc } { tree(name: copy name, below: vec.new()) }
+
+fn some_of(from: i64, to: i64) -> vec[box[i64]] needs { alloc } {
+    var out = vec.new[box[i64]]()
+    for i in from..to { push(mut out, box (i)) }
+    out
+}
+
+pub fn main() needs { alloc, io.term } {
+    // Nothing yet, then with room left, with too little, and nothing more.
+    var list = some_of(0, 0)
+    for to in [3, 4, 100, 100, 101] { append_moved(mut list, some_of(len(list), to)) }
+    push(mut list, box (101))
+    var right = len(list) == 102
+    for i, x in list { if x != i { right = false } }
+    term.print("{right}")
+
+    var top = leaf("top")
+    append_moved(mut top.below, [leaf("a"), leaf("b")])
+    append_moved(mut top.below[1].below, [leaf("c")])
+    var more = vec.new[tree]()
+    push(mut more, leaf("d"))
+    append_moved(mut top.below, move more)
+    for i, t in top.below { term.print("{i} {t.name} {len(t.below)}") }
+    _ = pop(mut top.below)
+    term.print("{len(top.below)}")
+}

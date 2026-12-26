@@ -966,6 +966,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/pushed_in_loops", &[], "8353760180455363601 1197 -4427348674755936910\nboth 206 79402681585151559 -100 2\n20: 21, a text that is long enough for the heap 20\n[250, 251, 252, 253, 254]\nfits: 200000\n", 0),
     ("tests/run/place_in_loop", &[], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 0),
     ("tests/run/place_in_loop", &["x"], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 101),
+    ("tests/run/append_moved", &[], "true\n0 a 0\n1 b 1\n2 d 0\n2\n", 0),
     ("tests/run/filled_elsewhere", &[], "2\n4\n8\n-1: 4 4 [7, 0] 8 item 7\n2: 0 1 1 5\n", 0),
     ("tests/run/never_below_zero", &[], "2 2 2 5 1 5 4 3 2 7 6\n", 0),
     ("tests/run/behind_the_loop", &[], "3 [1, 4, 7, 3, 9, 6] [0, 19, 15, 17] 9 6 12 5 12 4\n", 0),
