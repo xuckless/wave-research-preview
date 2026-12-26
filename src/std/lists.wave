@@ -35,7 +35,7 @@ pub fn merge[t: order](a: move vec[t], b: move vec[t]) -> vec[t] needs { alloc }
     var left = move a
     var right = move b
     // From the end, since only there a `vec` gives without moving the rest.
-    var joined = vec.new[t]()
+    var joined = vec.with_room[t](len(left) + len(right))
     while len(left) > 0 and len(right) > 0 {
         let next = if left[len(left) - 1] > right[len(right) - 1] { pop(mut left) } else { pop(mut right) }
         push(mut joined, move next)

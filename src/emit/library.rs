@@ -87,6 +87,8 @@ const ROWS: &[Row] = &[
     ("option", "is_some", Any, "$tag0 == 1"),
     ("option", "unwrap_or", Any, "if ($tag0) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
     ("vec", "new", Any, "{(void *)wave_nowhere, 0, 0}"),
+    ("vec", "with_room", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"`vec.with_room` of %lld values\", (long long)$0); \
+        $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
     ("vec", "push", Any, "$V_put($0, $1, $sure)"),
     // What the new ones own is copied where they lie by then.
     ("vec", "append", Any, "int64_t $t = $0->len; wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); for (; $t < $0->len; $t++) $0->data[$t] = $copy(&$0->data[$t]); (void)$r;"),

@@ -27,6 +27,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("core", "sec", "overflow"),
     ("string", "from_c", "length"),
     ("vec", "pop", "length"),
+    ("vec", "with_room", "length"),
     ("vec", "insert_at", "index"),
     ("vec", "remove_at", "index"),
     ("slice", "swap", "index"),

@@ -116,6 +116,8 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     if name == "shift_down" { return n >> (none_left - 1) }
     if name == "shift_small" { return i64(small << 8) }
     if name == "buf_new" { return cap(buf.new[i64](none_left - 1)) }
+    if name == "with_room" { return len(vec.with_room[i64](none_left - 1)) }
+    if name == "room_is_empty" { return vec.with_room[i64](5)[none_left] }
     if name == "buf_push" {
         var b = buf.new[i64](n)
         push(mut b, 1)
