@@ -229,6 +229,8 @@ class Writer:
         self.later_used = set()
         # How often to ignore what is known to be refused.
         self.rash = self.r.choice([0.0, 0.01, 0.05])
+        # Whether `one_side` does what is refused, in a program that may do nothing else wrong.
+        self.early = self.r.random() < 0.1
 
     def put(self, text):
         self.lines.append("    " * self.depth + text)
@@ -593,6 +595,25 @@ class Writer:
         # Checked when the function ends, unless something leaves first.
         self.put(f"defer {{ assert {y} == {was} }}")
 
+    def one_side(self, _):
+        """One arm gives a text away, and the value of the other points into a text. Were that the same, it would be dropped too early."""
+        v = self.pick("string", change=True, owned=True)
+        near = [w for s in self.scopes for w in s if w.ty == "string" and (w is v) == self.early]
+        if not v or v.name in self.later_used or not near:
+            return
+        w, y, was = self.r.choice(near), self.name("r"), self.name("was")
+        arms = [f"eat(move {v.name})\n\"\"", f"trim({w.name})"]
+        self.r.shuffle(arms)
+        self.put(f"let {y}: str = if n % 2 == 0 {{ {arms[0]} }} else {{ {arms[1]} }}")
+        self.put(f"let {was} = copy {y}")
+        for s in self.scopes:
+            if v in s:
+                s.remove(v)
+        self.scopes[-1].append(Var(y, "str", False, False))
+        self.held.append((w.name, False))
+        self.later_used.add(w.name)
+        self.put(f"defer {{ assert {y} == {was} }}")
+
     def two(self, _):
         if self.fallible or self.r.random() < 0.5:
             self.put(f"end_two(new_tok(mut live), {'try may_fail(n + 1)' if self.r.random() < self.rash else 'n'}, mut live)")
@@ -650,7 +671,7 @@ class Writer:
 STATEMENTS = {
     "make": (Writer.make, 7), "change": (Writer.change, 8), "read": (Writer.read, 3), "move": (Writer.move, 3), "put_back": (Writer.put_back, 1),
     "lend": (Writer.lend, 12), "halves": (Writer.halves, 2), "loop": (Writer.loop, 6), "branch": (Writer.branch, 4), "scope": (Writer.scope, 2),
-    "later": (Writer.later, 4), "clean_up": (Writer.clean_up, 3), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
+    "later": (Writer.later, 4), "clean_up": (Writer.clean_up, 3), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "one_side": (Writer.one_side, 2), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
     "cores": (Writer.cores, 5),
 }
 
