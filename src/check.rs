@@ -2634,7 +2634,10 @@ impl Cx<'_> {
             // As an argument for C, `some(text)` only lends it.
             let lent = want.is_some_and(|w| w.absent_view() == Some(&ty));
             if class == Class::View && !lent || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any")) {
-                self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop, copy or store it"));
+                let d = self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop, copy or store it"));
+                if name == "send" && matches!(&make, Make::Fn(m) if m == "channel") {
+                    d.hint("what must be used up goes in two steps: `with slot = try await reserve(tx) { put(move slot, move x) }`");
+                }
             }
         }
         let mut fails: Vec<Ty> = sig.fails.iter().map(|f| f.with(&fresh).with(&solved)).collect();
