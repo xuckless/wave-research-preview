@@ -3,7 +3,7 @@
 
     cargo build && python3 experiments/away/trial.py [SECONDS]     PLACES is how many helpers there are, or one fewer than cores
 """
-import ctypes, os, re, shutil, subprocess, sys, tempfile, time
+import ctypes, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -14,6 +14,7 @@ WAVE = ROOT / "target" / "debug" / "wave"
 SECONDS = float((sys.argv[1:] or [4])[0])
 PLACES = int(os.environ.get("PLACES", max(1, os.cpu_count() - 1)))
 SHORT = 64  # connections
+RUNS = 7
 # How long the work may take where it begins, in microseconds. None: all of its time, as without `await`.
 WAYS = {"no await": None, "0.2 ms": 200, "1 ms": 1000, "5 ms": 5000}
 
@@ -101,16 +102,17 @@ def main():
 
         print(f"## Short requests alone, {SHORT} connections that ask again at once\n")
         print("| Work | Requests a second | Instructions for each, on macOS | Busiest thread | The next one, which for a server with a time limit is that for deadlines |\n|---|---|---|---|---|")
-        for name in WAYS:
-            # Turns, since the machine does not stay as it is.
-            rows = []
-            for _ in range(3):
+        # In turns, and the middle of them: a machine may have two speeds for the same program, and the best run catches either.
+        rows = {name: [] for name in WAYS}
+        for _ in range(RUNS):
+            for name in WAYS:
                 with Server(made[name]) as s:
                     (count, bad, *_), _ = s.asked(load, SECONDS, SHORT, 0)
                     assert not bad, bad
-                    rows.append((count / SECONDS, s.instructions() / count, *[t / SECONDS for t in (s.threads() + [0])[:2]]))
-            best = max(rows)
-            print(f"| {name} | {best[0]:,.0f} | {best[1]:,.0f} | {best[2]:.1%} | {best[3]:.2%} |", flush=True)
+                    rows[name].append((count / SECONDS, s.instructions() / count, *[t / SECONDS for t in (s.threads() + [0])[:2]]))
+        for name in WAYS:
+            rate, each, first, second = map(statistics.median, zip(*rows[name]))
+            print(f"| {name} | {rate:,.0f} | {each:,.0f} | {first:.1%} | {second:.2%} |", flush=True)
 
         with Server(made["no await"]) as s:
             _, (_, _, one, *_) = s.asked(load, 0.3, 0, 0, 1, 0, "/spin/1000000")
