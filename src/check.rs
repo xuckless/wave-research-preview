@@ -55,7 +55,7 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
 /// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
-const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend")];
+const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
@@ -549,7 +549,7 @@ fn has_tasks(w: &World, p: &Program) -> bool {
 
 /// The runtime of tasks has the clock, but whoever asks for the time needs no task.
 fn tells_time(e: &Ex) -> bool {
-    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if module == "clock" && name == "now")
+    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if module == "clock" && name != "sleep")
 }
 
 /// Whether this body needs the runtime of tasks by itself.

@@ -1752,7 +1752,7 @@ const usage: str = r##"usage: raw FILE
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
 | `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
-| `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
+| `clock` | `now`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
@@ -1790,6 +1790,13 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 - That there is no such variable is no failure, and gives `none`. So does a name that no variable can have: an empty one, or one with a `=` or a zero byte. A value that is not UTF-8 is `not_text`.
 - Nothing changes the environment of the program itself. C gives no safe way to do that while there are other threads.
 - A `test` begins without any variable, and its block says what there is: `env.pretend("PORT", "9000")`. Only that block can call it (`E0616`), and nothing that it calls. It traps for a variable that no system could have. Under `wave run --seed` the variables are the real ones, as the arguments are.
+
+**The date.** `clock.wall()` gives a `clock.moment`: the whole `seconds` since 1970 began in UTC, and the `nanos` within the second.
+
+- `nanos` is from 0 to 999,999,999 and counts forwards, also before 1970, where `seconds` is negative. So moments compare as they should, and two equal ones are one time.
+- It is what the computer believes. Somebody may set it, and it may jump, also back. So it never tells how long something took: that is for `now`, which never goes back and is a plain `i64`, so nobody takes one for the other.
+- A `test` begins at 0, and the date goes on with its simulated time. `clock.pretend(m)` says another one, and only the block of a `test` can call it (`E0616`). It traps for `nanos` outside of their range, and for `seconds` further from 1970 than 2^62. The time of `now`, and whatever sleeps, notices nothing.
+- Under `wave run --seed` it begins at 0 as well.
 
 **Reading a file.** What `open` gives stands at the first byte, and each read goes on where the last one ended.
 

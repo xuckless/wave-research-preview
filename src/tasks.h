@@ -1239,6 +1239,7 @@ static task *wave_tasks_open(wave_tasks *x, int clock, uint64_t seed) {
   x->number = number;
 #endif
   x->top = (scope){.kind = TOP, .owner = &x->main};
+  if (clock == VIRTUAL) wave_simulated = &x->now;
   x->main = (task){.x = x, .scope = &x->top, .outer = &x->top, .baton = &x->own};
   x->own = (wave_baton){.state = HOLDS};
 #ifndef WAVE_LIBRARY

@@ -2234,6 +2234,23 @@ fn the_environment_is_read_alike() {
     report([set(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), set(seeded.args(["run", "--seed", "3"]).arg(&path)), set(&mut Command::new(&program)), set(Command::new(&program).env("WAVE_SEED", "3"))].into_iter().flatten().collect());
 }
 
+/// The date is that of the computer. Where time is simulated it begins at 0, or no run could be repeated.
+#[test]
+fn the_date_is_read_alike() {
+    let path = wave("tests/run/moments");
+    let program = build(&path, "date", &[]).unwrap();
+    let interpreted = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wave"));
+        command.args(options).arg(&path);
+        command
+    };
+    let mut seeded = Command::new(&program);
+    seeded.env("WAVE_SEED", "3");
+    let played = "clock.moment(seconds: 0, nanos: 0) clock.moment(seconds: 0, nanos: 20000000)\n";
+    let ways = [(interpreted(&["run"]), "true\n"), (Command::new(&program), "true\n"), (interpreted(&["run", "--seed", "3"]), played), (seeded, played)];
+    report(ways.into_iter().filter_map(|(mut command, prints)| wrong_output(&mut command, &("date", &[], prints, 0))).collect());
+}
+
 /// On simulated time a secret is the seed's, and otherwise nobody's. Why a run stops is the same in every way.
 #[test]
 fn secret_numbers_are_the_seeds_or_nobodys() {

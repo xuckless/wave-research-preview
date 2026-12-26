@@ -196,6 +196,8 @@ const ROWS: &[Row] = &[
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($2, $0, $1, $depth);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
+    ("clock", "wall", Any, "wave_date $t = wave_wall(); $r = ($R){$t.seconds, $t.nanos};"),
+    ("clock", "pretend", Any, "wave_wall_pretend((wave_date){$0.f_seconds, $0.f_nanos}, $at); (void)$r;"),
     // One step each, as C has it. The one order of all of them is `__ATOMIC_SEQ_CST`.
     ("atomic", "new", Any, "{$0}"),
     ("atomic", "load", Any, "__atomic_load_n(&$0->f_value, __ATOMIC_SEQ_CST)"),
