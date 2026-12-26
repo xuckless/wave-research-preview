@@ -208,6 +208,8 @@ class Program:
             elif kind == "either": out.append(("either", self.name("either "), self.r.random() < 0.5, self.r.random() < 0.5, self.block(seen, small, open, (), depth + 1, deferred)))
             elif kind == "spin": out.append(("spin", self.r.choice([3, 30, 64, 70])))
             elif kind == "defer": out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
+            elif kind == "nursery" and open and not deferred and self.r.random() < 0.3:
+                out.append(self.cut_off(seen, open, ways, depth))
             elif kind == "nursery":
                 n = self.name("n")
                 # Its tasks refer only to what is declared outside of it.
@@ -240,6 +242,22 @@ class Program:
                 out.append((self.r.choice(sorted(ways)), self.r.choice(ERRORS)))
                 return out if not last else out[:-1] + last
         return out + last
+
+    def cut_off(self, seen, open, ways, depth):
+        """A nursery whose time is up while it has room in a channel and ends of others, and tasks outside wait for those."""
+        time, ends, tasks = self.r.choice([0, 1, 2]), [], []
+        for i in range(self.r.randrange(1, 4)):
+            tx, rx, outside = self.name("tx"), self.name("rx"), self.r.choice(open)[0]
+            ends.append(("chan", tx, rx, 1))
+            if i and self.r.random() < 0.4:
+                tasks.append(("spawn", outside, [], [("recv", self.name("recv "), rx)], [("rx", rx)]))
+                continue
+            for _ in range(self.r.randrange(1, 3)):
+                x = self.name("tx")
+                tasks.append(("spawn", outside, [(x, tx)], [("send", self.name("send "), x, 0, self.r.random() < 0.5, False)], ()))
+            if self.r.random() < 0.3: ends.append(("defer", False, [("drain", self.name("drain "), rx, None)]))
+        holds = ("send", self.name("send "), ends[0][1], time + 1, True, False)
+        return ("nursery", self.name("n"), time, [*ends, *self.r.sample(tasks, len(tasks)), holds], self.block(seen, 1, open, ways, depth + 2))
 
     def spawn(self, n, theirs, seen, size, depth, gives=(), also=()):
         """A task, which sometimes gets a sender of its own, and all that its parent `gives` away."""
