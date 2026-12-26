@@ -194,9 +194,10 @@ def write(folder, files):
 
 
 def plain(run):
-    """What a run says, without the names of files. Where it traps is another line now."""
+    """What a run says, without the names of files. Where it traps is another line now. Work that ends compiled for the memory
+    of its isolate may go on interpreted, see "Memory" in SPEC.md, so that is not told."""
     code, out, err = run
-    trap = err.partition(": trap: ")[2].split("\n")[0]
+    trap = next((t for t in re.findall(r": trap: (.*)", err) if t != "out of memory: the isolate has no more than it was given"), "")
     # What is printed right in front of a name may end in a letter.
     return code, re.sub(r"q[abc]\.", "", out), re.sub(r"q[abc]\.", "", trap)
 
