@@ -1,0 +1,3 @@
+// E0210 what it captured changes, so whoever reads the call has to see that
+fn each(n: i64, f: mut fn(i64)) needs { f } { for i in 0..n { f(i) } }
+fn on(f: mut fn(i64)) needs { f } { each(3, f) }
