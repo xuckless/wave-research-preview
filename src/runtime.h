@@ -261,6 +261,34 @@ static void wave_fill(wave_list *v, size_t size) {
 }
 /// Makes room for one more element.
 __attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) { wave_move(v, v->cap ? v->cap * 2 : 4, size); }
+/// The same for a full list that C may keep in registers, so nobody is told where it lies.
+__attribute__((noinline)) static void *wave_grown(void *data, int64_t cap, size_t size) {
+  wave_list v = {data, cap, cap};
+  wave_grow(&v, size);
+  return v.data;
+}
+/// Longer lists grow as they go. A sanitizer ends the program that asks it for too much.
+#ifdef WAVE_CHECKED
+#define MOST_AHEAD ((uint64_t)1 << 30)
+#else
+#define MOST_AHEAD ((uint64_t)1 << 38)
+#endif
+/// The bytes for a list that is about to get longer by a loop, or null where it has to grow as it goes: when there is not
+/// so much memory, and in an isolate, as room.rs says.
+__attribute__((noinline, malloc)) static void *wave_ahead(size_t bytes) {
+#ifdef WAVE_ISOLATES
+  if (wave_in) return NULL;
+#endif
+  return wave_get(bytes);
+}
+__attribute__((noinline)) static void *wave_longer(void *p, size_t old, size_t bytes) {
+#ifdef WAVE_ISOLATES
+  if (wave_in) return NULL;
+#endif
+  return wave_get_more(p, old, bytes);
+}
+/// How many numbers a loop from `a` up to `b` goes over.
+#define WAVE_ROUNDS(a, b) ((a) < (b) ? (uint64_t)(b) - (uint64_t)(a) : 0)
 /// Puts the bytes of `count` elements behind those that are there. It grows as if they came one by one.
 static void wave_append(wave_list *v, const void *from, int64_t count, size_t size) {
   if (!count) return;
@@ -1086,7 +1114,25 @@ static inline uint64_t hash_text(uint64_t h, str s) {
 // ---- lists
 
 #define WAVE_VEC(V, T) \
-  static inline void V##_push(V *v, T x) { if (UNLIKELY(v->len == v->cap)) wave_grow((wave_list *)v, sizeof(T)); v->data[v->len++] = x; } \
+  /* Room for `each` more elements in every round, but at least twice of what is there, or a loop in a loop would move the \
+     list each time. Growing one by one never gives less. False where it got none. */ \
+  static inline bool V##_ask(V *v, uint64_t rounds, int64_t each) { \
+    if (rounds > MOST_AHEAD / sizeof(T) / (uint64_t)each) return false; \
+    int64_t cap = v->len + (int64_t)rounds * each; \
+    if (cap <= v->cap) return true; \
+    if (cap < 2 * v->cap) cap = 2 * v->cap; \
+    if (cap < 4) cap = 4; \
+    T *data = v->cap ? wave_longer(v->data, (size_t)v->cap * sizeof(T), (size_t)cap * sizeof(T)) : wave_ahead((size_t)cap * sizeof(T)); \
+    if (!data) return false; \
+    v->data = data, v->cap = cap; \
+    return true; \
+  } \
+  /* `sure` says that `V##_ask` got the room for it. */ \
+  static inline void V##_put(V *v, T x, bool sure) { \
+    if (!sure && UNLIKELY(v->len == v->cap)) v->data = wave_grown(v->data, v->cap, sizeof(T)), v->cap = v->cap ? 2 * v->cap : 4; \
+    v->data[v->len++] = x; \
+  } \
+  static inline void V##_push(V *v, T x) { V##_put(v, x, false); } \
   static inline T V##_pop(V *v, wave_at at) { if (UNLIKELY(!v->len)) wave_trap(at, "`pop` on an empty vec"); return v->data[--v->len]; } \
   static void V##_insert_at(V *v, int64_t i, T x, wave_at at) { \
     if (UNLIKELY(i < 0 || i > v->len)) trap_index("index ", i, "a length", v->len, at); \

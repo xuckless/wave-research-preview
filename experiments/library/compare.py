@@ -8,6 +8,7 @@ the slowest was above it. C is compiled by the same Clang with the same CPU as `
 What the figures do not say by themselves:
 - `queue.c` is a ring as well, and one that only this loop sees, so Clang keeps where it begins in a register.
 - `least.c` moves the others into the hole that is left, where Wave swaps.
+- `filled.c` takes the room for all before it begins. Its texts come from `malloc`, and those of Wave from its own slabs.
 - `fixed` in `words.c` is `snprintf`.
 - Wave checks every index and every sum that it cannot prove.
 """
@@ -27,10 +28,10 @@ PAIRS = [
     ("queue", ["queue.c"], SIZES), ("queue_jobs", ["queue_jobs.c"], SIZES),
     ("least", ["least.c"], [10, 1000, 100000]), ("least_jobs", ["-DBIG", "least.c"], [10, 1000, 100000]),
     ("sorted", ["sorted.c"], [1000, 1000000]), ("quotes", ["quotes.c"], [5, 40, 1000]),
-    ("words", ["words.c"], [5, 1000, 100000]),
+    ("words", ["words.c"], [5, 1000, 100000]), ("filled", ["filled.c"], [5, 100, 10000, 1000000]),
 ]
 # How each prints its times in microseconds: by name, at the end, or behind the way of searching.
-TIME = re.compile(r"\b(find|merge|dedup|partition|bits|count|chars|valid|hex|fixed|least|quoted) (\d+)|^(\d) \d+ (\d+)$|(\d+) us$", re.M)
+TIME = re.compile(r"\b(find|merge|dedup|partition|bits|count|chars|valid|hex|fixed|least|quoted|numbers|fractions|spots|texts) (\d+)|^(\d) \d+ (\d+)$|(\d+) us$", re.M)
 
 
 def run(program, size):

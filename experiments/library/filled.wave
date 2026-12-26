@@ -1,0 +1,59 @@
+// Lists that one loop fills: numbers, fractions, structs and texts. The time per task is the least of its rounds.
+import clock
+import term
+
+type spot = struct { x: i64, y: i64, weight: f64 }
+
+fn numbers(v: slice[i64]) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for x in v { push(mut out, (x ^ (x >> 7)) *% 6364136223846793005) }
+    out
+}
+
+fn fractions(v: slice[i64]) -> vec[f64] needs { alloc } {
+    var out = vec.new[f64]()
+    for x in v { push(mut out, f64(x) * 0.5 + 1.0) }
+    out
+}
+
+fn spots(v: slice[i64]) -> vec[spot] needs { alloc } {
+    var out = vec.new[spot]()
+    for x in v { push(mut out, spot(x: x, y: x ^ 5, weight: f64(x))) }
+    out
+}
+
+fn texts(v: slice[string]) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    for x in v { push(mut out, copy x) }
+    out
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.clock, io.term } {
+    let n = unwrap_or(parse_i64(args[1]), 0)
+    var v = vec.new[i64]()
+    for i in 0..n { push(mut v, i * 7919) }
+    var t = vec.new[string]()
+    for i in 0..n { push(mut t, "a text for the heap, {i % 10}") }
+    // Small lists many times over, or the clock would be most of it.
+    let times = max(1, 20_000 / max(n, 1))
+    var best = [1_000_000_000_000, 1_000_000_000_000, 1_000_000_000_000, 1_000_000_000_000]
+    var sum = 0
+    for _ in 0..max(5, min(200, 20_000_000 / max(n, 1))) {
+        var from = clock.now()
+        for _ in 0..times { sum = sum +% last(numbers(v)) }
+        best[0] = min(best[0], clock.now() - from)
+        from = clock.now()
+        for _ in 0..times { sum = sum +% len(fractions(v)) }
+        best[1] = min(best[1], clock.now() - from)
+        from = clock.now()
+        for _ in 0..times { sum = sum +% len(spots(v)) }
+        best[2] = min(best[2], clock.now() - from)
+        from = clock.now()
+        for _ in 0..times { sum = sum +% len(texts(t)) }
+        best[3] = min(best[3], clock.now() - from)
+    }
+    term.print("{sum}")
+    term.print("numbers {best[0] / 1000} fractions {best[1] / 1000} spots {best[2] / 1000} texts {best[3] / 1000}")
+}
+
+fn last(v: slice[i64]) -> i64 needs {} { if len(v) == 0 { 0 } else { v[len(v) - 1] } }
