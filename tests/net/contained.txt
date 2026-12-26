@@ -1,3 +1,6 @@
 all answered: true
 the others trapped: true
 trapped
+too_much
+1000 typed
+8 typed

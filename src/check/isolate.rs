@@ -19,7 +19,7 @@ const IN_ISOLATES: &[(&str, Fit)] = &[
 const IN_WAITING: &[&str] = &["io", "par"];
 
 /// What work that waits may take along by `move`, since a trap can close it.
-const TAKEN_ALONG: &[&str] = &["net.conn", "fs.file", "proc.child"];
+const TAKEN_ALONG: &[&str] = &["net.conn", "fs.file", "fs.appended", "proc.child"];
 
 /// What neither goes in nor comes out, besides what is shared.
 const STAYS_OUT: &[(&str, &str)] = &[
@@ -84,7 +84,7 @@ impl Cx<'_> {
                     }
                     ("would lose this", "only work that waits can take it along")
                 }
-                (false, true) => ("would lose this", "`copy` it, or let the work read it; only a `net.conn`, an `fs.file` or a `proc.child` can go along"),
+                (false, true) => ("would lose this", "`copy` it, or let the work read it; only a `net.conn`, an `fs.file`, an `fs.appended` or a `proc.child` can go along"),
                 (false, false) => continue,
             };
             return self.no_work("E0714", a.value.at, &format!("an isolate only reads what is outside, since a trap {why}"), hint);

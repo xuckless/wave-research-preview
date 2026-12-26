@@ -260,7 +260,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0713", "reject/par_break", "explain/E0713",
         "`break` and `return` cannot leave a `par for`, since other items run at the same time. `continue` ends the item, and `fail` ends the loop.";
     "E0714", "reject/isolate_changes", "explain/E0714",
-        "An isolate may end anywhere, and its memory goes with it. So it only reads what it is lent, and gives back a copy. Only work that waits takes something along by `move`: a `net.conn`, an `fs.file` or a `proc.child`, which a trap closes. Nothing crosses its border that others can change, that is counted or that may hide such a thing: no `mut`, channel, signal, atomic, hook, `blob`, `dyn`, pointer of C or value of an unknown type.";
+        "An isolate may end anywhere, and its memory goes with it. So it only reads what it is lent, and gives back a copy. Only work that waits takes something along by `move`: a `net.conn`, an `fs.file`, an `fs.appended` or a `proc.child`, which a trap closes. Nothing crosses its border that others can change, that is counted or that may hide such a thing: no `mut`, channel, signal, atomic, hook, `blob`, `dyn`, pointer of C or value of an unknown type.";
     "E0715", "reject/isolate_closure", "explain/E0715",
         "The work of an isolate is the name of a function or a `fnptr`, which has nothing with it. It needs at most `alloc`, `io.term` and `io.clock`. What it does besides, a trap could not undo. Work that waits may need `io` and `par` as well, since what it opens is closed at a trap, but it starts no task and shares out no loop.";
     "E0801", "reject/c_struct", "explain/E0801",

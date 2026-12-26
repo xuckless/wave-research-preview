@@ -27,7 +27,16 @@ fn session(c: move net.conn) needs { suspend, io, par, alloc } {
     let line = await fs.read(mut f, 5) catch _ { return }
     await net.write(mut c, line) catch _ { return }
     match asks {
-        "index" => { term.print("{asked[len(line)]}") },
+        // The file was read to its end and stays open for `read_at`. The other one is there to write.
+        "index" => {
+            var log = await fs.open_append("log") catch _ { return }
+            defer await fs.close(move log)
+            await fs.write(mut log, line) catch _ { return }
+            let rest = await fs.read_all(mut f) catch _ { return }
+            let again = await fs.read_at(f, 5, len(rest)) catch _ { return }
+            assert bytes(rest) == again
+            term.print("{asked[len(line)]}")
+        },
         "endless" => {
             var x = 7
             while x != 0 { x = x * 3 % 1_000_003 }
@@ -109,8 +118,9 @@ fn all_of_them(n: i64) -> i64 fails net_err needs { suspend, io, par, alloc } {
 }
 
 // What is open here goes in, and one of the two is ended in there.
-fn takes(f: move fs.file, c: move proc.child, d: move proc.child) needs { suspend, io, alloc } {
+fn takes(f: move fs.file, log: move fs.appended, c: move proc.child, d: move proc.child) needs { suspend, io, alloc } {
     defer await fs.close(move f)
+    defer await fs.close(move log)
     defer await proc.stop(move c)
     await proc.stop(move d)
     let list: vec[i64] = []
@@ -120,10 +130,18 @@ fn takes(f: move fs.file, c: move proc.child, d: move proc.child) needs { suspen
 fn goes_along() fails fs_err | proc_err needs { suspend, io, alloc } {
     let f = try await fs.open("here")
     errdefer await fs.close(move f)
+    let log = try await fs.open_append("log")
+    errdefer await fs.close(move log)
     let c = try await proc.start(sleeper())
     errdefer await proc.stop(move c)
     let d = try await proc.start(sleeper())
-    await isolate.run(mb(1), ms(200), takes, move f, move c, move d) catch why { term.print("{why}") }
+    await isolate.run(mb(1), ms(200), takes, move f, move log, move c, move d) catch why { term.print("{why}") }
+}
+
+// Has no room for what it reads. Whoever reads after it is not held up, and misses nothing but that.
+fn typed() -> i64 needs { suspend, io.term, alloc } {
+    let held = repeat("much", 12_000)
+    len(await term.read(20_000)) + len(held)
 }
 
 fn main(args: vec[string]) needs { suspend, io, par, alloc } {
@@ -133,8 +151,13 @@ fn main(args: vec[string]) needs { suspend, io, par, alloc } {
         0
     }
     await goes_along() catch e { term.print("{e}") }
-    // Besides those there is one further in for each that goes deeper, and the last one.
-    term.print_error("{trapped + n / 7 + 1} traps")
+    _ = await isolate.run(1 << 16, ms(200), typed) catch why {
+        term.print("{why}")
+        0
+    }
+    for _ in 0..2 { match term.read_line() { some(line) => term.print("{len(line)} typed"), none => { } } }
+    // Besides those there is one further in for each that goes deeper, and the last two.
+    term.print_error("{trapped + n / 7 + 2} traps")
     term.print("over")
     _ = term.read_line()
 }
