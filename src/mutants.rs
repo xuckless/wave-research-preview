@@ -149,7 +149,7 @@ impl Site {
     fn ex(&mut self, e: &mut Ex) {
         let at = e.at;
         match &mut e.kind {
-            ExKind::Bad | ExKind::Unit | ExKind::Float(_) | ExKind::Str(_) | ExKind::Local(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef
+            ExKind::Bad | ExKind::Float(_) | ExKind::Str(_) | ExKind::Local(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef
             | ExKind::Break | ExKind::Continue => {}
             ExKind::Int(n) => {
                 let fits = int_range(&e.ty).is_some_and(|(_, hi)| *n < hi);

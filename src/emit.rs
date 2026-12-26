@@ -1855,7 +1855,7 @@ fn naturals(body: &Block) -> HashSet<usize> {
             ExKind::Call { args, .. } => lent.extend(args.iter().filter(|a| a.0 == Mode::Mut).map(|a| &a.1)),
             ExKind::MutRef(e) | ExKind::SomeRef(e) | ExKind::With { value: e, .. } | ExKind::Match { value: e, .. } => lent.push(e),
             // These read their parts, or hold statements, which are looked at above.
-            ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
+            ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Index(..) | ExKind::Range(..) | ExKind::Struct(_) | ExKind::Variant(..)
             | ExKind::NoRef | ExKind::Array(_) | ExKind::Neg(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Binary(..) | ExKind::Convert(_)
             | ExKind::Truncate(_) | ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::Try(_)

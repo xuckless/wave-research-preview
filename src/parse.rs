@@ -36,7 +36,6 @@ struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
     i: usize,
-    ids: usize,
     lists: Vec<Span>,
     /// How many levels stand around this place.
     deep: usize,
@@ -61,7 +60,7 @@ pub fn parse_all(src: &str, at: Span) -> Result<(File, Vec<Token>), Vec<Diag>> {
             return Err(slips);
         }
     };
-    let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), deep: 0, tall: 0, slips };
+    let mut p = Parser { src, toks, i: 0, lists: Vec::new(), deep: 0, tall: 0, slips };
     let file = p.file();
     let mut found = p.slips;
     match file {
@@ -156,10 +155,6 @@ impl Parser<'_> {
     }
     fn fits(&self) -> Res<()> {
         if self.deep + self.tall > DEEP { Err(too_deep(self.at())) } else { Ok(()) }
-    }
-    fn id(&mut self) -> usize {
-        self.ids += 1;
-        self.ids - 1
     }
     /// Whether the line ends without the comma that it needs, because the next one is an arm of a `match` or a field.
     fn forgot_comma(&mut self) -> bool {
@@ -613,7 +608,7 @@ impl Parser<'_> {
     // ---- expressions
 
     fn node(&mut self, at: Span, kind: ExprKind) -> Expr {
-        Expr { id: self.id(), at: self.since(at), kind }
+        Expr { at: self.since(at), kind }
     }
 
     fn expr(&mut self) -> Res<Expr> {
@@ -839,7 +834,7 @@ impl Parser<'_> {
                 return Err(brace_meant(written, at, from));
             }
             let toks = lex(self.src, inner, &mut self.slips)?;
-            let mut sub = Parser { src: self.src, toks, i: 0, ids: self.ids, lists: Vec::new(), deep: self.deep, tall: 0, slips: Vec::new() };
+            let mut sub = Parser { src: self.src, toks, i: 0, lists: Vec::new(), deep: self.deep, tall: 0, slips: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
                 return sub.fail("the end of the interpolation").map_err(|mut d| {
@@ -847,7 +842,6 @@ impl Parser<'_> {
                     d
                 });
             }
-            self.ids = sub.ids;
             self.tall = self.tall.max(sub.tall);
             self.slips.append(&mut sub.slips);
             parts.push(Part::Text(std::mem::take(&mut text)));
@@ -868,7 +862,7 @@ impl Parser<'_> {
         let negative = self.opt("-");
         let kind = match self.toks[self.i].tok.clone() {
             Tok::Int(n) => PatternKind::Int(if negative { -n } else { n }),
-            Tok::Float(x) => PatternKind::Float(if negative { -x } else { x }),
+            Tok::Float(_) => PatternKind::Float,
             _ if negative => return self.fail("a number"),
             Tok::Char(c) => PatternKind::Int(c.into()),
             Tok::Sym("true") => PatternKind::Bool(true),
@@ -882,7 +876,6 @@ impl Parser<'_> {
             Tok::Name(n) if n == "_" => PatternKind::Any,
             Tok::Name(_) => {
                 let path = self.path()?;
-                let id = self.id();
                 let kind = if self.opt("(") {
                     PatternKind::Variant(path, self.list(")", |p| p.pattern())?)
                 } else if path.parts.len() > 1 {
@@ -890,11 +883,11 @@ impl Parser<'_> {
                 } else {
                     PatternKind::Name(path.text())
                 };
-                return Ok(Pattern { id, at: self.since(at), kind });
+                return Ok(Pattern { at: self.since(at), kind });
             }
             Tok::Sym(_) | Tok::Newline | Tok::End => return self.fail("a pattern"),
         };
         self.i += 1;
-        Ok(Pattern { id: self.id(), at: self.since(at), kind })
+        Ok(Pattern { at: self.since(at), kind })
     }
 }

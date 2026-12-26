@@ -2151,7 +2151,7 @@ impl Cx<'_> {
         if size.is_some() {
             self.diags.push(Diag::unbuilt(at, "a nursery of a fixed size"));
         }
-        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, size, within, body, fails } };
+        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, within, body, fails } };
         self.kept(&e);
         e
     }
@@ -3154,7 +3154,7 @@ impl Cx<'_> {
                 }
                 None => wrong(self, "a number"),
             },
-            PatternKind::Float(_) => wrong(self, "a fraction"),
+            PatternKind::Float => wrong(self, "a fraction"),
             PatternKind::Bool(b) if ty.is("bool") => Pat::Bool(*b),
             PatternKind::Bool(_) => wrong(self, "`true` or `false`"),
             PatternKind::Str(s) if ty.is("string") || ty.is("str") => Pat::Str(s.clone()),
