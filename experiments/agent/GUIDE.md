@@ -366,6 +366,9 @@ fn load_both(a: str, b: str) -> string fails fs_err needs { suspend, io.fs.read,
 - `nursery n within ms(500) { … }` cancels everything in it after that time and fails with `timed_out`. It needs `io.clock`, and also stands
   around a single slow call.
 - All tasks of a nursery take turns on one thread, so nothing happens between two `await`s. A task that computes for long holds up the others.
+  One that never has to wait at its `await`s does not: the others go on after 64 of them, so nobody sleeps for that.
+- A queue still fills up when one task puts in lines and another writes each to a socket, which takes far longer. Decide who waits then: `send` holds up
+  whoever puts them in, and `offer` says that there is no room.
 - Cancelled tasks still run their `defer`s, which may wait.
 
 ### Channels and signals

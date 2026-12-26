@@ -1,0 +1,37 @@
+import atomic
+import channel
+import clock
+import term
+
+fn busy(every: atomic[i64], stop: atomic[bool]) needs { suspend, alloc, par } {
+    let channel(tx, rx) = channel.new[i64](1)
+    while not load(stop) {
+        _ = offer(tx, 1)
+        _ = await recv(rx)
+        _ = add(every, 1)
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, alloc, par, io } {
+    let count = len(args[1])
+    let every = atomic.new(0)
+    let stop = atomic.new(false)
+    await nursery n {
+        for _ in 0..count { spawn(n, fn() { await busy(every, stop) }) }
+        var most = 0
+        var most_time = 0
+        var sum_time = 0
+        for _ in 0..2000 {
+            let before = load(every)
+            let start = clock.now()
+            // Goes to the end of the queue at the 64th.
+            for _ in 0..64 { await clock.sleep(ms(0)) }
+            let took = clock.now() - start
+            sum_time += took
+            if load(every) - before > most { most = load(every) - before }
+            if took > most_time { most_time = took }
+        }
+        store(stop, true)
+        term.print("{count} busy: at most {most} messages of the others in between, {sum_time / 2000} ns on average, {most_time / 1000} us at most")
+    }
+}
