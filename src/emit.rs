@@ -619,7 +619,7 @@ impl<'a> Emit<'a> {
                  {c}_push(&all, (string){{(uint8_t *)args[i], n, 0}}); }} "
             );
             args.push("&all".into());
-            after = "if (all.cap) wave_free(all.data, all.cap, sizeof *all.data); ";
+            after = "if (all.cap) wave_free(ROOM(all)); ";
         }
         let code = if sig.ret.is("unit") { "0" } else { "(uint8_t)code" };
         let ret = self.c(&sig.ret);

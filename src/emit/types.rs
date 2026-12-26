@@ -502,7 +502,7 @@ impl<'a> Emit<'a> {
             Shape::List(elem, kept) => {
                 let each = self.drop_of(&elem, kept.nth());
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
-                format!("{each}if (x->cap) wave_free(x->data, x->cap, sizeof *x->data);")
+                format!("{each}if (x->cap) wave_free(ROOM(*x));")
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
@@ -521,11 +521,11 @@ impl<'a> Emit<'a> {
             Shape::End(drop) => drop.into(),
             Shape::Map(k, v) => {
                 let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data, x->cap, sizeof *x->data), wave_free(x->places, 2 * x->cap, sizeof *x->places);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)), wave_free(x->places, 2 * x->cap, sizeof *x->places);")
             }
             Shape::Pool(elem) => {
                 let each = self.drop_of(&elem, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data, x->cap, sizeof *x->data); if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)); if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);")
             }
             Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => unreachable!("nothing to drop"),
         }
