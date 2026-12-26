@@ -122,7 +122,14 @@ static step wave_go_away(task *t, wave_away *w, void (*run)(wave_away *), int64_
   if (!wave_begins(t, &w->call.w, IN_WORK, at)) return GONE;
   w->run = run, w->most = most, w->within = within, w->depth = depth, w->there = NULL, w->off = w->cut = w->no_place = false;
   // Simulated time stands still meanwhile. And work that may take no longer than the first try has only that.
-  if (t->x->clock == VIRTUAL || within <= FIRST_TRY) return wave_run_here(w), wave_at_once(&w->call.w, HAPPENED);
+  if (t->x->clock == VIRTUAL || within <= FIRST_TRY) {
+#ifdef WAVE_STAYS
+    if (t->stay) wave_turn_ends(t);
+#endif
+    wave_run_here(w);
+    wave_goes_on(t);
+    return wave_at_once(&w->call.w, HAPPENED);
+  }
   if (wave_try_here(w)) return wave_at_once(&w->call.w, HAPPENED);
 #ifdef WAVE_STAYS
   if (t->stay) wave_turn_ends(t);
