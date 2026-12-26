@@ -12,6 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from net import dial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 WAVE = os.path.join(ROOT, "target", "debug", "wave")
 PROGRAM = os.path.join(ROOT, "examples", "http.wave")
 LINE, HEAD, HEADERS, BODY = 8000, 32_000, 100, 100_000

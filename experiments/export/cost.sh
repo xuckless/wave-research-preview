@@ -8,6 +8,7 @@ trap 'rm -r "$into"' EXIT
 cp "$here/cost.c" "$here/cost_plain.c" "$here/stats.wave" "$into"
 wave=$here/../../target/debug/wave
 cd "$into"
+export WAVE_CACHE="$into/cache"
 "$wave" build --lib stats.wave
 clang -O3 -ffp-contract=off -c cost_plain.c
 clang -O3 cost.c cost_plain.o libstats.a -lm -o cost

@@ -9,6 +9,9 @@ import os, re, resource, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 FLAGS = ["-std=gnu11", "-O3", "-w", "-fno-strict-aliasing", "-fno-finite-loops", "-ffp-contract=off"]
 BEFORE = "  bool rests = !x->timers.len && !x->io.out;\n"

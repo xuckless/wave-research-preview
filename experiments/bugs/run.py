@@ -12,6 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent.parent / "tools"))
+import cache
+
 WAVE = HERE.parent.parent / "target/debug/wave"
 JOBS = 2
 TRAPPED = 101

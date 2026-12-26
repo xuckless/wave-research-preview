@@ -7,6 +7,9 @@ Each figure is the best of three starts, each the best of 15 rounds, and all mus
 import os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(HERE, "..", "..", "tools"))
+import cache
+
 WAVE = os.path.join(HERE, "..", "..", "target", "release", "wave")
 THREADS = [1, 2, 4, 6, 10]
 KERNELS = ["sum", "scale", "product", "uneven", "empty1", "empty10", "empty1000"]

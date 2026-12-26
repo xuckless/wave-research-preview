@@ -10,6 +10,9 @@ import os, re, statistics, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "release", "wave"))
 SERVERS = {1: "0", 4: "0,2,4,6", 8: "0,2,4,6,8,10,12,14", 20: "0-19"}
 VISITORS, VISITOR_THREADS, CONNECTIONS, SECONDS = "20-27", "8", "64", "2"

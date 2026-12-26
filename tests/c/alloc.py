@@ -9,6 +9,9 @@ import os, re, shutil, signal, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent.parent / "tools"))
+import cache
+
 SOURCE = HERE.parent.parent / "src"
 WAVE = Path(os.environ.get("WAVE") or HERE.parent.parent / "target/debug/wave")
 FLAGS = ["-std=gnu11", "-O2", "-g", "-w", "-fno-strict-aliasing"]
