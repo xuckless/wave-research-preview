@@ -1,0 +1,902 @@
+// HTTP/1.1 as bytes: a `reader` finds heads and bodies in what comes in parts, wherever it is cut, and a `writer` puts them
+// together. Nothing here waits or knows a connection, so the same code serves with TLS in between, in a test and in a file.
+//
+//     var r = http.new_reader(requests, http.defaults())
+//     while true {
+//         match try http.next(mut r) {
+//             more => http.give(mut r, try await net.read(mut c, 16384)),
+//             head => look(http.path(r.head)),
+//             body => append(mut all_of, http.part(r)),
+//             end => answer(all_of),
+//             over => break,
+//         }
+//     }
+//
+// Whatever two programs could read in two ways is refused, since that is how a request is smuggled past the one that should
+// stop it. After that nobody knows where the next message begins, so the connection has to end.
+import bytes
+import lines
+import numbers
+
+pub type http_err = copy enum {
+    // The first line is not one.
+    bad_start,
+    // It is another version than 1.0 and 1.1.
+    bad_version,
+    bad_target,
+    // A line of the head that is no name, colon and value, with a blank in front of the colon or at the beginning, or with a
+    // control sign.
+    bad_field,
+    not_text,
+    // A line that ends without a carriage return.
+    bad_line_end,
+    // None, two, or another one than in the target.
+    bad_host,
+    bad_length,
+    two_lengths,
+    length_and_coding,
+    bad_chunk,
+    // `CONNECT`, a change to another protocol, or a coding other than `chunked`.
+    not_built,
+    line_too_long,
+    head_too_large,
+    body_too_large,
+    // The other side ended in the middle of a message.
+    cut_short,
+    // A reply that nobody asked for, or too many interim ones.
+    unasked,
+    // For the writer: a field that it writes itself, and more or fewer bytes than it was told.
+    reserved_field,
+    wrong_length,
+} derives eq, show
+
+// What a server answers to a request that was refused.
+pub fn status_of(e: http_err) -> i64 needs {} {
+    match e {
+        bad_version => 505,
+        not_built => 501,
+        line_too_long => 414,
+        head_too_large => 431,
+        body_too_large => 413,
+        reserved_field | wrong_length => 500,
+        _ => 400,
+    }
+}
+
+// All in bytes, but for `fields`, which counts them. A reader keeps no more than about twice `line`, `head`, a little for each
+// field, and the part that it was given last. A body is handed on as it comes, and `body` is what it may have in all.
+pub type limits = copy struct { pub line: i64, pub head: i64, pub fields: i64, pub body: i64 }
+
+pub fn defaults() -> limits needs {} { limits(line: 8000, head: 32_000, fields: 100, body: 1 << 20) }
+
+// How many replies such as `100 Continue` may come before the one that counts.
+const most_interim: i64 = 5
+
+// ---- A head
+
+// Where in the text of the head a name, which is in small letters there, and its value are.
+type spot = copy struct { from: i64, colon: i64, value: i64, to: i64 }
+
+pub type head = struct {
+    // Zero in a request.
+    pub status: i64,
+    // The last digit of the version.
+    pub minor: i64,
+    text: string,
+    method: i64,
+    target: i64,
+    spots: vec[spot],
+}
+
+fn no_head() -> head needs { alloc } { head(status: 0, minor: 1, text: "", method: 0, target: 0, spots: []) }
+
+// Of a request, as it was sent: `GET` is not `get`. A reply has none, and no target.
+pub fn method(h: head) -> str from h needs {} { h.text[0..h.method] }
+
+pub fn target(h: head) -> str from h needs {} { h.text[h.method..h.target] }
+
+// The target without the query, and without the host that a proxy may have put in front. Nothing in it is decoded.
+pub fn path(h: head) -> str from h needs {} {
+    let all_of = target(h)
+    let from = authority_end(all_of)
+    let path = all_of[from..unwrap_or(find(all_of, "?"), len(all_of))]
+    if len(path) == 0 and from > 0 { "/" } else { path }
+}
+
+// What is behind the first `?` of the target.
+pub fn query(h: head) -> str from h needs {} {
+    let all_of = target(h)
+    all_of[min(unwrap_or(find(all_of, "?"), len(all_of)) + 1, len(all_of))..len(all_of)]
+}
+
+// The host that is asked, with its port if it has one. Empty where a client of version 1.0 did not say.
+pub fn host(h: head) -> str from h needs {} {
+    let all_of = target(h)
+    let end = authority_end(all_of)
+    if end > 0 { return all_of[scheme_end(all_of)..end] }
+    with value = value_of(h, "host") { value } else { "" }
+}
+
+// Behind `http://` or `https://`, and zero where there is none.
+fn scheme_end(target: str) -> i64 needs {} {
+    for scheme in ["http://", "https://"] { if len(target) >= len(scheme) and same(target[0..len(scheme)], scheme) { return len(scheme) } }
+    0
+}
+
+fn authority_end(target: str) -> i64 needs {} {
+    let from = scheme_end(target)
+    if from == 0 { return 0 }
+    for i in from..len(target) { if bytes(target)[i] == '/' or bytes(target)[i] == '?' { return i } }
+    len(target)
+}
+
+// Of the first field with that name, in letters of any size.
+pub fn value_of(h: head, name: str) -> str? from h needs {} {
+    for s in h.spots { if same(h.text[s.from..s.colon], name) { return some(h.text[s.value..s.to]) } }
+    none
+}
+
+// How many fields there are, for those whose name comes more than once.
+pub fn count(h: head) -> i64 needs {} { len(h.spots) }
+
+// The name of field `i`, in small letters, and its value.
+pub fn name_at(h: head, i: i64) -> str from h needs {} { h.text[h.spots[i].from..h.spots[i].colon] }
+
+pub fn value_at(h: head, i: i64) -> str from h needs {} { h.text[h.spots[i].value..h.spots[i].to] }
+
+fn small(c: u8) -> u8 needs {} { if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
+
+fn same(a: str, b: str) -> bool needs {} {
+    if len(a) != len(b) { return false }
+    let y = bytes(b)
+    for i, c in bytes(a) { if small(c) != small(y[i]) { return false } }
+    true
+}
+
+// ---- Reading
+
+// What `next` found: that it needs another part, a head, a part of the body, the end of the message, or that no other one
+// comes on this connection.
+pub type step = copy enum { more, head, body, end, over } derives eq, show
+
+// What comes: the requests of a client, or the replies of a server.
+pub type side = copy enum { requests, replies } derives eq
+
+type state = copy enum {
+    // Two of them, since an empty line in front of a request is passed over once.
+    between, behind_a_line, fields, counted(i64), chunk_size, chunk(i64), chunk_end, trailers, until_closed, ended, finished, broken(http_err),
+} derives eq
+
+// What a client asked last and got no reply to yet. A reply to `HEAD` tells a length and has no body.
+type question = copy enum { nothing, head, other } derives eq
+
+pub type reader = struct {
+    // That of the message that `next` is at, from when it found `head`.
+    pub head: head,
+    side: side,
+    limits: limits,
+    lines: lines.reader,
+    // Whether no more will come.
+    ended: bool,
+    state: state,
+    // Whether another message may come behind this one.
+    stays: bool,
+    asked: question,
+    interim: i64,
+    // The head that is being read, and what its lines and all that stands behind the sizes of chunks took so far.
+    raw: vec[u8],
+    method: i64,
+    target: i64,
+    status: i64,
+    minor: i64,
+    spots: vec[spot],
+    size: i64,
+    extra: i64,
+    // The bytes of the body up to now, and those that `part` lends.
+    came: i64,
+    lent: i64,
+}
+
+pub fn new_reader(side: side, limits: limits) -> reader needs { alloc }
+    requires limits.line >= 0
+{
+    reader(
+        head: no_head(), side: side, limits: limits, lines: lines.new_reader(limits.line), ended: false, state: between, stays: true,
+        asked: nothing, interim: 0, raw: [], method: 0, target: 0, status: 0, minor: 1, spots: [], size: 0, extra: 0, came: 0, lent: 0,
+    )
+}
+
+// Hands over the next part, which is copied. An empty one says that nothing more comes, as `net.read` does.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r
+{
+    pass(mut r)
+    if len(part) == 0 { r.ended = true }
+    lines.give(mut r.lines, part)
+}
+
+// For a client: which method it asks with, before the request is sent. One question at a time. What is there already is no
+// answer to it, and `next` then fails with `unasked`.
+pub fn asks(r: mut reader, method: str) needs {}
+    changes r
+{
+    assert r.side == replies and r.asked == nothing
+    if r.state == between and len(lines.rest(r.lines)) > 0 {
+        r.state = broken(unasked)
+        r.stays = false
+    }
+    r.asked = if method == "HEAD" { question.head } else { other }
+}
+
+// The part of the body that `next` found. Only until the reader is asked for more or given more.
+pub fn part(r: reader) -> slice[u8] from r needs {} { lines.rest(r.lines)[0..r.lent] }
+
+// Whether another message may come behind this one. If not, the connection is to be closed after it.
+pub fn stays(r: reader) -> bool needs {} { r.stays }
+
+// Whether the client waits for `go_on` before it sends the body, and nothing of that is there yet.
+pub fn waits(r: reader) -> bool needs {} {
+    if r.state == ended or r.head.minor == 0 or len(lines.rest(r.lines)) > 0 { return false }
+    with value = value_of(r.head, "expect") { same(value, "100-continue") } else { false }
+}
+
+// Whether nothing of another message has come yet. Whoever is silent then owes nothing.
+pub fn is_idle(r: reader) -> bool needs {} { (r.state == between or r.state == finished) and len(lines.rest(r.lines)) == 0 }
+
+// Takes the head out, for who keeps it longer than the reader does. The one in the reader is empty after that.
+pub fn take_head(r: mut reader) -> head needs { alloc }
+    changes r.head
+{
+    replace(mut r.head, no_head())
+}
+
+fn pass(r: mut reader) needs {} {
+    lines.skip(mut r.lines, r.lent)
+    r.lent = 0
+}
+
+// Goes on to the next step. After a failure it fails in the same way again.
+pub fn next(r: mut reader) -> step fails http_err needs { alloc }
+    changes r
+{
+    pass(mut r)
+    match catch advance(mut r) {
+        ok(found) => found,
+        err(e) => {
+            r.state = broken(e)
+            r.stays = false
+            fail e
+        },
+    }
+}
+
+fn advance(r: mut reader) -> step fails http_err needs { alloc } {
+    while true {
+        match r.state {
+            broken(e) => { fail e },
+            finished => { return over },
+            between | behind_a_line => {
+                if len(lines.rest(r.lines)) == 0 {
+                    if not r.ended { return more }
+                    // It promised a reply. Without that nothing was heard at all, and whoever asked may ask elsewhere.
+                    if r.interim > 0 { fail cut_short }
+                    return over
+                }
+                if r.side == replies and r.asked == nothing { fail unasked }
+                if not try take_line(mut r, line_too_long) { return more }
+                // Some clients end a body with one line end too many.
+                if len(lines.raw(r.lines)) == 0 and r.side == requests and r.state == between {
+                    r.state = behind_a_line
+                    continue
+                }
+                begin(mut r)
+                match r.side { requests => try start_request(mut r), replies => try start_reply(mut r) }
+                r.state = fields
+            },
+            fields => {
+                if not try take_line(mut r, head_too_large) { return more }
+                if len(lines.raw(r.lines)) > 0 {
+                    try take_field(mut r)
+                    continue
+                }
+                if try end_head(mut r) { return step.head }
+            },
+            counted(left) => {
+                if not try lend(mut r, left) { return more }
+                r.state = if left == r.lent { ended } else { counted(left - r.lent) }
+                return body
+            },
+            chunk_size => {
+                if not try take_line(mut r, bad_chunk) { return more }
+                let line = lines.raw(r.lines)
+                let size = try chunk_length(line, r.limits.body - r.came)
+                // One that sends more of what nobody reads than a line may have has nothing good in mind.
+                r.extra += len(line) - unwrap_or(bytes.find_byte(line, ';'), len(line))
+                if r.extra > r.limits.line { fail bad_chunk }
+                r.state = if size == 0 { trailers } else { chunk(size) }
+                r.came += size
+            },
+            chunk(left) => {
+                if not try lend(mut r, left) { return more }
+                r.state = if left == r.lent { chunk_end } else { chunk(left - r.lent) }
+                return body
+            },
+            chunk_end => {
+                if not try take_line(mut r, bad_chunk) { return more }
+                if len(lines.raw(r.lines)) > 0 { fail bad_chunk }
+                r.state = chunk_size
+            },
+            // They are looked at as the fields of a head are, and dropped: who reads the head has gone on by now.
+            trailers => {
+                if not try take_line(mut r, head_too_large) { return more }
+                let line = lines.raw(r.lines)
+                if len(line) == 0 {
+                    r.state = ended
+                    continue
+                }
+                r.size += len(line)
+                if r.size > r.limits.head { fail head_too_large }
+                _ = try colon_in(line)
+            },
+            until_closed => {
+                let there = len(lines.rest(r.lines))
+                if there == 0 and not r.ended { return more }
+                if there > r.limits.body - r.came { fail body_too_large }
+                r.came += there
+                r.lent = there
+                if there > 0 { return body }
+                r.state = ended
+            },
+            ended => {
+                r.state = if r.stays { between } else { finished }
+                r.asked = nothing
+                return end
+            },
+        }
+    }
+}
+
+// Whether there is some of the `left` bytes of a body.
+fn lend(r: mut reader, left: i64) -> bool fails http_err needs {} {
+    r.lent = min(left, len(lines.rest(r.lines)))
+    if r.lent == 0 and r.ended { fail cut_short }
+    r.lent > 0
+}
+
+// Goes on to the next line, if it is there as a whole. `long` is what is wrong with one that is too long.
+fn take_line(r: mut reader, long: http_err) -> bool fails http_err needs {} {
+    match lines.next(mut r.lines) catch _ { fail long } {
+        more => false,
+        over => { fail cut_short },
+        line => {
+            let all_of = lines.raw_with_end(r.lines)
+            if all_of[len(all_of) - 1] != '\n' { fail cut_short }
+            if len(all_of) != len(lines.raw(r.lines)) + 2 { fail bad_line_end }
+            true
+        },
+    }
+}
+
+fn begin(r: mut reader) needs {} {
+    clear(mut r.raw)
+    clear(mut r.spots)
+    r.size = 0
+    r.extra = 0
+    r.came = 0
+    r.status = 0
+    r.method = 0
+    r.target = 0
+}
+
+// `GET /a?b HTTP/1.1`
+fn start_request(r: mut reader) fails http_err needs { alloc } {
+    let line = lines.raw(r.lines)
+    let first = unwrap_or(bytes.find_byte(line, ' '), 0)
+    let rest = line[min(first + 1, len(line))..len(line)]
+    let second = unwrap_or(bytes.find_byte(rest, ' '), 0)
+    if first == 0 or second == 0 { fail bad_start }
+    for c in line[0..first] { if kind_of[i64(c)] == 0 { fail bad_start } }
+    r.minor = try version(rest[second + 1..len(rest)])
+    for c in rest[0..second] { if c <= ' ' or c >= 0x7f { fail bad_target } }
+    append(mut r.raw, line[0..first])
+    append(mut r.raw, rest[0..second])
+    r.method = first
+    r.target = first + second
+}
+
+// `HTTP/1.1 200 OK`, whose words may be missing, and with them the blank in front.
+fn start_reply(r: mut reader) fails http_err needs { alloc } {
+    let line = lines.raw(r.lines)
+    if len(line) < 12 or line[8] != ' ' or len(line) > 12 and line[12] != ' ' { fail bad_start }
+    r.minor = try version(line[0..8])
+    for c in line[9..12] {
+        if not is_digit(c) { fail bad_start }
+        r.status = 10 * r.status + i64(c - '0')
+    }
+    if r.status < 100 { fail bad_start }
+    for c in line[12..len(line)] { if is_control(c) { fail bad_start } }
+}
+
+fn version(v: slice[u8]) -> i64 fails http_err needs {} {
+    if len(v) != 8 or v[0..5] != bytes("HTTP/") or not is_digit(v[5]) or v[6] != '.' or not is_digit(v[7]) { fail bad_start }
+    if v[5] != '1' { fail bad_version }
+    i64(v[7] - '0')
+}
+
+fn take_field(r: mut reader) fails http_err needs { alloc } {
+    let line = lines.raw(r.lines)
+    r.size += len(line)
+    if r.size > r.limits.head or len(r.spots) >= r.limits.fields { fail head_too_large }
+    let colon = try colon_in(line)
+    let at = len(r.raw)
+    for c in line[0..colon] { push(mut r.raw, kind_of[i64(c)]) }
+    var from = colon + 1
+    var to = len(line)
+    while from < to and is_blank(line[from]) { from += 1 }
+    while from < to and is_blank(line[to - 1]) { to -= 1 }
+    append(mut r.raw, line[from..to])
+    push(mut r.spots, spot(from: at, colon: at + colon, value: at + colon, to: len(r.raw)))
+}
+
+// Where the colon of a field is, if the line is one.
+fn colon_in(line: slice[u8]) -> i64 fails http_err needs {} {
+    var colon = 0
+    while colon < len(line) and kind_of[i64(line[colon])] != 0 { colon += 1 }
+    if colon == 0 or colon == len(line) or line[colon] != ':' { fail bad_field }
+    for c in line[colon..len(line)] { if is_control(c) { fail bad_field } }
+    colon
+}
+
+fn is_digit(c: u8) -> bool needs {} { c >= '0' and c <= '9' }
+fn is_blank(c: u8) -> bool needs {} { c == ' ' or c == '\t' }
+fn is_control(c: u8) -> bool needs {} { c < ' ' and c != '\t' or c == 0x7f }
+
+// What a method and the name of a field are made of, in small letters, and zero for the rest.
+const kind_of: array[u8, 256] = kinds()
+
+fn kinds() -> array[u8, 256] needs {} {
+    var t = array.filled[u8, 256](0)
+    for c in bytes("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz") { t[i64(c)] = c }
+    for i in 65..91 { t[i] = trunc[u8](i + 32) }
+    t
+}
+
+// The empty line behind the fields. False for an interim reply, which nobody hears of. Everything that says where a message
+// ends is judged here, and in one place only.
+fn end_head(r: mut reader) -> bool fails http_err needs { alloc } {
+    let text = match string.from_bytes(r.raw) { some(s) => s, none => { fail not_text } }
+    let h = head(status: r.status, minor: r.minor, text: move text, method: r.method, target: r.target, spots: copy r.spots)
+    var hosts = 0
+    var codings = 0
+    var length = -1
+    r.stays = h.minor > 0
+    for s in h.spots {
+        let value = h.text[s.value..s.to]
+        match h.text[s.from..s.colon] {
+            "host" => { hosts += 1 },
+            "content-length" => {
+                // Two are refused even if they agree, since the next program may take another one of them.
+                if length >= 0 { fail two_lengths }
+                length = try length_in(value)
+            },
+            "transfer-encoding" => {
+                codings += 1
+                if codings > 1 or not same(value, "chunked") { fail not_built }
+            },
+            "connection" => { for word in split(value, ",") { if same(trim(word), "close") { r.stays = false } } },
+            _ => { },
+        }
+    }
+    if codings > 0 and (length >= 0 or h.minor == 0) { fail length_and_coding }
+    if r.side == requests {
+        try check_target(h, hosts)
+        if length < 0 { length = 0 }
+    } else {
+        if h.status < 200 {
+            // Nobody asked for another protocol.
+            if h.status == 101 { fail not_built }
+            r.interim += 1
+            if r.interim > most_interim { fail unasked }
+            r.state = between
+            return false
+        }
+        r.interim = 0
+        if r.asked == question.head or h.status == 204 or h.status == 304 {
+            length = 0
+            codings = 0
+        }
+    }
+    r.state = if codings > 0 { chunk_size } else if length > 0 { counted(length) } else if length == 0 { ended } else { until_closed }
+    if r.state == until_closed { r.stays = false }
+    if length > r.limits.body { fail body_too_large }
+    r.head = move h
+    true
+}
+
+fn check_target(h: head, hosts: i64) fails http_err needs {} {
+    let target = target(h)
+    if method(h) == "CONNECT" { fail not_built }
+    let from = scheme_end(target)
+    if not starts_with(target, "/") and from == 0 and not (target == "*" and method(h) == "OPTIONS") { fail bad_target }
+    if hosts > 1 or hosts == 0 and h.minor > 0 { fail bad_host }
+    with told = value_of(h, "host") {
+        if not is_host(told) { fail bad_host }
+        if from > 0 and not same(told, host(h)) { fail bad_host }
+    } else { }
+    if from > 0 and (len(host(h)) == 0 or not is_host(host(h))) { fail bad_host }
+}
+
+// A name or an address and perhaps a port: nothing that a program further on could take for the end of it.
+fn is_host(s: str) -> bool needs {} {
+    for c in bytes(s) { if c <= ' ' or c >= 0x7f or is_mark(c) { return false } }
+    true
+}
+
+fn is_mark(c: u8) -> bool needs {} {
+    match c { '"' | '#' | '/' | '<' | '>' | '?' | '@' | '\\' | '^' | '`' | '{' | '|' | '}' | ',' => true, _ => false }
+}
+
+// Only digits will do, though many programs take more.
+fn length_in(value: str) -> i64 fails http_err needs {}
+    example (catch length_in("0012")) == ok(12)
+    example (catch length_in("+5")) == err(bad_length)
+    example (catch length_in("5, 5")) == err(bad_length)
+    example (catch length_in("")) == err(bad_length)
+    example (catch length_in("99999999999999999999")) == err(body_too_large)
+{
+    for c in bytes(value) { if not is_digit(c) { fail bad_length } }
+    if len(value) == 0 { fail bad_length }
+    match parse_i64(value) { some(n) => n, none => { fail body_too_large } }
+}
+
+// How long a chunk is, at most `most`. What stands behind a `;` means nothing to anybody and is passed over.
+fn chunk_length(line: slice[u8], most: i64) -> i64 fails http_err needs {}
+    example (catch chunk_length(bytes("1f;a=b"), 99)) == ok(31)
+    example (catch chunk_length(bytes("0x1"), 99)) == err(bad_chunk)
+    example (catch chunk_length(bytes(" 1"), 99)) == err(bad_chunk)
+    example (catch chunk_length(bytes("1 "), 99)) == err(bad_chunk)
+    example (catch chunk_length(bytes(""), 99)) == err(bad_chunk)
+    example (catch chunk_length(bytes("fffffffffffffff"), 99)) == err(body_too_large)
+    example (catch chunk_length(bytes("10000000000000000"), 99)) == err(bad_chunk)
+{
+    let end = unwrap_or(bytes.find_byte(line, ';'), len(line))
+    if end == 0 or end > 15 or len(line) > 256 { fail bad_chunk }
+    var size = 0
+    for c in line[0..end] {
+        let digit = if is_digit(c) { c - '0' } else if small(c) >= 'a' and small(c) <= 'f' { small(c) - 'a' + 10 } else { fail bad_chunk }
+        size = 16 * size + i64(digit)
+    }
+    for c in line[end..len(line)] { if is_control(c) { fail bad_chunk } }
+    if size > most { fail body_too_large }
+    size
+}
+
+// ---- Writing
+
+// A field to write. `Content-Length`, `Transfer-Encoding`, `Connection` and the `Host` of a request come from the writer.
+pub type field = struct { pub name: string, pub value: string }
+
+// How a body is sent. With `chunks` its length need not be known before.
+pub type size = copy enum { nothing, exactly(i64), chunks } derives eq
+
+// What a reply has to know of the request that it answers.
+pub type asked = copy struct { shows_body: bool, minor: i64, stays: bool }
+
+type left = copy enum { idle, counted(i64), chunked, open, hidden } derives eq
+
+pub type writer = struct { out: vec[u8], left: left }
+
+pub fn new_writer() -> writer needs { alloc } { writer(out: [], left: idle) }
+
+// What was put together and not taken yet.
+pub fn written(w: writer) -> slice[u8] from w needs {} { w.out }
+
+// After `written` was sent. The room stays for what comes next.
+pub fn sent(w: mut writer) needs {}
+    changes w.out
+{
+    clear(mut w.out)
+}
+
+// Of the request whose head was found last, before `take_head`. The connection goes on after the reply if the client and the reader agree to that
+// and `stays` does too.
+pub fn asked_in(r: reader, stays: bool) -> asked needs {} {
+    asked(shows_body: method(r.head) != "HEAD", minor: r.head.minor, stays: stays and r.stays)
+}
+
+// In the place of `asked_in`, for the answer to a request that was refused.
+pub fn for_refused() -> asked needs {} { asked(shows_body: true, minor: 1, stays: false) }
+
+// Begins a reply. To a client of version 1.0, which knows no chunks, a body of unknown length goes on until the connection
+// ends.
+pub fn put_reply(w: mut writer, a: asked, status: i64, fields: slice[field], size: size) fails http_err needs { alloc }
+    changes w
+{
+    assert w.left == idle
+    if status < 200 or status > 999 { fail bad_start }
+    let bodiless = status == 204 or status == 304
+    let open = size == chunks and a.minor == 0
+    let from = len(w.out)
+    append(mut w.out, bytes("HTTP/1.1 {status} {words_of(status)}\r\n"))
+    put_fields(mut w.out, fields, "") catch e {
+        // Nothing of it is left behind.
+        while len(w.out) > from { _ = pop(mut w.out) }
+        fail e
+    }
+    if not bodiless and not open { put_size(mut w.out, size, true) }
+    if not a.stays or open { append(mut w.out, bytes("Connection: close\r\n")) }
+    append(mut w.out, bytes("\r\n"))
+    w.left = if bodiless or not a.shows_body { hidden } else if open { left.open } else { left_of(size) }
+}
+
+// What a client that `waits` is told, so that it goes on.
+pub const go_on: string = "HTTP/1.1 100 Continue\r\n\r\n"
+
+// Begins a request. `target` is the path with the query, and `host` has the port behind it if that is not the usual one.
+pub fn put_request(w: mut writer, method: str, target: str, host: str, fields: slice[field], size: size) fails http_err needs { alloc }
+    changes w
+{
+    assert w.left == idle
+    if len(method) == 0 or method == "CONNECT" { fail bad_start }
+    for c in bytes(method) { if kind_of[i64(c)] == 0 { fail bad_start } }
+    if not starts_with(target, "/") and scheme_end(target) == 0 and target != "*" { fail bad_target }
+    for c in bytes(target) { if c <= ' ' or c >= 0x7f { fail bad_target } }
+    if not is_host(host) { fail bad_host }
+    let from = len(w.out)
+    append(mut w.out, bytes("{method} {target} HTTP/1.1\r\nHost: {host}\r\n"))
+    put_fields(mut w.out, fields, "host") catch e {
+        while len(w.out) > from { _ = pop(mut w.out) }
+        fail e
+    }
+    // Where a body is usual, a server wants to hear that there is none.
+    put_size(mut w.out, size, method == "POST" or method == "PUT" or method == "PATCH")
+    append(mut w.out, bytes("\r\n"))
+    w.left = left_of(size)
+}
+
+fn left_of(s: size) -> left needs {} { match s { nothing => counted(0), exactly(n) => counted(n), chunks => chunked } }
+
+fn put_size(out: mut vec[u8], s: size, tells: bool) needs { alloc } {
+    match s {
+        nothing => if tells { append(mut out, bytes("Content-Length: 0\r\n")) },
+        exactly(n) => append(mut out, bytes("Content-Length: {n}\r\n")),
+        chunks => append(mut out, bytes("Transfer-Encoding: chunked\r\n")),
+    }
+}
+
+// A stranger may have chosen a value, so nothing in it can end the line.
+fn put_fields(out: mut vec[u8], fields: slice[field], own: str) fails http_err needs { alloc } {
+    for f in fields {
+        if len(f.name) == 0 { fail bad_field }
+        for c in bytes(f.name) { if kind_of[i64(c)] == 0 { fail bad_field } }
+        for c in bytes(f.value) { if is_control(c) { fail bad_field } }
+        for name in ["content-length", "transfer-encoding", "connection", copy own] { if same(f.name, name) { fail reserved_field } }
+        append(mut out, bytes(f.name))
+        append(mut out, bytes(": "))
+        append(mut out, bytes(f.value))
+        append(mut out, bytes("\r\n"))
+    }
+}
+
+// The next part of the body. Where the message shows none, as after `HEAD`, it is left out. More than was told fails.
+pub fn put_body(w: mut writer, part: slice[u8]) fails http_err needs { alloc }
+    changes w
+{
+    match w.left {
+        idle => { fail wrong_length },
+        hidden => { },
+        left.open => append(mut w.out, part),
+        counted(n) => {
+            if len(part) > n { fail wrong_length }
+            append(mut w.out, part)
+            w.left = counted(n - len(part))
+        },
+        chunked => {
+            // An empty chunk would be the end.
+            if len(part) == 0 { return }
+            append(mut w.out, bytes("{numbers.in_base(u64(len(part)), 16)}\r\n"))
+            append(mut w.out, part)
+            append(mut w.out, bytes("\r\n"))
+        },
+    }
+}
+
+// The end of the message. It fails if less came than was told: then the other side waits for the rest, and the connection has
+// to end.
+pub fn put_end(w: mut writer) fails http_err needs { alloc }
+    changes w
+{
+    match w.left {
+        idle => { fail wrong_length },
+        counted(n) => if n > 0 { fail wrong_length },
+        chunked => append(mut w.out, bytes("0\r\n\r\n")),
+        hidden | left.open => { },
+    }
+    w.left = idle
+}
+
+// What is said beside a status. It means nothing to a program.
+pub fn words_of(status: i64) -> string needs {} {
+    match status {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content",
+        301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect",
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable",
+        408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed", 413 => "Content Too Large",
+        414 => "URI Too Long", 415 => "Unsupported Media Type", 416 => "Range Not Satisfiable", 417 => "Expectation Failed", 421 => "Misdirected Request",
+        422 => "Unprocessable Content", 426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported", 507 => "Insufficient Storage", 511 => "Network Authentication Required",
+        _ => "Other",
+    }
+}
+
+// ---- Tests
+
+const few: limits = limits(line: 60, head: 90, fields: 3, body: 10)
+
+// All that a reader finds in `data`, cut into parts of so many bytes, and what stopped it.
+fn found(data: str, side: side, asked_with: str, part_of: i64) -> string needs { alloc } {
+    var out = ""
+    var r = new_reader(side, few)
+    if side == replies { asks(mut r, asked_with) }
+    var at = 0
+    var body: vec[u8] = []
+    while true {
+        match catch next(mut r) {
+            ok(more) => {
+                let end = min(at + part_of, len(data))
+                give(mut r, bytes(data)[at..end])
+                at = end
+            },
+            ok(step.head) => {
+                clear(mut body)
+                append(mut out, if side == requests { "{method(r.head)} {host(r.head)} {path(r.head)} {query(r.head)}" } else { "{r.head.status}" })
+                for i in 0..count(r.head) { append(mut out, " {name_at(r.head, i)}={value_at(r.head, i)}") }
+            },
+            ok(step.body) => append(mut body, part(r)),
+            ok(end) => append(mut out, "<{unwrap_or(string.from_bytes(body), "?")}>{if stays(r) { "" } else { "last" }} "),
+            ok(over) => { return out },
+            err(e) => {
+                assert (catch next(mut r)) == err(e)
+                return "{out}{e}"
+            },
+        }
+    }
+}
+
+// The same wherever it is cut.
+fn read_as(data: str, side: side, method: str) -> string needs { alloc } {
+    let once = found(data, side, method, len(data) + 1)
+    for n in 1..len(data) { assert found(data, side, method, n) == once }
+    once
+}
+
+test "requests, one behind the other" {
+    assert read_as("\r\nGET /a?b?c HTTP/1.1\r\nHost: x:1\r\nA:\t b c \r\n\r\nPOST http://Y HTTP/1.1\r\nhost: y\r\nContent-Length: 3\r\n\r\na\r\nGET / HTTP/1.0\r\n\r\nrest", requests, "") ==
+        "GET x:1 /a b?c host=x:1 a=b c<> POST Y /  host=y content-length=3<a\r\n> GET  / <>last "
+    assert read_as("OPTIONS * HTTP/1.1\r\nHost:\r\nConnection: a, Close\r\n\r\nGET", requests, "") == "OPTIONS  *  host= connection=a, Close<>last "
+    let chunks = "PUT /\u{25}41 HTTP/1.1\r\nhost: a\r\ntransfer-encoding: Chunked\r\n\r\n"
+    assert read_as("{chunks}3;a=\"b\"\r\nab\n\r\n007\r\n1234567\r\n0\r\nX: y\r\n\r\n", requests, "") == "PUT a /%41  host=a transfer-encoding=Chunked<ab\n1234567> "
+    assert read_as("{chunks}3\r\nabc\r\n8\r\n12345678", requests, "") == "PUT a /%41  host=a transfer-encoding=Chunkedbody_too_large"
+}
+
+test "many small chunks are one body" {
+    var r = new_reader(requests, defaults())
+    give(mut r, bytes("PUT / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n{repeat("1\r\na\r\n", 9000)}0\r\n\r\n"))
+    var size = 0
+    while true {
+        match catch next(mut r) {
+            ok(step.body) => { size += len(part(r)) },
+            ok(end) => break,
+            ok(_) => { },
+            err(e) => { assert "{e}" == "" },
+        }
+    }
+    assert size == 9000
+}
+
+test "what could be read in two ways, or is too much" {
+    let start = "POST / HTTP/1.1\r\nHost: a\r\n"
+    let chunks = "{start}Transfer-Encoding: chunked\r\n\r\n"
+    let rows = [
+        row(sent: "{start}Content-Length: 1\r\nContent-Length: 1\r\n\r\na", why: two_lengths),
+        row(sent: "{start}Content-Length: 1, 1\r\n\r\na", why: bad_length),
+        row(sent: "{start}Content-Length: +1\r\n\r\na", why: bad_length),
+        row(sent: "{start}Content-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n", why: length_and_coding),
+        row(sent: "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", why: length_and_coding),
+        row(sent: "{start}Transfer-Encoding: gzip, chunked\r\n\r\n", why: not_built),
+        row(sent: "{start}Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n", why: not_built),
+        row(sent: "{start}Transfer-Encoding : chunked\r\n\r\n", why: bad_field),
+        row(sent: "{start}A: b\r\n Content-Length: 1\r\n\r\n", why: bad_field),
+        row(sent: "{start}A: b\rContent-Length: 1\r\n\r\n", why: bad_field),
+        row(sent: "{start}A: b\u{0}\r\n\r\n", why: bad_field),
+        row(sent: "{start}A\r\n\r\n", why: bad_field),
+        row(sent: "{start}A: b\nC: d\r\n\r\n", why: bad_line_end),
+        row(sent: "{start}\nGET", why: bad_line_end),
+        row(sent: "{start}Host: a\r\n\r\n", why: bad_host),
+        row(sent: "GET / HTTP/1.1\r\n\r\n", why: bad_host),
+        row(sent: "GET http://b/ HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_host),
+        row(sent: "GET / HTTP/1.1\r\nHost: a@b\r\n\r\n", why: bad_host),
+        row(sent: "GET a HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
+        row(sent: "GET  / HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_start),
+        row(sent: "GET / HTTP/1.1 \r\nHost: a\r\n\r\n", why: bad_start),
+        row(sent: "\r\n\r\nGET / HTTP/1.1\r\n", why: bad_start),
+        row(sent: "PRI * HTTP/2.0\r\n\r\n", why: bad_version),
+        row(sent: "CONNECT a:1 HTTP/1.1\r\nHost: a\r\n\r\n", why: not_built),
+        row(sent: "GET / HT", why: cut_short),
+        row(sent: "{start}Content-Length: 3\r\n\r\nab", why: cut_short),
+        row(sent: "{chunks}1\r\na", why: cut_short),
+        row(sent: "{chunks}1\r\nab\r\n", why: bad_chunk),
+        row(sent: "{chunks}1\na\r\n", why: bad_line_end),
+        row(sent: "{chunks}0\r\nA : b\r\n\r\n", why: bad_field),
+        row(sent: "{chunks}1;{repeat("x", 40)}\r\na\r\n1;{repeat("x", 40)}\r\n", why: bad_chunk),
+        row(sent: "GET /{repeat("a", 60)}", why: line_too_long),
+        row(sent: "{start}A: {repeat("a", 60)}", why: head_too_large),
+        row(sent: "{start}A: {repeat("a", 50)}\r\nB: {repeat("a", 50)}\r\n", why: head_too_large),
+        row(sent: "{start}A:\r\nA:\r\nA:\r\n\r\n", why: head_too_large),
+        row(sent: "{start}Content-Length: 11\r\n\r\n", why: body_too_large),
+    ]
+    for r in rows { assert ends_with(read_as(r.sent, requests, ""), "{r.why}") }
+}
+
+type row = struct { sent: string, why: http_err }
+
+test "replies" {
+    assert read_as("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200\r\nContent-Length: 2\r\n\r\nab", replies, "GET") == "200 content-length=2<ab> "
+    assert read_as("HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n", replies, "HEAD") == "200 content-length=99<> "
+    assert read_as("HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", replies, "GET") == "304 transfer-encoding=chunked<> "
+    assert read_as("HTTP/1.0 200 OK\r\n\r\nab\r\n", replies, "GET") == "200<ab\r\n>last "
+    assert read_as("HTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", replies, "GET") == "204<> unasked"
+    assert read_as(repeat("HTTP/1.1 103 Early Hints\r\n\r\n", 6), replies, "GET") == "unasked"
+    assert read_as("HTTP/1.1 100 Continue\r\n\r\n", replies, "GET") == "cut_short" and read_as("", replies, "GET") == ""
+    assert read_as("HTTP/1.1 101 Switching Protocols\r\n\r\n", replies, "GET") == "not_built"
+    assert read_as("HTTP/1.1  200 OK\r\n\r\n", replies, "GET") == "bad_start"
+}
+
+test "what was there before the question is no answer" {
+    var r = new_reader(replies, few)
+    asks(mut r, "GET")
+    give(mut r, bytes("HTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+    assert (catch next(mut r)) == ok(step.head) and (catch next(mut r)) == ok(end)
+    asks(mut r, "GET")
+    assert (catch next(mut r)) == err(unasked) and not stays(r)
+}
+
+fn text_of(w: writer) -> string needs { alloc } { unwrap_or(string.from_bytes(written(w)), "?") }
+
+fn put_all(w: mut writer, a: asked, parts: slice[string], size: size) fails http_err needs { alloc } {
+    try put_reply(mut w, a, 200, [], size)
+    for part in parts { try put_body(mut w, bytes(part)) }
+    try put_end(mut w)
+}
+
+test "what is written" {
+    var w = new_writer()
+    let fields = [field(name: "A", value: "b")]
+    put_request(mut w, "POST", "/a?b", "x:1", fields, exactly(3)) catch _ { }
+    put_body(mut w, bytes("ab")) catch _ { }
+    assert (catch put_body(mut w, bytes("cd"))) == err(wrong_length) and (catch put_end(mut w)) == err(wrong_length)
+    put_body(mut w, bytes("c")) catch _ { }
+    put_end(mut w) catch _ { }
+    assert text_of(w) == "POST /a?b HTTP/1.1\r\nHost: x:1\r\nA: b\r\nContent-Length: 3\r\n\r\nabc"
+    sent(mut w)
+    for a in [asked(shows_body: true, minor: 1, stays: true), asked(shows_body: false, minor: 1, stays: true), asked(shows_body: true, minor: 0, stays: false)] {
+        put_all(mut w, a, ["0123456789abcdef", "", "g"], chunks) catch _ { }
+    }
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    assert text_of(w) == "{chunked}10\r\n0123456789abcdef\r\n1\r\ng\r\n0\r\n\r\n{chunked}HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789abcdefg"
+}
+
+test "nobody writes a line that was not meant" {
+    var w = new_writer()
+    for f in [field(name: "A", value: "b\r\nSet-Cookie: c"), field(name: "A:", value: ""), field(name: "", value: "")] {
+        assert (catch put_reply(mut w, for_refused(), 200, [copy f], nothing)) == err(bad_field)
+    }
+    assert (catch put_reply(mut w, for_refused(), 200, [field(name: "content-Length", value: "1")], nothing)) == err(reserved_field)
+    assert (catch put_request(mut w, "GET", "/", "a", [field(name: "Host", value: "b")], nothing)) == err(reserved_field)
+    assert (catch put_request(mut w, "GET", "/ HTTP/1.1\r\nA: b", "a", [], nothing)) == err(bad_target)
+    assert (catch put_request(mut w, "GET /", "/", "a", [], nothing)) == err(bad_start)
+    assert (catch put_request(mut w, "GET", "/", "a\r\nb", [], nothing)) == err(bad_host)
+    assert len(written(w)) == 0
+}

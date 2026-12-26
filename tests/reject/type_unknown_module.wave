@@ -1,2 +1,2 @@
 // E0101 no such module
-import http
+import sprockets

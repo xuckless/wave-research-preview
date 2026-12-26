@@ -2055,6 +2055,15 @@ fn logs_are_whole_and_as_go_writes_them() {
     print!("{text}");
 }
 
+/// The module `http` under the sanitizers: broken messages, cut everywhere, and more than fits into its limits. Where there is
+/// a Go, whatever it accepts means the same to Go's `net/http`, and each reads what the other writes.
+#[test]
+fn messages_of_http_mean_one_thing() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/http/core.py")).arg("400").env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+    print!("{text}");
+}
+
 /// Archives that Python and `zip` make are read, those that `zip` of the library makes are read by them, and what is made to deceive is refused.
 #[test]
 fn archives_say_one_thing_to_all() {

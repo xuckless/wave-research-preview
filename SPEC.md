@@ -1337,7 +1337,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `lines` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `lines`, `http` |
 | `os` | `fs`, `folders`, `dates`, `log`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1948,7 +1948,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `lines` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -2002,6 +2002,7 @@ pub fn main() needs { alloc, io.term } {
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 | `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
+| `http` | HTTP/1.1 as bytes, for servers and clients: a `reader` by `new_reader(side, limits)`, `give` and `next`, then its `head`, `part` and `stays`; a `writer` by `new_writer()`, `put_reply` or `put_request`, `put_body` and `put_end`, see Messages of HTTP below | Grows with the length. A head of 401 bytes took 0.6 µs, and 2 with Go's `ReadRequest`, which makes a map and a URL of it (a trial on a busy Mac) |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
 
@@ -2219,7 +2220,50 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 - **An end** is a line feed, with a carriage return in front of it or not, as for `lines(s)`. The last line needs none. `raw_with_end` tells which it was.
 - **What is no UTF-8** is neither mended nor passed on in silence: `text` fails with `not_text` and the number of the line, and the next line can still be read. `raw` lends the bytes as they came, and `utf8.repaired(lines.raw(r))` is what mends them.
 - An empty part says that nothing more comes, which is what `fs.read` and `net.read` give at the end.
-- **Head and body.** `rest` lends what was given and not read as lines yet, and `skip` passes over a part of it. `examples/server.wave` reads the body of a request like that.
+- **Head and body.** `rest` lends what was given and not read as lines yet, and `skip` passes over a part of it. `http` reads the body of a message like that.
+
+**Messages of HTTP.** `http` reads and writes the messages of HTTP/1.1 (RFC 9110 and 9112). It waits for nothing and knows no connection, so the same code serves on `net`, with TLS in between, and in a test. A server and a client that wait are to come on top of it.
+
+```lang
+import http
+import net
+
+// Answers each request on `c` with the length of its body.
+fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
+    var r = http.new_reader(requests, http.defaults())
+    var w = http.new_writer()
+    var size = 0
+    while true {
+        match try http.next(mut r) {
+            more => http.give(mut r, try await net.read(mut c, 16384)),
+            head => {
+                size = 0
+                if http.waits(r) { try await net.write(mut c, bytes(http.go_on)) }
+            },
+            body => { size += len(http.part(r)) },
+            end => {
+                let text = "{http.path(r.head)}: {size}\n"
+                try http.put_reply(mut w, http.asked_in(r, true), 200, [http.field(name: "Content-Type", value: "text/plain")], exactly(len(text)))
+                try http.put_body(mut w, bytes(text))
+                try http.put_end(mut w)
+                try await net.write(mut c, http.written(w))
+                http.sent(mut w)
+            },
+            over => { return },
+        }
+    }
+}
+```
+
+- **`next`** finds `more`, `head`, `body`, `end` or `over`, the same wherever the bytes were cut. `part` lends a piece of the body without a copy, until the reader is asked or given more. After `end` the next message begins, and `over` says that none comes: the other side has ended, or `stays` was false, so that the connection is to be closed. `waits` tells whether the client waits for `go_on` before it sends the body. `is_idle` tells whether anything of another message is there.
+- **`head`** has the `status` of a reply, `method`, `target`, `path`, `query` and `host` of a request, and the fields: `value_of(h, name)` for the first with that name, in letters of any size, and `count`, `name_at` and `value_at` for all. Nothing is decoded: `%2F` in a path is not `/`. `take_head` gives the head away to whoever keeps it.
+- **Limits.** `defaults()` has 8,000 bytes for a line, 32,000 and 100 fields for a head, and 1 MB for a body; each may be set. A reader handed 512 MB, in eleven kinds of messages that never end, took no more memory than with 1 MB, which was 2 MB for the whole program.
+- **What can be read in two ways is refused.** If two programs behind each other disagree where a request ends, a stranger can hide a second one in the first. So these are errors: two lengths, also if they agree, a length and a coding together, any coding but `chunked` alone, a line that ends without a carriage return, a carriage return alone, a blank in front of a colon or of a name, control signs, a length that is not only digits, and no `Host`, two, or another one than in the target. The reader then fails in the same way again and again, nothing behind is read, and the connection has to end. `status_of` says what the client is told: 400, 413, 414, 431, 501 or 505.
+- **Go takes some of these**: a line feed alone, two lengths that agree, a length beside a coding, a line that goes on from the one before, blanks behind the size of a chunk, and text that is no UTF-8. `tests/http/core.py` has the list with the reasons, and asks Go the same: whatever is accepted here, Go accepts with the same head and body.
+- **Chunks.** What stands behind the size of one is passed over, up to the limit of a line in all. Fields behind the last chunk are checked and dropped, and never join those of the head.
+- **For a client** `asks(mut r, method)` comes before each request is sent, since the reply to `HEAD` tells a length and has no body, and since what came before the question is no answer to it. Replies such as `100 Continue` are passed over, five at most, and bytes that nobody asked for are `unasked`. If the connection ends before anything of the reply came, that is `over`, and after that it is `cut_short`. A body without length or chunks goes on until the end, and nothing says whether it is whole. No redirect is followed.
+- **Writing.** The size of a body is `nothing`, `exactly(n)` or `chunks`. `written` lends what is ready to be sent, and `sent` empties it. `words_of` gives the words beside a status. More or fewer bytes than told are `wrong_length`. `Content-Length`, `Transfer-Encoding`, `Connection` and the `Host` of a request come from the writer alone, and giving one of them is `reserved_field`. A name or a value that would end the line is `bad_field`, so nothing that a stranger chose can begin a field of its own. After either nothing of the head is left in `written`. `asked_in(r, stays)` tells the writer what matters of the request: a reply to `HEAD` leaves the body out, and a client of version 1.0 gets no chunks but everything until the end. `for_refused()` is for a request that was refused. No date is written unless it is given as a field, see `http_date`.
+- **Not here:** `CONNECT`, `Upgrade` and other codings, which are `not_built`. HTTP/2 is another protocol, see Roadmap.
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -2240,6 +2284,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `hash/crc32`, `hash/adler32`, `crypto/md5`, `crypto/sha1`, `crypto/sha256`, `crypto/sha512`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
 | `encoding/csv` | `csv` | Lines that begin with a sign for a remark, and quotes that are taken as they come |
+| `net/http` | `http` | What waits: a server and a client on a connection. Cookies, forms, `multipart`, files and routes by a pattern come after it |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
