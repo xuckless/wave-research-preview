@@ -286,6 +286,11 @@ impl Section {
             d.hint("list its `sources`, or write `system = true` if the operating system has the library");
             diags.push(d);
         }
+        if let Some(name) = native::hides(folder) {
+            let mut d = Diag::new("E0810", self.at, format!("`{name}` has the name of a header of the system, which would read it in place of its own"));
+            d.hint("give it another name, or put it in a folder");
+            diags.push(d);
+        }
         let mut headers = Vec::new();
         for (name, at) in list("headers") {
             match header(folder, name, system) {

@@ -109,12 +109,12 @@ const MADE_OF: &[(&str, &str, &str, &str)] = &[
     ("a source", "c/part.c", "#include \"part.h\"\nint part(void) { return PART + 1; }\n", "2 1 0 0 1 0 0\n"),
     ("a header", "c/part.h", "#include \"inner.h\"\n#define PART (INNER * 10)\n", "11 1 0 0 1 0 0\n"),
     ("a header of a header", "c/inner.h", "#define INNER 2\n", "21 1 0 0 1 0 0\n"),
-    ("a header that hides one of the system", "system.h", "#define SYSTEM 5\n", "21 5 0 0 1 0 0\n"),
-    ("a header that is asked for", "maybe.h", "", "21 5 1 0 1 0 0\n"),
-    ("what assembly reads", "data.bin", "\x07", "21 5 1 7 1 0 0\n"),
-    ("a header in angles that the system does not have", "c/own.h", "#define OWN 9\n", "21 5 1 7 91 0 0\n"),
-    ("a header of assembly", "c/asm.h", "#define KEPT 4\n", "21 5 1 7 91 4 0\n"),
-    ("what a file of assembly reads", "read.bin", "\x06", "21 5 1 7 91 4 6\n"),
+    ("a header of the package that the system has too, in quotes and in angles", "system.h", "#define SYSTEM 5\n", "21 5 0 0 5 0 0\n"),
+    ("a header that is asked for", "maybe.h", "", "21 5 1 0 5 0 0\n"),
+    ("what assembly reads", "data.bin", "\x07", "21 5 1 7 5 0 0\n"),
+    ("a header in angles", "c/own.h", "#define OWN 9\n", "21 5 1 7 95 0 0\n"),
+    ("a header of assembly", "c/asm.h", "#define KEPT 4\n", "21 5 1 7 95 4 0\n"),
+    ("what a file of assembly reads", "read.bin", "\x06", "21 5 1 7 95 4 6\n"),
 ];
 const DECLARED: &str = "int part(void);\nint of_system(void);\nint maybe(void);\nint of_data(void);\nint angled(void);\nint kept(void);\nint reads(void);\n";
 const TOML: &str = "[c]\nlibrary = \"part\"\nheaders = [\"c/part.h\"]\nsources = [\"c/part.c\", \"c/system.c\", \"c/maybe.c\", \"c/data.c\", \"c/angled.c\", \"c/kept.S\", \"c/reads.S\"]\n";

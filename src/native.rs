@@ -10,9 +10,41 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-/// Where C finds the headers of its folder: in quotes before those of the system, and in angles behind them, so that none takes
-/// the place of a `<string.h>`.
-pub const FINDS: &[&str] = &["-iquote", ".", "-idirafter", "."];
+/// Where C finds the headers of its folder: before those of the system, which may have others of the same library. None of them
+/// takes the place of a `<string.h>`, see `HIDES`.
+pub const FINDS: &[&str] = &["-I", "."];
+
+/// Headers of C, of POSIX and of the two systems that lie in no folder, without their ending, and the folders of all others. What
+/// has such a name would be read by the headers of the system too. macOS does not tell capitals apart.
+const HIDES: &[&str] = &[
+    "assert", "complex", "ctype", "errno", "fenv", "float", "inttypes", "iso646", "limits", "locale", "math", "setjmp", "signal", "stdalign", "stdarg",
+    "stdatomic", "stdbit", "stdbool", "stdckdint", "stddef", "stdint", "stdio", "stdlib", "stdnoreturn", "string", "tgmath", "threads", "time", "uchar",
+    "wchar", "wctype", "aio", "cpio", "dirent", "dlfcn", "fcntl", "fmtmsg", "fnmatch", "ftw", "glob", "grp", "iconv", "ifaddrs", "langinfo", "libgen",
+    "libintl", "monetary", "mqueue", "ndbm", "netdb", "nl_types", "poll", "pthread", "pwd", "regex", "sched", "search", "semaphore", "spawn", "strings",
+    "stropts", "syslog", "tar", "termios", "trace", "ulimit", "unistd", "utime", "utmpx", "wordexp", "alloca", "byteswap", "elf", "endian", "err",
+    "execinfo", "features", "getopt", "link", "malloc", "memory", "paths", "sysexits", "ucontext", "availability", "availabilityinternal",
+    "availabilitymacros", "availabilityversions", "targetconditionals", "xlocale", "cdefs", "_ctype", "_locale", "_stdio", "_time", "_wctype", "runetype",
+];
+const FOLDERS: &[&str] = &[
+    "arpa", "net", "netinet", "sys", "asm", "asm-generic", "bits", "gnu", "linux", "misc", "netpacket", "architecture", "arm", "arm64", "i386", "libkern",
+    "mach", "mach-o", "mach_debug", "machine", "malloc", "netinet6", "os", "pthread", "secure", "x86_64", "xlocale", "_types",
+];
+
+/// A header in `folder` that would take the place of one of the system.
+pub fn hides(folder: &Path) -> Option<String> {
+    let names = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>();
+    let header = |name: &String| name.to_lowercase().ends_with(".h");
+    let mut found = Vec::new();
+    for name in names(folder) {
+        let small = name.to_lowercase();
+        if small.strip_suffix(".h").is_some_and(|n| HIDES.contains(&n)) {
+            found.push(name);
+        } else if FOLDERS.contains(&small.as_str()) {
+            found.extend(names(&folder.join(&name)).into_iter().filter(header).map(|h| format!("{name}/{h}")));
+        }
+    }
+    found.into_iter().min()
+}
 
 /// How a source ends, and what Clang calls it as it is written and once the preprocessor is through with it.
 pub const KINDS: &[(&str, &str, &str)] = &[(".c", "c", "cpp-output"), (".S", "assembler-with-cpp", "assembler")];
@@ -97,7 +129,7 @@ const REFUSED: &str = "is refused by Clang, for what it says above";
 const SDK: &str = "/SDKSettings.json";
 
 /// The first file outside of `folder` in what Clang says that an object was made of. The headers of the system are not in there,
-/// and Clang counts among them what it finds in angles in the folder. So `entered` has all headers that it says it read, of which
+/// and Clang counts among them whatever a header with `#pragma clang system_header` includes. So `entered` has all headers that it says it read, of which
 /// those of the folder have no `/` in front, and what is no file has a `<`.
 pub fn outside<'a>(folder: &Path, made_of: &str, entered: impl Iterator<Item = &'a str>) -> Option<String> {
     let files = made_of.split_once(": ")?.1.replace("\\\n", " ").replace("\\ ", "\0");
