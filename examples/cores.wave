@@ -1,6 +1,7 @@
 // A server on several cores. One task accepts, and each core serves the connections that it takes. A request is a line, and
 // the answer is a hash of it that takes some work.
 import channel
+import flags
 import net
 import term
 
@@ -55,15 +56,25 @@ fn serve(l: mut net.listener, cores: i64) fails net_err | channel.closed needs {
     }
 }
 
-pub fn main(args: vec[string]) needs { suspend, io, par, alloc } {
-    let cores = if len(args) > 1 { unwrap_or(parse_i64(args[1]), 1) } else { 4 }
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "cores", version: "", about: "Hashes what visitors send, on several cores.", more: "", rows: [
+        number("CORES", "how many", 1, 256, 4),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io, par, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     var l = await net.listen("127.0.0.1:0") catch e {
-        term.print("cannot listen: {e}")
-        return
+        term.print_error("cannot listen: {e}")
+        return 1
     }
     defer await net.close(move l)
     term.print("port {net.port(l)}")
-    await serve(mut l, cores) catch e { term.print("the server failed: {e}") }
+    await serve(mut l, flags.number(asked, "CORES")) catch e {
+        term.print_error("the server failed: {e}")
+        return 1
+    }
+    0
 }
 
 // Asks for the hash of a line and gives the answer.

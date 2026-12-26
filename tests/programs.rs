@@ -1034,19 +1034,20 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/ledger/ledger", &[HELLO], "", 1),
     ("examples/account", &[], "Sam has 300 cents left\n", 0),
     ("examples/calc", &["2 + 3 * (4 - 1)"], "11\n", 0),
-    ("examples/calc", &["-(8 / 2) - -1"], "-3\n", 0),
-    ("examples/calc", &["1 / (2 - 2)"], "error: div_by_zero\n", 0),
-    ("examples/calc", &["2 $ 3"], "error: bad_char(36, 2)\n", 0),
-    ("examples/calc", &["(1"], "error: unexpected_end\n", 0),
+    ("examples/calc", &["--", "-(8 / 2) - -1"], "-3\n", 0),
+    ("examples/calc", &["1 / (2 - 2)"], "", 1),
+    ("examples/calc", &["2 $ 3"], "", 1),
+    ("examples/calc", &["(1"], "", 1),
     ("examples/calc", &["9223372036854775807 + 1"], "", 101),
-    ("examples/calc", &[], "usage: calc <expr>\n", 0),
+    ("examples/calc", &[], "", 2),
     ("examples/words", &[HELLO], "the: 2\ncat: 1\nand: 1\ndog: 1\n", 0),
-    ("examples/words", &["/does/not/exist"], "cannot read /does/not/exist: not_found\n", 0),
+    ("examples/words", &["/does/not/exist"], "", 1),
     ("examples/usage", &[SIZES, "size", "40"], "/ 219\n  src 210\n    check.rs 120\n    flow.rs 60\n", 0),
     ("examples/usage", &[SIZES, "depth", "1"], "/ 219\n  src 210\n  README.md 9\n", 0),
-    ("examples/usage", &[HELLO, "depth", "1"], "bad_line(1)\n", 0),
-    ("examples/merge", &["/does/not/exist", HELLO], "nothing written: bad_number(1)\n", 0),
-    ("examples/merge", &["/does/not/exist", "/nor/this"], "nothing written: not_found\n", 0),
+    ("examples/usage", &[HELLO, "depth", "1"], "", 1),
+    ("examples/usage", &[SIZES, "breadth", "1"], "", 2),
+    ("examples/merge", &["/does/not/exist", HELLO], "", 1),
+    ("examples/merge", &["/does/not/exist", "/nor/this"], "", 1),
     ("tests/run/isolates", &[], "trapped\nat 1, 1000\nat 2, 500\n5 8\n[3, 3, 3, 0, 0, 3, 3, 3]\n", 0),
     ("tests/run/routes", &[], "ok(/all: /all /none)\nerr(refused)\nno route\nok(home)\n", 0),
     ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
@@ -1107,13 +1108,14 @@ string_with_escaped_NULL: ok(["A\u0000B"])
 
 /// Programs that call C, which only a compiled one can.
 const BUILT: &[(&str, &[&str], &str, i32)] = &[
-    ("examples/qsort", &["12.5", "3.25", "never", "12.05"], "`never` is no time\n3.25 s: runner 2\n12.05 s: runner 4\n12.5 s: runner 1\n", 0),
+    ("examples/qsort", &["12.5", "3.25", "12.05"], "3.25 s: runner 2\n12.05 s: runner 3\n12.5 s: runner 1\n", 0),
     ("tests/run/calls_c", &[], "5 65 true false 1024.0 [1, 7, 7, 4]\n", 3),
     ("tests/run/c_pointers", &[], "0 5 2 2\n17\nnot there\n3 8\n0\n", 0),
     ("examples/date", &["1700000000", "%Y-%m-%d %H:%M:%S"], "2023-11-14 22:13:20\n", 0),
     ("examples/date", &["-1", "%A"], "Wednesday\n", 0),
-    ("examples/date", &["9223372036854775807", "%A"], "no such time\n", 0),
-    ("examples/date", &["today"], "usage: date <seconds since 1970> <format>\n", 0),
+    ("examples/date", &["9223372036854775807", "%A"], "", 1),
+    ("examples/date", &["today", "%A"], "", 2),
+    ("examples/qsort", &["12.5", "never"], "", 2),
 ];
 
 /// The argument of `tests/run/c_traps.wave`, and what it stops with.
@@ -1282,7 +1284,7 @@ const STEPS: &[Step] = &[
     ("a short body, which another piece has as well", |program, _| edited(program, "c >= '0' and", "c > '/' and"), 2),
     ("and back", |program, _| edited(program, "c > '/' and", "c >= '0' and"), 0),
     // The calls behind it stay as they are. Its place is in the first piece.
-    ("a call of C in a body, before another", |program, _| edited(program, "    let first = if", "    _ = toupper(98)\n    let first = if"), 2),
+    ("a call of C in a body, before another", |program, _| edited(program, "    let file = flags", "    _ = toupper(98)\n    let file = flags"), 2),
     // Each of these is found out by its checksum, and made again in its place.
     ("damage", |_, cache| results(cache).iter().for_each(|r| std::fs::write(r.join("object"), "no object").unwrap()), 0),
     ("half a result", |_, cache| results(cache).iter().for_each(|r| std::fs::remove_file(r.join("sum")).unwrap()), 0),

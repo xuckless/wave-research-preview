@@ -1,8 +1,7 @@
 // A server for HTTP/1.1. It answers GET, HEAD and small POST requests, one after the other on each connection. What the module
 // `http` refuses gets an answer, and is the last on its connection. When it is asked to end, it finishes what it has begun.
-//
-// Usage: server [ADDRESS [GREETING [CORES]]]
 import clock
+import flags
 import http
 import isolate
 import net
@@ -62,20 +61,30 @@ fn answer(m: http.message, s: settings) -> http.reply needs { suspend, par, io.c
     }
 }
 
-pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "server", version: "", about: "Answers over HTTP.", more: "", rows: [
+        maybe("ADDRESS", "where to listen, such as 127.0.0.1:8080; without one, any port that is free on this computer"),
+        maybe("GREETING", "what to say at /, or else Hello, World!"),
+        number("-c --cores N", "how many cores answer", 1, 256, 1),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    let said = settings(greeting: unwrap_or(flags.maybe(asked, "GREETING"), "Hello, World!"))
     // Port 0 asks for any that is free.
-    let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
-    let said = settings(greeting: if len(args) > 2 { copy args[2] } else { "Hello, World!" })
-    let l = await net.listen(addr) catch e {
-        term.print("cannot listen: {e}")
-        return
+    let l = await net.listen(unwrap_or(flags.maybe(asked, "ADDRESS"), "127.0.0.1:0")) catch e {
+        term.print_error("cannot listen: {e}")
+        return 1
     }
     term.print("port {net.port(l)}")
     var most = limits()
-    if len(args) > 3 { most.cores = max(unwrap_or(parse_i64(args[3]), 1), 1) }
+    most.cores = flags.number(asked, "cores")
     await http.serve(move l, most, said, answer) catch e {
-        term.print("server failed: {e}")
+        term.print_error("server failed: {e}")
+        return 1
     }
+    0
 }
 
 // ---- Tests, on the network in memory

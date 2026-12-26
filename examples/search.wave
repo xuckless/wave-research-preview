@@ -1,4 +1,5 @@
 // Finds the lines that contain a text, in every file below some folders and on every core.
+import flags
 import fs
 import term
 
@@ -262,80 +263,51 @@ fn search_all(w: wish, paths: slice[string], say: mut fn(slice[u8]) -> bool, com
 
 // ---- What is asked for
 
-const help: string = r#"usage: search [-i] [-l | -c] [-N] [-.] [--] TEXT [PATH...]
-
-Prints each line that contains TEXT as `path:line:text`, for all files under each PATH, or under this folder.
-
-  -i  the 26 letters of ASCII match in either case
-  -l  print only the names of the files that have such a line
-  -c  print how many such lines each file has, if it has any
-  -N  leave out the numbers of the lines
-  -.  look into files and folders whose names begin with a dot, too
-  --  what follows is no option
-
-TEXT is plain text, and no pattern. A file with a zero byte in its first 64 KB is taken for a binary one and left out.
-Links inside a folder are not followed. No `.gitignore` is read, so what it names is searched as well.
-It ends with 0 if anything was found, with 1 if not, and with 2 if it was asked wrongly or a file could not be read."#
-
-type mistake = enum { mistake(string), asks_help } derives eq, show
-
-fn is_option(arg: str) -> bool needs {} { len(arg) > 1 and arg[0] == '-' }
-
-fn understand(args: slice[string], paths: mut vec[string]) -> wish fails mistake needs { alloc } {
-    var w = wish(what: [], any_case: false, shown: lines, numbered: true, hidden: false)
-    var options = true
-    var has_text = false
-    for arg in args {
-        if options and arg == "--" {
-            options = false
-        } else if options and arg == "--help" {
-            fail asks_help
-        } else if options and is_option(arg) {
-            for c in bytes(arg)[1..len(arg)] {
-                match c {
-                    'i' => { w.any_case = true },
-                    'l' => { w.shown = names },
-                    'c' => { w.shown = counts },
-                    'N' => { w.numbered = false },
-                    '.' => { w.hidden = true },
-                    'h' => fail asks_help,
-                    _ => fail mistake("there is no option `{arg}`"),
-                }
-            }
-        } else if not has_text {
-            has_text = true
-            append(mut w.what, bytes(arg))
-        } else if arg == "" {
-            fail mistake("a path is empty")
-        } else {
-            push(mut paths, copy arg)
-        }
-    }
-    if not has_text { fail mistake("there is no text to look for") }
-    if is_some(find_bytes(w.what, [newline])) { fail mistake("no line contains a line break") }
-    if w.any_case { w.what = lower(w.what) }
-    if len(paths) == 0 { push(mut paths, "") }
-    w
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "search", version: "", about: "Prints each line that contains TEXT as `path:line:text`.", more: more, rows: [
+        yes("-i --ignore-case", "the 26 letters of ASCII match in either case"),
+        yes("-l --names", "print only the names of the files that have such a line"),
+        yes("-c --counts", "print how many such lines each file has, if it has any"),
+        yes("-N --no-numbers", "leave out the numbers of the lines"),
+        yes("-. --hidden", "look into files and folders whose names begin with a dot, too"),
+        needed("TEXT", "what to look for, which is plain text and no pattern"),
+        some_of("PATH", "a file, or a folder with all that is in it; without one, this folder"),
+    ])
 }
 
-fn run(args: slice[string], say: mut fn(slice[u8]) -> bool, complain: mut fn(str)) -> u8 needs { suspend, io.fs.read, par, alloc, say, complain } {
-    var paths = vec.new[string]()
-    let w = understand(args, mut paths) catch why {
-        match why {
-            asks_help => {
-                _ = say(bytes("{help}\n"))
-                return 0
-            },
-            mistake(what) => complain("{what}; `search --help` says how to ask"),
-        }
-        return 2
+const more: string = r#"A file with a zero byte in its first 64 KB is taken for a binary one and left out. Links inside a folder are not
+followed. No `.gitignore` is read, so what it names is searched as well.
+
+It ends with 0 if anything was found, with 1 if not, and with 2 if it was asked wrongly or a file could not be read."#
+
+fn understand(args: slice[string], paths: mut vec[string]) -> wish fails flags.stop needs { alloc } {
+    let asked = try flags.read(program(), args)
+    let any_case = flags.has(asked, "ignore-case")
+    let what = bytes(flags.text(asked, "TEXT"))
+    if is_some(find_bytes(what, [newline])) { fail flags.wrong(program(), "no line contains a line break") }
+    for path in flags.texts(asked, "PATH") {
+        if path == "" { fail flags.wrong(program(), "a path is empty") }
+        push(mut paths, copy path)
     }
+    if len(paths) == 0 { push(mut paths, "") }
+    wish(
+        what: if any_case { lower(what) } else { copy what },
+        any_case: any_case,
+        shown: if flags.has(asked, "counts") { counts } else if flags.has(asked, "names") { names } else { lines },
+        numbered: not flags.has(asked, "no-numbers"),
+        hidden: flags.has(asked, "hidden"),
+    )
+}
+
+fn run(w: wish, paths: slice[string], say: mut fn(slice[u8]) -> bool, complain: mut fn(str)) -> u8 needs { suspend, io.fs.read, par, alloc, say, complain } {
     let sum = await search_all(w, paths, mut say, mut complain)
     if sum.missed > 0 { 2 } else if sum.hits > 0 { 0 } else { 1 }
 }
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, par, alloc } {
-    await run(args[1..len(args)], fn(b: slice[u8]) { term.write(b) }, fn(s: str) { term.print_error("search: {s}") })
+    var paths = vec.new[string]()
+    let w = understand(args, mut paths) catch why { return flags.tell(why) }
+    await run(w, paths, fn(b: slice[u8]) { term.write(b) }, fn(s: str) { term.print_error("search: {s}") })
 }
 
 // ---- Tests
@@ -355,7 +327,11 @@ fn folders(paths: slice[string]) needs { suspend, io.fs.write } {
 fn asked(line: str) -> string needs { suspend, io.fs.read, par, alloc } {
     var out = vec.new[u8]()
     var wrong = ""
-    let code = await run(collect(split(line, " ")), fn[mut out](b: slice[u8]) {
+    var paths = vec.new[string]()
+    let w = understand(collect(split("search {line}", " ")), mut paths) catch why {
+        return match why { shown(text) => "{text}\n0", mistake(what) => "!{what}\n2" }
+    }
+    let code = await run(w, paths, fn[mut out](b: slice[u8]) {
         append(mut out, b)
         true
     }, fn[mut wrong](s: str) { append(mut wrong, "!{s}\n") })
@@ -411,7 +387,7 @@ test "mistakes" {
         let said = await asked(line)
         assert starts_with(said, "!") and ends_with(said, "\n2")
     }
-    assert starts_with(await asked("--help"), "usage:") and starts_with(await asked("two a -lh"), "usage:")
+    assert contains(await asked("--help"), "usage: search [options] TEXT [PATH...]") and await asked("two a -lh") == await asked("--help")
 }
 
 test "a long file is searched in parts" {

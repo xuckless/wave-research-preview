@@ -1,6 +1,5 @@
 // Prints what is at an address, such as `client http://localhost:8000/notes.txt`. Where a server sends it on, it asks there.
-//
-// Usage: client ADDRESS
+import flags
 import http
 import net
 import term
@@ -27,14 +26,23 @@ fn page(address: str) -> vec[u8] fails net_err | http_err | url_err | timed_out 
     fail too_many_hops
 }
 
-pub fn main(args: vec[string]) needs { suspend, io.net.connect, io.clock, io.term, alloc } {
-    if len(args) != 2 {
-        term.print("usage: client ADDRESS")
-        return
-    }
-    match catch await page(args[1]) {
-        ok(body) => term.print(utf8.repaired(body)),
-        err(e) => term.print("no page: {e}"),
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "client", version: "", about: "Prints what is at an address.", more: "", rows: [
+        needed("ADDRESS", "such as http://localhost:8000/notes.txt"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.net.connect, io.clock, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    match catch await page(flags.text(asked, "ADDRESS")) {
+        ok(body) => {
+            term.print(utf8.repaired(body))
+            0
+        },
+        err(e) => {
+            term.print_error("no page: {e}")
+            1
+        },
     }
 }
 

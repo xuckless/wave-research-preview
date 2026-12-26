@@ -1,5 +1,6 @@
 // Counts the words that arrive on the input in an SQLite database, and prints the most frequent ones.
 //     wave build examples/sqlite/sqlite.wave && ./sqlite FILE.db < TEXT
+import flags
 import term
 
 // ---- the part of sqlite3.h that is used here; `wave build` compares it with the header
@@ -114,12 +115,15 @@ fn work(path: string) fails db_err needs { ffi, alloc, io.term } {
     try show_most(db)
 }
 
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "sqlite", version: "", about: "Counts the words of a text in a database.", more: "", rows: [
+        needed("FILE", "the database, which is made if it is not there; the text comes from standard input"),
+    ])
+}
+
 pub fn main(args: vec[string]) -> u8 needs { ffi, alloc, io.term } {
-    if len(args) != 2 {
-        term.print_error("usage: sqlite FILE.db < TEXT")
-        return 2
-    }
-    work(args[1]) catch e {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    work(copy flags.text(asked, "FILE")) catch e {
         term.print_error("{e}")
         return 1
     }

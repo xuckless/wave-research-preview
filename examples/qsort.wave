@@ -1,7 +1,9 @@
 // Sorts the laps of a race with the `qsort` of C, which calls the program back to compare two of them, during that one call.
 //     wave build examples/qsort.wave && ./qsort 12.5 3.25 12.05
 // `sort` of the library needs no C.
+import flags
 import term
+import text
 
 // No header has it. It is the program's own, which is fine since `qsort` takes a `void *` and gives `sooner` two of them.
 type lap = extern struct { seconds: f64, runner: i32 }
@@ -22,15 +24,23 @@ test "the faster one is first, and then the one that started first" {
     assert sooner(one, lap(seconds: 1.5, runner: 2)) == 1 and sooner(one, one) == 0
 }
 
-pub fn main(args: vec[string]) needs { ffi, io.term, alloc } {
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "qsort", version: "", about: "Sorts the times of runners, the fastest first.", more: "", rows: [
+        at_least_one("SECONDS", "of the first runner, of the second, and so on"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { ffi, io.term, alloc } {
     var laps: vec[lap] = []
-    for i in 1..len(args) {
-        match parse_f64(args[i]) {
-            some(seconds) => push(mut laps, lap(seconds: seconds, runner: i32(i))),
-            none => term.print("`{args[i]}` is no time"),
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    for s in flags.texts(asked, "SECONDS") {
+        match parse_f64(s) {
+            some(seconds) => push(mut laps, lap(seconds: seconds, runner: i32(len(laps) + 1))),
+            none => { return flags.tell(flags.wrong(program(), "{text.quoted(s)} is no time")) },
         }
     }
     let count = c_size(len(laps))
     qsort(mut laps, count, 16, sooner)
     for l in laps { term.print("{l.seconds} s: runner {l.runner}") }
+    0
 }

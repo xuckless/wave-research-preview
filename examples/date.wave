@@ -1,5 +1,6 @@
 // Writes a time, given as seconds since 1970, the way a format of `strftime` says. C does the work, so only the compiled
 // program runs.
+import flags
 import term
 
 // The names of C, which a build compares with its headers.
@@ -28,13 +29,23 @@ fn written(seconds: i64, format: string) -> option[string] needs { ffi, alloc } 
     string.from_bytes(text[0..i64(n)])
 }
 
-pub fn main(args: vec[string]) needs { ffi, alloc, io.term } {
-    let seconds = if len(args) == 3 { parse_i64(args[1]) } else { none }
-    match seconds {
-        some(s) => match written(s, args[2]) {
-            some(text) => term.print(text),
-            none => term.print("no such time"),
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "date", version: "", about: "Writes a time in UTC.", more: "", rows: [
+        needed_number("SECONDS", "since 1970", -9223372036854775808, 9223372036854775807),
+        needed("FORMAT", "as for strftime of C, such as %Y-%m-%d"),
+    ])
+}
+
+pub fn main(args: vec[string]) -> u8 needs { ffi, alloc, io.term } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
+    match written(flags.number(asked, "SECONDS"), copy flags.text(asked, "FORMAT")) {
+        some(text) => {
+            term.print(text)
+            0
         },
-        none => term.print("usage: date <seconds since 1970> <format>"),
+        none => {
+            term.print_error("no such time")
+            1
+        },
     }
 }
