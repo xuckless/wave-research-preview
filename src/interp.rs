@@ -14,7 +14,8 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
+use std::time::Instant;
 
 pub mod inputs;
 mod library;
@@ -388,9 +389,11 @@ impl<'a> Interp<'a> {
         if self.steps_left.get() == 0 { self.exhausted(Cause::Machine, at, "still running after all the steps it was given".into()) } else { Ok(()) }
     }
 
-    /// The time as isolates see it. In a check it only goes on in sleep, so there each step takes a little.
+    /// The time as isolates see it, which is real wherever the program really runs. In a check it only goes on in sleep, so
+    /// there each step takes a little.
     fn moment(&self) -> i128 {
-        self.now() - if matches!(self.files, Files::Real) { 0 } else { i128::from(self.steps_left.get()) * STEP }
+        static FROM: LazyLock<Instant> = LazyLock::new(Instant::now);
+        if matches!(self.files, Files::Real) { FROM.elapsed().as_nanos() as i128 } else { self.now() - i128::from(self.steps_left.get()) * STEP }
     }
 
     /// Asks for `bytes` more, before something takes them at once.
