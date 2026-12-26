@@ -161,6 +161,8 @@ const FIRST_ONLY: &[&str] = &[
     "traps",
     // Inputs are made up from the full names of the types.
     "allowed_input_breaks",
+    // Its `option` and that of the library have one name only here. It is refused in both, and what follows from it differs.
+    "type_named_like_a_generic",
     // They compare the text of a type, which has the module in front.
     "generics", "library", "own_names", "shapes", "show_own", "text_in_place",
     // Only the first file gives C anything, so only there names can clash, or an export reach what is not built yet.
