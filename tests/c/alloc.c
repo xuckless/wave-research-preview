@@ -231,7 +231,11 @@ static void too_much(void) { wave_alloc(INT64_MAX, 16); }
 static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1)); }
 
 #ifdef WAVE_ISOLATES
+/// How often the helper was woken.
+static _Atomic int woken;
+#define pthread_cond_signal(C) (woken++, pthread_cond_signal(C))
 #include "isolate.h"
+#undef pthread_cond_signal
 /// Works with blocks of all sizes until its isolate is full, or stops by itself with half of them in use. The isolates inside
 /// of it do the same.
 static void work(uint32_t *seed, int rounds, int deep) {
@@ -322,6 +326,16 @@ static void *waits(void *unused) {
   wave_isolate_over(&own);
   return unused;
 }
+static void *short_ones(void *count) {
+  for (uintptr_t i = 0; i < (uintptr_t)count; i++) {
+    wave_work own;
+    wave_isolate_in(&own, 1, MS / 5);
+    wave_isolate_out(&own);
+    wave_isolate_over(&own);
+    for (int64_t until = wave_moment() + 10000; wave_moment() < until;);
+  }
+  return NULL;
+}
 /// Meanwhile the others are seldom asked to look, and still end when they are late.
 static void rests(void) {
   pthread_t one = start(waits, NULL);
@@ -333,6 +347,23 @@ static void rests(void) {
   CHECK(asked < 100);
   for_ever(MS, 2 * MS);
   pthread_join(one, NULL);
+}
+/// Short ones that come one after another seldom have to wake the helper, also while one is open that has long.
+static void naps(void) {
+  enum { SHORT_ONES = 5000 };
+  wave_work own;
+  for (int open = 0; open < 2; open++) {
+    if (open) wave_isolate_in(&own, 1, 5000 * MS);
+    woken = 0;
+    pthread_join(start(short_ones, (void *)(uintptr_t)SHORT_ONES), NULL);
+    CHECK(woken < SHORT_ONES / 10);
+  }
+  wave_isolate_out(&own);
+  wave_isolate_over(&own);
+  // A long one may come right behind a short one, before the helper is awake.
+  wave_watch_call(MS / 5);
+  wave_watch_call(5000 * MS);
+  CHECK(wave_watch.nap == MS / 5);
 }
 static void deadlines(void) {
   // Whoever is never told would wait for ever.
@@ -347,6 +378,7 @@ static void deadlines(void) {
   while (atomic_load(&wave_watch.next) != INT64_MAX) nanosleep(&(struct timespec){0, MS}, NULL);
   for_ever(5000 * MS, MS);
   rests();
+  naps();
   // A child has no helper, and gets one.
   pid_t child = fork();
   if (!child) alarm(5), for_ever(MS, 2 * MS), _exit(0);

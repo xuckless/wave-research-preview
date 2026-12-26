@@ -23,6 +23,10 @@ static struct {
   pthread_cond_t sooner;
   wave_watched *all;
   _Atomic int64_t next; // when it wakes by itself
+  // Where isolates come one after another there is often none just now, or only one that has long. Whoever comes next would
+  // have to wake it, which costs more than to look again after as long as the last short one had who did, for NAPS times.
+  int64_t nap;
+  int naps;
   bool runs;
 } wave_watch = {.lock = PTHREAD_MUTEX_INITIALIZER, .next = INT64_MAX};
 static pthread_key_t wave_watch_key;
@@ -70,10 +74,7 @@ static bool wave_watch_called(int64_t within) {
 }
 static void *wave_watch_run(void *unused) {
   // Up to where the deadlines have been tried, when the try or the rest behind it ends, and how long the last rest was.
-  int64_t tried = 0, until = 0, rest = 0, nap = 0;
-  // Where isolates come one after another there is often none just now. Whoever comes next would have to wake it, which costs
-  // more than to look again after as long as it has slept last.
-  int naps = 0;
+  int64_t tried = 0, until = 0, rest = 0;
   bool tries = false;
   pthread_mutex_lock(&wave_watch.lock);
   while (true) {
@@ -81,8 +82,8 @@ static void *wave_watch_run(void *unused) {
     bool late = next <= now;
     if (!late) {
       tried = 0, tries = false;
-      if (next != INT64_MAX) nap = next - now, naps = 0;
-      else if (nap && nap <= SHORT_NAP && naps++ < NAPS) next = now + nap;
+      if (next - now <= SHORT_NAP) wave_watch.naps = 0;
+      else if (wave_watch.nap && wave_watch.naps < NAPS) wave_watch.naps++, next = now + wave_watch.nap;
     } else {
       if (wave_watch_first(tried) <= now) tries = true, until = now + TRY, rest = TRY, tried = now;
       else if (now >= until) tries = !tries, until = now + (tries ? TRY : (rest = rest < REST / 2 ? 2 * rest : REST));
@@ -102,8 +103,10 @@ static void *wave_watch_run(void *unused) {
     return unused;
   }
 }
-__attribute__((cold, noinline)) static void wave_watch_call(void) {
+/// For a deadline so far from now.
+__attribute__((cold, noinline)) static void wave_watch_call(int64_t within) {
   pthread_mutex_lock(&wave_watch.lock);
+  if (within > 0 && within <= SHORT_NAP) wave_watch.nap = within, wave_watch.naps = 0;
   bool failed = false;
   if (wave_watch.runs) {
     pthread_cond_signal(&wave_watch.sooner);
@@ -220,7 +223,7 @@ static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
   w->due = atomic_load_explicit(&wave_mine_watched->due, memory_order_relaxed);
   if (own->due < w->due) {
     atomic_store(&wave_mine_watched->due, own->due);
-    if (UNLIKELY(own->due < atomic_load(&wave_watch.next))) wave_watch_call();
+    if (UNLIKELY(own->due < atomic_load(&wave_watch.next))) wave_watch_call(within);
   }
   // Memory comes in slabs, so that is how it is counted.
   own->outer = wave_in, own->most = ((size_t)most + 0xFFFF) & ~(size_t)0xFFFF, own->used = 0;

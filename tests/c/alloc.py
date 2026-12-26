@@ -48,6 +48,8 @@ IN_THE_ALLOCATOR = [
     ("the time of an inner isolate hides that of the outer one", "  if (own->due < w->due) {", "  if (true) {", "isolates"),
     ("a deadline outlives its isolate", "  atomic_store_explicit(&wave_mine_watched->due, w->due, memory_order_relaxed);\n", "", "isolates"),
     ("nobody wakes the helper", "    pthread_cond_signal(&wave_watch.sooner);\n", "", "isolates"),
+    ("whoever has long says how long a nap is", "if (within > 0 && within <= SHORT_NAP) wave_watch.nap = within, wave_watch.naps = 0;", "wave_watch.nap = within > 0 && within <= SHORT_NAP ? within : 0, wave_watch.naps = 0;", "isolates"),
+    ("a long limit ends the short naps", "else if (wave_watch.nap &&", "else if (next == INT64_MAX && wave_watch.nap &&", "isolates"),
     ("it asks all threads for as long as one is late", "tries = !tries, until", "until", "isolates"),
     ("a child thinks that it has a helper", "  wave_watch.runs = false;\n  atomic_store(&wave_watch.next", "  atomic_store(&wave_watch.next", "isolates"),
     ("an isolate that is cut off forgets those inside", "for (; wave_opened != wave_in; wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);", "wave_opened = wave_in;", "isolates"),

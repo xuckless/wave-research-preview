@@ -40,7 +40,7 @@ static bool wave_try_here(wave_away *w) {
   if (UNLIKELY(!wave_mine_watched)) wave_watched_begins();
   int64_t until = wave_moment() + FIRST_TRY;
   atomic_store(&wave_mine_watched->off, until);
-  if (UNLIKELY(until < atomic_load(&wave_watch.next))) wave_watch_call();
+  if (UNLIKELY(until < atomic_load(&wave_watch.next))) wave_watch_call(FIRST_TRY);
   wave_tries_first = true;
   w->run(w);
   wave_tries_first = false;
@@ -90,7 +90,7 @@ static void wave_away_leaves(wave_wait *w) {
   bool runs = a->there;
   if (runs) atomic_store(&a->there->off, wave_moment());
   pthread_mutex_unlock(&wave_helpers_lock);
-  if (runs) wave_watch_call();
+  if (runs) wave_watch_call(0);
 }
 
 static step wave_go_away(task *t, wave_away *w, void (*run)(wave_away *), int64_t most, int64_t within, wave_deep depth, wave_at at) {
