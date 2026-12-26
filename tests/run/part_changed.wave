@@ -1,0 +1,28 @@
+// The length of a part is written there, and the part changes within one statement. Each element is read where it stands.
+import term
+
+fn set(b: mut slice[i64], x: i64) -> i64 needs {}
+    requires len(b) > 0
+{
+    b[0] = x
+    x
+}
+
+fn two(a: i64, b: i64) -> i64 needs {}
+    requires a >= 0 and a < 100 and b >= 0 and b < 100
+{
+    10 * a + b
+}
+
+fn main() needs { io.term, alloc } {
+    var v = [0, 1, 2, 3, 4, 5]
+    let at = 1
+    with mut b = v[at..at + 4] {
+        term.print("{two(b[0], set(mut b, 7))} {two(b[0], b[1])} {b[0]}")
+        let first = b[0]
+        let old = two(b[0], first)
+        b[1] = b[0] + 2
+        term.print("{old} {first} {b[1]}")
+    }
+    term.print("{v}")
+}
