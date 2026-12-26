@@ -1,0 +1,88 @@
+// Work in an isolate ends alone when it traps or takes too much. What it gives is copied out, and the rest of its memory is
+// thrown away, whatever state that is in.
+import isolate
+import term
+
+const small: i64 = 1 << 16
+
+type trouble = enum { empty, odd(string) } derives eq, show
+type tree = struct { name: string, kids: vec[tree] } derives eq, show
+
+fn scaled(v: slice[i64], i: i64) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for x in v { push(mut out, x * v[i]) }
+    out
+}
+
+fn halves(v: slice[i64]) -> vec[i64] fails trouble needs { alloc } {
+    if len(v) == 0 { fail empty }
+    var out = vec.new[i64]()
+    for x in v {
+        if x % 2 != 0 { fail odd("no half of {x}") }
+        push(mut out, x / 2)
+    }
+    out
+}
+
+fn grown(depth: i64) -> tree needs { alloc } {
+    var kids = vec.new[tree]()
+    for i in 0..depth { push(mut kids, grown(i)) }
+    tree(name: "of {depth}", kids: move kids)
+}
+
+fn doubled(n: i64) -> i64 needs { alloc } {
+    var s = "x"
+    while len(s) < n { append(mut s, copy s) }
+    len(s)
+}
+
+fn sunk(n: i64) -> i64 needs {} { sunk(n + 1) + 1 }
+
+fn told(n: i64) needs { alloc, io.term } { term.print("at {n}, {1000 / n}") }
+
+// What the inner one takes is paid by the outer one too.
+fn nested(inner: i64) -> string needs { alloc } {
+    let first = isolate.run(inner, doubled, 30_000_000) catch e { return "inner {e}" }
+    "{first}"
+}
+
+fn through[t: show](x: t, f: fnptr(t) -> i64 needs { alloc }) -> string needs { alloc } { "{x} {f(x)}" }
+
+test "what comes out is a copy" {
+    let v = [2, 4, 6]
+    assert catch isolate.run(mb(1), scaled, v, 1) == ok(copy [8, 16, 24][0..3])
+    assert catch isolate.run(mb(1), grown, 3) == ok(grown(3))
+}
+
+test "a trap ends the work alone" {
+    let v = [2, 4, 6]
+    assert catch isolate.run(mb(1), scaled, v, 3) == err(trapped)
+    assert catch isolate.run(mb(1), sunk, 0) == err(trapped)
+    assert v == [2, 4, 6]
+}
+
+test "a failure passes through" {
+    assert catch isolate.run(mb(1), halves, vec.new[i64]()) == err(empty)
+    assert catch isolate.run(mb(1), halves, [2, 3][0..2]) == err(odd("no half of 3"))
+    assert catch isolate.run(mb(1), halves, [2, 4][0..2]) == ok(copy [1, 2][0..2])
+}
+
+test "too much memory ends it too, and the outer limit counts for both" {
+    assert catch isolate.run(small, doubled, 100_000_000) == err(too_much)
+    // Memory is counted in pieces of 64 KB.
+    assert catch isolate.run(1, doubled, 10_000) == ok(16_384)
+    assert catch isolate.run(mb(400), nested, small) == ok("inner too_much")
+    assert catch isolate.run(small, nested, mb(400)) == err(too_much)
+}
+
+fn main() needs { alloc, io.term, par } {
+    for n in 0..3 {
+        isolate.run(mb(1), told, n) catch e { term.print("{e}") }
+    }
+    let v = [1, 2, 3]
+    let w = isolate.run(mb(1), through[i64], 5, doubled) catch _ { "" }
+    term.print("{w}")
+    var sums = [0, 1, 2, 3, 4, 2, 1, 0]
+    par for mut s in sums { s = len(isolate.run(mb(1), scaled, v, s) catch _ { vec.new() }) }
+    term.print("{sums}")
+}
