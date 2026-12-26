@@ -1919,7 +1919,7 @@ Some code does not vectorise: pointer and id chasing, hash probes, sorting with 
 | 4 pieces without copies of short functions | 0.46 | 0.29 | 1.11 to 1.14 |
 | 4 pieces, put together by ThinLTO | 0.47 | 0.41 | 0.99 to 1.03 |
 
-With copies up to 500 bytes instead of 1,000 the queries take 7% longer, and with 3,000 no less. A program of 20,000 lines takes 12.7 s as one file and 0.4 to 1.1 s after a change.
+With copies up to 500 bytes instead of 1,000 the queries take 7% longer, and with 3,000 no less. On an Intel i7-14700F with 28 threads, at a load below 3, a program of 20,396 lines in 45 files is checked in 0.7 s, where it took 3.5 before pieces and running examples at the same time. Building it takes 4.4 s instead of 16.9 with an empty cache, 1.8 after a change to one body, and 0.9 with none.
 
 ### Error codes
 
@@ -1985,7 +1985,26 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 - **Trees win through the allocator.** C has the `malloc` of the system in every row, and Wave its own for blocks up to 1 KB (see Backend obligations). The same C on Wave's allocator takes 0.63 of its time for the trees, so there Wave would lose, at about 1.2. Real programs gain less than the trees and more than the other kernels: the JSON query tool takes 17 to 21% less processor time on a file of 20 MB and 7 to 9% less memory at its peak, and an HTTP server 5% less for a request. Clang takes about 12% longer to compile them. A program that freed a tree of 64 MB held 6.5 MB after it, and 19 MB with the `malloc` of macOS. Linux is not in these numbers.
 - **One step of Clang is left out.** Apple's Clang 21 computes wrong numbers when it eliminates constraints, so Wave turns that step off (`tests/run/clang_umin.wave`). It would take the calculator to about 1.02. Clang 22 gives the right numbers for that test.
 - **Short sums cost more.** With the numbers in the first cache, C adds as fast as the chip can and the check has nowhere to hide: 1.06× for 10,000 numbers, 1.2× for 1,000 and 1.5× for 300.
-- **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip. x86-64 is not measured.
+- **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip.
+
+The same on x86-64, an i7-14700F at a load below 3, two runs, time against C, alone:
+
+| Kernel | Wave / C |
+|---|---|
+| Sum of `i64`, as a loop, and as `sum` | 1.08 to 1.09, 1.11 to 1.13 |
+| Dot product, as a loop | 1.01 |
+| Matrix product | 0.62 to 0.63 |
+| Prime sieve | 1.03 |
+| Heapsort | 0.65 to 0.66 |
+| N-body | 1.11 to 1.15 |
+| Integer map | 0.64 |
+| Counting words in a map | 0.91 |
+| Trees of boxes, and in a `store` | 0.49 to 0.50, 1.03 to 1.06 |
+| A text of 100K lines | 0.48 to 0.52 |
+| A calculator | 0.55 to 0.56 |
+| Add two `i32` arrays, and count a byte as a loop | 0.97 to 0.99, 1.04 to 1.06 |
+
+Wave loses in the sums and in N-body. Trees and texts gain from the allocator, as above.
 
 - **Branching code** should run 10 to 20% slower than unchecked C.
 - **Simple integer loops** should run about 2× slower than unchecked C with block checks, and 5 to 11× slower without them. Block checks are therefore part of the first release backend, not a later optimisation.
