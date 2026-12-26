@@ -1931,6 +1931,13 @@ fn what_zlib_packs_is_unpacked() {
     assert!(ok, "{text}");
 }
 
+/// Archives that Python and `zip` make are read, those that `zip` of the library makes are read by them, and what is made to deceive is refused.
+#[test]
+fn archives_say_one_thing_to_all() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/zip/archives.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// Sockets, files and C that waits: programs in both ways, against peers in Python and a driver that answers at random.
 #[test]
 fn sockets_end_in_every_way() {

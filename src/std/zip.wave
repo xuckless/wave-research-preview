@@ -1,0 +1,701 @@
+// Archives of files, as `.zip`: `list` says what is in one, `unpack` gives what is in an entry, and a `writer` makes one.
+//
+// What is in an archive stands at its end, and its parts are found by their place. So a reader is given all of the bytes as
+// a slice, since `fs` reads a file from the front only. What comes out can be had in parts: see `open_entry`.
+//
+//     let most = zip.limits(entries: 1000, each: 1 << 26, all_together: 1 << 28)
+//     for e in try zip.list(data, most) { use(e.name, try zip.unpack(data, e)) }
+//
+// An archive says everything twice, and readers that believe different halves see different files in it. So `list` refuses
+// all that does not agree, and names that lead out of a folder or are the same file twice. Nothing is written to a disk
+// here. Whoever does that does it below a folder, and what to do with an entry that is a `symlink` is up to the program.
+import checksums
+import deflate
+import text
+
+// How much an archive may hold. `list` compares it with what the entries say of themselves, and none gives more than that.
+pub type limits = copy struct { pub entries: i64, pub each: i64, pub all_together: i64 }
+
+pub type zip_err = enum {
+    // The archive itself, by the number of the byte where that shows.
+    broken(i64, fault),
+    // What is in an entry, by its bytes.
+    damaged(string, deflate.unpack_err),
+    unsafe_name(string), same_file(string), encrypted(string), other_method(string, string), too_many(i64), too_large(string, i64),
+} derives eq
+
+pub type fault = copy enum { no_end, two_ends, several_disks, wrong_list, wrong_entry, name_not_text, newer, heads_differ, overlapping, folder_with_data } derives eq
+
+impl show for zip_err {
+    fn show(x: zip_err, out: mut string) needs { alloc } {
+        match x {
+            broken(at, what) => append(mut out, "byte {at}: {described(what)}"),
+            damaged(name, why) => append(mut out, "in {text.quoted(name)}: {why}"),
+            unsafe_name(name) => append(mut out, "{text.quoted(name)} could be a file somewhere else"),
+            same_file(name) => append(mut out, "{text.quoted(name)} would be the same file as another entry, or lie in one that is no folder"),
+            encrypted(name) => append(mut out, "{text.quoted(name)} is encrypted, which is not supported"),
+            other_method(name, how) => append(mut out, "{text.quoted(name)} is packed by {how}, which is not supported"),
+            too_many(most) => append(mut out, "it has more than {most} entries"),
+            too_large(name, most) => append(mut out, "with {text.quoted(name)} it is more than {most} bytes"),
+        }
+    }
+}
+
+fn described(f: fault) -> str from f needs {} {
+    match f {
+        no_end => "this is no zip, or its end is missing",
+        two_ends => "this could be the end as well",
+        several_disks => "this is one of several parts",
+        wrong_list => "the list of entries is broken",
+        wrong_entry => "there is no such entry",
+        name_not_text => "this name is no UTF-8",
+        newer => "this needs a version of zip after 6.3",
+        heads_differ => "the entry and the list do not agree",
+        overlapping => "this entry lies over another",
+        folder_with_data => "a folder has no data",
+    }
+}
+
+pub type kind = copy enum { regular, directory, symlink, special } derives eq, show
+
+// As an archive has it: without a zone, from 1980 to 2107, and the seconds are even. Nothing says that a stranger's is a real one.
+pub type moment = copy struct { pub year: i64, pub month: i64, pub day: i64, pub hour: i64, pub minute: i64, pub second: i64 } derives eq, show
+
+pub const EARLIEST: moment = moment(year: 1980, month: 1, day: 1, hour: 0, minute: 0, second: 0)
+
+pub type way = copy enum { stored, packed } derives eq, show
+
+pub type entry = struct {
+    pub name: string,
+    pub kind: kind,
+    pub size: i64,
+    pub time: moment,
+    way: way,
+    // The time as an archive has it.
+    stamp: i64,
+    packed_size: i64,
+    sum: u32,
+    // From its own head up to the end of all that belongs to it.
+    begin: i64,
+    end: i64,
+    // Where its data begins.
+    data: i64,
+    flags: i64,
+} derives eq
+    invariant packed_size >= 0 and begin >= 0 and data >= 0
+
+// ---- The list
+
+// The entries in the order of the list. All that can be known without unpacking is looked at: that the list and the entries
+// agree, that none lies over another, that they keep the limits, and that their names are safe. A safe name is that of a
+// file below some folder, written in one way only: no `..`, no `.`, nothing absolute, no drive, no backslash, no zero byte.
+// Two names that differ only in the size of letters from `a` to `z` are the same file, as on most Macs.
+pub fn list(data: slice[u8], most: limits) -> vec[entry] fails zip_err needs { alloc } {
+    let entries = try list_any_names(data, most)
+    try check_names(entries)
+    entries
+}
+
+// The same, whatever the names are. For a program that shows them, and makes no files of them.
+pub fn list_any_names(data: slice[u8], most: limits) -> vec[entry] fails zip_err needs { alloc } {
+    let place = try find_list(data)
+    if place.count > most.entries { fail too_many(most.entries) }
+    var entries = vec.new[entry]()
+    var at = place.begin
+    var total = 0
+    for _ in 0..place.count {
+        if place.end - at < LISTED { fail broken(at, wrong_list) }
+        let size = LISTED + number(data, at + 28, 2) + number(data, at + 30, 2) + number(data, at + 32, 2)
+        if number(data, at, 4) != LIST_MARK or size > place.end - at { fail broken(at, wrong_list) }
+        let e = try read_listed(data, at)
+        if e.size > most.each { fail too_large(copy e.name, most.each) }
+        if e.size > most.all_together - total { fail too_large(copy e.name, most.all_together) }
+        total += e.size
+        push(mut entries, move e)
+        at += size
+    }
+    if at != place.end { fail broken(at, wrong_list) }
+    try find_data(data, mut entries, place.begin)
+    for e in entries { try compare_heads(data, e) }
+    entries
+}
+
+type list_place = copy struct { begin: i64, end: i64, count: i64 } derives eq
+
+const END_MARK: i64 = 0x0605_4b50
+const LARGE_END_MARK: i64 = 0x0606_4b50
+const LARGE_PLACE_MARK: i64 = 0x0706_4b50
+const LIST_MARK: i64 = 0x0201_4b50
+const ENTRY_MARK: i64 = 0x0403_4b50
+const BEHIND_MARK: i64 = 0x0807_4b50
+
+// How long each of them is without names and the like.
+const END: i64 = 22
+const LARGE_END: i64 = 56
+const LARGE_PLACE: i64 = 20
+const LISTED: i64 = 46
+const HEAD: i64 = 30
+
+// The number in `n` bytes, the first one lowest. What does not fit is the largest that does, and lies behind any data.
+fn number(v: slice[u8], at: i64, n: i64) -> i64 needs {}
+    requires n >= 0 and n <= 8 and at >= 0 and at <= len(v) - n
+{
+    var x: u64 = 0
+    for i in 0..n { x |= u64(v[at + i]) << u64(8 * i) }
+    if x > MOST { i64(MOST) } else { i64(x) }
+}
+
+const MOST: u64 = 0x7fff_ffff_ffff_ffff
+
+// The end is where a comment of the right length reaches up to the last byte. A comment may look like an end itself, and
+// then it is not known which of them other readers take.
+fn find_list(data: slice[u8]) -> list_place fails zip_err needs {} {
+    var found = -1
+    for at in max(0, len(data) - END - 65535)..len(data) - END + 1 {
+        if data[at] == 0x50 and number(data, at, 4) == END_MARK and at + END + number(data, at + 20, 2) == len(data) {
+            if found >= 0 { fail broken(at, two_ends) }
+            found = at
+        }
+    }
+    if found < 0 { fail broken(len(data), no_end) }
+    let large = found >= LARGE_PLACE and number(data, found - LARGE_PLACE, 4) == LARGE_PLACE_MARK
+    // For each number of the end, its place and its bytes, and where the large end has it with eight or four.
+    var count = number(data, found + 10, 2)
+    var size = number(data, found + 12, 4)
+    var begin = number(data, found + 16, 4)
+    var end = found
+    if large {
+        end = number(data, found - LARGE_PLACE + 8, 8)
+        if end > found - LARGE_PLACE - LARGE_END or number(data, end, 4) != LARGE_END_MARK or number(data, end + 4, 8) != found - LARGE_PLACE - end - 12 { fail broken(found - LARGE_PLACE, wrong_list) }
+        if number(data, end + 16, 4) != 0 or number(data, end + 20, 4) != 0 { fail broken(end, several_disks) }
+        count = try larger(data, found + 10, 2, end + 32)
+        size = try larger(data, found + 12, 4, end + 40)
+        begin = try larger(data, found + 16, 4, end + 48)
+        if number(data, end + 24, 8) != count { fail broken(end, several_disks) }
+    }
+    let disks = number(data, found + 4, 4)
+    if disks != 0 and not (large and disks == 0xffff_ffff) or not large and number(data, found + 8, 2) != count { fail broken(found, several_disks) }
+    if begin > end or size != end - begin { fail broken(found, wrong_list) }
+    list_place(begin: begin, end: end, count: count)
+}
+
+// A number of the large end, if that of the small one says the same or that it has no room.
+fn larger(data: slice[u8], small: i64, n: i64, large: i64) -> i64 fails zip_err needs {}
+    requires n >= 1 and n <= 4 and small >= 0 and small <= len(data) - n and large >= 0 and large <= len(data) - 8
+{
+    let x = number(data, small, n)
+    let y = number(data, large, 8)
+    if x != y and x != (1 << (8 * n)) - 1 { fail broken(small, wrong_list) }
+    y
+}
+
+fn read_listed(data: slice[u8], at: i64) -> entry fails zip_err needs { alloc }
+    audit requires at >= 0 and at <= len(data) - LISTED and number(data, at + 28, 2) + number(data, at + 30, 2) <= len(data) - at - LISTED
+{
+    let names = at + LISTED
+    let extras = names + number(data, at + 28, 2)
+    let end = extras + number(data, at + 30, 2)
+    let name = match string.from_bytes(data[names..extras]) {
+        some(s) => s,
+        none => fail broken(names, name_not_text),
+    }
+    let flags = number(data, at + 8, 2)
+    if flags & (ENCRYPTED | STRONGLY | HIDDEN) != 0 { fail encrypted(move name) }
+    if number(data, at + 6, 1) > 63 { fail broken(at + 6, newer) }
+    let method = number(data, at + 10, 2)
+    let how = match method {
+        0 => stored,
+        8 => packed,
+        _ => fail other_method(move name, method_name(method)),
+    }
+    if flags & PATCHES != 0 { fail other_method(move name, "patches") }
+    if number(data, at + 34, 2) != 0 { fail broken(at + 34, several_disks) }
+    // Each of the three that has no room is in the extra field, in this order.
+    let more = try find_extra(data, extras, end, 1)
+    var next = more.begin
+    var numbers = [number(data, at + 24, 4), number(data, at + 20, 4), number(data, at + 42, 4)]
+    for mut x in numbers {
+        if x == NO_ROOM and more.begin > 0 {
+            if more.end - next < 8 { fail broken(more.begin, wrong_list) }
+            x = number(data, next, 8)
+            next += 8
+        }
+    }
+    let mode = if number(data, at + 5, 1) == 3 or number(data, at + 5, 1) == 19 { number(data, at + 40, 2) >> 12 } else { 0 }
+    let kind = if ends_with(name, "/") {
+        if mode != 0 and mode != 4 { fail broken(at + 40, heads_differ) }
+        directory
+    } else {
+        match mode { 0 | 8 => regular, 4 => directory, 10 => symlink, _ => special }
+    }
+    if kind == directory and numbers[0] != 0 { fail broken(at + 24, folder_with_data) }
+    if how == stored and numbers[0] != numbers[1] { fail broken(at + 20, heads_differ) }
+    let time = number(data, at + 12, 2)
+    let day = number(data, at + 14, 2)
+    entry(
+        name: move name, kind: kind, size: numbers[0],
+        time: moment(year: 1980 + (day >> 9), month: day >> 5 & 15, day: day & 31, hour: time >> 11, minute: time >> 5 & 63, second: 2 * (time & 31)),
+        way: how, stamp: day << 16 | time, packed_size: numbers[1], sum: u32(number(data, at + 16, 4)), begin: numbers[2], end: 0, data: 0, flags: flags,
+    )
+}
+
+// Of the flags of an entry.
+const ENCRYPTED: i64 = 1
+const STRONGLY: i64 = 64
+const SIZES_BEHIND: i64 = 8
+const PATCHES: i64 = 32
+const UTF_8: i64 = 2048
+const HIDDEN: i64 = 8192
+
+const NO_ROOM: i64 = 0xffff_ffff
+
+fn method_name(n: i64) -> string needs { alloc } {
+    let name = match n {
+        1 => "Shrink",
+        2 | 3 | 4 | 5 => "Reduce",
+        6 => "Implode",
+        9 => "Deflate64",
+        12 => "bzip2",
+        14 => "LZMA",
+        93 => "Zstandard",
+        95 => "xz",
+        98 => "PPMd",
+        99 => "AES",
+        _ => "",
+    }
+    if name == "" { "method {n}" } else { copy name }
+}
+
+type span = copy struct { begin: i64, end: i64 } derives eq, order
+
+// Where the extra field with this number is, or 0 to 0. Some fill up the end with less than a head.
+fn find_extra(data: slice[u8], from: i64, end: i64, wanted: i64) -> span fails zip_err needs {}
+    requires from >= 0 and from <= end and end <= len(data)
+{
+    var at = from
+    var found = span(begin: 0, end: 0)
+    while end - at >= 4 {
+        let size = number(data, at + 2, 2)
+        if size > end - at - 4 { fail broken(at, wrong_list) }
+        if number(data, at, 2) == wanted {
+            if found.begin > 0 { fail broken(at, wrong_list) }
+            found = span(begin: at + 4, end: at + 4 + size)
+        }
+        at += 4 + size
+    }
+    found
+}
+
+// Where the data of each entry is, and where the entry ends. None may lie over another or over the list. Only
+// after that are the heads read, so a long one that many entries share is not read many times.
+fn find_data(data: slice[u8], entries: mut vec[entry], list_begins: i64) fails zip_err needs { alloc }
+    requires list_begins >= 0 and list_begins <= len(data)
+{
+    var spans = vec.new[span]()
+    for mut e in entries {
+        if e.begin > list_begins - HEAD or number(data, e.begin, 4) != ENTRY_MARK { fail broken(e.begin, wrong_entry) }
+        e.data = e.begin + HEAD + number(data, e.begin + 26, 2) + number(data, e.begin + 28, 2)
+        if e.data > list_begins or e.packed_size > list_begins - e.data { fail broken(e.begin, overlapping) }
+        e.end = e.data + e.packed_size
+        if e.flags & SIZES_BEHIND != 0 { e.end = try find_behind(data[0..list_begins], e) }
+        push(mut spans, span(begin: e.begin, end: e.end))
+    }
+    sort(mut spans)
+    for i in 1..len(spans) { if spans[i].begin < spans[i - 1].end { fail broken(spans[i].begin, overlapping) } }
+}
+
+// Who did not know the sizes in advance writes them behind the data: with a mark or without, in four bytes or in eight.
+fn find_behind(data: slice[u8], e: entry) -> i64 fails zip_err needs {}
+    requires e.end >= 0 and e.end <= len(data)
+{
+    for size in [4, 8] {
+        for mark in [4, 0] {
+            let at = e.end + mark
+            if len(data) - at < 4 + 2 * size or mark > 0 and number(data, e.end, 4) != BEHIND_MARK { continue }
+            if number(data, at, 4) == i64(e.sum) and number(data, at + 4, size) == e.packed_size and number(data, at + 4 + size, size) == e.size { return at + 4 + 2 * size }
+        }
+    }
+    fail broken(e.end, heads_differ)
+}
+
+// What an entry says of itself has to be what the list says of it.
+fn compare_heads(data: slice[u8], e: entry) fails zip_err needs { alloc }
+    requires e.begin >= 0 and e.data >= e.begin + HEAD and e.data <= len(data)
+{
+    let at = e.begin
+    let extras = at + HEAD + number(data, at + 26, 2)
+    if extras > e.data or data[at + HEAD..extras] != bytes(e.name) { fail broken(at + HEAD, heads_differ) }
+    if (number(data, at + 6, 2) ^ e.flags) & (ENCRYPTED | SIZES_BEHIND | UTF_8) != 0 { fail broken(at + 6, heads_differ) }
+    if number(data, at + 8, 2) != (match e.way { stored => 0, packed => 8 }) { fail broken(at + 8, heads_differ) }
+    let more = try find_extra(data, extras, e.data, 1)
+    let sizes = if more.begin > 0 and number(data, at + 18, 4) == NO_ROOM and number(data, at + 22, 4) == NO_ROOM {
+        if more.end - more.begin < 16 { fail broken(more.begin, heads_differ) }
+        [number(data, more.begin + 8, 8), number(data, more.begin, 8)]
+    } else {
+        [number(data, at + 18, 4), number(data, at + 22, 4)]
+    }
+    let sum = number(data, at + 14, 4)
+    // Whoever writes them behind the data has zeros here.
+    let later = e.flags & SIZES_BEHIND != 0
+    if sum != i64(e.sum) and not (later and sum == 0) { fail broken(at + 14, heads_differ) }
+    if sizes[0] != e.packed_size and not (later and sizes[0] == 0) { fail broken(at + 18, heads_differ) }
+    if sizes[1] != e.size and not (later and sizes[1] == 0) { fail broken(at + 22, heads_differ) }
+    // Info-ZIP may give the name once more, in UTF-8.
+    let other = try find_extra(data, extras, e.data, 0x7075)
+    if other.begin > 0 and (other.end - other.begin < 5 or data[other.begin + 5..other.end] != bytes(e.name)) { fail broken(other.begin, heads_differ) }
+}
+
+// ---- Names
+
+fn is_safe(name: str) -> bool needs {}
+    example is_safe("a/b.txt") and is_safe("a/") and is_safe("..a/b..") and is_safe("1:a") and is_safe("ab:c")
+    example not is_safe("") and not is_safe("/") and not is_safe("/a") and not is_safe("a//b") and not is_safe("a//")
+    example not is_safe("..") and not is_safe("a/../b") and not is_safe("a/..") and not is_safe("./a") and not is_safe("../")
+    example not is_safe("C:a") and not is_safe("c:/a") and not is_safe("a\\b") and not is_safe("a\u{0}b")
+{
+    let v = bytes(name)
+    if len(v) >= 2 and v[1] == 0x3a and (v[0] | 32) >= 0x61 and (v[0] | 32) <= 0x7a { return false }
+    // Where the part between two slashes began.
+    var from = 0
+    for i in 0..len(v) + 1 {
+        if i < len(v) and v[i] != 0x2f {
+            if v[i] == 0 or v[i] == 0x5c { return false }
+            continue
+        }
+        let size = i - from
+        if size == 0 and (i < len(v) or i == 0) { return false }
+        if size == 1 and v[from] == 0x2e or size == 2 and v[from] == 0x2e and v[from + 1] == 0x2e { return false }
+        from = i + 1
+    }
+    true
+}
+
+// Compared by their letters, with a zero for each slash. So what is in a folder comes right behind it.
+type file_name = struct { folded: string, place: i64 } derives eq, order
+
+fn check_names(entries: slice[entry]) fails zip_err needs { alloc } {
+    var names = vec.new[file_name]()
+    for i in 0..len(entries) {
+        let name = entries[i].name
+        if not is_safe(name) { fail unsafe_name(copy name) }
+        push(mut names, file_name(folded: folded(name), place: i))
+    }
+    sort(mut names)
+    for i in 1..len(names) {
+        let before = names[i - 1]
+        let same = names[i].folded == before.folded
+        if same or entries[before.place].kind != directory and starts_with(names[i].folded, "{before.folded}\u{0}") { fail same_file(copy entries[names[i].place].name) }
+    }
+}
+
+fn folded(name: str) -> string needs { alloc }
+    example folded("A/b/") == "a\u{0}b"
+{
+    let bare = if ends_with(name, "/") { string.from_bytes(bytes(name)[0..len(name) - 1]) } else { some(copy name) }
+    replace_all(ascii_lower(unwrap_or(move bare, "")), "/", "\u{0}")
+}
+
+// ---- What is in an entry
+
+// All that is in an entry of this archive.
+pub fn unpack(data: slice[u8], e: entry) -> vec[u8] fails zip_err needs { alloc } {
+    var o = open_entry(e)
+    var out = vec.new[u8]()
+    while try next(mut o, data) { append(mut out, unpacked(o, data)) }
+    out
+}
+
+// An entry that is unpacked in parts, for what is too long to be kept:
+//
+//     var o = zip.open_entry(e)
+//     while try zip.next(mut o, data) { use(zip.unpacked(o, data)) }
+//
+// Until `next` says that there is no more, what came out may be wrong.
+pub type opened = struct {
+    name: string,
+    way: way,
+    size: i64,
+    wanted: u32,
+    sum: u32,
+    // Its data is `data[begin..end]`, of which `data[at..end]` is still to be read, and `data[part..at]` is what was found last, if it is `stored`.
+    begin: i64,
+    part: i64,
+    at: i64,
+    end: i64,
+    total: i64,
+    unpacker: deflate.unpacker,
+}
+
+const PART: i64 = 65536
+
+pub fn open_entry(e: entry) -> opened needs { alloc } {
+    opened(
+        name: copy e.name, way: e.way, size: e.size, wanted: e.sum, sum: 0, begin: e.data, part: e.data, at: e.data, end: e.data + e.packed_size, total: 0,
+        unpacker: deflate.new_unpacker(deflate.wrap.bare, max(e.size, 0)),
+    )
+}
+
+// Whether there is another part, for `unpacked`. `data` is the archive from which the entry is.
+pub fn next(o: mut opened, data: slice[u8]) -> bool fails zip_err needs { alloc }
+    changes o
+{
+    if o.end > len(data) { fail damaged(copy o.name, broken(o.at - o.begin, cut_short)) }
+    let found = match o.way {
+        stored => next_stored(mut o),
+        packed => try next_packed(mut o, data),
+    }
+    if found {
+        o.sum = checksums.crc_32_on(o.sum, unpacked(o, data))
+        o.total += len(unpacked(o, data))
+        return true
+    }
+    let why = if o.at < o.end { deflate.fault.not_the_end } else if o.total != o.size { deflate.fault.wrong_length } else if o.sum != o.wanted { deflate.fault.wrong_sum } else { return false }
+    fail damaged(copy o.name, broken(o.at - o.begin, why))
+}
+
+pub fn unpacked(o: opened, data: slice[u8]) -> slice[u8] from o, data needs {} {
+    match o.way {
+        stored => data[o.part..o.at],
+        packed => deflate.unpacked(o.unpacker),
+    }
+}
+
+fn next_stored(o: mut opened) -> bool needs {}
+    changes o.part, o.at
+{
+    o.part = o.at
+    o.at = min(o.at + PART, o.end)
+    o.at > o.part
+}
+
+fn next_packed(o: mut opened, data: slice[u8]) -> bool fails zip_err needs { alloc }
+    requires o.end <= len(data)
+    changes o.unpacker, o.at
+{
+    while true {
+        let step = deflate.next(mut o.unpacker) catch why { fail damaged(copy o.name, why) }
+        match step {
+            more => {
+                let to = min(o.at + PART, o.end)
+                deflate.give(mut o.unpacker, data[o.at..to])
+                o.at = to
+            },
+            part => return true,
+            over => return false,
+        }
+    }
+}
+
+// ---- Writing
+
+// Makes an archive of the entries that are added, in that order. The same entries give the same bytes each time. `take`
+// gives what is there already, so only one entry at a time has to be kept.
+//
+//     var z = zip.new_writer()
+//     zip.add(mut z, "notes/today.txt", text, zip.way.packed, zip.EARLIEST)
+//     try zip.finish(mut z)
+//     try await fs.write(mut to, zip.take(mut z))
+pub type writer = struct {
+    out: vec[u8],
+    // How many bytes `take` gave already.
+    taken: i64,
+    entries: vec[entry],
+    finished: bool,
+}
+    invariant taken >= 0 and taken < 1 << 62
+
+pub fn new_writer() -> writer needs { alloc } {
+    writer(out: [], taken: 0, entries: [], finished: false)
+}
+
+// What gets no smaller by being packed is `stored` all the same. A name that ends with `/` is that of a folder.
+pub fn add(z: mut writer, name: str, data: slice[u8], how: way, time: moment) needs { alloc }
+    requires not z.finished and is_moment(time) and len(name) <= 65535
+    requires len(data) == 0 or len(name) == 0 or bytes(name)[len(name) - 1] != 0x2f
+    changes z
+{
+    let small = if how == packed { deflate.pack(data, deflate.wrap.bare) } else { vec.new() }
+    let is_packed = how == packed and len(small) < len(data)
+    let begin = z.taken + len(z.out)
+    let e = entry(
+        name: copy name, kind: if ends_with(name, "/") { directory } else { regular }, size: len(data),
+        time: time, way: if is_packed { packed } else { stored },
+        stamp: ((time.year - 1980) << 9 | time.month << 5 | time.day) << 16 | time.hour << 11 | time.minute << 5 | time.second / 2, packed_size: if is_packed { len(small) } else { len(data) }, sum: checksums.crc_32(data), begin: begin, end: 0, data: 0, flags: if is_ascii(name) { 0 } else { UTF_8 },
+    )
+    write_head(mut z.out, e)
+    append(mut z.out, if is_packed { small } else { data })
+    push(mut z.entries, move e)
+}
+
+// A folder. Those of files need not be added.
+pub fn add_folder(z: mut writer, name: str, time: moment) needs { alloc }
+    requires not z.finished and is_moment(time) and len(name) <= 65534
+{
+    add(mut z, if ends_with(name, "/") { copy name } else { "{name}/" }, [], stored, time)
+}
+
+// Writes the list. It fails if `list` would refuse a name, and then there is no archive.
+pub fn finish(z: mut writer) fails zip_err needs { alloc }
+    requires not z.finished
+    changes z
+{
+    z.finished = true
+    try check_names(z.entries)
+    let begin = z.taken + len(z.out)
+    for e in z.entries { write_listed(mut z.out, e) }
+    write_end(mut z.out, begin, z.taken + len(z.out), len(z.entries))
+}
+
+// What was written so far, and lets go of it.
+pub fn take(z: mut writer) -> vec[u8] needs { alloc }
+    changes z.out, z.taken
+{
+    z.taken += len(z.out)
+    replace(mut z.out, [])
+}
+
+fn is_moment(t: moment) -> bool needs {} {
+    let day_fits = t.year >= 1980 and t.year <= 2107 and t.month >= 1 and t.month <= 12 and t.day >= 1 and t.day <= 31
+    day_fits and t.hour >= 0 and t.hour <= 23 and t.minute >= 0 and t.minute <= 59 and t.second >= 0 and t.second <= 59
+}
+
+fn is_ascii(s: str) -> bool needs {} {
+    for b in bytes(s) { if b >= 128 { return false } }
+    true
+}
+
+// `n` bytes of `x`, the lowest first.
+fn put(out: mut vec[u8], x: i64, n: i64) needs { alloc }
+    requires n >= 0 and n <= 8
+{
+    for i in 0..n { push(mut out, trunc[u8](x >> (8 * i))) }
+}
+
+// The version of the format that a reader has to know, for numbers of eight bytes or without them.
+fn version(large: bool) -> i64 needs {} {
+    if large { 45 } else { 20 }
+}
+
+// From the flags to the sum, which the head and the list have alike.
+fn put_common(out: mut vec[u8], e: entry) needs { alloc } {
+    put(mut out, e.flags, 2)
+    put(mut out, match e.way { stored => 0, packed => 8 }, 2)
+    put(mut out, e.stamp, 4)
+    put(mut out, i64(e.sum), 4)
+}
+
+fn write_head(out: mut vec[u8], e: entry) needs { alloc } {
+    let large = max(e.size, e.packed_size) >= NO_ROOM
+    put(mut out, ENTRY_MARK, 4)
+    put(mut out, version(large), 2)
+    put_common(mut out, e)
+    put(mut out, if large { NO_ROOM } else { e.packed_size }, 4)
+    put(mut out, if large { NO_ROOM } else { e.size }, 4)
+    put(mut out, len(e.name), 2)
+    put(mut out, if large { 20 } else { 0 }, 2)
+    append(mut out, bytes(e.name))
+    if large { put_extra(mut out, [e.size, e.packed_size]) }
+}
+
+fn put_extra(out: mut vec[u8], numbers: slice[i64]) needs { alloc }
+    requires len(numbers) <= 3
+{
+    put(mut out, 1, 2)
+    put(mut out, 8 * len(numbers), 2)
+    for x in numbers { put(mut out, x, 8) }
+}
+
+fn write_listed(out: mut vec[u8], e: entry) needs { alloc } {
+    var numbers = vec.new[i64]()
+    for x in [e.size, e.packed_size, e.begin] { if x >= NO_ROOM { push(mut numbers, x) } }
+    put(mut out, LIST_MARK, 4)
+    // Made on Unix, so that the kind is there: a file or a folder, which others may read and only the owner may change.
+    put(mut out, 3 << 8 | version(len(numbers) > 0), 2)
+    put(mut out, version(len(numbers) > 0), 2)
+    put_common(mut out, e)
+    put(mut out, min(e.packed_size, NO_ROOM), 4)
+    put(mut out, min(e.size, NO_ROOM), 4)
+    put(mut out, len(e.name), 2)
+    put(mut out, if len(numbers) > 0 { 4 + 8 * len(numbers) } else { 0 }, 2)
+    // No comment, the first disk, and nothing about text.
+    put(mut out, 0, 6)
+    put(mut out, if e.kind == directory { 0x41ed_0010 } else { 0x81a4_0000 }, 4)
+    put(mut out, min(e.begin, NO_ROOM), 4)
+    append(mut out, bytes(e.name))
+    if len(numbers) > 0 { put_extra(mut out, numbers) }
+}
+
+fn write_end(out: mut vec[u8], begin: i64, end: i64, count: i64) needs { alloc }
+    requires begin >= 0 and end >= begin and count >= 0
+{
+    if count >= 65535 or end - begin >= NO_ROOM or begin >= NO_ROOM {
+        put(mut out, LARGE_END_MARK, 4)
+        put(mut out, LARGE_END - 12, 8)
+        put(mut out, 3 << 8 | 45, 2)
+        put(mut out, 45, 2)
+        put(mut out, 0, 8)
+        for x in [count, count, end - begin, begin] { put(mut out, x, 8) }
+        put(mut out, LARGE_PLACE_MARK, 4)
+        put(mut out, 0, 4)
+        put(mut out, end, 8)
+        put(mut out, 1, 4)
+    }
+    put(mut out, END_MARK, 4)
+    put(mut out, 0, 4)
+    put(mut out, min(count, 65535), 2)
+    put(mut out, min(count, 65535), 2)
+    put(mut out, min(end - begin, NO_ROOM), 4)
+    put(mut out, min(begin, NO_ROOM), 4)
+    put(mut out, 0, 2)
+}
+
+// ---- Tests. What Python and other programs make and read, and archives made to deceive, are in `tests/zip/archives.py`.
+
+test "no more comes out than was allowed" {
+    var z = new_writer()
+    add(mut z, "one", bytes(repeat("x", 100)), packed, EARLIEST)
+    add_folder(mut z, "two", EARLIEST)
+    add(mut z, "two/three", bytes(repeat("y", 50)), stored, EARLIEST)
+    finish(mut z) catch e { assert "{e}" == "" }
+    let data = take(mut z)
+    let entries = list(data, limits(entries: 3, each: 100, all_together: 150)) catch _ { vec.new() }
+    assert len(entries) == 3 and entries[1].name == "two/" and entries[1].kind == directory and entries[2].time == EARLIEST
+    assert catch unpack(data, entries[2]) == ok(copy bytes(repeat("y", 50)))
+    assert catch list(data, limits(entries: 2, each: 100, all_together: 150)) == err(too_many(2))
+    assert catch list(data, limits(entries: 3, each: 99, all_together: 150)) == err(too_large("one", 99))
+    assert catch list(data, limits(entries: 3, each: 100, all_together: 149)) == err(too_large("two/three", 149))
+}
+
+test "a name that is not safe gives no archive, and can still be shown" {
+    for name in ["../a", "/a", "a\\b", ""] {
+        var z = new_writer()
+        add(mut z, name, [], stored, EARLIEST)
+        assert catch finish(mut z) == err(unsafe_name(copy name))
+    }
+    var z = new_writer()
+    add(mut z, "a", [1], stored, EARLIEST)
+    add(mut z, "A/b", [], stored, EARLIEST)
+    assert catch finish(mut z) == err(same_file("A/b"))
+}
+
+test "what does not fit in four bytes is written in eight, and read again" {
+    // Only the heads, without the data.
+    let e = entry(
+        name: "a", kind: regular, size: 6 << 32, time: EARLIEST, way: packed, stamp: 0x21_0000, packed_size: 5 << 32, sum: 7, begin: 9 << 32, end: 0, data: 0,
+        flags: 0,
+    )
+    var out = vec.new[u8]()
+    write_listed(mut out, e)
+    assert catch read_listed(out, 0) == ok(copy e)
+    var here = copy e
+    here.begin = 0
+    clear(mut out)
+    write_head(mut out, here)
+    here.data = len(out)
+    compare_heads(out, here) catch why { assert "{why}" == "" }
+    here.size += 1
+    assert catch compare_heads(out, here) == err(broken(22, heads_differ))
+    clear(mut out)
+    write_end(mut out, 0, 0, 70000)
+    assert catch find_list(out) == ok(list_place(begin: 0, end: 0, count: 70000))
+}

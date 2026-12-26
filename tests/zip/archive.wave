@@ -1,0 +1,78 @@
+// Lists and unpacks the archives that `archives.py` made or broke, and makes some that it reads.
+import checksums
+import encodings
+import fs
+import term
+import zip
+
+const MOST: zip.limits = zip.limits(entries: 100_000, each: 1 << 26, all_together: 1 << 26)
+
+fn number(v: slice[u8], at: i64) -> i64 needs {} {
+    i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
+}
+
+// All that is in it, or why not.
+fn told(data: slice[u8]) -> string fails zip_err needs { alloc } {
+    var out = "ok"
+    for e in try zip.list(data, MOST) {
+        let content = try zip.unpack(data, e)
+        append(mut out, " {encodings.to_hex(bytes(e.name))},{e.kind},{len(content)},{checksums.crc_32(content)},{e.time.year}-{e.time.month}-{e.time.day}-{e.time.hour}-{e.time.minute}-{e.time.second}")
+    }
+    out
+}
+
+// An archive of what is in this one, first all of it at once, then taken after each entry.
+fn made(data: slice[u8]) -> vec[u8] fails zip_err needs { alloc } {
+    let entries = try zip.list(data, MOST)
+    var whole = zip.new_writer()
+    var parts = zip.new_writer()
+    var out = vec.new[u8]()
+    for e in entries {
+        // Every other one is not packed.
+        let how = if len(e.name) % 2 == 0 { zip.way.packed } else { zip.way.stored }
+        let content = try zip.unpack(data, e)
+        zip.add(mut whole, e.name, content, how, e.time)
+        zip.add(mut parts, e.name, content, how, e.time)
+        append(mut out, zip.take(mut parts))
+    }
+    try zip.finish(mut whole)
+    try zip.finish(mut parts)
+    append(mut out, zip.take(mut parts))
+    assert out == zip.take(mut whole)
+    _ = try told(out)
+    out
+}
+
+// Each case is 0 to list it or 1 to make another of it, how long it is, and then the archive.
+fn try_all(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    var at = 0
+    while at < len(data) {
+        let end = at + 5 + number(data, at + 1)
+        let archive = data[at + 5..end]
+        if data[at] == 0 {
+            term.print(told(archive) catch e { "err {e}" })
+        } else {
+            match catch made(archive) {
+                ok(v) => term.print(encodings.to_hex(v)),
+                err(e) => term.print("err {e}"),
+            }
+        }
+        at = end
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    await try_all(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}
