@@ -37,4 +37,4 @@ Three runs of each on a computer that did other work. The five chats that the mo
 their sleep; only one of them got 1,200 lines through, and none got 10,000.
 
 The sleep works because it holds up whoever sends, and that is a sound way to do it. What Wave lacks is a way to take a message only if one is there, as
-`offer` puts one only if there is room. `gather.wave` has to make do with a nursery `within ms(0)`.
+`offer` puts one only if there is room. `gather.wave` had to make do with a nursery `within ms(0)` when this was measured. It uses `poll` since.

@@ -325,6 +325,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             Value::Bool(cx.offer(tx, item))
         }
         ("channel", "recv") => cx.recv(&args[0], at)?,
+        ("channel", "poll") => cx.found_now(&args[0]),
         ("channel", "drain") => {
             cx.shielded(|cx| cx.drain(&args[0], &args[1], at))?;
             Value::Unit

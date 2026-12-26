@@ -116,6 +116,7 @@ const TELLS: &[(&str, &str)] = &[
     ("bool", "test it, as in `if … { … }`, or hand it on. Only `_ = …` ignores it, and says so"),
     ("option", "say with `match` what happens when it is `none`, or hand it on. Only `_ = …` ignores it, and says so"),
     ("result", "say with `match` what happens when it is an `err`, or hand it on. Only `_ = …` ignores it, and says so"),
+    ("channel.next", "say with `match` what happens to an `item`, when it is `empty` and when it is `over`. Only `_ = …` throws an item away, and says so"),
     ("maybe", "open it, and say what happens when it is absent: `with x = … { … } else { … }`"),
 ];
 const C_TELLS: &str = "C reports a failure in what it gives back, so look at it. Only `_ = …` ignores it, and says so";

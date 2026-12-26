@@ -1,0 +1,3 @@
+// E0115 a `poll` whose item would be lost
+import channel
+fn skip(rx: channel.receiver[string]) needs { par } { poll(rx) }

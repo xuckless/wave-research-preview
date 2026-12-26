@@ -950,6 +950,15 @@ static bool wave_channel_take(wave_channel *c, void *into) {
   WAVE_UNLOCK(c);
   return took;
 }
+/// Never waits. The variant of `channel.next` that it found.
+static uint8_t wave_poll(wave_channel *c, void *into) {
+  enum { ITEM, EMPTY, OVER };
+  WAVE_SHARED;
+  WAVE_LOCK(c);
+  uint8_t found = wave_take_out(c, into) ? ITEM : c->first ? EMPTY : OVER;
+  WAVE_UNLOCK(c);
+  return found;
+}
 /// After DONE, `state` says HAPPENED, or REFUSED when every sender is gone and every item was taken.
 static step wave_recv(task *t, wave_wait *w, wave_channel *c, void *into, wave_at at) {
   if (!wave_begins(t, w, IN_RECV, at)) return GONE;

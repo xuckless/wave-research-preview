@@ -1,0 +1,5 @@
+// E0111 a `poll` that treats an empty channel as one that is over
+import channel
+fn count(rx: channel.receiver[i64]) -> i64 needs { par } {
+    match poll(rx) { item(x) => x, over => 0 }
+}

@@ -1023,6 +1023,19 @@ impl<'a> Interp<'a> {
         room
     }
 
+    pub(super) fn found_now(&mut self, rx: &Value) -> Value {
+        self.tasks.settle();
+        let c = self.channel_of(rx);
+        let channel = &mut self.tasks.channels[c];
+        let (which, parts) = match channel.items.pop_front() {
+            Some(item) => (0, vec![item]),
+            None if channel.live(Part::Sender) > 0 => (1, vec![]),
+            None => (2, vec![]),
+        };
+        self.tasks.pass_on(c);
+        Value::Variant("channel.next".into(), which, parts)
+    }
+
     pub(super) fn recv(&mut self, rx: &Value, at: Span) -> Run<Value> {
         self.start()?;
         let c = self.channel_of(rx);

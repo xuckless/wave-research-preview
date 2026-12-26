@@ -25,6 +25,8 @@ fn send(name: str, tx: channel.sender[i64], d: i64, uses: bool) fails channel.cl
 
 fn with_slot(slot: move channel.slot[i64], uses: bool) needs { par } { if uses { put(move slot, 7) } else { _ = move slot } }
 
+fn seen(found: channel.next[i64]) -> string needs { alloc } { match found { item(x) => "some({x})", empty => "empty", over => "over" } }
+
 fn told(name: str, data: slice[u8]) needs { io.term, alloc } {
     var sum = 0
     for b in data { sum = (sum * 31 + i64(b)) % 1_000_003 }
@@ -169,8 +171,8 @@ class Program:
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
             reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
-            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either"],
-                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either"],
+                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
                                    25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2), 3 * (depth < 5)])[0]
             tx, rx, sig, c, l = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1), any_of("conn", 1), any_of("listener", 1)
             small = (size + 1) // 2
@@ -202,6 +204,7 @@ class Program:
             elif kind == "send" and tx: out.append(("send", self.name("send "), tx, self.r.choice([0, 0, 0, 1, 2]), self.r.random() < 0.85, "fail" in ways and self.r.random() < 0.3))
             elif kind == "offer" and tx: out.append(("offer", self.name("offer "), tx))
             elif kind == "recv" and rx: out.append(("recv", self.name("recv "), rx))
+            elif kind == "poll" and rx: out.append(("poll", self.name("poll "), rx))
             elif kind == "notify" and sig: out.append(("notify", sig))
             elif kind == "wait" and sig: out.append(("wait", sig))
             elif kind == "loop" and depth < 4: out.append(("loop", self.r.randrange(1, 4), self.block(seen, small, open, {*ways, "break", "continue"}, depth + 1, deferred)))
@@ -285,6 +288,7 @@ class Program:
                 put(f"try {call}" if s[5] else f'{call} catch {self.name("e")} {{ term.print("{s[1]} closed") }}')
             elif kind == "offer": put(f'term.print("{s[1]} {{offer({s[2]}, 8)}}")')
             elif kind == "recv": put(f'term.print("{s[1]} {{await recv({s[2]})}}")')
+            elif kind == "poll": put(f'term.print("{s[1]} {{seen(poll({s[2]}))}}")')
             elif kind == "notify": put(f"notify({s[1]})")
             elif kind == "wait": put(f"await wait({s[1]})")
             elif kind == "drain":
@@ -674,6 +678,10 @@ class Run:
                 yield from self.happened(me)
             else: got = yield from self.wait(me, c.getting)
             self.said.append(f"{s[1]} {got}")
+        elif kind == "poll":
+            c = env[s[2]]
+            self.said.append(f"{s[1]} " + (f"some({c.items.pop(0)})" if c.items else "empty" if c.senders else "over"))
+            self.moves(c)
         elif kind == "notify":
             signal = env[s[1]]
             if signal["line"]: self.wake(signal["line"].pop(0))

@@ -1,0 +1,4 @@
+// E0402 a linear item that `poll` found and nobody uses up
+import channel
+import net
+fn skip(rx: channel.receiver[net.conn]) needs { par } { _ = poll(rx) }

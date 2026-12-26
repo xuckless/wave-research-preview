@@ -63,6 +63,7 @@ fn errors_show_the_line_and_its_repair() {
     const ROWS: &[(&str, &[&str])] = &[
         ("copy_silent", &["    |     let b = a", "    |             ^", "    >     let b = move a", "    >     let b = copy a"]),
         ("hold_let", &["    |     append(mut s, \"x\")", "    |                ^", "    |     let word = trim(s)"]),
+        ("poll_unused", &["when it is `empty` and when it is `over`"]),
         ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
         ("match_only_looks", &["    fix: take what is matched apart with `match move …`", "    >     match move v {"]),
         ("match_lent_result", &["    >         some(x) => copy x,"]),
@@ -921,6 +922,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/module_methods/module_methods", &[], "5 8 16 100\n", 0),
     ("tests/run/module_opens/module_opens", &[], "1 one\n20 two\n23 21\n8 15\n6 4950\n4950\n700 801\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
+    ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
     ("tests/tasks/par_inner", &[], "120\n", 0),
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),

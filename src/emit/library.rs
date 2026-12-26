@@ -203,6 +203,7 @@ const ROWS: &[Row] = &[
         else { $drop($p1); $r.failed = !t->gone; }"),
     ("channel", "offer", Any, "wave_offer(*$0, $p1)"),
     ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $mark($w.state == HAPPENED);"),
+    ("channel", "poll", Any, "$r.tag = wave_poll(*$0, &$r.as.v0._0);"),
     ("channel", "drain", Any, "$wait{wave_drain(t, &$w, $0, $at)} \
         $each{for ($T $t_x; wave_channel_take($0, &$t_x);) |$t_x} wave_receiver_drop($0);"),
     ("net", "listen", Any, "$net{wave_net_start(t, &$w, IN_LISTEN, 0, NULL, $0, 1, $at)} if (!t->gone) { \

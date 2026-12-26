@@ -1,0 +1,91 @@
+// Receives that never wait: what is there, that nothing is there yet, and that nothing will come.
+import channel
+import clock
+import term
+
+type part = linear struct { n: i64 }
+
+fn done(p: move part) needs {} { let part(_n) = move p }
+
+fn say(found: channel.next[string]) needs { io.term, alloc } {
+    match found {
+        item(x) => term.print("item {x}"),
+        empty => term.print("empty"),
+        over => term.print("over"),
+    }
+}
+
+// Waits for one, and then takes along what else is there.
+fn gather(rx: channel.receiver[i64]) -> vec[i64] needs { suspend, par, alloc } {
+    var got = vec.new[i64]()
+    match await recv(rx) {
+        some(x) => push(mut got, x),
+        none => { return got },
+    }
+    while true {
+        match poll(rx) {
+            item(x) => push(mut got, x),
+            empty | over => { break },
+        }
+    }
+    got
+}
+
+// What is linear cannot be lost here either.
+fn parts(rx: channel.receiver[part]) -> i64 needs { par } {
+    var sum = 0
+    while true {
+        match poll(rx) {
+            item(p) => {
+                sum += p.n
+                done(move p)
+            },
+            empty | over => { return sum },
+        }
+    }
+}
+
+fn give(tx: channel.sender[part], n: i64) fails channel.closed needs { suspend } {
+    with slot = try await reserve(tx) { put(move slot, part(n: n)) }
+}
+
+pub fn main() needs { suspend, alloc, par, io.term, io.clock } {
+    let channel(tx, rx) = channel.new[string](1)
+    say(poll(rx))
+    term.print("{offer(tx, "one")} {offer(tx, "none")}")
+    say(poll(rx))
+    // The room is free again, also for one that waits for it.
+    await nursery n {
+        spawn(n, fn() { for x in ["two", "three"] { await send(tx, copy x) catch _ { return } } })
+        await clock.sleep(ms(1))
+        say(poll(rx))
+        await clock.sleep(ms(1))
+        say(poll(rx))
+        say(poll(rx))
+    }
+    // It is over only once it is empty too.
+    _ = offer(tx, "last")
+    _ = move tx
+    say(poll(rx))
+    say(poll(rx))
+
+    let channel(numbers, given) = channel.new[i64](8)
+    await nursery n {
+        spawn(n, fn[move numbers]() {
+            for i in 0..7 {
+                if i % 3 == 0 { await clock.sleep(ms(1)) }
+                assert offer(numbers, i)
+            }
+        })
+        while true {
+            let some_of_them = await gather(given)
+            if len(some_of_them) == 0 { break }
+            term.print("{some_of_them}")
+        }
+    }
+
+    let channel(gives, takes) = channel.new[part](4)
+    defer await drain(move takes, done)
+    for i in 1..4 { await give(gives, i) catch _ { return } }
+    term.print("{parts(takes)}")
+}

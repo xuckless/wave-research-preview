@@ -32,21 +32,15 @@ fn talks(from: mut net.reading, lines: move channel.sender[string]) needs { susp
     }
 }
 
-fn next(out: channel.receiver[string]) -> option[string] needs { suspend, io.clock } {
-    var got: option[string] = none
-    await nursery _n within ms(0) { got = await recv(out) } catch _ { }
-    got
-}
-
-fn writer(to: mut net.writing, out: channel.receiver[string]) needs { suspend, alloc, io.clock } {
+fn writer(to: mut net.writing, out: channel.receiver[string]) needs { suspend, alloc, par } {
     while true {
         match await recv(out) {
             some(line) => {
                 var text = move line
                 while true {
-                    match await next(out) {
-                        some(more) => { append(mut text, more) },
-                        none => { break },
+                    match poll(out) {
+                        item(more) => { append(mut text, more) },
+                        empty | over => { break },
                     }
                 }
                 await net.write(mut to, bytes(text)) catch _ { return }

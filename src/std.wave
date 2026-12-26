@@ -27,6 +27,8 @@ type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.recei
 // Wide enough that no two of them share a line of any cache.
 type atomic.padded[t: any] = struct { pub value: t }
 type channel.closed = enum { closed } derives eq, show
+// What `poll` found: the oldest item, nothing for now, or nothing ever again.
+type channel.next[t: any] = enum { item(t), empty, over }
 type timed_out = enum { timed_out } derives eq, show
 
 interface core {
@@ -182,6 +184,8 @@ interface channel {
     fn offer[t](tx: channel.sender[t], x: move t) -> bool needs { par }
     // Nothing once every sender is gone and every item was taken.
     fn recv[t: any](rx: channel.receiver[t]) -> option[t] needs { suspend }
+    // Never waits. `empty` while a sender is left, and `over` from when `recv` would give nothing.
+    fn poll[t: any](rx: channel.receiver[t]) -> channel.next[t] needs { par }
     // Closes the channel, waits for the room that is still reserved, and hands over what is left.
     fn drain[t: any](c: move channel.receiver[t], f: fn(move t)) needs { suspend, await f }
 }

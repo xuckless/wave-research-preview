@@ -352,7 +352,7 @@ fn depth(t: tree) -> i64 needs {}
 - There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.start` take a varying number of arguments, and are built-in forms, not functions a program can define.
 - `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the call is an error, so a dependency can never capture a local name.
 - Only a type's own module adds to its namespace.
-- Every non-unit result is used, or discarded with `_ = f()`. Where the value may say that something failed, which is a `bool`, an `option`, a `result` and whatever C gives back, the error offers no edit. It says how to look at the value, and names `_ =` last.
+- Every non-unit result is used, or discarded with `_ = f()`. Where the value may say that something failed, which is a `bool`, an `option`, a `result` and whatever C gives back, or hold an item that `poll` took, the error offers no edit. It says how to look at the value, and names `_ =` last.
 
 ### Generics and interfaces
 
@@ -613,7 +613,7 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 The tasks of a thread share one queue, and each runs until it must wait or ends.
 
 - `spawn` puts the new task at the end of the queue, and the parent goes on. A task whose wait is over goes to the end too.
-- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `notify` and `spawn` are not turns. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
+- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` are not turns. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
 - Timers fire by due time, and by age when that is the same. All that are due fire before any task goes on. A task that ends at the moment its nursery's `within` fires is too late.
 - Items and room in a channel go to whoever has waited longest. An item put after the receiver is gone is dropped.
 - A signal remembers one `notify`, and each `notify` ends one `wait`.
@@ -641,7 +641,7 @@ The body may read anything outside it and mutate only its own item. The item seq
 
 - **What it goes over.** A range, `vec`, `slice`, `array`, `buf`, `map`, or `chunks`. What gives one item after the other, such as `words` or an `iter fn`, is collected first.
 - **What the body may need.** `alloc`, `par`, `io.term` and `io.clock`, and the methods and functions whose types say that they need no more. Not `suspend`, `ffi` or an effect that a caller brings in. It takes nothing along, so it cannot move a value from outside either.
-- **What it shares.** `atomic`, `signal.notify`, `offer`, and copies of a `channel.sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
+- **What it shares.** `atomic`, `signal.notify`, `offer`, `poll`, and copies of a `channel.sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
 - **Order.** Items begin in order, in runs of neighbours. A thread takes the next run when it has done its last one, and a run gets longer while its items are short. So item 9 may begin before item 2 has, on another thread. Nothing in a plain body can wait for another item.
 - **Failures.** When several items fail, the function fails with the error of the first of them in the list. All items before that one have run, so it is the same error every time. Some after it may have run too.
 - **Traps.** The first trap in time ends the program, and nothing of a second one is printed. Which it is, when several items trap or when one fails and one traps, may change from run to run.
@@ -700,7 +700,7 @@ Only these can change through a read reference.
 
 | Type | Use | Needs |
 |---|---|---|
-| `channel.sender[t]`, `channel.receiver[t]` | Bounded channel; each end is a value that can be moved to a task or isolate | `suspend`; `offer` needs only `par` |
+| `channel.sender[t]`, `channel.receiver[t]` | Bounded channel; each end is a value that can be moved to a task or isolate | `suspend`; `offer` and `poll` need only `par` |
 | `mutex[t]` | `with mut g = lock(m) { }` | `lock` |
 | `atomic[t]` | Counters, flags and small state machines | `par` |
 | `signal` | `notify` it, `await wait` for it | `suspend` to wait; `notify` needs nothing |
@@ -708,6 +708,18 @@ Only these can change through a read reference.
 
 - `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender. Receivers and signals cannot be copied.
 - `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`. `recv` only reads the receiver, so several tasks may take from one channel, and each item goes to one of them.
+- `poll(rx)` never waits, and does not notice a cancel. It gives `item(x)`, `empty` when nothing is there yet, or `over` when `recv` would give none. The two look different because a loop that takes the first for the second loses what comes later. A loop that only polls never waits, so it keeps its thread, and no other task of it goes on. So wait with `recv`, and `poll` for what else is there:
+
+  ```
+  match await recv(rx) {
+      some(first) => {
+          push(mut batch, first)
+          while true { match poll(rx) { item(x) => push(mut batch, x), empty | over => { break } } }
+      },
+      none => { return },
+  }
+  ```
+
 - A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
 - `try await send(tx, move j)` waits for room and puts the item there. When no receiver is left it fails with `channel.closed`, and the item is dropped, as it is when the task is cancelled before there is room. So `send` takes nothing linear.
 - `with slot = try await reserve(tx) { put(move slot, move j) }` does the same in two steps, for what is linear or is only made once there is room. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `channel.closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
@@ -1642,7 +1654,7 @@ const usage: str = r##"usage: raw FILE
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
-| `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `drain` |
+| `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
