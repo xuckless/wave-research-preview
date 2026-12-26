@@ -1,0 +1,92 @@
+// Reads the archives that `archives.py` made or broke, and makes some that it reads.
+import checksums
+import encodings
+import fs
+import tar
+import term
+
+const MOST: tar.limits = tar.limits(entries: 100_000, each: 1 << 26, all_together: 1 << 26)
+
+type file = struct { about: tar.entry, data: vec[u8] }
+
+// All that is in it, given in parts of `size` bytes.
+fn read(archive: slice[u8], size: i64, any_names: bool) -> vec[file] fails tar_err needs { alloc } {
+    var r = if any_names { tar.new_reader_any_names(MOST) } else { tar.new_reader(MOST) }
+    var found = vec.new[file]()
+    var at = 0
+    while true {
+        match try tar.next(mut r) {
+            more => {
+                let to = min(at + size, len(archive))
+                tar.give(mut r, archive[at..to])
+                at = to
+            },
+            begins => push(mut found, file(about: copy tar.current(r), data: [])),
+            part => append(mut found[len(found) - 1].data, tar.data(r)),
+            over => break,
+        }
+    }
+    found
+}
+
+fn told(found: slice[file]) -> string needs { alloc } {
+    var out = "ok"
+    for f in found {
+        assert len(f.data) == f.about.size
+        append(mut out, " {encodings.to_hex(bytes(f.about.name))},{f.about.kind},{f.about.size},{checksums.crc_32(f.data)},{f.about.time},{f.about.mode},{encodings.to_hex(bytes(f.about.link))}")
+    }
+    out
+}
+
+// An archive of what is in this one, taken after each entry. A device has no way to be written.
+fn made(archive: slice[u8]) -> vec[u8] fails tar_err needs { alloc } {
+    var w = tar.new_writer()
+    var out = vec.new[u8]()
+    for f in try read(archive, len(archive), false) {
+        if f.about.kind == device { continue }
+        try tar.begin(mut w, f.about)
+        let half = len(f.data) / 2
+        tar.write(mut w, f.data[0..half])
+        tar.write(mut w, f.data[half..len(f.data)])
+        append(mut out, tar.take(mut w))
+    }
+    tar.finish(mut w)
+    append(mut out, tar.take(mut w))
+    out
+}
+
+fn number(v: slice[u8], at: i64) -> i64 needs {} {
+    i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
+}
+
+// Each case is 0 to read it, 1 to make another of it or 2 to read it with any names, how large the parts are, how long it is, and
+// then the archive.
+fn try_all(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    var at = 0
+    while at < len(data) {
+        let end = at + 9 + number(data, at + 5)
+        let archive = data[at + 9..end]
+        if data[at] == 1 {
+            match catch made(archive) { ok(v) => term.print(encodings.to_hex(v)), err(e) => term.print("err {e}") }
+        } else {
+            match catch read(archive, number(data, at + 1), data[at] == 2) { ok(found) => term.print(told(found)), err(e) => term.print("err {e}") }
+        }
+        at = end
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    await try_all(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}

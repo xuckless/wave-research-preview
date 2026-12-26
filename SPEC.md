@@ -1341,7 +1341,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `pattern`, `lines`, `http` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines`, `http` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1952,7 +1952,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `url`, `pattern`, `lines` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1999,7 +1999,8 @@ pub fn main() needs { alloc, io.term } {
 | `json` | `parse` and `written` for a value of any shape, `at`, `text_at`, `i64_at` and others for what stands at a place such as `ops[2].text`, `member_called` for a name that is data; a `reader` and a `writer` for one piece at a time, see JSON below | Grows with the length. A reader keeps the piece it is at, and one level for each list and object around it |
 | `deflate` | Packs and unpacks by DEFLATE, `bare` or inside of `zlib` or `gzip`: `pack` and `unpack` for all of it at once, a `packer` and an `unpacker` for one part at a time, see DEFLATE below | Grows with the length, whatever the data. An unpacker keeps up to 128 KB of what came out, and the part it was given. A packer takes about 1 MB |
 | `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
-| `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
+| `tar` | Archives in parts: a `reader` with limits and `give`, `next`, `current` and `data`; a `writer` with `add`, `add_folder`, or `begin` and `write`, and `finish`, see Tar below | Grows with the length. A reader keeps the part it was given and the names, and never room for a size it was only told |
+| `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, `stays_below` for a name that came from elsewhere, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
 | `url` | Addresses of RFC 3986: `read`, or `read_with_user`; `scheme`, `user`, `host`, `port`, `authority`, `address` for `net.connect`, `path`, `query`, `fragment`, `target`, `segments` and `pairs` decoded, `same_origin`; `join` for one that is relative; `with_path`, `with_pairs`, `without_fragment`; `encode`, `decode`, `read_pairs`, `write_pairs`. See Addresses below | Grows with the length |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
@@ -2057,6 +2058,16 @@ fn main() needs { alloc, io.term } {
 - **Links** have the kind `symlink`, and what is in them is where they lead. Nothing is followed, and nothing is written to a disk. A program that unpacks to one does it below a folder, see Files below a folder.
 - **Writing.** `new_writer`, `add` with a name, the data, `stored` or `packed` and a time, `add_folder`, `finish`, and `take` as for a writer of JSON. The same entries give the same bytes, since the time is given: `zip.EARLIEST` where none matters.
 - Archives and entries over 4 GB are read and written. Encrypted ones, several parts, and other ways of packing are refused by name.
+
+**Tar.** `tar` reads and writes from the front in parts, mostly with `deflate` between it and the file. It knows `ustar`, the records of pax, and the long names of GNU when reading.
+
+- **Reading.** `tar.new_reader(tar.limits(entries: 1000, each: 1 << 26, all_together: 1 << 28))`, then `next` gives `more` when it needs another part from `give`, `begins` for a new entry, which `current` shows, `part` when `data` has some of what is in it, and `over`. Only then the archive is known to be whole. After a failure `next` fails in the same way again.
+- **An entry** has `name`, `kind`, `size`, `time`, `mode` and `link`. The kinds are `regular`, `directory`, `symlink`, `hard_link`, `device` and `pipe`. Nothing is written to a disk, so a link, a device or a pipe is only made by a program that does it itself.
+- **Names** go through the same check as in `zip`, `paths.stays_below`, and no two entries are one file or lie in what is no folder. A folder may come twice. A `./` in front is taken off, and the folder `.` itself is passed over. `new_reader_any_names` takes all names and links as they are, to show them.
+- **Links.** A `symlink` may only lead to a place below the folder, with a `..` at its front only, and nothing may lie below one. A `hard_link` has to name a file that came before it.
+- **Refused** is also what two readers would understand in two ways: a name that is said twice before one entry, records that go on behind their end, data at what is no file, and anything but zeros behind the end. An archive has to have an end.
+- **Writing.** `new_writer`, `add` with a name, the data and a time in seconds since 1970, `add_folder`, `finish` and `take`. For what is too long to be kept, or is a link, there are `begin` with an entry and `write` for each part. Names and links are checked as in reading. The same entries give the same bytes. What has no room in `ustar` goes into records of pax.
+- Files with holes are refused by name, and so are the kinds that only one maker knows. Who owns a file is not told.
 
 **Paths.** `paths` works on the text alone, with `/` between the parts.
 
@@ -2357,6 +2368,7 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `net/http` | `http` | What waits: a server and a client on a connection. Cookies, forms, `multipart`, files and routes by a pattern come after it |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
+| `archive/tar` | `tar` | Files with holes, who owns a file, the numbers of devices, and writing devices |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
 | `time` | `clock`, `dates` | Forms by a pattern, names of months in other languages, weeks by their number |
 | `regexp` | `pattern` | Classes of Unicode such as `\p{L}`, capitals outside of ASCII under `(?i)`, several patterns at once, and texts that are no UTF-8 |
