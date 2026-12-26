@@ -1,0 +1,4 @@
+// E0110 the same for what a function gives back, on one side of an `if`
+type unfit = enum { odd }
+fn g(x: i64) -> i64 fails unfit needs {} { if x < 0 { fail odd } else { x } }
+fn f(b: bool, p: fnptr(i64) -> i64 needs {}) -> fnptr(i64) -> i64 fails unfit needs {} needs {} { if b { g } else { p } }

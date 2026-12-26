@@ -289,6 +289,8 @@ impl<'a> Emit<'a> {
             };
         }
         match (&got.ty, want) {
+            // A bridge finds what it leads to behind `env`, which a pointer has not.
+            (Ty::Fn(_), Ty::Fn(to)) if to.pointer => unreachable!("the checker refuses `{}` as `{want}`", got.ty),
             (Ty::Fn(from), Ty::Fn(to)) => {
                 let (from, c) = (from.clone(), self.c(&got.ty));
                 let thunk = self.bridge(&Signature::of_type(&from), &format!("{c} f = *({c} *)env; "), Bridged::Value(got.ty.clone()), to);

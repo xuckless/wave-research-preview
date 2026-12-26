@@ -1,0 +1,3 @@
+// E0110 a function that pauses is called in another way, and a pointer does not say which one it is
+fn later(f: fnptr(i64) -> i64 needs { suspend }) -> i64 needs { suspend, alloc } { await box f(1) }
+fn f(p: fnptr(i64) -> i64 needs {}) -> i64 needs { suspend, alloc } { await later(p) }

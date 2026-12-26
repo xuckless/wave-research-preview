@@ -26,6 +26,17 @@ fn given(f: fn(i64) -> i64) -> i64 needs { f } { each(4, f) + each(3, f) }
 
 fn given_later(f: fn(i64) -> i64) -> i64 needs { await f } { await each_later(4, f) }
 
+type unfit = enum { below }
+
+fn checked(x: i64) -> i64 fails unfit needs {} { if x < 0 { fail below } else { x } }
+
+// What cannot fail or pause goes where that may happen: by its name to a pointer, and as a pointer to a `fn`.
+fn by_pointer(f: fnptr(i64) -> i64 fails unfit needs {}, x: i64) -> i64 needs {} { f(x) catch _ { -1 } }
+
+fn by_fn(f: fn(i64) -> i64 fails unfit needs {}, x: i64) -> i64 needs {} { f(x) catch _ { -1 } }
+
+fn later(f: fnptr(i64) -> i64 needs { suspend, io.clock }) -> i64 needs { suspend, io.clock, alloc } { await box f(5) }
+
 fn main() needs { io.term, alloc, suspend, io.clock } {
     let k = 10
     let p: fnptr(i64) -> i64 needs {} = twice
@@ -34,6 +45,8 @@ fn main() needs { io.term, alloc, suspend, io.clock } {
     term.print("{each(4, if k > 3 { twice } else { c })} {each(4, if k < 3 { twice } else { c })}")
     term.print("{await each_later(4, slowly)} {each_later(4, twice)} {each_later(4, c)}")
     term.print("{await given_later(slowly)} {given_later(p)} {await given_later(fn[k](x: i64) { await slowly(x) + k })}")
+    for x in [4, -4] { term.print("{by_pointer(twice, x)} {by_pointer(checked, x)} {by_pointer(if x > 0 { twice } else { checked }, x)} {by_fn(p, x)} {by_fn(if x > 0 { p } else { checked }, x)}") }
+    term.print("{await later(twice)} {await later(slowly)} {await later(if k > 3 { twice } else { slowly })}")
     let l: fn(i64) -> i64 needs { suspend, io.clock } = fn(x: i64) { await slowly(x) }
     term.print("{await each_later(4, l)} {await each_later(4, l)}")
 }
