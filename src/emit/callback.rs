@@ -62,7 +62,8 @@ impl<'a> Emit<'a> {
         let over = if behind == 0 && f.sig.needs.is_empty() { "" } else { "wave_thread_over();\n" };
         let thunk = self.name("called_back");
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
-        self.function(&format!("static {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
+        // C may have other names for the types, by which a sanitizer in it would tell this function from the one it expects.
+        self.function(&format!("__attribute__((no_sanitize(\"function\"))) static {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
         thunk
     }
 
