@@ -1313,8 +1313,9 @@ enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_TEXT, IO_
 static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == NO_TEXT ? NOT_TEXT : IO_FAILED; }
 #define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v6._0 = (code) == NO_CODE ? 0 : (code)})
 
-/// A file that is read. `next` was read ahead, and `at` bytes of it were given out. `fd` is open as long as there may be `more`.
-typedef struct { string next; int64_t at; int fd; bool more; } wave_source;
+/// A file that is read. `next` was read ahead, and `at` bytes of it were given out. The system has given `taken` bytes. `fd` is
+/// open as long as there may be `more`.
+typedef struct { string next; int64_t at, taken; int fd; bool more; } wave_source;
 
 /// The variants of `fs.entry_kind` in `std.wave`, in order.
 enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
@@ -1510,7 +1511,7 @@ static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) 
   int code = 0;
   // What the system says about its length saves copies. It may be wrong by now, and is zero for a pipe.
   struct stat own;
-  int64_t about = fstat(f->fd, &own) || !S_ISREG(own.st_mode) ? 0 : own.st_size - lseek(f->fd, 0, SEEK_CUR) + 1;
+  int64_t about = fstat(f->fd, &own) || !S_ISREG(own.st_mode) ? 0 : own.st_size - f->taken + 1;
   // Zero is for what is no regular file as well, and that may wait although the system says nothing of it.
   if (pace == AT_ONCE && (about < 1 || WAVE_LEAST(about, most - out->len) > SHORT_COPY)) return WOULD_WAIT;
   while (f->more && out->len < most) {
@@ -1527,7 +1528,7 @@ static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) 
     if (room > most - out->len) room = most - out->len;
     size_t part = (size_t)(room < ONE_READ ? room : ONE_READ);
     ssize_t n = pace == AT_ONCE ? read_at_once(f->fd, out->data + out->len, part) : read(f->fd, out->data + out->len, part);
-    if (n > 0) out->len += n;
+    if (n > 0) out->len += n, f->taken += n;
     else if (n == 0) file_stop(f);
     // Whatever is wrong, a helper finds it again.
     else if (pace == AT_ONCE) { code = WOULD_WAIT; break; }
