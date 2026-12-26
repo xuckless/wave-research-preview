@@ -2087,7 +2087,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Is the name Wave usable? | Check trademarks, package names and the existing project, then keep or change it |
 | Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
-| Are portable vector types needed, such as four `i64` side by side? | Only if real programs have loops that `facts` shows cannot vectorise |
+| Which vector types and operations does the library need, such as 16 bytes side by side? They will be a small module of the library and no new syntax, since the library is to be written in this language | The map and a JSON reader are written with them. An operation is added when one of the two needs it, gives the same result on every chip, and loads from a list with a bounds check |
 | Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
