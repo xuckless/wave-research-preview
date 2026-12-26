@@ -949,6 +949,7 @@ impl Cx<'_> {
                 }
                 let origin = match value.lends(self.w) {
                     _ if ty.changes_hands() => Origin::Owned { mutable: *mutable },
+                    _ if matches!(&ty, Ty::Fn(f) if f.mode == Mode::Mut) => Origin::Ref { mutable: *mutable },
                     Some(m) => Origin::Ref { mutable: m && *mutable },
                     None if view || inside => Origin::Ref { mutable: false },
                     None => Origin::Owned { mutable: *mutable },
@@ -1431,11 +1432,12 @@ impl Cx<'_> {
                 if let Origin::Owned { mutable: false } | Origin::Ref { mutable: false } = l.origin {
                     let (name, first) = (l.name.clone(), l.at);
                     let (origin, start) = (l.origin, self.lets.get(&first.start).copied());
+                    let changing = matches!(&l.ty, Ty::Fn(f) if f.mode == Mode::Mut);
                     let d = self.say("E0205", e.at, format!("`{name}` cannot be changed"));
                     d.because.push((first, "it is declared here".into()));
                     match (origin, start) {
-                        (Origin::Owned { .. }, Some(start)) => d.fix(Fixer::Semantic, format!("declare it with `var {name}`"), vec![Edit::Replace(start, "var".into())]),
-                        (Origin::Owned { .. }, None) => d.hint(format!("declare it with `var {name}`")),
+                        (_, Some(start)) if changing || matches!(origin, Origin::Owned { .. }) => d.fix(Fixer::Semantic, format!("declare it with `var {name}`"), vec![Edit::Replace(start, "var".into())]),
+                        (Origin::Owned { .. }, _) => d.hint(format!("declare it with `var {name}`")),
                         (Origin::Ref { .. }, _) => d.hint(format!("take it as `mut`: `{name}: mut …`, or `mut {name}` in a `with`, `for` or `match mut`")),
                     };
                 }
