@@ -146,31 +146,62 @@ impl Cx<'_> {
     }
 }
 
-/// Where work of an isolate that waits would start a task or share out a loop, and what stands there. A trap has one task to
-/// end, which is the one that trapped.
-pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, String)> {
+/// Every call and block that the program may come to from `body`, however far down, with the function that it is in.
+fn reached<'a>(p: &'a Program, body: &'a hir::Block, see: &mut dyn FnMut(&str, &'a hir::Block, &[&'a Ex])) {
     let fns = by_name(p);
     let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
     // A pointer may be any of its type that a program makes.
     let named: Vec<(&str, &Ty)> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some((&**f, &e.ty)) } else { None }).collect();
+    let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![(String::new(), body)]);
+    while let Some((of, b)) = todo.pop() {
+        let all = b.exprs();
+        let mut found: Vec<usize> = vec![];
+        for inner in &all {
+            match &inner.kind {
+                ExKind::Call { callee: Callee::Value(held), .. } => found.extend(named.iter().filter(|(_, ty)| alike(ty, &held.ty)).flat_map(|(f, _)| known(f))),
+                ExKind::Call { callee, .. } => found.extend(meant(&fns, callee)),
+                ExKind::FnName(f) => found.extend(known(f)),
+                _ => {}
+            }
+        }
+        todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| (format!(" in `{}`", p.fns[f].name), &p.fns[f].body)));
+        see(&of, b, &all);
+    }
+}
+
+fn is_asked(e: &Ex) -> bool {
+    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if module == "proc" && name == "asked")
+}
+
+/// Where work of an isolate that waits would start a task, share out a loop or wait for a signal, and what stands there. A
+/// trap has one task to end, which is the one that trapped.
+pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, String)> {
     let mut out = vec![];
     for (i, e) in bodies(p).enumerate().flat_map(|(i, b)| b.exprs().into_iter().map(move |e| (i, e))) {
         let Some(Ex { kind: ExKind::Closure { body, .. }, .. }) = isolates(e).filter(|work| work.ty.waits()) else { continue };
-        let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![(String::new(), body)]);
-        while let Some((of, b)) = todo.pop() {
-            let mut found: Vec<usize> = vec![];
-            for inner in b.exprs() {
+        reached(p, body, &mut |of, b, all| {
+            for inner in all {
                 match &inner.kind {
-                    ExKind::Spawn { times, .. } => out.push((i, e.at, format!("{}{of}", if *times == 1 { "`spawn`" } else { "`await par for`" }))),
-                    ExKind::Call { callee: Callee::Value(held), .. } => found.extend(named.iter().filter(|(_, ty)| alike(ty, &held.ty)).flat_map(|(f, _)| known(f))),
-                    ExKind::Call { callee, .. } => found.extend(meant(&fns, callee)),
-                    ExKind::FnName(f) => found.extend(known(f)),
+                    ExKind::Spawn { times, .. } => out.push((i, e.at, format!("{}{of}, which a trap would leave running", if *times == 1 { "`spawn`" } else { "`await par for`" }))),
+                    _ if is_asked(inner) => out.push((i, e.at, format!("`proc.asked`{of}, and whether the program is asked to end is not for one part of it"))),
                     _ => {}
                 }
             }
-            todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| (format!(" in `{}`", p.fns[f].name), &p.fns[f].body)));
-            out.extend(b.statements().iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, format!("`par for`{of}"))));
-        }
+            out.extend(b.statements().iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, format!("`par for`{of}, which a trap would leave running"))));
+        });
+    }
+    out.dedup();
+    out
+}
+
+/// Where the items of an `await par for` would wait for a signal. Only the tasks of the first thread hear of one.
+pub(super) fn asked_by_items(p: &Program) -> Vec<(usize, Span)> {
+    let mut out = vec![];
+    for (i, s) in bodies(p).enumerate().flat_map(|(i, b)| b.statements().into_iter().map(move |s| (i, s))) {
+        let StKind::AwaitPar { run, .. } = &s.kind else { continue };
+        let run = if let ExKind::Try(run) = &run.kind { run } else { run };
+        let ExKind::Nursery { body, .. } = &run.kind else { unreachable!("see `hands`") };
+        reached(p, body, &mut |_, _, all| out.extend(all.iter().filter(|e| is_asked(e)).map(|_| (i, s.at))));
     }
     out.dedup();
     out

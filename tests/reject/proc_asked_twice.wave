@@ -1,0 +1,9 @@
+// E0613 the second one ends the program at once, whatever it still does
+import clock
+import proc
+test "a cleanup that takes longer than the patience of whoever asks" {
+    proc.pretend_asked(ms(1), stop)
+    proc.pretend_asked(ms(2), key)
+    _ = await proc.asked()
+    await clock.sleep(ms(5))
+}

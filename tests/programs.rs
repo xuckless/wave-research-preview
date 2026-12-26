@@ -149,7 +149,7 @@ fn errors_show_the_line_and_its_repair() {
         ("match_after_try", &["    >     match catch half(3) {"]),
         ("param_mode_first", &["    > fn add(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }"]),
         ("send_linear", &["    fix: what must be used up goes in two steps: `with slot = try await reserve(tx) { put(move slot, move x) }`"]),
-        ("module_function_unknown", &["    fix: it has `command`, `pretend`, `read`, `run`, `start`, `stop`, `wait`; `wave explain proc` shows each"]),
+        ("module_function_unknown", &["    fix: it has `asked`, `command`, `pretend`, `pretend_asked`, `read`, `run`, `start`, `stop`, `wait`; `wave explain proc` shows each"]),
         ("semicolons", &["    >     let b = a", "    >     if b > 1 { return 1", "    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
         ("variant_names", &["    > type job = enum { waits(i64, text: string), over }"]),
         ("capture_part", &["    fix: a closure takes whole variables; give the part a name first: `with mut part = c.… { … fn[mut part] … }`"]),
@@ -691,6 +691,7 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("proc_read", &[("cleanup", "proc.read(mut c)")]),
     ("proc_wait", &[("cleanup", "proc.wait(move c)")]),
     ("proc_stop", &[("cleanup", "proc.stop(move c)")]),
+    ("proc_asked", &[("cleanup", "proc.asked()")]),
     ("fractions", &[("length", "dot(a, b)")]),
     ("own", &[("assertion", "assert a != 3"), ("shift", "a << by"), ("conversion", "i32(a)"), ("overflow", "a / by + n"), ("division", "a / by"), ("index", "v[a]"), ("stale", "p[h]")]),
 ];

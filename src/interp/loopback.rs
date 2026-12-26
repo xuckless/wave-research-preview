@@ -95,6 +95,7 @@ impl Interp<'_> {
                 *self.sends(c) = Sends::NoMore;
                 Ended(Ok(Value::Unit))
             }
+            Doing::Asked => Waits(Doing::Asked),
             Doing::Opening(..) | Doing::Raising(_) => unreachable!("only on real time"),
         }
     }

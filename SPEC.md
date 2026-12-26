@@ -1786,7 +1786,7 @@ const usage: str = r##"usage: raw FILE
 | `clock` | `now`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
-| `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
+| `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below; `asked`, and for a `test` `pretend_asked`, see Being asked to end. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
 **Types of a module.** This holds for the library and for the files of a program. A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one called like its module with `_err` behind it, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. For `proc.exited(0)`, without the type, `check` says how to write it. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
 
@@ -2311,25 +2311,33 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
-**Being asked to end.** Not built yet, and only designed. A system asks a program to end with a signal, and a server then wants to finish what it has begun. A task waits for that as for anything else:
+**Being asked to end.** A system asks a program to end with a signal, and a server then wants to finish what it has begun. A task waits for that as for anything else:
 
-```
-await nursery n {
-    spawn(n, fn { await serve(…) })
-    _ = await proc.asked()
-    fail stopping
+```lang
+import net
+import proc
+
+type ends = enum { asked(proc.wish) }
+
+fn until_asked(l: mut net.listener) fails ends needs { suspend, io.net.listen, io.proc, alloc } {
+    try await nursery n {
+        spawn(n, fn[mut l]() { while true { await net.close(await net.accept(mut l) catch _ { continue }) } })
+        fail asked(await proc.asked())
+    }
 }
 ```
 
 - `proc.asked()` gives a `proc.wish` and needs `suspend` and `io.proc`. A wish is `stop`, `key` or `hung_up`: the signals `TERM`, `INT` and `HUP`. No other signal is given to a program.
-- **There is no new way to end.** The block fails, the nursery cancels its tasks, and each runs its `defer` with the five seconds that a cancelled scope has. Whoever wants to finish requests first tells the tasks through a channel, and fails later. The exit code is up to `main`: other programs expect 143 after `stop` and 130 after `key`.
-- **Only while somebody waits.** Before the first `asked` and after a cancelled one, a signal does what it always does, which is to end the program. So a program that never asks is as before, and one that hangs before it asks can be ended.
-- **The second one ends the program at once.** When the first is delivered, the way of the system is back. A cleanup that hangs is then ended by asking again, as people do.
-- Several tasks that wait all get the same wish. Two signals before any of them runs count as the first.
-- The handler writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
+- **There is no new way to end.** The block fails, the nursery cancels its tasks, and each runs its `defer` with the five seconds that a cancelled scope has. The exit code is up to `main`: other programs expect 143 after `stop` and 130 after `key`. Whoever wants to finish requests first lets only the part fail that takes new ones, and waits for the others. `serve` in `examples/http.wave` does that: it closes the listener, gives all who are there five seconds, and cancels the rest.
+- **Only while somebody waits.** Before the first `asked` and after a cancelled one, `TERM` and `INT` do what they always do, which is to end the program. So a program that never asks is as before, and one that hangs before it asks can be ended.
+- **The second one ends the program at once.** When the first `TERM` or `INT` is delivered, both do again what the system has them do. A cleanup that hangs is then ended by asking again, as people do.
+- **`HUP` is kept.** Many programs read their settings again when it comes, and one that is still busy with that must not be ended by the next. So once a program has asked, `HUP` never ends it: one that comes between two `asked()` is given to the next, and several count as one.
+- What a program was started to ignore stays ignored, such as `HUP` under `nohup`.
+- Several tasks that wait all get the same wish. Of a `TERM` and an `INT` that come before any of them runs, the first counts.
+- The handler notes which it was, writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
 - A key at the terminal reaches the children of the program as well. What they do about it is theirs.
-- Refused where the process is not ours: in a library for other languages, and in an isolate. To begin with, only the first thread may wait, and not the items of an `await par for`.
-- In a `test` no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time. Under `wave run --seed` it is the real one.
+- **Refused** in a library for other languages, where the process is not ours, in an isolate (`E0715`), and in the items of an `await par for` (`E0712`), since only the first thread waits for signals. That goes for the functions they call too.
+- **In a `test`** no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time, and only the block of a `test` calls it (`E0616`). If it comes while nobody waits and would end the program, the test traps there. Under `wave run --seed` it is the real one.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 

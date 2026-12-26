@@ -313,6 +313,8 @@ const ROWS: &[Row] = &[
     ("proc", "stop", Any, "WAVE_HAD(t, A_CHILD, .child = $0); $net{wave_child_start(t, &$w, IN_STOP, $0, $at)} wave_child_done(t, $w.child);"),
     ("proc", "pretend", Any, "WAVE_COMMAND($t, $0, $at) WAVE_OUTSIDE(t); wave_pretend(&$t, $1, (wave_ending){$2->f_ending.tag, $2->f_ending.as.v0._0}, \
         (str){$2->f_out.data, $2->f_out.len}, (str){$2->f_error.data, $2->f_error.len}); WAVE_INSIDE(t);"),
+    ("proc", "asked", Any, "$net{wave_wish_wait(t, &$w, $at)} if (!t->gone) $r.tag = (uint8_t)$w.fd;"),
+    ("proc", "pretend_asked", Any, "WAVE_OUTSIDE(t); wave_pretend_asked(t, $0, $1.tag, $at); WAVE_INSIDE(t);"),
     ("fs", "create_temp", Any, "(void)$0; $r.ok = string_empty;"),
     ("fs", "write", Any, "string_add($0, $1.data, $1.len); (void)$r;"),
     ("fs", "persist", Any, "WAVE_OUTSIDE(t); int $t = file_write($1, str_of($0)); WAVE_INSIDE(t); string_drop($p0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
