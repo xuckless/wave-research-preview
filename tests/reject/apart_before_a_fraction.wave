@@ -1,0 +1,2 @@
+// E0002 this is no whole number
+fn f() -> f64 needs {} { 1_000.5 }

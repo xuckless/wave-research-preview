@@ -1,0 +1,2 @@
+// E0002 only whole numbers are long enough to need it
+fn f() -> f64 needs {} { 1.5_0 }

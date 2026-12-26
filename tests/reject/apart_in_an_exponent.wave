@@ -1,0 +1,2 @@
+// E0002 an exponent is no whole number by itself
+fn f() -> f64 needs {} { 1e1_0 }

@@ -1,0 +1,2 @@
+// E0002 a point is no digit
+fn f() -> f64 needs {} { 1_.5 }

@@ -1,0 +1,2 @@
+// E0002 nothing follows the `_`
+fn f() -> i64 needs {} { 5_ }

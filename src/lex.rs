@@ -99,6 +99,9 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
             (Some(Tok::Newline), 1)
         } else if first.is_ascii_digit() {
             let (tok, len) = number(rest).ok_or_else(|| Diag::new("E0002", here(at, 1), "this is not a number".into()))?;
+            if let Some(d) = parted(here(at, len), &rest[..len], &tok, &rest[len..]) {
+                return Err(d);
+            }
             (Some(tok), len)
         } else if let Some(raw) = raw(rest) {
             let len = raw.len.ok_or_else(|| raw.never_closed(at))?;
@@ -325,6 +328,21 @@ pub fn character(chars: &mut std::str::Chars, at: Span) -> Result<char, Diag> {
         },
         Some(c) => Ok(c),
     }
+}
+
+/// What is wrong with a `_` in a number.
+fn parted(at: Span, text: &str, tok: &Tok, behind: &str) -> Option<Diag> {
+    let digits = text.strip_prefix("0x").or(text.strip_prefix("0b")).unwrap_or(text);
+    let whole = matches!(tok, Tok::Int(_));
+    if !text.contains('_') || whole && digits.split('_').all(|part| !part.is_empty()) {
+        return None;
+    }
+    let mut d = Diag::new("E0002", at, "a `_` stands only between two digits of a whole number, as in `1_000` and `0xff_ff`".into());
+    // With a letter behind it, `0_x1` would become another number.
+    if !behind.starts_with(begins_word) {
+        d.fix(Class::Mechanical, "write the number without it", vec![Edit::Replace(at, text.replace('_', ""))]);
+    }
+    Some(d)
 }
 
 fn number(rest: &str) -> Option<(Tok, usize)> {

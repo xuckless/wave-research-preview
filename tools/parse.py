@@ -97,6 +97,8 @@ def lex(src, base=1):
         if kind == "ws": continue
         if kind == "chr" and re.search(r"\\(?![ntr\\\"'{]|u\{)", re.sub(r"\\\\", "", s)): raise SyntaxErr(f"line {line}: unknown escape in {s}")
         if kind == "chr" and s.startswith("'\\u{"): letter_end(s, 1, line)
+        if kind == "num" and "_" in s and (re.search("^(?!0x).*[.eE]", s) or "" in re.sub("^0[xb]", "", s).split("_")):
+            raise SyntaxErr(f"line {line}: a `_` stands only between two digits of a whole number")
         if kind == "num" and not number(s): raise SyntaxErr(f"line {line}: no number is written like this, or is so large: {s[:40]}")
         if kind == "nl":
             line += 1

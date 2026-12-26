@@ -1,0 +1,2 @@
+// E0002 one is enough
+fn f() -> i64 needs {} { 1__0 }

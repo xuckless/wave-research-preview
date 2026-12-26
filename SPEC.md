@@ -280,7 +280,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - Fields are private to the module unless `pub`: another file can neither read nor change them, nor build the struct or take it apart, for which all of its fields are needed (`E0127`).
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
 - Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`. Only for printing may a type say itself how it is done, with an `impl show`.
-- Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
+- Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between two digits. Nowhere else: `5_`, `0x_1`, `1__0` and `1.5_0` are refused (`E0002`).
 - A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
 - Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
