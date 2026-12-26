@@ -160,7 +160,7 @@ PAUSES = {"is_stopped": 40}
 
 # Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False}
+ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False}
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
@@ -401,7 +401,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready")
 
 
 def program(name):
@@ -448,6 +448,8 @@ MISTAKES = [
     ("a call into C is not waited for", "if (!wave_call_end((wave_call *)w)) return;", "wave_call_end((wave_call *)w);", "address,undefined", ["waits"]),
     ("a call that is over tells nobody", "    ratev_driver_notify(home->driver);\n", "", "address,undefined", ["waits"]),
     ("more than 64 calls run at once", "HELPERS = 64", "HELPERS = 200", "address,undefined", ["waits"]),
+    ("who never waits keeps the sockets waiting", "static void wave_look(wave_tasks *x) { wave_look_for(x, 0); }", "static void wave_look(wave_tasks *x) { wave_fire_due(x); }", "address,undefined", ["ready"]),
+    ("who never waits keeps everybody waiting", "  if (++x->turns < TURNS) return DONE;", "  if (++x->turns) return DONE;", "address,undefined", ["ready"]),
     ("timers wait for sockets", "patience = due <= now ? 0 :", "patience = 1 ? -1 :", "address,undefined", ["is_silent"]),
     ("a socket in flight is no reason to wait", "if (!x->timers.len && !x->io.out) wave_deadlock(x);", "if (!x->timers.len) wave_deadlock(x);", "address,undefined", ["ways"]),
     ("whether a call has begun is read without the lock", "static bool wave_call_end(wave_call *c) {\n  pthread_mutex_lock(&wave_helpers.lock);\n  bool begun = c->begun;", "static bool wave_call_end(wave_call *c) {\n  bool begun = c->begun;\n  pthread_mutex_lock(&wave_helpers.lock);", "thread", ["random"]),
