@@ -1,0 +1,240 @@
+
+values numbers, 12,279,898 bytes
+  ours                            208 MB/s   1.00 of ours  spread   1%      98 MB           2
+  yyjson                          980 MB/s   4.71 of ours  spread   3%      30 MB   1,200,005
+  yyjson, digits kept            1087 MB/s   5.23 of ours  spread   2%      30 MB   1,200,005
+  serde_json                      265 MB/s   1.27 of ours  spread   1%      67 MB           2
+  serde_json, digits kept         181 MB/s   0.87 of ours  spread   4%      93 MB           2
+  Go                               77 MB/s   0.37 of ours  spread   1%      58 MB           2
+  node                            143 MB/s   0.69 of ours  spread   2%      64 MB           2
+  bun                             275 MB/s   1.33 of ours  spread  10%      48 MB           2
+  Python                          131 MB/s   0.63 of ours  spread   0%      76 MB           2
+
+values short, 11,940,906 bytes
+  ours                            169 MB/s   1.00 of ours  spread   0%      81 MB     100,000
+  yyjson                         1210 MB/s   7.15 of ours  spread   3%      37 MB   1,681,483
+  yyjson, digits kept            1205 MB/s   7.12 of ours  spread   1%      37 MB   1,681,483
+  serde_json                      117 MB/s   0.69 of ours  spread   1%     112 MB     100,000
+  serde_json, digits kept         118 MB/s   0.70 of ours  spread   1%     112 MB     100,000
+  Go                               97 MB/s   0.57 of ours  spread   2%      62 MB     100,000
+  node                             31 MB/s   0.18 of ours  spread   2%     151 MB     100,000
+  bun                              98 MB/s   0.58 of ours  spread   1%     128 MB     100,000
+  Python                           96 MB/s   0.57 of ours  spread   1%      87 MB     100,000
+
+values long, 17,612,277 bytes
+  ours                            387 MB/s   1.00 of ours  spread   0%      63 MB       4,000
+  yyjson                         1039 MB/s   2.69 of ours  spread   1%      17 MB       4,001
+  yyjson, digits kept            1036 MB/s   2.68 of ours  spread   0%      16 MB       4,001
+  serde_json                      789 MB/s   2.04 of ours  spread   1%      16 MB       4,000
+  serde_json, digits kept         776 MB/s   2.00 of ours  spread   1%      16 MB       4,000
+  Go                              233 MB/s   0.60 of ours  spread   1%      30 MB       4,000
+  node                            277 MB/s   0.71 of ours  spread   1%      76 MB       4,000
+  bun                             422 MB/s   1.09 of ours  spread   1%      72 MB       4,000
+  Python                          283 MB/s   0.73 of ours  spread   1%     126 MB       4,000
+
+values deep, 3,582,001 bytes
+  ours                             58 MB/s   1.00 of ours  spread   1%     108 MB       6,000
+  yyjson                         1210 MB/s  20.96 of ours  spread   2%      14 MB   1,206,001
+  yyjson, digits kept            1136 MB/s  19.67 of ours  spread   1%      14 MB   1,206,001
+  serde_json                       39 MB/s   0.68 of ours  spread   2%     226 MB       6,000
+  serde_json, digits kept          34 MB/s   0.59 of ours  spread   1%     235 MB       6,000
+  Go                               24 MB/s   0.42 of ours  spread  13%     122 MB       6,000
+  node                             57 MB/s   0.99 of ours  spread   2%      39 MB       6,000
+  bun                             121 MB/s   2.09 of ours  spread   3%      42 MB       6,000
+  Python                           37 MB/s   0.64 of ours  spread   3%      86 MB       6,000
+
+values mix, 16,873,241 bytes
+  ours                            209 MB/s   1.00 of ours  spread   1%     120 MB           3
+  yyjson                          968 MB/s   4.64 of ours  spread   1%      41 MB   1,620,356
+  yyjson, digits kept            1000 MB/s   4.79 of ours  spread   1%      41 MB   1,620,356
+  serde_json                      185 MB/s   0.89 of ours  spread   1%     119 MB           3
+  serde_json, digits kept         167 MB/s   0.80 of ours  spread   2%     126 MB           3
+  Go                               87 MB/s   0.42 of ours  spread   2%     103 MB           3
+  node                            152 MB/s   0.73 of ours  spread   1%      92 MB           3
+  bun                             387 MB/s   1.85 of ours  spread   1%      68 MB           3
+  Python                          129 MB/s   0.62 of ours  spread   1%      99 MB           3
+
+values small, 1,014 bytes
+  ours                            356 MB/s   1.00 of ours  spread   1%       0 MB           3
+  yyjson                         2856 MB/s   8.03 of ours  spread   2%       0 MB         112
+  yyjson, digits kept            2958 MB/s   8.32 of ours  spread   1%       0 MB         112
+  serde_json                      339 MB/s   0.95 of ours  spread   6%       0 MB           3
+  serde_json, digits kept         284 MB/s   0.80 of ours  spread   2%       0 MB           3
+  Go                              114 MB/s   0.32 of ours  spread   1%       0 MB           3
+  node                            325 MB/s   0.91 of ours  spread   3%      -0 MB           3
+  bun                             458 MB/s   1.29 of ours  spread   0%       1 MB           3
+  Python                          177 MB/s   0.50 of ours  spread   3%       0 MB           3
+
+pieces numbers, 12,279,898 bytes
+  ours                            436 MB/s   1.00 of ours  spread   1%       0 MB   1,600,007
+  serde_json, passed over        1016 MB/s   2.33 of ours  spread   1%      -0 MB           1
+  Go, tokens                       51 MB/s   0.12 of ours  spread   1%      14 MB   1,600,007
+
+pieces short, 11,940,906 bytes
+  ours                            359 MB/s   1.00 of ours  spread   1%       1 MB   1,781,484
+  serde_json, passed over        1682 MB/s   4.69 of ours  spread   2%      -0 MB           1
+  Go, tokens                       36 MB/s   0.10 of ours  spread   1%      14 MB   1,781,484
+
+pieces long, 17,612,277 bytes
+  ours                            353 MB/s   1.00 of ours  spread   0%       0 MB       4,002
+  serde_json, passed over        2525 MB/s   7.15 of ours  spread   0%      -0 MB           1
+  Go, tokens                      233 MB/s   0.66 of ours  spread   0%      19 MB       4,002
+
+pieces deep, 3,582,001 bytes
+  ours                            238 MB/s   1.00 of ours  spread   1%       0 MB   1,806,002
+  serde_json, passed over         976 MB/s   4.10 of ours  spread   1%       0 MB           1
+  Go, tokens                       28 MB/s   0.12 of ours  spread   1%       0 MB   1,806,002
+
+pieces mix, 16,873,241 bytes
+  ours                            457 MB/s   1.00 of ours  spread   0%       0 MB   1,800,358
+  serde_json, passed over        1681 MB/s   3.68 of ours  spread   1%       0 MB           1
+  Go, tokens                       49 MB/s   0.11 of ours  spread   0%      19 MB   1,800,358
+
+pieces small, 1,014 bytes
+  ours                            630 MB/s   1.00 of ours  spread   1%       0 MB         126
+  serde_json, passed over        1934 MB/s   3.07 of ours  spread   2%       0 MB           1
+  Go, tokens                       44 MB/s   0.07 of ours  spread   1%       0 MB         126
+
+write numbers, 12,279,898 bytes
+  ours                           1341 MB/s   1.00 of ours  spread   1%      -0 MB  12,279,898
+  yyjson                         1042 MB/s   0.78 of ours  spread   1%      11 MB  12,279,899
+  serde_json                      861 MB/s   0.64 of ours  spread   1%      12 MB  12,279,899
+  serde_json, digits kept        1558 MB/s   1.16 of ours  spread   0%      11 MB  12,279,898
+  Go                              191 MB/s   0.14 of ours  spread   1%      28 MB  12,279,899
+  node                            203 MB/s   0.15 of ours  spread   3%      27 MB  12,279,899
+  bun                             472 MB/s   0.35 of ours  spread   2%      24 MB  12,279,899
+  Python                           75 MB/s   0.06 of ours  spread   1%      12 MB  12,279,898
+
+write short, 11,940,906 bytes
+  ours                            729 MB/s   1.00 of ours  spread   1%      -0 MB  11,940,906
+  yyjson                         1699 MB/s   2.33 of ours  spread   1%      11 MB  11,940,906
+  serde_json                      893 MB/s   1.23 of ours  spread   1%      11 MB  11,940,906
+  serde_json, digits kept         892 MB/s   1.22 of ours  spread   0%      11 MB  11,940,906
+  Go                               81 MB/s   0.11 of ours  spread   2%      78 MB  11,940,906
+  node                            232 MB/s   0.32 of ours  spread   6%      50 MB  11,940,906
+  bun                             366 MB/s   0.50 of ours  spread   2%      66 MB  11,940,906
+  Python                          178 MB/s   0.24 of ours  spread   5%      11 MB  11,940,906
+
+write long, 17,612,277 bytes
+  ours                           1205 MB/s   1.00 of ours  spread   1%       0 MB  17,612,277
+  yyjson                         1224 MB/s   1.02 of ours  spread   2%      17 MB  17,612,277
+  serde_json                     1361 MB/s   1.13 of ours  spread   2%      17 MB  17,612,277
+  serde_json, digits kept        1359 MB/s   1.13 of ours  spread   1%      17 MB  17,612,277
+  Go                              685 MB/s   0.57 of ours  spread   4%      50 MB  17,612,277
+  node                            242 MB/s   0.20 of ours  spread   2%      65 MB  17,612,277
+  bun                             565 MB/s   0.47 of ours  spread   1%     112 MB  17,612,277
+  Python                          223 MB/s   0.18 of ours  spread   2%      39 MB  17,612,277
+
+write deep, 3,582,001 bytes
+  ours                            357 MB/s   1.00 of ours  spread   1%       0 MB   3,582,001
+  yyjson                         1764 MB/s   4.94 of ours  spread   1%       3 MB   3,582,001
+  serde_json                      339 MB/s   0.95 of ours  spread   1%       3 MB   3,582,001
+  serde_json, digits kept         326 MB/s   0.91 of ours  spread   3%       3 MB   3,582,001
+  Go                               46 MB/s   0.13 of ours  spread  22%      32 MB   3,582,001
+  node                            127 MB/s   0.36 of ours  spread   6%       6 MB   3,582,001
+  bun                             514 MB/s   1.44 of ours  spread   1%       8 MB   3,582,001
+  Python                           76 MB/s   0.21 of ours  spread   2%       3 MB   3,582,001
+
+write mix, 16,873,241 bytes
+  ours                            829 MB/s   1.00 of ours  spread   3%       0 MB  16,873,241
+  yyjson                         2204 MB/s   2.66 of ours  spread   1%      16 MB  16,873,241
+  serde_json                      862 MB/s   1.04 of ours  spread   1%      16 MB  16,873,241
+  serde_json, digits kept         939 MB/s   1.13 of ours  spread   2%      16 MB  16,873,241
+  Go                               77 MB/s   0.09 of ours  spread   5%     135 MB  16,873,123
+  node                            257 MB/s   0.31 of ours  spread   5%      63 MB  16,873,123
+  bun                             671 MB/s   0.81 of ours  spread   1%      63 MB  16,873,123
+  Python                          139 MB/s   0.17 of ours  spread   1%      42 MB  16,873,241
+
+write small, 1,014 bytes
+  ours                           1081 MB/s   1.00 of ours  spread   0%       0 MB       1,014
+  yyjson                         3058 MB/s   2.83 of ours  spread   1%       0 MB       1,014
+  serde_json                     1361 MB/s   1.26 of ours  spread   6%       0 MB       1,014
+  serde_json, digits kept        1762 MB/s   1.63 of ours  spread   1%       0 MB       1,014
+  Go                              132 MB/s   0.12 of ours  spread   1%       0 MB       1,014
+  node                            472 MB/s   0.44 of ours  spread   6%      -0 MB       1,014
+  bun                             995 MB/s   0.92 of ours  spread   1%      -0 MB       1,014
+  Python                          141 MB/s   0.13 of ours  spread   3%       0 MB       1,014
+
+unpack text, 5,392,450 bytes
+  ours                            615 MB/s   1.00 of ours  spread   1%       0 MB   5,392,450
+  libdeflate                     1862 MB/s   3.03 of ours  spread   1%       0 MB   5,392,450
+  zlib-ng                        1015 MB/s   1.65 of ours  spread   0%       0 MB   5,392,450
+  miniz_oxide                     576 MB/s   0.94 of ours  spread   1%       0 MB   5,392,450
+  zlib-rs                         930 MB/s   1.51 of ours  spread   1%       0 MB   5,392,450
+  Go                              303 MB/s   0.49 of ours  spread   1%       2 MB   5,392,450
+
+unpack program, 16,000,000 bytes
+  ours                            494 MB/s   1.00 of ours  spread   1%      18 MB  16,000,000
+  libdeflate                     1146 MB/s   2.32 of ours  spread   2%       9 MB  16,000,000
+  zlib-ng                         771 MB/s   1.56 of ours  spread   1%       9 MB  16,000,000
+  miniz_oxide                     520 MB/s   1.05 of ours  spread   2%       9 MB  16,000,000
+  zlib-rs                         724 MB/s   1.46 of ours  spread   1%       9 MB  16,000,000
+  Go                              250 MB/s   0.50 of ours  spread   1%      30 MB  16,000,000
+
+unpack json, 16,873,241 bytes
+  ours                            814 MB/s   1.00 of ours  spread   0%      13 MB  16,873,241
+  libdeflate                     3461 MB/s   4.25 of ours  spread   1%       7 MB  16,873,241
+  zlib-ng                        1722 MB/s   2.11 of ours  spread   2%       7 MB  16,873,241
+  miniz_oxide                     816 MB/s   1.00 of ours  spread   1%       8 MB  16,873,241
+  zlib-rs                        1212 MB/s   1.49 of ours  spread   2%       8 MB  16,873,241
+  Go                              443 MB/s   0.54 of ours  spread   4%      27 MB  16,873,241
+
+unpack random, 8,000,000 bytes
+  ours                           1995 MB/s   1.00 of ours  spread   1%      14 MB   8,000,000
+  libdeflate                    21654 MB/s  10.86 of ours  spread   3%       4 MB   8,000,000
+  zlib-ng                       18333 MB/s   9.19 of ours  spread   3%       4 MB   8,000,000
+  miniz_oxide                   11806 MB/s   5.92 of ours  spread   2%       4 MB   8,000,000
+  zlib-rs                       11248 MB/s   5.64 of ours  spread   0%       4 MB   8,000,000
+  Go                             5280 MB/s   2.65 of ours  spread   1%      13 MB   8,000,000
+
+pack text, 5,392,450 bytes
+  ours                             59 MB/s   1.00 of ours  spread   1%       0 MB   1,550,239
+  libdeflate 1                    347 MB/s   5.89 of ours  spread   0%       0 MB   1,717,671
+  libdeflate 6                    157 MB/s   2.66 of ours  spread   1%       0 MB   1,549,840
+  zlib-ng 1                       216 MB/s   3.66 of ours  spread   1%       0 MB   1,785,705
+  zlib-ng 6                        78 MB/s   1.32 of ours  spread   0%       0 MB   1,546,608
+  zlib-ng 9                        48 MB/s   0.82 of ours  spread   1%       0 MB   1,537,553
+  miniz_oxide 1                   214 MB/s   3.63 of ours  spread   1%       0 MB   2,177,183
+  miniz_oxide 6                    42 MB/s   0.71 of ours  spread   0%       0 MB   1,542,067
+  zlib-rs 6                        99 MB/s   1.69 of ours  spread   1%       0 MB   1,554,480
+  Go 1                            159 MB/s   2.70 of ours  spread   1%       0 MB   1,908,804
+  Go 6                             49 MB/s   0.83 of ours  spread   0%       0 MB   1,553,196
+
+pack program, 16,000,000 bytes
+  ours                             60 MB/s   1.00 of ours  spread   1%       6 MB   5,498,176
+  libdeflate 1                    312 MB/s   5.24 of ours  spread   0%       5 MB   5,899,006
+  libdeflate 6                    149 MB/s   2.49 of ours  spread   1%       6 MB   5,456,017
+  zlib-ng 1                       203 MB/s   3.41 of ours  spread   1%       6 MB   5,940,480
+  zlib-ng 6                        76 MB/s   1.27 of ours  spread   2%       5 MB   5,530,179
+  zlib-ng 9                        35 MB/s   0.59 of ours  spread   0%       5 MB   5,441,888
+  miniz_oxide 1                   225 MB/s   3.77 of ours  spread   5%       7 MB   6,699,822
+  miniz_oxide 6                    35 MB/s   0.58 of ours  spread   0%       6 MB   5,496,744
+  zlib-rs 6                        97 MB/s   1.62 of ours  spread   1%       6 MB   5,535,492
+  Go 1                            152 MB/s   2.55 of ours  spread   1%      17 MB   6,258,441
+  Go 6                             49 MB/s   0.82 of ours  spread   0%      17 MB   5,555,984
+
+pack json, 16,873,241 bytes
+  ours                             67 MB/s   1.00 of ours  spread   1%       3 MB   2,979,001
+  libdeflate 1                    510 MB/s   7.59 of ours  spread   1%       3 MB   3,677,158
+  libdeflate 6                    205 MB/s   3.06 of ours  spread   1%       3 MB   2,900,724
+  zlib-ng 1                       346 MB/s   5.16 of ours  spread   1%       4 MB   3,763,298
+  zlib-ng 6                        76 MB/s   1.12 of ours  spread   1%       3 MB   2,837,634
+  zlib-ng 9                        66 MB/s   0.99 of ours  spread   2%       3 MB   2,810,538
+  miniz_oxide 1                   363 MB/s   5.40 of ours  spread   1%       4 MB   4,452,398
+  miniz_oxide 6                    42 MB/s   0.63 of ours  spread   0%       3 MB   2,803,850
+  zlib-rs 6                        73 MB/s   1.08 of ours  spread   1%       3 MB   2,886,043
+  Go 1                            251 MB/s   3.73 of ours  spread   1%       8 MB   4,001,109
+  Go 6                             43 MB/s   0.63 of ours  spread   0%       9 MB   2,805,717
+
+pack random, 8,000,000 bytes
+  ours                             49 MB/s   1.00 of ours  spread   1%       7 MB   8,000,938
+  libdeflate 1                    198 MB/s   4.02 of ours  spread   1%       3 MB   8,000,633
+  libdeflate 6                    133 MB/s   2.71 of ours  spread   1%       4 MB   8,000,688
+  zlib-ng 1                       112 MB/s   2.26 of ours  spread   0%       4 MB   8,002,463
+  zlib-ng 6                       107 MB/s   2.17 of ours  spread   1%       4 MB   8,002,463
+  zlib-ng 9                        78 MB/s   1.57 of ours  spread   1%       4 MB   8,002,453
+  miniz_oxide 1                   271 MB/s   5.50 of ours  spread   1%       4 MB   8,007,414
+  miniz_oxide 6                    54 MB/s   1.10 of ours  spread   1%       4 MB   8,001,283
+  zlib-rs 6                        80 MB/s   1.63 of ours  spread   1%       4 MB   8,002,463
+  Go 1                            738 MB/s  14.98 of ours  spread   2%      16 MB   8,000,638
+  Go 6                            108 MB/s   2.19 of ours  spread   1%      18 MB   8,002,468
