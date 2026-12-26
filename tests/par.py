@@ -33,7 +33,7 @@ SLOW = "slow to ring"
 LATE = "slow to start"
 # Each folder takes a while to list, and whoever does it stands still.
 FOLDERS = "slow folders"
-CHECKS = {**SANITIZERS, **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
+CHECKS = {**SANITIZERS, **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED", "-DWAVE_STACK=((size_t)32<<20)"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
 ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
