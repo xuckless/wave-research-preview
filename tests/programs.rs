@@ -2097,6 +2097,13 @@ fn python_says_the_same() {
     assert!(ok, "{text}");
 }
 
+/// `pattern` gives the matches that RE2 gives, and for random patterns those of Python and, where there is one, of Go.
+#[test]
+fn patterns_match_as_elsewhere() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pattern/compare.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// Lines of `log` that many threads write at once are whole. Where there is a Go, they are also those of its `log/slog`.
 #[test]
 fn logs_are_whole_and_as_go_writes_them() {
