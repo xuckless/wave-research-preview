@@ -574,8 +574,19 @@ static inline bool str_eq(str a, str b) {
   if (n >= 8 && n <= 16) return load_8(a.data) == load_8(b.data) && load_8(a.data + n - 8) == load_8(b.data + n - 8);
   return memcmp(a.data, b.data, (size_t)n) == 0;
 }
+/// Up to 8 bytes of a text of `n` as one number, which is smaller for the text that comes first. Two loads may overlap: where
+/// their bytes are the same in both texts, they decide nothing.
+static inline uint64_t front_of(const uint8_t *p, int64_t n) {
+  if (n >= 8) return __builtin_bswap64(load_8(p));
+  if (n >= 4) return (uint64_t)__builtin_bswap32(load_4(p)) << 32 | __builtin_bswap32(load_4(p + n - 4));
+  return n ? (uint64_t)p[0] << 16 | (uint64_t)p[n / 2] << 8 | p[n - 1] : 0;
+}
+/// The front nearly always decides, and that saves a call.
 static inline int str_order(str a, str b) {
-  int by_bytes = memcmp(a.data, b.data, (size_t)(a.len < b.len ? a.len : b.len));
+  int64_t n = a.len < b.len ? a.len : b.len;
+  uint64_t x = front_of(a.data, n), y = front_of(b.data, n);
+  if (x != y) return x < y ? -1 : 1;
+  int by_bytes = n > 8 ? memcmp(a.data + 8, b.data + 8, (size_t)n - 8) : 0;
   return by_bytes ? (by_bytes > 0) - (by_bytes < 0) : (a.len > b.len) - (a.len < b.len);
 }
 /// Room for `more` bytes and the zero after them.
