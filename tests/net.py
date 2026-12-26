@@ -13,7 +13,7 @@ macOS takes no new ones for some seconds, whoever asks: other copies of this fil
 whoever connects here asks again when the system has given up.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
-import os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import os, random, re, resource, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -181,6 +181,21 @@ IN_MEMORY = ["loopback", "halves", "limits"]
 TESTED = {"processes": None, "cut": "the sides are "}
 
 
+def in_proc(there):
+    """What a process of Linux has open, named as `lsof` does."""
+    # Those of the network are not listed once they are reset, and just these may have been forgotten.
+    inside = {f"socket:[{line.split()[6]}]" for line in open(f"{there}/net/unix").readlines()[1:]}
+    found = []
+    for fd in sorted(os.listdir(f"{there}/fd"), key=int):
+        try:
+            mode, name = os.stat(f"{there}/fd/{fd}").st_mode, os.readlink(f"{there}/fd/{fd}")
+        except FileNotFoundError:  # it was closed meanwhile
+            continue
+        kinds = ((stat.S_ISFIFO, "FIFO"), (stat.S_ISREG, "REG"), (stat.S_ISSOCK, "unix" if name in inside else "IPv4"))
+        found.append((fd, next((kind for holds, kind in kinds if holds(mode)), "other")))
+    return found
+
+
 class Server:
     def __init__(self, command, args, files=None, cwd=None):
         def limit():
@@ -223,7 +238,9 @@ class Server:
         return f"code {self.p.returncode}, {self.errors.read().decode(errors='replace')[:1500]}"
 
     def open_files(self):
-        """What it has open, by number and kind, without the libraries that the system maps."""
+        """What it has open, by number and kind, without the libraries that the system maps. Linux says it in /proc, and need not have `lsof`."""
+        if sys.platform == "linux":
+            return in_proc(f"/proc/{self.p.pid}")
         out = subprocess.run(["lsof", "-a", "-p", str(self.p.pid), "-d", "0-9999", "-Fft"], capture_output=True, text=True).stdout
         return re.findall(r"^f(\d+)\nt(\w+)", out, re.M)
 
