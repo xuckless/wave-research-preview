@@ -10,10 +10,16 @@ const IN_ISOLATES: &[(&str, Fit)] = &[
     ("io.clock", Ok(())),
     ("io.term", Ok(())),
     ("io", Err("so ask for that before, and lend what came")),
-    ("suspend", Err("and work that waits is not in 0.3 yet; let it wait before or after")),
+    ("suspend", Ok(())),
     ("par", Err("whose threads a trap would leave behind; start isolates in the items instead")),
     ("ffi", Err("and a trap would leave what C holds as it is")),
 ];
+
+/// What work that waits may need besides. Whatever it opens is closed with it, and nothing in it starts a thread, see `starts_tasks`.
+const IN_WAITING: &[&str] = &["io", "par"];
+
+/// What work that waits may take along by `move`, since a trap can close it.
+const TAKEN_ALONG: &[&str] = &["net.conn", "fs.file", "proc.child"];
 
 const SUCH_AS: &str = "such as `isolate.run(mb(16), ms(500), page, r)` for `page(r)`";
 
@@ -25,12 +31,22 @@ impl Cx<'_> {
         if let Err(bad) = self.work_named(&f.value) {
             return bad;
         }
+        let mut taken = vec![];
         let start = self.diags.len();
         self.frames.push(Frame { ret: Returns::Undecided(None), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let nurseries = std::mem::take(&mut self.nurseries);
         let first = self.locals.len();
+        for a in given {
+            if let ExprKind::Unary(UnOp::Move, e) = &a.value.kind && let ExprKind::Name(n) = &e.kind && let Some(i) = self.find(n) && TAKEN_ALONG.iter().any(|t| self.locals[i].ty.is(t)) {
+                taken.push((i, self.take_along(i), a.value.at));
+            }
+        }
         let mut call = self.call(&f.value, given, want, Span { start: f.value.at.start, ..at }, Marks { handled: true, wait: Wait::No, front: at });
+        let waits = self.frame().needs.iter().any(|n| pauses(n));
+        if let ExKind::Call { wait, .. } = &mut call.kind && waits {
+            *wait = Wait::Inside;
+        }
         if let ExKind::Call { fails, .. } = &call.kind && !fails.is_empty() {
             fails.clone().iter().for_each(|ty| self.may_fail(ty, at));
             call = Ex { at: call.at, ty: call.ty.clone(), kind: ExKind::Try(Box::new(call)) };
@@ -41,16 +57,14 @@ impl Cx<'_> {
         if let Returns::Value(ret) = ret {
             self.fit(&ret, &call.ty, call.at);
         }
-        if needs.iter().any(|n| pauses(n)) {
-            // That it waits is refused below, so no `await` helps.
-            let kept = self.diags.split_off(start);
-            self.diags.extend(kept.into_iter().filter(|d| d.code != "E0701"));
-        }
+        // The `await` stands in front of `isolate.run`.
+        let kept = self.diags.split_off(start);
+        self.diags.extend(kept.into_iter().filter(|d| d.code != "E0701" || d.at != call.at));
         let mut parts = Vec::new();
         call.walk(&mut |e| parts.push(e));
         let leads = self.leads(&parts);
         needs.retain(|n| {
-            let why = self.unfit(IN_ISOLATES, n);
+            let why = self.unfit(IN_ISOLATES, n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n))));
             if let Some(why) = why {
                 self.say("E0715", f.value.at, format!("the work of an isolate needs {}, {why}{}", quoted(n), if vouched(n) { &leads } else { "" }));
             }
@@ -60,7 +74,13 @@ impl Cx<'_> {
             let moved = matches!(a.value.kind, ExprKind::Unary(UnOp::Move, _));
             let (why, hint) = match (a.mutable, moved) {
                 (true, _) => ("would leave this half changed", "let the work give back what is new"),
-                (false, true) => ("would lose this", "`copy` it, or let the work read it"),
+                (false, true) if taken.iter().any(|t| t.2 == a.value.at) => {
+                    if waits {
+                        continue;
+                    }
+                    ("would lose this", "only work that waits can take it along")
+                }
+                (false, true) => ("would lose this", "`copy` it, or let the work read it; only a `net.conn`, an `fs.file` or a `proc.child` can go along"),
                 (false, false) => continue,
             };
             return self.no_work("E0714", a.value.at, &format!("an isolate only reads what is outside, since a trap {why}"), hint);
@@ -78,10 +98,16 @@ impl Cx<'_> {
         }
         let (at_work, ret) = (call.at, call.ty.clone());
         let body = hir::Block { at: at_work, end: Span { start: at_work.end, ..at_work }, stmts: vec![], value: Some(Box::new(call)), ty: ret.clone() };
-        let ty = FnTy { pointer: false, mode: Mode::Read, params: vec![], ret, fails, needs: Some(needs) };
-        let work = Ex { at: at_work, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: vec![], params: vec![], locals: (first, self.locals.len()), body } };
+        let mode = if taken.is_empty() { Mode::Read } else { Mode::Move };
+        let ty = FnTy { pointer: false, mode, params: vec![], ret, fails, needs: Some(needs) };
+        let captures = taken.iter().map(|t| (Mode::Move, t.0)).collect();
+        let work = Ex { at: at_work, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures, params: taken.iter().map(|t| t.1).collect(), locals: (first, self.locals.len()), body } };
         let mut sig = sig.clone();
-        if marks.wait != Wait::No {
+        if waits {
+            let (name, own, ty) = &mut sig.params[2];
+            sig.needs.iter_mut().filter(|n| *n == name).for_each(|n| *n = format!("{WAITS}{n}"));
+            (*own, *ty) = (mode, ty.clone().passed(mode));
+        } else if marks.wait != Wait::No {
             // Another thread may do the work meanwhile.
             sig.needs.extend(["suspend", "par"].map(String::from));
         }
@@ -117,4 +143,34 @@ impl Cx<'_> {
             told.hint(format!("write `[{p}: {CROSSES}]`, and whoever calls this gives a type that may"));
         }
     }
+}
+
+/// Where work of an isolate that waits would start a task or share out a loop, and what stands there. A trap has one task to
+/// end, which is the one that trapped.
+pub(super) fn starts_tasks(p: &Program) -> Vec<(usize, Span, &'static str)> {
+    let fns = by_name(p);
+    let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
+    // A pointer may be any of those that a program makes.
+    let named: Vec<&str> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some(&**f) } else { None }).collect();
+    let mut out = vec![];
+    for (i, e) in bodies(p).enumerate().flat_map(|(i, b)| b.exprs().into_iter().map(move |e| (i, e))) {
+        let Some(Ex { kind: ExKind::Closure { body, .. }, .. }) = isolates(e).filter(|work| work.ty.waits()) else { continue };
+        let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![body]);
+        while let Some(b) = todo.pop() {
+            let mut found: Vec<usize> = vec![];
+            for inner in b.exprs() {
+                match &inner.kind {
+                    ExKind::Spawn { times, .. } => out.push((i, e.at, if *times == 1 { "`spawn`" } else { "`await par for`" })),
+                    ExKind::Call { callee: Callee::Value(_), .. } => found.extend(named.iter().flat_map(|f| known(f))),
+                    ExKind::Call { callee, .. } => found.extend(meant(&fns, callee)),
+                    ExKind::FnName(f) => found.extend(known(f)),
+                    _ => {}
+                }
+            }
+            todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| &p.fns[f].body));
+            out.extend(b.statements().iter().filter(|s| matches!(s.kind, StKind::Par { .. })).map(|_| (i, e.at, "`par for`")));
+        }
+    }
+    out.dedup();
+    out
 }
