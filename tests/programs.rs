@@ -2221,7 +2221,12 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("isolates_take_along", 6), ("isolates_wait", 3), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+
+/// What it said of traps in isolates, without the places: the interpreter alone knows where memory ran out.
+fn told(out: &std::process::Output) -> Vec<String> {
+    why(out).lines().map(|l| l.split_once(": trap: ").map_or(l, |(_, what)| what).to_string()).collect()
+}
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {
@@ -2234,7 +2239,7 @@ fn compiled_tasks_take_the_same_turns() {
         };
         (0..*seeds).map(|n| n.to_string()).find_map(|seed| {
             let (run, built) = (play(&path, &seed, "5"), play_built(&program, &seed, "5"));
-            let same = run.status.success() && built.status.code() == run.status.code() && built.stdout == run.stdout && built.stderr == run.stderr;
+            let same = run.status.success() && built.status.code() == run.status.code() && built.stdout == run.stdout && told(&built) == told(&run);
             (!same).then(|| format!("{name}, seed {seed}:\n{}{}\nand as {purpose}:\n{}{}", String::from_utf8_lossy(&run.stdout), why(&run), String::from_utf8_lossy(&built.stdout), why(&built)))
         })
     });

@@ -164,7 +164,22 @@ static step wave_on_helper(task *t, wave_call *c, wave_wait_kind kind, void (*ru
 
 // ---- files
 
-typedef struct { wave_call call; str path, more; wave_source file, *from; const wave_source *lent; string text; int64_t size, place; int fd; wave_facts facts; wave_names names; int code; wave_pace pace; } wave_file_call;
+typedef struct {
+  wave_call call;
+  str path, more;
+  wave_source file, *from;
+  const wave_source *lent;
+#ifdef WAVE_STAYS
+  wave_source was;          // `from` before
+#endif
+  string text;
+  int64_t size, place;
+  int fd;
+  wave_facts facts;
+  wave_names names;
+  int code;
+  wave_pace pace;
+} wave_file_call;
 /// What was opened at once goes on from there.
 static bool wave_file_is_open(wave_file_call *f) {
   if (!f->file.more) return false;
@@ -189,6 +204,9 @@ static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size
 /// What is in memory costs less than the way to a helper and back, so that is asked for here first.
 static step wave_file_now(task *t, wave_file_call *f, void (*run)(void *), wave_at at) {
   if (!wave_begins(t, &f->call.w, IN_FILE, at)) return GONE;
+#ifdef WAVE_STAYS
+  if (f->from) f->was = *f->from;
+#endif
   f->pace = AT_ONCE, run(f);
   if (f->code != WOULD_WAIT) return wave_at_once(&f->call.w, HAPPENED);
   return f->pace = MAY_WAIT, wave_on_helper(t, &f->call, IN_FILE, run, f, at);

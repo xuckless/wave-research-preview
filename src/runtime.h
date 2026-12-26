@@ -1705,7 +1705,13 @@ static void wave_wall_pretend(wave_date m, wave_at at) {
 #ifdef WAVE_STAYS
 #define WAVE_OUTSIDE(T) wave_step_out(T)
 #define WAVE_INSIDE(T) wave_step_in(T)
+/// It has this from now on, or no longer.
+#define WAVE_HAS(T, ...) wave_thing_in(T, (wave_thing){__VA_ARGS__})
+#define WAVE_HAD(T, ...) wave_thing_gone((T)->stay, (wave_thing){__VA_ARGS__})
 #else
+#define WAVE_HAS(T, ...) ((void)0)
+#define WAVE_HAD(T, ...) ((void)0)
+#define wave_file_read(T, WAS, IS) ((void)0)
 #define WAVE_OUTSIDE(T) ((void)0)
 #define WAVE_INSIDE(T) ((void)0)
 #define wave_taken_in(T, TEXT) (TEXT)
