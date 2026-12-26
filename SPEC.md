@@ -642,7 +642,7 @@ The tasks of a thread share one queue, and each runs until it must wait or ends.
 - Cleanup that takes exactly five seconds is in time.
 - When a task traps, no `defer` of any task runs.
 - In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
-- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path, a `read` of more than was read ahead and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
+- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path or writes behind a file, a `read` of more than was read ahead, of `term` too, and a call of C that waits, always waits for its turn. The interpreter does files and standard input at once, and other tasks wait meanwhile.
 
 ### Data parallelism
 
@@ -1739,7 +1739,7 @@ const usage: str = r##"usage: raw FILE
 | `str`, `string`, `items` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number, `string.from_bytes` checks UTF-8 and `string.from_c` copies text from C. `find`, the two that parse and the three that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |
 | `blob` | `new`, `bytes`, `len` |
 | `array` | `filled`, `from_fn`, `drain`, `len`. `from_fn(f)` asks `f(i)` for each element, from 0 on, so nothing is copied. If `f` fails, that ends it: what was made before is dropped, and nothing else. So the elements are none that must be used up |
-| `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
+| `term` | `print`, `print_error`, `read_line`, and `read`, see Standard input below; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
 | `simd` | `load`, `splat`, `equal`, `either`, `first`, see Vector code |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round` |
 | `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
@@ -1790,6 +1790,13 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 - That there is no such variable is no failure, and gives `none`. So does a name that no variable can have: an empty one, or one with a `=` or a zero byte. A value that is not UTF-8 is `not_text`.
 - Nothing changes the environment of the program itself. C gives no safe way to do that while there are other threads.
 - A `test` begins without any variable, and its block says what there is: `env.pretend("PORT", "9000")`. Only that block can call it (`E0616`), and nothing that it calls. It traps for a variable that no system could have. Under `wave run --seed` the variables are the real ones, as the arguments are.
+
+**Standard input.** `term.read_line()` gives the next line without its end, and `none` when there is no more. `term.read(most)` gives bytes as they come: it waits until there is something, and gives that, up to `most` bytes. None at all says that the input has ended. `most` below 1 traps.
+
+- Both take from what was read ahead, so they can take turns and lose nothing of each other. C that reads standard input by itself misses what is there.
+- `read` is awaited, and in a compiled program other tasks go on meanwhile. `read_line` stops its thread, and with it all tasks there.
+- What waits for a terminal cannot be cut short: while nobody types, no `within` and no cancelling ends a `read`, and the nursery around it waits for a key.
+- In a `test` the input is empty.
 
 **The date.** `clock.wall()` gives a `clock.moment`: the whole `seconds` since 1970 began in UTC, and the `nanos` within the second.
 

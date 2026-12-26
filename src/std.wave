@@ -223,6 +223,9 @@ interface term {
     // The bytes as they are, with no line end. False once nobody reads them any more, which may show only at a later call.
     fn write(data: slice[u8]) -> bool needs { io.term }
     fn read_line() -> option[string] needs { io.term, alloc }
+    // Waits until standard input has something, and gives that, up to `most` bytes. Nothing once it has ended. Nothing is lost
+    // between this and `read_line`. While nobody types, no `within` ends it.
+    fn read(most: i64) -> vec[u8] needs { suspend, io.term, alloc }
 }
 interface channel {
     // Room for `cap` items, at least one.

@@ -1,0 +1,24 @@
+// Standard input by lines and by bytes: what one of them read ahead, the other finds.
+import term
+
+fn rest(most: i64) -> string needs { suspend, io.term, alloc } {
+    var got = vec.new[u8]()
+    while true {
+        let part = await term.read(most)
+        if len(part) == 0 { break }
+        assert len(part) <= most
+        append(mut got, part)
+    }
+    unwrap_or(string.from_bytes(got), "no text")
+}
+
+test "a test has no input" {
+    assert await rest(5) == "" and not is_some(term.read_line())
+}
+
+pub fn main() needs { suspend, io.term, alloc } {
+    match term.read_line() {
+        some(line) => { term.print("{line}|{await rest(7000)}|{unwrap_or(term.read_line(), "")}") },
+        none => { term.print("no line") },
+    }
+}

@@ -2,7 +2,7 @@
 
 use super::*;
 use std::borrow::Cow;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 
 /// The variants of `fs_err` in `std.wave`, in order.
 fn fs_error(e: &std::io::Error) -> Value {
@@ -740,6 +740,17 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             let read = if matches!(cx.files, Files::Real) { std::io::stdin().read_line(&mut line).unwrap_or(0) } else { 0 };
             option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
         }
+        ("term", "read") => {
+            cx.start()?;
+            let most = index_of(&args[0]);
+            if most < 1 {
+                return cx.trap(at, format!("`term.read` asks for at least one byte, not for {most}"));
+            }
+            let bytes = if matches!(cx.files, Files::Real) { said(most as usize) } else { vec![] };
+            cx.spend(bytes.len(), at)?;
+            cx.turn()?;
+            Value::List(byte_values(&bytes))
+        }
         ("isolate", "run") => match index_of(&args[0]) {
             most @ 1.. => {
                 // Whoever awaits it gives the others a turn, and time stands still while it runs.
@@ -803,6 +814,23 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
         ("proc", _) => return cx.proc_call(name, &args, at),
         _ => unreachable!("{module}.{name} is declared in std.wave but not written here"),
     }))
+}
+
+/// What standard input has, up to `most` bytes, after waiting for some. Nothing says that it has ended.
+fn said(most: usize) -> Vec<u8> {
+    let _ = std::io::stdout().flush();
+    let mut input = std::io::stdin().lock();
+    loop {
+        match input.fill_buf() {
+            Ok(there) => {
+                let taken = there[..there.len().min(most)].to_vec();
+                input.consume(taken.len());
+                return taken;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return vec![],
+        }
+    }
 }
 
 fn kind(of: files::Kind) -> Value {

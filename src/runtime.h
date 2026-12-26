@@ -1600,6 +1600,37 @@ static bool term_write(const uint8_t *data, int64_t len) {
   return !ferror(stdout);
 #endif
 }
+#ifndef WAVE_TESTS
+/// What was read ahead of standard input. `term.read` and `term.read_line` both take from here, so neither loses anything of
+/// the other. Whoever waits for more keeps the lock, so that no line is torn apart.
+static struct { pthread_mutex_t lock; int64_t at, len; uint8_t data[1 << 16]; } wave_input = {.lock = PTHREAD_MUTEX_INITIALIZER};
+/// Waits for more if nothing is left, and says how much there is by then. Nothing is the end, whatever ended it.
+static int64_t wave_input_more(void) {
+  while (wave_input.at == wave_input.len) {
+    ssize_t n = read(0, wave_input.data, sizeof wave_input.data);
+    // A signal may come in the middle, and that is not the end of the input.
+    if (n < 0 && errno == EINTR) continue;
+    wave_input.at = 0, wave_input.len = n > 0 ? n : 0;
+    break;
+  }
+  return wave_input.len - wave_input.at;
+}
+/// Puts the next line, with its end if it has one, into `part`, which is for `free`.
+static void wave_input_line(char **part, size_t *used) {
+  bool ended = false;
+  pthread_mutex_lock(&wave_input.lock);
+  for (int64_t n; !ended && (n = wave_input_more());) {
+    const uint8_t *from = wave_input.data + wave_input.at, *end = memchr(from, '\n', (size_t)n);
+    if (end) n = end - from + 1, ended = true;
+    char *more = realloc(*part, *used + (size_t)n);
+    if (!more) pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
+    *part = more;
+    memcpy(*part + *used, from, (size_t)n);
+    *used += (size_t)n, wave_input.at += n;
+  }
+  pthread_mutex_unlock(&wave_input.lock);
+}
+#endif
 static bool term_read_line(string *out) {
   WAVE_HEARD;
 #ifdef WAVE_TESTS
@@ -1607,19 +1638,14 @@ static bool term_read_line(string *out) {
 #else
   wave_flush();
   char *part = 0;
-  size_t room = 0;
+  size_t used = 0;
   string line = string_empty;
 #ifdef WAVE_ISOLATES
   // `line` may not have room for it.
   if (wave_in) wave_in->foreign = &part;
 #endif
-  // A signal may end it in the middle of a line, and that is not the end of the input.
-  for (bool more = true; more;) {
-    ssize_t n = getline(&part, &room, stdin);
-    more = ferror(stdin) && errno == EINTR;
-    if (more) clearerr(stdin);
-    if (n > 0) string_add(&line, part, n);
-  }
+  wave_input_line(&part, &used);
+  if (used) string_add(&line, part, (int64_t)used);
   free(part);
 #ifdef WAVE_ISOLATES
   if (wave_in) wave_in->foreign = NULL;
@@ -2277,6 +2303,29 @@ static int file_rename(str path, str new_path) {
   string_drop(&from);
   string_drop(&to);
   return code;
+}
+/// What standard input has, up to `most` bytes. Waits until there is something, and nothing says that it has ended.
+static int term_read(int64_t most, string *out, wave_pace pace) {
+  WAVE_HEARD;
+  *out = string_empty;
+#ifdef WAVE_TESTS
+  (void)most, (void)pace;
+#else
+  if (pace == AT_ONCE) {
+    // Whoever has the lock may wait with it.
+    if (pthread_mutex_trylock(&wave_input.lock)) return WOULD_WAIT;
+    if (wave_input.at == wave_input.len) return pthread_mutex_unlock(&wave_input.lock), WOULD_WAIT;
+  } else {
+    wave_flush();
+    pthread_mutex_lock(&wave_input.lock);
+  }
+  int64_t n = wave_input_more();
+  if (n > most) n = most;
+  if (n) *out = string_copy((str){wave_input.data + wave_input.at, n});
+  wave_input.at += n;
+  pthread_mutex_unlock(&wave_input.lock);
+#endif
+  return 0;
 }
 /// Whether what was read ahead is less than `most` bytes, and more may come.
 static bool file_waits(const wave_source *f, int64_t most) { return f->more && f->next.len - f->at < most; }
