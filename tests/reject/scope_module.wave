@@ -1,2 +1,2 @@
-// E0001 isolates come later
-import isolate
+// E0001 boards come later
+import board

@@ -1,0 +1,12 @@
+// The file is read first, and the isolate counts its words. A `fnptr` is a function that takes nothing along.
+import fs
+import isolate
+
+fn count(text: str, part: fnptr(str) -> i64 needs { alloc }) -> i64 needs { alloc } { part(text) }
+
+fn counted(path: str, part: fnptr(str) -> i64 needs { alloc }) -> i64 fails fs_err | isolate.ended needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let text = try await fs.read_all(mut f)
+    try isolate.run(mb(4), count, text, part)
+}

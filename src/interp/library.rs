@@ -188,6 +188,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let unit = if name == "ms" { 1_000_000 } else { 1_000_000_000 };
             cx.fit(index_of(&own(cx, 0)) * unit, int_kind("i64"), at, || format!("{name}({}) in nanoseconds", index_of(&args[0])))?
         }
+        ("core", "mb") => {
+            let n = index_of(&own(cx, 0));
+            cx.fit(n << 20, int_kind("i64"), at, || format!("mb({n}) in bytes"))?
+        }
         ("core", "replace") => {
             let new = own(cx, 1);
             std::mem::replace(cx.at_mut(&place(0)), new)
@@ -547,12 +551,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("str", "repeat") => {
             let (s, times) = (cx.text(&args[0]).to_string(), index_of(&args[1]).max(0) as usize);
             let size = s.len().saturating_mul(times);
+            cx.room(size, at)?;
             let mut out = String::new();
             if out.try_reserve_exact(size).is_err() {
-                return cx.exhausted(at, "out of memory".into());
+                return cx.exhausted(Cause::Machine, at, "out of memory".into());
             }
             cx.spend(size, at)?;
-            cx.room(size, at)?;
             (0..if s.is_empty() { 0 } else { times }).for_each(|_| out.push_str(&s));
             Value::Str(out)
         }
@@ -606,7 +610,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         }
         ("array", "filled") => {
             let Ty::Named(_, parts) = cx.real(&e.ty) else { unreachable!() };
-            let Ty::Int(n) = parts[1] else { return cx.exhausted(at, "the interpreter does not know the length of this array: it is part of the type inside a `dyn`".into()) };
+            let Ty::Int(n) = parts[1] else { return cx.exhausted(Cause::Machine, at, "the interpreter does not know the length of this array: it is part of the type inside a `dyn`".into()) };
             let x = own(cx, 0);
             let values = (1 + weight(&x)).saturating_mul(n as usize);
             cx.spend(values, at)?;
@@ -649,6 +653,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let read = if matches!(cx.files, Files::Real) { std::io::stdin().read_line(&mut line).unwrap_or(0) } else { 0 };
             option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
         }
+        ("isolate", "run") => match index_of(&args[0]) {
+            most @ 1.. => return cx.isolate(most as usize, &args[1]),
+            most => return cx.trap(at, format!("`isolate.run` allows at least one byte, not {most}")),
+        },
         ("env", "get") => {
             let name = cx.text(&args[0]);
             let found = match &cx.files {

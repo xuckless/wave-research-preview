@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod atomics;
+mod isolate;
 mod par;
 
 /// Where `f(x)` is looked up, by the type of `x`. The file's own functions and `core` come on top.
@@ -62,7 +63,7 @@ const GROWS: &[(&str, &str)] = &[
     ("vec", "remove_at"), ("vec", "clear"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
-    ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"),
+    ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"), ("isolate", "run"),
     ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
@@ -494,8 +495,8 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     let sends = bodies(&p).any(|b| b.exprs().into_iter().any(|e| hooks(e).is_some_and(|state| w.on_tasks(state))));
     p.across = across || sends;
     p.par |= sends;
-    let proc = bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == "proc")));
-    p.proc = proc;
+    let calls = |of: &str| bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == of)));
+    (p.proc, p.isolates) = (calls("proc"), calls("isolate"));
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     p.keep(|_| true);
@@ -2347,6 +2348,7 @@ impl Cx<'_> {
                     }
                     let made = self.type_named(head).and_then(|t| self.w.types.get(&t));
                     return match self.w.fns.get(&(home.clone(), name.text.clone())).cloned() {
+                        Some(sig) if (home.as_str(), &*name.text) == ("isolate", "run") => self.isolate(&sig, types, args, want, at, marks),
                         Some(sig) => self.through(&sig, Make::Fn(home), types, args, None, want, at, marks),
                         // Where the library has a function and a type of one name, the function is what makes one.
                         None if matches!(made, Some(TypeInfo { shape: ShapeTy::Struct(_), .. })) => {
@@ -2523,7 +2525,7 @@ impl Cx<'_> {
             return bad;
         }
         match found.pop() {
-            Some((sig, make)) => self.through(&sig, make, types, args, first, want, at, marks),
+            Some((sig, make)) => self.through(&sig, make, types, args, first.map(|e| (0, e)), want, at, marks),
             None if first.as_ref().is_some_and(|f| f.ty.is("maybe")) => {
                 self.present(&first.unwrap());
                 Ex { at, ty: Ty::Never, kind: ExKind::Bad }
@@ -2603,9 +2605,9 @@ impl Cx<'_> {
         }
     }
 
-    /// Checks a call against a signature, working out its type parameters on the way.
+    /// Checks a call against a signature, working out its type parameters on the way. One argument may be `known` already.
     #[allow(clippy::too_many_arguments)]
-    fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
+    fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], known: Option<(usize, Ex)>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
         let name = &sig.name;
         if sig.kind.opens() && self.opened.take() != Some((at, sig.kind)) {
             let how = if sig.kind == FnKind::Access { "an `access fn`, so only `with` can open it" } else { "an `iter fn`, so only `for` can run it" };
@@ -2658,9 +2660,9 @@ impl Cx<'_> {
             }
         }
         let mut done: Vec<Option<Ex>> = args.iter().map(|_| None).collect();
-        if let (Some(e), Some(p)) = (first, sig.params.first()) {
-            solve(&p.2.with(&fresh).with(&solved), &e.ty, &mut learned);
-            done[0] = Some(e);
+        if let Some((i, e)) = known {
+            solve(&sig.params[i].2.with(&fresh).with(&solved), &e.ty, &mut learned);
+            done[i] = Some(e);
         }
         // Only a function has a head.
         if self.head.is_some() && matches!(&make, Make::Fn(m) if IN_TESTS.contains(&(m, name))) {

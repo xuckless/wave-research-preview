@@ -22,6 +22,8 @@ const TRAPS: &[&str] = &["overflow", "division", "shift", "conversion", "index",
 const LIBRARY: &[(&str, &str, &str)] = &[
     ("core", "abs", "overflow"),
     ("core", "ms", "overflow"),
+    ("core", "mb", "overflow"),
+    ("isolate", "run", "length"),
     ("core", "sec", "overflow"),
     ("string", "from_c", "length"),
     ("vec", "pop", "length"),

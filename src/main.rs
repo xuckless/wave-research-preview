@@ -354,8 +354,7 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
     match played(&world, &program, Files::Real, order, |cx| cx.main(args.to_vec()).map(|code| cx.over(path, code))) {
         Ok(code) => ExitCode::from(code),
         Err(t) => {
-            eprintln!("{}:{}:{}: trap: {}", source.path(t.at), t.at.line, t.at.col, t.message);
-            t.calls.iter().for_each(|c| eprintln!("    in `{c}`"));
+            t.tell(&source);
             ExitCode::from(TRAPPED)
         }
     }

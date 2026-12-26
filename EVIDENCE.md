@@ -131,6 +131,6 @@ Sixteen small functions were written once in C. The same bugs were planted in al
 
 ## Still open
 
-- Whether the joined proof of references and tasks can be extended to locks and isolates.
+- Whether the joined proof of references and tasks can be extended to locks.
 - How a loop should state the fact a solver needs.
 - How agents respond to a missing effect.
