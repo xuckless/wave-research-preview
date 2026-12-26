@@ -2,7 +2,8 @@
 name = "asked"
 version = "0.1.0"
 toolchain = "0.3"
-needs = ["alloc", "ffi", "suspend", "io.fs.read", "io.term"]
+needs = ["alloc", "par", "suspend", "io.fs.read", "io.term"]
+trust = ["brotli"]
 
 [deps]
-brotli = { path = "../../packages/brotli", needs = ["alloc", "ffi"] }
+brotli = { path = "../../packages/brotli", needs = ["alloc"] }

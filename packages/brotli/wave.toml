@@ -8,3 +8,5 @@ needs = ["alloc", "ffi"]
 library = "brotli"
 headers = ["between.h"]
 sources = ["between.c", "common/*.c", "dec/*.c", "enc/*.c"]
+vouches = true
+threads = true

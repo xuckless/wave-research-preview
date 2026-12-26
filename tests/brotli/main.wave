@@ -7,7 +7,7 @@ import fs
 import term
 
 // Goes on for so many steps at most, and may so leave in the middle.
-fn in_parts(data: slice[u8], size: i64, most: i64, steps: i64) -> vec[u8] fails brotli.unpack_err needs { ffi, alloc } {
+fn in_parts(data: slice[u8], size: i64, most: i64, steps: i64) -> vec[u8] fails brotli.unpack_err needs { alloc } {
     var u = try brotli.new_unpacker(most)
     defer brotli.close_unpacker(move u)
     var out = vec.new[u8]()
@@ -26,7 +26,7 @@ fn in_parts(data: slice[u8], size: i64, most: i64, steps: i64) -> vec[u8] fails 
     out
 }
 
-fn packed_in_parts(data: slice[u8], size: i64, quality: i64, ends: bool) -> vec[u8] needs { ffi, alloc } {
+fn packed_in_parts(data: slice[u8], size: i64, quality: i64, ends: bool) -> vec[u8] needs { alloc } {
     var p = brotli.new_packer(quality)
     defer brotli.close_packer(move p)
     var out = vec.new[u8]()
@@ -54,7 +54,7 @@ fn told(r: result[vec[u8], brotli.unpack_err]) -> string needs { alloc } {
 const ALWAYS: i64 = 1 << 40
 
 // Each case is a quality to pack with or 255 to unpack, how long the parts are, how much may come out, how long it is, and the data.
-fn answer(path: str) fails fs_err needs { suspend, io.fs.read, io.term, ffi, alloc } {
+fn answer(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc } {
     var f = try await fs.open(path)
     defer await fs.close(move f)
     var data = vec.new[u8]()
@@ -87,10 +87,28 @@ fn answer(path: str) fails fs_err needs { suspend, io.fs.read, io.term, ffi, all
     }
 }
 
-pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, ffi, alloc } {
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
     await answer(args[1]) catch e {
         term.print("{e}")
         return 1
     }
     0
+}
+
+// Each item packs and unpacks with objects of its own.
+fn sizes_at_once(data: slice[u8]) -> vec[i64] needs { par, alloc } {
+    var sizes = vec.new[i64]()
+    for i in 0..48 { push(mut sizes, i) }
+    par for mut n in sizes {
+        let small = brotli.pack(data, n % 12)
+        n = if (catch brotli.unpack(small, len(data))) == ok(copy data) { len(small) } else { 0 }
+    }
+    sizes
+}
+
+test "several threads pack and unpack" {
+    var text = ""
+    for i in 0..4000 { append(mut text, "row {i * 7919 % 1000} ") }
+    let sizes = sizes_at_once(bytes(text))
+    for i in 0..48 { assert sizes[i] == len(brotli.pack(bytes(text), i % 12)) }
 }
