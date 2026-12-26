@@ -1,0 +1,7 @@
+// E0101 a variant stands behind its enum, and not behind the module of that
+import encodings
+import fs
+import json
+fn f() -> string needs { alloc } { encodings.to_base64([1], encodings.common) }
+fn g(e: fs_err) -> bool needs {} { e == fs.not_found or e == fs.io_failed(3) }
+fn h() -> json_err needs {} { json.too_deep(1) }

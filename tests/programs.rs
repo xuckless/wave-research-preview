@@ -474,6 +474,7 @@ fn a_change_that_does_not_help_is_not_shown() {
         ("clause_calls_given", "fix: add `f` to its `needs`", "await f"),
         ("type_mismatch_sides", "a + i64(b)", "u8("),
         ("variant_of_union_payload", "`line.full`", "`disk.full`"),
+        ("variant_without_enum", "write `encodings.base64.common`", "it has"),
         ("failure_of_parameter_in_defer", "fix: handle it with `catch e { … }`", "`try`"),
         // Only the signature has to say more then.
         ("rand_copied_silently", "`copy a`", "`move a`"),

@@ -414,7 +414,7 @@ fn types_of(file: &File) -> impl Iterator<Item = &TypeDef> {
 }
 
 /// Whether a module `module` gives this type or interface to others with nothing in front.
-fn leads(module: &str, own: &str) -> bool {
+pub fn leads(module: &str, own: &str) -> bool {
     own.strip_suffix("_err").unwrap_or(own) == module || own == module
 }
 

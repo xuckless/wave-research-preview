@@ -1595,7 +1595,7 @@ impl Cx<'_> {
                     let text = format!("`{of}` is an enum, and not one of its values; it has {}", vs.iter().map(|v| format!("`{}`", v.0)).collect::<Vec<_>>().join(", "));
                     return self.bad("E0101", at, text);
                 }
-                if let ExprKind::Name(m) = &base.kind && let Some(module) = self.module(m, base.at).filter(|m| self.w.source.has(m)) {
+                if let ExprKind::Name(m) = &base.kind && let Some(module) = self.module(m, base.at).filter(|m| self.w.source.has(m) || !self.w.fns.contains_key(&(m.clone(), name.text.clone()))) {
                     return self.member(&module, name, at);
                 }
                 let base = self.expr(base, None);
@@ -1825,7 +1825,24 @@ impl Cx<'_> {
             return bad;
         }
         let found = self.constant(full, at).or_else(|| self.function(module, &name.text, at));
-        found.unwrap_or_else(|| self.bad("E0101", name.at, format!("`{module}` has no constant or function `{}`", name.text)))
+        found.unwrap_or_else(|| {
+            let bad = self.bad("E0101", name.at, format!("`{module}` has no constant or function `{}`", name.text));
+            self.in_an_enum(module, name, at, None);
+            bad
+        })
+    }
+
+    /// Says how to write a variant whose enum was left out, where only the module stands before it. It is `at`, and one of
+    /// `ty` if that is known.
+    fn in_an_enum(&mut self, module: &str, name: &Name, at: Span, ty: Option<&Ty>) {
+        let fits = |of: &str| ty.is_none_or(|ty| self.w.variants(ty).iter().any(|v| v.0 == of));
+        let there = |of: &&String| (apart(of).0 == module || self.w.home(of).is_none() && leads(module, of)) && fits(of) && self.w.private(of, at).is_none();
+        let full: Vec<String> = self.w.owners(&name.text).map(|o| o.0).filter(there).map(|of| format!("{}.{}", self.w.spelled(of, at), name.text)).collect();
+        let at = Span { end: name.at.end, ..at };
+        let class = if full.len() == 1 { Fixer::Mechanical } else { Fixer::Semantic };
+        for one in full {
+            self.diags.last_mut().unwrap().fix(class, format!("write `{one}`"), vec![Edit::Replace(at, one)]);
+        }
     }
 
     /// The module that is called `m` at `at`, where no variable is.
@@ -2491,6 +2508,8 @@ impl Cx<'_> {
                             } else {
                                 d.habit(&format!("{m}.{}", name.text));
                             }
+                            self.in_an_enum(&home, name, at, None);
+                            let d = self.diags.last_mut().unwrap();
                             if d.fixes.is_empty() && self.w.modules.contains(&home) {
                                 let mut has: Vec<&str> = self.w.fns.keys().filter(|f| f.0 == home).map(|f| f.1.as_str()).collect();
                                 has.sort();
@@ -3519,7 +3538,14 @@ impl Cx<'_> {
                         d.hint(format!("take it apart with `let {}({}) = …`", path.text(), names.join(", ")));
                         return Pat::Any;
                     }
-                    return if hit.is_err() { Pat::Any } else { wrong(self, &format!("`{}`", path.text())) };
+                    if hit.is_ok() {
+                        wrong(self, &format!("`{}`", path.text()));
+                        if let [m, n] = path.parts.as_slice() && let Some(module) = self.module(m, p.at) && *ty != Ty::Never {
+                            let at = Span { end: p.at.start + path.text().len(), ..p.at };
+                            self.in_an_enum(&module, &Name { at, text: n.clone() }, at, Some(ty));
+                        }
+                    }
+                    return Pat::Any;
                 };
                 if tys.len() != parts.len() {
                     self.say("E0105", p.at, format!("`{n}` carries {} values, and here are {}", tys.len(), parts.len()));

@@ -1,0 +1,5 @@
+// E0110 a variant stands behind its enum, and not behind the module of that
+import encodings
+import fs
+fn f(e: encodings.encoding_err) -> i64 needs {} { match e { encodings.misplaced(at) => at, encodings.cut_short => 2 } }
+fn g(e: fs_err) -> bool needs {} { match e { fs.not_found => true, _ => false } }
