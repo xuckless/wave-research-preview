@@ -484,7 +484,7 @@ fn traps(w: &World, x: &Ex) -> Vec<Site> {
         }
         // It waits for its tasks, and says when their cleanup takes too long.
         ExKind::Nursery { .. } => return ["deadlock", "cleanup"].map(|trap| Site { trap, at: x.at }).into(),
-        ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
+        ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
         | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Range(..) | ExKind::Call { .. } | ExKind::Struct(_) | ExKind::Variant(..)
         | ExKind::SomeRef(_) | ExKind::NoRef | ExKind::Array(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Truncate(_) | ExKind::Box(_)
         | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::MutRef(_) | ExKind::Try(_) | ExKind::CatchResult(_)

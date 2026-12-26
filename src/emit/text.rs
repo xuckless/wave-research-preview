@@ -73,7 +73,7 @@ fn changes(e: &Ex) -> bool {
         ExKind::Match { mode, .. } => *mode != Mode::Read,
         ExKind::If(_, b, _) | ExKind::Block(b) | ExKind::CatchBlock(_, _, b) | ExKind::Quant { body: b, .. } => !b.stmts.is_empty(),
         ExKind::Move(_) | ExKind::MutRef(_) | ExKind::SomeRef(_) | ExKind::With { .. } | ExKind::Closure { .. } | ExKind::Nursery { .. } | ExKind::Spawn { .. } => true,
-        ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_) | ExKind::Const(_)
+        ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_) | ExKind::Const(_)
         | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Index(..) | ExKind::Range(..) | ExKind::Struct(_) | ExKind::Variant(..) | ExKind::NoRef | ExKind::Array(_)
         | ExKind::Neg(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Binary(..) | ExKind::Convert(_) | ExKind::Truncate(_) | ExKind::Box(_) | ExKind::Dyn(_)
         | ExKind::Copy(_) | ExKind::Old(_) | ExKind::Try(_) | ExKind::CatchResult(_) | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => false,

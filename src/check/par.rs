@@ -88,7 +88,7 @@ impl Cx<'_> {
         let task = Ex { at, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: changes, params: vec![], locals, body: looped } };
         let spawn = Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: name, task: Box::new(task), wait: Wait::No, times: hir::HANDS } };
         let certain = fails.is_empty();
-        let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, size: None, within: None, body: block(StKind::Do(spawn)), fails } };
+        let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, within: None, body: block(StKind::Do(spawn)), fails } };
         if certain { run } else { Ex { at, ty: unit(), kind: ExKind::Try(Box::new(run)) } }
     }
 

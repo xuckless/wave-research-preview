@@ -508,7 +508,7 @@ impl<'a> Walk<'a> {
 
     fn parts(&mut self, e: &Ex, lend: bool, reference: bool) -> Vec<Root> {
         match &e.kind {
-            ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
+            ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
             ExKind::Local(_) => unreachable!("a local is a place"),
             ExKind::Field(base, _) => {
                 let roots = self.value(base, true);

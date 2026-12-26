@@ -653,7 +653,6 @@ impl<'a> Interp<'a> {
         self.spend(1, e.at)?;
         Ok(match &e.kind {
             ExKind::Bad => unreachable!("only checked programs run"),
-            ExKind::Unit => Value::Unit,
             ExKind::Int(n) => Value::Int(*n, kind_of(&e.ty)),
             ExKind::Float(x) => float(*x, e.ty.is("f32")),
             ExKind::Bool(b) => Value::Bool(*b),

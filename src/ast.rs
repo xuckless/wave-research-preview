@@ -324,10 +324,8 @@ pub enum Wait {
     Boxed,
 }
 
-/// `id` indexes what the checker learns about each expression.
 #[derive(Clone, Debug)]
 pub struct Expr {
-    pub id: usize,
     pub at: Span,
     pub kind: ExprKind,
 }
@@ -386,7 +384,6 @@ pub struct Arm {
 
 #[derive(Clone, Debug)]
 pub struct Pattern {
-    pub id: usize,
     pub at: Span,
     pub kind: PatternKind,
 }
@@ -395,7 +392,8 @@ pub struct Pattern {
 pub enum PatternKind {
     Any,
     Int(i128),
-    Float(f64),
+    /// None matches one, so its number is of no use.
+    Float,
     Bool(bool),
     Str(String),
     /// A binding or a variant without data; the matched type decides.

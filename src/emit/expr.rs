@@ -533,7 +533,6 @@ impl<'a> Emit<'a> {
                 if *times == 1 || self.across { self.line(code) } else { self.braces(&format!("for (int times = 0; times < {times}; times++) "), code) }
                 small("0".into(), ty)
             }
-            ExKind::Unit => small("0".into(), ty),
             ExKind::Int(n) => small(literal(*n), ty),
             ExKind::Float(x) => small(fraction(*x, ty.is("f32")), ty),
             ExKind::Bool(b) => small(b.to_string(), ty),

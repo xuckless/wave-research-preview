@@ -368,7 +368,6 @@ impl<'a> Emit<'a> {
     /// Something that is worth nothing.
     fn quick_choice(&mut self, e: &'a Ex, q: &mut Quick<'a>) -> Option<()> {
         match &e.kind {
-            ExKind::Unit => Some(()),
             ExKind::Block(b) if b.ty.is("unit") => self.quick_block(b, q),
             ExKind::If(c, then, other) if then.ty.is("unit") => {
                 let (c, false) = self.quick_value(c, q)? else { return None };

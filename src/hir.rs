@@ -115,7 +115,6 @@ pub struct Ex {
 pub enum ExKind {
     /// Already reported.
     Bad,
-    Unit,
     Int(i128),
     Float(f64),
     Bool(bool),
@@ -161,7 +160,7 @@ pub enum ExKind {
     Quant { all: bool, bind: usize, range: Box<Ex>, body: Block },
     /// `name` is a local that only `Spawn` speaks of. It fails with the first of `fails` that its block or a task ends in,
     /// or with `timed_out`. `size` is how many tasks it has room for, or `None` for one that grows.
-    Nursery { name: usize, size: Option<i128>, within: Option<Box<Ex>>, body: Block, fails: Vec<Ty> },
+    Nursery { name: usize, within: Option<Box<Ex>>, body: Block, fails: Vec<Ty> },
     /// Starts a closure as a task of the nursery with that name. With a `size` it waits for room.
     /// `times` is how many tasks do the same.
     Spawn { nursery: usize, task: Box<Ex>, wait: Wait, times: usize },
@@ -370,7 +369,7 @@ impl Ex {
     /// The expressions directly inside this one, and in the body of a closure.
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
-            ExKind::Bad | ExKind::Unit | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
+            ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue => {}
             ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
             ExKind::Call { callee, args, .. } => {
