@@ -2819,7 +2819,8 @@ impl Cx<'_> {
             }
             match (mode, a.mutable) {
                 (Mode::Mut, true) => self.writable(&e),
-                (Mode::Mut, false) if matches!(ty, Ty::Fn(_)) && matches!(e.kind, ExKind::Closure { .. }) => {}
+                // What changes nothing goes wherever something that may is wanted.
+                (Mode::Mut, false) if matches!(&ty, Ty::Fn(f) if !f.pointer) && (matches!(e.kind, ExKind::Closure { .. }) || matches!(peel(&e.ty), Ty::Fn(f) if f.pointer || f.mode == Mode::Read)) => {}
                 (Mode::Mut, false) => drop(self.say("E0210", e.at, format!("`{name}` changes this argument, so say so")).put(e.at, "mut ", "write `mut` in front")),
                 (Mode::Read | Mode::Move, true) => drop(self.say("E0211", e.at, format!("`{name}` does not change this argument, so it takes no `mut`"))),
                 (Mode::Move, false) => {

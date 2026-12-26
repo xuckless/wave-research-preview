@@ -409,6 +409,8 @@ test "a type says how it looks" {
 | `mut fn(t) -> u` | By `mut` | One call at a time; passed as `mut` | No |
 | `move fn(t) -> u` | By move | Exactly once on every path; it is linear | No |
 
+Where a `mut fn` is wanted, one that changes nothing goes too, and without `mut`: a function by its name, an `fnptr` or a `fn`. So does a closure that is written there, whose `[mut total]` says it. A `mut fn` that has a name needs its `mut` (`E0210`).
+
 An `if`, a `match`, a `with … else` or a `catch` may choose among functions of different rows of this table, in any order. The whole then has the type of the lowest row among them, and does what any of them may do. Only a closure needs its type first: from outside, or from a side before it.
 
 Mutated and moved captures are listed: `fn[mut total](x: u32) { total += x }`. A closure's result type comes from the function type it is passed to. Where that leaves it open, as `fn() -> t` does, the first `return` decides it, or else the final value.
