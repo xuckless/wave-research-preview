@@ -494,7 +494,7 @@ impl Emit<'_> {
             cx.line(if gives_nothing(&from) { format!("{call};") } else { format!("{given} r = {call};") });
             cx.line("wave_isolate_out(&own);".into());
             let place = if from.err == Ty::Never { "&r" } else { "&r.ok" };
-            let copy = if gives_nothing(&from) || from.ret == Ty::Never { String::new() } else { format!("out.ok = {};", cx.copy_of(&from.ret, place)) };
+            let copy = if gives_nothing(&from) || from.ret == Ty::Never { String::new() } else { format!("out.ok = {};", cx.taken_out(&from.ret, place)) };
             if from.err == Ty::Never {
                 cx.line(copy);
             } else {

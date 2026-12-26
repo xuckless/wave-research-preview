@@ -239,7 +239,9 @@ static void work(uint32_t *seed, int rounds, int deep) {
       if (deep && draw(seed) % 500 == 0) work(seed, rounds / 4, deep - 1);
     }
     if (draw(seed) % 2) wave_trap(0, "enough");
-    for (int i = 0; i < HELD; i++) if (held[i].p) block_look(held[i], held[i].bytes);
+    // Large ones leave with what is in them, and are like any other there. The rest goes with the isolate.
+    wave_isolate_out(&own);
+    for (int i = 0; i < HELD; i++) if (held[i].p && wave_let_out(held[i].p, (size_t)held[i].bytes)) block_end(held[i]); else if (held[i].p) block_look(held[i], held[i].bytes);
   }
   wave_isolate_out(&own);
   wave_isolate_over(&own);

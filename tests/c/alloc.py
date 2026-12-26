@@ -39,7 +39,7 @@ IN_THE_ALLOCATOR = [
     ("nobody looks whether the system had memory", "if (got == MAP_FAILED) return false;", "", "plain"),
     ("a large block comes from a slab when it is freed", "if (UNLIKELY(bytes > SMALL)) return wave_free_large(p, bytes);", "if (UNLIKELY(bytes > SMALL + 8)) return wave_free_large(p, bytes);", "address"),
     ("an isolate forgets its slabs", "  wave_slabs_free(i->slabs);\n", "", "isolates"),
-    ("a large block that moved is not on the list", "  wave_held_moved(h);\n", "", "isolates"),
+    ("a large block that moved is not on the list", "  if (new) wave_tail_in(new, bytes); else", "  if (!new)", "isolates"),
     ("a block in an isolate lies as it falls", "size % 16 ? s->untouched : s->untouched / 16 * 16", "s->untouched", "isolates"),
     ("the outer isolate does not pay", "  for (wave_isolate *i = wave_in; i; i = i->outer) i->used += bytes;", "  wave_in ? wave_in->used += bytes : 0;", "isolates"),
     ("whoever is late for one is late for all", "if (i->due <= seen) late = i;", "late = i;", "isolates"),
@@ -146,7 +146,7 @@ def main():
             if not what and code: notices.append(f"nothing was changed: exit {code}, {said[:1500]}")
             if what and not code: notices.append(f"not noticed: {what}")
     finally: shutil.rmtree(room)
-    print("\n".join(notices) or f"{len(ROWS)} rows ran as they should in {len(BUILDS)} builds, and {len(IN_THE_ALLOCATOR) + len(IN_A_PROGRAM) + len(sizes)} mistakes were noticed")
+    print("\n".join(notices) or f"{len(ISOLATES + ROWS)} rows ran as they should in {len(BUILDS)} builds, and {len(IN_THE_ALLOCATOR) + len(IN_A_PROGRAM) + len(sizes)} mistakes were noticed")
     sys.exit(bool(notices))
 
 

@@ -61,7 +61,6 @@ static void wave_held_in(wave_held *h) {
   h->prev = first, h->next = first->next;
   h->next->prev = h, first->next = h;
 }
-static void wave_held_moved(wave_held *h) { h->prev->next = h, h->next->prev = h; }
 static void wave_held_out(wave_held *h) { h->prev->next = h->next, h->next->prev = h->prev; }
 
 COLD static void wave_isolate_full(wave_isolate *i) {
@@ -138,6 +137,14 @@ static void *wave_get_more(void *p, size_t old, size_t bytes) {
 }
 #ifdef WAVE_ISOLATES
 static void wave_held_free(wave_held *h) { wave_live--, free(h); }
+static bool wave_let_out(void *p, size_t bytes) {
+  if (bytes <= SMALL) return false;
+  wave_charge(bytes);
+  wave_made *m = (wave_made *)p - 1;
+  wave_held_out(&m->list);
+  if ((m->of = wave_in)) wave_held_in(&m->list);
+  return true;
+}
 static void wave_slabs_free(struct wave_slab *s) { (void)s; }
 #endif
 #else
@@ -372,31 +379,43 @@ static void *wave_get_line(size_t bytes) {
   return posix_memalign(&p, LINE, bytes) ? NULL : p;
 }
 #ifdef WAVE_ISOLATES
-/// In an isolate it has its list in front, and still starts on a line.
+/// Behind a large block of an isolate, so that one that leaves is like any other: whoever frees it says how large it is.
+typedef struct { wave_held list; void *block; } wave_tail;
+enum { TAIL = sizeof(wave_tail) + 8 };
+static wave_tail *wave_tail_of(void *p, size_t bytes) { return (wave_tail *)((uint8_t *)p + (bytes + 7) / 8 * 8); }
+static void wave_tail_in(void *p, size_t bytes) {
+  wave_tail *t = wave_tail_of(p, bytes);
+  t->block = p;
+  wave_held_in(&t->list);
+}
 static void *wave_get_large(size_t bytes) {
   if (!wave_in) return wave_get_line(bytes);
   wave_charge(bytes);
-  wave_held *h = wave_get_line(LINE + bytes);
-  if (!h) return NULL;
-  wave_held_in(h);
-  return (uint8_t *)h + LINE;
+  void *p = wave_get_line(bytes + TAIL);
+  if (p) wave_tail_in(p, bytes);
+  return p;
 }
-static void wave_held_free(wave_held *h) { free(h); }
+static void wave_held_free(wave_held *h) { free(((wave_tail *)h)->block); }
 static void wave_free_large(void *p, size_t bytes) {
-  if (!wave_in) return free(p);
-  wave_held *h = (wave_held *)((uint8_t *)p - LINE);
-  wave_held_out(h);
-  wave_repay(wave_in, bytes);
-  free(h);
+  if (wave_in) wave_held_out(&wave_tail_of(p, bytes)->list), wave_repay(wave_in, bytes);
+  free(p);
 }
-/// It is on the list all the time, whether or not there is memory.
 static void *wave_more_large(void *p, size_t old, size_t bytes) {
   if (!wave_in) return realloc(p, bytes);
   if (bytes > old) wave_charge(bytes - old); else wave_repay(wave_in, old - bytes);
-  wave_held *h = realloc((uint8_t *)p - LINE, LINE + bytes);
-  if (!h) return NULL;
-  wave_held_moved(h);
-  return (uint8_t *)h + LINE;
+  wave_held_out(&wave_tail_of(p, old)->list);
+  void *new = realloc(p, bytes + TAIL);
+  // It is on the list whether or not there is memory.
+  if (new) wave_tail_in(new, bytes); else wave_tail_in(p, old);
+  return new;
+}
+/// Gives a block of an isolate that is over to the one around it, or to nobody. False for a small one, whose slab goes.
+static bool wave_let_out(void *p, size_t bytes) {
+  if (bytes <= SMALL) return false;
+  wave_charge(bytes);
+  wave_held_out(&wave_tail_of(p, bytes)->list);
+  if (wave_in) wave_tail_in(p, bytes);
+  return true;
 }
 #else
 #define wave_get_large(bytes) wave_get_line(bytes)

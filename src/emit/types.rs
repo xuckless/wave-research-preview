@@ -521,6 +521,17 @@ impl<'a> Emit<'a> {
         if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { format!("*{from}") }
     }
 
+    /// What the work gave, for the caller to own. A large list of plain values changes its owner, and all else is copied.
+    pub fn taken_out(&mut self, ty: &Ty, from: &str) -> String {
+        let copy = self.copy_of(ty, from);
+        let size = match self.shape(ty) {
+            Shape::Text => "1".into(),
+            Shape::List(elem, Kept::Grows | Kept::Fixed) if !self.needs_drop(&elem) => format!("sizeof({})", self.c(&elem)),
+            _ => return copy,
+        };
+        format!("wave_let_out(({from})->data, (size_t)({from})->cap * {size}) ? *({from}) : {copy}")
+    }
+
     /// Starts from the same bytes, and replaces what is owned.
     fn copy_body(&mut self, ty: &Ty, c: &str) -> String {
         let parts = match self.shape(ty) {
