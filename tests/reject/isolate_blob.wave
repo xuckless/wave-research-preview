@@ -1,0 +1,5 @@
+// E0714 the isolate may count one more copy of the blob, and end before it takes that back
+import isolate
+type file = struct { name: string, body: blob }
+fn size(f: file) -> i64 needs {} { len(f.body) }
+fn told(f: file) -> i64 needs { alloc } { isolate.run(mb(1), size, f) catch _ { 0 } }

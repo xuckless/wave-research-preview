@@ -1,0 +1,5 @@
+// E0715 work that waits comes later
+import clock
+import isolate
+fn nap() needs { suspend, io.clock } { await clock.sleep(ms(1)) }
+fn told() needs { suspend, io.clock, alloc } { isolate.run(mb(1), nap) catch _ { } }

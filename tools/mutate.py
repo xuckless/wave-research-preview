@@ -13,15 +13,15 @@ import verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
-FILES = ["callback.rs", "check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs", "package.rs", "project.rs", "ceiling.rs"]
+FILES = ["callback.rs", "check.rs", "check/isolate.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs", "package.rs", "project.rs", "ceiling.rs"]
 # What is wrong here shows with one of these, and with nothing else.
 BUILT = {"settings.rs": "settings packages", "native.rs": "settings packages", "headers.rs": "checked headers settings libraries",
          "source.rs": "checked packages", "package.rs": "packages", "project.rs": "packages", "ceiling.rs": "packages"}
-REPORTERS = "say|bad|leak|outlives|ask|count|put|unmarked"
+REPORTERS = "say|bad|leak|outlives|ask|count|put|unmarked|no_work"
 # Files without a `say` name the code where they make the diagnostic.
 NAMED = r"Diag::new\((\"E\d+\")"
 # These pass their caller's line on to `say`.
-FORWARDERS = re.compile(r"fn (bad|leak|outlives|ask|count|unmarked)\(")
+FORWARDERS = re.compile(r"fn (bad|leak|outlives|ask|count|unmarked|no_work)\(")
 MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rsplit(\'/\').next().unwrap(), place.1))')
 # The endless ones would only cost time.
 SKIP_CODES = {"nothing"}

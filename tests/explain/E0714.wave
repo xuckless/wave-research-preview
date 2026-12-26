@@ -1,0 +1,18 @@
+// The work reads `v` and gives back a new list. The caller puts that in the place of the old one, or keeps it.
+import isolate
+
+fn with_one_more(v: slice[i64], x: i64) -> vec[i64] needs { alloc } {
+    var out = copy v
+    push(mut out, x)
+    out
+}
+
+fn add(v: mut vec[i64], x: i64) needs { alloc } {
+    v = isolate.run(mb(1), with_one_more, v, x) catch _ { return }
+}
+
+test "a list grows" {
+    var v = vec.new[i64]()
+    add(mut v, 3)
+    assert len(v) == 1 and v[0] == 3
+}

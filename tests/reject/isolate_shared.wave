@@ -1,0 +1,4 @@
+// E0714 others would see what a half of the work has counted
+import isolate
+fn tick(n: atomic[i64]) needs { par } { _ = add(n, 1) }
+fn told(n: atomic[i64]) needs { alloc } { isolate.run(mb(1), tick, n) catch _ { } }

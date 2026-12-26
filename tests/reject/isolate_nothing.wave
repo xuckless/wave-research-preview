@@ -1,0 +1,3 @@
+// E0105 a limit alone says nothing of the work
+import isolate
+fn told() needs { alloc } { isolate.run(mb(1)) catch _ { } }

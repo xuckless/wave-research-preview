@@ -1,0 +1,4 @@
+// E0714 a `t` may be a `blob` or the end of a channel
+import isolate
+fn told[t: show](x: t) -> string needs { alloc } { "{x}" }
+fn safely[t: show](x: t) -> string needs { alloc } { isolate.run(mb(1), told[t], x) catch _ { "" } }

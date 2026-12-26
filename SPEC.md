@@ -16,7 +16,7 @@ Three things are not in a signature: a function may trap, may run forever, and m
 | No lifetimes | References are never stored. A returned reference names the parameter it comes from | Structures keep ids and spans where Rust would keep slices |
 | Authority is visible | A closed set of effects in every signature, with ceilings per package | Effects say what kind of access, not which file; grants narrow that at run time |
 | One language from microcontroller to server | Profiles are allowed effect sets; tasks are state machines of known size | Pausing calls are marked `await` |
-| Survives its own bugs | A trap ends one isolate; cleanup time, queues and heaps are bounded | A trap in the root isolate, or under a C callback, ends the process |
+| Survives its own bugs | A trap ends one isolate; cleanup time, queues and heaps are bounded | A trap outside of every isolate, or under a C callback, ends the process |
 | Hard to cheat | Spec changes are classified, vacuous contracts are rejected, authority is never self-granted | Contracts are tested, not proved |
 | Fast loop | Bodies are checked alone; tests run in an interpreter | Release builds still pay for Clang's optimiser |
 
@@ -351,7 +351,7 @@ fn depth(t: tree) -> i64 needs {}
 
 ### Names and calls
 
-- There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.start` take a varying number of arguments, and are built-in forms, not functions a program can define.
+- There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.run` take a varying number of arguments, and are built-in forms, not functions a program can define.
 - `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the call is an error, so a dependency can never capture a local name.
 - Only a type's own module adds to its namespace.
 - Every non-unit result is used, or discarded with `_ = f()`. Where the value may say that something failed, which is a `bool`, an `option`, a `result` and whatever C gives back, or hold an item that `poll` took, the error offers no edit. It says how to look at the value, and names `_ =` last.
@@ -494,7 +494,7 @@ Containers also offer `try_push` and similar, which fail with `out_of_memory` in
 
 ## Errors, traps and cleanup
 
-There are three ways out of a function besides returning. A failure is expected and handled by the caller. A cancellation ends a task from outside. A trap is a bug and ends the isolate.
+There are three ways out of a function besides returning. A failure is expected and handled by the caller. A cancellation ends a task from outside. A trap is a bug and ends the isolate it is in, or else the program.
 
 ### Failure
 
@@ -542,7 +542,7 @@ fn save(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs, alloc }
 
 ### Traps
 
-A trap records the check, its operand values, the location and every task's state. Defers do not run. Nothing inside the isolate observes it; the parent gets `trapped` from `join`.
+A trap records the check, its operand values, the location and every task's state. Defers do not run. Nothing inside the isolate observes it: `isolate.run` fails with `trapped` in the function that called it, see Isolates.
 
 ## Concurrency
 
@@ -753,21 +753,27 @@ Lock-free containers cannot be written in the language. They need two threads to
 
 ### Isolates
 
-An isolate is what a trap destroys. It has its own heap and shares no mutable memory.
+An isolate is what a trap destroys. It has a heap of its own, reads what the caller lends it, and gives back a copy of its result.
 
 ```lang
-fn serve(req: move request) -> response needs { suspend, alloc, io.net } {
-    let w = isolate.start(handle_request, move req, mb(64))
-    await isolate.join(move w) catch t { error_page(t) }
+fn page(r: request) -> vec[u8] needs { alloc } { written(answer(r)) }
+
+fn served(r: request) -> vec[u8] needs { alloc } {
+    isolate.run(mb(16), page, r) catch _ { copy bytes("HTTP/1.1 500 Internal Server Error\r\n\r\n") }
 }
 ```
 
-- `start` takes a `fnptr` and moved or copied arguments. The caller needs every effect the function needs. Isolates may run on other threads; that is not observable, so `par` is not needed.
-- Data crossing the boundary is deep-copied. Blobs are shared. Sockets, files and channel ends change owner. Second-class values, `cptr` cannot cross. A handle may cross only in a call that also carries a pool of its type.
-- The runtime keeps a ledger of what each isolate owns now: OS handles, blob counts, channel ends. A trap releases exactly that. Peers of a closed channel see it end.
-- A message is charged to the sender until it is received.
-- A stop flag ends an isolate's other threads, or a runaway one at its deadline. Loops poll it every 1,024 iterations, or at a call or `await` in the body. Recursive functions, and calls through `fnptr`, `fn` or `dyn`, poll it in the stack-limit check on entry: one comparison does both.
-- A trapped heap is freed after every thread has parked and all in-flight io has finished. If a thread is stuck in C, `join` returns at once and the heap is quarantined until the call returns.
+`isolate.run(limit, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped` or `too_much`. So `check` insists on a `try` or a `catch`. The trap is printed as always, and `catch _` hides no bug.
+
+- **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it.
+- **Out.** What the work gives, and what it fails with, is a value that can be copied, and is copied into the memory of the caller. Nothing is copied on the way in.
+- **Never across,** in either direction: channels, atomics, signals and hooks, which others can change; a `blob`, whose count a trap would make wrong; a `dyn`, a closure, a `cptr` or a value of an unknown type parameter, which may hold one of these. This is `E0714` too.
+- **The work** is the name of a function, or a `fnptr`. It may need `alloc`, `io.term` and `io.clock`, and anything else is refused with `E0715`. What it has printed stays printed. An isolate may hold others, and `par for` may start one for each item.
+- **Memory.** The limit is in bytes, `mb(n)` is n MiB, and a limit below 1 traps. It counts the 64 KB pieces that the heap takes and each block above 1 KB, not each `alloc`. So it is rounded up to 64 KB, and one that is much smaller than the work's lists have kinds of sizes ends early. What an inner isolate takes counts for the outer ones as well, and the one whose limit is reached ends. If the system has no more memory, the innermost ends with `too_much`. Linux may end the process instead, which nobody can catch. The interpreter counts its own values, which are larger, and allows as much more. So work that has room compiled has room there too, and what ends compiled may go on there.
+- **Stack.** The work goes on with the stack of the caller, and its limit. Recursion without end is a trap like any other. A crash of the process is not one, and ends it.
+- **Cost.** A program without isolates has the same machine code as before there were any. In others, measured on one busy Mac: about 20 ns around an empty function, 50 ns once it takes memory, and a tenth more where the work makes 200 lists. A trap takes 2.5 µs with its message, and needs no search for the way back.
+
+Not built yet, and refused by name: a time limit, `isolate.run(mb(16), ms(500), page, r)`, which will be required; and work that waits. Exports that return an error code instead of ending the process come between the two.
 
 ### Interrupts
 
@@ -795,9 +801,9 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 
 - Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
-- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, keep the map in one isolate, run requests in others, and pay for the copied messages.
-- Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C, isolate or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
-- A task that computes without awaiting blocks its thread until its isolate's deadline.
+- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out.
+- Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
+- A task that computes without awaiting blocks its thread.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts
@@ -1114,7 +1120,6 @@ The hook owns the state. The first parameter of the handler is that state, and i
 - **Threads of C.** A handler may use the heap, print, and start a `par for` on whatever thread it is called. It knows where the stack of that thread ends, and traps before. A trap ends the process.
 - **Waking tasks.** What a handler offers wakes the task that waits for it, on whichever thread that runs. While a hook with a `channel.sender` in its state is open, or a handler is still in it, C may wake any task, so no deadlock is reported. A library refuses such a hook with `E0001`, since its tasks last only for the call of an export.
 - **Lost events.** An event that arrives while a `mut` state is in use is dropped. So `check` warns about a `mut` handler with no result, and suggests a `channel.sender`. `offer` never waits, and returns false when the channel is full.
-- **When an isolate ends,** its hooks are closed first, and its heap is freed after the last callback has left.
 - **The first thread.** On macOS only the first thread of a process may use windows. So there `main` runs on that one in a program that C calls back, with a stack of 512 MiB that `wave build` asks for. In C that `-o FILE.c` wrote it is what the linker gives.
 - **`fork`.** A child has only the thread that forked, and its memory was copied while other threads of the parent went on, so a state may be half changed there. In a child, each hook made before the fork therefore counts as closed: C gets the `else` value, `hook.state` takes its `else`, and the state is never freed. Hooks that the child makes work, and so does a context that is lent for the call in which C forked.
 - **Tests.** Interpreted, there is no C to call back. A `test` calls a handler by its name, with a state of its own, and uses `hook.new`, `hook.state` and `hook.close` as the program does. In a test compiled with C a handler may be called back on the thread of the test. On any other thread it traps.
@@ -1666,6 +1671,7 @@ const usage: str = r##"usage: raw FILE
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
+| `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped` or `too_much` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
@@ -2053,7 +2059,7 @@ There is one language, built in order. Every version is the same language with m
 | **0.2** The whole language on one thread | Accessors, iterators and the rest of the types; full contracts; speed | A JSON query tool in the style of `jq` | Random programs find no hole in the checker, and each library abstraction is within 5% of its C twin |
 | **0.3** Tasks | `await` that really waits, nurseries, channels, atomics, networking | An HTTP server, and a file search tool that uses every core | Both task lowerings and the interpreter agree, and the thread sanitizer stays silent |
 | **0.4** Neighbours | Exports, `hook`, C headers, packages, grants | A library called from C and Rust, and a window drawn through hooks | One real C library and one real interface framework are bound without a leak |
-| **0.5** Isolation | Isolates, locks, interrupts, the `core` profile | A service that survives its own bugs, and `blink` on a board | The proof in `Joined.lean` covers isolates and locks |
+| **0.5** Isolation | Isolates, locks, interrupts, the `core` profile | A service that survives its own bugs, and `blink` on a board | The proof in `Joined.lean`, which covers isolates, covers locks too |
 | **0.9** Itself | The compiler, rewritten in this language with contracts on every pass; `--prove`, to prove as many of them as it can | The compiler | It rebuilds itself byte for byte, and a list says which contracts are proved and which are only checked |
 | **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
 
@@ -2162,7 +2168,7 @@ Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/lib
 - **Files** run on the helper threads that waiting calls into C use, and so do name lookups. On Linux a task first asks for what the system has in memory, and only what is not there goes to a helper. The system does not say whether it has the names in a folder. So an item of an `await par for` on several threads lists a folder itself if the path is in memory and nobody else on its thread could go on meanwhile, and otherwise a helper does. A lookup cannot be cut short, so a cancelled `connect` lets go of it and does not wait. libratev would block the thread on kqueue and epoll, and has no files on Windows.
 - **Buffers are copied**, never lent to the kernel. Up to 4 KB the difference was inside the spread. At 64 KB lending would save about a third, and it can come later without a change to the language.
 - **Cancelling** calls the operation back and waits for its one answer: cancelled, or what happened. An echo server written by hand in C did this on macOS, clean under the address, undefined-behaviour and thread sanitizers (`experiments/async`).
-- **Cores.** This is a matter of the runtime and the library, not of the language. A thread that runs tasks has a driver of its own, and no task is ever taken over by another thread. A program has one such thread, and one for each core from its first `await par for` on. A server on every core has one task that accepts and hands its connections through a channel to the items of such a loop, as `examples/cores.wave` does. From 0.5 on it may also run one isolate for each core, which share a port and nothing else. How they share it is not designed. The price is that a core with little to do cannot help a busy one.
+- **Cores.** This is a matter of the runtime and the library, not of the language. A thread that runs tasks has a driver of its own, and no task is ever taken over by another thread. A program has one such thread, and one for each core from its first `await par for` on. A server on every core has one task that accepts and hands its connections through a channel to the items of such a loop, as `examples/cores.wave` does. The price is that a core with little to do cannot help a busy one.
 - **Linux older than 6.10** gets epoll, which by libratev's own text keeps the same contract. Nothing here has been tried on Linux or Windows.
 
 ### The compiler in its own language
@@ -2199,7 +2205,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 - **Ids instead of pointers.** Trees and graphs are written with stores. A wrong but in-range id or span reads the wrong data without a trap.
 - **Runtime checks.** On a tight integer sum, overflow checks cost 6 to 8× when done on every addition and about 2× when done per block. See Performance.
 - **Coloured functions.** Pausing functions say `suspend`. The gain is tasks with no stack, which `core` requires.
-- **Copied messages** between isolates, except blobs.
+- **Copied results** of isolates.
 - **No nested locks.** Code that needs two mutexes takes them together.
 - **An unfamiliar language.** Models start near zero on languages they have not seen, and improve with compiler feedback. Familiar spelling and precise errors reduce this cost but do not remove it.
 
