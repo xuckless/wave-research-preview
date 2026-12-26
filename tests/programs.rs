@@ -2146,6 +2146,13 @@ fn tar_archives_say_one_thing_to_all() {
     assert!(ok, "{text}");
 }
 
+/// Forms of `curl` and by hand, broken ones beside Go, and what `mime` writes read by others.
+#[test]
+fn forms_say_one_thing_to_all() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mime/forms.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// Sockets, files and C that waits: programs in both ways, against peers in Python and a driver that answers at random.
 #[test]
 fn sockets_end_in_every_way() {
