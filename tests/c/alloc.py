@@ -118,6 +118,7 @@ def checked(room, c):
 def wrong_sizes(c):
     """The program once for each thing that frees something, which says twice the size there."""
     seen = set()
+    c = re.sub(r"wave_free\(ROOM\(([^()]*)\)\)", r"wave_free((\1).data, (\1).cap, sizeof *(\1).data)", c)
     for call in re.finditer(r"\b(?:wave_free|wave_drop_box)(?=\()", c):
         at, deep, last = call.end(), 0, 0
         while True:
