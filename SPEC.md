@@ -2880,6 +2880,8 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `1e999`, `1e-999`, or `1e60` as an `f32` | The program went on with infinity or zero | `E0106` |
 | An example or a recursion that needs more memory than there is | `wave check` and `wave run` took all the memory of the machine, where the compiled program trapped | They stop, and say so |
 | `vec[3]`, `array[u8, i64]`, or `n` itself as a type where `[n: int]` is declared | No value has such a type, and `check` said nothing until somebody called the function | `E0103` |
+| A `par for` that work of an isolate reaches by a `fnptr` whose type says `par` but does not wait | Its threads went on after a trap in memory that was thrown away, and the program crashed | `E0715` |
+| `isolate.outside(f)`, where `f` fails with a type parameter that has no bound | The error could hold a `blob`, whose count a trap in the isolate would make wrong | `E0714` |
 
 ### What each version holds
 

@@ -1,0 +1,18 @@
+// E0715 the loop is behind a pointer that says `par`, and its threads would outlive a trap
+import clock
+import isolate
+
+type job = struct { run: fnptr(i64) needs { par } }
+
+fn shares(n: i64) needs { par } { par for i in 0..n { assert i < 900 } }
+
+fn work(j: job) needs { suspend, par, io.clock } {
+    await clock.sleep(ms(1))
+    let run = j.run
+    run(1000)
+}
+
+fn f() needs { suspend, par, io.clock, alloc } {
+    let j = job(run: shares)
+    await isolate.run(mb(1), ms(100), work, j) catch _ { }
+}

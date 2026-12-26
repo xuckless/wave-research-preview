@@ -142,7 +142,42 @@ fn cut_off(before: i64, during: i64, after: i64) needs { suspend, io.clock, io.t
     }
 }
 
-fn main() needs { suspend, io.clock, io.term, alloc } {
+// ---- types that the caller decides, and pointers that start nothing though another of that shape does
+
+type grid[t, n: int] = struct { cells: array[t, n], name: string }
+
+fn turned[t: isolate.value, n: int](g: grid[t, n], ask: mut fn(array[t, n]) -> grid[string, n] fails lost needs { suspend, alloc }) -> grid[string, n] needs { suspend, alloc } {
+    match catch await ask(g.cells) {
+        ok(back) => grid(cells: copy back.cells, name: "{g.name}: {back.name}"),
+        err(why) => grid(cells: array.from_fn(fn(_: i64) { "{why}" }), name: ""),
+    }
+}
+
+fn through[t: isolate.value + show, n: int](g: grid[t, n], most: i64) -> string needs { suspend, par, io.clock, alloc } {
+    var asked = 0
+    let out = await isolate.run(mb(1), ms(100), turned[t, n], g, isolate.outside(fn[mut asked](a: array[t, n]) {
+        asked += 1
+        if len(a) > most { fail gone("{a[0]}") }
+        grid(cells: array.from_fn(fn(i: i64) { "<{a[i]}>" }), name: "{len(a)}")
+    })) catch e { return "{e}" }
+    "{asked} {out.name} {out.cells[0]}"
+}
+
+type job = struct { run: fnptr(i64) -> i64 needs {} }
+
+fn shared(n: i64) -> i64 needs { par } {
+    par for i in 0..n { assert i >= 0 }
+    n
+}
+
+fn same(n: i64) -> i64 needs {} { n }
+
+fn runs(j: job, ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } {
+    let run = j.run
+    run(await ask(2))
+}
+
+fn main() needs { suspend, par, io.clock, io.term, alloc } {
     term.print(await isolate.run(mb(1), ms(100), sizes, isolate.outside(all_of), isolate.outside(fn(f: found) { len(f.words) + map.len(f.counts) })) catch e { "{e}" })
 
     var asked = 0
@@ -173,6 +208,9 @@ fn main() needs { suspend, io.clock, io.term, alloc } {
 
     term.print("{await isolate.run(mb(4), ms(100), middle, isolate.outside(fn(n: i64) { n * 100 })) catch _ { -2 }}")
     for breaks in [false, true] { term.print("{await isolate.run(mb(4), ms(100), around, breaks) catch _ { -2 }}") }
+
+    term.print("{await through(grid(cells: [some("a"), none], name: "two"), 2)}, {await through(grid(cells: [1, 2, 3], name: "three"), 2)}")
+    term.print("{await isolate.run(mb(1), ms(100), runs, job(run: same), isolate.outside(shared)) catch _ { -1 }}")
 
     await cut_off(200, 0, 0)
     await cut_off(0, 200, 0)
