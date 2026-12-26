@@ -10,4 +10,6 @@ pub fn pay(a: mut account, n: i64) needs {}
 pub fn set(a: mut account, n: i64) needs {}
     changes a
 { a.version = n }
+pub fn told(n: i64, f: mut fn(i64)) needs { f } { again(n, mut f) }
+fn again(n: i64, f: mut fn(i64)) needs { f } { for i in 0..n { f(i) } }
 fn private(a: mut account) needs {} { a.version = 0 }

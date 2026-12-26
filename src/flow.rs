@@ -316,6 +316,10 @@ impl<'a> Walk<'a> {
         let mut told: Vec<Place> = Vec::new();
         for (p, at) in std::mem::take(&mut self.changed) {
             let p = fields(&p);
+            // To call a function that is passed as `mut` is what it is there for.
+            if matches!(self.locals[p.local].ty, Ty::Fn(_)) {
+                continue;
+            }
             if said.iter().chain(&told).any(|q| overlap(q, &p)) {
                 continue;
             }
