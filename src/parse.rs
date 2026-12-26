@@ -405,9 +405,32 @@ impl Parser<'_> {
     }
 
     fn param(&mut self) -> Res<Param> {
+        let front = self.at();
+        let early = self.mode();
         let name = self.name()?;
         self.eat(":")?;
-        Ok(Param { name, mode: self.mode(), ty: self.ty()? })
+        let at = self.at();
+        let mode = self.mode();
+        if early == Mode::Read {
+            return Ok(Param { name, mode, ty: self.ty()? });
+        }
+        let word = if early == Mode::Mut { "mut" } else { "move" };
+        let mut d = Diag::new("E0002", front, format!("`{word}` stands in front of the type of a parameter, not of its name"));
+        let there = if mode == Mode::Read { vec![Edit::before(at, &format!("{word} "))] } else { vec![] };
+        d.fix(Class::Mechanical, format!("write `{}: {word} …`", name.text), [vec![Edit::up_to(front, name.at, "")], there].concat());
+        self.slips.push(d);
+        Ok(Param { name, mode: if mode == Mode::Read { early } else { mode }, ty: self.ty()? })
+    }
+
+    fn capture(&mut self) -> Res<(Mode, Name)> {
+        let taken = (self.mode(), self.name()?);
+        if self.is(".") {
+            return self.fail("`,` or `]`").map_err(|mut d| {
+                d.hint(format!("a closure takes whole variables; give the part a name first: `with mut part = {}.… {{ … fn[mut part] … }}`", taken.1.text));
+                d
+            });
+        }
+        Ok(taken)
     }
 
     fn fails(&mut self) -> Res<Vec<Path>> {
@@ -731,7 +754,7 @@ impl Parser<'_> {
             })?;
             ExprKind::Match { mode, value, arms }
         } else if self.opt("fn") {
-            let captures = if self.opt("[") { self.list("]", |p| Ok((p.mode(), p.name()?)))? } else { Vec::new() };
+            let captures = if self.opt("[") { self.list("]", |p| p.capture())? } else { Vec::new() };
             let params = if self.opt("(") { self.list(")", |p| p.param())? } else { Vec::new() };
             if self.one_of(&["->", "fails", "needs"]) {
                 return self.fail("`{`").map_err(|mut d| {

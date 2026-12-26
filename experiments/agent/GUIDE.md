@@ -263,7 +263,8 @@ test "failure" {
 }
 ```
 
-`try` hands a failure on to the caller. `catch e { … }` handles it. A call that can fail needs one of the two.
+`try` hands a failure on to the caller. `catch e { … }` handles it. A call that can fail needs one of the two. To look at both ends of it,
+write `match catch age(s) { ok(n) => …, err(e) => … }`.
 
 ## Passing functions
 
@@ -464,7 +465,8 @@ test "greeted" {
   `var conn = move c` first.
 - `net.read(mut c, most)` gives what is there, which may be a part of a message or several. Nothing means that the other end sends no more.
 - Two tasks can use one connection at once, one for each half: `mut c.incoming` to read and `mut c.outgoing` to write. Their types are
-  `net.reading` and `net.writing`.
+  `net.reading` and `net.writing`. A closure takes only whole variables, so give a half a name, `with mut r = c.incoming { … fn[mut r] … }`, or start
+  the tasks in a function that has the halves as parameters.
 - In a `test` the network is in memory and the clock is virtual, so that ten seconds take no time. `wave run` uses the real ones.
 
 ```wave
