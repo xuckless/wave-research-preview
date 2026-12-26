@@ -1,0 +1,11 @@
+# E0810 a header would take the place of one of the system
+[package]
+name = "hides"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["ffi"]
+
+[c]
+library = "hides"
+headers = ["one.h"]
+sources = ["one.c"]
