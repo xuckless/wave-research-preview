@@ -41,10 +41,14 @@ fn beside(late: atomic[i64], found: atomic[i64]) needs { par, suspend, alloc, io
 }
 
 // Items that never wait hear all the same that they are called off.
-fn endless(asked: atomic[i64]) needs { par, suspend, alloc, io.clock, io.fs.read } {
+fn endless(asked: atomic[i64]) needs { par, suspend, alloc, io.clock } {
     await nursery n within ms(50) {
         await par for _i in 0..32 {
-            while true { _ = add(asked, await fs.size(".") catch _ { 1 }) }
+            while true {
+                // Done at once on every system.
+                await clock.sleep(ms(0))
+                _ = add(asked, 1)
+            }
         }
     } catch _ { }
 }
