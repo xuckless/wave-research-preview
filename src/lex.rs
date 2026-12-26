@@ -53,6 +53,26 @@ const CONTINUES_BEFORE: &[&str] = &[
     "and", "or", "catch", "else",
 ];
 
+/// How many levels what is written may have: blocks, brackets, operators, types and patterns that are parts of each other.
+/// Each step after this one goes down them, and so does Clang.
+pub const DEEP: usize = 1000;
+
+pub fn too_deep(at: Span) -> Diag {
+    let mut d = Diag::new("E0002", at, format!("this is more than {DEEP} levels deep in what is around it"));
+    d.hint("give a part of it a name, or put it into a function");
+    d
+}
+
+/// What turns the direction in which text is shown, so that a reader sees another program than the one that is compiled.
+pub const TURNS: &[char] = &['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'];
+
+fn turned(at: Span, c: char) -> Diag {
+    let c = u32::from(c);
+    let mut d = Diag::new("E0002", at, format!("the character U+{c:04X} is not seen, and changes the order in which the rest of the line is shown"));
+    d.hint(format!("write `\\u{{{c:04X}}}` in a text that needs it, and its number in a comment"));
+    d
+}
+
 /// The way out for text that is full of braces and quotes.
 pub const RAW_HINT: &str = "or write the whole text raw, where nothing is special: `r#\"…\"#`";
 
@@ -64,6 +84,9 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
     let mut open: Vec<&str> = Vec::new();
     let mut at = from;
     let text = &src[..from.end];
+    if let Some((i, c)) = text[from.start..].char_indices().find(|(_, c)| !c.is_ascii() && TURNS.contains(c)) {
+        return Err(turned(here(from.past(&text[from.start..from.start + i]), c.len_utf8()), c));
+    }
     while at.start < text.len() {
         let rest = &text[at.start..];
         let first = rest.chars().next().unwrap();
@@ -88,10 +111,11 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
             let tok = KEYWORDS.iter().find(|k| **k == word).map_or_else(|| Tok::Name(word.into()), |k| Tok::Sym(k));
             (Some(tok), len)
         } else if first == '"' || first == '\'' {
-            let len = closing(rest, first).map_err(|what| match what {
+            let len = closing(rest, first, 0).map_err(|what| match what {
                 Unclosed::Quote => Diag::new("E0002", here(at, 1), "this quote is never closed".into()),
                 Unclosed::Brace(i) => brace_meant(rest, at, i),
                 Unclosed::Raw(i, raw) => raw.never_closed(at.past(&rest[..i])),
+                Unclosed::Deep(i) => too_deep(at.past(&rest[..i])),
             })?;
             let inner = &rest[1..len - 1];
             if first == '"' {
@@ -113,6 +137,9 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
             (Some(Tok::Sym(op)), op.len())
         } else {
             let mut d = Diag::new("E0002", here(at, first.len_utf8()), format!("unexpected character `{first}`"));
+            if first.is_alphanumeric() {
+                d.message = format!("a name has only the letters `a` to `z`, in both sizes, digits and `_`, and no `{first}`");
+            }
             if first == ';' {
                 d.fix(Class::Mechanical, "a new line ends a statement, and nothing else does", vec![Edit::Replace(d.at, "\n".into())]);
             }
@@ -147,11 +174,11 @@ fn here(at: Span, len: usize) -> Span {
 }
 
 fn begins_word(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
+    c.is_ascii_alphabetic() || c == '_'
 }
 
 fn word(rest: &str) -> usize {
-    rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len())
+    rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len())
 }
 
 /// A raw text, `r#"…"#`, with as many `#` as its writer chose.
@@ -193,6 +220,8 @@ pub enum Unclosed {
     Quote,
     Brace(usize),
     Raw(usize, Raw),
+    /// It may be closed, but nobody looks further in.
+    Deep(usize),
 }
 
 impl Unclosed {
@@ -201,19 +230,20 @@ impl Unclosed {
         match self {
             Unclosed::Quote | Unclosed::Brace(_) => Unclosed::Brace(at),
             Unclosed::Raw(i, raw) => Unclosed::Raw(at + i, raw),
+            Unclosed::Deep(i) => Unclosed::Deep(at + i),
         }
     }
 }
 
 /// Length up to and including the closing quote.
-fn closing(rest: &str, quote: char) -> Result<usize, Unclosed> {
+fn closing(rest: &str, quote: char, deep: usize) -> Result<usize, Unclosed> {
     let mut at = 1;
     while let Some(c) = rest[at..].chars().next() {
         at += match c {
             '\\' if rest[at..].starts_with("\\u{") => 3,
             '\\' => 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8),
             '\n' => return Err(Unclosed::Quote),
-            '{' if quote == '"' => value(&rest[at..]).map_err(|what| what.inside(at))?,
+            '{' if quote == '"' => value(&rest[at..], deep + 1).map_err(|what| what.inside(at))?,
             c if c == quote => return Ok(at + 1),
             c => c.len_utf8(),
         };
@@ -248,8 +278,11 @@ fn as_raw(rest: &str) -> Option<(usize, String)> {
     Some((rest.len() - chars.as_str().len() + 1, format!("r{marks}\"{text}\"{marks}")))
 }
 
-/// Length of a `{ }` inside a string. What is between may hold braces and strings of its own.
-pub fn value(rest: &str) -> Result<usize, Unclosed> {
+/// Length of a `{ }` inside a string, with `deep` of them around it. What is between may hold braces and strings of its own.
+pub fn value(rest: &str, deep: usize) -> Result<usize, Unclosed> {
+    if deep > DEEP {
+        return Err(Unclosed::Deep(0));
+    }
     let (mut at, mut open) = (0, 0);
     while let Some(c) = rest[at..].chars().next() {
         at += match c {
@@ -258,7 +291,7 @@ pub fn value(rest: &str) -> Result<usize, Unclosed> {
                 // All of it, or the `r` of `or"a"` would begin a raw text.
                 None => word(&rest[at..]),
             },
-            '"' | '\'' => closing(&rest[at..], c).map_err(|what| what.inside(at))?,
+            '"' | '\'' => closing(&rest[at..], c, deep).map_err(|what| what.inside(at))?,
             '\\' => 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8),
             '\n' => return Err(Unclosed::Brace(0)),
             c => c.len_utf8(),

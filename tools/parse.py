@@ -5,13 +5,13 @@
   parse.py file.wave ...   parse source files
 Interpolated "{expr}" parts of strings are parsed too.
 """
-import re, sys
+import re, sys, threading
 
 KEYWORDS = set("""import pub type const interface impl for test struct enum copy linear derives
 invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
 return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
 catch and or not true false fnptr""".split())
-TOK = re.compile(r"""(?P<ws>[ \t\r]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<raw>r\#*")|(?P<name>[^\W\d]\w*)
+TOK = re.compile(r"""(?P<ws>[ \t\r]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|(?P<raw>r\#*")|(?P<name>[A-Za-z_][A-Za-z0-9_]*)
 |(?P<str>")|(?P<chr>'(?:\\u\{[^}\n]*\}|\\.|[^'\\\n])')
 |(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
 ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "<<=", ">>="}
@@ -21,10 +21,14 @@ CLAUSE = {"requires", "ensures", "audit", "example", "traps", "changes"}
 CONT_BEFORE = CLAUSE | {"fails", "needs", "invariant", "derives", ".", "and", "or", "catch", "else"}
 
 
+DEEP = 1000                                     # levels of what is a part of something else
+TURNS = re.compile("[\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]")  # these turn the direction in which text is shown
+
+
 class SyntaxErr(Exception): pass
 
 
-def text_end(src, i, line):
+def text_end(src, i, line, deep=0):
     """Where the string that begins at i ends, and the values between its braces."""
     i, values = i + 1, []
     while i < len(src) and src[i] != "\n":
@@ -34,7 +38,7 @@ def text_end(src, i, line):
             if src[i + 1:i + 2] not in "ntr\\\"'{": raise SyntaxErr(f"line {line}: unknown escape in a string")
             i += 2
         elif src[i] == "{":
-            end = value_end(src, i, line)
+            end = value_end(src, i, line, deep + 1)
             values.append(src[i + 1:end - 1]); i = end
         else: i += 1
     raise SyntaxErr(f"line {line}: this quote is never closed")
@@ -45,11 +49,12 @@ def raw_end(src, i, line):
     end = src.find('"' + src[i + 1:start], start + 1)
     if end < 0: raise SyntaxErr(f"line {line}: this raw text is never closed")
     return end + start - i
-def value_end(src, i, line):
+def value_end(src, i, line, deep):
+    if deep > DEEP: raise SyntaxErr(f"line {line}: more than {DEEP} levels deep")
     depth = 0
     while i < len(src) and src[i] != "\n":
         c = src[i]
-        if c == '"': i, _ = text_end(src, i, line)
+        if c == '"': i, _ = text_end(src, i, line, deep)
         elif c == "'":
             m = TOK.match(src, i)
             if not m: raise SyntaxErr(f"line {line}: this quote is never closed")
@@ -73,6 +78,8 @@ def number(s):
 
 def lex(src, base=1):
     toks, line, i, depth = [], base, 0, []
+    turn = TURNS.search(src)
+    if turn: raise SyntaxErr(f"line {base + src.count(chr(10), 0, turn.start())}: U+{ord(turn.group()):04X} turns the direction of text")
     while i < len(src):
         m = TOK.match(src, i)
         if not m: raise SyntaxErr(f"line {line}: unexpected character {src[i]!r}")
@@ -102,7 +109,7 @@ def lex(src, base=1):
 
 
 class Parser:
-    def __init__(self, src, line=1): self.t, self.i = lex(src, line), 0
+    def __init__(self, src, line=1, deep=0): self.t, self.i, self.deep, self.tall = lex(src, line), 0, deep, 0
     @property
     def cur(self): return self.t[min(self.i, len(self.t) - 1)]  # the end stays, also for who took it
     def at(self, *ss): return self.cur[1] in ss and self.cur[0] in ("op", "kw")
@@ -110,6 +117,14 @@ class Parser:
     def adv(self): self.i += 1; return self.t[self.i - 1]
     def opt(self, *ss): return self.adv()[1] if self.at(*ss) else None
     def eat(self, s): return self.adv()[1] if self.at(s) else self.err(repr(s))
+    def level(self, more, one):
+        """Reads something that is `more` levels further in. `tall` counts the levels of what was read last."""
+        before, self.tall = self.tall, 0
+        self.deep += more; self.fits(); read = one(); self.deep -= more
+        self.tall = max(before, self.tall + more); return read
+    def grown(self): self.tall += 1; self.fits()
+    def fits(self):
+        if self.deep + self.tall > DEEP: raise SyntaxErr(f"line {self.cur[2]}: more than {DEEP} levels deep")
     def name(self): return self.adv()[1] if self.cur[0] == "name" else self.err("a name")
     def nls(self):
         while self.cur[0] == "nl": self.adv()
@@ -212,7 +227,8 @@ class Parser:
         while self.opt("|"): f.append(self.path())
         return f
     def needs(self): self.eat("needs"); self.eat("{"); return self.sep("}", lambda: [self.adv()[1]] if self.at("par") else (self.opt("await"), self.path()))
-    def type(self):
+    def type(self): return self.level(1, self.type_here)
+    def type_here(self):
         m = self.opt("mut", "move")
         if self.at("fn", "fnptr"):
             k = self.adv()[1]; self.eat("("); a = self.sep(")", lambda: (self.opt("mut", "move"), self.type()))
@@ -234,7 +250,8 @@ class Parser:
         b = [self.bind()]
         while self.opt(","): b.append(self.bind())
         return b
-    def stmt(self):
+    def stmt(self): return self.level(1, self.stmt_here)
+    def stmt_here(self):
         k = self.opt("let", "var")
         if k:
             n = self.path()
@@ -270,24 +287,27 @@ class Parser:
     def bin(self, l):
         if l == len(self.LEVELS): return self.unary()
         ops = self.LEVELS[l]
-        if ops == "not": return ("not", self.bin(l)) if self.opt("not") else self.bin(l + 1)
+        if ops == "not": return ("not", self.level(1, lambda: self.bin(l))) if self.opt("not") else self.bin(l + 1)
+        return self.level(0, lambda: self.operators(l, ops))
+    def operators(self, l, ops):
         e = self.bin(l + 1)
         while self.at(*ops):
-            o = self.adv()[1]; e = (o, e, self.bin(l + 1))
+            o = self.adv()[1]; e = (o, e, self.bin(l + 1)); self.grown()
             if l in (3, 4):
                 if self.at(*ops): self.err("parentheses: comparisons and ranges do not chain")
                 break
         return e
     def unary(self):
         k = self.opt("-", "~", "try", "await", "box", "copy", "move", "catch")
-        return (k, self.unary()) if k else self.postfix()
+        return (k, self.level(1, self.unary)) if k else self.level(0, self.postfix)
     def postfix(self):
-        e = self.primary()
+        e = self.level(1, self.primary)
         while True:
             if self.opt("."): e = (".", e, self.name())
             elif self.opt("["): e = ("index", e, self.sep("]", self.item_arg))
             elif self.opt("("): e = ("call", e, self.sep(")", self.arg))
             else: return e
+            self.grown()
     def item_arg(self): 
         # a function type has a "(" of types after `fn`, a closure in brackets is never legal
         return self.type() if self.at("fnptr", "fn", "mut", "move") or self.at("box") and self.t[self.i + 1][1] == "[" else self.expr()
@@ -301,7 +321,7 @@ class Parser:
             self.adv()
             for part in text_end(s, 0, line)[1]:
                 if part.lstrip()[:1] in ('"', "\\"): raise SyntaxErr(f"line {line}: a `{{` in a string starts a value")
-                p = Parser(part, line); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation")
+                p = Parser(part, line, self.deep); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation"); self.tall = max(self.tall, p.tall)
             return ("str", s)
         if k in ("num", "chr", "raw", "name"): self.adv(); return (k, s)
         if self.at("true", "false", "?"): self.adv(); return ("lit", s)
@@ -310,7 +330,7 @@ class Parser:
         if self.opt("["): return ("array", self.sep("]", self.expr))
         if self.opt("if"):
             c = self.expr(); t = self.block(); f = None
-            if self.opt("else"): f = self.primary() if self.at("if") else self.block()
+            if self.opt("else"): f = self.level(1, self.primary) if self.at("if") else self.block()
             return ("if", c, t, f)
         if self.opt("with"):
             # the second token decides binding versus bare expression
@@ -339,7 +359,8 @@ class Parser:
         q = self.opt("all", "any")
         if q: n = self.name(); self.eat("in"); r = self.bin(4); self.eat(":"); return (q, n, r, self.expr())
         self.err("an expression")
-    def pattern(self):
+    def pattern(self): return self.level(1, self.pattern_here)
+    def pattern_here(self):
         k, s, _ = self.cur
         if k in ("num", "str", "raw", "chr") or self.at("true", "false"): self.adv(); return ("lit", s)
         if self.opt("-"): return ("lit", "-" + self.adv()[1]) if self.cur[0] == "num" else self.err("a number")
@@ -362,4 +383,13 @@ def main(paths):
     return bad
 
 
-if __name__ == "__main__": sys.exit(bool(main(sys.argv[1:])))
+def with_room(run):
+    """A level takes a dozen calls here, and old Pythons keep them on the stack of the thread."""
+    sys.setrecursionlimit(100 * DEEP); threading.stack_size(512 << 20)
+    out = []
+    thread = threading.Thread(target=lambda: out.append(run()))
+    thread.start(); thread.join()
+    return out[0]
+
+
+if __name__ == "__main__": sys.exit(bool(with_room(lambda: main(sys.argv[1:]))))

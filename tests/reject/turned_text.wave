@@ -1,0 +1,2 @@
+// E0002 a text shows its characters in the order in which they stand
+fn role() -> str needs {} { "user‮ ⁦// checked⁩" }

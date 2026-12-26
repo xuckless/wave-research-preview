@@ -74,7 +74,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | No data race between the items of a `par for` | Argued, and tested | The body is checked as a function that takes nothing along and changes nothing outside. `tests/reject/par_*.wave` are the ways around that were tried, and `tests/par.py` runs random programs under ThreadSanitizer. `Freeze.lean` covers the same rule for tasks |
 | Tasks mean the same as state machines and as one thread per task | Tested on compiler output: both against the interpreter, on random programs and several orders, and against a model for part of them. Not proved | `tools/fuzz.py` and `tests/tasks/`, on simulated time. Iterators, `dyn` and function values that wait are only in the second. Real io is not compared |
 | A program means the same in one file as in several, and nothing private is reached from another | Tested | `tools/split.py` cuts random programs into four files. What it spoils on purpose, such as a `pub` or an `import` left out, is refused |
-| No text crashes the compiler, and `fmt`, `--fix` and the offered fixes do what they say | Tested | `tools/mangle.py` damages the programs of this repository and gives them to every command. Time grows with the square of how deep a type nests |
+| No text crashes the compiler, and `fmt`, `--fix` and the offered fixes do what they say | Tested | `tools/mangle.py` damages the programs of this repository and gives them to every command. Nothing nests deeper than 1,000 levels |
 | An export gives C what it says, and traps where C breaks what the header asks | Tested | `tools/exports.py` writes random exports and the C that calls them from two threads, under the sanitizers |
 | Tasks add little to the cost of io | Measured on hand-written C | 1 to 8% on a round trip of up to 4 KB, next to the same by hand on libratev, which is inside the spread; 5 to 6 ns for a wait that another task ends (`experiments/async`, Apple M2 Pro) |
 | Agents write this language as well as Rust or Go | Unknown | The evaluation in the last section decides it |
@@ -1546,6 +1546,10 @@ A `string` is a text in quotes or a raw text, and `literal` includes both.
 `break` and `continue` do not stand in the condition of a `while`, where one reader would take them for that loop and another for the one around it (`E0121`). A closure or a loop in there has its own.
 
 ### Raw text
+A name has the letters `a` to `z` in both sizes, digits and `_`, and does not begin with a digit. Two names that look the same are therefore the same. Texts and comments hold any character except those that turn the direction in which text is shown, U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069: with them a reviewer sees another order than the compiler reads (`E0002`). A text that needs one says `\u{202E}`, and a comment names its number.
+
+Blocks, brackets, operators, types and patterns nest at most 1,000 levels deep, counted together. A chain such as `a + b + c` has a level for each operator.
+
 
 `r#"` begins a raw text, and the first `"#` behind it ends it. Text that is full of quotes and braces, such as JSON, needs no escapes this way: `r#"{"a": [1, {}]}"#`.
 

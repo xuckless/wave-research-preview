@@ -48,7 +48,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0001", "reject/scope_module", "explain/E0001",
         "A feature of a later version is refused by name, and never half works. The roadmap in SPEC.md says which version has it. Tasks, channels and the clock are checked in full first, so a program refused only for these is right in every other way.";
     "E0002", "reject/syntax_missing_needs", "explain/E0002",
-        "The text does not follow the grammar. Reading stops at the first mistake, so there may be more after it.";
+        "The text does not follow the grammar. Reading stops at the first mistake, so there may be more after it. Names have only the letters `a` to `z`, digits and `_`, nothing nests more than 1,000 levels deep, and a character that turns the direction of text is written `\\u{202E}`.";
     "E0101", "reject/name_not_imported", "explain/E0101",
         "Every name is a parameter, a variable, something this file defines, or something from the library or another file. A module is imported before it is used, and names are written in small letters.";
     "E0102", "reject/type_builtin_name", "explain/E0102",

@@ -1,0 +1,2 @@
+// E0002 two letters that look the same would be two names
+fn first(а: i64) -> i64 needs {} { а }

@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{Class, Diag, Edit};
-use crate::lex::{RAW_HINT, Tok, Token, brace_meant, character, lex, value};
+use crate::lex::{DEEP, RAW_HINT, Tok, Token, brace_meant, character, lex, too_deep, value};
 
 type Res<T> = Result<T, Diag>;
 
@@ -38,6 +38,10 @@ struct Parser<'a> {
     i: usize,
     ids: usize,
     lists: Vec<Span>,
+    /// How many levels stand around this place.
+    deep: usize,
+    /// How many are in the tallest thing read since `level` was last entered.
+    tall: usize,
     /// Mistakes whose meaning is plain, so parsing goes on behind them.
     slips: Vec<Diag>,
 }
@@ -50,7 +54,7 @@ pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
 /// The same for the file at `at` in `src`, with every mistake that can be told apart, in order.
 pub fn parse_all(src: &str, at: Span) -> Result<(File, Vec<Token>), Vec<Diag>> {
     let toks = lex(src, at).map_err(|d| vec![d])?;
-    let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), slips: Vec::new() };
+    let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), deep: 0, tall: 0, slips: Vec::new() };
     let file = p.file();
     let mut found = p.slips;
     match file {
@@ -127,6 +131,24 @@ impl Parser<'_> {
     /// From `from` to the last token taken.
     fn since(&self, from: Span) -> Span {
         Span { end: self.toks[self.i.saturating_sub(1)].at.end.max(from.end), ..from }
+    }
+    /// Reads something that is `more` levels further in than what it is read for.
+    fn level<T>(&mut self, more: usize, one: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        let before = std::mem::take(&mut self.tall);
+        self.deep += more;
+        self.fits()?;
+        let read = one(self)?;
+        self.deep -= more;
+        self.tall = before.max(self.tall + more);
+        Ok(read)
+    }
+    /// What was just read becomes a part of something that begins where it does, as `a` and then `a + b` in `a + b + c`.
+    fn grown(&mut self) -> Res<()> {
+        self.tall += 1;
+        self.fits()
+    }
+    fn fits(&self) -> Res<()> {
+        if self.deep + self.tall > DEEP { Err(too_deep(self.at())) } else { Ok(()) }
     }
     fn id(&mut self) -> usize {
         self.ids += 1;
@@ -383,6 +405,10 @@ impl Parser<'_> {
     }
 
     fn ty(&mut self) -> Res<Type> {
+        self.level(1, Self::type_here)
+    }
+
+    fn type_here(&mut self) -> Res<Type> {
         let at = self.at();
         let mode = self.mode();
         let pointer = self.is("fnptr");
@@ -433,7 +459,7 @@ impl Parser<'_> {
 
     fn stmt(&mut self) -> Res<Stmt> {
         let at = self.at();
-        let kind = self.stmt_kind()?;
+        let kind = self.level(1, Self::stmt_kind)?;
         Ok(Stmt { at: self.since(at), kind })
     }
 
@@ -543,13 +569,19 @@ impl Parser<'_> {
     fn binary(&mut self, level: usize) -> Res<Expr> {
         let at = self.at();
         if level == NOT_LEVEL && self.opt("not") {
-            let e = self.binary(level)?;
+            let e = self.level(1, |p| p.binary(level))?;
             return Ok(self.node(at, ExprKind::Unary(UnOp::Not, Box::new(e))));
         }
         let Some((chains, ops)) = LEVELS.get(level) else { return self.unary() };
+        self.level(0, |p| p.operators(level, *chains, ops))
+    }
+
+    fn operators(&mut self, level: usize, chains: bool, ops: &[(&str, BinOp)]) -> Res<Expr> {
+        let at = self.at();
         let mut left = self.binary(level + 1)?;
         while let Some(op) = self.pick(ops) {
             let right = self.binary(level + 1)?;
+            self.grown()?;
             left = self.node(at, ExprKind::Binary(op, Box::new(left), Box::new(right)));
             if !chains && ops.iter().any(|(s, _)| self.is(s)) {
                 return self.fail("parentheses: comparisons and ranges do not chain");
@@ -562,16 +594,16 @@ impl Parser<'_> {
         let at = self.at();
         match self.pick(PREFIX) {
             Some(op) => {
-                let e = self.unary()?;
+                let e = self.level(1, Self::unary)?;
                 Ok(self.node(at, ExprKind::Unary(op, Box::new(e))))
             }
-            None => self.postfix(),
+            None => self.level(0, Self::postfix),
         }
     }
 
     fn postfix(&mut self) -> Res<Expr> {
         let at = self.at();
-        let mut e = self.primary()?;
+        let mut e = self.level(1, Self::primary)?;
         loop {
             let kind = if self.opt(".") {
                 ExprKind::Field(Box::new(e), self.name()?)
@@ -600,6 +632,7 @@ impl Parser<'_> {
             } else {
                 return Ok(e);
             };
+            self.grown()?;
             e = self.node(at, kind);
         }
     }
@@ -637,7 +670,7 @@ impl Parser<'_> {
             let other = if !self.opt("else") {
                 None
             } else if self.is("if") {
-                Some(Box::new(self.primary()?))
+                Some(Box::new(self.level(1, Self::primary)?))
             } else {
                 let at = self.at();
                 let block = self.block()?;
@@ -735,7 +768,7 @@ impl Parser<'_> {
             }
             let from = raw.len() - rest.len() + 1;
             // The lexer has seen that it is closed.
-            let len = value(rest).ok().unwrap() - 1;
+            let len = value(rest, 0).ok().unwrap() - 1;
             let written = &self.src[at.start..at.end];
             let inner = at.past(&written[..1 + from]);
             let inner = Span { end: inner.start + len - 1, ..inner };
@@ -744,7 +777,7 @@ impl Parser<'_> {
             if begins.is_empty() || begins.starts_with(['"', '\\']) {
                 return Err(brace_meant(written, at, from));
             }
-            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), slips: Vec::new() };
+            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), deep: self.deep, tall: 0, slips: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
                 return sub.fail("the end of the interpolation").map_err(|mut d| {
@@ -753,6 +786,7 @@ impl Parser<'_> {
                 });
             }
             self.ids = sub.ids;
+            self.tall = self.tall.max(sub.tall);
             self.slips.append(&mut sub.slips);
             parts.push(Part::Text(std::mem::take(&mut text)));
             parts.push(Part::Expr(e));
@@ -764,6 +798,10 @@ impl Parser<'_> {
     }
 
     fn pattern(&mut self) -> Res<Pattern> {
+        self.level(1, Self::pattern_here)
+    }
+
+    fn pattern_here(&mut self) -> Res<Pattern> {
         let at = self.at();
         let negative = self.opt("-");
         let kind = match self.toks[self.i].tok.clone() {

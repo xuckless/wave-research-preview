@@ -261,6 +261,11 @@ mod tests {
 
     #[test]
     fn formatting_changes_the_layout_only_and_only_once() {
+        // Some of them nest as deep as they may.
+        std::thread::Builder::new().stack_size(crate::STACK).spawn(each_keeps_its_meaning).unwrap().join().unwrap();
+    }
+
+    fn each_keeps_its_meaning() {
         let all = sources();
         assert!(all.len() > 300, "only {} sources", all.len());
         let mut loosened = 0;

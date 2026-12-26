@@ -22,7 +22,7 @@ JOBS = int(os.environ.get("JOBS", 2))
 FOLDERS = ["tests/run", "tests/tasks", "tests/reject", "tests/reject", "tests/remark", "tests/format", "tests/explain", "examples"]
 SOURCES = [p.read_text() for f in FOLDERS for p in sorted((ROOT / f).glob("*.wave"))] + re.findall(r"```lang\n(.*?)```", (ROOT / "SPEC.md").read_text(), re.S)
 # What stands in few programs or in none.
-ODD = ["\0", "\t", "\r", "\r\n", "\u200b", "\u202e", "\ufeff", "é", "\U0001f600", "\x7f", "'", '"', "\\", "#", "`", ";", "$", "@", "//", "r#\"", "\"#", "'\\u{d800}'", '"\\u{110000}"', "0x", "0b2", "1e999", "1__0", "1e", ".5", "5.", "9223372036854775808", "340282366920938463463374607431768211456", "''", "'ab'"]
+ODD = ["\0", "\t", "\r", "\r\n", "\u200b", "\u202e", "\u2066", "\u200f", "// \u202e", "\"\u2069\"", "\ufeff", "é", "ñame", "x²", "а", "\U0001f600", "\x7f", "'", '"', "\\", "#", "`", ";", "$", "@", "//", "r#\"", "\"#", "'\\u{d800}'", '"\\u{110000}"', "0x", "0b2", "1e999", "1__0", "1e", ".5", "5.", "9223372036854775808", "340282366920938463463374607431768211456", "''", "'ab'"]
 WORDS = sorted(parse.KEYWORDS) + ["..", "->", "=>", "+%", "(", ")", "[", "]", "{", "}", ",", ":", "?", "|", "=", "\n", "-", "~", "self", "result", "some", "none", "unit", "i64", "str", "main"]
 # How long a command may take. One that Clang works for takes longer.
 LIMIT, LONG = 20, 180
@@ -46,8 +46,8 @@ def demand(holds, what):
 
 def deep(r):
     """Something nested, repeated or drawn out, and where it stands: in a function, or outside."""
-    # The time grows with the square of how deep a type nests, so more would only show that.
-    n = r.choice([30, 300, 3000])
+    # Both parsers have to stop at the same level.
+    n = r.choice([30, 300, parse.DEEP + r.randrange(-12, 3), 3000])
     name = "n" * n
     inside = [
         f"let x = {'(' * n}1{')' * n}", f"let x = {'-' * n}1", f"let x = {'not ' * n}true", f"let x = {'[' * n}1{']' * n}", f"let x = {'{ ' * n}1{' }' * n}", f"let x = 1{' + 1' * n}", f"let x = {'1 + (' * n}1{')' * n}",
@@ -110,7 +110,6 @@ def tree(source):
     """The syntax tree, or nothing if there is none. A comma behind the last thing of a list says nothing."""
     try: return parse.Parser(source).file()
     except parse.SyntaxErr: return None
-    except RecursionError: return "too deep"
 
 
 def comments(source):
@@ -140,12 +139,11 @@ def formatted(wave, path, source, seen):
     copy = beside(path, "fmt")
     copy.write_text(source, newline="")
     code, out, _ = sane(wave("fmt", copy), "fmt")
-    if mine != "too deep" and "too deep" not in out:
-        # Some of what `parse.py` refuses is found by a later step of `wave`.
-        demand(all(d["code"] != "E0002" for d in seen) == (mine is not None), f"parse.py says {'nothing' if mine else 'that it does not parse'}, and check says {[d['message'] for d in seen][:3]}")
+    # Some of what `parse.py` refuses is found by a later step of `wave`.
+    demand(all(d["code"] != "E0002" for d in seen) == (mine is not None), f"parse.py says {'nothing' if mine else 'that it does not parse'}, and check says {[d['message'] for d in seen][:3]}")
     once = copy.read_text(newline="") if code == 0 else source
     if code == 0:
-        if mine and mine != "too deep":
+        if mine:
             demand(tree(once) == mine, "fmt changes the tree")
             demand(comments(once) == comments(source), "fmt changes a comment")
         sane(wave("fmt", copy), "fmt again", (0,))
@@ -290,4 +288,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(parse.with_room(main))

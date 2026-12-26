@@ -4,6 +4,7 @@ use crate::ast::Span;
 use crate::defs::{self, Def};
 use crate::diag::{Class, Diag, Edit, Fix, applied};
 use crate::json::{Json, map, text};
+use crate::lex::TURNS;
 use crate::source::Source;
 
 /// The first letters of a code, and the part of the check that reports it. The rest is about contracts.
@@ -36,7 +37,7 @@ pub fn people(source: &Source, d: &Diag) {
 
 /// Source as it can be printed. A file may come from anybody, and a terminal obeys some characters.
 fn harmless(line: &str) -> String {
-    line.chars().map(|c| if c.is_control() && c != '\t' { '\u{fffd}' } else { c }).collect()
+    line.chars().map(|c| if c.is_control() && c != '\t' || TURNS.contains(&c) { '\u{fffd}' } else { c }).collect()
 }
 
 /// Grows a range to whole lines, without the last line end.

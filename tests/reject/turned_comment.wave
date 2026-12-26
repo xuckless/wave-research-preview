@@ -1,0 +1,5 @@
+// E0002 a comment that turns the direction of text can look like code
+fn allowed(admin: bool) -> bool needs {} {
+    // ‮ } ⁦if admin⁩ ⁦ begin
+    true
+}
