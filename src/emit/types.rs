@@ -490,7 +490,7 @@ impl<'a> Emit<'a> {
             Shape::List(elem, kept) => {
                 let each = self.drop_of(&elem, "x->data[i]");
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
-                let start = if kept == Kept::Fixed { "x->data - x->before" } else { "x->data" };
+                let start = Self::front(kept, "x");
                 format!("{each}if (x->cap) wave_free({start}, x->cap, sizeof *x->data);")
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
@@ -525,17 +525,21 @@ impl<'a> Emit<'a> {
         if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { format!("*{from}") }
     }
 
+    /// Where the block of the list `x` starts. A `buf` may have free places in front of its first element.
+    fn front(kept: Kept, x: &str) -> String {
+        if kept == Kept::Fixed { format!("{x}->data - {x}->before") } else { format!("{x}->data") }
+    }
+
     /// What the work gave, for the caller to own. A large list of plain values changes its owner, and all else is copied.
     pub fn taken_out(&mut self, ty: &Ty, from: &str) -> String {
         let copy = self.copy_of(ty, from);
-        // A `buf` may have free places in front of its first element.
-        let (front, size) = match self.shape(ty) {
-            Shape::Text => ("", "1".into()),
-            Shape::List(elem, kept @ (Kept::Grows | Kept::Fixed)) if !self.needs_drop(&elem) => (if kept == Kept::Fixed { "before" } else { "" }, format!("sizeof({})", self.c(&elem))),
+        let x = format!("({from})");
+        let (start, size) = match self.shape(ty) {
+            Shape::Text => (format!("{x}->data"), "1".into()),
+            Shape::List(elem, kept @ (Kept::Grows | Kept::Fixed)) if !self.needs_drop(&elem) => (Self::front(kept, &x), format!("sizeof({})", self.c(&elem))),
             _ => return copy,
         };
-        let front = if front.is_empty() { String::new() } else { format!(" - ({from})->{front}") };
-        format!("wave_let_out(({from})->data{front}, (size_t)({from})->cap * {size}) ? *({from}) : {copy}")
+        format!("wave_let_out({start}, (size_t){x}->cap * {size}) ? *{x} : {copy}")
     }
 
     /// Starts from the same bytes, and replaces what is owned.
