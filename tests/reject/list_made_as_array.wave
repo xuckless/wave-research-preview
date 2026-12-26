@@ -1,0 +1,6 @@
+// E0110 a list is an array until something says that it is a vec
+fn ranked(a: i64, b: i64) -> vec[i64] needs { alloc } {
+    var v = [a, b]
+    sort(mut v)
+    v
+}

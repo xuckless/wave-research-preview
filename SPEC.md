@@ -278,10 +278,10 @@ The type system has structs, tagged enums and generics with interface bounds. Th
 - Lengths and indexes are `i64` on every target. There is no pointer-sized integer, so `len(v) - 1` is -1 on an empty vector, and the interpreter agrees with a 32-bit device. The compiler narrows where it can prove the range.
 - There is no null. Absence is `option[t]`, and a stored outcome is `result[t, e]`.
 - `array[t, n]` is inline and needs no heap.
-- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. So it is for a parameter `vec[t]` whose `t` the call is still to work out: `fn one[t](a: vec[t])` is called as `one([1])`. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap.
+- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. So it is for a parameter `vec[t]` whose `t` the call is still to work out: `fn one[t](a: vec[t])` is called as `one([1])`. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap. A variable has no type but its value's, so a list that goes on to be a `vec` says so where it is made, `var v: vec[job] = [a, b]`, and where it does not the error offers that.
 - `none` and `[]` do not say of what they are. As arguments they learn it from the others, wherever they stand: `unwrap_or(none, 3)`.
 - Fields are private to the module unless `pub`: another file can neither read nor change them, nor build the struct or take it apart, for which all of its fields are needed (`E0127`).
-- Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
+- Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous. The names stay where there is only one field, `ordered.down(value: x)`: a field that is added later then breaks no line in silence, and whoever reads `celsius(x)` need not ask whether it converts, checks or wraps. `check --fix` writes a name that is missing.
 - Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`. Only for printing may a type say itself how it is done, with an `impl show`.
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between two digits. Nowhere else: `5_`, `0x_1`, `1__0` and `1.5_0` are refused (`E0002`).
 - A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
@@ -503,6 +503,8 @@ There are three ways out of a function besides returning. A failure is expected 
 
 - `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`. So it is for a struct or a number in a union, since no pattern names one there.
 - Two errors of a union are equal only if their types are too. In an order, errors of different types go by the names of the types, and by the modules in front of them only where two have one name. So the order stays when a type moves to another file.
+- `main` and a `test` cannot fail, since nothing calls them that could handle it. So what may fail goes into a function that `fails`, and `main` handles that once: `await serve() catch e { term.print("{e}") }`.
+- An `option` is no failure, and `try` does not open it. Where there is nothing to go on with, an arm leaves: `let at = match find(line, " ") { some(i) => i, none => continue }`, or `return`, `break` or `fail no_date`.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
@@ -926,13 +928,13 @@ The tool speaks JSON. It answers one question per call, names code by definition
 - A type mismatch shows both types in full. A trap shows operand values.
 - A hole `?` reports the expected type, the definitions that type depends on, and the values in scope that fit.
 - Text that came from source or a dependency is tagged with its origin and marked as data. Compiler messages never contain a dependency's prose.
-- Common habits from Rust, Go and Python are recognised and answered with the local spelling: `let mut x` with `var x`, `x as i64` with `i64(x)`, `Some(x)` with `some(x)`, `return Err(e)` and `raise e` with `fail e`.
+- Common habits from Rust, Go and Python are recognised and answered with the local spelling: `let mut x` with `var x`, `x as i64` with `i64(x)`, `Some(x)` with `some(x)`, `return Err(e)` and `raise e` with `fail e`. So are `f()?`, `let … else` and `while let`, with the `match` that takes the value out.
 
 ### Fix classes
 
 | Class | Examples | Who applies it |
 |---|---|---|
-| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter | `check --fix` |
+| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the name of an only field, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter | `check --fix` |
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 

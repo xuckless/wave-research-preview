@@ -1,0 +1,3 @@
+// E0201 an option holds what it was given
+type cache = struct { values: map[string, string] }
+fn get(c: cache, key: str) -> option[str] from c needs {} { lookup(c.values, key) }

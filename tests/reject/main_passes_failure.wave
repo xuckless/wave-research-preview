@@ -1,0 +1,13 @@
+// E0122 nothing calls main that could handle it
+import fs
+import term
+
+pub fn main() needs { suspend, io.fs.read, io.term, alloc } {
+    term.print(try await text_of("a.txt"))
+}
+
+fn text_of(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
