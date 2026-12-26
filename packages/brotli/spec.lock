@@ -13,12 +13,12 @@ brotli.finish
     needs ffi
     needs alloc
     requires not p.finished
-    ensures changes changes p
+    ensures changes p
 
 brotli.give
     is fn(u: mut brotli.unpacker, part: slice[u8]) -> unit
     needs alloc
-    ensures changes changes u
+    ensures changes u
 
 brotli.new_packer
     is fn(quality: i64) -> brotli.packer
@@ -38,7 +38,7 @@ brotli.next
     fails brotli.unpack_err
     needs ffi
     needs alloc
-    ensures changes changes u
+    ensures changes u
 
 brotli.pack
     is fn(data: slice[u8], quality: i64) -> vec[u8]
@@ -63,7 +63,7 @@ brotli.step
 brotli.take
     is fn(p: mut brotli.packer) -> vec[u8]
     needs alloc
-    ensures changes changes p
+    ensures changes p
 
 brotli.unpack
     is fn(data: slice[u8], most: i64) -> vec[u8]
@@ -92,4 +92,4 @@ brotli.write
     needs ffi
     needs alloc
     requires not p.finished
-    ensures changes changes p
+    ensures changes p

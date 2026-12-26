@@ -3,6 +3,7 @@
 //! versions by it.
 
 use crate::ast::{self, ClauseKind, FnDef, FnKind, Generic, Item, ItemKind, Mode, Span};
+use crate::check::peel;
 use crate::context::{self, Node};
 use crate::defs::{self, Def};
 use crate::hir::{Ex, Program};
@@ -241,9 +242,7 @@ impl Reader<'_> {
                     ShapeTy::Id => lines.push((Kind::Is, "id".into())),
                 }
                 lines.extend(info.derives.iter().map(|d| (Kind::Derives, d.clone())));
-                for (_, _, value) in self.p.invariants.iter().filter(|i| i.0 == full) {
-                    lines.push((Kind::Ensures, self.clause("invariant ", value.at, vec![value], def)));
-                }
+                // An `invariant` speaks only of private fields, and what nobody outside can see is no promise.
                 t.name.text.clone()
             }
             ItemKind::Interface(name, _) => {
@@ -297,15 +296,39 @@ impl Reader<'_> {
                 (ClauseKind::Ensures(_), true) => (Kind::Ensures, "audit "),
                 (ClauseKind::Example(_), _) => (Kind::Example, ""),
                 (ClauseKind::Traps(_), _) => (Kind::Example, "traps "),
-                (ClauseKind::Changes(_), _) => (Kind::Ensures, "changes "),
+                (ClauseKind::Changes(_), _) => (Kind::Ensures, ""),
             };
+            if let ClauseKind::Changes(paths) = &c.kind {
+                let mut told: Vec<String> = paths.iter().map(|p| self.changed(f, def, p)).collect();
+                // Neither the order nor how many private fields there are is told.
+                told.sort();
+                told.dedup();
+                lines.push((kind, format!("changes {}", told.join(", "))));
+                continue;
+            }
             let at = match &c.kind {
                 ClauseKind::Requires(e) | ClauseKind::Ensures(e) | ClauseKind::Example(e) | ClauseKind::Traps(e) => e.at,
-                ClauseKind::Changes(_) => c.at,
+                ClauseKind::Changes(_) => unreachable!("it was told"),
             };
             let inside = all.iter().filter(|x| at.start <= x.at.start && x.at.end <= at.end).copied().collect();
             lines.push((kind, self.clause(word, at, inside, def)));
         }
+    }
+
+    /// A path that `changes` lists, as far as others can see it.
+    fn changed(&self, f: &FnDef, def: &Def, path: &ast::Path) -> String {
+        let made = self.p.fns.iter().find(|m| m.at == f.head.name.at || defs::around(self.defs, m.at).is_some_and(|d| d.name == def.name));
+        let param = made.and_then(|m| m.sig.params.iter().find(|p| p.0 == path.parts[0]));
+        let (mut ty, mut open) = (param.map(|p| p.2.clone()), path.parts[0].clone());
+        for part in &path.parts[1..] {
+            let Some(now) = ty.as_ref().map(peel) else { break };
+            if let Ty::Named(name, _) = now && !self.w.open_field(name, part) {
+                return format!("something private of {open}");
+            }
+            ty = self.w.fields(now).and_then(|all| all.into_iter().find(|f| f.0 == *part)).map(|f| f.1);
+            open += &format!(".{part}");
+        }
+        open
     }
 
     /// The text of a clause, and behind it the hash of all that it calls but `except`.
