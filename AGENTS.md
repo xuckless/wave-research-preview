@@ -16,7 +16,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
 | `src/export.rs`, `src/emit/export.rs`, `src/library.h`, `src/library.rs` | `pub extern fn` and `build --lib`: which signatures C can call, and the header; the functions that C sees; what a library's runtime has in the place of a start; and how both libraries are linked. `tests/lib.py` tests it |
 | `src/callback.rs`, `src/emit/callback.rs`, `src/hook.h` | `extern fn` without `pub`, and `hook`: what C may give and take, the functions that C sees, and the slots with their numbers, by the steps of `proofs/Hook.lean`. `tests/c/hooks.py` tests it. `src/stack.h` finds the end of a stack that C chose |
-| `src/crash.h` | What a program says when a signal ends it, and by which marks and sections it tells C from Wave. `tests/c/crash.py` tests it |
+| `src/crash.h` | What a program says when a signal ends it, and by which marks and sections it tells C from Wave. `tests/c/crash.py` tests it, and `tests/c/tells.py` for libraries below C, Python, Rust and Go |
 | `src/settings.rs`, `src/package.rs`, `src/project.rs`, `src/ceiling.rs`, `src/new.rs` | `wave.toml`; what a package says of itself; which packages a program is made of; what each may do and show; `wave new` |
 | `src/promise.rs`, `src/update.rs`, `src/publish.rs` | What a package promises and how two versions differ; `wave update NAME` and `outdated`; `accept` and `publish` |
 | `src/deps.rs`, `src/store.rs`, `src/git.rs`, `src/content.rs`, `src/sha256.rs`, `src/place.rs` | Which versions, and the commands that change them; `wave.lock` and where the content lies; the only file that runs `git`; what a package may hold and its hash; the folder of the user |
@@ -66,6 +66,7 @@ python3 tests/par.py                 # loops on every core under the thread sani
 python3 tests/lib.py                 # libraries called from C, C++ and Rust, linked both ways and under the sanitizers, under a minute; `mistakes` plants errors
 python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each sanitizer and with mistakes put in
 python3 tests/c/across.py            # a model of what tasks on two threads do to each other, in every order, and with mistakes put in
+python3 tests/c/tells.py              # libraries that crash or trap below C, Python, Rust and Go; says which language is not there
 python3 tests/http.py                # attacks examples/http.wave over real sockets, under the sanitizers
 python3 tools/core.py 60             # a minute of the proved rules against the checker, and with `--tasks` of those for nurseries; needs Lean, as `lean` or in LEAN, and says if it is not there
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`

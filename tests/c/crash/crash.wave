@@ -65,7 +65,10 @@ fn main(args: vec[string]) needs { ffi, io.term, alloc } {
             hurt_lock(mut bytes, 200000)
             _ = memset(mut bytes, 1, 200000)
         },
+        "system" => term.print("{atoi(none)}"),
         _ => { },
     }
     term.print("done")
 }
+
+extern "c" fn atoi(digits: option[cstr]) -> c_int needs { ffi }

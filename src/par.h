@@ -58,7 +58,7 @@ static void wave_items_work(wave_items *l, int hands) {
   }
 }
 
-WAVE_CODE(wave_own_code) static void *wave_hand(void *unused) {
+WAVE_CODE(WAVE_BEGINS) static void *wave_hand(void *unused) {
   wave_listen_here();
   (void)unused;
   pthread_mutex_lock(&wave_hands.lock);

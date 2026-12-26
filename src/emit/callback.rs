@@ -63,7 +63,7 @@ impl<'a> Emit<'a> {
         let thunk = self.name("called_back");
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
         // C may have other names for the types, by which a sanitizer in it would tell this function from the one it expects.
-        self.function(&format!("__attribute__((no_sanitize(\"function\"))) WAVE_CODE(wave_back_code) static {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
+        self.function(&format!("__attribute__((no_sanitize(\"function\"))) WAVE_CODE(WAVE_BACK) static {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
         thunk
     }
 

@@ -242,7 +242,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0804", "reject/export_str", "explain/E0804",
         "A `pub extern fn` says only what C can say: numbers, a `slice` of them, an `extern struct`, one `copy enum` to fail with whose variants hold nothing, and a `box` of a type of the program. A struct of another file has only `pub` fields, since C sets them all. What C got in a `box` it lends as `t` or `mut t`, and gives back as `move box[t]`.";
     "E0805", "reject/export_name_free", "explain/E0805",
-        "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `ok` and a `_free` for each type that C gets in a `box`.";
+        "Everything in the header of a library has a name of its own: its functions, its types, the numbers of its errors, and what every library has, which is `trap`, `on_trap`, `tell_crashes`, `ok` and a `_free` for each type that C gets in a `box`.";
     "E0806", "reject/callback_stored", "explain/E0806",
         "An `extern fn` without `pub` is called by C. It takes and gives back what C can say, does not wait or fail, and its name is given to C right in a call, so that C has it for no longer. Its first parameter may be a `mut` context. With an `else` it is a handler of a `hook`, which C keeps: the first parameter is the state, and what stands behind the `else` is known beforehand.";
     "E0807", "reject/hook_state_reference", "explain/E0807",

@@ -27,13 +27,15 @@ impl<'a> Emit<'a> {
             out.push_str(&self.visible("void", &format!("{c} p"), &free_of(self.w, library, &ty), &drop));
         }
         let hook = "void (*hook)(const wave_trapped *)";
-        out + &self.visible("void", hook, &c_name(library, export::ON_TRAP), "atomic_store(&wave_on_trap, hook);")
+        out.push_str(&self.visible("void", hook, &c_name(library, export::ON_TRAP), "atomic_store(&wave_on_trap, hook);"));
+        out + &self.visible("void", "void", &c_name(library, export::TELL_CRASHES), &format!("{TELL}\nwave_tell_crashes();"))
     }
 
-    /// A function that C sees as `called`. In here it has another name, since the runtime may use that one.
+    /// A function that C sees as `called`. In here it has another name, since the runtime may use that one. It stays on the stack
+    /// for as long as anything of the library runs, by which a crash in here is known.
     fn visible(&mut self, ret: &str, params: &str, called: &str, body: &str) -> String {
         let name = self.name("export");
-        format!("__attribute__((visibility(\"default\"))) {ret} {name}({params}) C_NAME({});\n{ret} {name}({params}) {{\n{body}\n}}\n", quoted(called))
+        format!("__attribute__((visibility(\"default\"), disable_tail_calls)) WAVE_CODE(WAVE_BEGINS) {ret} {name}({params}) C_NAME({});\n{ret} {name}({params}) {{\n{body}\n}}\n", quoted(called))
     }
 
     fn export(&mut self, f: &'a Func, library: &str) -> String {

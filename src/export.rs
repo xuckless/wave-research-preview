@@ -173,8 +173,9 @@ pub fn c_name(library: &str, own: &str) -> String {
 /// What a library has besides its exports.
 pub const TRAP: &str = "trap";
 pub const ON_TRAP: &str = "on_trap";
+pub const TELL_CRASHES: &str = "tell_crashes";
 const OK: &str = "ok";
-const LIBRARY_OWN: &[&str] = &[TRAP, ON_TRAP, OK];
+const LIBRARY_OWN: &[&str] = &[TRAP, ON_TRAP, TELL_CRASHES, OK];
 
 /// The name of a type: that of its module is in front where another file has to write it too.
 fn type_name(w: &World, library: &str, ty: &Ty) -> String {
@@ -190,7 +191,7 @@ pub fn seen(w: &World, p: &Program, library: &str) -> Vec<(String, Span)> {
     let first = exports(p).next().map_or(Span::default(), |f| f.at);
     let made = |ty: &Ty| exports(p).find(|f| matches!(&f.sig.ret, Ty::Named(n, of) if n == "box" && of[0] == *ty)).map_or(first, |f| f.at);
     let own = exports(p).map(|f| (c_name(library, &f.name), f.at));
-    own.chain(w.objects.iter().map(|ty| (free_of(w, library, ty), made(ty)))).chain([(c_name(library, ON_TRAP), first)]).collect()
+    own.chain(w.objects.iter().map(|ty| (free_of(w, library, ty), made(ty)))).chain([ON_TRAP, TELL_CRASHES].map(|n| (c_name(library, n), first))).collect()
 }
 
 fn error_of(sig: &Sig) -> Option<&Ty> {
@@ -390,12 +391,14 @@ pub fn header(w: &World, p: &Program, library: &str, from: &str, also: Option<&s
     let functions: String = exports(p).map(|f| function(w, p, library, f)).collect();
     let frees: String = w.objects.iter().map(|ty| format!("{}void {}({} *it);\n", if w.nests(ty) { "/* May trap, if it nests too deep for the stack. */\n" } else { "" }, free_of(w, library, ty), written(w, library, ty))).collect();
     let also = also.map_or(String::new(), |l| format!("/* A program with lib{library}.a is linked with {l} as well. */\n"));
-    let (trap, on_trap) = (c_name(library, TRAP), c_name(library, ON_TRAP));
+    let [trap, on_trap, tell_crashes] = [TRAP, ON_TRAP, TELL_CRASHES].map(|n| c_name(library, n));
     format!(
         "/* Written by `wave build --lib` from {from}. Do not edit. */\n{also}#ifndef {guard}\n#define {guard}\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{ok}{types}\n{functions}{frees}\n\
          /* A trap ends the process, with the exit code {TRAPPED}. Before that it calls `hook`, if there is one, on the thread that trapped. */\n\
          typedef struct {{ const char *message, *file; uint32_t line, column; }} {trap};\nvoid {on_trap}(void (*hook)(const {trap} *trap));\n\n\
+         /* From then on a crash in here says on stderr where it was, and in which C. Whoever listened for it before hears of it afterwards. */\n\
+         void {tell_crashes}(void);\n\n\
          #ifdef __cplusplus\n}}\n#endif\n#endif\n"
     )
 }
