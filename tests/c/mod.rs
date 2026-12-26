@@ -114,6 +114,7 @@ const HANDLERS: &[(&str, &str, &str)] = &[
     // 34 from a child, and 255 is what is left of -1 there.
     ("forks", "34255\n", ""),
     ("ends", "2016\n", ""),
+    ("jumps", "", "106:15: trap: C came back, and is still inside a function that it was lent a context for"),
     ("stuck", "", "waits in `recv` at 101:15; senders are held by the main task"),
     ("never", "", " trap: the program has ended, and C is still inside a handler of a closed `hook` after 5 seconds"),
 ];

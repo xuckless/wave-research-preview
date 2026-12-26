@@ -24,6 +24,10 @@ int64_t later_small(later_ask ask, void *with, int64_t n);
 /// Calls in a child process, and says what came of it.
 int64_t later_forked(later_ask ask, void *with, int64_t n);
 
+/// Calls, and `later_jump` in what it calls leads back here past all between, as an exception of C++ would. Gives -7 then.
+int64_t later_caught(later_ask ask, void *with, int64_t n);
+void later_jump(void);
+
 /// Calls on `threads` threads until each has called `times` times.
 later_threads *later_start(void (*on)(void *with, const later_event *what, const uint8_t *text, int64_t len), void *with, int threads, int64_t times);
 /// Calls once on another thread, and nobody waits for that one.

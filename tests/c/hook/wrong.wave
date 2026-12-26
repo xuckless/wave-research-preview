@@ -102,6 +102,14 @@ fn stuck() needs { alloc, par, ffi, suspend } {
     _ = offer(tx, 1)
 }
 
+extern "c" fn later_jump() needs { ffi }
+extern "c" fn later_caught[s](ask: fnptr(mut s, i64) -> i64, with_: mut s, n: i64) -> i64 needs { ffi }
+
+extern fn jumps(_t: mut tally, n: i64) -> i64 needs { ffi } {
+    later_jump()
+    n
+}
+
 extern fn quickly(_out: channel.sender[i64], _what: later_event, _text: slice[u8]) needs { ffi } else {} { later_rest(1) }
 
 // Handlers leave a closed hook while the threads of the loop start. Later the program is over while one is still in its
@@ -129,6 +137,7 @@ fn main(args: vec[string]) -> i64 needs { alloc, par, ffi, suspend, io.term } {
             _ = later_kept(1)
         },
         "again" => { _ = later_borrow(adds_again, mut t, 1, 0) },
+        "jumps" => { _ = later_caught(jumps, mut t, 1) },
         "there" => { _ = later_borrow(note, mut t, 1, 1) },
         "mixed" => { _ = mixed() },
         "works" => { term.print("{work(5, false)}") },

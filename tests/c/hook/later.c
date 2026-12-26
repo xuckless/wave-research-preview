@@ -1,5 +1,6 @@
 #include "later.h"
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -48,6 +49,10 @@ int64_t later_forked(later_ask ask, void *with, int64_t n) {
   int how = 0;
   return waitpid(child, &how, 0) == child && WIFEXITED(how) ? WEXITSTATUS(how) : -2;
 }
+
+static jmp_buf back;
+int64_t later_caught(later_ask ask, void *with, int64_t n) { return setjmp(back) ? -7 : ask(with, n); }
+void later_jump(void) { longjmp(back, 1); }
 
 struct later_threads {
   void (*on)(void *, const later_event *, const uint8_t *, int64_t);
