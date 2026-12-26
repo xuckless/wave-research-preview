@@ -1,0 +1,244 @@
+// Where the time of a map, a filter and a sort on several threads goes, part by part: causes.py runs it.
+//   causes TASK LENGTH ROUNDS        for each round the microseconds of each part, and at the end what came out
+import clock
+import parallel
+import term
+
+const piece: i64 = 4096
+
+fn next(x: mut i64) -> i64 needs {} {
+    x = x *% 6364136223846793005 +% 1442695040888963407
+    x >> 20 & 0x3ff_ffff_ffff
+}
+
+fn numbers(n: i64) -> vec[i64] needs { alloc } {
+    var x = 7
+    var v = vec.new[i64]()
+    for _ in 0..n { push(mut v, next(mut x)) }
+    v
+}
+
+fn texts(n: i64) -> vec[string] needs { alloc } {
+    var x = 7
+    var v = vec.new[string]()
+    for _ in 0..n { push(mut v, "name {next(mut x) % 1_000_000_000}") }
+    v
+}
+
+fn mixed(x: i64) -> i64 needs {} { (x ^ (x >> 7)) *% 6364136223846793005 }
+
+fn sum_of(v: slice[i64]) -> i64 needs {} {
+    var s = 0
+    for x in v { s = s *% 31 +% x }
+    s
+}
+
+fn sum_of_texts(v: slice[string]) -> i64 needs {} {
+    var s = 0
+    for x in v { s = s *% 31 +% i64(bytes(x)[len(x) - 1]) +% len(x) }
+    s
+}
+
+fn upper(v: slice[string]) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    for x in v { push(mut out, ascii_upper(x)) }
+    out
+}
+
+fn chosen(v: slice[i64]) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for x in v { if mixed(x) % 3 == 0 { push(mut out, x) } }
+    out
+}
+
+// ---- the room of a result. causes.py can give `fresh` the body of a `calloc`, whose pages nobody has touched.
+
+fn fresh(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    for _ in 0..n { push(mut v, 0) }
+    v
+}
+
+// The same work in each piece, whatever the room has been through.
+fn fill(v: slice[i64], out: mut slice[i64]) needs { par } {
+    par for i, mut p in chunks(mut out, piece) {
+        let from = v[i * piece..i * piece + len(p)]
+        for j, mut x in p { x = mixed(from[j]) }
+    }
+}
+
+// ---- three ways to put lists behind each other
+
+fn by_push[t](each: move vec[vec[t]]) -> vec[t] needs { alloc } {
+    var out = vec.new[t]()
+    drain(move each, fn[mut out](part: move vec[t]) {
+        drain(move part, fn[mut out](x: move t) { push(mut out, move x) })
+    })
+    out
+}
+
+fn by_block[t](each: move vec[vec[t]]) -> vec[t] needs { alloc } {
+    var out = vec.new[t]()
+    drain(move each, fn[mut out](part: move vec[t]) { append_moved(mut out, move part) })
+    out
+}
+
+// ---- a sort whose neighbours are joined by `sort`
+
+fn halved[t: order](v: mut slice[t], width: i64) needs { par } {
+    par for mut p in chunks(mut v, width) { sort(mut p) }
+}
+
+// The same with every join cut into chunks of `first`, in Wave alone. How many of the first `d` of two runs come from the
+// first one is known by a search. So each chunk gets its part of both runs, and `sort` joins those.
+fn cut_joins[t: order](v: mut slice[t], first: i64) needs { par, alloc } {
+    halved(mut v, first)
+    var width = first
+    while width < len(v) {
+        width *= 2
+        // The length of the first run in each chunk of `wide`.
+        var wide = width
+        var mids: vec[i64] = []
+        var from = 0
+        while from < len(v) {
+            push(mut mids, min(wide / 2, len(v) - from))
+            from += wide
+        }
+        while wide > first {
+            wide /= 2
+            var next: vec[i64] = []
+            var at = 0
+            for m in mids {
+                let end = min(at + 2 * wide, len(v))
+                let mine = if end - at > wide { from_first(v[at..at + m], v[at + m..end], wide) } else { m }
+                push(mut next, mine)
+                if end - at > wide { push(mut next, m - mine) }
+                at = end
+            }
+            par for i, mut p in chunks(mut v, 2 * wide) {
+                if len(p) > wide {
+                    let mine = next[2 * i]
+                    turned(mut p[mine..mids[i] + wide - mine], mids[i] - mine)
+                }
+            }
+            mids = move next
+        }
+        halved(mut v, first)
+    }
+}
+
+fn from_first[t: order](a: slice[t], b: slice[t], d: i64) -> i64 needs {} {
+    var low = max(0, d - len(b))
+    var high = min(d, len(a))
+    while low < high {
+        let half = (low + high) / 2
+        if b[d - 1 - half] < a[half] { high = half } else { low = half + 1 }
+    }
+    low
+}
+
+// Puts the first `k` behind the rest.
+fn turned[t: any](v: mut slice[t], k: i64) needs {} {
+    var from = 0
+    var left = k
+    var right = len(v) - k
+    while left > 0 and right > 0 {
+        let both = min(left, right)
+        let there = if left <= right { from } else { from + left - both }
+        for j in 0..both { swap(mut v, there + j, from + left + j) }
+        if left <= right {
+            from += both
+            right -= both
+        } else { left -= both }
+    }
+}
+
+fn many(v: slice[i64]) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for x in v { push(mut out, mixed(x)) }
+    out
+}
+
+fn lap(at: mut i64) needs { io.clock, io.term, alloc } {
+    let now = clock.now()
+    term.print("{(now - at) / 1000}")
+    at = clock.now()
+}
+
+pub fn main(args: vec[string]) needs { alloc, par, io.clock, io.term } {
+    let task = args[1]
+    let n = unwrap_or(parse_i64(args[2]), 0)
+    let of_text = ends_with(task, "_text")
+    let v = if of_text { vec.new[i64]() } else { numbers(n) }
+    let t = if of_text { texts(n) } else { vec.new[string]() }
+    var came = 0
+    for _ in 0..unwrap_or(parse_i64(args[3]), 1) {
+        term.print("round")
+        if task == "map" {
+            var at = clock.now()
+            var out = fresh(n)
+            lap(mut at)
+            fill(v, mut out)
+            lap(mut at)
+            // Now every page is there.
+            fill(v, mut out)
+            lap(mut at)
+            came = sum_of(out)
+            out = []
+            at = clock.now()
+            let each = parallel.each_piece(v, piece, many)
+            lap(mut at)
+            let again = by_block(move each)
+            lap(mut at)
+            var plain = many(v)
+            lap(mut at)
+            assert sum_of(again) == came and sum_of(plain) == came
+        } else if task == "keep" {
+            var at = clock.now()
+            let each = parallel.each_piece(v, piece, chosen)
+            lap(mut at)
+            var same = copy each
+            at = clock.now()
+            let out = by_push(move each)
+            lap(mut at)
+            let again = by_block(move same)
+            lap(mut at)
+            came = sum_of(out)
+            assert came == sum_of(again)
+        } else if task == "map_text" {
+            var at = clock.now()
+            let each = parallel.each_piece(t, piece, upper)
+            lap(mut at)
+            var same = copy each
+            at = clock.now()
+            let out = by_push(move each)
+            lap(mut at)
+            let again = by_block(move same)
+            lap(mut at)
+            came = sum_of_texts(out)
+            assert came == sum_of_texts(again)
+        } else if task == "sort_text" {
+            var work = copy t
+            var at = clock.now()
+            for k in [8, 4, 2, 1] {
+                halved(mut work, (n + k - 1) / k)
+                lap(mut at)
+            }
+            // What is in order already is one run: that is what it costs to look for them.
+            sort(mut work)
+            lap(mut at)
+            came = sum_of_texts(work)
+            work = copy t
+            at = clock.now()
+            sort(mut work)
+            lap(mut at)
+            assert came == sum_of_texts(work)
+            work = copy t
+            at = clock.now()
+            cut_joins(mut work, (n + 7) / 8)
+            lap(mut at)
+            assert came == sum_of_texts(work)
+        }
+    }
+    term.print("came {came}")
+}
