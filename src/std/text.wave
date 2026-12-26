@@ -156,7 +156,7 @@ pub fn quoted(s: str) -> string needs { alloc }
     var from = 0
     var at = 0
     for c in utf8.chars(s) {
-        let next = at + if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        let next = at + utf8.length_of(c)
         if c == '"' or c == '\\' or c == '{' or is_unseen(c) {
             append(mut out, s[from..at])
             match c {

@@ -34,6 +34,26 @@ pub fn count_chars(s: str) -> i64 needs {}
     n
 }
 
+// How many bytes the character with this number takes.
+pub fn length_of(code: u32) -> i64 needs {}
+    example length_of('a') == 1 and length_of('é') == 2 and length_of('☺') == 3
+{
+    if code < 0x80 { 1 } else if code < 0x800 { 2 } else if code < 0x10000 { 3 } else { 4 }
+}
+
+// The number of the character that begins at `at`.
+pub fn code_at(s: str, at: i64) -> u32 needs {}
+    requires at >= 0 and at < len(s) and s[at] & 0xc0 != 0x80
+    example code_at("a☺", 1) == 0x263a
+{
+    let first = u32(s[at])
+    if first < 0x80 { return first }
+    let size = if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+    var code = first & (0x7f >> u32(size))
+    for b in bytes(s)[at + 1..at + size] { code = code << 6 | u32(b & 0x3f) }
+    code
+}
+
 // How many bytes from the start on are whole characters. It is `len(v)` if all of `v` is UTF-8.
 pub fn valid_length(v: slice[u8]) -> i64 needs {}
     ensures 0 <= result and result <= len(v)
@@ -82,7 +102,7 @@ test "every number that a character can have comes back" {
         for code in [low, low * 0x400 + 0x3ff] {
             match string.from_code(u32(code)) {
                 some(one) => {
-                    for c in chars(one) { assert i64(c) == code }
+                    for c in chars(one) { assert i64(c) == code and code_at(one, 0) == c and length_of(c) == len(one) }
                     assert count_chars(one) == 1 and valid_length(bytes(one)) == len(one)
                 },
                 none => { assert code >= 0xd800 and code < 0xe000 },
