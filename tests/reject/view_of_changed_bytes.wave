@@ -1,0 +1,7 @@
+// E0312 the bytes are held while they are seen as text
+fn f(v: mut vec[u8]) -> i64 needs {} {
+    with s = string.view(v) {
+        v[0] = 0xff
+        len(s)
+    } else { 0 }
+}

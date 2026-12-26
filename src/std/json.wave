@@ -145,16 +145,13 @@ fn forget(r: mut reader) needs { alloc } {
 
 fn take_in(r: mut reader, part: slice[u8]) needs { alloc } {
     let end = len(part) - half_a_character(part)
-    match string.from_bytes(part[0..end]) {
-        some(s) => {
-            if len(r.src) == 0 { r.src = move s } else { append(mut r.src, s) }
-            append(mut r.cut, part[end..len(part)])
-        },
-        none => {
-            // What is before it may still be read.
-            append(mut r.src, unwrap_or(string.from_bytes(part[0..utf8.valid_length(part)]), ""))
-            r.rest = no_text
-        },
+    with s = string.view(part[0..end]) {
+        append(mut r.src, s)
+        append(mut r.cut, part[end..len(part)])
+    } else {
+        // What is before it may still be read.
+        with s = string.view(part[0..utf8.valid_length(part)]) { append(mut r.src, s) } else { }
+        r.rest = no_text
     }
 }
 

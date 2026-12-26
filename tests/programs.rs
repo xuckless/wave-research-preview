@@ -997,6 +997,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
     ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
     ("tests/run/list_literals_open", &[], "", 0),
+    ("tests/run/bytes_as_text", &[], "0..0 [] 0\n0..1 [ ] 1\n0..2 [ h] 2\n0..4 [ hé] 4\n0..7 [ hé€] 7\n0..11 [ hé€😀] 11\n0..12 [ hé€😀 ] 12\n1..1 [] 0\n1..2 [h] 1\n1..4 [hé] 3\n1..7 [hé€] 6\n1..11 [hé€😀] 10\n1..12 [hé€😀 ] 11\n2..2 [] 0\n2..4 [é] 2\n2..7 [é€] 5\n2..11 [é€😀] 9\n2..12 [é€😀 ] 10\n3..3 [] 0\n4..4 [] 0\n4..7 [€] 3\n4..11 [€😀] 7\n4..12 [€😀 ] 8\n5..5 [] 0\n6..6 [] 0\n7..7 [] 0\n7..11 [😀] 4\n7..12 [😀 ] 5\n8..8 [] 0\n9..9 [] 0\n10..10 [] 0\n11..11 [] 0\n11..12 [ ] 1\nnone\nnone\nnone\nnone\nas it is none € [] 1\n[page, pAge, pABe]\na blob\n", 0),
     ("tests/run/part_changed", &[], "17 72 7\n77 7 9\n[0, 7, 9, 3, 4, 5]\n", 0),
     ("tests/run/room_handed_over", &[], "none 0 1 last last\nitem 0 1 1 last last\nitem 4 5 5 item 0 last\nitem 39 40 40 item 0 last\nitem 199 200 200 item 0 last\n[0, 1]\n3 [d]\n0 [n0, n1, n2] true\n0 [n0, n1, n2] true\n0 [n0, n1, n2] true\ntoken 1\ntoken 2\ntoken 3\n", 0),
     ("tests/run/swap_places", &[], "[b, c] [a] [8, 7, 4, 1]\ntoken 2\ntoken 1\n[[4, 2], [3, 1]]\n", 0),

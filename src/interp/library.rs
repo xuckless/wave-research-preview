@@ -667,6 +667,8 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             cx.spend(data.len(), at)?;
             option(String::from_utf8(data).ok().map(Value::Str))
         }
+        // Nobody changes the bytes while this is there, so a copy cannot be told from them.
+        ("string", "view") => String::from_utf8(cx.bytes(&args[0])).map_or(Value::Nothing, Value::Str),
         ("string", "from_c") => unreachable!("only C makes a pointer, and nothing here runs C"),
         ("string", "append") => {
             let more = cx.text(&args[1]).to_string();

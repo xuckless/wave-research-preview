@@ -391,8 +391,8 @@ fn check_names(entries: slice[entry]) fails zip_err needs { alloc } {
 fn folded(name: str) -> string needs { alloc }
     example folded("A/b/") == "a\u{0}b"
 {
-    let bare = if ends_with(name, "/") { string.from_bytes(bytes(name)[0..len(name) - 1]) } else { some(copy name) }
-    replace_all(ascii_lower(unwrap_or(move bare, "")), "/", "\u{0}")
+    let bare = if ends_with(name, "/") { name[0..len(name) - 1] } else { name }
+    replace_all(ascii_lower(bare), "/", "\u{0}")
 }
 
 // ---- What is in an entry

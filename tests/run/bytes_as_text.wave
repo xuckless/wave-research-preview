@@ -1,0 +1,44 @@
+// Bytes seen as text where they lie. A character that is cut in half is no text.
+import term
+
+type page = struct { raw: vec[u8], at: i64 }
+
+// The view goes through functions as any other reference does.
+fn word(p: page) -> str? from p needs {} {
+    with s = string.view(p.raw[p.at..len(p.raw)]) { some(trim(s)) } else { none }
+}
+fn or_none(v: slice[u8]) -> str from v needs {} {
+    with s = string.view(v) { return s } else { return "none" }
+}
+fn halves(v: slice[u8]) -> str from v needs {} {
+    let s = with s = string.view(v) { s[len(s) / 2..len(s)] } else { "none" }
+    s
+}
+
+fn main() needs { io.term, alloc } {
+    let v = [' ', 'h', 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80, ' ']
+    for from in 0..len(v) {
+        for to in from..len(v) + 1 {
+            with s = string.view(v[from..to]) { term.print("{from}..{to} [{s}] {len(s)}") } else { }
+        }
+    }
+    // What no text may have: a surrogate, a number written too long, one that is too large, and a byte that goes on from nothing.
+    let wrong: vec[vec[u8]] = [[0xed, 0xa0, 0x80], [0xc0, 0x80], [0xf4, 0x90, 0x80, 0x80], ['a', 0x80, 'a']]
+    for bad in wrong { term.print(or_none(bad)) }
+    term.print("{or_none(bytes("as it is"))} {or_none(v[0..3])} {halves(v[1..7])} [{or_none([])}] {len(or_none([0]))}")
+    var p = page(raw: copy bytes("a page "), at: 2)
+    var seen: vec[string] = []
+    for i in 0..3 {
+        with s = word(p) {
+            push(mut seen, copy s)
+            assert len(p.raw) == len(s) + 3
+        } else { }
+        // It is over, and the bytes change again.
+        p.raw[3 + i] = 'A' + u8(i)
+        assert string.from_bytes(p.raw) != none
+    }
+    p.raw[2] = 0xff
+    with s = word(p) { term.print(s) } else { term.print("{seen}") }
+    let shared = blob.new(bytes("a blob"))
+    with s = string.view(bytes(shared)) { term.print(s) } else { }
+}

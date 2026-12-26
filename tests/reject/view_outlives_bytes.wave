@@ -1,0 +1,5 @@
+// E0304 the text would outlive the bytes
+fn f(name: str) -> str from name needs { alloc } {
+    let v = copy bytes(name)
+    with s = string.view(v) { s } else { name }
+}
