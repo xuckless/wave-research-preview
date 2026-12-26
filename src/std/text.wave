@@ -1,0 +1,246 @@
+// Cutting, trimming and writing text. Places are counted in bytes, as everywhere.
+import bytes
+import utf8
+
+// Where `what` stands for the last time. Nothing at all stands at the end.
+pub fn find_last(s: str, what: str) -> option[i64] needs {}
+    example find_last("a/b/c", "/") == some(3)
+{
+    let v = bytes(s)
+    let w = bytes(what)
+    var i = len(v) - len(w)
+    while i >= 0 {
+        if v[i..i + len(w)] == w { return some(i) }
+        i -= 1
+    }
+    none
+}
+
+// What stands in front of the first `mark`.
+pub fn before(s: str, mark: str) -> str? from s needs {} {
+    match find(s, mark) { some(i) => some(s[0..i]), none => none }
+}
+
+// What stands behind the first `mark`.
+pub fn after(s: str, mark: str) -> str? from s needs {} {
+    match find(s, mark) { some(i) => some(s[i + len(mark)..len(s)]), none => none }
+}
+
+// What stands in front of the last `mark`.
+pub fn before_last(s: str, mark: str) -> str? from s needs {} {
+    match find_last(s, mark) { some(i) => some(s[0..i]), none => none }
+}
+
+// What stands behind the last `mark`.
+pub fn after_last(s: str, mark: str) -> str? from s needs {} {
+    match find_last(s, mark) { some(i) => some(s[i + len(mark)..len(s)]), none => none }
+}
+
+// Without `what`, if it begins with that.
+pub fn without_start(s: str, what: str) -> str from s needs {}
+    example without_start("v1.2", "v") == "1.2"
+{
+    if starts_with(s, what) { s[len(what)..len(s)] } else { s }
+}
+
+// Without `what`, if it ends with that.
+pub fn without_end(s: str, what: str) -> str from s needs {}
+    example without_end("a.wave", ".wave") == "a"
+{
+    if ends_with(s, what) { s[0..len(s) - len(what)] } else { s }
+}
+
+// Without the characters of `set` that it begins with, however many.
+pub fn trim_start(s: str, set: str) -> str from s needs {}
+    example trim_start("007", "0") == "7"
+{
+    let v = bytes(s)
+    var from = 0
+    while from < len(v) {
+        var next = from + 1
+        while next < len(v) and v[next] & 0xc0 == 0x80 { next += 1 }
+        if not contains(set, s[from..next]) { break }
+        from = next
+    }
+    s[from..len(s)]
+}
+
+// Without the characters of `set` that it ends with, however many.
+pub fn trim_end(s: str, set: str) -> str from s needs {}
+    example trim_end("path//", "/") == "path"
+{
+    let v = bytes(s)
+    var to = len(v)
+    while to > 0 {
+        var last = to - 1
+        while v[last] & 0xc0 == 0x80 { last -= 1 }
+        if not contains(set, s[last..to]) { break }
+        to = last
+    }
+    s[0..to]
+}
+
+// How often `what` is there, none inside another.
+pub fn count_of(s: str, what: str) -> i64 needs {}
+    requires len(what) > 0
+    example count_of("cheese", "e") == 3
+    example count_of("aaa", "aa") == 1
+{
+    var n = -1
+    for _ in split(s, what) { n += 1 }
+    n
+}
+
+// Whether both are the same but for the size of the letters `a` to `z`.
+pub fn same_letters(a: str, b: str) -> bool needs {}
+    example same_letters("Content-Type", "content-type")
+{
+    let v = bytes(a)
+    let w = bytes(b)
+    if len(v) != len(w) { return false }
+    for i in 0..len(v) {
+        if v[i] != w[i] {
+            // The two sizes of a letter differ in one bit, and so do other characters.
+            let small = v[i] | 0x20
+            if small != w[i] | 0x20 or small < 'a' or small > 'z' { return false }
+        }
+    }
+    true
+}
+
+// With as many of `fill` in front as make it `width` characters long.
+pub fn pad_start(s: str, width: i64, fill: str) -> string needs { alloc }
+    audit requires utf8.count_chars(fill) == 1
+    example pad_start("7", 3, "0") == "007"
+    example pad_start("1234", 3, "0") == "1234"
+{
+    "{repeat(fill, width - utf8.count_chars(s))}{s}"
+}
+
+// With as many of `fill` behind it as make it `width` characters long.
+pub fn pad_end(s: str, width: i64, fill: str) -> string needs { alloc }
+    audit requires utf8.count_chars(fill) == 1
+    example pad_end("né", 4, ".") == "né.."
+{
+    "{s}{repeat(fill, width - utf8.count_chars(s))}"
+}
+
+// As it would stand in a program, with its quotes. Nothing in it can end the text, or the line, or change a terminal.
+pub fn quoted(s: str) -> string needs { alloc }
+    example quoted("a\n") == "\"a\\n\""
+{
+    var out = "\""
+    let v = bytes(s)
+    var from = 0
+    for i in 0..len(v) {
+        let b = v[i]
+        if b >= 0x20 and b != 0x7f and b != '"' and b != '\\' and b != '{' { continue }
+        append(mut out, s[from..i])
+        from = i + 1
+        match b {
+            '\n' => append(mut out, "\\n"),
+            '\r' => append(mut out, "\\r"),
+            '\t' => append(mut out, "\\t"),
+            '"' => append(mut out, "\\\""),
+            '\\' => append(mut out, "\\\\"),
+            '{' => append(mut out, "\\\{"),
+            _ => {
+                let digits = "0123456789abcdef"
+                let high = i64(b / 16)
+                let low = i64(b % 16)
+                append(mut out, "\\u\{{digits[high..high + 1]}{digits[low..low + 1]}}")
+            },
+        }
+    }
+    append(mut out, s[from..len(s)])
+    append(mut out, "\"")
+    out
+}
+
+// What `quoted` was given. Nothing where `s` is not one text as a program could have it.
+pub fn unquoted(s: str) -> option[string] needs { alloc }
+    example unquoted("\"a\\u\{263a}\"") == some("a☺")
+    example unquoted("\"a\"b\"") == none
+{
+    if len(s) < 2 or not starts_with(s, "\"") or not ends_with(s, "\"") { return none }
+    let inside = s[1..len(s) - 1]
+    let v = bytes(inside)
+    var out = ""
+    var i = 0
+    while i < len(v) {
+        let from = i
+        while i < len(v) and v[i] != '\\' and v[i] != '"' and v[i] != '{' and v[i] != '\n' { i += 1 }
+        append(mut out, inside[from..i])
+        if i == len(v) { break }
+        if v[i] != '\\' or i + 1 == len(v) { return none }
+        let b = v[i + 1]
+        i += 2
+        match b {
+            'n' => append(mut out, "\n"),
+            'r' => append(mut out, "\r"),
+            't' => append(mut out, "\t"),
+            '"' => append(mut out, "\""),
+            '\\' => append(mut out, "\\"),
+            '{' => append(mut out, "\{"),
+            'u' => {
+                let digits = i + 1
+                if i == len(v) or v[i] != '{' { return none }
+                i += 1
+                var code: u32 = 0
+                while i < len(v) and i < digits + 6 and v[i] != '}' {
+                    match bytes.find_byte(bytes("0123456789abcdefABCDEF"), v[i]) {
+                        some(at) => { code = code * 16 + u32(if at < 16 { at } else { at - 6 }) },
+                        none => return none,
+                    }
+                    i += 1
+                }
+                if i == digits or i == len(v) or v[i] != '}' { return none }
+                i += 1
+                match string.from_code(code) { some(c) => append(mut out, c), none => return none }
+            },
+            _ => return none,
+        }
+    }
+    some(move out)
+}
+
+// The cases of these tests are mostly from strings_test.go and strconv/quote_test.go of Go 1.27, Copyright 2009 The Go Authors,
+// BSD licence (src/std/LICENSE-GO).
+fn cuts(s: str, mark: str) -> string needs { alloc } {
+    var out = ""
+    with x = before(s, mark) { append(mut out, x) } else { append(mut out, "none") }
+    with x = after(s, mark) { append(mut out, "|{x}") } else { append(mut out, "|none") }
+    with x = before_last(s, mark) { append(mut out, "|{x}") } else { append(mut out, "|none") }
+    with x = after_last(s, mark) { append(mut out, "|{x}") } else { append(mut out, "|none") }
+    out
+}
+
+test "the first mark and the last" {
+    assert cuts("abc", "b") == "a|c|a|c" and cuts("abc", "a") == "|bc||bc" and cuts("abc", "c") == "ab||ab|"
+    assert cuts("abc", "") == "|abc|abc|" and cuts("abc", "abc") == "|||" and cuts("", "") == "|||"
+    assert cuts("abc", "d") == "none|none|none|none" and cuts("", "d") == "none|none|none|none"
+    assert cuts("a/b/c", "/") == "a|b/c|a/b|c" and cuts("a//b//c", "//") == "a|b//c|a//b|c"
+    assert find_last("oofofoofooo", "foo") == some(7) and find_last("fo", "foo") == none
+}
+
+test "what is trimmed is characters and not bytes" {
+    assert trim_start("abba", "ab") == "" and trim_end("abba", "ab") == "" and trim_end("abba", "a") == "abb"
+    assert trim_start(trim_end("\u{2c6f}\u{2c6f}\u{250}\u{250}\u{2c6f}", "\u{2c6f}"), "\u{2c6f}") == "\u{250}\u{250}"
+    assert trim_end(" Ġİ0", "0 ") == " Ġİ" and trim_end(" Ġ ", " ") == " Ġ"
+    assert trim_start("abba", "") == "abba" and trim_end("", "123") == ""
+    assert without_start("aabb", "b") == "aabb" and without_end("aabb", "b") == "aab" and without_end("b", "abb") == "b"
+    assert not same_letters("abc", "abC1") and not same_letters("[", "\{") and not same_letters("αβδ", "ΑΒΔ")
+}
+
+test "quoted text comes back" {
+    assert quoted("☺\r\t\\\u{4}\u{7f}\u{10ffff}") == "\"☺\\r\\t\\\\\\u\{04}\\u\{7f}\u{10ffff}\""
+    for code in 0..0x300 {
+        match string.from_code(u32(code)) {
+            some(one) => { assert unquoted(quoted("{one}x{one}")) == some("{one}x{one}") },
+            none => { },
+        }
+    }
+    for bad in ["", "\"", "abc", "\"abc", "\"\\\"", "\"\\q\"", "\"\\u\{}\"", "\"\\u\{110000}\"", "\"\\u\{61\""] {
+        assert unquoted(bad) == none
+    }
+}

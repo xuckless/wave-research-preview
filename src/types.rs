@@ -382,7 +382,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave")), ("lists", include_str!("std/lists.wave"))];
+const WRITTEN: &[(&str, &str)] = &[("bits", include_str!("std/bits.wave")), ("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave")), ("lists", include_str!("std/lists.wave")), ("numbers", include_str!("std/numbers.wave")), ("text", include_str!("std/text.wave")), ("utf8", include_str!("std/utf8.wave"))];
 
 /// Two types of `ordered` whose order is not that of their part. It is told here, since Wave cannot say one.
 pub const DOWN: &str = "ordered.down";

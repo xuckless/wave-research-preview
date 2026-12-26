@@ -42,8 +42,76 @@ pub fn merge[t: order](a: move vec[t], b: move vec[t]) -> vec[t] needs { alloc }
     }
     while len(right) > 0 { push(mut joined, pop(mut right)) }
     while len(left) > 0 { push(mut joined, pop(mut left)) }
-    for i in 0..len(joined) / 2 { swap(mut joined, i, len(joined) - 1 - i) }
+    reverse(mut joined)
     joined
+}
+
+// Turns the order round.
+pub fn reverse[t: any](v: mut slice[t]) needs {} {
+    for i in 0..len(v) / 2 { swap(mut v, i, len(v) - 1 - i) }
+}
+
+// Where the first that fits stands. `is_some(find_where(…))` says whether any does.
+pub fn find_where[t](v: slice[t], fits: fn(t) -> bool) -> option[i64] needs { fits } {
+    for i in 0..len(v) { if fits(v[i]) { return some(i) } }
+    none
+}
+
+// Where the least stands, and of equal ones the first.
+pub fn find_least[t: order](v: slice[t]) -> option[i64] needs {}
+    example find_least([3, 1, 2, 1]) == some(1)
+{
+    if len(v) == 0 { return none }
+    var best = 0
+    for i in 1..len(v) { if v[i] < v[best] { best = i } }
+    some(best)
+}
+
+// Where the greatest stands, and of equal ones the first.
+pub fn find_greatest[t: order](v: slice[t]) -> option[i64] needs {}
+    example find_greatest([1, 3, 2, 3]) == some(1)
+{
+    if len(v) == 0 { return none }
+    var best = 0
+    for i in 1..len(v) { if v[i] > v[best] { best = i } }
+    some(best)
+}
+
+// Puts the `k` least in front, in order. The rest is in no order. For a small `k` that is much less than a `sort`.
+pub fn sort_least[t: order](v: mut slice[t], k: i64) needs {}
+    requires 0 <= k and k <= len(v)
+    audit ensures is_sorted(v[0..k])
+{
+    if k == 0 { return }
+    // The greatest of the `k` is at 0, so most of the others are looked at once and stay where they are.
+    for i in 0..k / 2 { sink(mut v[0..k], k / 2 - 1 - i) }
+    for i in k..len(v) {
+        if v[i] < v[0] {
+            swap(mut v, 0, i)
+            sink(mut v[0..k], 0)
+        }
+    }
+    sort(mut v[0..k])
+}
+
+// Lets what is at `from` go down until neither of the two below it is greater.
+fn sink[t: order](v: mut slice[t], from: i64) needs {} {
+    var at = from
+    while 2 * at + 1 < len(v) {
+        var below = 2 * at + 1
+        if below + 1 < len(v) and v[below] < v[below + 1] { below += 1 }
+        if v[below] <= v[at] { return }
+        swap(mut v, at, below)
+        at = below
+    }
+}
+
+// Drops those that do not fit. The others keep their order.
+pub fn keep[t](v: mut vec[t], fits: fn(t) -> bool) needs { fits }
+    ensures len(v) <= old(len(v))
+{
+    let kept = partition(mut v, fits)
+    while len(v) > kept { _ = pop(mut v) }
 }
 
 // Drops each that is equal to the one before it. In a list in order, that leaves one of each.
@@ -95,4 +163,29 @@ test "two lists become one without repeats, and part again" {
         for i in 0..len(merged) { assert (merged[i] % 2 == 1) == (i < odd) }
         for i in 1..odd { assert merged[i - 1] < merged[i] }
     }
+}
+
+test "the least few are those that a sort puts first" {
+    for n in 0..30 {
+        var v = vec.new[i64]()
+        for i in 0..n { push(mut v, i * i * 7 % 31) }
+        var sorted = copy v
+        sort(mut sorted)
+        for k in 0..n + 1 {
+            var some_first = copy v
+            sort_least(mut some_first, k)
+            assert some_first[0..k] == sorted[0..k]
+            sort(mut some_first)
+            assert some_first == sorted
+        }
+    }
+}
+
+test "what is kept, found and turned round" {
+    var v: vec[i64] = [5, 2, 8, 1, 9, 4]
+    assert find_where(v, fn(x: i64) { x > 5 }) == some(2) and find_where(v, fn(x: i64) { x > 9 }) == none
+    reverse(mut v)
+    assert v == [4, 9, 1, 8, 2, 5]
+    keep(mut v, fn(x: i64) { x > 3 })
+    assert v[0..4] == [4, 9, 8, 5] and len(v) == 4
 }

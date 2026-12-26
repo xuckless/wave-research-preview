@@ -1,0 +1,103 @@
+// The characters of a text. A `str` is always whole UTF-8, so going through one never fails.
+
+// Each character as its number, from the first on.
+pub iter fn chars(s: str) -> u32 needs {} {
+    let b = bytes(s)
+    var i = 0
+    while i < len(b) {
+        let first = u32(b[i])
+        if first < 0x80 {
+            yield first
+            i += 1
+        } else if first < 0xe0 {
+            yield (first & 0x1f) << 6 | u32(b[i + 1]) & 0x3f
+            i += 2
+        } else if first < 0xf0 {
+            yield (first & 0x0f) << 12 | (u32(b[i + 1]) & 0x3f) << 6 | u32(b[i + 2]) & 0x3f
+            i += 3
+        } else {
+            yield (first & 0x07) << 18 | (u32(b[i + 1]) & 0x3f) << 12 | (u32(b[i + 2]) & 0x3f) << 6 | u32(b[i + 3]) & 0x3f
+            i += 4
+        }
+    }
+}
+
+// How many there are. What a person takes for one may be several, such as a letter and its accent.
+pub fn count_chars(s: str) -> i64 needs {}
+    ensures result <= len(s)
+    example count_chars("a☺") == 2
+{
+    var n = 0
+    for b in bytes(s) { if b & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+// How many bytes from the start on are whole characters. It is `len(v)` if all of `v` is UTF-8.
+pub fn valid_length(v: slice[u8]) -> i64 needs {}
+    ensures 0 <= result and result <= len(v)
+    example valid_length([97, 0xe2, 0x98]) == 1
+{
+    var i = 0
+    while i < len(v) {
+        let size = size_at(v, i)
+        if size == 0 { return i }
+        i += size
+    }
+    i
+}
+
+// How many bytes the character at `i` has, or 0 if none is whole there.
+fn size_at(v: slice[u8], i: i64) -> i64 needs {} {
+    let first = v[i]
+    if first < 0x80 { return 1 }
+    let size = if first < 0xc2 { return 0 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else if first < 0xf5 { 4 } else { return 0 }
+    if i + size > len(v) { return 0 }
+    // Only the second byte can make a character too long for its number, half of a pair, or one past the last there is.
+    let second = v[i + 1]
+    let low: u8 = if first == 0xe0 { 0xa0 } else if first == 0xf0 { 0x90 } else { 0x80 }
+    let high: u8 = if first == 0xed { 0x9f } else if first == 0xf4 { 0x8f } else { 0xbf }
+    if second < low or second > high { return 0 }
+    for k in 2..size { if v[i + k] & 0xc0 != 0x80 { return 0 } }
+    size
+}
+
+// A text out of bytes that should be one. What is no UTF-8 becomes `\u{fffd}`, one for all that is side by side.
+pub fn repaired(v: slice[u8]) -> string needs { alloc } {
+    var good = vec.new[u8]()
+    var i = 0
+    while i < len(v) {
+        let whole = valid_length(v[i..len(v)])
+        append(mut good, v[i..i + whole])
+        i += whole
+        if i < len(v) { append(mut good, bytes("\u{fffd}")) }
+        while i < len(v) and size_at(v, i) == 0 { i += 1 }
+    }
+    unwrap_or(string.from_bytes(good), "")
+}
+
+test "every number that a character can have comes back" {
+    for low in 0..0x440 {
+        for code in [low, low * 0x400 + 0x3ff] {
+            match string.from_code(u32(code)) {
+                some(one) => {
+                    for c in chars(one) { assert i64(c) == code }
+                    assert count_chars(one) == 1 and valid_length(bytes(one)) == len(one)
+                },
+                none => { assert code >= 0xd800 and code < 0xe000 },
+            }
+        }
+    }
+}
+
+// From utf8_test.go and strings_test.go of Go 1.27, Copyright 2009 The Go Authors, BSD licence (src/std/LICENSE-GO).
+test "what is no UTF-8 is found and mended" {
+    let bad: array[array[u8, 4], 16] = [
+        [0xed, 0xa0, 0x80, 0x80], [0xed, 0xbf, 0xbf, 0x80], [0x91, 0x80, 0x80, 0x80], [0xc2, 0x7f, 0x80, 0x80],
+        [0xdf, 0xc0, 0x80, 0x80], [0xe0, 0x9f, 0xbf, 0x80], [0xe0, 0xa0, 0x7f, 0x80], [0xe1, 0x80, 0x7f, 0x80],
+        [0xe1, 0xbf, 0xc0, 0x80], [0xf0, 0x8f, 0xbf, 0xbf], [0xf0, 0x90, 0x80, 0x7f], [0xf0, 0xbf, 0xc0, 0x80],
+        [0xf1, 0xbf, 0xbf, 0xc0], [0xf4, 0x90, 0x80, 0x80], [0xf7, 0xbf, 0xbf, 0xbf], [0xc0, 0x80, 0x80, 0x80],
+    ]
+    for b in bad { assert valid_length(b) == 0 }
+    assert valid_length([0xf4, 0x8f, 0xbf, 0xbf]) == 4 and valid_length([66, 250, 67]) == 1
+    assert repaired([97, 0xe2, 0x98, 98]) == "a\u{fffd}b" and repaired([0xc0, 0xaf, 0xc0, 0xaf]) == "\u{fffd}" and repaired([]) == ""
+}

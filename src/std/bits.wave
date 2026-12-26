@@ -1,0 +1,45 @@
+// What a number looks like in binary. Each of these is one instruction where the chip has one. A narrower number goes in
+// with `u64(…)`. Turning the bits round by a fixed number needs no function: `x << 7 | x >> 25` for a `u32` is one
+// instruction as well.
+
+// How many bits are set.
+pub fn ones(x: u64) -> i64 needs {}
+    example ones(0b1011) == 3
+{
+    // Side by side in pairs, in fours and in bytes, whose sum the product has in its highest byte.
+    let pairs = x -% (x >> 1 & 0x5555_5555_5555_5555)
+    let fours = (pairs & 0x3333_3333_3333_3333) +% (pairs >> 2 & 0x3333_3333_3333_3333)
+    let bytes = (fours +% (fours >> 4)) & 0x0f0f_0f0f_0f0f_0f0f
+    i64(bytes *% 0x0101_0101_0101_0101 >> 56)
+}
+
+// How many bits below the lowest one that is set are not, or 64 for 0.
+pub fn trailing_zeros(x: u64) -> i64 needs {}
+    example trailing_zeros(0b1000) == 3
+    example trailing_zeros(0) == 64
+{
+    ones(~x & (x -% 1))
+}
+
+// How many bits above the highest one that is set are not, or 64 for 0. So a number takes `64 - leading_zeros(x)` bits.
+pub fn leading_zeros(x: u64) -> i64 needs {}
+    example leading_zeros(1) == 63
+    example leading_zeros(0) == 64
+{
+    var n = 64
+    var left = x
+    while left != 0 {
+        left >>= 1
+        n = n -% 1
+    }
+    n
+}
+
+test "one bit at every place, and all from it on" {
+    for i in 0..64 {
+        let one: u64 = 1 << u64(i)
+        assert ones(one) == 1 and trailing_zeros(one) == i and leading_zeros(one) == 63 - i
+        let rest = ~(one -% 1)
+        assert ones(rest) == 64 - i and trailing_zeros(rest) == i and leading_zeros(rest) == 0
+    }
+}

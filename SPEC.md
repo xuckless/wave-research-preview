@@ -1827,7 +1827,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists` and `bytes` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `bits`, `bytes`, `utf8`, `text` and `numbers` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1856,20 +1856,24 @@ pub fn main() needs { alloc, io.term } {
 |---|---|---|
 | `heap` | The least comes out first, by the order of the type: `new`, `from_vec`, `push`, `pop`, `first`, `len` | `push` and `pop` grow with the logarithm of the length |
 | `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls: all move at once when an end is out of room, which leaves room for many. Where a million large elements wait in a queue, that takes half as long again as a ring that never moves any. Only a `push` allocates |
-| `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `dedup` drops repeats that are side by side, `partition` puts those that fit in front | `find_place` grows with the logarithm of the length, the others with the length |
-| `bytes` | Searches through a `slice[u8]`, sixteen bytes at a time: `find_byte`, `find_any` for the first of a few bytes | Grows with what is looked at |
+| `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `find_where` with a function, `find_least`, `find_greatest`, `sort_least` puts the least few in front, `reverse`, `keep` drops those that do not fit, `dedup` drops repeats that are side by side, `partition` puts those that fit in front | `find_place` grows with the logarithm of the length, the others with the length. `sort_least` grows with the length, and at worst also with the logarithm of how many are wanted |
+| `bits` | Of a `u64`: `ones`, `leading_zeros`, `trailing_zeros` | One instruction where the chip has one |
+| `bytes` | In a `slice[u8]`: `find_byte`, `find_any` for the first of a few bytes, `find_last_byte`, `trimmed`; `pieces` between one byte and the next and `fields` between spaces give parts to loop over | Grows with what is looked at, for the first two sixteen bytes at a time |
+| `utf8` | `chars` goes through a `str` one character at a time, `count_chars`; of bytes that should be text, `valid_length` says how many are, and `repaired` puts `\u{fffd}` for what is not | Grows with the length |
+| `text` | `before` and `after` a mark, `before_last`, `after_last`, `find_last`, `count_of`, `without_start`, `without_end`, `trim_start` and `trim_end` for a set of characters, `same_letters` compares without the size of `a` to `z`, `pad_start`, `pad_end`, `quoted` as in a program and `unquoted` | Grows with the length. `find_last` grows with the length of both texts multiplied, at worst |
+| `numbers` | `parse_in` and `in_base` for bases from 2 to 36, `fixed` for so many digits behind the point | `fixed` is exact, so it grows with the size of the exponent |
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
-| Go | Here already | To be written |
+| Go | Here already | To be written, or why not |
 |---|---|---|
 | `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
-| `sort`, `slices` | `sort`, `sort_by`, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
-| `math/bits` | Shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Ones, leading and trailing zeros, rotation. `simd` and the next maps count with them |
-| `bytes` | `same_bytes`, `find_bytes`, `find_byte`, `find_any` | `trim`, `split` and `fields` on bytes, the last place of something |
-| `unicode/utf8` | `string.from_bytes` checks, `string.from_code` makes a character | Going through the characters of a `str`, how many there are, and the same check on lanes |
-| `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }` | `cut` at a separator, trimming what is named, the last place of something, comparing without case |
-| `strconv` | `parse_i64`, `parse_f64`, text in `{ }` | Other bases and types of numbers, a chosen number of digits, quoting |
+| `sort`, `slices` | `sort` and `sort_by`, which keep the order of equals, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | Whether any fits is `is_some(find_where(…))`, and a search in part of a list is one in `v[from..to]` |
+| `math/bits` | `bits`, shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | A rotation by a fixed number is `x << 7 \| x >> 25`, one instruction. The product of two `u64` in 128 bits is to come with what needs it |
+| `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
+| `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
+| `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |
+| `strconv` | `parse_i64`, `parse_f64`, text in `{ }`, `numbers`, `text.quoted` | A number for a smaller type is `parse_i64` and a comparison. Exponents such as `1.5e+07` are left out until somebody needs them |
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove` | Keys and values as a `vec`, a set, a map that is kept in order |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
