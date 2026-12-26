@@ -1150,7 +1150,10 @@ impl<'a> Emit<'a> {
         }
         let row = format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name));
         self.names.push_str(&row);
-        let head = format!("{inline}static {ret} {name}({}{list})", self.context());
+        // What makes a room and fills it is slow by itself, and a copy of it in its caller is in the way of the rest.
+        let fills = f.body.loops() && f.body.exprs().iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if m == "buf" && n == "new"));
+        let apart = if fills { "__attribute__((noinline)) " } else { "" };
+        let head = format!("{inline}static {apart}{ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(WAVE_FULL(depth))) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
         let Some(frame) = body.frame else { return self.function(name, &head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
         let head = self.call_head(&sig.params, &ret, false) + &block.map_or(String::new(), |(_, c)| format!(" {c} block;"));
