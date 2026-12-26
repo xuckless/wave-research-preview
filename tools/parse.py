@@ -11,7 +11,7 @@ KEYWORDS = set("""import pub type const interface impl for test struct enum copy
 invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
 return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
 catch and or not true false fnptr""".split())
-TOK = re.compile(r"""(?P<ws>[ \t\r]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|(?P<raw>r\#*")|(?P<name>[A-Za-z_][A-Za-z0-9_]*)
+TOK = re.compile(r"""(?P<ws>[ \t\r]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?)|(?P<raw>r\#*")|(?P<name>[A-Za-z_][A-Za-z0-9_]*)
 |(?P<str>")|(?P<chr>'(?:\\u\{[^}\n]*\}|\\.|[^'\\\n])')
 |(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
 ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "<<=", ">>="}
