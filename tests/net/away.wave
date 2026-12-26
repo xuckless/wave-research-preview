@@ -80,13 +80,14 @@ pub fn main() needs { suspend, par, io, alloc } {
     }
     term.print("soon: {clock.now() - start < 9_000_000_000}")
 
-    // There are never 100 places, and nobody waits for one longer than the work may take.
+    // There are never 100 places, and nobody waits for one longer than the work may take. It may take long enough for all
+    // of them to be there before the first ones end, also where there are many processors and each task has a thread.
     let late = atomic.new(0)
     let waited = atomic.new(0)
     await nursery n {
         for _ in 0..100 {
             spawn(n, fn {
-                _ = await isolate.run(mb(1), ms(30), holds_another, 7) catch e {
+                _ = await isolate.run(mb(1), ms(150), holds_another, 7) catch e {
                     if e == too_late { _ = add(late, 1) }
                     if e == no_place { _ = add(waited, 1) }
                     0
