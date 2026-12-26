@@ -57,6 +57,7 @@ SAYS = {
     "kit trap_requires": ("", REQUIRES), "kit trap_line_held": ("", REQUIRES), "kit hook_gone": ("", REQUIRES),
     "kit hook": (RECORD, REQUIRES), "kit trap_together": (RECORD, REQUIRES), "kit hook_traps": ("hook\n", REQUIRES),
     "kit trap_null_list": ("", from_outside(23, "mean", "a null pointer for `v`")), "kit trap_negative": ("", from_outside(23, "mean", "a negative length for `v`")),
+    "kit trap_too_long": ("", from_outside(23, "mean", "a length for `v` that no list has")),
     "kit trap_no_out": ("", from_outside(23, "mean", "a null pointer for its result")), "kit trap_null_struct": ("", from_outside(47, "shift", "a null pointer for `by`")),
     "kit trap_null_object": ("", from_outside(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", from_outside(102, "counter_end", "a null pointer for `c`")),
     "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
@@ -68,7 +69,7 @@ SAYS = {
 # What the header says of a function, above it.
 NOTES = {
     "int64_t kit_add(": "/* May trap. */", "double kit_halves(": "/* May trap. */", "bool kit_is_odd(": "", "int32_t kit_known(": "/* Gives a kit_err or kit_ok. */",
-    "int32_t kit_mean(": "/* Gives a kit_err or kit_ok; traps only on a null pointer or a negative length. */", "kit_counter *kit_counter_new(": "/* Free with kit_counter_free; may trap. */",
+    "int32_t kit_mean(": "/* Gives a kit_err or kit_ok; traps only on a null pointer or an impossible length. */", "kit_counter *kit_counter_new(": "/* Free with kit_counter_free; may trap. */",
     "bool kit_chain_same(": "/* May trap. */", "int64_t busy_rest(": "/* Comes back when all is done; may trap. */", "int64_t busy_there(": "/* May trap. */",
 }
 # What `wave build` does not make, and why.
@@ -162,6 +163,7 @@ MISTAKES = [
     ("a driver stays open", "  ratev_driver_close(x->io.driver);\n", "", "static", "busy files_come_back"),
     ("a trap names the first file", "{text, WAVE_PATH(at), ", "{text, wave_file, ", "static", "parts trap_elsewhere"),
     ("a negative length is taken", "p0_len < 0", "false", "static", "kit trap_negative"),
+    ("a length that no list has is taken", "p0_len > WAVE_MOST(sizeof *p0)", "false", "static", "kit trap_too_long"),
     ("a null pointer is handed on", "if (!p0) p0 = (void *)wave_nowhere;", "", "static", "busy nothing_handed_on"),
     ("a null pointer is taken", "!p0 && p0_len", "false", "static", "kit trap_null_list"),
 ]

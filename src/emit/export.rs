@@ -111,6 +111,7 @@ impl<'a> Emit<'a> {
                     let elem = self.c(&of[0]);
                     list.push(format!("{read}{elem} *{p}, int64_t {p}_len"));
                     checks += &self.insist(f, &format!("{p}_len < 0"), &format!("a negative length for `{own}`"));
+                    checks += &self.insist(f, &format!("{p}_len > WAVE_MOST(sizeof *{p})"), &format!("a length for `{own}` that no list has"));
                     checks += &self.insist(f, &format!("!{p} && {p}_len"), &format!("a null pointer for `{own}`"));
                     // Nothing in here is ever null.
                     checks += &format!("if (!{p}) {p} = (void *)wave_nowhere;\n");

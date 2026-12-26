@@ -375,7 +375,7 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
     if facts::uses(w, p, f).contains(&Uses::Traps) {
         notes.push("may trap".into());
     } else if trusts {
-        notes.push("traps only on a null pointer or a negative length".into());
+        notes.push("traps only on a null pointer or an impossible length".into());
     }
     let list = if list.is_empty() { "void".into() } else { list.join(", ") };
     let note = if notes.is_empty() { String::new() } else { format!("/* {}{}. */\n", notes[0][..1].to_uppercase(), &notes.join("; ")[1..]) };

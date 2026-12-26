@@ -604,6 +604,26 @@ static inline void wave_behind(int64_t n, int64_t start, int64_t i, int64_t end,
   __builtin_assume((uint64_t)n < (uint64_t)end);
   __builtin_assume((uint64_t)(n - start) < (uint64_t)end);
 }
+/// The most elements of so many bytes that a list can have. No 64-bit chip has more than 2^57 addresses for a program, so this
+/// is more than enough, and small enough that twice an index and one more is a number, or an index and a few. What C gives is
+/// looked at where it comes in, so nobody else has to.
+#define WAVE_MOST(SIZE) (((int64_t)1 << 62) / (int64_t)(SIZE))
+/// The length of a list, said to Clang as what it can be. A tested build looks.
+static INLINE inline int64_t wave_len(int64_t len, size_t size) {
+#ifdef WAVE_CHECKED
+  if (len < 0 || len > WAVE_MOST(size)) wave_trap(0, "a mistake in `wave`: no list has this length");
+#endif
+  __builtin_assume(len <= WAVE_MOST(size));
+  return len;
+}
+/// The length of a text, where the bound that helps Clang is the lower one. For lists that one makes some loops slower.
+static INLINE inline int64_t wave_text_len(int64_t len) {
+#ifdef WAVE_CHECKED
+  if (len < 0) wave_trap(0, "a mistake in `wave`: no text has this length");
+#endif
+  __builtin_assume(len >= 0);
+  return len;
+}
 /// In a block whose condition shows, by `under` in emit.rs, that `n` lies from 0 to below `end`. A tested build looks.
 static inline void wave_under(int64_t n, int64_t end, wave_at at) {
 #ifdef WAVE_CHECKED

@@ -191,6 +191,7 @@ static void trap_overflow(void) { kit_add(INT64_MAX, 1); }
 static void trap_requires(void) { kit_half(3); }
 static void trap_null_list(void) { double out; kit_mean(NULL, 1, &out); }
 static void trap_negative(void) { double out, v = 1; kit_mean(&v, -1, &out); }
+static void trap_too_long(void) { double out, v = 1; kit_mean(&v, INT64_MAX / 8, &out); }
 static void trap_no_out(void) { double v = 1; kit_mean(&v, 1, NULL); }
 static void trap_null_struct(void) { kit_point p = {0, 0}; kit_shift(&p, NULL); }
 static void trap_null_object(void) { kit_counter_total(NULL); }
@@ -217,7 +218,7 @@ static void trap_line_held(void) {
 static const one_case cases[] = {
   CASE(values), CASE(objects), CASE(twins), CASE(threads), CASE(first), CASE(come_and_go), CASE(at_thread_end), CASE(handed_over), CASE(quiet_signals), CASE(forked), CASE(other_stack),
   CASE(deep_enough), CASE(trap_deep), CASE(trap_deep_small), CASE(trap_deep_wide), CASE(deep_drop), CASE(trap_deep_same), CASE(trap_overflow), CASE(trap_requires), CASE(trap_null_list),
-  CASE(trap_negative), CASE(trap_no_out), CASE(trap_null_struct), CASE(trap_null_object), CASE(trap_null_back), CASE(hook), CASE(hook_traps), CASE(hook_gone),
+  CASE(trap_negative), CASE(trap_too_long), CASE(trap_no_out), CASE(trap_null_struct), CASE(trap_null_object), CASE(trap_null_back), CASE(hook), CASE(hook_traps), CASE(hook_gone),
   CASE(trap_together), CASE(trap_line_held),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }
