@@ -2298,6 +2298,11 @@ impl Cx<'_> {
                             } else {
                                 d.habit(&format!("{m}.{}", name.text));
                             }
+                            if d.fixes.is_empty() && self.w.modules.contains(&home) {
+                                let mut has: Vec<&str> = self.w.fns.keys().filter(|f| f.0 == home).map(|f| f.1.as_str()).collect();
+                                has.sort();
+                                d.hint(format!("it has `{}`; `wave explain {home}` shows each", has.join("`, `")));
+                            }
                             e
                         }
                     };

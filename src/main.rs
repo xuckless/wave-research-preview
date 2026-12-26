@@ -75,7 +75,7 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
        wave vendor
        wave accept
        wave publish [--accept]
-       wave explain CODE
+       wave explain CODE | MODULE
        wave fmt FILE
        wave edit FILE
        wave context FILE DEF [--budget TOKENS]
@@ -95,6 +95,7 @@ checks what others would get, says which version it has to be at least, and make
 `--seed` chooses the inputs of `--fuzz`, and which of the tasks that are ready goes on in a `test`; 0 keeps them in order.
 `run --seed` does so for the whole program, and time passes only while every task waits.
 `fmt` lays the file out in the one way there is. `edit` reads changes by definition as JSON, and says what became of them.
+`explain E0312` says what a code means, and `explain proc` lists the types and functions of a module of the library.
 `context` gives what one needs to know to change a definition, which is named as in `check --json`: `calc.eval` in calc.wave.
 `facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C, which names what else it has to be linked with. `--cpu x86-64-v3,x86-64-v4` puts code for each into one
@@ -466,7 +467,11 @@ fn fed(command: &mut Command, input: &str) -> std::io::Result<Child> {
 
 fn explained(code: &str) -> ExitCode {
     let Some(e) = explain::ENTRIES.iter().find(|e| e.code == code) else {
-        eprintln!("there is no code `{code}`");
+        if let Some(text) = explain::module(code) {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("there is no code and no module of the library `{code}`");
         return ExitCode::from(2);
     };
     println!("{}: {}\n\nRefused or remarked on:\n\n{}\nFine:\n\n{}", e.code, e.rule, explain::shown(e.refused), explain::shown(e.accepted));

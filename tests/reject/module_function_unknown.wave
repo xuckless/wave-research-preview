@@ -1,0 +1,3 @@
+// E0101 what the module does have is named
+import proc
+fn f() needs {} { proc.kill() }

@@ -10,6 +10,7 @@ handled, and that a function says which effects it has. A file is one program.
 ./wave run FILE ARGS…       # check, then run main in the interpreter (slow, for trying things)
 ./wave build FILE -o OUT    # check, then compile to a native program
 ./wave explain E0312        # what an error code means, with a wrong and a right program
+./wave explain proc         # all types and functions of a module of the library, with their signatures
 ./wave check --fix FILE     # make the fixes that need no decision, then check
 ```
 
@@ -482,6 +483,8 @@ fn listing(dir: str) -> string fails proc_err needs { suspend, io.proc, alloc } 
 ```
 
 ## The library
+
+This is the most used part of it. `./wave explain MODULE` shows everything that a module has.
 
 Functions are called by name, `len(v)`, with no dot. Only `term`, `fs`, `math`, `clock`, `net`, `proc`, `rand` and `env` are imported and
 written in front, as in `term.print`. `channel`, `signal` and `atomic` are imported too, but only `new` has the name in front.

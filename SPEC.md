@@ -863,7 +863,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
 | `edit` | Applies edits by definition | Yes |
 | `check` | Checks what changed and everything that depends on it | Yes |
 | `facts FILE DEF` | Lists possible traps, remaining runtime checks, frame and stack size or the reason there is no bound, the vector width of each loop or the reason it has none, effects by call path. It runs Clang, which `check` never does | Yes |
-| `explain CODE` | The rule, a failing example and a passing one | Yes |
+| `explain CODE` | The rule, a failing example and a passing one. With the name of a module of the library, its types and the signatures of its functions | Yes |
 | `blocked DEF --reason …` | Records that a spec cannot be met as written | Yes; it counts as an outcome, not a failure |
 | `accept` | Accepts a spec change or an authority request | No |
 
