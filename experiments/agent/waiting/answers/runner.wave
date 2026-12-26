@@ -1,0 +1,95 @@
+import channel
+import fs
+import proc
+import term
+
+type outcome = struct { i: i64, text: string, good: bool }
+
+fn read_lines(path: str) -> vec[string] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    collect(lines(try await fs.read_all(mut f)))
+}
+
+fn run(i: i64, line: str) -> outcome needs { suspend, io.proc, io.clock, alloc } {
+    let w = collect(split(line, " "))
+    let c = proc.command(w[2], w[3..len(w)])
+    let got = catch await nursery n within ms(unwrap_or(parse_i64(w[1]), 0)) { try await proc.run(c) }
+    match got {
+        ok(f) => {
+            let code = match f.ending {
+                exited(code) => code,
+                killed_by(signal) => 128 + signal,
+            }
+            var text = "== {w[0]}: exit {code}\n{unwrap_or(string.from_bytes(f.out), "?")}"
+            if not ends_with(text, "\n") { append(mut text, "\n") }
+            outcome(i: i, text: move text, good: code == 0)
+        },
+        err(timed_out) => outcome(i: i, text: "== {w[0]}: too slow\n", good: false),
+        err(_) => outcome(i: i, text: "== {w[0]}: cannot start\n", good: false),
+    }
+}
+
+fn run_all(all_lines: slice[string], most: i64, out: move channel.sender[outcome]) fails channel.closed needs { suspend, io.proc, io.clock, alloc } {
+    let channel(jobs, todo) = channel.new[i64](len(all_lines) + 1)
+    for i in 0..len(all_lines) {
+        with slot = try await reserve(jobs) { put(move slot, i) }
+    }
+    _ = move jobs
+    try await nursery n {
+        for _ in 0..most {
+            spawn(n, fn() {
+                while true {
+                    match await recv(todo) {
+                        some(i) => {
+                            let o = await run(i, all_lines[i])
+                            with slot = try await reserve(out) { put(move slot, move o) }
+                        },
+                        none => { return },
+                    }
+                }
+            })
+        }
+    }
+}
+
+// Gives how many ended well.
+fn show(from: channel.receiver[outcome]) -> i64 needs { suspend, io.term, alloc } {
+    var early = map.new[i64, outcome]()
+    var next = 0
+    var good = 0
+    while true {
+        match await recv(from) {
+            some(o) => {
+                let i = o.i
+                insert(mut early, i, move o)
+            },
+            none => { return good },
+        }
+        while true {
+            match remove(mut early, next) {
+                some(o) => {
+                    _ = term.write(bytes(o.text))
+                    next += 1
+                    if o.good { good += 1 }
+                },
+                none => { break },
+            }
+        }
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io, alloc } {
+    let all_lines = await read_lines(args[2]) catch e {
+        term.print_error("{e}")
+        return 2
+    }
+    let channel(tx, rx) = channel.new[outcome](16)
+    var good = 0
+    await nursery n {
+        spawn(n, fn[move tx] { try await run_all(all_lines, unwrap_or(parse_i64(args[1]), 1), move tx) })
+        good = await show(rx)
+    } catch _ { }
+    term.print("{good} of {len(all_lines)} ended well")
+    if good == len(all_lines) { 0 } else { 1 }
+}

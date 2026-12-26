@@ -5,10 +5,11 @@
 
 `jq` is TASK.md. `five` is the five programs of small/tasks.py. `fix` is the same five with one mistake planted in each; the agent is not
 told what goes wrong. `change` is change/CHANGES.md, six changes to a program of 1,100 lines, in Wave, in Rust and in `plain`: Wave
-without the commands `context` and `facts`, in the guide and in the compiler. For Wave the folder holds the compiler and GUIDE.md. The agent
+without the commands `context` and `facts`, in the guide and in the compiler. Each name in waiting/questions.py is a job too: one program
+that waits, in Wave or Go. For Wave the folder holds the compiler and GUIDE.md. The agent
 sees nothing of this repository (box.sb), and the record of each session says what it ran. Hidden questions decide. WAVE names another
-compiler than the one in target/release, so that a later build cannot change what a session uses. macOS only."""
-import collections, json, os, re, shutil, subprocess, sys, time
+compiler than the one in target/release, so that a later build cannot change what a session uses, and GUIDE another guide. macOS only."""
+import collections, json, os, re, shutil, signal, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,16 +18,21 @@ sys.path[:0] = [str(HERE / "small"), str(HERE / "change")]
 from run import WAVE, build, failures, planted
 from tasks import TASKS
 import questions
+from waiting import questions as waiting
+
+GUIDE = Path(os.environ.get("GUIDE", HERE / "GUIDE.md"))
 
 MINUTES = {"change": 60}
 USUAL_MINUTES = 25
-AT_ONCE = 3
+AT_ONCE = 2
+MOST_MEMORY = 1 << 20  # In KB, for one program of the agent.
 BUILDS = {"wave": "./wave build {0}.wave -o {0}", "go": "go build -o {0} {0}.go", "rs": "rustc --edition 2021 -O -o {0} {0}.rs"}
 NAMES = {"wave": "Wave", "go": "Go", "rs": "Rust"}
 TESTS = {"wave": "./wave check q.wave", "rs": "rustc --edition 2021 --test -o q_test q.rs && ./q_test"}
 # Everything in the compiler's main.rs that lets one ask about a definition, and where the guide speaks of it.
 ASKING = r'(?m)^(       wave (context|facts) .*|`(context|facts)` .*|.*\["(context|facts)", .*)\n'
 ASKING_GUIDE = r"(?s)## Finding your way in a large file.*?(?=## A whole program)"
+WAITS = """Do what TASK.md asks. Everything stays on this computer, on 127.0.0.1. Give everything that you start a time limit, and leave no program running."""
 RULES = """Work only in this folder. Do not look at files outside it, and do not use the web: this measures what can be done from what is here.
 {guide}Use only {name} and its standard library, one file for each program. Test what you write yourself. Keep going until everything works.
 When you are done, say in a few lines what works, what does not, and what about the language or its messages cost you the most time."""
@@ -58,12 +64,22 @@ def plain_compiler(root):
     return src / "wave"
 
 
+def warm(root):
+    """Go's library, compiled once, so that no session waits for that."""
+    cache = root / "go-cache"
+    if not cache.exists():
+        (root / "warm.go").write_text('package main\n\nimport (\n\t"net/http"\n\t"os/exec"\n)\n\nfunc main() { http.Get(exec.Command("a").Path) }\n')
+        env = {**os.environ, "GOCACHE": str(cache), "GO111MODULE": "off", "GOFLAGS": "-p=2"}
+        subprocess.run(["nice", "go", "build", "-o", "/dev/null", str(root / "warm.go")], env=env, check=True)
+    return cache
+
+
 def prepare(job, lang, box, plain):
     """Fills the folder and gives the message to the agent."""
     name = NAMES[lang]
     if lang == "wave":
         shutil.copy(plain_compiler(box.parents[1]) if plain else WAVE, box / "wave")
-        guide = (HERE / "GUIDE.md").read_text()
+        guide = GUIDE.read_text()
         (box / "GUIDE.md").write_text(re.sub(ASKING_GUIDE, "", guide) if plain else guide)
     if job == "jq":
         text = (HERE / "TASK.md").read_text()
@@ -72,6 +88,10 @@ def prepare(job, lang, box, plain):
         assert lang == "wave" or not re.search(r"\b[Ww]ave\b|GUIDE", text), text
         (box / "TASK.md").write_text(text)
         ask = "Do what TASK.md asks."
+    elif job in waiting.JOBS:
+        text = (HERE / f"waiting/{job}.md").read_text()
+        (box / "TASK.md").write_text(f"# {job}\n\nWrite `{job}.{lang}`, in {name}. It must build with `{BUILDS[lang].format(job)}`.\n\n{text}")
+        ask = WAITS
     elif job == "change":
         shutil.copy(HERE / f"change/base.{lang}", box / f"q.{lang}")
         text = (HERE / "change/CHANGES.md").read_text()
@@ -106,8 +126,42 @@ def scored(job, lang, box, room):
         out = subprocess.run([sys.executable, str(HERE / "score.py"), *program], capture_output=True, text=True).stdout.splitlines()
         right, _, total = out[-1].split()[1:]
         return int(right), int(total), [l.strip() for l in out if l.startswith("  ")]
+    if job in waiting.JOBS:
+        if why := built(job):
+            return 0, len(waiting.JOBS[job]), [why[:300]]
+        rule = '(version 1)(allow default)(deny network*)(allow network* (local ip "localhost:*") (remote ip "localhost:*"))(deny file-write*)(allow file-write* (literal "/dev/null"))'
+        total, wrong = waiting.failures(job, ["sandbox-exec", "-p", rule, str(room / "p")])
+        return total - len(wrong), total, [f"{q}: {w}" for q, w in wrong.items()]
     wrong = {n: built(n) or failures(TASKS[n]["hidden"], room) for n in TASKS}
     return sum(not w for w in wrong.values()), len(wrong), [f"{n}: {w if isinstance(w, str) else w[0]}"[:300] for n, w in wrong.items() if w]
+
+
+def started_in(box):
+    """The processes that work in this folder, with the memory that each has in KB."""
+    out = subprocess.run(["lsof", "-w", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True).stdout
+    pids = [p for p, name in re.findall(r"(?m)^p(\d+)\nfcwd\nn(.*)$", out) if Path(name).is_relative_to(box)]
+    rows = subprocess.run(["ps", "-o", "pid=,rss=,comm=", "-p", ",".join(pids or ["0"])], capture_output=True, text=True).stdout.splitlines()
+    return [(int(pid), int(rss), comm) for pid, rss, comm in (r.split(None, 2) for r in rows)]
+
+
+def end(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def watch(box, over):
+    while not over.wait(10):
+        for pid, rss, comm in started_in(box):
+            if rss > MOST_MEMORY and "opencode" not in comm:
+                end(pid)
+
+
+def room_to_run():
+    """Waits while the machine is short of memory."""
+    while int(re.search(r"free percentage: (\d+)", subprocess.run(["memory_pressure"], capture_output=True, text=True).stdout)[1]) < 20:
+        time.sleep(30)
 
 
 def session(model, root, job, arm, n):
@@ -118,11 +172,17 @@ def session(model, root, job, arm, n):
     for d in (box / ".tmp", room):
         d.mkdir(parents=True)
     ask = prepare(job, lang, box, arm == "plain")
+    if lang == "go":
+        subprocess.run(["cp", "-cR", str(warm(root)), str(box / ".tmp/go")], check=True)
     home = str(Path.home())
-    env = {**os.environ, "TMPDIR": str(box / ".tmp"), "GOCACHE": str(box / ".tmp/go"), "GOPATH": str(box / ".tmp/gopath"), "GO111MODULE": "off", "GOTELEMETRY": "off"}
-    command = ["sandbox-exec", "-D", f"BOX={box}", "-D", f"HOME={home}", "-D", "HIDDEN=/private/tmp", "-f", str(HERE / "box.sb"),
+    # Nothing else of the environment is the agent's business.
+    env = {k: os.environ[k] for k in ("HOME", "LANG", "TERM") if k in os.environ}
+    env |= {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" + (f":{home}/.cargo/bin" if lang == "rs" else ""), "TMPDIR": str(box / ".tmp"), "TMPPREFIX": str(box / ".tmp/zsh"), "GOCACHE": str(box / ".tmp/go"), "GOPATH": str(box / ".tmp/gopath"), "GO111MODULE": "off", "GOTELEMETRY": "off", "GOFLAGS": "-p=2"}
+    room_to_run()
+    command = ["nice", "sandbox-exec", "-D", f"BOX={box}", "-D", f"HOME={home}", "-D", "HIDDEN=/private/tmp", "-f", str(HERE / "box.sb"),
                "opencode", "run", "--standalone", "--auto", "--archived", "--format", "json", "-m", model, ask]
-    start, ended = time.time(), "finished"
+    start, ended, over = time.time(), "finished", threading.Event()
+    threading.Thread(target=watch, args=(box, over), daemon=True).start()
     with (place / "events.jsonl").open("w") as out, (place / "errors.txt").open("w") as err:
         try:
             code = subprocess.run(command, cwd=box, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=minutes * 60).returncode
@@ -130,6 +190,9 @@ def session(model, root, job, arm, n):
         except subprocess.TimeoutExpired:
             ended = f"stopped after {minutes} minutes"
     seconds = round(time.time() - start)
+    over.set()
+    for pid, _, _ in started_in(box):
+        end(pid)
     calls, tokens, errors, asked, said = [], collections.Counter(), collections.Counter(), collections.Counter(), ""
     for line in (place / "events.jsonl").read_text().splitlines():
         part = json.loads(line).get("part", {}) if line.startswith("{") else {}
@@ -158,6 +221,8 @@ def main():
     jobs = sys.argv[4].split(",") if len(sys.argv) > 4 else ["jq", "five", "fix"]
     langs = sys.argv[5].split(",") if len(sys.argv) > 5 else list(NAMES)
     root.mkdir(parents=True, exist_ok=True)
+    if "go" in langs:
+        warm(root)
     if "plain" in langs:
         plain_compiler(root)
     with ThreadPoolExecutor(AT_ONCE) as pool:

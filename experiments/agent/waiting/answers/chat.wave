@@ -1,0 +1,164 @@
+import channel
+import net
+import term
+
+const most_waiting: i64 = 1000
+
+type event = enum {
+    came(i64, string, channel.sender[string]),
+    said(i64, string),
+    // Tells whether the member was still there, once it is no more.
+    left(i64),
+}
+
+type member = struct { id: i64, name: string, out: channel.sender[string] }
+
+fn tell(hub: channel.sender[event], e: move event) fails channel.closed needs { suspend } {
+    with slot = try await reserve(hub) { put(move slot, move e) }
+}
+
+fn place(members: slice[member], id: i64) -> option[i64] needs {} {
+    for i in 0..len(members) { if members[i].id == id { return some(i) } }
+    none
+}
+
+// To all but `but`. Whoever has no room for it leaves, which the others are told in turn.
+fn pass_on(members: mut vec[member], but: i64, line: str) needs { par, alloc } {
+    var gone: vec[string] = vec.new()
+    var i = 0
+    while i < len(members) {
+        if members[i].id == but or offer(members[i].out, copy line) {
+            i += 1
+            continue
+        }
+        let m = remove_at(mut members, i)
+        push(mut gone, "* {m.name} left")
+    }
+    for text in gone { pass_on(mut members, 0, text) }
+}
+
+fn leave(members: mut vec[member], id: i64) needs { par, alloc } {
+    match place(members, id) {
+        some(i) => {
+            let m = remove_at(mut members, i)
+            pass_on(mut members, 0, "* {m.name} left")
+        },
+        none => { },
+    }
+}
+
+fn names(members: slice[member]) -> string needs { alloc } {
+    var all_names: vec[string] = vec.new()
+    for m in members { push(mut all_names, copy m.name) }
+    sort(mut all_names)
+    join(all_names, " ")
+}
+
+fn run_hub(events: channel.receiver[event]) needs { suspend, par, alloc } {
+    var members: vec[member] = vec.new()
+    while true {
+        match await recv(events) {
+            some(came(id, name, out)) => {
+                var taken = false
+                for m in members { if m.name == name { taken = true } }
+                if taken {
+                    _ = offer(out, "name taken")
+                    continue
+                }
+                _ = offer(out, "welcome {name}")
+                pass_on(mut members, 0, "* {name} joined")
+                push(mut members, member(id: id, name: move name, out: move out))
+            },
+            some(said(id, line)) => {
+                match place(members, id) {
+                    some(i) => {
+                        if line == "/quit" {
+                            leave(mut members, id)
+                        } else if line == "/who" {
+                            if not offer(members[i].out, "members: {names(members)}") { leave(mut members, id) }
+                        } else {
+                            let text = "{members[i].name}: {line}"
+                            pass_on(mut members, id, text)
+                        }
+                    },
+                    none => { },
+                }
+            },
+            some(left(id)) => { leave(mut members, id) },
+            none => { return },
+        }
+    }
+}
+
+fn read_side(r: mut net.reading, id: i64, out: move channel.sender[string], hub: channel.sender[event]) fails net_err | channel.closed needs { suspend, alloc } {
+    var seat = some(move out)
+    var now: vec[u8] = vec.new()
+    while true {
+        let data = try await net.read(mut r, 4096)
+        if len(data) == 0 { return }
+        for b in data {
+            if b != '\n' {
+                push(mut now, b)
+                continue
+            }
+            let line = unwrap_or(string.from_bytes(now), "?")
+            clear(mut now)
+            match replace(mut seat, none) {
+                some(mine) => { try await tell(hub, came(id, move line, move mine)) },
+                none => { try await tell(hub, said(id, move line)) },
+            }
+        }
+    }
+}
+
+type over = enum { over } derives eq, show
+
+// Ends when the hub has let go of the member.
+fn write_side(w: mut net.writing, lines: channel.receiver[string]) fails net_err | over needs { suspend, alloc } {
+    while true {
+        match await recv(lines) {
+            some(line) => { try await net.write(mut w, bytes("{line}\n")) },
+            none => { fail over },
+        }
+    }
+}
+
+fn converse(r: mut net.reading, w: mut net.writing, id: i64, hub: channel.sender[event]) fails net_err | channel.closed | over needs { suspend, alloc } {
+    let channel(out, lines) = channel.new[string](most_waiting)
+    try await nursery n {
+        spawn(n, fn[mut w] { try await write_side(mut w, lines) })
+        try await read_side(mut r, id, move out, hub)
+        try await tell(hub, left(id))
+    }
+}
+
+fn session(c: move net.conn, id: i64, hub: channel.sender[event]) needs { suspend, alloc } {
+    var conn = move c
+    defer await net.close(move conn)
+    await converse(mut conn.incoming, mut conn.outgoing, id, hub) catch _ { }
+    await tell(hub, left(id)) catch _ { }
+}
+
+fn serve(l: mut net.listener) fails net_err needs { suspend, par, io.net.listen, alloc } {
+    let channel(hub, events) = channel.new[event](16)
+    try await nursery n {
+        spawn(n, fn[events] { await run_hub(events) })
+        var last = 0
+        while true {
+            let c = try await net.accept(mut l)
+            last += 1
+            let id = last
+            spawn(n, fn[move c, move id, hub] { await session(move c, id, hub) })
+        }
+    }
+}
+
+pub fn main() needs { suspend, par, io.net.listen, io.term, alloc } {
+    var l = await net.listen("127.0.0.1:0") catch e {
+        term.print("{e}")
+        return
+    }
+    defer await net.close(move l)
+    term.print("port {net.port(l)}")
+    await serve(mut l) catch e { term.print("{e}") }
+}

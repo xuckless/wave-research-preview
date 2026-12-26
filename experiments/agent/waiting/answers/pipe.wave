@@ -1,0 +1,104 @@
+import channel
+import clock
+import fs
+import term
+
+type task = struct { number: i64, line: string }
+
+// Nothing for a line that is wrong.
+type outcome = struct { number: i64, text: option[string] }
+
+type wrong = enum { bad(i64) } derives eq, show
+
+fn read_lines(path: str) -> vec[string] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    collect(lines(try await fs.read_all(mut f)))
+}
+
+fn feed(all_lines: slice[string], out: move channel.sender[task]) fails channel.closed needs { suspend, alloc } {
+    for i in 0..len(all_lines) {
+        with slot = try await reserve(out) { put(move slot, task(number: i + 1, line: copy all_lines[i])) }
+    }
+}
+
+fn worked(line: str) -> option[string] needs { suspend, io.clock, alloc } {
+    let space = match find(line, " ") {
+        some(i) => i,
+        none => { return none },
+    }
+    match parse_i64(line[0..space]) {
+        some(n) => {
+            await clock.sleep(ms(n))
+            some(ascii_upper(line[space + 1..len(line)]))
+        },
+        none => none,
+    }
+}
+
+fn work(todo: channel.receiver[task], out: move channel.sender[outcome]) fails channel.closed needs { suspend, io.clock, alloc } {
+    while true {
+        match await recv(todo) {
+            some(t) => {
+                let text = await worked(t.line)
+                with slot = try await reserve(out) { put(move slot, outcome(number: t.number, text: move text)) }
+            },
+            none => { return },
+        }
+    }
+}
+
+fn show_in_order(from: channel.receiver[outcome]) fails wrong needs { suspend, io.term, alloc } {
+    var early = map.new[i64, option[string]]()
+    var next = 1
+    var size = 0
+    while true {
+        let r = match await recv(from) {
+            some(r) => r,
+            none => { break },
+        }
+        let outcome(number, text) = move r
+        insert(mut early, number, move text)
+        while true {
+            match remove(mut early, next) {
+                some(some(ready)) => {
+                    term.print("{next} {ready}")
+                    size += len(ready)
+                },
+                some(none) => { fail bad(next) },
+                none => { break },
+            }
+            next += 1
+        }
+    }
+    term.print("{next - 1} lines, {size} bytes")
+}
+
+fn run(all_lines: slice[string], workers: i64) fails channel.closed | wrong needs { suspend, io.clock, io.term, alloc } {
+    let channel(jobs, todo) = channel.new[task](workers)
+    let channel(tx, rx) = channel.new[outcome](workers)
+    try await nursery n {
+        spawn(n, fn[move jobs] { try await feed(all_lines, move jobs) })
+        for _ in 0..workers {
+            let out = copy tx
+            spawn(n, fn[move out] { try await work(todo, move out) })
+        }
+        _ = move tx
+        try await show_in_order(rx)
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io, alloc } {
+    let all_lines = await read_lines(args[2]) catch e {
+        term.print_error("{e}")
+        return 2
+    }
+    await run(all_lines, unwrap_or(parse_i64(args[1]), 1)) catch e {
+        match e {
+            bad(n) => { term.print_error("line {n} is bad") },
+            closed => { },
+        }
+        return 1
+    }
+    0
+}
