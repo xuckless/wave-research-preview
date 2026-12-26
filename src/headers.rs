@@ -473,7 +473,9 @@ impl Second<'_> {
     /// stands for the first type it is used for, and for no other.
     fn opaque(&mut self, pointer: &str, of: &str, by: &str, diag: &Diag) {
         let target = self.name(&format!("*({pointer})0"), diag);
-        if let Some(theirs) = self.known.get(of).cloned().flatten() {
+        // The one target that is no type of the headers.
+        let theirs = if of == "c_char" { Some("char".to_string()) } else { self.known.get(of).cloned().flatten() };
+        if let Some(theirs) = theirs {
             return self.ask(format!("SAID(VOID({pointer}) || SAME({target}, {theirs}));"), diag.clone());
         }
         let Some((before, first)) = self.uses.get(of).cloned() else {

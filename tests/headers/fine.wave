@@ -53,7 +53,7 @@ extern "c" fn look(h: cptr[handle_of_c]) needs { ffi }
 extern "c" fn other() -> cptr[thing] needs { ffi }
 extern "c" fn other_done(o: cptr[thing]) needs { ffi }
 extern "c" fn bytes_of(h: cptr[handle_of_c]) -> option[cptr[words]] needs { ffi }
-extern "c" fn letters_of(h: cptr[handle_of_c]) -> option[cptr[words]] needs { ffi }
+extern "c" fn letters_of(h: cptr[handle_of_c]) -> option[cptr[c_char]] needs { ffi }
 extern "c" fn give_back(p: option[cptr[words]]) needs { ffi }
 
 type key = extern struct { code: i32, at: f32 }

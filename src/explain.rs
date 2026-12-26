@@ -264,7 +264,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0715", "reject/isolate_closure", "explain/E0715",
         "The work of an isolate is the name of a function or a `fnptr`, which has nothing with it. It needs at most `alloc`, `io.term` and `io.clock`. What it does besides, a trap could not undo.";
     "E0801", "reject/c_struct", "explain/E0801",
-        "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. One that may be null is an `option`, also of `cstr`, a `slice` or an `extern struct`. With `type db = linear extern struct {}` a pointer has to be ended once, by a function that takes it by `move`. A function is a `fnptr`, which takes what C can give and gives back a number.";
+        "Between Wave and C pass numbers, an `extern struct` as a pointer to it, a `slice` as a pointer only, a `string` as `cstr`, and `cptr[db]` for a pointer whose target is C's own, where `type db = extern struct {}`. `cptr[c_char]` points to text of C. One that may be null is an `option`, also of `cstr`, a `slice` or an `extern struct`. With `type db = linear extern struct {}` a pointer has to be ended once, by a function that takes it by `move`. A function is a `fnptr`, which takes what C can give and gives back a number.";
     "E0802", "reject/c_no_length", "explain/E0802",
         "C gets a `slice` as a pointer without a length, so a `requires` says how long the slice must be: `len(p)` alone is at least something C is told, or a number above zero. It says so in every case, so not under `or`, `not` or `if`.";
     "E0803", "reject/c_without_ffi", "explain/E0803",

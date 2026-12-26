@@ -1046,6 +1046,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `slice[t]` of scalars or extern structs | Pointer only, and never null, even when empty. The length is its own argument |
 | `string` as `cstr`, a type that only a parameter of an `extern "c"` has | The same bytes. A `string` keeps a zero after its text; one with a zero inside is refused. A `str` must be copied first |
 | `cptr[db]`, where `type db = extern struct {}` | A pointer to an opaque C type. Two different ones do not mix |
+| `cptr[c_char]` | A pointer to a `char`, as C gives text back. Nothing here reads through it but `string.from_c` |
 | `option[cptr[db]]`, also as a field of an `extern struct` | A pointer that may be null |
 | `cptr[stmt]`, where `type stmt = linear extern struct {}` | A pointer to something that has to be ended once, by a function that takes it by `move` |
 | `mut option[cptr[db]]` | `db **`, a place where C puts a pointer |
