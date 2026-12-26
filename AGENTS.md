@@ -38,6 +38,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/core.py`, `tools/core_tasks.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean`, or with `--tasks` in `proofs/Tasks.lean`, and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
 | `tools/shapes.py` | Puts every construct inside every other one, runs what is accepted, and compares |
 | `tools/split.py` | Cuts programs of the library, the tests and the examples, and random ones, into several files, which must do the same |
+| `tools/nests.py` | Random types that hold themselves, whose values are made and dropped. For a minute when `src/runtime.h` or what `src/emit/types.rs` writes for a drop changes. `mistakes` plants errors |
 | `tools/exports.py` | Random exports, and C that calls them |
 | `tools/mangle.py` | Damages our programs and gives them to every command. None may crash. Every second one is changed so that it may still run, and then does the same interpreted and compiled |
 | `tools/cover.py` | Which construct inside which other one the generators draw |
