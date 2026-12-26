@@ -2776,6 +2776,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | An example or a recursion that needs more memory than there is | `wave check` and `wave run` took all the memory of the machine, where the compiled program trapped | They stop, and say so |
 | A `par for` that work of an isolate reaches by a `fnptr` whose type says `par` but does not wait | Its threads went on after a trap in memory that was thrown away, and the program crashed | `E0715` |
 | `isolate.outside(f)`, where `f` fails with a type parameter that has no bound | The error could hold a `blob`, whose count a trap in the isolate would make wrong | `E0714` |
+| A client of `http.serve` that reads nothing, and wants to hear `100 Continue` when its connection has no room left | It kept its place for as long as it liked, so as many of these as there are places kept everybody else out | Those bytes have the time of a reply |
 
 ### What each version holds
 
