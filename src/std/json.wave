@@ -1,0 +1,1075 @@
+// JSON, read and written: `parse` and `written` for all of it at once, a `reader` and a `writer` for one piece at a time.
+//
+// A value of any shape is a `json`. `at(v, "ops[2].text")` finds a place in one, and `text_at`, `i64_at` and the like take out
+// what stands there or say what is wrong with it. A number keeps the digits it was written with until somebody asks for
+// an `i64` or an `f64`, so none is rounded in silence.
+//
+// The input may be a stranger's. What is no JSON is refused with its line, its column and the way there; so is a name that
+// comes twice in an object, half of a surrogate pair, what is no UTF-8, and nesting deeper than `deepest`.
+//
+// What comes in parts, from a file or a connection, is given to a `reader` part by part. A piece that lies across two parts
+// is read once its end is there: until then `next` says `more`.
+//
+//     var r = json.new_reader()
+//     while true {
+//         match try json.next(mut r) {
+//             more => json.give(mut r, try await fs.read(mut f, 65536)),
+//             over => break,
+//             name | text | number => use(json.said(r)),
+//             _ => {},
+//         }
+//     }
+
+// Members stand in the order in which they were written.
+pub type json = enum { null, truth(bool), number(numeral), text(string), list(vec[json]), object(vec[member]) }
+
+pub type member = struct { pub name: string, pub value: json }
+
+// A number as it was written. Only this module makes one, so it is always one that JSON knows.
+pub type numeral = struct { written: string } derives eq
+
+// Where a text is no JSON, what is not as it was asked for and the way there, or a value that nests too deep to be written.
+pub type json_err = enum { misread(spot, string), misshapen(string, string), too_deep(i64) } derives eq
+
+pub type spot = struct { pub line: i64, pub column: i64, pub way: string } derives eq, show
+
+// How deep lists and objects may nest, unless a reader or a writer is told otherwise.
+pub const DEEPEST: i64 = 1000
+
+// ---- Reading piece by piece
+
+// What `next` found. `said` tells the text of a `name`, a `text` or a `number`. After `more` it wants another part, and
+// after `over` there is nothing left.
+pub type piece = copy enum { more, over, begin_list, end_list, begin_object, end_object, name, text, number, truth(bool), null } derives eq, show
+
+// What becomes of a name that an object has already. A `reader` of pieces does not see it, since it keeps no names: this is
+// for values.
+pub type doubled = copy enum { refused, last_kept } derives eq, show
+
+type rest = copy enum { to_come, ended, no_text } derives eq
+type due = copy enum { first_value, a_value, first_name, a_name, a_colon, a_comma } derives eq
+
+// What is open around the place, and which part of it is being read. The name of a member lies in `src`, or in `name` once
+// that part of `src` is gone.
+type level = struct { is_object: bool, count: i64, start: i64, end: i64, name: option[string] }
+
+// A list or an object whose values are still being read. `again` is the member that is written over, or -1.
+type unfinished = struct { is_object: bool, items: vec[json], members: vec[member], name: string, again: i64, places: map[string, i64] }
+
+pub type reader = struct {
+    // Lists and objects inside each other.
+    pub deepest: i64,
+    // Whether more values may follow the first, with space between them or nothing.
+    pub several: bool,
+    pub doubled: doubled,
+    // What was given and is still needed. It is text always, and the start of a character at its end waits in `cut`.
+    src: string,
+    cut: vec[u8],
+    rest: rest,
+    at: i64,
+    // How far an unfinished piece was looked through, so that no byte is looked at for every part anew.
+    seen: i64,
+    due: due,
+    nest: vec[level],
+    // The text of the last piece: `src[start..end]`, or `word` if it had escapes.
+    start: i64,
+    end: i64,
+    escaped: bool,
+    word: string,
+    // Where `src` begins.
+    line: i64,
+    column: i64,
+    wants_more: bool,
+    open: vec[unfinished],
+}
+    invariant at >= 0 and at <= len(src) and line >= 1 and column >= 1
+
+// For what comes in parts.
+pub fn new_reader() -> reader needs { alloc } {
+    started("", to_come)
+}
+
+// For what is all there.
+pub fn reader_of(text: move string) -> reader needs { alloc } {
+    started(move text, ended)
+}
+
+fn started(src: move string, rest: rest) -> reader needs { alloc } {
+    reader(
+        deepest: DEEPEST, several: false, doubled: refused, src: move src, cut: [], rest: rest, at: 0, seen: 0, due: a_value, nest: [],
+        start: 0, end: 0, escaped: false, word: "", line: 1, column: 1, wants_more: false, open: [],
+    )
+}
+
+// The next part, cut anywhere. An empty one says that there are no more, which is what a `read` gives at the end.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r
+{
+    if r.rest != to_come { return }
+    if len(part) == 0 {
+        r.rest = if len(r.cut) == 0 { ended } else { no_text }
+        return
+    }
+    forget(mut r)
+    if len(r.cut) > 0 {
+        var whole = replace(mut r.cut, [])
+        append(mut whole, part)
+        take_in(mut r, whole)
+    } else {
+        take_in(mut r, part)
+    }
+}
+
+// Lets go of what was read.
+fn forget(r: mut reader) needs { alloc } {
+    if r.at == 0 { return }
+    let here = place_of(r, r.at)
+    for i in 0..len(r.nest) {
+        if r.nest[i].end > 0 { r.nest[i].name = some(copy r.src[r.nest[i].start..r.nest[i].end]) }
+        r.nest[i].start = 0
+        r.nest[i].end = 0
+    }
+    r.line = here.line
+    r.column = here.column
+    r.src = copy r.src[r.at..len(r.src)]
+    r.seen = max(r.seen - r.at, 0)
+    r.at = 0
+    r.start = 0
+    r.end = 0
+}
+
+fn take_in(r: mut reader, part: slice[u8]) needs { alloc } {
+    let end = len(part) - half_a_character(part)
+    match string.from_bytes(part[0..end]) {
+        some(s) => {
+            if len(r.src) == 0 { r.src = move s } else { append(mut r.src, s) }
+            append(mut r.cut, part[end..len(part)])
+        },
+        none => {
+            // What is before it may still be read. If so many bytes are text, fewer are too.
+            var good = 0
+            var bad = end
+            while good + 1 < bad {
+                let half = (good + bad) / 2
+                if is_some(string.from_bytes(part[0..half - half_a_character(part[0..half])])) { good = half } else { bad = half }
+            }
+            append(mut r.src, unwrap_or(string.from_bytes(part[0..good - half_a_character(part[0..good])]), ""))
+            r.rest = no_text
+        },
+    }
+}
+
+// How many bytes at the end begin a character that is not all there.
+fn half_a_character(v: slice[u8]) -> i64 needs {}
+    ensures result >= 0 and result <= len(v)
+    example half_a_character([97, 0xe2, 0x82]) == 2
+    example half_a_character([0xe2, 0x82, 0xac]) == 0
+{
+    for back in 1..min(len(v), 3) + 1 {
+        let c = v[len(v) - back]
+        if c >= 0xc0 { return if back < (if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }) { back } else { 0 } }
+        if c < 0x80 { return 0 }
+    }
+    0
+}
+
+pub fn next(r: mut reader) -> piece fails json_err needs { alloc }
+    changes r
+{
+    // Else a value is half read, and the rest comes from `next_value`.
+    assert len(r.open) == 0
+    try next_piece(mut r)
+}
+
+// The text of the last `name` or `text`, with what its escapes stand for, or of the last `number`, as it was written.
+// Only until the reader is asked for more or given more.
+pub fn said(r: reader) -> str from r needs {} {
+    if r.escaped { r.word } else { r.src[r.start..r.end] }
+}
+
+// Whether the reader waits for another part: `next` has just given `more`, or `next_value` has given `none` because of that.
+pub fn wants_more(r: reader) -> bool needs {} {
+    r.wants_more
+}
+
+fn next_piece(r: mut reader) -> piece fails json_err needs { alloc } {
+    match try find_next(mut r) {
+        found_more => more,
+        found_over => over,
+        found_end => {
+            r.at += 1
+            r.due = a_comma
+            if pop(mut r.nest).is_object { end_object } else { end_list }
+        },
+        found_name => {
+            if not try read_text(mut r) { return more }
+            let last = len(r.nest) - 1
+            r.nest[last].start = r.start
+            r.nest[last].end = r.end
+            r.due = a_colon
+            name
+        },
+        found_value => try read_value(mut r),
+    }
+}
+
+type found = copy enum { found_more, found_over, found_end, found_name, found_value } derives eq
+
+// Goes on to the first byte of what comes next, over space, commas and colons.
+fn find_next(r: mut reader) -> found fails json_err needs { alloc } {
+    r.wants_more = false
+    while true {
+        skip_space(mut r)
+        if r.at == len(r.src) { return try at_the_end(mut r) }
+        let c = r.src[r.at]
+        match r.due {
+            a_comma => {
+                if len(r.nest) == 0 {
+                    if not r.several { fail wrong(r, r.at, "nothing may follow the value") }
+                    r.due = a_value
+                    continue
+                }
+                let last = len(r.nest) - 1
+                let is_object = r.nest[last].is_object
+                if c == (if is_object { '}' } else { ']' }) { return found_end }
+                if c != ',' { fail wrong(r, r.at, expected(r)) }
+                r.nest[last].count += 1
+                r.due = if is_object { a_name } else { a_value }
+            },
+            a_colon => {
+                if c != ':' { fail wrong(r, r.at, expected(r)) }
+                r.due = a_value
+            },
+            first_name | a_name => {
+                if c == '"' { return found_name }
+                if c == '}' and r.due == first_name { return found_end }
+                fail wrong(r, r.at, expected(r))
+            },
+            first_value => return if c == ']' { found_end } else { found_value },
+            a_value => return found_value,
+        }
+        r.at += 1
+    }
+}
+
+fn skip_space(r: mut reader) needs {}
+    changes r.at
+{
+    while r.at < len(r.src) and is_space(r.src[r.at]) { r.at += 1 }
+}
+
+fn is_space(c: u8) -> bool needs {} { c == ' ' or c == '\n' or c == '\t' or c == '\r' }
+
+fn expected(r: reader) -> str from r needs {} {
+    match r.due {
+        first_value | a_value => "expected a value",
+        first_name | a_name => "expected a name in quotes",
+        a_colon => "expected `:`",
+        a_comma => if len(r.nest) == 0 or not r.nest[len(r.nest) - 1].is_object { "expected `,` or `]`" } else { "expected `,` or `}`" },
+    }
+}
+
+fn at_the_end(r: mut reader) -> found fails json_err needs { alloc } {
+    let is_over = len(r.nest) == 0 and (r.due == a_comma or r.several)
+    match r.rest {
+        to_come => {
+            r.wants_more = true
+            found_more
+        },
+        ended => if is_over { found_over } else { fail wrong(r, r.at, expected(r)) },
+        no_text => fail wrong(r, r.at, "this is no UTF-8"),
+    }
+}
+
+// Whether the end of what was given is only the end of a part. Then the piece that begins at `at` is read again from
+// there, but looked through only from `seen` on.
+fn waits(r: mut reader, seen: i64) -> bool fails json_err needs { alloc } {
+    if r.rest == no_text { fail wrong(r, len(r.src), "this is no UTF-8") }
+    if r.rest == ended { return false }
+    r.wants_more = true
+    r.seen = seen
+    true
+}
+
+fn read_value(r: mut reader) -> piece fails json_err needs { alloc } {
+    let c = r.src[r.at]
+    if c == '"' {
+        if not try read_text(mut r) { return more }
+        r.due = a_comma
+        return text
+    }
+    if c == '[' or c == '{' {
+        if len(r.nest) >= r.deepest { fail wrong(r, r.at, "this is nested more than {r.deepest} deep") }
+        push(mut r.nest, level(is_object: c == '{', count: 0, start: 0, end: 0, name: none))
+        r.at += 1
+        r.due = if c == '{' { first_name } else { first_value }
+        return if c == '{' { begin_object } else { begin_list }
+    }
+    if c == '-' or is_digit(c) {
+        if not try read_number(mut r) { return more }
+        r.due = a_comma
+        return number
+    }
+    if c == 't' { return try read_word(mut r, "true", truth(true)) }
+    if c == 'f' { return try read_word(mut r, "false", truth(false)) }
+    if c == 'n' { return try read_word(mut r, "null", null) }
+    // Some programs begin a file with a mark that says it is Unicode.
+    if r.at == 0 and r.line == 1 and r.column == 1 and starts_with(r.src, "\u{feff}") {
+        r.at = len("\u{feff}")
+        return try next_piece(mut r)
+    }
+    fail wrong(r, r.at, expected(r))
+}
+
+fn read_word(r: mut reader, word: str, means: piece) -> piece fails json_err needs { alloc } {
+    let end = min(r.at + len(word), len(r.src))
+    if bytes(r.src)[r.at..end] != bytes(word)[0..end - r.at] { fail wrong(r, r.at, expected(r)) }
+    if end - r.at < len(word) {
+        if try waits(mut r, r.at) { return more }
+        fail wrong(r, r.at, expected(r))
+    }
+    r.at = end
+    r.due = a_comma
+    means
+}
+
+fn is_digit(c: u8) -> bool needs {} { c >= '0' and c <= '9' }
+
+// Whether the number is all there.
+fn read_number(r: mut reader) -> bool fails json_err needs { alloc } {
+    if r.seen > r.at {
+        var i = r.seen
+        while i < len(r.src) and belongs_in_number(r.src[i]) { i += 1 }
+        if i == len(r.src) and try waits(mut r, i) { return false }
+    }
+    let end = number_end(r.src, r.at) catch e {
+        match e {
+            no_digit(i) => {
+                if i == len(r.src) and try waits(mut r, i) { return false }
+                fail wrong(r, i, "expected a digit")
+            },
+        }
+    }
+    if end == len(r.src) and try waits(mut r, end) { return false }
+    if end < len(r.src) and belongs_in_number(r.src[end]) { fail wrong(r, end, "this does not belong in a number") }
+    r.start = r.at
+    r.end = end
+    r.escaped = false
+    r.at = end
+    true
+}
+
+fn belongs_in_number(c: u8) -> bool needs {} { is_digit(c) or c == '.' or c == 'e' or c == 'E' or c == '-' or c == '+' }
+
+type number_err = enum { no_digit(i64) }
+
+// Where the number ends that begins at `start`.
+fn number_end(s: str, start: i64) -> i64 fails number_err needs {}
+    requires start >= 0 and start <= len(s)
+{
+    var i = start
+    if i < len(s) and s[i] == '-' { i += 1 }
+    // A zero stands alone.
+    if i < len(s) and s[i] == '0' { i += 1 } else { i = try digits_end(s, i) }
+    if i < len(s) and s[i] == '.' { i = try digits_end(s, i + 1) }
+    if i < len(s) and (s[i] == 'e' or s[i] == 'E') {
+        i += 1
+        if i < len(s) and (s[i] == '+' or s[i] == '-') { i += 1 }
+        i = try digits_end(s, i)
+    }
+    i
+}
+
+fn digits_end(s: str, start: i64) -> i64 fails number_err needs {}
+    requires start >= 0 and start <= len(s)
+{
+    var i = start
+    while i < len(s) and is_digit(s[i]) { i += 1 }
+    if i == start { fail no_digit(i) }
+    i
+}
+
+// Whether the text is all there, up to its second quote.
+fn read_text(r: mut reader) -> bool fails json_err needs { alloc } {
+    let start = r.at + 1
+    var i = start
+    if r.seen > r.at { i = r.seen } else { r.escaped = false }
+    while true {
+        if i >= len(r.src) {
+            if try waits(mut r, min(i, len(r.src))) { return false }
+            fail wrong(r, len(r.src), "this text has no end")
+        }
+        let c = r.src[i]
+        if c == '"' { break }
+        if c < ' ' { fail wrong(r, i, "a text may not hold a line break or another control character") }
+        if c == '\\' {
+            // What follows it may be missing yet.
+            if i + 1 == len(r.src) and try waits(mut r, i) { return false }
+            r.escaped = true
+            i += 1
+        }
+        i += 1
+    }
+    r.start = start
+    r.end = i
+    if r.escaped { r.word = try unescaped(r, start, i) }
+    r.at = i + 1
+    true
+}
+
+fn unescaped(r: reader, start: i64, end: i64) -> string fails json_err needs { alloc } {
+    var out = ""
+    var done = start
+    var i = start
+    while i < end {
+        if r.src[i] != '\\' {
+            i += 1
+            continue
+        }
+        append(mut out, r.src[done..i])
+        let begin = i
+        // A quote ended the text, so something stands behind each backslash.
+        let c = r.src[i + 1]
+        i += 2
+        match c {
+            '"' => append(mut out, "\""),
+            '\\' => append(mut out, "\\"),
+            '/' => append(mut out, "/"),
+            'b' => append(mut out, "\u{8}"),
+            'f' => append(mut out, "\u{c}"),
+            'n' => append(mut out, "\n"),
+            'r' => append(mut out, "\r"),
+            't' => append(mut out, "\t"),
+            'u' => {
+                var code = try read_hex(r, i, end)
+                i += 4
+                if code >= 0xd800 and code < 0xdc00 and i + 2 <= end and r.src[i] == '\\' and r.src[i + 1] == 'u' {
+                    let low = try read_hex(r, i + 2, end)
+                    if low >= 0xdc00 and low < 0xe000 {
+                        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
+                        i += 6
+                    }
+                }
+                match string.from_code(code) {
+                    some(s) => append(mut out, s),
+                    none => fail wrong(r, begin, "this is half of a pair and stands for no character"),
+                }
+            },
+            _ => fail wrong(r, begin, "there is no such escape"),
+        }
+        done = i
+    }
+    append(mut out, r.src[done..end])
+    out
+}
+
+fn read_hex(r: reader, at: i64, end: i64) -> u32 fails json_err needs { alloc } {
+    var n: u32 = 0
+    for i in at..at + 4 {
+        let c = if i < end { r.src[i] } else { ' ' }
+        let digit = if is_digit(c) {
+            c - '0'
+        } else if c >= 'a' and c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' and c <= 'F' {
+            c - 'A' + 10
+        } else {
+            fail wrong(r, at, "expected four hexadecimal digits")
+        }
+        n = n << 4 | u32(digit)
+    }
+    n
+}
+
+// ---- What is wrong, and where
+
+fn wrong(r: reader, at: i64, why: str) -> json_err needs { alloc } {
+    let here = place_of(r, at)
+    let end = if at == len(r.src) and r.rest == ended { ", and the text ends here" } else { "" }
+    misread(spot(line: here.line, column: here.column, way: way_there(r)), "{why}{end}")
+}
+
+type place = copy struct { line: i64, column: i64 }
+
+// Counts characters, not bytes.
+fn place_of(r: reader, at: i64) -> place needs {} {
+    let before = bytes(r.src)[0..at]
+    let lines = count(before, '\n')
+    var column = if lines == 0 { r.column } else { 1 }
+    var i = len(before)
+    while i > 0 and before[i - 1] != '\n' {
+        i -= 1
+        if before[i] & 0xc0 != 0x80 { column += 1 }
+    }
+    place(line: r.line + lines, column: column)
+}
+
+fn way_there(r: reader) -> string needs { alloc } {
+    var way = ""
+    for l in r.nest {
+        if not l.is_object {
+            append(mut way, "[{l.count}]")
+        } else if l.end > 0 {
+            add_name(mut way, r.src[l.start..l.end])
+        } else {
+            match l.name {
+                some(called) => add_name(mut way, called),
+                none => { },
+            }
+        }
+    }
+    way
+}
+
+// A name that would be misunderstood goes into brackets and quotes.
+fn add_name(way: mut string, name: str) needs { alloc } {
+    var is_plain = len(name) > 0
+    for c in bytes(name) { if c <= ' ' or c == '.' or c == '[' or c == ']' or c == '"' or c == '\\' { is_plain = false } }
+    if not is_plain {
+        append(mut way, "[\"{name}\"]")
+    } else {
+        if len(way) > 0 { append(mut way, ".") }
+        append(mut way, name)
+    }
+}
+
+impl show for json_err {
+    fn show(x: json_err, out: mut string) needs { alloc } {
+        match x {
+            misread(s, why) => append(mut out, if len(s.way) > 0 { "line {s.line}, column {s.column}, at {s.way}: {why}" } else { "line {s.line}, column {s.column}: {why}" }),
+            misshapen(way, why) => append(mut out, if len(way) > 0 { "{way}: {why}" } else { copy why }),
+            too_deep(limit) => append(mut out, "this is nested more than {limit} deep"),
+        }
+    }
+}
+
+// ---- Values
+
+// All of `text`, which is one value.
+pub fn parse(text: str) -> json fails json_err needs { alloc } {
+    var r = reader_of(copy text)
+    try read(mut r)
+}
+
+// The one value that a reader has, with nothing behind it. For a reader that was given everything.
+pub fn read(r: mut reader) -> json fails json_err needs { alloc }
+    changes r
+{
+    match try next_value(mut r) {
+        some(v) => match try find_next(mut r) {
+            found_over => v,
+            _ => fail wrong(r, r.at, expected(r)),
+        },
+        none => fail wrong(r, r.at, expected(r)),
+    }
+}
+
+// The next value as a whole. `none` if what comes next is not one: the end of a list or an object, a name, the end of
+// everything, or the end of a part, which `wants_more` tells. After another part it goes on where it was.
+pub fn next_value(r: mut reader) -> option[json] fails json_err needs { alloc }
+    changes r
+{
+    while true {
+        if len(r.open) == 0 and try find_next(mut r) != found_value { return none }
+        let v = match try next_piece(mut r) {
+            more => return none,
+            begin_list | begin_object => {
+                push(mut r.open, unfinished(is_object: r.nest[len(r.nest) - 1].is_object, items: [], members: [], name: "", again: -1, places: map.new[string, i64]()))
+                continue
+            },
+            name => {
+                try begin_member(mut r)
+                continue
+            },
+            end_list => closed(pop(mut r.open)),
+            end_object => closed(pop(mut r.open)),
+            text => text(take_said(mut r)),
+            number => number(numeral(written: take_said(mut r))),
+            truth(b) => truth(b),
+            null => null,
+            over => return none,
+        }
+        if len(r.open) == 0 { return some(move v) }
+        let last = len(r.open) - 1
+        with mut o = r.open[last] {
+            if not o.is_object {
+                push(mut o.items, move v)
+            } else if o.again >= 0 {
+                o.members[o.again].value = move v
+            } else {
+                push(mut o.members, member(name: replace(mut o.name, ""), value: move v))
+            }
+        }
+    }
+}
+
+fn closed(o: move unfinished) -> json needs {} {
+    let unfinished(is_object, items, members, _, _, _) = move o
+    if is_object { object(move members) } else { list(move items) }
+}
+
+fn take_said(r: mut reader) -> string needs { alloc } {
+    if r.escaped { replace(mut r.word, "") } else { copy r.src[r.start..r.end] }
+}
+
+// Up to so many members are looked through one by one.
+const FEW: i64 = 16
+
+fn begin_member(r: mut reader) fails json_err needs { alloc } {
+    let quote = r.start - 1
+    let name = take_said(mut r)
+    let last = len(r.open) - 1
+    let again = place_among(mut r.open[last], name)
+    if again >= 0 and r.doubled == refused { fail wrong(r, quote, "this name comes twice") }
+    r.open[last].again = again
+    r.open[last].name = move name
+}
+
+// Which member is called so, or -1.
+fn place_among(o: mut unfinished, name: str) -> i64 needs { alloc } {
+    if len(o.members) <= FEW {
+        for i in 0..len(o.members) { if o.members[i].name == name { return i } }
+        return -1
+    }
+    for i in len(o.places)..len(o.members) { insert(mut o.places, copy o.members[i].name, i) }
+    with i = lookup(o.places, name) { i } else { -1 }
+}
+
+// ---- What stands where
+
+// The value of the member with this name, for a name that is no part of a way but data.
+pub fn member_called(v: json, name: str) -> json? from v needs {} {
+    match v {
+        object(members) => { for m in members { if m.name == name { return some(m.value) } } },
+        _ => { },
+    }
+    none
+}
+
+// The value at `way`, written as errors write it: `ops[2].text`, or `["a.b"][0]` for a name that is no plain word. Counted
+// from 0, and an empty way is `v` itself.
+pub fn at(v: json, way: str) -> json? from v needs { alloc } {
+    if len(way) == 0 { return some(v) }
+    match first_step(way) {
+        in_member(called, end) => { with x = member_called(v, called) { return at(x, way[end..len(way)]) } else { } },
+        item_number(i, end) => match v {
+            list(items) => { if i < len(items) { return at(items[i], way[end..len(way)]) } },
+            _ => { },
+        },
+        no_step => { },
+    }
+    none
+}
+
+type step = enum { in_member(string, i64), item_number(i64, i64), no_step }
+
+// The first step of a way, and where the next one begins.
+fn first_step(way: str) -> step needs { alloc }
+    requires len(way) > 0
+{
+    if way[0] != '[' {
+        let start = if way[0] == '.' { 1 } else { 0 }
+        var end = start
+        while end < len(way) and way[end] != '.' and way[end] != '[' { end += 1 }
+        return if end == start { no_step } else { in_member(copy way[start..end], end) }
+    }
+    if len(way) > 1 and way[1] == '"' {
+        var r = reader_of(copy way[1..len(way)])
+        let found = next(mut r) catch _ { return no_step }
+        return if found == text and r.at < len(r.src) and r.src[r.at] == ']' { in_member(copy said(r), r.at + 2) } else { no_step }
+    }
+    let end = unwrap_or(find(way, "]"), 1)
+    match parse_i64(way[1..end]) {
+        some(i) => if i >= 0 { item_number(i, end + 1) } else { no_step },
+        none => no_step,
+    }
+}
+
+pub fn text_at(v: json, way: str) -> str from v fails json_err needs { alloc } {
+    match try found_at(v, way, "a text") {
+        text(s) => s,
+        x => fail not_so(way, "a text", x),
+    }
+}
+
+// Fails for a number that is written with a fraction or an exponent, or that is no `i64`, and rounds none.
+pub fn i64_at(v: json, way: str) -> i64 fails json_err needs { alloc } {
+    match try found_at(v, way, "a number") {
+        number(n) => match parse_i64(n.written) {
+            some(i) => i,
+            none => fail misshapen(copy way, "{n.written} is no `i64`"),
+        },
+        x => fail not_so(way, "a number", x),
+    }
+}
+
+// The nearest one. Fails for a number that is larger than any `f64`.
+pub fn f64_at(v: json, way: str) -> f64 fails json_err needs { alloc } {
+    match try found_at(v, way, "a number") {
+        number(n) => match parse_f64(n.written) {
+            some(f) => f,
+            none => fail misshapen(copy way, "{n.written} is too large for an `f64`"),
+        },
+        x => fail not_so(way, "a number", x),
+    }
+}
+
+pub fn truth_at(v: json, way: str) -> bool fails json_err needs { alloc } {
+    match try found_at(v, way, "true or false") {
+        truth(b) => b,
+        x => fail not_so(way, "true or false", x),
+    }
+}
+
+pub fn list_at(v: json, way: str) -> slice[json] from v fails json_err needs { alloc } {
+    match try found_at(v, way, "a list") {
+        list(items) => items,
+        x => fail not_so(way, "a list", x),
+    }
+}
+
+fn found_at(v: json, way: str, wanted: str) -> json from v fails json_err needs { alloc } {
+    with x = at(v, way) { return x } else { fail misshapen(copy way, "expected {wanted}, and there is nothing") }
+}
+
+fn not_so(way: str, wanted: str, found: json) -> json_err needs { alloc } { misshapen(copy way, "expected {wanted}, and this is {kind(found)}") }
+
+pub fn kind(v: json) -> string needs {} {
+    match v {
+        null => "null",
+        truth(_) => "true or false",
+        number(_) => "a number",
+        text(_) => "a text",
+        list(_) => "a list",
+        object(_) => "an object",
+    }
+}
+
+pub fn from_i64(n: i64) -> json needs { alloc } {
+    number(numeral(written: "{n}"))
+}
+
+// JSON has no numbers for infinity and for what is no number.
+pub fn from_f64(x: f64) -> json needs { alloc }
+    requires x - x == 0.0
+{
+    number(numeral(written: "{x}"))
+}
+
+// A number as it was written, or `none` if JSON does not write numbers so.
+pub fn numeral_of(written: str) -> option[numeral] needs { alloc }
+    example is_some(numeral_of("-1.50e3"))
+    example not is_some(numeral_of("+1"))
+    example not is_some(numeral_of("01"))
+{
+    let end = number_end(written, 0) catch _ { return none }
+    if end == len(written) { some(numeral(written: copy written)) } else { none }
+}
+
+pub fn digits(n: numeral) -> str from n needs {} {
+    n.written
+}
+
+// ---- Writing
+
+// On one line without any space, or each item and member on a line of its own.
+pub type layout = copy enum { compact, indented } derives eq, show
+
+type place_in = copy enum { at_first, after_one, after_name } derives eq
+
+pub type writer = struct {
+    // Lists and objects inside each other.
+    pub deepest: i64,
+    layout: layout,
+    out: string,
+    // For each that is open, whether it is an object.
+    nest: vec[bool],
+    now: place_in,
+}
+
+// `write_name` comes before each value of an object, and nowhere else. Several values that are in nothing get a line each.
+pub fn new_writer(layout: layout) -> writer needs { alloc } {
+    writer(deepest: DEEPEST, layout: layout, out: "", nest: [], now: at_first)
+}
+
+// What was written so far, and lets go of it. For what is too long to be kept.
+pub fn take(w: mut writer) -> string needs {}
+    changes w.out
+{
+    replace(mut w.out, "")
+}
+
+pub fn open_list(w: mut writer) fails json_err needs { alloc }
+    changes w
+{
+    try begin(mut w, false)
+}
+
+pub fn open_object(w: mut writer) fails json_err needs { alloc }
+    changes w
+{
+    try begin(mut w, true)
+}
+
+fn begin(w: mut writer, is_object: bool) fails json_err needs { alloc } {
+    if len(w.nest) >= w.deepest { fail too_deep(w.deepest) }
+    before_value(mut w)
+    append(mut w.out, if is_object { "\{" } else { "[" })
+    push(mut w.nest, is_object)
+    w.now = at_first
+}
+
+pub fn close_list(w: mut writer) needs { alloc }
+    requires is_in(w, false)
+    changes w
+{
+    finish(mut w)
+}
+
+pub fn close_object(w: mut writer) needs { alloc }
+    requires is_in(w, true)
+    changes w
+{
+    finish(mut w)
+}
+
+fn finish(w: mut writer) needs { alloc } {
+    let is_object = pop(mut w.nest)
+    if w.now == after_one { break_line(mut w) }
+    append(mut w.out, if is_object { "}" } else { "]" })
+    w.now = after_one
+}
+
+// Whether what is open innermost is an object, or a list, and no value is due after a name.
+fn is_in(w: writer, object: bool) -> bool needs {} { len(w.nest) > 0 and w.nest[len(w.nest) - 1] == object and w.now != after_name }
+
+fn is_value_due(w: writer) -> bool needs {} { w.now == after_name or not is_in(w, true) }
+
+pub fn write_name(w: mut writer, name: str) needs { alloc }
+    requires is_in(w, true)
+    changes w
+{
+    before_next(mut w)
+    quote(mut w.out, name)
+    append(mut w.out, if w.layout == indented { ": " } else { ":" })
+    w.now = after_name
+}
+
+fn before_value(w: mut writer) needs { alloc }
+    requires is_value_due(w)
+{
+    if w.now != after_name { before_next(mut w) }
+    w.now = after_one
+}
+
+fn before_next(w: mut writer) needs { alloc } {
+    if len(w.nest) == 0 {
+        if w.now == after_one { append(mut w.out, "\n") }
+        return
+    }
+    if w.now == after_one { append(mut w.out, ",") }
+    break_line(mut w)
+}
+
+fn break_line(w: mut writer) needs { alloc } {
+    if w.layout == compact { return }
+    append(mut w.out, "\n")
+    for _ in w.nest { append(mut w.out, "  ") }
+}
+
+pub fn write_text(w: mut writer, s: str) needs { alloc }
+    requires is_value_due(w)
+    changes w
+{
+    before_value(mut w)
+    quote(mut w.out, s)
+}
+
+fn write_plain(w: mut writer, s: str) needs { alloc }
+    requires is_value_due(w)
+{
+    before_value(mut w)
+    append(mut w.out, s)
+}
+
+pub fn write_i64(w: mut writer, n: i64) needs { alloc }
+    requires is_value_due(w)
+    changes w
+{
+    write_plain(mut w, "{n}")
+}
+
+// JSON has no numbers for infinity and for what is no number.
+pub fn write_f64(w: mut writer, x: f64) needs { alloc }
+    requires is_value_due(w) and x - x == 0.0
+    changes w
+{
+    write_plain(mut w, "{x}")
+}
+
+pub fn write_truth(w: mut writer, b: bool) needs { alloc }
+    requires is_value_due(w)
+    changes w
+{
+    write_plain(mut w, if b { "true" } else { "false" })
+}
+
+pub fn write_null(w: mut writer) needs { alloc }
+    requires is_value_due(w)
+    changes w
+{
+    write_plain(mut w, "null")
+}
+
+pub fn write_value(w: mut writer, v: json) fails json_err needs { alloc }
+    requires is_value_due(w)
+    changes w
+{
+    match v {
+        null => write_null(mut w),
+        truth(b) => write_truth(mut w, b),
+        number(n) => write_plain(mut w, n.written),
+        text(s) => write_text(mut w, s),
+        list(items) => {
+            try open_list(mut w)
+            for x in items { try write_value(mut w, x) }
+            close_list(mut w)
+        },
+        object(members) => {
+            try open_object(mut w)
+            for m in members {
+                write_name(mut w, m.name)
+                try write_value(mut w, m.value)
+            }
+            close_object(mut w)
+        },
+    }
+}
+
+fn quote(out: mut string, s: str) needs { alloc } {
+    append(mut out, "\"")
+    var done = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= ' ' and c != '"' and c != '\\' { continue }
+        append(mut out, s[done..i])
+        done = i + 1
+        match c {
+            '"' => append(mut out, "\\\""),
+            '\\' => append(mut out, "\\\\"),
+            '\n' => append(mut out, "\\n"),
+            '\r' => append(mut out, "\\r"),
+            '\t' => append(mut out, "\\t"),
+            8 => append(mut out, "\\b"),
+            12 => append(mut out, "\\f"),
+            _ => {
+                append(mut out, if c < 16 { "\\u000" } else { "\\u001" })
+                let digit = i64(c & 15)
+                append(mut out, "0123456789abcdef"[digit..digit + 1])
+            },
+        }
+    }
+    append(mut out, s[done..len(s)])
+    append(mut out, "\"")
+}
+
+// Fails only for what nests deeper than `DEEPEST`, which nothing does that a reader made as it is.
+pub fn written(v: json, layout: layout) -> string fails json_err needs { alloc } {
+    var w = new_writer(layout)
+    try write_value(mut w, v)
+    take(mut w)
+}
+
+impl show for json {
+    fn show(x: json, out: mut string) needs { alloc } { append(mut out, written(x, compact) catch e { "{e}" }) }
+}
+
+test "a place is found by its way, and what is not as wanted is told by it" {
+    let v = parse(r#"{"a": [1, {"b.c": "é", "n": 9223372036854775808}], "x": 1.5, "": true}"#) catch _ { return }
+    assert catch i64_at(v, "a[0]") == ok(1) and catch truth_at(v, r#"[""]"#) == ok(true) and "{catch f64_at(v, "x")}" == "ok(1.5)"
+    with s = catch text_at(v, r#"a[1]["b.c"]"#) { assert s == ok("é") }
+    let rows: vec[array[string, 2]] = [
+        ["a[1].n", "a[1].n: 9223372036854775808 is no `i64`"], ["x", "x: 1.5 is no `i64`"], ["a", "a: expected a number, and this is a list"],
+        ["a[2]", "a[2]: expected a number, and there is nothing"], ["", "expected a number, and this is an object"],
+        ["a[1", "a[1: expected a number, and there is nothing"],
+    ]
+    for r in rows { assert "{catch i64_at(v, r[0])}" == "err({r[1]})" }
+}
+
+test "names that come twice, in small objects and in large ones" {
+    for n in [1, 40] {
+        var src = ""
+        for i in 0..n { append(mut src, "\"n{i}\":{i},") }
+        var r = reader_of("\{{src}\"\\u006e0\":[7]}")
+        assert "{catch read(mut r)}" == "err(line 1, column {len(src) + 2}, at [\"\\u006e0\"]: this name comes twice)"
+        r = reader_of("\{{src}\"\\u006e0\":[7]}")
+        r.doubled = last_kept
+        let v = read(mut r) catch _ { return }
+        assert "{catch i64_at(v, "n0[0]")}" == "ok(7)"
+        assert len(written(v, compact) catch _ { "" }) == len(src) + 3
+    }
+}
+
+test "how deep, how many" {
+    var r = reader_of("[[1]] [[[1]]]")
+    r.deepest = 2
+    r.several = true
+    assert "{catch next_value(mut r)}" == "ok(some([[1]]))"
+    assert "{catch next_value(mut r)}" == "err(line 1, column 9, at [0][0]: this is nested more than 2 deep)"
+    assert "{catch parse("1 2")}" == "err(line 1, column 3: nothing may follow the value)"
+    var w = new_writer(compact)
+    w.deepest = 1
+    open_list(mut w) catch _ { return }
+    assert catch open_list(mut w) == err(too_deep(1))
+}
+
+test "a list that comes in parts, entry by entry" {
+    var r = new_reader()
+    // The list as a whole is a value too, so its beginning is passed first.
+    give(mut r, bytes("["))
+    assert catch next(mut r) == ok(begin_list)
+    let src = "\{\"a\\u00e9\": 1.5e3}, \"\u{1f600}\",\n -20]"
+    var shown = ""
+    var at = 0
+    while true {
+        let v = next_value(mut r) catch e {
+            assert "{e}" == ""
+            return
+        }
+        match v {
+            some(x) => append(mut shown, "{x};"),
+            none => {
+                if wants_more(r) {
+                    give(mut r, bytes(src)[at..min(at + 1, len(src))])
+                    at += 1
+                } else if (next(mut r) catch _ { over }) == over {
+                    break
+                }
+            },
+        }
+    }
+    assert shown == "\{\"a\u{e9}\":1.5e3};\"\u{1f600}\";-20;"
+}
+
+test "what is written piece by piece" {
+    var w = new_writer(indented)
+    open_object(mut w) catch _ { return }
+    write_name(mut w, "a\"\n\u{1}")
+    open_list(mut w) catch _ { return }
+    write_i64(mut w, -1)
+    write_f64(mut w, 0.5)
+    close_list(mut w)
+    write_name(mut w, "b")
+    open_list(mut w) catch _ { return }
+    close_list(mut w)
+    close_object(mut w)
+    write_null(mut w)
+    assert take(mut w) == r#"{
+  "a\"\n\u0001": [
+    -1,
+    0.5
+  ],
+  "b": []
+}
+null"#
+}

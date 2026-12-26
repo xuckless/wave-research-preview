@@ -1,0 +1,80 @@
+// Reads each file of the JSONTestSuite: all at once, and one byte after the other, which has to end the same. What was
+// read is written, and has to be read again as the same.
+import fs
+import json
+import term
+
+// The suite leaves these to each reader. All others that it leaves open are taken: a number keeps its digits, however
+// large it is, and 500 lists in each other are allowed.
+const REFUSED: array[string, 23] = [
+    "i_object_key_lone_2nd_surrogate", "i_string_1st_surrogate_but_2nd_missing", "i_string_1st_valid_surrogate_2nd_invalid",
+    "i_string_UTF-16LE_with_BOM", "i_string_UTF-8_invalid_sequence", "i_string_UTF8_surrogate_U+D800",
+    "i_string_incomplete_surrogate_and_escape_valid", "i_string_incomplete_surrogate_pair", "i_string_incomplete_surrogates_escape_valid",
+    "i_string_invalid_lonely_surrogate", "i_string_invalid_surrogate", "i_string_invalid_utf-8", "i_string_inverted_surrogates_U+1D11E",
+    "i_string_iso_latin_1", "i_string_lone_second_surrogate", "i_string_lone_utf8_continuation_byte", "i_string_not_in_unicode_range",
+    "i_string_overlong_sequence_2_bytes", "i_string_overlong_sequence_6_bytes", "i_string_overlong_sequence_6_bytes_null",
+    "i_string_truncated-utf-8", "i_string_utf16BE_no_BOM", "i_string_utf16LE_no_BOM",
+]
+
+// Of what JSON allows: a name that comes twice.
+const REFUSED_ANYWAY: array[string, 2] = ["y_object_duplicated_key", "y_object_duplicated_key_and_value"]
+
+fn in_parts(data: slice[u8]) -> json fails json_err needs { alloc } {
+    var r = json.new_reader()
+    for i in 0..len(data) + 1 {
+        match try json.next_value(mut r) {
+            some(v) => {
+                json.give(mut r, data[i..len(data)])
+                json.give(mut r, [])
+                _ = try json.next(mut r)
+                return v
+            },
+            none => json.give(mut r, data[i..min(i + 1, len(data))]),
+        }
+    }
+    try json.read(mut r)
+}
+
+fn at_once(data: slice[u8]) -> json fails json_err needs { alloc } {
+    var r = json.new_reader()
+    json.give(mut r, data)
+    json.give(mut r, [])
+    try json.read(mut r)
+}
+
+fn look(folder: str, name: str) -> string fails fs_err | json_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open("{folder}/{name}")
+    defer await fs.close(move f)
+    let data = try await fs.read(mut f, 1_000_000)
+    let whole = catch at_once(data)
+    let parts = catch in_parts(data)
+    assert "{whole}" == "{parts}"
+    match whole {
+        ok(v) => {
+            for how in [json.layout.compact, json.layout.indented] { assert "{try json.parse(try json.written(v, how))}" == "{v}" }
+        },
+        err(_) => { },
+    }
+    "{whole}"
+}
+
+fn go(folder: str) fails fs_err | json_err needs { suspend, io.fs.read, io.term, alloc } {
+    var taken = 0
+    for file in try await fs.list(folder) {
+        let name = copy file.name[0..len(file.name) - len(".json")]
+        // Those of `test_transform` only ask what a reader makes of them.
+        if not (starts_with(name, "y_") or starts_with(name, "n_") or starts_with(name, "i_")) {
+            term.print("{name}: {try await look(folder, file.name)}")
+            continue
+        }
+        let is_refused = starts_with(name, "n_") or count(REFUSED, name) > 0 or count(REFUSED_ANYWAY, name) > 0
+        let is_taken = starts_with(try await look(folder, file.name), "ok")
+        if is_taken == is_refused { term.print("{name}: {is_taken}") }
+        if is_taken { taken += 1 }
+    }
+    term.print("{taken} taken")
+}
+
+fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    for folder in args[1..len(args)] { await go(folder) catch e { term.print("{e}") } }
+}

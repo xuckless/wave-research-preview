@@ -1028,8 +1028,38 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/writing", &[], "é one\ntwo.\n", 0),
     ("examples/search", &["hello", "tests/hello.txt", "tests/people.json"], "", 1),
     ("examples/search", &["-i", "MATHS", "tests/people.json", "/does/not/exist"], "tests/people.json:2:  {\"name\": \"Ann\", \"born\": 1815.0, \"tags\": [\"maths\", \"caf\\u00e9\"]},\n", 2),
-    ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180 51015\n", 0),
+    ("tests/json/suite", &["tests/json/JSONTestSuite/test_parsing"], READ, 0),
+    ("tests/json/suite", &["tests/json/JSONTestSuite/test_transform"], TRANSFORMED, 0),
+    ("tests/run/memory", &[], "8191 8191 99999 1\n22602 526199 74034 22180 51015\n", 0),
 ];
+
+/// What the reader of the library makes of the JSONTestSuite. Only what goes against its names is printed of the first
+/// folder, which is nothing, and all of the second.
+const READ: &str = "105 taken\n";
+const TRANSFORMED: &str = r#"number_-9223372036854775808: ok([-9223372036854775808])
+number_-9223372036854775809: ok([-9223372036854775809])
+number_1.0: ok([1.0])
+number_1.000000000000000005: ok([1.000000000000000005])
+number_1000000000000000: ok([1000000000000000])
+number_10000000000000000999: ok([10000000000000000999])
+number_1e-999: ok([1E-999])
+number_1e6: ok([1E6])
+number_9223372036854775807: ok([9223372036854775807])
+number_9223372036854775808: ok([9223372036854775808])
+object_key_nfc_nfd: ok({"é":"NFC","é":"NFD"})
+object_key_nfd_nfc: ok({"é":"NFD","é":"NFC"})
+object_same_key_different_values: err(line 1, column 8, at a: this name comes twice)
+object_same_key_same_value: err(line 1, column 8, at a: this name comes twice)
+object_same_key_unclear_values: err(line 1, column 9, at a: this name comes twice)
+string_1_escaped_invalid_codepoint: err(line 1, column 3, at [0]: this is half of a pair and stands for no character)
+string_1_invalid_codepoint: err(line 1, column 3, at [0]: this is no UTF-8)
+string_2_escaped_invalid_codepoints: err(line 1, column 3, at [0]: this is half of a pair and stands for no character)
+string_2_invalid_codepoints: err(line 1, column 3, at [0]: this is no UTF-8)
+string_3_escaped_invalid_codepoints: err(line 1, column 3, at [0]: this is half of a pair and stands for no character)
+string_3_invalid_codepoints: err(line 1, column 3, at [0]: this is no UTF-8)
+string_with_escaped_NULL: ok(["A\u0000B"])
+0 taken
+"#;
 
 /// Programs that call C, which only a compiled one can.
 const BUILT: &[(&str, &[&str], &str, i32)] = &[

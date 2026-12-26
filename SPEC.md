@@ -1288,7 +1288,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `set`, `bitset`, `sorted_map`, `encodings` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `set`, `bitset`, `sorted_map`, `encodings`, `json` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1417,7 +1417,7 @@ Nothing was changed. [what to do next]
 - The report is the difference between what the two versions promise, see The spec lock, cut down to what this program uses, and the errors of a `check` with the new version. All examples and tests of the program run with it before `wave.lock` changes. What the package brings along is compared in the same way.
 - **`--accept` writes it,** with `--allow` and the name of each new effect. It does not while the program has errors with the new version. To repair those, write the version into `wave.toml` and run `wave update --accept`.
 - **What it only points at** is a change of behaviour that no signature, contract or example mentions. It says that the code changed, of which definitions that the program uses, and this includes everything that they call. It cannot say whether that matters: a change that only tidies up looks the same. For that there are the program's own tests.
-- **Tried on the JSON tool.** It was split into a package `json` and the program, and ten changes that break or endanger the program were made to the package, see `tests/packages/updated.rs`. Three stop the checker: a new variant, another name, and a new effect. Three let a test of the program fail: a function that takes less, a limit above what the stack allows, and wrong columns in messages; for two of these the report also names the promise that changed. Of the other four it says only that the code of the function changed: 0 is no longer true, another order of an object's members, a sort that takes the square of the time, and a trap for a result that is no number. So six of ten are named with what is wrong, four only with where, and none is left out. The changes were chosen by the author of the report, so this counts what kinds it sees and not how often they happen.
+- **Tried on the JSON tool.** It was split into a package and the program, and ten changes that break or endanger the program were made to the package, see `tests/packages/updated.rs`. Three stop the checker: a new variant, another name, and a new effect. Three let a test of the program fail: a function that takes less, a limit above what the stack allows, and wrong columns in messages; for two of these the report also names the promise that changed. Of the other four it says only that the code of the function changed: 0 is no longer true, another order of an object's members, a sort that takes the square of the time, and a trap for a result that is no number. So six of ten are named with what is wrong, four only with where, and none is left out. The changes were chosen by the author of the report, so this counts what kinds it sees and not how often they happen.
 - **A new effect is the alarm.** A package for pictures that suddenly asks for the network stops here, and stops an unattended update as well.
 - Nothing is updated by itself, so a repaired hole does not arrive by itself either. A package withdraws a bad version with `withdrawn = ["1.4.2"]` in a later `wave.toml`. `wave outdated` reads that from the newest version of each dependency. That `wave check` repeats what it last learned as a warning is not built yet.
 
@@ -1823,7 +1823,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `bytes`, `bits`, `whole`, `set`, `bitset`, `sorted_map`, `sample`, `checksums` and `encodings` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `bytes`, `bits`, `whole`, `set`, `bitset`, `sorted_map`, `sample`, `checksums`, `encodings` and `json` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1862,6 +1862,33 @@ pub fn main() needs { alloc, io.term } {
 | `sample` | Picks by chance, with a `rand.repeatable`: `one` of a list, and `places` for some of many, each choice as likely as the others. The numbers can be worked out, so what nobody may guess takes `rand.secret_range` | `places` grows with how many are picked, not with how many there are |
 | `checksums` | Of a `slice[u8]`: `crc_32` and `adler_32`, which zip, gzip, png and zlib ask for, each also `_on` what came before; `sha_256`, or `begin_sha_256`, `add` and `digest` for what comes in pieces; `hmac_sha_256`, which with a key that only two have shows who sent something, to be compared with `same_bytes` | Grows with the length, about as fast as the same in C. The instructions that chips have for it are not used yet |
 | `encodings` | Bytes as text and back: `to_hex`, `from_hex`, and `to_base64`, `from_base64` with the usual alphabet or the one for URLs, filled up with `=` or `bare`. A text that is wrong is refused with the place, and no two texts give the same bytes in base64 | Grows with the length |
+| `json` | `parse` and `written` for a value of any shape, `at`, `text_at`, `i64_at` and others for what stands at a place such as `ops[2].text`, `member_called` for a name that is data; a `reader` and a `writer` for one piece at a time, see JSON below | Grows with the length. A reader keeps the piece it is at, and one level for each list and object around it |
+
+**JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
+
+```lang
+import json
+import term
+
+fn main() needs { alloc, io.term } {
+    let v = json.parse(r#"{"ops": [{"text": "new", "at": 7}]}"#) catch e {
+        term.print("{e}")     // such as: line 1, column 19, at ops[0].text: expected a value
+        return
+    }
+    let place = json.i64_at(v, "ops[0].at") catch e {
+        term.print("{e}")     // such as: ops[0].at: expected a number, and there is nothing
+        return
+    }
+    term.print("{place}")
+}
+```
+
+- **Numbers** keep the digits they were written with. `i64_at` fails for one that is no `i64`, or that is written with a fraction or an exponent. `f64_at` gives the nearest one, and fails above the largest. None is rounded unless an `f64` was asked for.
+- **Refused** is what is no JSON, and what readers understand differently: a name that comes twice in an object, half of a surrogate pair, what is no UTF-8, and anything but space behind the value. A mark for Unicode at the very start is passed over. With `r.doubled = last_kept` a reader takes the last value of a name, at the place of the first, and with `r.several = true` it takes one value after the other.
+- **Depth.** More than 1,000 lists and objects in each other are refused, by a reader and by a writer, unless its `deepest` says another number. Neither reading nor freeing them takes a deeper stack.
+- **In parts.** `json.new_reader()` knows no files and no connections. `next` gives `more` when it needs another part, and `give(mut r, part)` hands it over, cut anywhere, also inside a character. An empty part says that there are no more, as an empty `read` does. A piece that lies across two parts is given once its end is there, and never in halves, so a program that takes them from a stranger counts what it gives. `next_value` gives a whole value, and so the entries of a long list one by one.
+- `next` does not see a name that comes twice, since it keeps none. Values do.
+- What it answers to each file of the [JSONTestSuite](https://github.com/nst/JSONTestSuite) is in `tests/json/`.
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -1877,6 +1904,7 @@ pub fn main() needs { alloc, io.term } {
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
 | `hash/crc32`, `hash/adler32`, `crypto/sha256`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
+| `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
