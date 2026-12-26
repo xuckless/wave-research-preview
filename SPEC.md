@@ -776,9 +776,9 @@ fn served(r: request) -> vec[u8] needs { io.clock, alloc } {
 }
 ```
 
-`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much`, `too_late` or `no_place`. The last comes only where it is awaited. So `check` insists on a `try` or a `catch`, and neither limit can be left out. The trap is printed as always, and `catch _` hides no bug.
+`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much`, `too_late` or `no_place`. The last comes only where it is awaited. So `check` insists on a `try` or a `catch`, and neither limit can be left out. For work that waits, `time` is the longest that it may go on without waiting, and `within` limits the whole. The trap is printed as always, and `catch _` hides no bug.
 
-- **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it.
+- **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it. Work that waits may take what is open along by `move`, see below.
 - **Out.** What the work gives, and what it fails with, is a value that can be copied, and is copied into the memory of the caller. A `string`, or a list of plain values, that takes more than 1 KB is handed over instead, with the room it has. Nothing is copied on the way in.
 - **Never across,** in either direction: channels, atomics, signals and hooks, which others can change; a `blob`, whose count a trap would make wrong; a `dyn`, a closure, a `cptr` or a value of an unknown type parameter, which may hold one of these. This is `E0714` too.
 - **The work** is the name of a function, or a `fnptr`. It may need `alloc`, `io.term` and `io.clock`, and anything else is refused with `E0715`. What it has printed stays printed. An isolate may hold others, and `par for` may start one for each item.
@@ -817,7 +817,22 @@ fn served(r: request) -> vec[u8] needs { suspend, par, io.clock, alloc } {
 - **Cancelled** work ends as if it were late, without a word, and the task ends once it has. That takes as long as "How late" says. Work that comes to its end before it has looked is finished, and its result is delivered.
 - **In a test,** under `wave run` and with a seed the work runs in place, on one thread, and never fails with `no_place`. It gives the others one turn, as any operation does that is done at once. So a test does the same each time, and a `within` around it is only seen once the work is over.
 
-Not built yet: work that waits itself, which is refused by name.
+**Work that waits,** such as a session with a client, goes into an isolate as a whole. Its `f` says `suspend`, and the `await` stands in front of `isolate.run`.
+
+```lang
+fn contained(c: move net.conn) needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(32), ms(100), session, move c) catch _ { }
+}
+```
+
+- **It stays** on the thread of its task, goes on there after each wait, and never begins twice. So it needs no `par`, and there is no wait for a place. Work in there that takes long and does not wait gets an `await isolate.run` of its own, whose memory counts for both.
+- **The time** begins again after each wait, so a session may last for days and still not hold up the others. `await nursery n within …` around it or in it limits the whole.
+- **It takes along** by `move` a `net.conn`, an `fs.file` or a `proc.child`, and nothing else. It may need all of `io`, and `par`. What it takes along or opens belongs to it until it is closed or moved into an isolate further in.
+- **A trap** runs no `defer`. What belongs to the isolate is closed, and its children are ended, then its memory goes and the caller goes on. What it has sent or written stays so.
+- **Cancelled** from outside, it ends as any task does: its `defer`s run, with five seconds for them.
+- **It has one task.** A `spawn` or a `par for` in there, also far down, is refused with `E0715`, since a trap ends the task that it comes from and no other. Not built yet: tasks inside.
+- **Memory.** Its heap begins with 1 KB instead of 64, since many that wait hold little. What the runtime keeps for it, such as a timer, is not counted. An answer is counted as soon as the work has it, and one that is larger than what is left is refused before it is there.
+- **Cost.** A connection that has asked once and waits holds 9.3 KB in an isolate and 6.3 without. `examples/http.wave` answers 1.9% fewer requests with each session in one, on top of each answer, where it answered 266,557 a second. Both on an i7-14700F, the middle of 7 runs in turns, measured on C that was changed by hand before the compiler made it.
 
 ### Interrupts
 
@@ -845,9 +860,9 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 
 - Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
-- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out.
+- A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out. To survive a mistake in what reads the requests, put the whole session into one.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
-- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 0.2 ms.
+- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 0.2 ms, unless its work waits.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts

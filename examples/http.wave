@@ -397,7 +397,9 @@ fn serve(l: mut net.listener, most: i64) fails net_err needs { suspend, par, io.
             let c = try await next(mut l)
             spawn(n, fn[move c, move place] {
                 defer assert offer(free, place)
-                await session(move c)
+                // A mistake of ours in there costs this one connection, which is closed. The time is for each piece of work
+                // between two waits, so a client may be as slow as `patience` allows.
+                await isolate.run(mb(32), ms(100), session, move c) catch _ { }
             })
         }
     }

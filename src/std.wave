@@ -267,7 +267,8 @@ interface isolate {
     // Runs `work` on a heap of its own of at most so many bytes, for at most so long, and copies out what it gives. A trap, too
     // much memory or too much time ends `work` alone. It is written as the name of a function and what that takes:
     // `isolate.run(mb(16), ms(500), page, r)`. With `await` in front, which needs `suspend` and `par` too, other tasks go on
-    // while that takes long.
+    // while that takes long. Work that waits itself may take a `net.conn`, an `fs.file` or a `proc.child` along by `move`, which
+    // are closed when it traps. There the time is what it may take without waiting.
     fn run[t](most: i64, longest: clock.duration, work: fn() -> t) -> t fails work | isolate.ended needs { work, io.clock, alloc }
 }
 interface clock {
