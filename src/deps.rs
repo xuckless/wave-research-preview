@@ -328,7 +328,7 @@ pub fn vendor() -> Done {
 // ---- the text of `wave.toml`, of which all else stays as somebody wrote it
 
 /// `text` with one more row under `[deps]`.
-fn with_row(text: &str, row: &str) -> String {
+pub fn with_row(text: &str, row: &str) -> String {
     let read = Read::text(String::new(), Path::new(""), text.into());
     let Some(at) = read.ok().and_then(|r| r.section("deps").map(|s| s.at.end)) else {
         return format!("{}\n\n[deps]\n{row}\n", text.trim_end());

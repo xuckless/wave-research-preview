@@ -90,7 +90,8 @@ start in `main.wave`, `build --lib` takes the file with the package's name, and 
 `new` makes the folder NAME with a program, with a package for others, or with an example of the package in a folder.
 `add` shows a package, what it brings along and what all of them may do, and changes nothing until the owner of the program
 accepts and names each effect. `update NAME` says what a newer version
-changes for this program and tries it; without NAME it brings `wave.lock` up to date with `wave.toml`. `outdated` lists newer versions.
+changes for this program and tries it; without NAME it brings `wave.lock` up to date with `wave.toml`. `outdated` lists newer versions, and
+ends with 1 if one in use is unsafe.
 `vendor` copies what is locked into `vendor/`.
 `ci` looks at all that has to hold before work is merged, on a build server or here, and changes no file of the package.
 `accept` writes `spec.lock`, which says what the package promises to others, and `check` tells what differs from it. `publish`

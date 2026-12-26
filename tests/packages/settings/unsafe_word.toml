@@ -1,0 +1,7 @@
+# E0810 only a version can be unsafe
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+unsafe = { "1.4" = "leaks" }

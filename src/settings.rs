@@ -19,7 +19,8 @@ const LATER: &[&str] = &["target"];
 /// Every section, and what each setting in it is. In `deps` each name is a package, whose own settings are those of `dep`.
 const SETTINGS: &[(&str, &[(&str, Kind)])] = &[
     ("package", &[
-        ("name", Kind::Text), ("version", Kind::Text), ("toolchain", Kind::Text), ("needs", Kind::List), ("public", Kind::List), ("withdrawn", Kind::List),
+        ("name", Kind::Text), ("version", Kind::Text), ("toolchain", Kind::Text), ("needs", Kind::List), ("public", Kind::List),
+        ("withdrawn", Kind::List), ("unsafe", Kind::Reasons),
     ]),
     ("deps", &[]),
     ("dep", &[("path", Kind::Text), ("git", Kind::Text), ("version", Kind::Text), ("needs", Kind::List)]),
@@ -32,6 +33,8 @@ enum Kind {
     List,
     Flag,
     Table,
+    /// A table with a text for each of the names that somebody chose.
+    Reasons,
 }
 
 impl Kind {
@@ -41,6 +44,7 @@ impl Kind {
             Kind::List => "a list of texts, such as `[\"one\"]`",
             Kind::Flag => "`true` or `false`",
             Kind::Table => "a table, such as `{ path = \"../one\", needs = [] }`",
+            Kind::Reasons => "a table of texts, such as `{ \"1.4.2\" = \"writes outside of memory\" }`",
         }
     }
 }
@@ -187,6 +191,12 @@ impl Section {
         self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::List(all) = &s.2 { Some(all.as_slice()) } else { None })
     }
 
+    /// The names and texts of a table that somebody chose, with the place of each name.
+    pub fn reasons(&self, key: &str) -> impl Iterator<Item = (&str, Span, &str)> {
+        let table = self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::Table(table) = &s.2 { Some(table) } else { None });
+        table.into_iter().flat_map(|t| &t.settings).filter_map(|s| if let Value::Text(text) = &s.2 { Some((s.0.as_str(), s.1, text.as_str())) } else { None })
+    }
+
     /// Each setting that is a table, with the place of its name.
     pub fn tables(&self) -> impl Iterator<Item = (&str, Span, &Section)> {
         self.settings.iter().filter_map(|s| if let Value::Table(table) = &s.2 { Some((s.0.as_str(), s.1, table)) } else { None })
@@ -207,7 +217,10 @@ impl Section {
                     continue;
                 }
             };
-            if value.kind() != kind {
+            if let (Kind::Reasons, Value::Table(table)) = (kind, value) {
+                let other = table.settings.iter().filter(|s| s.2.kind() != Kind::Text);
+                diags.extend(other.map(|s| Diag::new("E0810", s.3, format!("each entry of `{key}` is {}, and this is {}", Kind::Text.told(), s.2.kind().told()))));
+            } else if value.kind() != kind {
                 diags.push(Diag::new("E0810", *on, format!("`{key}` is {}, and this is {}", kind.told(), value.kind().told())));
             } else if let Value::Table(table) = value {
                 table.known(diags);
@@ -431,7 +444,8 @@ impl<'a> Reader<'a> {
 
     /// `key = value`, once for each key.
     fn setting(&mut self, settings: &mut Vec<Setting>, what: &str, inner: bool) -> Parsed<()> {
-        let (key, at) = self.word(what)?;
+        // What somebody chose may have dots.
+        let (key, at) = if inner && self.rest().starts_with('"') { self.text()? } else { self.word(what)? };
         self.skip(false);
         if !self.opt('=') {
             return self.wants("`=`");

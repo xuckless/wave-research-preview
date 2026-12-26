@@ -8,8 +8,9 @@ use crate::package::file_of;
 use crate::project::{self, Project};
 use crate::publish::{self, PROMISES};
 use crate::settings::FILE;
-use crate::store::LOCK;
+use crate::store::{self, LOCK};
 use crate::unseen::harmless;
+use crate::update::one_line;
 use crate::{Build, Fault, Look, Made, TRAPPED, Todo, check, each_program, emit, export, hir, layout, load, package, types};
 use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
@@ -211,6 +212,13 @@ fn lock(work: &mut Work) -> (String, Vec<Finding>) {
     match Own::here().and_then(|own| Ok((deps::stale(&own)?.1, own))) {
         Ok((lines, own)) => {
             fetched = own.store.locked.len();
+            // Whoever wants that to fail runs `wave outdated`: this commit does not get worse by what is learned tomorrow.
+            for l in &own.store.locked {
+                if let Some(why) = store::learned(&l.git, l.version) {
+                    let what = format!("{} {} is unsafe, says its author: {}. `wave outdated` tells what to use", l.label, l.version, one_line(&why));
+                    found.push(Finding { refuses: false, ..Finding::new(&work.folder.join(LOCK), 1, what) }.told());
+                }
+            }
             if !lines.is_empty() {
                 let what = format!("`{LOCK}` does not fit `{FILE}`. `wave update` would change\n{}", lines.trim_end());
                 found.push(Finding::new(&work.folder.join(LOCK), 1, what).told());

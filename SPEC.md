@@ -1354,7 +1354,7 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 | `wave add`, `wave remove`, `wave update` | Change dependencies; new effects are shown before anything is accepted |
 | `wave accept` | Writes `spec.lock`, see The spec lock |
 | `wave ci` | All that has to hold before work is merged, see On a build server |
-| `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew |
+| `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew. Ends with 1 if one of them is unsafe |
 | `wave vendor`, `wave cache` | Copy the dependencies into the project; show or empty what is cached |
 | `wave publish` | Checks the package, works out its next version and makes the tag |
 | `wave build --lib FILE -o NAME` | Builds a static and a shared library and a C header from the exported functions |
@@ -1453,7 +1453,7 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 
 | Step | It fails if |
 |---|---|
-| `lock` | `wave.lock` does not fit `wave.toml`, or a package is not what it names |
+| `lock` | `wave.lock` does not fit `wave.toml`, or a package is not what it names. An unsafe version that is known of is a warning |
 | `layout` | `wave fmt` would change a file |
 | `check` | `wave check` finds an error, or an example or a test fails, those in `examples/` too |
 | `compiled` | An example or a test fails when it is compiled, with Clang's sanitizers on, or the tests of a program take over five minutes. Tests that call C run only here |
@@ -1486,11 +1486,13 @@ Nothing was changed. [what to do next]
 ```
 
 - The report is the difference between what the two versions promise, see The spec lock, cut down to what this program uses, and the errors of a `check` with the new version. All examples and tests of the program run with it before `wave.lock` changes. What the package brings along is compared in the same way.
+- **One that only came along** can be updated by its name as well. It then gets a row of its own under `[deps]`, which asks for the newer version.
 - **`--accept` writes it,** with `--allow` and the name of each new effect. It does not while the program has errors with the new version. To repair those, write the version into `wave.toml` and run `wave update --accept`.
 - **What it only points at** is a change of behaviour that no signature, contract or example mentions. It says that the code changed, of which definitions that the program uses, and this includes everything that they call. It cannot say whether that matters: a change that only tidies up looks the same. For that there are the program's own tests.
 - **Tried on the JSON tool.** It was split into a package and the program, and ten changes that break or endanger the program were made to the package, see `tests/packages/updated.rs`. Three stop the checker: a new variant, another name, and a new effect. Three let a test of the program fail: a function that takes less, a limit above what the stack allows, and wrong columns in messages; for two of these the report also names the promise that changed. Of the other four it says only that the code of the function changed: 0 is no longer true, another order of an object's members, a sort that takes the square of the time, and a trap for a result that is no number. So six of ten are named with what is wrong, four only with where, and none is left out. The changes were chosen by the author of the report, so this counts what kinds it sees and not how often they happen.
 - **A new effect is the alarm.** A package for pictures that suddenly asks for the network stops here, and stops an unattended update as well.
-- Nothing is updated by itself, so a repaired hole does not arrive by itself either. A package withdraws a bad version with `withdrawn = ["1.4.2"]` in a later `wave.toml`. `wave outdated` reads that from the newest version of each dependency. That `wave check` repeats what it last learned as a warning is not built yet.
+- Nothing is updated by itself, so a repaired hole does not arrive by itself either. A package withdraws a bad version with `withdrawn = ["1.4.2"]` in a later `wave.toml`. `wave outdated` reads that from the newest version of each dependency.
+- **A version that harms** gets its reason as well: `unsafe = { "0.1.0" = "writes outside of memory" }`. `wave outdated` then ends with 1, for a job that runs every night. It keeps what it learned in the user's cache, and `wave ci` says it as a warning. It asks nobody itself and never fails for it: the same commit must not pass today and fail tomorrow.
 
 ### Making a package for others
 

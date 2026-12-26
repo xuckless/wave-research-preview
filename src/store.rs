@@ -6,6 +6,7 @@ use crate::diag::Diag;
 use crate::git::{self, Address};
 use crate::package::Version;
 use crate::place;
+use crate::sha256::sha256;
 use crate::settings::{Read, Refused, Section};
 use crate::types::has;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,30 @@ pub const VENDOR: &str = "vendor";
 /// Those that all projects share, below the folder of the user.
 pub const PACKAGES: &str = "packages";
 const HEAD: &str = "# Written by `wave`. It holds the exact content of each dependency, and is changed with `wave add`, `remove` and `update`.\n";
+
+/// Below the folder of the user: why nobody should use a version, as its author said when somebody last asked. No version is
+/// ever checked for this by itself, since the same commit has to pass today and tomorrow.
+const UNSAFE: &str = "unsafe";
+
+fn warning(git: &Address, version: Version) -> Result<PathBuf, String> {
+    Ok(place::cache()?.join(UNSAFE).join(sha256(format!("{} {version}", git.text()).as_bytes())))
+}
+
+/// Keeps for later whether a version is unsafe, and why.
+pub fn learn(git: &Address, version: Version, why: Option<&str>) -> Result<(), String> {
+    let path = warning(git, version)?;
+    let done = match why {
+        Some(why) => std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, why)),
+        None if path.is_file() => std::fs::remove_file(&path),
+        None => Ok(()),
+    };
+    done.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Why this version is unsafe, if `wave outdated` learned that on this machine.
+pub fn learned(git: &Address, version: Version) -> Option<String> {
+    std::fs::read_to_string(warning(git, version).ok()?).ok()
+}
 
 /// A row of `wave.lock`.
 #[derive(Clone, PartialEq)]

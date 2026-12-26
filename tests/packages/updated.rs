@@ -81,7 +81,6 @@ fn updates_wait_for_their_owner() {
     world.program(&["one 1.0"]);
     holds(&world.wave("app", &["update", "--accept"]), true, &[]);
     holds(&world.wave("app", &["update", "one"]), true, &["`one` 1.0.0 is the newest version"]);
-    holds(&world.wave("app", &["update", "low"]), false, &["`low` is brought along by another dependency"]);
     holds(&world.wave("app", &["update", "odd"]), false, &["there is no `odd` under `[deps]`"]);
     holds(&world.wave("app", &["outdated"]), true, &["every dependency is the newest version there is"]);
     world.release("low", "1.1.0", &[]);
@@ -90,6 +89,7 @@ fn updates_wait_for_their_owner() {
     holds(&world.wave("app", &["outdated"]), true, &["low@1 1.0.0 -> 1.1.0\none@1 1.0.0 -> 1.1.0; 2.0.0 is of a later line\n"]);
 
     let before = (world.read("app/wave.toml"), world.read("app/wave.lock"));
+    holds(&world.wave("app", &["update", "low"]), true, &["low 1.0.0 -> 1.1.0", "gets a row of its own under `[deps]`", "Nothing was changed"]);
     holds(&world.wave("app", &["update", "one"]), true, &["one 1.0.0 -> 1.1.0", "low 1.0.0 -> 1.1.0", "the program checks with it", "Nothing was changed", "wave update one --accept"]);
     holds(&world.wave("app", &["update", "one", "--major"]), true, &["one 1.0.0 -> 2.0.0", "low 1.0.0 is no longer brought along", "wave update one --major --accept"]);
     assert_eq!((world.read("app/wave.toml"), world.read("app/wave.lock")), before);
@@ -114,6 +114,32 @@ fn updates_wait_for_their_owner() {
     assert_eq!(world.locked(), ["one@2 2.0.0"]);
     holds(&world.wave("app", &["update", "one", "--accept", "--allow", "alloc"]), true, &["`one` is 2.2.0 now"]);
     assert!(world.read("app/wave.toml").contains("needs = [\"alloc\"] }"));
+}
+
+/// A repaired hole reaches a program whose author never heard of the package: by a row of its own, and nothing else changes.
+#[test]
+fn an_unsafe_version_is_told_and_replaced() {
+    let world = World::new("unsafe");
+    world.release("low", "1.0.0", &[]);
+    world.release("one", "1.0.0", &[("low 1.0", "")]);
+    world.program(&["one 1.0"]);
+    holds(&world.wave("app", &["update", "--accept"]), true, &[]);
+    let settings = world.settings("low", "1.0.1", "", &[]).replace("needs = []\n\n", "needs = []\nunsafe = { \"1.0.0\" = \"writes\toutside of memory\" }\n\n");
+    world.write("low/wave.toml", &settings);
+    world.tag("low", "1.0.1");
+    // Nobody has asked yet, and `ci` asks nobody.
+    let quiet = world.wave("app", &["ci"]);
+    assert!(quiet.0 && !quiet.1.contains("unsafe"), "{}", quiet.1);
+    holds(&world.wave("app", &["outdated"]), false, &["low@1 1.0.0 -> 1.0.1; WITHDRAWN by its author, so do not use it any longer. It is UNSAFE: writes outside of memory"]);
+    holds(&world.wave("app", &["ci"]), true, &["low@1 1.0.0 is unsafe, says its author: writes outside of memory", "lock      fine: `wave.lock` has 2 packages"]);
+    let before = world.read("app/wave.toml");
+    holds(&world.wave("app", &["update", "low", "--accept"]), true, &["`low` is 1.0.1 now"]);
+    assert_eq!(world.locked(), ["low@1 1.0.1", "one@1 1.0.0"]);
+    let row = format!("low = {{ git = \"{}\", version = \"1.0.1\", needs = [] }}\n", world.address("low"));
+    assert_eq!(world.read("app/wave.toml").replace(&row, ""), before);
+    holds(&world.wave("app", &["outdated"]), true, &["every dependency is the newest version there is"]);
+    let clean = world.wave("app", &["ci"]);
+    assert!(clean.0 && !clean.1.contains("unsafe"), "{}", clean.1);
 }
 
 /// Changes of a package after 1.4.2 and after 0.4.2, and the lowest versions that may follow.

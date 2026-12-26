@@ -1,0 +1,7 @@
+# E0810 each unsafe version has its reason
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+unsafe = ["1.3.0"]
