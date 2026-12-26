@@ -29,6 +29,7 @@ import lines
 import net
 import numbers
 import proc
+import signal
 import url
 import utf8
 
@@ -799,6 +800,8 @@ pub type server_limits = copy struct {
     pub message: limits,
     // More connections than this wait until another one ends.
     pub sessions: i64,
+    // On so many threads the sessions are shared out.
+    pub cores: i64,
     // How long a client may take for a head from its first byte on, for all of a body, and to read a reply.
     pub head: clock.duration,
     pub body: clock.duration,
@@ -816,7 +819,7 @@ pub type server_limits = copy struct {
 
 pub fn server_defaults() -> server_limits needs {} {
     server_limits(
-        message: defaults(), sessions: 1000, head: sec(10), body: sec(60), reply: sec(60), idle: sec(60), goodbye: sec(1), grace: sec(5),
+        message: defaults(), sessions: 1000, cores: 1, head: sec(10), body: sec(60), reply: sec(60), idle: sec(60), goodbye: sec(1), grace: sec(5),
         memory: mb(32), work: sec(1),
     )
 }
@@ -824,8 +827,11 @@ pub fn server_defaults() -> server_limits needs {} {
 // Why a request gets no answer of the program: the client hears a status, or it is gone or silent.
 type refusal = copy enum { rejected(i64), gone } derives eq
 
-// Why nobody new gets in any more, or why whoever is still there has to go.
-type ends = enum { asked_to_end, out_of_time, lost(net_err) }
+// Why nobody new gets in any more.
+type ends = enum { asked_to_end, lost(net_err) }
+
+// A core that takes connections, by the place of its count and with the way to it.
+type core = struct { nth: i64, to: channel.sender[net.conn] }
 
 // Answers each request with what `answer` makes of it and of `settings`, until the program is asked to end. Then the listener is
 // closed, and whoever is there has the time of grace.
@@ -833,44 +839,81 @@ type ends = enum { asked_to_end, out_of_time, lost(net_err) }
 // Each connection has an isolate of its own. A mistake in `answer`, or too much memory or time, ends that one connection, and
 // all others go on. So `answer` has one task and gets to nothing that others change. It may wait, read files and open
 // connections, which are closed with the isolate.
+//
+// One task accepts, on the thread that calls this. A connection stays on the core that it is given to.
 pub fn serve[s: isolate.value](
     l: move net.listener, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
 ) fails net_err needs { suspend, await answer, par, io.net.listen, io.clock, io.proc, alloc }
-    requires most.sessions > 0
+    requires most.sessions > 0 and most.cores > 0
 {
     // Whoever has a place may accept a connection.
     let channel(free, places) = channel.new[i64](most.sessions)
     for i in 0..most.sessions { assert offer(free, i) }
-    await nursery sessions {
-        errdefer await net.close(move l)
-        await nursery n {
-            spawn(n, fn() {
-                _ = await proc.asked()
-                fail asked_to_end
-            })
-            while true {
-                let place = unwrap_or(await recv(places), 0)
-                errdefer assert offer(free, place)
-                let c = await accepted(mut l) catch e { fail lost(move e) }
-                spawn(sessions, fn[move c, move place] {
-                    defer assert offer(free, place)
-                    await isolate.run(most.memory, most.work, session, move c, most, settings, answer) catch _ { }
+    // How many sessions each core has.
+    var there: vec[atomic[i64]] = []
+    for _ in 0..most.cores { push(mut there, atomic.new(0)) }
+    // A core says itself that it is there, since a loop need not begin all of its items.
+    let channel(ready, cores) = channel.new[core](most.cores)
+    await nursery both {
+        spawn(both, fn[move l, move places, move cores] {
+            var from = move l
+            defer await net.close(move from)
+            await nursery n {
+                spawn(n, fn() {
+                    _ = await proc.asked()
+                    fail asked_to_end
                 })
+                try await shared_out(mut from, places, cores, there)
+            } catch why {
+                match move why { asked_to_end => { }, lost(e) => { fail move e } }
             }
-        } catch why {
-            match move why {
-                asked_to_end => { },
-                reason => { fail move reason },
-            }
+        })
+        await par for nth in 0..most.cores {
+            let channel(to, given) = channel.new[net.conn](most.sessions)
+            defer await drain(move given, fn(c: move net.conn) { await net.close(move c) })
+            _ = offer(ready, core(nth: nth, to: move to))
+            let left = signal.new()
+            await nursery sessions {
+                for await c in given {
+                    spawn(sessions, fn[move c] {
+                        await isolate.run(most.memory, most.work, session, move c, most, settings, answer) catch _ { }
+                        _ = add(there[nth], 0 - 1)
+                        _ = offer(free, 0)
+                        notify(left)
+                    })
+                }
+                // Nobody new comes.
+                try await nursery n within most.grace { while load(there[nth]) > 0 { await wait(left) } }
+            } catch _ { }
         }
-        await net.close(move l)
-        // Once all places are back, everybody has left.
-        await nursery n within most.grace { for _ in 0..most.sessions { _ = await recv(places) } } catch _ { fail out_of_time }
-    } catch why {
-        match move why {
-            lost(e) => { fail e },
-            asked_to_end | out_of_time => { },
+    } catch e { fail move e }
+}
+
+// Accepts whoever comes while there are places, and gives each connection to the core with the fewest sessions. Among several
+// of these it goes round.
+fn shared_out(
+    l: mut net.listener, places: channel.receiver[i64], cores: channel.receiver[core], there: slice[atomic[i64]],
+) fails ends needs { suspend, par, io.net.listen, io.clock, alloc } {
+    var open: vec[core] = []
+    match await recv(cores) { some(one) => push(mut open, move one), none => { return } }
+    var last = 0
+    while true {
+        _ = await recv(places)
+        let c = await accepted(mut l) catch e { fail lost(move e) }
+        errdefer await net.close(move c)
+        while true { match poll(cores) { item(one) => push(mut open, move one), empty | over => { break } } }
+        var best = (last + 1) % len(open)
+        for i in 1..len(open) {
+            let next = (last + 1 + i) % len(open)
+            if load(there[open[next].nth]) < load(there[open[best].nth]) { best = next }
         }
+        last = best
+        _ = add(there[open[best].nth], 1)
+        // It has room for as many as there are places, so this never waits.
+        with slot = await reserve(open[best].to) catch _ {
+            await net.close(move c)
+            return
+        } { put(move slot, move c) }
     }
 }
 

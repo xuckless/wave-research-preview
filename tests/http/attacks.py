@@ -2,7 +2,7 @@
 """Attacks examples/server.wave over real sockets on 127.0.0.1, compiled with the sanitizers or interpreted.
 What it has to answer comes from `answers` below, which reads requests in a way of its own.
 
-    python3 tests/http/attacks.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads or run
+    python3 tests/http/attacks.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads, cores or run
 
 One way at a time, since each opens about 1,300 connections, and after a few thousand quick ones macOS takes no new ones
 for some seconds, whoever asks.
@@ -206,9 +206,9 @@ def at_random(rng):
 # ---- How it is sent
 
 class Server:
-    def __init__(self, command, folder):
+    def __init__(self, command, folder, cores):
         self.errors = open(os.path.join(folder, "errors"), "w+")
-        self.process = subprocess.Popen([*command, "127.0.0.1:0"], stdout=subprocess.PIPE, stderr=self.errors, text=True)
+        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True)
         self.port = int(self.process.stdout.readline().removeprefix("port "))
         self.gate, self.opened = threading.Lock(), 0
 
@@ -364,7 +364,7 @@ def ends(server):
 
 
 # How the server is built, or nothing when it is interpreted.
-WAYS = {"machines": ["--sanitize"], "threads": ["--sanitize", "--threads"], "run": None}
+WAYS = {"machines": ["--sanitize"], "threads": ["--sanitize", "--threads"], "cores": ["--sanitize"], "run": None}
 ATTACKS = [known, split, randomly, resets, slow, many, known]
 
 
@@ -377,7 +377,7 @@ def main():
         if WAYS[way] is not None:
             command = [os.path.join(folder, "server")]
             subprocess.run([WAVE, "build", PROGRAM, *WAYS[way], "-o", *command], check=True, timeout=120)
-        server = Server(command, folder)
+        server = Server(command, folder, 4 if way == "cores" else 1)
         server.interpreted = way == "run"
         try:
             for attack in ATTACKS:

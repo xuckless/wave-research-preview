@@ -1,7 +1,7 @@
 // A server for HTTP/1.1. It answers GET, HEAD and small POST requests, one after the other on each connection. What the module
 // `http` refuses gets an answer, and is the last on its connection. When it is asked to end, it finishes what it has begun.
 //
-// Usage: server [ADDRESS [GREETING]]
+// Usage: server [ADDRESS [GREETING [CORES]]]
 import clock
 import http
 import isolate
@@ -71,7 +71,9 @@ pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io
         return
     }
     term.print("port {net.port(l)}")
-    await http.serve(move l, limits(), said, answer) catch e {
+    var most = limits()
+    if len(args) > 3 { most.cores = max(unwrap_or(parse_i64(args[3]), 1), 1) }
+    await http.serve(move l, most, said, answer) catch e {
         term.print("server failed: {e}")
     }
 }

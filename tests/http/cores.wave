@@ -1,0 +1,43 @@
+// `http.serve` on several cores, with answers that take long, wait, or do not end well. `cores.py` asks it.
+import clock
+import http
+import net
+import term
+
+type named = struct { greeting: string }
+
+// Keeps its core for that long.
+fn works(millis: i64) needs { io.clock } {
+    let start = clock.now()
+    while clock.now() - start < millis * 1_000_000 { }
+}
+
+fn answer(m: http.message, s: named) -> http.reply needs { suspend, io.clock, alloc } {
+    match http.path(m.head) {
+        "/works" => works(400),
+        "/waits" => await clock.sleep(ms(400)),
+        "/breaks" => { return http.text(i64(m.body[len(m.body)]), "never") },
+        "/never" => works(1_000_000),
+        "/grows" => {
+            var all_of: vec[string] = []
+            while true { push(mut all_of, repeat(s.greeting, 100_000)) }
+        },
+        _ => { },
+    }
+    http.text(200, s.greeting)
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
+    var most = http.server_defaults()
+    most.cores = unwrap_or(parse_i64(args[1]), 1)
+    most.sessions = 40
+    most.grace = sec(2)
+    most.memory = mb(4)
+    let l = await net.listen("127.0.0.1:0") catch e {
+        term.print("{e}")
+        return
+    }
+    term.print("port {net.port(l)}")
+    await http.serve(move l, most, named(greeting: "hello"), answer) catch e { term.print("{e}") }
+    term.print("over")
+}
