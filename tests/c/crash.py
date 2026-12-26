@@ -74,7 +74,7 @@ FOUND = "if (w->behind && (w->site = wave_call_at(at)))"
 MISTAKES = [
     ("a call has no mark behind it", r"WAVE_MARK\((\d*[13579])\);", ";", "last"),
     ("the place of a crash counts as one where C comes back", re.escape(FOUND), "if ((w->site = wave_call_at(at)))", "at once"),
-    ("a mark at the end of one call begins the next", re.escape("if (p >= at && p < to)"), "if (p > at && p < to)", "back"),
+    ("a mark at the end of one call begins the next", re.escape("if (p >= at && p < to)"), "if (p > at && p < to)", "third"),
     ("what C calls back is not known", re.escape("if (WAVE_WITHIN(at, wave_back_code))"), "if (false)", "wrong list"),
     ("a thread of Wave is not known", re.escape("if (WAVE_WITHIN(at, wave_own_code))"), "if (false)", "locked"),
     ("a jump to nowhere hides who jumped", re.escape(".behind = jumped"), ".behind = false", "jumps"),
