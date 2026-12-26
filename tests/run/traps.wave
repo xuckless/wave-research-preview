@@ -117,6 +117,21 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
         var b = buf.new[string](n)
         _ = pop(mut b)
     }
+    if name == "buf_push_front" {
+        var b = buf.new[i64](n)
+        shift(mut b, 1)
+        push_front(mut b, 1)
+        push_front(mut b, 2)
+    }
+    if name == "buf_pop_front" {
+        var b = buf.new[string](n)
+        _ = pop_front(mut b)
+    }
+    if name == "buf_shift" {
+        var b = buf.new[i64](n + 1)
+        push(mut b, 1)
+        shift(mut b, n + 1)
+    }
     if name == "buf_index" { return buf.new[i64](5)[none_left] }
     if name == "split" { with mut a, mut b = split(mut v, n + 2) { return len(a) + len(b) } }
     if name == "split_down" { with mut a, mut b = split(mut v, none_left - 1) { return len(a) + len(b) } }

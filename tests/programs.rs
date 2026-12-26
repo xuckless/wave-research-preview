@@ -651,6 +651,9 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("buf_new", &[("length", "buf.new[i64](n)")]),
     ("buf_push", &[("length", "push(mut b, 1)")]),
     ("buf_pop", &[("length", "pop(mut b)")]),
+    ("buf_push_front", &[("length", "push_front(mut b, 1)")]),
+    ("buf_pop_front", &[("length", "pop_front(mut b)")]),
+    ("buf_shift", &[("length", "shift(mut b, i)")]),
     ("buf_swap", &[("index", "swap(mut b, i, 0)")]),
     ("buf_pair", &[("overlap", "pair(mut b, i, 1)"), ("index", "pair(mut b, i, 1)")]),
     ("store_add", &[("length", "add(mut s, row(n: 1))")]),
@@ -941,7 +944,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/sixteen", &[], "3 2 1 0 16 16 16 16 16 15 14 13 12 11 10 \n16\n", 0),
-    ("tests/run/queues", &[], "job(due: 0, name: cook)\ncook, 5 left\nread, 4 left\nrest, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[some(f9), some(f6)] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
+    ("tests/run/queues", &[], "job(due: -6, name: rest)\nrest, 5 left\ncook, 4 left\nread, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[some(f9), some(f6)] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
     ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
     ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001 10 255 3\nnone\n", 0),
     ("tests/run/seen_characters", &[], "نمی\u{200c}خواهم 👩\u{200d}💻 ❤\u{fe0f}\nanother\n", 0),

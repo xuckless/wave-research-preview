@@ -64,7 +64,7 @@ const GROWS: &[(&str, &str)] = &[
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
     ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"),
-    ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
+    ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("buf", "shift"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
 /// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.

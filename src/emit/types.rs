@@ -261,7 +261,10 @@ impl<'a> Emit<'a> {
                 }
                 let more = match kept {
                     Kept::Lent => "",
-                    Kept::Grows | Kept::Fixed => ", cap",
+                    Kept::Grows => ", cap",
+                    // `data` is the first element, and `before` places are free in front of it. In this order, no two
+                    // that change at different times are read as one.
+                    Kept::Fixed => ", before, cap",
                     Kept::Shared => ", *copies",
                 };
                 format!("struct {name} {{ {c} *data; int64_t len{more}; }};\n")
@@ -484,10 +487,11 @@ impl<'a> Emit<'a> {
         match self.shape(ty) {
             Shape::Text => "string_drop(x);".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies && !COUNT_DOWN(x->copies)) wave_free(x->copies, 8 + x->len, 1);".into(),
-            Shape::List(elem, _) => {
+            Shape::List(elem, kept) => {
                 let each = self.drop_of(&elem, "x->data[i]");
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
-                format!("{each}if (x->cap) wave_free(x->data, x->cap, sizeof *x->data);")
+                let start = if kept == Kept::Fixed { "x->data - x->before" } else { "x->data" };
+                format!("{each}if (x->cap) wave_free({start}, x->cap, sizeof *x->data);")
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
@@ -528,8 +532,11 @@ impl<'a> Emit<'a> {
             Shape::List(_, Kept::Shared) => "if (x->copies) COUNT_UP(x->copies);".into(),
             Shape::List(elem, kept) => {
                 let each = self.copy_of(&elem, "&x->data[i]");
-                let (elem, room) = (self.c(&elem), if kept == Kept::Fixed { "cap" } else { "len" });
-                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->{room}}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
+                let elem = self.c(&elem);
+                if kept == Kept::Fixed {
+                    return format!("{c} y = *x; if (!y.cap) return y; y.data = ({elem} *)wave_alloc(y.cap, sizeof({elem})) + y.before; for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
+                }
+                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->len}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) y.at[i] = {};", self.copy_of(&elem, "&x->at[i]")),
             Shape::Struct(fields) => fields.iter().filter(|f| self.needs_drop(&f.1)).cloned().collect::<Vec<_>>().iter().map(|(n, t)| format!("y.f_{n} = {}; ", self.copy_of(t, &format!("&x->f_{n}")))).collect(),
