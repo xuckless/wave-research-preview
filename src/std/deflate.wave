@@ -396,10 +396,9 @@ fn look_behind(u: mut unpacker) -> bool fails unpack_err needs {} {
 
 // ---- Blocks
 
-// Eight bytes as one number, the first one lowest. A slice that ends at a constant needs one check for all of them, which
-// `v[at..at + 8]` does not.
+// Eight bytes as one number, the first one lowest.
 fn load(v: slice[u8], at: i64) -> u64 needs {} {
-    let e = v[at..len(v)][0..8]
+    let e = v[at..at + 8]
     u64(e[0]) | u64(e[1]) << 8 | u64(e[2]) << 16 | u64(e[3]) << 24 | u64(e[4]) << 32 | u64(e[5]) << 40 | u64(e[6]) << 48 | u64(e[7]) << 56
 }
 
@@ -597,13 +596,13 @@ fn copy_back(out: mut slice[u8], o: i64, back: i64, size: i64) needs {} {
 // By way of an array, since nobody tells Clang that the two places are apart.
 fn copy_16(out: mut slice[u8], to: i64, from: i64) needs {} {
     let old = load_16(out, from)
-    with mut new = out[to..len(out)][0..16] {
+    with mut new = out[to..to + 16] {
         for i in 0..16 { new[i] = old[i] }
     }
 }
 
 fn load_16(v: slice[u8], at: i64) -> array[u8, 16] needs {} {
-    let from = v[at..len(v)][0..16]
+    let from = v[at..at + 16]
     var sixteen = array.filled[u8, 16](0)
     for i in 0..16 { sixteen[i] = from[i] }
     sixteen
@@ -1304,7 +1303,7 @@ fn distance_code(back: i64) -> i64 needs {}
 }
 
 fn store(v: mut slice[u8], at: i64, x: u64) needs {} {
-    with mut e = v[at..len(v)][0..8] {
+    with mut e = v[at..at + 8] {
         for i in 0..8 { e[i] = trunc[u8](x >> u64(8 * i)) }
     }
 }
