@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 /// How often the system still has memory.
 static int regions_left = 1 << 20;
 static void *map_some(void *at, size_t n, int may, int how, int file, off_t from) { return regions_left-- > 0 ? mmap(at, n, may, how, file, from) : MAP_FAILED; }
@@ -223,6 +226,26 @@ static void returns(void) {
   free(all);
 }
 
+/// A large block grows and shrinks again, many times, and little of it stays. macOS alone says how much there was at most.
+static void grows(void) {
+  for (int round = 0; round < 40; round++) {
+    size_t bytes = 1 << 20, most = 16 << 20;
+    uint8_t *p = wave_get(bytes);
+    memset(p, round, bytes);
+    for (; bytes < most; bytes *= 2) p = wave_get_more(p, bytes, 2 * bytes), memset(p + bytes, round, bytes);
+    for (size_t i = 0; i < most; i += 4095) CHECK(p[i] == round);
+    p = wave_get_more(p, most, most / 2);
+    CHECK(p[most / 2 - 1] == round);
+    wave_put_back(p, most / 2);
+  }
+#if defined(__APPLE__) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+  task_vm_info_data_t is;
+  mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
+  CHECK(!task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&is, &size));
+  CHECK(is.ledger_phys_footprint_peak < 100 << 20);
+#endif
+}
+
 static void full(void) {
   regions_left = 3;
   for (;;) wave_alloc(1, 64);
@@ -402,7 +425,7 @@ static const struct { const char *name; void (*run)(void); } rows[] = {
 #ifdef WAVE_ISOLATES
   {"isolates", isolates}, {"deadlines", deadlines},
 #endif
-  {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"gaps", gaps}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
+  {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"gaps", gaps}, {"returns", returns}, {"grows", grows}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
 };
 int main(int count, char **args) {
   wave_paths = (const char *const[]){"t"};

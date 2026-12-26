@@ -391,6 +391,19 @@ static void *wave_get_line(size_t bytes) {
   void *p;
   return posix_memalign(&p, LINE, bytes) ? NULL : p;
 }
+/// macOS keeps the pages of many blocks that `realloc` made longer or shorter, also when all are free: up to 64 of them, and
+/// 1 GB after lists of 16 MB. It was seen from 4.5 MB on. A block that is new gives its pages to the next one.
+enum { KEPT = 4 << 20 };
+static void *wave_line_more(void *p, size_t old, size_t bytes) {
+#ifdef __APPLE__
+  if (old >= KEPT || bytes >= KEPT) {
+    void *to = malloc(bytes);
+    if (to) memcpy(to, p, old < bytes ? old : bytes), free(p);
+    return to;
+  }
+#endif
+  return realloc(p, bytes);
+}
 #ifdef WAVE_ISOLATES
 /// Behind a large block of an isolate, so that one that leaves is like any other: whoever frees it says how large it is.
 typedef struct { wave_held list; void *block; } wave_tail;
@@ -414,10 +427,10 @@ static void wave_free_large(void *p, size_t bytes) {
   free(p);
 }
 static void *wave_more_large(void *p, size_t old, size_t bytes) {
-  if (!wave_in) return realloc(p, bytes);
+  if (!wave_in) return wave_line_more(p, old, bytes);
   if (bytes > old) wave_charge(bytes - old); else wave_repay(wave_in, old - bytes);
   wave_held_out(&wave_tail_of(p, old)->list);
-  void *new = realloc(p, bytes + TAIL);
+  void *new = wave_line_more(p, old + TAIL, bytes + TAIL);
   // It is on the list whether or not there is memory.
   if (new) wave_tail_in(new, bytes); else wave_tail_in(p, old);
   return new;
@@ -434,7 +447,7 @@ static bool wave_let_out(void *p, int64_t count, size_t size) {
 #else
 #define wave_get_large(bytes) wave_get_line(bytes)
 #define wave_free_large(p, bytes) free(p)
-#define wave_more_large(p, old, bytes) realloc(p, bytes)
+#define wave_more_large(p, old, bytes) wave_line_more(p, old, bytes)
 #endif
 
 /// Null when there is no memory left.

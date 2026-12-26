@@ -23,7 +23,7 @@ BUILDS["isolates alone"] = ["-DWAVE_ISOLATES", "-DWAVE_THREADS"]
 CHECKED = [*BUILDS["address"], "-DWAVE_CHECKED"]
 MEMORY = "t: trap: out of memory\n"
 # The rows of alloc.c, what each exits with and what it says.
-ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("gaps", 0, ""), ("returns", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
+ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("gaps", 0, ""), ("returns", 0, ""), ("grows", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
 ISOLATES = [("isolates", 0, ""), ("deadlines", 0, "")]
 IN = {"isolates": ISOLATES + ROWS, "deadlines": ISOLATES[1:], "isolates alone": ISOLATES}
 
@@ -58,6 +58,7 @@ IN_THE_ALLOCATOR = [
 if sys.platform == "darwin":
     IN_THE_ALLOCATOR += [
         ("a shelf is filled though it is not empty", "  if (mine->free) return wave_shelf_take(mine);\n", "", "plain"),
+        ("the system keeps what grew", "if (old >= KEPT || bytes >= KEPT)", "if (false)", "plain"),
         ("shelves are begun twice", "  if (wave_mine) return;\n", "", "plain"),
     ]
 # Only elsewhere does a large block have to start on a cache line.
