@@ -400,8 +400,8 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
     let back = survives(w, p, f);
     let traps = match (facts::uses(w, p, f).contains(&Uses::Traps), takes_lost(&lost(w, p), f)) {
         (true, _) => "",
-        (false, true) => "on a null pointer, a negative length or a lost object",
-        (false, false) => "on a null pointer or a negative length",
+        (false, true) => "on a null pointer, an impossible length or a lost object",
+        (false, false) => "on a null pointer or an impossible length",
     };
     notes.extend(fails.as_ref().map(|e| {
         let (e, ok) = (type_name(w, library, e), c_name(library, OK));
