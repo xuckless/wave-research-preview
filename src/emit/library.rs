@@ -188,6 +188,7 @@ const ROWS: &[Row] = &[
     ("blob", "bytes", Any, "{$0->data, $0->len}"),
     ("string", "append", Any, "string_push($0, $1)"),
     ("string", "from_code", Any, "$r.tag = string_from_code($0, &$r.as.v1._0);"),
+    ("string", "view", Any, "$r.tag = wave_is_utf8($0.data, $0.len); $r.as.v1._0 = (str){$0.data, $0.len};"),
     ("string", "from_bytes", Any, "$r.tag = wave_is_utf8($0.data, $0.len); if ($r.tag) $r.as.v1._0 = string_copy((str){$0.data, $0.len});"),
     ("string", "from_c", Any, "if (UNLIKELY($1 < 0)) wave_trap($at, \"`string.from_c` with a limit of %lld\", (long long)$1); $r.tag = string_from_c((const char *)*$p0, $1, &$r.as.v1._0);"),
     ("array", "filled", Any, "for (int64_t $t = 0; $t < $n; $t++) $r.at[$t] = $copy($p0);"),
@@ -446,15 +447,17 @@ impl Emit<'_> {
         }
     }
 
-    /// Fills in a row and runs it. A row that lends an element gives a pointer to it, also to a number.
+    /// Fills in a row and runs it. A row that lends an element gives a pointer to it, also to a number. A view that may be
+    /// absent is an option, as from any function.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn library(&mut self, row: &str, declared: &Sig, types: &[Ty], sig: &Signature, args: &[String], to: &Given, span: Span) -> (String, Form) {
         if self.state.dead {
             return ("0".into(), Form::Value);
         }
-        let element = sig.yields.is_none() && declared.lends.is_some() && !self.is_view(&sig.ret) || peel_maybe(&sig.ret).is_some();
+        let (lent, maybe) = peel_maybe(&sig.ret).map_or((&sig.ret, false), |ty| (ty, true));
+        let element = (maybe || sig.yields.is_none() && declared.lends.is_some()) && !self.is_view(lent);
         let (kind, form) = if element {
-            (reference(peel_maybe(&sig.ret).unwrap_or(&sig.ret)), Form::Pointer)
+            (reference(lent), Form::Pointer)
         } else {
             (self.out_type(sig), if sig.how == How::Own { Form::Owned } else { Form::Value })
         };

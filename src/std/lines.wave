@@ -98,7 +98,7 @@ pub fn raw_with_end(r: reader) -> slice[u8] from r needs {} {
 // The same as `raw`, as text. What is no UTF-8 is refused here and not mended, and the reader can go on behind it. Who would
 // rather have it mended writes `utf8.repaired(lines.raw(r))`.
 pub fn text(r: reader) -> string fails lines_err needs { alloc } {
-    match string.from_bytes(copy raw(r)) { some(s) => s, none => { fail not_text(r.count) } }
+    match string.from_bytes(raw(r)) { some(s) => s, none => { fail not_text(r.count) } }
 }
 
 // Which line it is, counted from 1.
