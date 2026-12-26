@@ -323,7 +323,8 @@ def mistakes(folder):
         what, *change, way, name = row
         library, case = name.split()
         program = caller(folder, library, way, change)
-        why = next(filter(None, (wrong(program, library, case) for _ in range(30 if case in ("first", "forked") else 1))), None)
+        # Some show only when two threads meet, and those of a beginning have one chance in each run.
+        why = next(filter(None, (wrong(program, library, case) for _ in range(300 if case in ("first", "forked") else 8))), None)
         shutil.rmtree(os.path.dirname(program))
         return what, why
 
