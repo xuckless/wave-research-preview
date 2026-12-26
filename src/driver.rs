@@ -2,6 +2,7 @@
 //! outside of it has the driver. It stays apart from the program's own C, since both use short names.
 
 use crate::cache::{self, From, Unit};
+use crate::crew::Turn;
 use std::io::Write;
 use std::process::Child;
 
@@ -44,6 +45,9 @@ pub fn compile(dir: &str, flags: &[&str]) -> std::io::Result<Option<Vec<String>>
 /// Waits for a tool, tells what it said as it said it, and gives that if it failed.
 pub fn failed(tool: Child) -> std::io::Result<Option<String>> {
     let done = tool.wait_with_output()?;
-    std::io::stderr().write_all(&done.stderr)?;
+    if !done.stderr.is_empty() {
+        Turn::to_print();
+        std::io::stderr().write_all(&done.stderr)?;
+    }
     Ok((!done.status.success()).then(|| String::from_utf8_lossy(&done.stderr).into_owned()))
 }

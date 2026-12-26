@@ -59,6 +59,7 @@ pub fn objects(dir: &str, units: &[Unit]) -> Result<std::result::Result<Vec<Stri
     for (i, one) in done.into_iter().enumerate() {
         let (object, clang) = one?;
         if let Some(refused) = clang.filter(|c| !c.status.success()) {
+            crew::Turn::to_print();
             std::io::stderr().write_all(&refused.stderr)?;
             return Ok(Err(i));
         }
