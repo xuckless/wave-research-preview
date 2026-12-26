@@ -2013,6 +2013,26 @@ fn main() needs { alloc, io.term } {
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
+**Being asked to end.** Not built yet, and only designed. A system asks a program to end with a signal, and a server then wants to finish what it has begun. A task waits for that as for anything else:
+
+```
+await nursery n {
+    spawn(n, fn { await serve(…) })
+    _ = await proc.asked()
+    fail stopping
+}
+```
+
+- `proc.asked()` gives a `proc.wish` and needs `suspend` and `io.proc`. A wish is `stop`, `key` or `hung_up`: the signals `TERM`, `INT` and `HUP`. No other signal is given to a program.
+- **There is no new way to end.** The block fails, the nursery cancels its tasks, and each runs its `defer` with the five seconds that a cancelled scope has. Whoever wants to finish requests first tells the tasks through a channel, and fails later. The exit code is up to `main`: other programs expect 143 after `stop` and 130 after `key`.
+- **Only while somebody waits.** Before the first `asked` and after a cancelled one, a signal does what it always does, which is to end the program. So a program that never asks is as before, and one that hangs before it asks can be ended.
+- **The second one ends the program at once.** When the first is delivered, the way of the system is back. A cleanup that hangs is then ended by asking again, as people do.
+- Several tasks that wait all get the same wish. Two signals before any of them runs count as the first.
+- The handler writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
+- A key at the terminal reaches the children of the program as well. What they do about it is theirs.
+- Refused where the process is not ours: in a library for other languages, and in an isolate. To begin with, only the first thread may wait, and not the items of an `await par for`.
+- In a `test` no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time. Under `wave run --seed` it is the real one.
+
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 
 ## Syntax tour
@@ -2392,7 +2412,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 
 ### The runtime under tasks
 
-Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. Its licence is MIT or Apache-2.0, as the user chooses, and `vendor/libratev` holds the part that is used here. A program has it only if its tasks use `net`, `fs` or C that waits.
+Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. Its licence is MIT or Apache-2.0, as the user chooses, and `vendor/libratev` holds the part that is used here. A program has it only if its tasks use `net`, `fs`, `term.read` or C that waits.
 
 | This language says | libratev does |
 |---|---|
