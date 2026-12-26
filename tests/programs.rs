@@ -997,6 +997,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
     ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
     ("tests/run/list_literals_open", &[], "", 0),
+    ("tests/run/part_changed", &[], "17 72 7\n77 7 9\n[0, 7, 9, 3, 4, 5]\n", 0),
     ("tests/run/room_handed_over", &[], "none 0 1 last last\nitem 0 1 1 last last\nitem 4 5 5 item 0 last\nitem 39 40 40 item 0 last\nitem 199 200 200 item 0 last\n[0, 1]\n3 [d]\ntoken 1\ntoken 2\n", 0),
     ("tests/run/swap_places", &[], "[b, c] [a] [8, 7, 4, 1]\ntoken 2\ntoken 1\n[[4, 2], [3, 1]]\n", 0),
     ("tests/run/errors_in_order/errors_in_order", &[], "0 0 false\n0 1 true\n0 2 true\n1 0 false\n1 1 false\n1 2 true\n2 0 false\n2 1 false\n2 2 false\n", 0),
