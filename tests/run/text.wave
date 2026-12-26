@@ -103,3 +103,18 @@ test "only the letters of English change case" {
     assert ascii_upper("@az[`AZ\{} é ß ı") == "@AZ[`AZ\{} é ß ı" and ascii_lower("@AZ[`az\{} É İ \u{212a}") == "@az[`az\{} É İ \u{212a}"
     assert ascii_upper("") == "" and ascii_lower("0-9") == "0-9"
 }
+
+test "texts are in the order of their bytes, wherever the first that differs stands" {
+    let whole = "abcdefghijklmnopqrs"
+    for n in 0..20 {
+        for at in 0..n {
+            // The first is below `a`, and the last has bytes above 127. What follows would say the opposite.
+            for other in ["A", "z", "é"] {
+                let changed = "{whole[0..at]}{other}{whole[0..n - at - 1]}"
+                assert (whole[0..n] < changed) == (other != "A") and (changed < whole[0..n]) == (other == "A")
+            }
+            assert whole[0..at] < whole[0..n] and not (whole[0..n] < whole[0..at])
+        }
+        assert not (whole[0..n] < "{whole[0..n]}")
+    }
+}
