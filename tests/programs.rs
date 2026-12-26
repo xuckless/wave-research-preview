@@ -1717,6 +1717,17 @@ fn a_server_goes_on_while_answers_take_long() {
     assert!(bad.iter().all(|b| ["HTTP/1.1 500 Internal Server Error", "HTTP/1.1 503 Service Unavailable"].contains(&b.as_str())), "{bad:?}");
 }
 
+/// Clang believes `restrict` at the parameters of a function alone, so each loop from one half into the other is one of its own.
+#[test]
+fn halves_are_told_apart() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("apart.c");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/run/halves_apart")).arg("--tests").arg("-o").arg(&out));
+    assert!(ok, "{text}");
+    let c = std::fs::read_to_string(&out).unwrap();
+    let written: Vec<_> = c.lines().filter(|l| l.starts_with("static INLINE inline void apart$")).map(|l| l.matches(" restrict ").count()).collect();
+    assert_eq!(written, [1, 1, 2]);
+}
+
 /// What no work of an isolate can reach is the same C as in a program without any.
 #[test]
 fn only_work_of_isolates_looks_at_the_time() {

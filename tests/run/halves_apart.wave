@@ -1,0 +1,46 @@
+// Loops from one half of a list into the other. Clang has to be told that these do not overlap.
+fn moved(v: mut slice[u16], at: i64, n: i64, key: u16) needs {} {
+    with mut front, mut rest = split(mut v, at) {
+        for i in 0..n { rest[i] = front[len(front) - 1 - i] ^ key }
+    }
+}
+
+fn thinned(v: mut slice[f32], at: i64, by: i64) needs {} {
+    with mut front, mut rest = split(mut v, at) {
+        var i = 0
+        while i < len(rest) {
+            front[i] = rest[i] * 2.0
+            i += by
+        }
+    }
+}
+
+// Each half is read and written, and a third list is read as well.
+fn mixed(v: mut slice[i32], at: i64, more: slice[i32]) needs {} {
+    with mut front, mut rest = split(mut v, at) {
+        for i, x in more {
+            front[i] = rest[i] & x
+            rest[i] = front[i] | 1
+        }
+    }
+}
+
+test "what is moved between halves" {
+    for n in [0, 1, 15, 16, 100] {
+        var v: vec[u16] = []
+        for i in 0..200 { push(mut v, u16(i)) }
+        moved(mut v, 100, n, 5)
+        for i in 0..200 { assert v[i] == u16(if i >= 100 and i < 100 + n { (199 - i) ^ 5 } else { i }) }
+    }
+    var f: vec[f32] = []
+    for i in 0..100 { push(mut f, f32(i)) }
+    thinned(mut f, 60, 3)
+    for i in 0..100 { assert f[i] == if i < 40 and i % 3 == 0 { f32(2 * (60 + i)) } else { f32(i) } }
+    var w: vec[i32] = []
+    for i in 0..100 { push(mut w, i32(i)) }
+    let more = copy w[0..50]
+    mixed(mut w, 50, more)
+    for i in 0..50 { assert w[i] == i32((50 + i) & i) and w[50 + i] == i32((50 + i) & i | 1) }
+}
+
+fn main() needs {} { }

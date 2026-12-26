@@ -19,6 +19,8 @@
 //!   never chooses an address, nor a branch, as SPEC.md has it; no test can tell the latter, since the block runs again.
 //! - **Old elements** are copied in front of a block, where the only such list is written at one index, which goes up by one.
 //!   Then those of a block lie side by side, and are no more than it has iterations.
+//! - **Lists that are apart** may come out of one, as the halves of `split` do, and Clang cannot see that. It believes
+//!   `restrict` at the parameters of a function alone, so a loop that writes lists and nothing else is one of its own.
 
 use super::expr::{fraction, literal};
 use super::*;
@@ -83,8 +85,9 @@ struct Quick<'a> {
     /// Those that never change, by what they were made of.
     lets: HashMap<usize, &'a Ex>,
     outside: Vec<(usize, Fate)>,
-    /// What the loop leaves alone, read once in front of it: each with its name.
-    kept: Vec<(String, String)>,
+    /// What the loop leaves alone, read once in front of it: each with its name and its type, where the elements of a list
+    /// are behind a `*`.
+    kept: Vec<(String, String, String)>,
     /// What must hold in the first iteration and in the last one, with `NUMBER` for the loop's number.
     ends: Vec<String>,
     /// Locals that hold, or are in, a list that is read.
@@ -169,7 +172,9 @@ impl<'a> Emit<'a> {
             return None;
         }
         let number = self.name("n");
-        q.names.insert(bind, list.map_or(number.clone(), |(_, data)| format!("{data}[{number}]")));
+        let element = self.c(&self.local_type(bind));
+        let of = list.map(|(_, data)| self.keep_one(data, "data", format!("{element} *"), &mut q));
+        q.names.insert(bind, of.map_or(number.clone(), |data| format!("{data}[{number}]")));
         q.names.extend(turn.place.map(|i| (i, number.clone())));
         q.read.extend(list.and_then(|l| root(l.0)));
         for (local, _) in &q.outside {
@@ -222,7 +227,7 @@ impl<'a> Emit<'a> {
         for at in [&i, &last] {
             out.extend(q.ends.iter().map(|e| format!("{};\n", e.replace(NUMBER, at))));
         }
-        out.extend(q.kept.iter().map(|(value, name)| format!("__typeof__({value}) {name} = {value};\n")));
+        out.extend(q.kept.iter().map(|(value, name, _)| format!("__typeof__({value}) {name} = {value};\n")));
         // Without anything to look at in between, all of it is one block.
         let stop = match turn.numbers {
             _ if !q.flag && !counts && !self.writer.looks => stop_all.clone(),
@@ -249,8 +254,25 @@ impl<'a> Emit<'a> {
             out += &format!("const int64_t {first} = {};\nvoid *const {old} = wave_old;\nmemcpy({old}, {data} + {first}, (size_t)(stop - {i}) * sizeof *{data});\n", index.replace(NUMBER, &i));
             again = format!("memcpy({data} + {first}, {old}, (size_t)(stop - {i}) * sizeof *{data});\n");
         }
-        let ((), code) = self.nested(|cx| cx.looped(cx.marked(mark(turn.at)), &format!("for (int64_t {number} = {i}; {number} < stop; {next}) "), code));
+        let ((), mut code) = self.nested(|cx| cx.looped(cx.marked(mark(turn.at)), &format!("for (int64_t {number} = {i}; {number} < stop; {next}) "), code));
+        if !q.flag && q.outside.is_empty() && !q.writes.is_empty() && q.kept.iter().filter(|k| k.2.ends_with('*')).count() > 1 {
+            code = self.apart(&q, &i, matches!(turn.numbers, Numbers::While { .. }), &code);
+        }
         Some((out + &format!("{code}if (wrapped || !SURE_SMALL(bits)) {{\n{again}break;\n}}\n{back}{i} = stop;\n}}\n{after}"), stop_all))
+    }
+
+    /// The call of a function that is this loop. Whatever it writes overlaps nothing else there.
+    fn apart(&mut self, q: &Quick, i: &str, by: bool, code: &str) -> String {
+        let written = |name: &str| if q.writes.iter().any(|w| w.data == name) { "restrict " } else { "" };
+        let mut takes: Vec<(String, &str)> = q.kept.iter().map(|(_, name, ty)| (format!("{ty} {}{name}", written(name)), &**name)).collect();
+        takes.extend([i, "stop"].into_iter().chain(by.then_some("by")).map(|n| (format!("int64_t {n}"), n)));
+        let (takes, gives): (Vec<_>, Vec<_>) = takes.into_iter().unzip();
+        let text = format!("({}) {{\n{code}}}\n", takes.join(", "));
+        let name = known("apart", &text);
+        if self.instances.insert(text.clone(), name.clone()).is_none() {
+            self.item(Part::Methods, &name, format!("static INLINE inline void {name}{text}"));
+        }
+        format!("{name}({});\n", gives.join(", "))
     }
 
     /// The quick version of `while i < end { …; i += step }`, where nothing else in the loop changes any of the three.
@@ -330,7 +352,7 @@ impl<'a> Emit<'a> {
                             if op.is_some() {
                                 q.read.insert(root(list)?);
                             }
-                            let (place, data) = self.quick_element(list, k, q)?;
+                            let (place, data) = self.quick_element(list, k, &ty, q)?;
                             let write = Write { root: root(list)?, data, index: self.quick_ends(k, q)?, next: q.next(k) };
                             q.writes.push(write);
                             (place, false)
@@ -418,7 +440,7 @@ impl<'a> Emit<'a> {
             ExKind::Local(_) | ExKind::Field(..) => self.quick_kept(e, q)?,
             ExKind::Index(list, k) => {
                 q.read.insert(root(list)?);
-                format!("(({c}){})", self.quick_element(list, k, q)?.0)
+                format!("(({c}){})", self.quick_element(list, k, &ty, q)?.0)
             }
             ExKind::Neg(a) if is_float(&ty) => format!("(-{})", self.quick_part(a, q)?),
             ExKind::Not(a) => format!("(!{})", self.quick_part(a, q)?),
@@ -471,7 +493,8 @@ impl<'a> Emit<'a> {
                 ("core", "min" | "max", [(_, a), (_, b)]) => format!("{name}_{}({}, {})", number(&ty), self.quick_part(a, q)?, self.quick_part(b, q)?),
                 _ => {
                     let list = self.length_of(e)?;
-                    self.quick_list(list, q)?.1
+                    let len = self.quick_list(list, q)?.1;
+                    self.keep_one(&len, "kept", "int64_t".into(), q)
                 }
             },
             _ => return None,
@@ -507,15 +530,16 @@ impl<'a> Emit<'a> {
     fn quick_kept(&mut self, e: &'a Ex, q: &mut Quick<'a>) -> Option<String> {
         q.around(e)?;
         let place = self.resolve(e, &mut vec![].into_iter()).0;
-        Some(self.keep_one(&place, "kept", q))
+        let ty = self.c(&self.real(&e.ty));
+        Some(self.keep_one(&place, "kept", ty, q))
     }
 
-    fn keep_one(&mut self, value: &str, hint: &str, q: &mut Quick<'a>) -> String {
-        if let Some((_, name)) = q.kept.iter().find(|k| k.0 == value) {
+    fn keep_one(&mut self, value: &str, hint: &str, ty: String, q: &mut Quick<'a>) -> String {
+        if let Some((_, name, _)) = q.kept.iter().find(|k| k.0 == value) {
             return name.clone();
         }
         let name = self.name(hint);
-        q.kept.push((value.into(), name.clone()));
+        q.kept.push((value.into(), name.clone(), ty));
         name
     }
 
@@ -539,7 +563,7 @@ impl<'a> Emit<'a> {
     }
 
     /// An element, by an index that both ends of the loop show to be inside, and where the first of its list is.
-    fn quick_element(&mut self, list: &'a Ex, k: &'a Ex, q: &mut Quick<'a>) -> Option<(String, String)> {
+    fn quick_element(&mut self, list: &'a Ex, k: &'a Ex, element: &Ty, q: &mut Quick<'a>) -> Option<(String, String)> {
         let (data, len) = self.quick_list(list, q)?;
         let ends = self.quick_ends(k, q)?;
         // `v[i]` with `i` in `0..len(v)` has no check that Clang keeps.
@@ -547,7 +571,8 @@ impl<'a> Emit<'a> {
         if !shown {
             q.need(format!("sure_in({ends}, {len}, &sure)"));
         }
-        let data = self.keep_one(&data, "data", q);
+        let element = self.c(element);
+        let data = self.keep_one(&data, "data", format!("{element} *"), q);
         let before = q.ends.len();
         let k = self.quick_part(k, q)?;
         // What is needed for the parts of the index has just been said for all of it.
