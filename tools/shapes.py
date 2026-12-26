@@ -843,6 +843,8 @@ class Function:
         if not self.may_wait(): return self.if_(need)
         r, ty = self.r, self.r.choice(self.owned)
         tx, rx, e = self.fresh("tx"), self.fresh("rx"), self.fresh()
+        # A pattern looks into a box.
+        item = Var(e, ty.removeprefix("box[").removesuffix("]") if ty.startswith("box[") else ty, True, False)
         gone = lambda x: self.ends[ty].replace("{x}", x) if ty in self.ends else f"eat(move {x})"
         self.put("if true {")
         self.put(f"let channel({tx}, {rx}) = channel.new[{ty}](2)")
@@ -852,12 +854,12 @@ class Function:
             self.put(f"_ = move {tx}")
             self.put(f"for await {e} in {rx}")
             self.loops += 1
-            self.block([Var(e, ty, True, False)], "for", need)
+            self.block([item], "for", need)
             self.loops -= 1
             return self.put("}")
         head, rest = r.choice([(f"await recv({rx}) {{ some", "none"), (f"poll({rx}) {{ item", "empty | over")])
         self.put(f"match {head}({e}) =>")
-        self.block([Var(e, ty, True, False)], "match", need)
+        self.block([item], "match", need)
         self.put(f", {rest} => {{}} }}")
         self.put("}")
 

@@ -130,7 +130,8 @@ class Gen:
     def __init__(self, seed):
         self.r, self.names, self.out, self.vars = random.Random(seed), 0, [], []
         self.depth, self.loop, self.ends, self.lent = 0, 0, False, 0
-        self.fns, self.fuel = [], 0
+        # Nothing from outside the innermost loop may be moved in it. `floor` is how deep its body is.
+        self.fns, self.fuel, self.floor = [], 0, 0
         self.rash = self.r.random() < .15
 
     def fresh(self):
@@ -142,6 +143,10 @@ class Gen:
 
     def pick(self, ty, mutable=False):
         return self.r.choice(got) if (got := [v for v in self.vars if v.live and v.ty == ty and (v.mutable or not mutable)]) else None
+
+    def gives(self, v):
+        """Whether `v` may be moved here, in one arm only as well as in all."""
+        return v.owned and (v.depth >= self.floor or self.ends) and not self.lent
 
     def have(self, ty):
         """A variable to change, made when there is none."""
@@ -201,7 +206,7 @@ class Gen:
         if self.fuel < 0:
             return LEAF[ty]
         if ty not in COPY and (v := self.pick(ty)) and r.random() < .4:
-            if v.owned and (v.depth == self.depth or self.ends) and not self.lent and r.random() < .6:
+            if self.gives(v) and r.random() < .6:
                 v.live = False
                 return f"move {v.name}"
             return f"copy {v.name}"
@@ -281,7 +286,7 @@ class Gen:
     # ---- statements
 
     def block(self, n, lent=()):
-        """Statements in a block of their own. What was moved inside stays usable only if the block left."""
+        """Statements in a block of their own. What was moved inside is gone, because the other arms drop it."""
         mark, out, ends = len(self.vars), self.out, self.ends
         self.depth += 1
         self.vars += lent
@@ -360,16 +365,22 @@ class Gen:
         if k == 5:
             c = self.cond()
             self.say(f"if {c} {{")
+            before = [v.live for v in self.vars]
             self.block(r.randrange(1, 3))
             if r.random() < .4:
                 self.leave()
             elif r.random() < .5:
                 self.say("} else {")
+                gone = [v for v in self.vars if not v.live]
+                for v, live in zip(self.vars, before):
+                    v.live = live
                 self.block(r.randrange(1, 3))
+                for v in gone:
+                    v.live = False
             return self.say("}")
         if k == 6:
-            x, m = self.fresh(), self.loop
-            self.loop = 1
+            x, m, floor = self.fresh(), self.loop, self.floor
+            self.loop, self.floor = 1, self.depth + 1
             self.say(f"for {x} in 0..{r.randrange(1, 4)} {{")
             self.block(r.randrange(1, 4), [Var(x, "i64", False, self.depth + 1)])
             if r.random() < .3:
@@ -378,7 +389,7 @@ class Gen:
                 self.leave()
                 self.say("}")
                 self.depth -= 1
-            self.loop = m
+            self.loop, self.floor = m, floor
             return self.say("}")
         if k == 7 and (v := self.pick("vec[string]")):
             x, m = self.fresh(), self.loop
@@ -389,7 +400,7 @@ class Gen:
         if k == 8 and r.random() < .3:
             return self.say(self.apart(self.own("kind")))
         if k == 8 and (v := self.pick("kind")):
-            if v.depth == self.depth and v.owned and not self.lent and r.random() < .6:
+            if self.gives(v) and r.random() < .6:
                 v.live = False
                 return self.say(self.apart(f"move {v.name}"))
             a, b, c, d = (self.fresh() for _ in range(4))
@@ -447,7 +458,7 @@ class Gen:
             return self.say(f'each({v.name}, fn[mut log]({a}: string) {{ note(mut log, "{{{a}}}{{n}}") }})')
         if k == 20 and (v := self.pick("dot", True)):
             return self.say(f"{v.name}.at[{self.num(0)} & 3] = {self.num(1)}")
-        if k == 21 and (v := self.pick("result[rec, string]")) and v.owned and v.depth == self.depth and not self.lent:
+        if k == 21 and (v := self.pick("result[rec, string]")) and self.gives(v):
             v.live = False
             a = self.fresh()
             return self.say(f"match move {v.name} {{ ok({a}) => eat(mut log, {a}.n), err({a}) => eat(mut log, move {a}) }}")
@@ -499,7 +510,7 @@ class Gen:
             a = self.fresh()
             return self.say(r.choice([f'with mut {a}, mut {a}b = split(mut {v.name}, {r.choice(["0", f"len({v.name})", f"len({v.name}) / 2", "n"])}) {{ if len({a}) > 0 and len({a}b) > 0 {{ append(mut {a}[0], {a}b[0])\n        note(mut log, {a}[0]) }} }}',
                                       f'for mut {a} in chunks(mut {v.name}, {r.choice(["1", "2", "9223372036854775807", "n"])}) {{ append(mut {a}[0], "c")\n        if len({a}) > 1 {{ {r.choice(["break", "continue"])} }} }}']))
-        if k == 31 and not self.lent and (v := self.pick(r.choice(["vec[string]", "buf[string]", "array[string, 2]"]))) and v.owned and v.depth == self.depth:
+        if k == 31 and (v := self.pick(r.choice(["vec[string]", "buf[string]", "array[string, 2]"]))) and self.gives(v):
             v.live = False
             a = self.fresh()
             return self.say(f"drain(move {v.name}, fn({a}: move string) {{ _ = len({a}) }})")
@@ -508,7 +519,7 @@ class Gen:
             a = self.fresh()
             return self.say(r.choice([f"poke(mut {v.name}, {self.look('string', 1)})", f'note(mut log, "{{size({v.name})}}{{title({v.name})}}")', f"with mut {a} = part(mut {v.name}) {{ {a} = {a} +% 1 }}",
                                       f'note(mut log, "{{catch attempt({v.name}, n)}}")', f"eat(mut log, try attempt({v.name}, {r.randrange(9)}))", f"eat(mut log, finish(copy {v.name}))"]))
-        if k == 34 and not self.lent and (v := self.pick("dyn[thing]")) and v.owned and v.depth == self.depth:
+        if k == 34 and (v := self.pick("dyn[thing]")) and self.gives(v):
             v.live = False
             return self.say(f"eat(mut log, finish(move {v.name}))")
         if k == 36:
@@ -518,7 +529,7 @@ class Gen:
                                                   f"repeat({a}, n)", f"ascii_upper({a})", f"ascii_lower({a})", f"parse_f64({a})", f"string.from_code({code})", f"string.from_bytes(bytes({a}))", f"same_bytes(bytes({a}), bytes({b}))"])
             self.say(f"let {x} = {call}")
             return self.say(f'note(mut log, "{{{x}}}")')
-        if k == 35 and (v := self.pick(r.choice(["string", "rec", "blob"]))) and v.owned and v.depth == self.depth and not self.lent:
+        if k == 35 and (v := self.pick(r.choice(["string", "rec", "blob"]))) and self.gives(v):
             v.live = False
             a = self.fresh()
             return self.say(f'eat(mut log, once(fn[move {v.name}]({a}: i64) {{ "{{{v.name}}}{{{a}}}{{n}}" }}, {r.randrange(4)}))')

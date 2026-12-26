@@ -80,7 +80,7 @@ CALLED = [1, 1, 2, 3, 49152, 49152, 49153]
 
 def inside(s):
     """The blocks directly inside a statement."""
-    return {"loop": s[2:], "each": s[3:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:]}.get(s[0], ())
+    return {"loop": s[2:], "each": s[3:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:], "gives": s[4:]}.get(s[0], ())
 
 
 def fails(block, name=None):
@@ -171,9 +171,9 @@ class Program:
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
             reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
-            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "each", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either"],
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "each", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either", "gives"],
                                   [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 4, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
-                                   25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2), 3 * (depth < 5)])[0]
+                                   25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2), 3 * (depth < 5), 5 * bool(own and depth < 5)])[0]
             tx, rx, sig, c, l = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1), any_of("conn", 1), any_of("listener", 1)
             small = (size + 1) // 2
             if kind == "say": out.append(("say", self.name("say ")))
@@ -216,6 +216,14 @@ class Program:
             elif kind == "wait" and sig: out.append(("wait", sig))
             elif kind == "loop" and depth < 4: out.append(("loop", self.r.randrange(1, 4), self.block(seen, small, open, {*ways, "break", "continue"}, depth + 1, deferred)))
             elif kind == "either": out.append(("either", self.name("either "), self.r.random() < 0.5, self.r.random() < 0.5, self.block(seen, small, open, (), depth + 1, deferred)))
+            elif kind == "gives":
+                # One arm gives away an end of a channel, and so the other drops it when it is over. A task there may not have it.
+                x = own.pop(self.r.randrange(len(own)))
+                rest = [v for v in seen if v != x]
+                away = ("drop", *x) if deferred or not open or self.r.random() < 0.5 else self.spawn(open[-1][0], [v for v in open[-1][1] if v != x], rest, small, depth + 1, [x])
+                some = lambda seen, ways: self.block(seen, small, [(n, [v for v in theirs if v != x]) for n, theirs in open], ways, depth + 1, deferred)
+                out.append(("gives", self.r.choice(["if", "else", "match"]), self.r.random() < 0.5, x, [away, *some(rest, ())], some(seen, ways) if self.r.random() < 0.8 else []))
+                seen = rest
             elif kind == "spin": out.append(("spin", self.r.choice([3, 30, 64, 70])))
             elif kind == "defer": out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
             elif kind == "nursery" and open and not deferred and self.r.random() < 0.3:
@@ -334,6 +342,15 @@ class Program:
                 put(f'let {x} = {"left(" if s[2] else "right(3, "}"{s[1]}")')
                 braces(f"match {'move ' if s[3] else ''}{x} {{ left({y}) | right(_, {y}) =>", s[4], f"    term.print({y})")
                 put("}, nobody => { } }")
+            elif kind == "gives":
+                _, how, first, _, away, kept = s
+                if how == "match":
+                    put(f"match {'nobody' if first else 'left("")'} {{"); self.write([("arm", "nobody", away), ("arm", "left(_) | right(_, _)", kept)], depth + 1); put("}")
+                else:
+                    sides = (away, kept) if how == "if" else (kept, away)
+                    braces(f"if {'1 < 2' if first == (how == 'if') else '2 < 1'}", sides[0], "} else {" if sides[1] else "}")
+                    if sides[1]: self.write(sides[1], depth + 1); put("}")
+            elif kind == "arm": braces(f"{s[1]} =>", s[2], "},")
             elif kind == "spin": 
                 i = self.name("i")
                 put(f'for {i} in 0..{s[1]} {{'); put("    await clock.sleep(ms(0))"); put(f'    if {i} > 55 {{ term.print("spin {{{i}}}") }}'); put("}")
@@ -739,6 +756,15 @@ class Run:
         elif kind == "either":
             # The name is printed before what the block has at its end, such as a `defer`.
             yield from self.block([*s[4], ("say", s[1])], env, me, [])
+        elif kind == "gives":
+            _, _, first, (what, x), away, kept = s
+            if first:
+                yield from self.stmt(away[0], env, own, later, me)
+                yield from self.block(away[1:], env, me, [])
+            else:
+                yield from self.block(kept, env, me, [])
+                c, env[x] = env[x], None
+                self.lose(what, c)
         elif kind == "defer": later.append(s[1:])
         elif kind == "spawn": self.spawn(s, env)
         elif kind == "halves":

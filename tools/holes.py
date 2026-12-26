@@ -224,7 +224,7 @@ class Writer:
     def __init__(self, seed):
         self.r = random.Random(seed)
         self.count, self.lines, self.depth = 0, [], 1
-        self.scopes, self.held, self.loops, self.fallible = [[]], [], 0, False
+        self.scopes, self.held, self.loops, self.floor, self.fallible = [[]], [], 0, 0, False
         # What a deferred statement uses, and so nobody may give away.
         self.later_used = set()
         # How often to ignore what is known to be refused.
@@ -243,9 +243,9 @@ class Writer:
         def free(v):
             held = [m for n, m in self.held if n == v.name]
             return not (any(held) or (held and change))
-        # What is moved in one branch only is refused, so a move mostly takes what its own block declared.
-        near = self.scopes[-1:] if owned and not rash and len(self.scopes) > 2 else self.scopes
-        fit = [v for s in near for v in s if (want is None or v.ty == want) and (rash or (free(v) and (v.mutable or not change or owned) and (v.owned or not owned)))]
+        # A loop may not move what is outside of it, and a `tok` moved in one branch only is refused.
+        near = self.scopes[self.floor:] if owned and not rash else self.scopes
+        fit = [v for s in near for v in s if (not owned or rash or v.ty != "tok" or len(self.scopes) < 3 or s is self.scopes[-1]) and (want is None or v.ty == want) and (rash or (free(v) and (v.mutable or not change or owned) and (v.owned or not owned)))]
         return self.r.choice(fit) if fit else None
 
     def block(self, size, binds=(), holds=(), tail=None):
@@ -371,9 +371,9 @@ class Writer:
             return
         x = self.name("r")
         self.put(f"for {'mut ' if mutable else ''}{x} in {text.replace('{x}', v.name if v else '')} {{")
-        self.loops += 1
+        self.loops, self.floor, floor = self.loops + 1, len(self.scopes), self.floor
         self.block(size // 2, [Var(x, ty, mutable, False)], [(v.name, mutable)] if v else [])
-        self.loops -= 1
+        self.loops, self.floor = self.loops - 1, floor
         self.put("}")
 
     def cores(self, _):
@@ -412,17 +412,22 @@ class Writer:
 
     def branch(self, size):
         self.put(f"if n % 2 == {self.r.randrange(2)} {{")
-        before = [list(s) for s in self.scopes]
-        left = self.block(size // 2)
-        if left or self.r.random() < self.rash:
-            self.scopes = before
-        if self.r.random() < 0.5:
+        def arm(size):
+            """Whether it left, and what is there after it. The other arm starts with what was there before."""
+            before = [list(s) for s in self.scopes]
+            left = self.block(size)
+            after, self.scopes = self.scopes, before
+            return left, before if left or self.r.random() < self.rash else after
+        left, after = arm(size // 2)
+        other = self.r.random() < 0.5
+        if other:
             self.put("} else {")
-            left &= self.block(size // 3)
-        else:
-            left = False
+            also, kept = arm(size // 3)
+            left &= also
+            after = [[v for v in s if v in t] for s, t in zip(after, kept)]
+        self.scopes = after
         self.put("}")
-        return left
+        return left and other
 
     def scope(self, size):
         self.put("{")
@@ -505,7 +510,7 @@ class Writer:
 
     def closure(self, size):
         v = self.pick(None, change=True)
-        saved, self.loops, fallible, self.fallible = self.loops, 0, self.fallible, False
+        saved, self.loops, self.floor, fallible, self.fallible = (self.loops, self.floor), 0, 0, self.fallible, False
         if v and CHANGES.get(v.ty) and self.r.random() < 0.7:
             k = self.name("k")
             self.put(f"{self.r.choice(['change', 'once'])}(fn[mut {v.name}]({k}: i64) {{")
@@ -518,7 +523,7 @@ class Writer:
         elif v:
             k = self.name("k")
             self.put(f"n = run(fn({k}: i64) {{ {k} + {READS[v.ty].replace('{x}', v.name)} }}) % 7")
-        self.loops, self.fallible = saved, fallible
+        (self.loops, self.floor), self.fallible = saved, fallible
 
     def leave(self, _):
         ways = [("return", 1)] + [("break", 3), ("continue", 2)] * bool(self.loops) + [("fail bad", 3)] * self.fallible
