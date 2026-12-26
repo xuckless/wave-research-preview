@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Cuts a random program into several files, which must do exactly what the one file does.
+"""Cuts a program into several files, which must do exactly what the one file does.
 
     python3 tools/split.py [SECONDS] [SEED]     # 60 seconds from a random seed; a finding is kept and named
     python3 tools/split.py mistakes             # spoils what it writes, and switches off checks; each must be found
 
-The programs are those of `shapes.py` and `fuzz.py`. Each type, function, constant and interface goes to one of a few files,
+Two of three programs are real ones: the library, what the tests run and the examples. The others are made up by `shapes.py`
+and `fuzz.py`. Each type, function, constant and interface goes to one of a few files,
 or stays in the root, so that no two import each other. An `impl` goes with its type. What nobody else uses may stay private.
 Then a few lines are spoiled, one at a time, each in a way that only shows across files: a `pub` is left out, an import, or
 the module in front of a name, or two files import each other. Each must be refused with the code that `SPOILS` names.
@@ -21,6 +22,15 @@ from shapes import JOBS, WAVE, told
 MODULES = ["qa", "geo.qb", "geo.far.qc"]
 BASE = [m.split(".")[-1] for m in MODULES]
 WORD = re.compile(r"[A-Za-z_]\w*")
+# What this tool cannot cut, since it knows names and not what they mean: a field or a variable with the name of a function,
+# two things of one name, C, or a clause about what is public then. The order of `errors_alike` goes by the names in full,
+# and the two with large frames need more stack under a sanitizer.
+WHOLE = set("""account accessors blink blocks c_pointers c_traps calls_c clauses closures contracts date dyn dyn_methods errdefer_again
+    errors_alike flow generics given_renamed http interfaces jq large_frames library library_impls match_fresh may_pause null_boxes once own_names
+    par_large_frames qsort raw_text routes search shapes show_own tally text_in_place traps types usage variant_of words_of_the_library""".split())
+ROOT = Path(__file__).resolve().parent.parent
+# Two thirds of the programs are these: the library, what the tests run, and the examples.
+REAL = [p for f in ["src/std", "tests/run", "examples"] for p in sorted((ROOT / f).glob("*.wave")) if p.stem not in WHOLE]
 
 
 def pieces(text):
@@ -52,6 +62,8 @@ class Item:
     def __init__(self, text):
         self.text, self.pub = text, False
         self.word, self.name = re.match(r"(?:access |iter )?(\w+)\s+(?:\"|(?:\[.*?\] )?(\w+))", text).groups()
+        # A test has a name that nobody else can use.
+        self.name = self.name or text
         self.owner = re.search(r" for (\w+)", text)[1] if self.word == "impl" else None
         body = re.search(r"enum \{(.*)\}", text) if self.word == "type" else None
         self.variants = WORD.findall(re.sub(r"\((?:[^()]|\([^()]*\))*\)", "", body[1])) if body else []
@@ -185,9 +197,19 @@ def plain(run):
     return code, re.sub(r"\bq[abc]\.", "", out), re.sub(r"\bq[abc]\.", "", trap)
 
 
+def unbound(text):
+    """A program with neither comments nor `pub`, which is given out anew."""
+    text = "".join(t for k, t in pieces(text) if not t.startswith("//"))
+    return re.sub(r"\n\s*\n+", "\n", re.sub(r"(?m)^pub ", "", text))
+
+
 def source_of(seed, folder):
     """An accepted program and the arguments to run it with, or nothing."""
-    if seed % 3 == 0:
+    if seed % 3:
+        path = folder / f"{seed}-real.wave"
+        path.write_text(unbound(REAL[seed % len(REAL)].read_text()))
+        return path, []
+    if seed % 2:
         # A name that is something else further out would get a module in front there too.
         text = re.sub(r"\bwhole\b(?!\()", "entire", re.sub(r"\bcount\b(?=\()", "counted", fuzz.Gen(seed).program()))
         path = folder / f"{seed}-whole.wave"
@@ -210,19 +232,24 @@ def one(seed, folder, spoil=None, env={}, wave=WAVE):
     if spoil: files = spoil(files)
     root = write(folder / str(seed), files)
     code, out, err = told([wave, "check", root], **env)
-    if code: return Counter(), f"{root}: refused, and {whole} is not: {out[:500]} {err[-300:]}"
+    # Remarks are no refusal: what is public now has more to say.
+    if re.search(r": E\d+ ", out + err): return Counter(), f"{root}: refused, and {whole} is not: {out[:500]} {err[-300:]}"
     # The seed also picks which of the waiting tasks goes on.
-    must, does = told([WAVE, "run", "--seed", str(seed), whole, *args]), told([wave, "run", "--seed", str(seed), root, *args], **env)
+    # A module of the library has tests and nothing to run, and `check` ran them.
+    tests = [] if re.search(r"^fn main\(", whole.read_text(), re.M) else ["--tests"]
+    must = (0, "", "") if tests else told([WAVE, "run", "--seed", str(seed), whole, *args])
+    does = must if tests else told([wave, "run", "--seed", str(seed), root, *args], **env)
     if plain(must) != plain(does): return Counter(), f"{root}: differs from {whole}: {difference(must, does)}"
     if seed % 2:
         binary = folder / f"{seed}-bin"
-        code, out, err = told([wave, "build", root, "-o", binary, "--sanitize"], limit=300, **env)
+        code, out, err = told([wave, "build", root, "-o", binary, "--sanitize", *tests], limit=300, **env)
         if code: return Counter(), f"{root}: does not build: {out[:300]} {err[:500]}"
         does = told([binary, *args], WAVE_SEED=str(seed))
         binary.unlink()
         if plain(must) != plain(does): return Counter(), f"{root}: compiled it differs from {whole}: {difference(must, does)}"
     kinds = Counter(built=seed % 2, ran=1)
-    for spoiled, codes in SPOILS:
+    # In a real program a name may be that of a variable too, so nobody knows which one a file cannot do without.
+    for spoiled, codes in SPOILS[3 * (seed % 3 > 0):]:
         try: other = spoiled(split, files)
         except IndexError: continue
         root = write(folder / f"{seed}-{spoiled.__name__}", other)
