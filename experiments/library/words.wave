@@ -1,0 +1,42 @@
+import bits
+import clock
+import lists
+import numbers
+import term
+import text
+import utf8
+
+pub fn main(args: vec[string]) needs { alloc, io.term, io.clock } {
+    let n = unwrap_or(parse_i64(args[1]), 0)
+    let times = 2000000 / n
+    var v = vec.new[i64]()
+    var x = 1
+    for _ in 0..n {
+        x = (x *% 6364136223846793005) +% 1442695040888963407
+        push(mut v, x)
+    }
+    let s = repeat("añb☺c ", n)
+    var sum = 0
+    let t0 = clock.now()
+    for r in 0..times { for i in 0..n { sum = sum +% bits.ones(u64(v[i] & 0xffff_ffff)) +% bits.leading_zeros(u64((v[i] & 0xffff_ffff) + r)) } }
+    let t1 = clock.now()
+    for _ in 0..times { sum = sum +% utf8.count_chars(s) }
+    let t2 = clock.now()
+    for _ in 0..times { for c in utf8.chars(s) { sum = sum +% i64(c) } }
+    let t3 = clock.now()
+    for _ in 0..times { sum = sum +% utf8.valid_length(bytes(s)) }
+    let t4 = clock.now()
+    for _ in 0..times { for i in 0..n { sum = sum +% i64(unwrap_or(numbers.parse_in(numbers.in_base(u64(v[i] & 0xffff_ffff), 16), 16), 0)) } }
+    let t5 = clock.now()
+    for _ in 0..times { for i in 0..n { sum = sum +% len(numbers.fixed(f64(v[i] & 0xffff_ffff) / 1000.0, 2)) } }
+    let t6 = clock.now()
+    for _ in 0..times {
+        var w = copy v
+        lists.sort_least(mut w, min(n, 10))
+        sum = sum +% w[0]
+    }
+    let t7 = clock.now()
+    for _ in 0..times { sum = sum +% len(text.quoted(s)) }
+    let t8 = clock.now()
+    term.print("{sum} bits {(t1 - t0) / 1000} count {(t2 - t1) / 1000} chars {(t3 - t2) / 1000} valid {(t4 - t3) / 1000} hex {(t5 - t4) / 1000} fixed {(t6 - t5) / 1000} least {(t7 - t6) / 1000} quoted {(t8 - t7) / 1000}")
+}
