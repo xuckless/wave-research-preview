@@ -1,4 +1,4 @@
-// A list is a `vec` where one is wanted, made with one allocation.
+// A list is a `vec` where one is wanted, made with one allocation. `none` and `[]` learn from the other arguments of what they are.
 import term
 
 type tree = struct { name: string, kids: vec[tree] }
@@ -18,6 +18,8 @@ fn evens(a: i64, b: i64) -> vec[string] fails bad needs { alloc } { [try even(a)
 
 fn tokens() -> vec[token] needs { alloc } { [token(n: 1), token(n: 2)] }
 
+fn len_with[t](a: slice[t], _x: t) -> i64 needs {} { len(a) }
+
 fn main() needs { io.term, alloc } {
     var v = lines_of(3)
     push(mut v, "c")
@@ -30,4 +32,5 @@ fn main() needs { io.term, alloc } {
         let token(n) = move t
         term.print("{n}")
     })
+    term.print("{unwrap_or(none, 3)} {unwrap_or(none, "s")} {len_with([], 3)}")
 }

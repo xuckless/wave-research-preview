@@ -2464,8 +2464,12 @@ impl Cx<'_> {
             Ok(None) => {}
         }
         // The first argument's type opens its namespace.
-        let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).map(|a| {
-            let of = self.w.fns.get(&(here.clone(), n.clone()));
+        let of = self.w.fns.get(&(here.clone(), n.clone())).cloned();
+        let of = of.as_ref();
+        // `none` and `[]` open one too, and wait for the other arguments to say of what they are.
+        let told = |a: &&ast::Arg| self.turn_of(&a.value) != Turn::Empty || of.is_some_and(|s| s.generics.is_empty());
+        let empty = args.first().filter(|a| !told(a)).map(|a| if let ExprKind::Array(_) = a.value.kind { Ty::of("slice", Ty::Never) } else { Ty::of("option", Ty::Never) });
+        let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).filter(told).map(|a| {
             self.for_c = of.is_some_and(|s| gives_to_c(s, 0)) && named(&a.value);
             let own = of.filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
             self.expr(&a.value, own.as_ref())
@@ -2475,7 +2479,7 @@ impl Cx<'_> {
         for m in [here.as_str(), "core"] {
             found.extend(self.w.fns.get(&(m.into(), n.clone())).map(|s| (s.clone(), Make::Fn(m.into()))));
         }
-        match first.as_ref().map(|f| peel(&f.ty)) {
+        match first.as_ref().map(|f| peel(&f.ty)).or(empty.as_ref()) {
             Some(Ty::Never) if found.is_empty() => return Ex { at, ty: Ty::Never, kind: ExKind::Bad },
             Some(Ty::Named(t, of)) if t == "dyn" => {
                 let i = of[0].to_string();
@@ -2608,6 +2612,18 @@ impl Cx<'_> {
         }
     }
 
+    fn turn_of(&self, e: &Expr) -> Turn {
+        match &e.kind {
+            // A variable may have that name too.
+            ExprKind::Name(n) if n == "none" && self.find(n).is_none() => Turn::Empty,
+            ExprKind::Array(items) if items.is_empty() => Turn::Empty,
+            ExprKind::Array(_) => Turn::Literals,
+            ExprKind::Closure { .. } => Turn::Closures,
+            _ if loose(e) => Turn::Literals,
+            _ => Turn::First,
+        }
+    }
+
     /// Checks a call against a signature, working out its type parameters on the way.
     #[allow(clippy::too_many_arguments)]
     fn through(&mut self, sig: &Sig, make: Make, types: Vec<Ty>, args: &[ast::Arg], first: Option<Ex>, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
@@ -2671,10 +2687,15 @@ impl Cx<'_> {
         if self.head.is_some() && matches!(&make, Make::Fn(m) if IN_TESTS.contains(&(m, name))) {
             self.say("E0616", at, format!("only the block of a `test` can call `{name}`, which makes up what the program finds")).hint("call it in each `test` before what it is for");
         }
-        // Literals and closures learn their type from the other arguments, so they wait.
-        for waits in [false, true] {
+        // What learns its type from the other arguments waits for them.
+        for turn in [Turn::First, Turn::Literals, Turn::Closures, Turn::Empty] {
             for (i, a) in args.iter().enumerate() {
-                if done[i].is_some() || waits != (loose(&a.value) || matches!(a.value.kind, ExprKind::Closure { .. })) {
+                if done[i].is_some() || turn != self.turn_of(&a.value) {
+                    continue;
+                }
+                // One empty argument that nothing tells its type is one mistake, however many follow.
+                if turn == Turn::Empty && done.iter().flatten().any(|e| matches!(e.kind, ExKind::Bad)) {
+                    done[i] = Some(Ex { at: a.value.at, ty: Ty::Never, kind: ExKind::Bad });
                     continue;
                 }
                 let open = sig.params[i].2.with(&fresh).with(&solved);
@@ -3421,6 +3442,17 @@ fn loose(e: &Expr) -> bool {
         ExprKind::Binary(op, a, b) => !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or) && loose(a) && loose(b),
         _ => false,
     }
+}
+
+/// When an argument is looked at, in this order. What comes later knows what the earlier ones decided.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    First,
+    /// They have a type of their own where nothing else decides it.
+    Literals,
+    Closures,
+    /// `none` and `[]` can only be told.
+    Empty,
 }
 
 /// A box is read through.

@@ -1,0 +1,2 @@
+// E0116 the other argument is empty too
+fn f() needs {} { _ = unwrap_or(none, none) }
