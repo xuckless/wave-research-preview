@@ -160,7 +160,7 @@ pub fn distance(a: &str, b: &str) -> usize {
 pub fn applied(src: &str, edits: &[Edit]) -> String {
     let imports = || src.split_inclusive('\n').scan(0, |at, line| {
         *at += line.len();
-        Some((*at - line.len(), *at, line.strip_prefix("import ").map(str::trim)))
+        Some((*at - line.len(), *at, line.trim_start().strip_prefix("import ").map(str::trim)))
     }).filter_map(|(from, to, name)| Some((from, to, name?)));
     let mut spans: Vec<(usize, usize, String)> = edits.iter().filter_map(|e| match e {
         Edit::Replace(at, text) => Some((at.start, at.end, text.clone())),

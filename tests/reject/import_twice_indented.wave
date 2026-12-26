@@ -1,0 +1,4 @@
+// E0902 the second is not at the start of its line, and `--fix` leaves both out
+import rand
+ import rand
+fn main() needs {} { }
