@@ -1,5 +1,5 @@
 // One of each thing that an export may take and give, and the ways in which one traps. `kit.c` and `kit.rs` call it.
-
+import deque
 type kit_err = copy enum { empty, too_long, unknown } derives eq
 type point = extern struct { x: f64, y: f64 }
 type grid = extern struct { class: u8, rows: array[array[i32, 3], 2], corner: point }
@@ -156,3 +156,24 @@ pub extern fn churn(n: i64) -> i64 needs { alloc } {
 
 /// Nothing in it traps but the stack.
 pub extern fn halves(x: f64) -> f64 needs {} { if x < 1.0 { x } else { halves(x / 2.0) } }
+
+/// Whoever waits, the first one first.
+type queue = struct { waiting: deque[i64] }
+
+pub extern fn queue_new() -> box[queue] needs { alloc } { box queue(waiting: deque.new[i64]()) }
+
+pub extern fn queue_len(q: queue) -> i64 fails kit_err needs {} { deque.len(q.waiting) }
+
+/// Makes a room and fills it, so compiled code lends it copies of the first two. It finds out in the middle that `seen` is too short.
+fn joined(q: mut queue, at: mut point, seen: mut slice[i64], n: i64) -> i64 needs { alloc } {
+    var before = buf.new[i64](n)
+    for i in 0..n {
+        push(mut before, deque.len(q.waiting))
+        deque.push_back(mut q.waiting, i)
+        at.x += 1.0
+        seen[i] = i
+    }
+    sum(before[0..n])
+}
+
+pub extern fn queue_join(q: mut queue, at: mut point, seen: mut slice[i64], n: i64) -> i64 fails kit_err needs { alloc } { joined(mut q, mut at, mut seen, n) }

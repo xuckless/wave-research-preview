@@ -220,6 +220,24 @@ static void survives(void) {
   CHECK(kit_mean(NULL, 1, &out) == kit_trapped && kit_mean(&v, -1, &out) == kit_trapped && kit_mean(&v, 1, NULL) == kit_trapped && out == 7);
   CHECK(!strcmp(kit_last_trap()->message, "`mean` was called from outside with a null pointer for its result"));
 }
+/// The room of the queue has moved when the trap comes, and what C holds knows nothing of it.
+static void survives_room(void) {
+  static int64_t seen[100];
+  int64_t n = 0;
+  kit_queue *q = kit_queue_new(), *other = kit_queue_new();
+  kit_point at = {0, 7};
+  CHECK(kit_queue_join(q, &at, seen, 100, 40, &n) == kit_ok && n == 780 && at.x == 40 && kit_queue_join(other, &at, seen, 100, 3, &n) == kit_ok && n == 3);
+  CHECK(kit_queue_join(q, &at, seen, INT64_MAX / 8, 1, &n) == kit_trapped && !strcmp(kit_last_trap()->message, "`queue_join` was called from outside with a length for `seen` that no list has"));
+  CHECK(kit_queue_len(q, &n) == kit_ok && n == 40);
+  CHECK(kit_queue_join(q, &at, seen, 100, 200, &n) == kit_trapped && n == 40 && !strcmp(kit_last_trap()->message, "index 100 is outside a length of 100"));
+  CHECK(kit_queue_len(q, &n) == kit_trapped && strstr(kit_last_trap()->message, "that a trap left half changed"));
+  CHECK(kit_queue_join(q, &at, seen, 100, 1, &n) == kit_trapped && n == 40);
+  kit_queue_free(q);
+  // What is lent beside it may be half written, and is still that of C.
+  CHECK(at.x >= 43 && at.x <= 144 && at.y == 7 && seen[99] == 99);
+  CHECK(kit_queue_join(other, &at, seen, 100, 2, &n) == kit_ok && n == 7 && kit_queue_len(other, &n) == kit_ok && n == 5);
+  kit_queue_free(other);
+}
 static void *each_survives(void *with) { return survives(), with; }
 static void survive_together(void) { on_threads(THREADS, 0, each_survives); }
 static kit_counter *spoiled(void) {
@@ -256,7 +274,7 @@ static const one_case cases[] = {
   CASE(values), CASE(objects), CASE(twins), CASE(threads), CASE(first), CASE(come_and_go), CASE(at_thread_end), CASE(handed_over), CASE(quiet_signals), CASE(forked), CASE(other_stack),
   CASE(deep_enough), CASE(trap_deep), CASE(trap_deep_small), CASE(trap_deep_wide), CASE(deep_drop), CASE(trap_deep_same), CASE(trap_overflow), CASE(trap_requires), CASE(trap_null_list),
   CASE(trap_negative), CASE(trap_too_long), CASE(trap_null_struct), CASE(trap_null_object), CASE(trap_null_back), CASE(hook), CASE(hook_traps), CASE(hook_gone), CASE(hook_in_call), CASE(hook_in_call_traps),
-  CASE(survives), CASE(survive_together), CASE(trap_lost), CASE(trap_after),
+  CASE(survives), CASE(survives_room), CASE(survive_together), CASE(trap_lost), CASE(trap_after),
   CASE(trap_together), CASE(trap_line_held),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

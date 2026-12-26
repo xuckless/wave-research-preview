@@ -68,7 +68,7 @@ SAYS = {
     "parts trap_here": ("parts.wave:11:15: `area` was called from outside with a null pointer for `s`\n", from_outside(11, "area", "a null pointer for `s`")),
     "kit trap_lost": ("", SPOILED + from_outside(93, "counter_total", "an object for `c` that a trap left half changed")), "kit trap_after": ("", SPOILED + "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
     "kit hook_in_call": ("5 + 9223372036854775807 does not fit in `i64`|87|5\n", SPOILED, 0), "kit hook_in_call_traps": ("hook\n", SPOILED),
-    "kit survives": ("", None, 0), "kit survive_together": ("", None, 0), "busy item_stops": ("", None, 0), "busy within_c": ("", None, 0), "busy hook_lost": ("", None, 0),
+    "kit survives": ("", None, 0), "kit survives_room": ("", None, 0), "kit survive_together": ("", None, 0), "busy item_stops": ("", None, 0), "busy within_c": ("", None, 0), "busy hook_lost": ("", None, 0),
     "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
 }
 # What the header says of a function, above it.
@@ -143,6 +143,7 @@ def driver(folder, *flags):
 MISTAKES = [
     ("a call that traps leaves its way back", "if (_setjmp(back.at)) {\nwave_back_out(&back);\n", "if (_setjmp(back.at)) {\n", "static", "kit trap_after"),
     ("what a trap left half changed is given on", "wave_break(p0);\n", "", "static", "kit survives"),
+    ("a queue whose room has moved is given on", "wave_break(p0);\n", "", "address,undefined", "kit survives_room"),
     ("a trap goes back over C", "wave_back *way = wave_way_back; wave_way_back = NULL", "wave_back *way = wave_way_back", "static", "busy trap_within"),
     ("a trap in a loop is forgotten", "  if (!l->trapped) return;\n", "  return;\n", "static", "busy item_stops"),
     ("what a hand trapped on stays with it", "  wave_last.said = l->said;\n", "", "static", "busy item_stops"),
@@ -249,7 +250,7 @@ def ways_back(folder):
     wave("build", "--lib", os.path.join(HERE, "kit.wave"), "-o", c)
     made = {name: body for name, body in re.findall(r'C_NAME\("\w+?_(\w+)"\);\n(.*?)\n}\n', open(c).read(), re.S)}
     found = {name for name, body in made.items() if "_setjmp" in body}
-    yield "who sets a way back", None if len(made) > 25 and found == {"words", "counter_add", "counter_split"} else f"{len(made)}: {found}"
+    yield "who sets a way back", None if len(made) > 25 and found == {"words", "counter_add", "counter_split", "queue_join"} else f"{len(made)}: {found}"
 
 
 def headers(folder):
