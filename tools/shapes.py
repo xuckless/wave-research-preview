@@ -35,7 +35,7 @@ type tok = linear struct { n: i64, name: string }
 type way = linear enum { idle, busy(tok), twice(tok, box[way]) }
 type pack = linear struct { t: tok, d: rec }
 type desk = linear struct { t: tok, files: vec[fs.file], last: option[fs.file], note: string }
-type seat = linear enum { nobody, one(fs.file), both(box[desk], net.listener) }
+type seat = linear enum { nobody, one(fs.file), pair(box[desk], net.listener) }
 interface hold {
     fn hold_see(x: self) needs { alloc, io.term, par }
     fn hold_bump(x: mut self, n: i64) needs { alloc, io.term, par }
@@ -116,7 +116,7 @@ fn new_seats(n: i64) -> vec[seat] needs { alloc, io.term, suspend, io.fs.read, i
     push(mut v, nobody)
     match catch await fs.open("/etc/hosts") { ok(f) => push(mut v, one(move f)), err(e) => term.print("{e}") }
     if n % 2 == 1 {
-        match catch await net.listen("127.0.0.1:0") { ok(l) => push(mut v, both(box desk(t: new_tok(n + 20), files: vec.new(), last: none, note: "both"), move l)), err(e) => term.print("{e}") }
+        match catch await net.listen("127.0.0.1:0") { ok(l) => push(mut v, pair(box desk(t: new_tok(n + 20), files: vec.new(), last: none, note: "both"), move l)), err(e) => term.print("{e}") }
     }
     replace(mut v, vec.new())
 }
@@ -133,7 +133,7 @@ fn end_seats(v: move vec[seat]) needs { alloc, io.term, suspend } {
         match move s {
             nobody => {},
             one(f) => await close(move f),
-            both(d, l) => {
+            pair(d, l) => {
                 defer await close(move l)
                 await end_desk(move d)
             },
@@ -822,7 +822,7 @@ class Function:
         if not self.may_wait(): return self.if_(need)
         x, i = self.fresh("w"), self.fresh("i")
         ty, change = self.r.choice([("desk", 'append(mut {x}.note, "!")'), ("desk", 'end(replace(mut {x}.t, new_tok(n)))'), ("seats", "push(mut {x}, nobody)"), ("seats", "swap(mut {x}, 0, len({x}) - 1)"),
-                                    ("seats", 'for mut ' + i + ' in {x} { match mut ' + i + ' { both(d, l) => look("{d.note} {port(l) > 0}"), one(_) => look("one"), nobody => look("nobody") } }')])
+                                    ("seats", 'for mut ' + i + ' in {x} { match mut ' + i + ' { pair(d, l) => look("{d.note} {port(l) > 0}"), one(_) => look("one"), nobody => look("nobody") } }')])
         # The `defer` runs before a `yield` that comes later.
         self.put("if true {")
         self.put(f"var {x} = await new_{ty}(n)")
