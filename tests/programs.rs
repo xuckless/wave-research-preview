@@ -1646,21 +1646,57 @@ fn with_a_task(program: &Path) -> PathBuf {
     path
 }
 
-/// Each row of `tests/run/paths.wave` in a real folder. Its tests do the same in the files of a test. With a task the calls go
-/// to helper threads.
+/// What `tests/run/paths.wave` says of links, which a test has none of: `folder` leads to `d`, `file` to `d/x`, and `lost` to
+/// nothing. What is behind a link stays, also where a slash at the end would make a system follow it.
+const LINKED: &[(&[&str], &str)] = &[
+    (&["remove", "folder", ""], "done"),
+    (&["remove", "lost", ""], "done"),
+    (&["remove", "folder/", ""], "not_a_directory"),
+    (&["unmake", "folder", ""], "not_a_directory"),
+    (&["unmake", "folder/", ""], "not_a_directory"),
+    (&["rename", "folder", "new"], "done"),
+    (&["rename", "folder/", "new"], "not_a_directory"),
+    (&["rename", "d", "folder/"], "not_a_directory"),
+    (&["rename", "d/x", "folder"], "done"),
+    (&["make", "lost", ""], "exists"),
+    (&["make", "lost/", ""], "exists"),
+    (&["save", "folder", ""], "done"),
+    (&["save", "folder/new", ""], "done"),
+    (&["append", "file", ""], "done"),
+    (&["append", "folder", ""], "is_a_directory"),
+    (&["facts", "lost", ""], "done"),
+    (&["behind", "lost", ""], "not_found"),
+];
+
+/// Each row of `tests/run/paths.wave` in a real folder, and what there is no simulating of. Its tests do the same in the files
+/// of a test. With a task the calls go to helper threads.
 #[test]
 fn a_real_folder_refuses_what_a_test_refuses() {
-    let program = wave("tests/run/paths");
-    let mut interpreted = Command::new(env!("CARGO_BIN_EXE_wave"));
-    interpreted.arg("run").arg(&program);
-    let built = [("alone", program.clone()), ("tasks", with_a_task(&program))].map(|(how, path)| Command::new(build(&path, how, &[]).unwrap()));
+    use std::os::unix::fs::symlink;
     let root = std::env::temp_dir().join(format!("wave-paths-{}", std::process::id()));
-    let wrong = [interpreted].into_iter().chain(built).filter_map(|mut command| {
-        std::fs::create_dir(&root).unwrap();
-        let wrong = wrong_output(command.current_dir(&root), &("tests/run/paths", &[], "\n", 0));
-        std::fs::remove_dir_all(&root).unwrap();
-        wrong
-    }).collect();
+    let mut wrong = vec![];
+    for (program, says) in [("tests/run/paths", "\n"), ("tests/run/files_kept_open", "as it should\n")] {
+        let path = wave(program);
+        let built = [("alone", path.clone()), ("tasks", with_a_task(&path))].map(|(how, path)| build(&path, how, &[]).unwrap());
+        let ways = [(Path::new(env!("CARGO_BIN_EXE_wave")), vec!["run", path.to_str().unwrap()]), (&built[0], vec![]), (&built[1], vec![])];
+        for (tool, before) in ways {
+            let mut run = |args: &[&str], says: &str| {
+                std::fs::create_dir(&root).unwrap();
+                std::fs::create_dir(root.join("d")).unwrap();
+                std::fs::write(root.join("d/x"), "").unwrap();
+                for (to, name) in [("d", "folder"), ("d/x", "file"), ("gone", "lost")] {
+                    symlink(to, root.join(name)).unwrap();
+                }
+                wrong.extend(wrong_output(Command::new(tool).args(&before).current_dir(&root), &(program, args, says, 0)));
+                assert!(root.join("d").is_dir(), "{args:?}");
+                std::fs::remove_dir_all(&root).unwrap();
+            };
+            run(&[], says);
+            if program == "tests/run/paths" {
+                LINKED.iter().for_each(|(args, says)| run(args, &format!("{says}\n")));
+            }
+        }
+    }
     report(wrong);
 }
 

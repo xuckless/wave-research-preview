@@ -1,124 +1,217 @@
 //! The files that a test has: in memory, and refused where a system refuses them. `runtime.h` has the same.
 
+use super::files::{EINVAL, EISDIR, ENOENT, ENOTDIR, ENOTEMPTY, EEXIST, Facts, Kind, no};
 use std::collections::BTreeMap;
-use std::io::{Error, Read, Result};
+use std::io::{Read, Result};
 use std::sync::{Arc, Mutex};
 
-const NOT_FOUND: i32 = 2;
-const EXISTS: i32 = 17;
-const NOT_A_DIRECTORY: i32 = 20;
-const IS_A_DIRECTORY: i32 = 21;
+type Bytes = Arc<Mutex<Vec<u8>>>;
 
-pub enum Node {
-    /// The bytes, which whoever has the file open shares.
-    File(Arc<Mutex<Vec<u8>>>),
+enum Holds {
+    /// Whoever has the file open shares its bytes.
+    File(Bytes),
     Folder(BTreeMap<Vec<u8>, usize>),
 }
 
-/// Every node and the folder that it is in, which is none once it was removed.
-pub struct Disk(Vec<(Node, Option<usize>)>);
+struct Node {
+    holds: Holds,
+    /// The folder that it is in, which is none once it was removed.
+    folder: Option<usize>,
+    changed: i128,
+}
+
+/// All that there ever were.
+pub struct Disk(Vec<Node>);
 
 const ROOT: usize = 0;
 /// Where the program stands.
 const HOME: usize = 2;
 
-/// What a path leads to, or why to nothing. A last part that is missing has its place: a folder, and the name in there.
-struct Found<'p> {
-    node: Result<usize>,
-    place: Option<(usize, &'p [u8])>,
-}
-
-fn no<T>(why: i32) -> Result<T> {
-    Err(Error::from_raw_os_error(why))
-}
+/// A folder, and a name in there.
+type Place<'p> = (usize, &'p [u8]);
 
 impl Disk {
     pub fn new() -> Disk {
-        let mut disk = Disk(vec![(Node::Folder(BTreeMap::new()), Some(ROOT))]);
-        for name in ["tmp", "home"] {
-            disk.put(Node::Folder(BTreeMap::new()), (ROOT, name.as_bytes()));
-        }
-        disk
+        let folder = |inside| Node { holds: Holds::Folder(BTreeMap::from_iter(inside)), folder: Some(ROOT), changed: 0 };
+        Disk(vec![folder(vec![(b"tmp".to_vec(), 1), (b"home".to_vec(), HOME)]), folder(vec![]), folder(vec![])])
     }
 
-    fn put(&mut self, node: Node, (folder, name): (usize, &[u8])) {
-        self.0.push((node, Some(folder)));
-        let new = self.0.len() - 1;
-        if let Node::Folder(inside) = &mut self.0[folder].0 {
-            inside.insert(name.to_vec(), new);
-        }
+    fn inside(&mut self, folder: usize) -> &mut BTreeMap<Vec<u8>, usize> {
+        let Holds::Folder(inside) = &mut self.0[folder].holds else { unreachable!("a folder") };
+        inside
     }
 
-    fn find<'p>(&self, path: &'p [u8]) -> Found<'p> {
-        let mut found = Found { node: if path.is_empty() { no(NOT_FOUND) } else { Ok(if path[0] == b'/' { ROOT } else { HOME }) }, place: None };
+    /// Puts a node at a place where nothing is.
+    fn hang(&mut self, node: usize, (folder, name): Place, now: i128) {
+        self.0[node].folder = Some(folder);
+        self.0[folder].changed = now;
+        self.inside(folder).insert(name.to_vec(), node);
+    }
+
+    /// Takes one out of its folder.
+    fn take(&mut self, node: usize, now: i128) {
+        let folder = self.0[node].folder.take().expect("what a path leads to is in a folder");
+        self.0[folder].changed = now;
+        self.inside(folder).retain(|_, n| *n != node);
+    }
+
+    fn add(&mut self, holds: Holds, place: Place, now: i128) -> usize {
+        self.0.push(Node { holds, folder: None, changed: now });
+        self.hang(self.0.len() - 1, place, now);
+        self.0.len() - 1
+    }
+
+    /// What a path leads to, or why to nothing. A last part that names something has its place, also where nothing is.
+    fn find<'p>(&self, path: &'p [u8]) -> (Result<usize>, Option<Place<'p>>) {
+        let mut found = if path.is_empty() { no(ENOENT) } else { Ok(if path[0] == b'/' { ROOT } else { HOME }) };
+        let mut place = None;
         for part in path.split(|b| *b == b'/') {
-            found.place = None;
-            let Ok(at) = found.node else { break };
-            let (Node::Folder(inside), Some(above)) = &self.0[at] else {
-                found.node = no(NOT_A_DIRECTORY);
-                break;
-            };
+            place = None;
+            let Ok(at) = found else { break };
+            let (Holds::Folder(inside), above) = (&self.0[at].holds, self.0[at].folder) else { return (no(ENOTDIR), None) };
+            let Some(above) = above else { return (no(ENOENT), None) };
             match part {
                 b"" | b"." => {}
-                b".." => found.node = Ok(*above),
+                b".." => found = Ok(above),
                 name => {
-                    found.node = inside.get(name).copied().ok_or_else(|| Error::from_raw_os_error(NOT_FOUND));
-                    found.place = Some((at, name));
+                    found = inside.get(name).map_or(no(ENOENT), |node| Ok(*node));
+                    place = Some((at, name));
                 }
             }
         }
-        found
+        (found, place)
     }
 
     /// The file at `path`, to be read.
     pub fn open(&self, path: &[u8]) -> Result<Reader> {
-        match &self.0[self.find(path).node?].0 {
-            Node::File(bytes) => Ok(Reader { bytes: bytes.clone(), at: 0 }),
-            Node::Folder(_) => no(IS_A_DIRECTORY),
+        match &self.0[self.find(path).0?].holds {
+            Holds::File(bytes) => Ok(Reader { bytes: bytes.clone(), at: 0 }),
+            Holds::Folder(_) => no(EISDIR),
         }
     }
 
-    /// The names in a folder, and whether each is one.
-    pub fn list(&self, path: &[u8]) -> Result<Vec<(&[u8], bool)>> {
-        match &self.0[self.find(path).node?].0 {
-            Node::Folder(inside) => Ok(inside.iter().map(|(name, node)| (&name[..], matches!(self.0[*node].0, Node::Folder(_)))).collect()),
-            Node::File(_) => no(NOT_A_DIRECTORY),
+    /// The names in a folder.
+    pub fn list(&self, path: &[u8]) -> Result<Vec<(&[u8], Kind)>> {
+        match &self.0[self.find(path).0?].holds {
+            Holds::Folder(inside) => Ok(inside.iter().map(|(name, node)| (&name[..], self.facts(*node).kind)).collect()),
+            Holds::File(_) => no(ENOTDIR),
         }
     }
 
-    pub fn size(&self, path: &[u8]) -> Result<usize> {
-        self.open(path).map(|file| file.bytes.lock().unwrap().len())
+    fn facts(&self, node: usize) -> Facts {
+        let changed = self.0[node].changed;
+        match &self.0[node].holds {
+            Holds::File(bytes) => Facts { kind: Kind::Regular, size: bytes.lock().unwrap().len() as u64, changed },
+            Holds::Folder(_) => Facts { kind: Kind::Directory, size: 0, changed },
+        }
+    }
+
+    pub fn look(&self, path: &[u8]) -> Result<Facts> {
+        self.find(path).0.map(|node| self.facts(node))
     }
 
     /// Puts a new file with `bytes` at `path`, also where another one is.
-    pub fn write(&mut self, path: &[u8], bytes: Vec<u8>) -> Result<()> {
-        let found = self.find(path);
-        match (&found.node, found.place) {
-            (Ok(node), _) if matches!(self.0[*node].0, Node::Folder(_)) => no(IS_A_DIRECTORY),
-            (_, Some(place)) => Ok(self.put(Node::File(Arc::new(Mutex::new(bytes))), place)),
-            (_, None) => found.node.map(drop),
+    pub fn put(&mut self, path: &[u8], bytes: Vec<u8>, now: i128) -> Result<()> {
+        let file = Holds::File(Arc::new(Mutex::new(bytes)));
+        match self.find(path) {
+            (Ok(node), Some(_)) if matches!(self.0[node].holds, Holds::Folder(_)) => no(EISDIR),
+            (found, Some(place)) => {
+                if let Ok(old) = found {
+                    self.take(old, now);
+                }
+                self.add(file, place, now);
+                Ok(())
+            }
+            (found, None) => found.and(no(EISDIR)),
         }
     }
 
-    pub fn make_directory(&mut self, path: &[u8]) -> Result<()> {
-        let found = self.find(path);
-        match (found.node, found.place) {
-            (Ok(_), _) => no(EXISTS),
-            (Err(_), Some(place)) => Ok(self.put(Node::Folder(BTreeMap::new()), place)),
+    pub fn make_directory(&mut self, path: &[u8], now: i128) -> Result<()> {
+        match self.find(path) {
+            (Ok(_), _) => no(EEXIST),
+            (Err(_), Some(place)) => {
+                self.add(Holds::Folder(BTreeMap::new()), place, now);
+                Ok(())
+            }
             (Err(why), None) => Err(why),
+        }
+    }
+
+    pub fn remove(&mut self, path: &[u8], now: i128) -> Result<()> {
+        let node = self.find(path).0?;
+        match self.0[node].holds {
+            Holds::File(_) => Ok(self.take(node, now)),
+            Holds::Folder(_) => no(EISDIR),
+        }
+    }
+
+    pub fn remove_directory(&mut self, path: &[u8], now: i128) -> Result<()> {
+        let node = self.find(path).0?;
+        match &self.0[node].holds {
+            Holds::File(_) => no(ENOTDIR),
+            Holds::Folder(inside) if !inside.is_empty() => no(ENOTEMPTY),
+            Holds::Folder(_) => Ok(self.take(node, now)),
+        }
+    }
+
+    /// Both paths end in what names something.
+    pub fn rename(&mut self, from: &[u8], to: &[u8], now: i128) -> Result<()> {
+        let node = self.find(from).0?;
+        let (old, place) = self.find(to);
+        let Some(place) = place else { return old.map(drop) };
+        if old.as_ref().is_ok_and(|old| *old == node) {
+            return Ok(());
+        }
+        if std::iter::successors(Some(place.0), |at| self.0[*at].folder.filter(|_| *at != ROOT)).any(|at| at == node) {
+            return no(EINVAL);
+        }
+        if let Ok(old) = old {
+            match (&self.0[node].holds, &self.0[old].holds) {
+                (Holds::File(_), Holds::Folder(_)) => return no(EISDIR),
+                (Holds::Folder(_), Holds::File(_)) => return no(ENOTDIR),
+                (Holds::Folder(_), Holds::Folder(inside)) if !inside.is_empty() => return no(ENOTEMPTY),
+                _ => self.take(old, now),
+            }
+        }
+        self.take(node, now);
+        self.hang(node, place, now);
+        Ok(())
+    }
+
+    /// The file at `path`, to be written at its end, or a new one.
+    pub fn open_append(&mut self, path: &[u8], now: i128) -> Result<usize> {
+        match self.find(path) {
+            (Ok(node), _) if matches!(self.0[node].holds, Holds::Folder(_)) => no(EISDIR),
+            (Err(_), Some(place)) => Ok(self.add(Holds::File(Arc::default()), place, now)),
+            (found, _) => found,
+        }
+    }
+
+    pub fn append(&mut self, node: usize, more: &[u8], now: i128) {
+        let Holds::File(bytes) = &self.0[node].holds else { unreachable!("a file") };
+        bytes.lock().unwrap().extend(more);
+        if !more.is_empty() {
+            self.0[node].changed = now;
         }
     }
 }
 
 /// Reads a file, and finds what was put behind its end meanwhile, as in a system.
+#[derive(Clone)]
 pub struct Reader {
-    bytes: Arc<Mutex<Vec<u8>>>,
+    bytes: Bytes,
     at: usize,
+}
+
+impl Reader {
+    pub fn read_at(&self, to: &mut [u8], from: u64) -> Result<usize> {
+        self.bytes.lock().unwrap().get(from as usize..).unwrap_or(&[]).read(to)
+    }
 }
 
 impl Read for Reader {
     fn read(&mut self, to: &mut [u8]) -> Result<usize> {
-        let n = self.bytes.lock().unwrap().get(self.at..).unwrap_or(&[]).read(to)?;
+        let n = self.read_at(to, self.at as u64)?;
         self.at += n;
         Ok(n)
     }

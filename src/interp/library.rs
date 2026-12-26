@@ -3,11 +3,6 @@
 use super::*;
 use std::borrow::Cow;
 use std::io::{Read, Write};
-use std::path::Path;
-
-/// These are the same on every system that Wave compiles for.
-const IS_A_DIRECTORY: i32 = 21;
-const INVALID: i32 = 22;
 
 /// The variants of `fs_err` in `std.wave`, in order.
 fn fs_error(e: &std::io::Error) -> Value {
@@ -18,8 +13,9 @@ fn fs_error(e: &std::io::Error) -> Value {
         K::AlreadyExists => (2, vec![]),
         K::NotADirectory => (3, vec![]),
         K::IsADirectory => (4, vec![]),
-        K::InvalidData => (5, vec![]),
-        _ => (6, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
+        K::DirectoryNotEmpty => (5, vec![]),
+        K::InvalidData => (6, vec![]),
+        _ => (7, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
     };
     Value::Variant("fs_err".into(), i, parts)
 }
@@ -809,27 +805,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
     }))
 }
 
-/// The same as `under::open` in the files of a test.
-fn opened_below(disk: &Disk, root: &Path, name: &[u8]) -> std::io::Result<disk::Reader> {
-    disk.list(root.as_os_str().as_encoded_bytes())?;
-    let whole = [root.as_os_str().as_encoded_bytes(), b"/", name].concat();
-    disk.open(&whole).map_err(|e| if e.raw_os_error() == Some(IS_A_DIRECTORY) { std::io::ErrorKind::PermissionDenied.into() } else { e })
+fn kind(of: files::Kind) -> Value {
+    Value::Variant("fs.entry_kind".into(), of as u32, vec![])
 }
 
 /// These use up a file, so nothing calls them back.
 const SHIELDED: &[&str] = &["close", "discard", "persist"];
-
-fn in_memory(bytes: Vec<u8>) -> Open {
-    Open::Reading(Box::new(std::io::Cursor::new(bytes)))
-}
-
-/// Reads the first bytes of a file, so that a folder fails here. A short file does not stay open.
-fn reading(mut file: impl Read + Send + 'static) -> std::io::Result<Open> {
-    const FIRST: u64 = 1 << 16;
-    let mut first = Vec::new();
-    let n = (&mut file).take(FIRST).read_to_end(&mut first)?;
-    Ok(if (n as u64) < FIRST { in_memory(first) } else { Open::Reading(Box::new(std::io::Cursor::new(first).chain(file))) })
-}
 
 fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Result<Value, Value>> {
     if !SHIELDED.contains(&name) {
@@ -839,18 +820,16 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
         Value::File(i) => i,
         _ => unreachable!("a file"),
     };
+    let (now, kept) = (cx.wall(), cx.p.reads_at);
+    let unit = |()| Value::Unit;
     let done: std::io::Result<Value> = match name {
-        "open" | "open_under" | "create_temp" => {
-            let (path, below) = (cx.text(&args[0]), (name == "open_under").then(|| cx.text(&args[1])));
-            let opened = match (&cx.files, below) {
-                _ if name == "create_temp" => Ok(Open::Writing(vec![])),
-                (_, Some(below)) if under::bytes(below).is_none_or(|b| !under::goes_down(&b)) => Err(std::io::ErrorKind::PermissionDenied.into()),
-                (files, below) => under::path(path).and_then(|path| match (files, below.map(|name| under::bytes(name).unwrap())) {
-                    (Files::Real, Some(name)) => under::open(&path, &name).and_then(reading),
-                    (Files::Real, None) => under::open_whole(path).and_then(reading),
-                    (Files::Memory(disk), Some(name)) => opened_below(disk, &path, &name).and_then(reading),
-                    (Files::Memory(disk), None) => disk.open(path.as_os_str().as_encoded_bytes()).and_then(reading),
-                }),
+        "open" | "open_under" | "create_temp" | "open_append" => {
+            let path = cx.text(&args[0]).to_string();
+            let opened = match name {
+                "open" => cx.files.open(&path, kept).map(Open::Reading),
+                "open_under" => cx.files.open_under(&path, cx.text(&args[1]), kept).map(Open::Reading),
+                "open_append" => cx.files.open_append(&path, now).map(Open::Appending),
+                _ => Ok(Open::Writing(vec![])),
             };
             opened.map(|o| {
                 cx.open.push(o);
@@ -864,71 +843,63 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             }
             let Open::Reading(file) = &mut cx.open[i] else { unreachable!("an open file") };
             let mut bytes = Vec::new();
-            let read = file.take(most.map_or(u64::MAX, |n| n as u64)).read_to_end(&mut bytes);
+            let read = (&mut file.left).take(most.map_or(u64::MAX, |n| n as u64)).read_to_end(&mut bytes);
             cx.spend(bytes.len(), at)?;
             read.and_then(|_| match most {
                 Some(_) => Ok(Value::List(byte_values(&bytes))),
                 None => String::from_utf8(bytes).map(Value::Str).map_err(|_| std::io::ErrorKind::InvalidData.into()),
             })
         }
+        "read_at" => {
+            let (i, from, most) = (number(cx), index_of(&cx.own(args[1].clone())), index_of(&cx.own(args[2].clone())));
+            if most < 1 {
+                return cx.trap(at, format!("`fs.read_at` asks for at least one byte, not for {most}"));
+            }
+            if from < 0 {
+                return cx.trap(at, format!("`fs.read_at` from {from}, which is before the first byte"));
+            }
+            let Open::Reading(file) = &cx.open[i] else { unreachable!("an open file") };
+            let read = file.read_at(from as u64, most as u64);
+            cx.spend(read.as_ref().map_or(0, Vec::len), at)?;
+            read.map(|bytes| Value::List(byte_values(&bytes)))
+        }
         "write" => {
             let more = cx.bytes(&args[1]);
             let i = number(cx);
-            let Open::Writing(bytes) = &mut cx.open[i] else { unreachable!("an open file") };
-            bytes.extend(more);
-            Ok(Value::Unit)
+            match &mut cx.open[i] {
+                Open::Writing(bytes) => Ok(unit(bytes.extend(more))),
+                Open::Appending(file) => cx.files.append(file, &more, now).map(unit),
+                _ => unreachable!("an open file"),
+            }
         }
         "persist" => {
             let (i, path) = (number(cx), cx.text(&args[1]).to_string());
             let Open::Writing(bytes) = std::mem::replace(&mut cx.open[i], Open::Closed) else { unreachable!("an open file") };
-            match (under::path(&path), &mut cx.files) {
-                (Err(why), _) => Err(why),
-                (Ok(path), Files::Real) => under::write(&path, &bytes).map(|()| Value::Unit),
-                (Ok(path), Files::Memory(disk)) => disk.write(path.as_os_str().as_encoded_bytes(), bytes).map(|()| Value::Unit),
-            }
+            cx.files.persist(&path, bytes, now).map(unit)
         }
         "close" | "discard" => {
             let i = number(cx);
             cx.open[i] = Open::Closed;
             Ok(Value::Unit)
         }
-        "make_directory" => under::path(under::unslashed(cx.text(&args[0]))).and_then(|path| match &mut cx.files {
-            Files::Real => std::fs::create_dir(path),
-            Files::Memory(disk) => disk.make_directory(path.as_os_str().as_encoded_bytes()),
-        }).map(|()| Value::Unit),
-        "size" => {
-            let size = under::path(cx.text(&args[0])).and_then(|path| match &cx.files {
-                Files::Real => std::fs::metadata(path).and_then(|m| {
-                    let why = if m.is_dir() { IS_A_DIRECTORY } else { INVALID };
-                    if m.is_file() { Ok(m.len() as i128) } else { Err(std::io::Error::from_raw_os_error(why)) }
-                }),
-                Files::Memory(disk) => disk.size(path.as_os_str().as_encoded_bytes()).map(|n| n as i128),
-            });
-            size.map(whole)
+        "size" => cx.files.size(cx.text(&args[0])).map(|n| whole(n.into())),
+        "facts" | "facts_behind" => cx.files.facts(cx.text(&args[0]), name == "facts_behind").map(|own| {
+            Value::Struct("fs.facts".into(), vec![kind(own.kind), whole(own.size.into()), moment(own.changed)])
+        }),
+        "list" => cx.files.list(cx.text(&args[0])).map(|found| {
+            Value::List(found.into_iter().map(|(name, of)| Value::Struct("fs.dir_entry".into(), vec![Value::Str(name), kind(of)])).collect())
+        }),
+        "make_directory" | "remove" | "remove_directory" => {
+            let path = cx.text(&args[0]).to_string();
+            match name {
+                "make_directory" => cx.files.make_directory(&path, now),
+                "remove" => cx.files.remove(&path, now),
+                _ => cx.files.remove_directory(&path, now),
+            }.map(unit)
         }
-        "list" => {
-            let found: std::io::Result<Vec<(String, usize)>> = under::path(cx.text(&args[0])).and_then(|path| match &cx.files {
-                Files::Real => std::fs::read_dir(path).and_then(|all| {
-                    let mut found = Vec::new();
-                    for one in all {
-                        let one = one?;
-                        // Some file systems keep no kinds, and then the entry may be gone before it is asked for its own.
-                        let kind = match one.file_type() {
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                            kind => kind?,
-                        };
-                        let name = under::shown(one.file_name().as_encoded_bytes());
-                        found.push((name, [kind.is_file(), kind.is_dir(), kind.is_symlink(), true].iter().position(|k| *k).unwrap()));
-                    }
-                    Ok(found)
-                }),
-                Files::Memory(disk) => disk.list(path.as_os_str().as_encoded_bytes()).map(|all| all.into_iter().map(|(name, folder)| (under::shown(name), usize::from(folder))).collect()),
-            });
-            found.map(|mut found| {
-                found.sort();
-                found.dedup_by(|a, b| a.0 == b.0);
-                Value::List(found.into_iter().map(|(name, kind)| Value::Struct("fs.dir_entry".into(), vec![Value::Str(name), Value::Variant("fs.entry_kind".into(), kind as u32, vec![])])).collect())
-            })
+        "rename" => {
+            let (from, to) = (cx.text(&args[0]).to_string(), cx.text(&args[1]).to_string());
+            cx.files.rename(&from, &to, now).map(unit)
         }
         _ => unreachable!("fs.{name} is declared in std.wave but not written here"),
     };

@@ -3,7 +3,7 @@ import fs
 import term
 
 // What is done, to which path, and what is said. Each begins with a folder `d`, a folder `full` with a file `x`, and a file `f`.
-const attempts: array[string, 40] = [
+const attempts: array[string, 96] = [
     "make new done",
     "make new/ done",
     "make d/new// done",
@@ -44,6 +44,62 @@ const attempts: array[string, 40] = [
     "list f not_a_directory",
     "list none not_found",
     "list d/x not_found",
+    "remove f done",
+    "remove full/x done",
+    "remove d is_a_directory",
+    "remove d/ is_a_directory",
+    "remove d/. is_a_directory",
+    "remove full is_a_directory",
+    "remove none not_found",
+    "remove f/ not_a_directory",
+    "remove f/x not_a_directory",
+    "unmake d done",
+    "unmake d/ done",
+    "unmake full not_empty",
+    "unmake f not_a_directory",
+    "unmake f/ not_a_directory",
+    "unmake none not_found",
+    "unmake d/. io_failed(22)",
+    "unmake full/.. io_failed(22)",
+    "append new done",
+    "append f done",
+    "append d is_a_directory",
+    "append d/ is_a_directory",
+    "append new/ not_found",
+    "append f/ not_a_directory",
+    "append none/new not_found",
+    "append f/new not_a_directory",
+    "facts f done",
+    "facts d/ done",
+    "facts f/ not_a_directory",
+    "facts none not_found",
+    "behind full/x done",
+    "behind none not_found",
+    "rename f new done",
+    "rename f full/x done",
+    "rename f f done",
+    "rename f d/new done",
+    "rename f d is_a_directory",
+    "rename f d/ is_a_directory",
+    "rename f new/ not_found",
+    "rename f full/x/ not_a_directory",
+    "rename f/ new not_a_directory",
+    "rename f none/new not_found",
+    "rename f f/new not_a_directory",
+    "rename full/x full is_a_directory",
+    "rename none new not_found",
+    "rename none d not_found",
+    "rename d new done",
+    "rename d/ new/ done",
+    "rename d d done",
+    "rename d f not_a_directory",
+    "rename d f/ not_a_directory",
+    "rename d full not_empty",
+    "rename full d done",
+    "rename d d/new io_failed(22)",
+    "rename full full/none/new not_found",
+    "rename d . io_failed(22)",
+    "rename d/. new io_failed(22)",
 ]
 
 fn save(path: str) fails fs_err needs { suspend, io.fs.write } {
@@ -57,15 +113,27 @@ fn open(path: str) fails fs_err needs { suspend, io.fs.read } {
     await fs.close(try await fs.open(path))
 }
 
-fn tried(does: str, path: str) fails fs_err needs { suspend, io.fs, alloc } {
+fn append_to(path: str) fails fs_err needs { suspend, io.fs.write } {
+    var f = try await fs.open_append(path)
+    defer await fs.close(move f)
+    try await fs.write(mut f, bytes("more"))
+}
+
+fn tried(does: str, path: str, to: str) fails fs_err needs { suspend, io.fs, alloc } {
     if does == "make" { try await fs.make_directory(path) }
     if does == "save" { try await save(path) }
     if does == "open" { try await open(path) }
     if does == "list" { _ = try await fs.list(path) }
+    if does == "remove" { try await fs.remove(path) }
+    if does == "unmake" { try await fs.remove_directory(path) }
+    if does == "append" { try await append_to(path) }
+    if does == "facts" { _ = try await fs.facts(path) }
+    if does == "behind" { _ = try await fs.facts_behind(path) }
+    if does == "rename" { try await fs.rename(path, to) }
 }
 
-fn answer(does: str, path: str) -> string needs { suspend, io.fs, alloc } {
-    await tried(does, path) catch e { return "{e}" }
+fn answer(does: str, path: str, to: str) -> string needs { suspend, io.fs, alloc } {
+    await tried(does, path, to) catch e { return "{e}" }
     "done"
 }
 
@@ -84,12 +152,13 @@ fn surprises() -> string needs { suspend, io.fs, alloc } {
         let a = collect(split(attempts[i], " "))
         let root = "{i}"
         await begin(root) catch e { return "no beginning: {e}" }
-        let said = await answer(a[0], "{root}/{a[1]}")
+        // Only `rename` has a second path before what is said.
+        let said = await answer(a[0], "{root}/{a[1]}", "{root}/{a[len(a) - 2]}")
         // Neither what went well nor what failed leaves anything beside its target.
         for e in await fs.list(root) catch e { return "{e}" } {
             if starts_with(e.name, ".") { append(mut out, "{attempts[i]} leaves {e.name}\n") }
         }
-        if said != a[2] { append(mut out, "{attempts[i]}: {said}\n") }
+        if said != a[len(a) - 1] { append(mut out, "{attempts[i]}: {said}\n") }
     }
     out
 }
@@ -99,11 +168,11 @@ test "a test refuses what a system refuses" {
 }
 
 test "a test has a few folders" {
-    assert await answer("save", "/tmp/x") == "done" and await answer("save", "/tmp/a/x") == "not_found"
-    assert await answer("make", "/tmp") == "exists" and await answer("make", "/") == "exists" and await answer("make", "") == "not_found"
-    assert await answer("save", "x") == "done" and await answer("open", "/home/x") == "done" and await answer("open", "../../tmp/x") == "done"
+    assert await answer("save", "/tmp/x", "") == "done" and await answer("save", "/tmp/a/x", "") == "not_found"
+    assert await answer("make", "/tmp", "") == "exists" and await answer("make", "/", "") == "exists" and await answer("make", "", "") == "not_found"
+    assert await answer("save", "x", "") == "done" and await answer("open", "/home/x", "") == "done" and await answer("open", "../../tmp/x", "") == "done"
 }
 
 pub fn main(args: vec[string]) needs { suspend, io.fs, io.term, alloc } {
-    term.print(if len(args) == 3 { await answer(args[1], args[2]) } else { await surprises() })
+    term.print(if len(args) == 4 { await answer(args[1], args[2], args[3]) } else { await surprises() })
 }

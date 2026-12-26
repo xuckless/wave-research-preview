@@ -218,6 +218,8 @@ pub struct Program {
     pub io: bool,
     /// Whether it has functions that C may call back, from any thread.
     pub called_back: bool,
+    /// Whether it calls `fs.read_at`, so that a file stays open when all of it was read.
+    pub reads_at: bool,
     /// Whether it calls anything of `proc`.
     pub proc: bool,
     /// What each arm of an `if`, `match` or `with` drops when it has ended, because another arm gave it away: `_ = move x`

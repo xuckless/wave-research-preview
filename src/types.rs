@@ -170,12 +170,14 @@ pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
 const OPENED_BY: &[(&str, &[&str], &str)] = &[
+    ("fs.opened", &["fs.file", "fs.appended"], "only a `fs.file` and a `fs.appended` have it, and a `fs.temp_file` ends with `persist` or `discard`"),
+    ("fs.writes", &["fs.temp_file", "fs.appended"], "only a `fs.temp_file` and a `fs.appended` have it"),
     ("net.socket", &["net.conn", "net.listener"], "only a whole `net.conn` or a `net.listener` has it"),
     ("net.reads", &["net.conn", "net.reading"], "only a `net.conn` and its `incoming` have it"),
     ("net.writes", &["net.conn", "net.writing"], "only a `net.conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[&str] = &["fs.file", "fs.temp_file", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
+const SEALED: &[&str] = &["fs.file", "fs.temp_file", "fs.appended", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]

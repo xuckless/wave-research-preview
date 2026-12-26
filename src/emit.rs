@@ -481,7 +481,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
     let away = p.away && cx.io;
-    let parts = |more: &[&'static str]| [if p.par || away { &["WAVE_PAR"][..] } else { &[] }, if away { &["WAVE_AWAY"] } else { &[] }, if p.par || away || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, more].concat();
+    let parts = |more: &[&'static str]| [if p.par || away { &["WAVE_PAR"][..] } else { &[] }, if away { &["WAVE_AWAY"] } else { &[] }, if p.par || away || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, if p.reads_at { &["WAVE_READS_AT"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
         (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
@@ -593,7 +593,8 @@ pub const KNOWN: &[&str] = &[
 /// C calls it, on threads of its own. WAVE_HOOKS: it has functions that C calls back. WAVE_BY_PLACE: so C chooses the stack,
 /// in both cases. WAVE_ISOLATES: work in it may end alone when it traps. WAVE_AWAY: and go on on
 /// another thread, while a task awaits it. WAVE_SURVIVES: so may a call of an export. WAVE_THREADS: several threads run the program, for whichever reason.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_AWAY", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS", "WAVE_ISOLATES", "WAVE_SURVIVES"];
+/// WAVE_READS_AT: it calls `fs.read_at`.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_AWAY", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS", "WAVE_ISOLATES", "WAVE_SURVIVES", "WAVE_READS_AT"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {

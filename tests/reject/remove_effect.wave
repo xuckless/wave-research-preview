@@ -1,0 +1,3 @@
+// E0502 whoever removes a file says so
+import fs
+fn f(path: str) fails fs_err needs { suspend, io.fs.read } { try await fs.remove(path) }

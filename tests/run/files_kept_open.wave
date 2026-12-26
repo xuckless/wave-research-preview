@@ -1,0 +1,130 @@
+// What is in a file while it is written, read in several places, renamed and removed: the same in a `test` and on real files.
+import clock
+import fs
+import term
+
+fn save(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, data)
+    try await fs.persist(move tmp, path)
+}
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+// More than `open` reads ahead, so the system has to be asked again for what comes later.
+fn long() -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    for i in 0..200000 { push(mut out, u8(i % 251)) }
+    out
+}
+
+fn appended() fails fs_err needs { suspend, io.fs, alloc } {
+    var a = try await fs.open_append("log")
+    defer await fs.close(move a)
+    var b = try await fs.open_append("log")
+    defer await fs.close(move b)
+    try await fs.write(mut a, bytes("one "))
+    try await fs.write(mut b, bytes("two "))
+    try await fs.write(mut a, bytes(""))
+    try await fs.write(mut a, bytes("three"))
+    assert try await load("log") == "one two three"
+    // Whoever writes has the file and not its name.
+    try await fs.rename("log", "old")
+    try await fs.write(mut b, bytes("!"))
+    assert try await load("old") == "one two three!" and (await fs.size("log") catch e { -1 }) == -1
+}
+
+fn read_in_places() fails fs_err needs { suspend, io.fs, alloc } {
+    let data = long()
+    try await save("long", data)
+    var f = try await fs.open("long")
+    defer await fs.close(move f)
+    assert try await fs.read_at(f, 150000, 3) == data[150000..150003] and try await fs.read_at(f, 0, 200000) == data
+    assert try await fs.read_at(f, 199998, 10) == data[199998..200000] and len(try await fs.read_at(f, 200000, 1)) == 0
+    assert len(try await fs.read_at(f, 9223372036854775807, 9223372036854775807)) == 0
+    // `read` begins where it would have without them.
+    assert try await fs.read(mut f, 70000) == data[0..70000]
+    assert try await fs.read_at(f, 5, 2) == data[5..7] and try await fs.read(mut f, 2) == data[70000..70002]
+    // It is still there for whoever has it open, and grows.
+    var more = try await fs.open_append("long")
+    defer await fs.close(move more)
+    try await fs.remove("long")
+    try await fs.write(mut more, bytes("end"))
+    assert try await fs.read_at(f, 199999, 9) == [203, 'e', 'n', 'd']
+    assert len(try await fs.read(mut f, 200000)) == 200003 - 70002 and len(try await fs.read(mut f, 1)) == 0
+}
+
+// A short file is read to its end by `open`, and `read_at` still finds what comes later.
+fn short_and_growing() fails fs_err needs { suspend, io.fs, alloc } {
+    try await save("short", bytes("ab"))
+    var f = try await fs.open("short")
+    defer await fs.close(move f)
+    assert try await fs.read_all(mut f) == "ab" and try await fs.read_at(f, 1, 5) == bytes("b")
+    var more = try await fs.open_append("short")
+    defer await fs.close(move more)
+    try await fs.write(mut more, bytes("cd"))
+    assert try await fs.read_at(f, 1, 5) == bytes("bcd")
+}
+
+fn told() fails fs_err needs { suspend, io.fs, io.clock, alloc } {
+    let begun = clock.wall()
+    try await save("text", bytes("né"))
+    try await fs.make_directory("kept")
+    let text = try await fs.facts("text")
+    let folder = try await fs.facts_behind("kept/")
+    assert text.kind == regular and text.size == 3 and folder.kind == directory and folder.size == 0
+    // A file system may keep whole seconds, or be a little behind.
+    assert text.changed.seconds >= begun.seconds - 2 and text.changed.seconds <= clock.wall().seconds + 2
+    assert text.changed.nanos >= 0 and text.changed.nanos < 1000000000
+}
+
+fn all_of_it() fails fs_err needs { suspend, io.fs, io.clock, alloc } {
+    try await appended()
+    try await read_in_places()
+    try await short_and_growing()
+    try await told()
+}
+
+test "a test does as a system does" {
+    await all_of_it() catch e { assert "{e}" == "" }
+}
+
+fn changed(path: str) -> i64 needs { suspend, io.fs.read, alloc } {
+    let f = await fs.facts(path) catch e { return -1 }
+    f.changed.seconds
+}
+
+fn seconds_go_by() fails fs_err needs { suspend, io.fs, io.clock, alloc } {
+    try await fs.make_directory("a")
+    await clock.sleep(sec(1))
+    try await save("a/x", bytes("1"))
+    await clock.sleep(sec(1))
+    var f = try await fs.open_append("a/x")
+    defer await fs.close(move f)
+    assert await changed("/tmp") == 0 and await changed("a") == 1 and await changed("a/x") == 1
+    try await fs.write(mut f, bytes(""))
+    assert await changed("a/x") == 1
+    try await fs.write(mut f, bytes("2"))
+    assert await changed("a") == 1 and await changed("a/x") == 2
+    await clock.sleep(sec(1))
+    // The folder has another name in it, and the file is as it was.
+    try await fs.rename("a/x", "a/y")
+    assert await changed("a") == 3 and await changed("a/y") == 2
+}
+
+test "a file knows the date on which it was changed" {
+    await seconds_go_by() catch e { assert "{e}" == "" }
+}
+
+pub fn main() needs { suspend, io, alloc } {
+    await all_of_it() catch e {
+        term.print("{e}")
+        return
+    }
+    term.print("as it should")
+}

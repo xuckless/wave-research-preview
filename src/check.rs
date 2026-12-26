@@ -39,6 +39,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("atomic", &["atomic"]),
     ("fs.file", &["fs"]),
     ("fs.temp_file", &["fs"]),
+    ("fs.appended", &["fs"]),
     ("net.conn", &["net"]),
     ("net.reading", &["net"]),
     ("net.writing", &["net"]),
@@ -501,8 +502,8 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     let sends = bodies(&p).any(|b| b.exprs().into_iter().any(|e| hooks(e).is_some_and(|state| w.on_tasks(state))));
     p.across = across || sends;
     p.par |= sends;
-    let calls = |of: &str| bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == of)));
-    (p.proc, p.isolates) = (calls("proc"), calls("isolate"));
+    let calls = |of: fn(&str, &str) -> bool| bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if of(module, name))));
+    (p.proc, p.isolates, p.reads_at) = (calls(|module, _| module == "proc"), calls(|module, _| module == "isolate"), calls(|module, name| (module, name) == ("fs", "read_at")));
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     p.away = p.io && bodies(&p).any(|b| b.exprs().into_iter().any(awaits_work));
