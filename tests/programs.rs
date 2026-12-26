@@ -122,6 +122,7 @@ fn errors_show_the_line_and_its_repair() {
         ("impl_of_neither", &["    fix: move this to `shapes` or `units`"]),
         ("comma_missing", &["    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
         ("match_uncaught", &["    >     match catch await proc.run(proc.command(\"ls\", [])) {"]),
+        ("catch_nothing", &["    fix: leave it out", "    >     abs(-3)"]),
         ("move_part", &["    fix: take it apart with `let proc.finished(ending, out, error) = move …`, or swap it with `replace`"]),
         ("effect_carried", &[
             "    fix: add `suspend` to its `needs`, and so for what calls it: `middle`, `high`; `top` is public and needs it too, which is for its owner to allow",
