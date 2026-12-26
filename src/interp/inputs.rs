@@ -109,7 +109,7 @@ impl Interp<'_> {
         (0..variants.len()).find_map(|k| {
             let (owner, i, _, tys) = &variants[(from + k) % variants.len()];
             let parts = tys.iter().map(|t| self.input(t, rng, depth + 1)).collect::<Option<_>>()?;
-            Some(Value::Variant(owner.as_str().into(), *i, parts))
+            Some(Value::Variant(owner.as_str().into(), *i as u32, parts))
         })
     }
 
@@ -135,7 +135,7 @@ impl Interp<'_> {
                 format!("{}({})", self.w.spelled(n, at), fields.join(", "))
             }
             Value::Variant(n, i, vs) => {
-                let name = self.variant_name(n, *i);
+                let name = self.variant_name(n, *i as usize);
                 if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
             }
             Value::Map(m) => {
@@ -242,7 +242,7 @@ impl<'a> Interp<'a> {
                 vs.iter().zip(&fields).all(|(v, f)| self.sound(v, &f.1)) && self.unbroken(v.clone(), ty).is_some()
             }
             Value::Variant(_, i, vs) => {
-                let parts = self.w.variants(ty).into_iter().find(|v| v.1 == *i).map_or(vec![], |v| v.3);
+                let parts = self.w.variants(ty).into_iter().find(|v| v.1 == *i as usize).map_or(vec![], |v| v.3);
                 vs.iter().zip(&parts).all(|(v, t)| self.sound(v, t))
             }
             Value::List(vs) | Value::Buf(vs, _) => vs.iter().all(|v| self.sound(v, if ty.is("store") { &args[1] } else { &args[0] })),
