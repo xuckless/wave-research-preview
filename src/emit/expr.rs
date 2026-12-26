@@ -1700,6 +1700,21 @@ impl<'a> Emit<'a> {
             self.line(format!("if (UNLIKELY({there}memchr({v}.data, 0, (size_t){v}.len))) wave_trap({}, \"C would take the zero in this text for its end\");", self.at(a.at)));
         }
         values.iter().for_each(|v| self.take(v));
+        // Nobody else can reach what is lent to be changed, and any value may be moved. So it goes there and comes back, and
+        // the variable has no address that anybody knows. Not where the call waits, or gives a part of it.
+        let mut back = String::new();
+        if let Callee::Fn(module, name, _) = callee && !sig.waits && e.lends(self.w).is_none() && self.fns.get(&(module.as_str(), name.as_str())).is_some_and(|f| fills(f)) {
+            for (v, (mode, ty)) in values.iter_mut().zip(&sig.params) {
+                if *mode != Mode::Mut || self.is_view(ty) || self.w.holds_array(ty) {
+                    continue;
+                }
+                let (own, c) = (self.name("own"), self.c(ty));
+                let declared = self.declare(&c, &own);
+                self.line(format!("{declared} = *{v};"));
+                back.push_str(&format!("*{v} = {own};\n"));
+                *v = format!("(&{own})");
+            }
+        }
         let fails = sig.err != Ty::Never;
         let waits = self.p.tasks && *wait != Wait::No;
         let (out, form) = match target {
@@ -1749,7 +1764,9 @@ impl<'a> Emit<'a> {
                         Target::Slot(name) => format!("{it}.of->m_{name}[{bare}]({it}.self, {depth}{list})"),
                         Target::Library(..) => unreachable!("done above"),
                     };
-                    self.outcome(&sig, &call)
+                    let out = self.outcome(&sig, &call);
+                    self.line(back);
+                    out
                 };
                 if waits {
                     self.cut("t->gone");

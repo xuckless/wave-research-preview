@@ -1,0 +1,37 @@
+// What makes a room and fills it gets a copy of what it changes, and gives it back. That may not be seen.
+import term
+
+type stack = struct { items: buf[string], moves: i64 }
+type full = copy enum { full }
+
+fn new_stack() -> stack needs { alloc } { stack(items: buf.new(1), moves: 0) }
+
+fn grow(s: mut stack, moves: mut i64, seen: mut slice[i64], most: i64) -> i64 fails full needs { alloc } {
+    s.moves += 1
+    moves += 1
+    if 2 * buf.cap(s.items) > most { fail full }
+    var room = buf.new[string](2 * buf.cap(s.items))
+    let old = replace(mut s.items, buf.new(0))
+    seen[0] += len(old)
+    drain(move old, fn[mut room](x: move string) { buf.push(mut room, move x) })
+    s.items = move room
+    buf.cap(s.items)
+}
+
+pub fn main() needs { alloc, io.term } {
+    var s = new_stack()
+    var moves = 0
+    var seen = [0, 0]
+    for i in 0..8 {
+        if len(s.items) == buf.cap(s.items) { term.print("{grown(mut s, mut moves, mut seen, 8)}") }
+        buf.push(mut s.items, "item {i}")
+    }
+    // What is changed before it fails comes back too.
+    term.print("{grown(mut s, mut moves, mut seen, 8)}: {s.moves} {moves} {seen} {len(s.items)} {s.items[7]}")
+    var both = [new_stack(), new_stack()]
+    term.print("{grown(mut both[1], mut moves, mut seen, 4)}: {both[0].moves} {both[1].moves} {buf.cap(both[0].items)} {moves}")
+}
+
+fn grown(s: mut stack, moves: mut i64, seen: mut slice[i64], most: i64) -> i64 needs { alloc } {
+    match catch grow(mut s, mut moves, mut seen, most) { ok(n) => n, err(_) => -1 }
+}

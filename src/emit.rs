@@ -1196,11 +1196,7 @@ impl<'a> Emit<'a> {
         }
         let row = format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name));
         self.names.push_str(&row);
-        // What makes a room and fills it is slow by itself, and a copy of it in its caller is in the way of the rest.
-        let calls = f.body.exprs();
-        let calls = |name: &str| calls.iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if (m == "buf" || m == "ringbuf") && n == name));
-        let fills = calls("new") && (f.body.loops() || calls("drain"));
-        let apart = if fills { "__attribute__((noinline)) " } else { "" };
+        let apart = if fills(f) { "__attribute__((noinline)) " } else { "" };
         let head = format!("{inline}static {apart}{ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else {
             let (most, ends) = if self.writer.looks { ("WAVE_MOST_CALLS", "wave_deep_or_late(depth, ") } else { ("MAX_CALLS", "trap_depth(") };
@@ -2094,6 +2090,14 @@ fn peel_maybe(ty: &Ty) -> Option<&Ty> {
         Ty::Named(n, args) if n == "maybe" => Some(&args[0]),
         _ => None,
     }
+}
+
+/// Whether `f` makes a room and fills it. That is slow by itself, and a copy of it in its caller is in the way of the rest.
+/// So is the address of a variable that it changes: C would keep that in memory in every round of a loop.
+fn fills(f: &Func) -> bool {
+    let all = f.body.exprs();
+    let calls = |name: &str| all.iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if (m == "buf" || m == "ringbuf") && n == name));
+    calls("new") && (f.body.loops() || calls("drain"))
 }
 
 /// Whether a `break` in here leaves the loop around it.
