@@ -715,6 +715,13 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             cx.room(values.saturating_mul(size_of::<Value>()), at)?;
             Value::List(vec![x; n as usize])
         }
+        ("math", "from_bits") => float(f64::from_bits(index_of(&own(cx, 0)) as u64), false),
+        ("math", "from_bits32") => float(f32::from_bits(index_of(&own(cx, 0)) as u32).into(), true),
+        ("math", "bits" | "bits32") => match own(cx, 0) {
+            Value::Float(x, false) => Value::Int(if x.is_nan() { 0x7ff8 << 48 } else { x.to_bits().into() }, int_kind("u64")),
+            Value::Float(x, true) => Value::Int(if x.is_nan() { 0x7fc0 << 16 } else { (x as f32).to_bits().into() }, int_kind("u32")),
+            _ => unreachable!(),
+        },
         ("math", _) => {
             let x = |i: usize| match cx.own(args[i].clone()) {
                 Value::Float(x, _) => x,

@@ -47,6 +47,19 @@ fn in_numbers(v: slice[u8]) -> string needs { alloc } {
     out
 }
 
+// The number as its bytes, and whether it is read from them.
+fn in_fractions(s: str) -> string needs { alloc } {
+    let x = unwrap_or(parse_f64(s), 0.0)
+    var out = ""
+    for first in [binary.endian.little, binary.endian.big] {
+        var v: vec[u8] = []
+        binary.put_f64(mut v, x, first)
+        binary.put_f32(mut v, f32(x), first)
+        append(mut out, "{encodings.to_hex(v)} {binary.f64_at(v, 0, first) == x} {binary.f32_at(v, 8, first) == f32(x)} ")
+    }
+    out
+}
+
 fn varint(v: slice[u8]) -> string needs { alloc } {
     match catch binary.varint_at(v, 0) {
         ok(x) => "{x.value} {x.after} {binary.from_zigzag(x.value)}",
@@ -108,6 +121,7 @@ fn said(answer: move result[string, dates_err]) -> string needs { alloc } { matc
 fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
     match f {
         "numbers" => in_numbers(raw),
+        "fractions" => in_fractions(a),
         "varint" => varint(raw),
         "lines" => in_lines(raw, b),
         "join" => paths.join(a, b),

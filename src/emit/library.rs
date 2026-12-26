@@ -196,6 +196,11 @@ const ROWS: &[Row] = &[
     ("math", "pow", Any, "pow($0, $1)"),
     ("math", "floor", Any, "floor($0)"),
     ("math", "round", Any, "round($0)"),
+    // The interpreter, Clang and the chips leave other bits in what is not a number.
+    ("math", "bits", Any, "double $t = $0; if ($t != $t) $r = 0x7ff8000000000000u; else memcpy(&$r, &$t, 8);"),
+    ("math", "from_bits", Any, "uint64_t $t = $0; memcpy(&$r, &$t, 8);"),
+    ("math", "bits32", Any, "float $t = $0; if ($t != $t) $r = 0x7fc00000u; else memcpy(&$r, &$t, 4);"),
+    ("math", "from_bits32", Any, "uint32_t $t = $0; memcpy(&$r, &$t, 4);"),
     ("term", "print", Any, "term_print($0)"),
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "write", Any, "term_write($0.data, $0.len)"),

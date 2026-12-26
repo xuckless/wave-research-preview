@@ -4,6 +4,7 @@
 //
 // Whoever reads beyond the end traps, as with `v[at]`, so one asks for the `len` before. A signed number is
 // `trunc[i32](binary.u32_at(…))`, and `trunc[u32](n)` on the way back.
+import math
 
 // Which byte of a number stands first: the lowest, as in most files, or the highest, as in most of what goes over a network.
 pub type endian = copy enum { little, big } derives eq, show
@@ -38,6 +39,19 @@ pub fn u64_at(v: slice[u8], at: i64, first: endian) -> u64 needs {}
     }
 }
 
+// A fraction as IEEE 754 has it. What is not a number is written as `math.bits` gives it, whatever was read before.
+pub fn f32_at(v: slice[u8], at: i64, first: endian) -> f32 needs {}
+    example f32_at([0, 0, 0xc0, 0xbf], 0, little) == -1.5
+{
+    math.from_bits32(u32_at(v, at, first))
+}
+
+pub fn f64_at(v: slice[u8], at: i64, first: endian) -> f64 needs {}
+    example f64_at([0x3f, 0xf8, 0, 0, 0, 0, 0, 0], 0, big) == 1.5
+{
+    math.from_bits(u64_at(v, at, first))
+}
+
 // These write over what is there, such as a length that is known only at the end.
 pub fn set_u16(v: mut slice[u8], at: i64, x: u16, first: endian) needs {}
     requires at >= 0 and at <= len(v) - 2
@@ -58,6 +72,20 @@ pub fn set_u64(v: mut slice[u8], at: i64, x: u64, first: endian) needs {}
     audit ensures u64_at(v, at, first) == x
 {
     set(mut v, at, 8, x, first)
+}
+
+pub fn set_f32(v: mut slice[u8], at: i64, x: f32, first: endian) needs {}
+    requires at >= 0 and at <= len(v) - 4
+    audit ensures u32_at(v, at, first) == math.bits32(x)
+{
+    set(mut v, at, 4, u64(math.bits32(x)), first)
+}
+
+pub fn set_f64(v: mut slice[u8], at: i64, x: f64, first: endian) needs {}
+    requires at >= 0 and at <= len(v) - 8
+    audit ensures u64_at(v, at, first) == math.bits(x)
+{
+    set(mut v, at, 8, math.bits(x), first)
 }
 
 fn set(v: mut slice[u8], at: i64, n: i64, x: u64, first: endian) needs {} {
@@ -83,6 +111,18 @@ pub fn put_u64(out: mut vec[u8], x: u64, first: endian) needs { alloc }
     audit ensures len(out) == old(len(out)) + 8
 {
     put(mut out, 8, x, first)
+}
+
+pub fn put_f32(out: mut vec[u8], x: f32, first: endian) needs { alloc }
+    audit ensures len(out) == old(len(out)) + 4
+{
+    put(mut out, 4, u64(math.bits32(x)), first)
+}
+
+pub fn put_f64(out: mut vec[u8], x: f64, first: endian) needs { alloc }
+    audit ensures len(out) == old(len(out)) + 8
+{
+    put(mut out, 8, math.bits(x), first)
 }
 
 fn put(out: mut vec[u8], n: i64, x: u64, first: endian) needs { alloc } {
@@ -161,6 +201,23 @@ test "what is written is read, and nothing beside it is touched" {
         set_u64(mut w, 7, x, first)
         assert w == v
     }
+}
+
+test "a fraction comes back, and what is none has one pattern" {
+    for first in [little, big] {
+        for x in [0.0, -0.0, 0.1, -2.5e300, 5e-324, 1.0 / 0.0, 0.0 / 0.0] {
+            var v: vec[u8] = []
+            put_f64(mut v, x, first)
+            put_f32(mut v, f32(x), first)
+            assert math.bits(f64_at(v, 0, first)) == math.bits(x) and math.bits32(f32_at(v, 8, first)) == math.bits32(f32(x))
+            var w: vec[u8] = []
+            for i in 0..12 { push(mut w, 0) }
+            set_f64(mut w, 0, x, first)
+            set_f32(mut w, 8, f32(x), first)
+            assert w == v
+        }
+    }
+    assert math.bits(0.0 / 0.0) == 0x7ff8_0000_0000_0000 and math.bits(math.from_bits(0xfff0_0000_0000_0001)) == 0x7ff8_0000_0000_0000
 }
 
 test "any number takes the bytes it needs, and none is read from more than ten" {

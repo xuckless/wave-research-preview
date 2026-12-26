@@ -216,6 +216,13 @@ interface math {
     fn pow(x: f64, y: f64) -> f64 needs {}
     fn floor(x: f64) -> f64 needs {}
     fn round(x: f64) -> f64 needs {}
+    // The bits of a number as IEEE 754 lays them out, and the number of any bits. What is not a number has one pattern when
+    // its bits are asked for, `0x7ff8…` and `0x7fc0_0000`, since chips differ in what they leave there. `binary` has both as
+    // bytes.
+    fn bits(x: f64) -> u64 needs {}
+    fn from_bits(x: u64) -> f64 needs {}
+    fn bits32(x: f32) -> u32 needs {}
+    fn from_bits32(x: u32) -> f32 needs {}
 }
 interface term {
     fn print(s: str) needs { io.term }

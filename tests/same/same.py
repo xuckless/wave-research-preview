@@ -5,7 +5,7 @@
 
 `cargo build` comes first.
 """
-import calendar, email.utils, functools, io, os, posixpath, random, re, struct, subprocess, sys, tempfile, zoneinfo
+import calendar, ctypes, email.utils, functools, io, math, os, posixpath, random, re, struct, subprocess, sys, tempfile, zoneinfo
 from datetime import MAXYEAR, date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
@@ -45,6 +45,18 @@ def relative(folder, p):
 
 def numbers(v):
     return "".join("%d %d %d %s " % (*struct.unpack(order + "HiQ", v), v.hex()) for order in "<>")
+
+
+def fraction():
+    """Of any size, and often one that `f32` has to round."""
+    x = random.choice([lambda: struct.unpack("d", random.randbytes(8))[0], lambda: struct.unpack("f", random.randbytes(4))[0], lambda: random.uniform(-9, 9), lambda: random.choice([0.0, -0.0, 5e-324, 1e-45])])()
+    return repr(x) if math.isfinite(x) else "0.1",
+
+
+def fractions(s):
+    x = float(s)
+    single = ctypes.c_float(x).value
+    return "".join(f"{struct.pack(order + 'df', x, single).hex()} true true " for order in "<>")
 
 
 def varint(v):
@@ -240,6 +252,7 @@ def damaged():
 
 CASES = {
     "numbers": (lambda: (random.randbytes(14),), numbers),
+    "fractions": (fraction, fractions),
     "varint": (lambda: (bytes(random.choice([0, 1, 2, 127, 128, 255, 255]) for _ in range(random.randint(0, 12))),), varint),
     "lines": (lambda: (bytes(random.choices(b"ab\xff\r\r\n\n", k=random.randint(0, 40))), f"{random.randint(1, 9)} {random.randint(3, 9)}"), lines),
     # Python lets the second one win if it begins with `/`, which is no way to stay below a folder.
