@@ -1629,7 +1629,7 @@ static void wave_input_line(char **part, size_t *used) {
     const uint8_t *from = wave_input.data + wave_input.at, *end = memchr(from, '\n', (size_t)n);
     if (end) n = end - from + 1, ended = true;
     char *more = realloc(*part, *used + (size_t)n);
-    if (!more) pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
+    if (!more) free(*part), pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
     *part = more;
     memcpy(*part + *used, from, (size_t)n);
     *used += (size_t)n, wave_input.at += n;
@@ -1646,11 +1646,11 @@ static bool term_read_line(string *out) {
   char *part = 0;
   size_t used = 0;
   string line = string_empty;
-#ifdef WAVE_ISOLATES
-  // `line` may not have room for it.
-  if (wave_in) wave_in->foreign = &part;
-#endif
   wave_input_line(&part, &used);
+#ifdef WAVE_ISOLATES
+  // `line` may not have room for it, and after a trap this frame is gone.
+  if (wave_in) wave_in->foreign = part;
+#endif
   if (used) string_add(&line, part, (int64_t)used);
   free(part);
 #ifdef WAVE_ISOLATES

@@ -47,7 +47,7 @@ struct wave_isolate {
   size_t most, used;         // bytes, with those of the isolates inside
   wave_held held;
   struct wave_slab *slabs;   // the one in front has room
-  char **foreign;            // what C gave, and nobody else would free
+  char *foreign;             // what C gave, and nobody else would free
   int64_t due;               // the moment when it has to end
   uint32_t why;              // it ended, as the variant of `isolate.ended`
   jmp_buf *back;
@@ -532,7 +532,7 @@ static void wave_isolate_empty(wave_isolate *i) {
   wave_repay(i->outer, i->used);
   wave_slabs_free(i->slabs);
   for (wave_held *h = i->held.next, *next; h != &i->held; h = next) next = h->next, wave_held_free(h);
-  if (i->foreign) free(*i->foreign);
+  free(i->foreign);
 }
 /// After a trap: from here to the end of its call, and nothing in between is looked at again.
 COLD static void wave_isolate_ends(void) {
