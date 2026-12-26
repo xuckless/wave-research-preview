@@ -563,7 +563,8 @@ static void wave_child_end(task *t, wave_child *c) {
 
 /// The variants of `wish` in `std.wave`, in order.
 enum { WISH_STOP, WISH_KEY, WISH_HUNG_UP, WISHES };
-static wave_queue wave_wishers;
+/// Tasks of the first thread, as SPEC.md has it. The others of an `await par for` look as well, and for them nobody waits.
+static _Thread_local wave_queue wave_wishers;
 
 /// All who wait get the same. `fd` says which it is.
 static void wave_wish_give(int wish) {
