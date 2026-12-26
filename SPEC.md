@@ -1712,7 +1712,7 @@ const usage: str = r##"usage: raw FILE
 | `map` | `insert`, `lookup`, `entry`, `remove`, `contains`, `len` |
 | `store`, `pool` | `add`, `len`; for `pool` also `remove`, `is_live`, `pair` |
 | `str`, `string` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number, `string.from_bytes` checks UTF-8 and `string.from_c` copies text from C. `find`, the two that parse and the three that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |
-| `array` | `filled`, `from_fn`, `len` |
+| `array` | `filled`, `from_fn`, `len`. `from_fn(f)` asks `f(i)` for each element, from 0 on, so nothing is copied. If `f` fails, that ends it: what was made before is dropped, and nothing else. So the elements are none that must be used up |
 | `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
 | `simd` | `load`, `splat`, `equal`, `either`, `first`, see Vector code |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |

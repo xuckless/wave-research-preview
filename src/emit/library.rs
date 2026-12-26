@@ -54,6 +54,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
 /// `$sure` whether the list of this `push` has room for all that its loop pushes, where the loop asked
 /// `$sort` a function that sorts, by order or by the function given
+/// `$made` makes the element `$t` of an array with the function `$0`, and leaves the loop once that fails
 /// `$isolated` a function that runs the one given in an isolate, `$away` one that gives what `$w` needs to that
 type Row = (&'static str, &'static str, On, &'static str);
 
@@ -136,6 +137,7 @@ const ROWS: &[Row] = &[
     ("store", "drain", Any, DRAIN),
     ("pool", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) |$0.data[$t].value} \
         if ($0.cap) wave_free(ROOM($0)); if ($0.free.cap) wave_free($0.free.data, $0.free.cap, sizeof *$0.free.data);"),
+    ("array", "from_fn", Any, "for (int64_t $t = 0; $t < $n; $t++) { $made } (void)$r;"),
     ("array", "drain", Any, "$each{for (int64_t $t = 0; $t < $n; $t++) |$0.at[$t]}"),
     ("map", "new", Any, "$R_new()"),
     ("map", "len", Any, "$0->live"),
@@ -512,6 +514,16 @@ impl Emit<'_> {
                 },
                 "sure" => self.sure.get(&span.start).cloned().unwrap_or_else(|| "false".into()),
                 "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
+                "made" => {
+                    let call = format!("{f}.call({f}.env, {}, {fresh})", self.deeper(), f = args[0]);
+                    if sig.err == Ty::Never {
+                        format!("{result}.at[{fresh}] = {call};")
+                    } else {
+                        let drop = glue(self, Glue::Drop, 0);
+                        // The error takes the place of the elements.
+                        format!("__typeof__({call}) {fresh}_x = {call}; if ({fresh}_x.failed) {{ while ({fresh}--) {drop}(&{result}.ok.at[{fresh}]); {result}.err = {fresh}_x.err, {result}.failed = true; break; }} {result}.ok.at[{fresh}] = {fresh}_x.ok;")
+                    }
+                }
                 "isolated" => {
                     self.works.push(args[2].clone());
                     self.isolated(sig)

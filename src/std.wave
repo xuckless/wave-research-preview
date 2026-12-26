@@ -189,6 +189,9 @@ interface string {
 }
 interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}
+    // Element `i` is `f(i)`, asked for from 0 on. The first that fails ends it, and what was made before is dropped. So it
+    // takes no elements that must be used up.
+    fn from_fn[t, n: int](f: mut fn(i64) -> t) -> array[t, n] fails f needs { f }
     fn len[t: any, n: int](a: array[t, n]) -> i64 needs {}
     fn drain[t: any, n: int](c: move array[t, n], f: mut fn(move t)) needs { await f }
 }

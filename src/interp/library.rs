@@ -670,9 +670,21 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             s.push_str(&more);
             Value::Unit
         }
-        ("array", "filled") => {
+        ("array", "filled" | "from_fn") => {
             let Ty::Named(_, parts) = cx.real(&e.ty) else { unreachable!() };
             let Ty::Int(n) = parts[1] else { return cx.exhausted(Cause::Machine, at, "the interpreter does not know the length of this array: it is part of the type inside a `dyn`".into()) };
+            if name == "from_fn" {
+                cx.room((n as usize).saturating_mul(size_of::<Value>()), at)?;
+                let mut made = vec![];
+                for i in 0..n {
+                    cx.spend(1, at)?;
+                    match cx.apply(&args[0], vec![whole(i as i128)])? {
+                        Ok(x) => made.push(x),
+                        failed => return Ok(failed),
+                    }
+                }
+                return Ok(Ok(Value::List(made)));
+            }
             let x = own(cx, 0);
             let values = (1 + weight(&x)).saturating_mul(n as usize);
             cx.spend(values, at)?;
