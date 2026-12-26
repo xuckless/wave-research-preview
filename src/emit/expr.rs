@@ -1,6 +1,7 @@
 //! Expressions. Each is wanted as some type, to keep or to look at. What comes back is C that has no effects and stays
 //! the same for the rest of the statement, so the order of evaluation is the order of the lines.
 
+use super::room::same;
 use super::*;
 use crate::callback::{Behind, behind};
 
@@ -9,7 +10,8 @@ pub(super) enum Key {
     /// What a place without a name starts at.
     Base(String),
     One(String),
-    Span(String, String),
+    /// From where, to where, and how long that is. The last holds once the first two have been looked at.
+    Span(String, String, String),
 }
 
 /// A finished call.
@@ -451,8 +453,20 @@ impl<'a> Emit<'a> {
                 self.keys(b, mutable, out);
                 let key = match &k.kind {
                     ExKind::Range(a, b) => {
-                        let a = self.operand(a).0;
-                        Key::Span(a, self.operand(b).0)
+                        let (from, ty) = self.operand(a);
+                        match &b.kind {
+                            // Said as it is, Clang knows the length of `v[at..at + 8]`.
+                            ExKind::Binary(BinOp::Add, start, n) if same(start, a) => {
+                                let n = self.operand(n).0;
+                                let to = self.arithmetic(BinOp::Add, &from, &n, &ty, b.at);
+                                Key::Span(from, to, n)
+                            }
+                            _ => {
+                                let to = self.operand(b).0;
+                                let n = format!("((big){to} - {from})");
+                                Key::Span(from, to, n)
+                            }
+                        }
                     }
                     _ => Key::One(self.operand(k).0),
                 };
@@ -522,13 +536,13 @@ impl<'a> Emit<'a> {
                 self.line(format!("{check}({k}, {len}, {at});"));
                 format!("{data}[{}{k}]", if self.clause { "(int64_t)" } else { "" })
             }
-            ("string" | "str", Key::Span(a, b)) => {
+            ("string" | "str", Key::Span(a, b, n)) => {
                 let whole = if kind == "str" { base.to_string() } else { format!("str_of({base})") };
-                self.temp(result, How::Lend(false), &format!("text_in({whole}, {a}, {b}, {at})"))
+                self.temp(result, How::Lend(false), &format!("text_in({whole}, {a}, {b}, {n}, {at})"))
             }
-            (_, Key::Span(a, b)) => {
-                self.line(format!("range_in({a}, {b}, {len}, {at});"));
-                self.temp(result, How::Lend(false), &format!("{{{data} + (int64_t){a}, (int64_t){b} - (int64_t){a}}}"))
+            (_, Key::Span(a, b, n)) => {
+                self.line(format!("range_in({a}, {b}, {n}, {len}, {at});"));
+                self.temp(result, How::Lend(false), &format!("{{{data} + (int64_t){a}, (int64_t){n}}}"))
             }
             (_, Key::Base(_)) => unreachable!("an index"),
         }

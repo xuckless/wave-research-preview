@@ -713,13 +713,14 @@ static inline void wave_under(int64_t n, int64_t end, wave_at at) {
 }
 static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
 static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
-static inline void range_in(big a, big b, int64_t len, wave_at at) { if (UNLIKELY(a < 0 || a > b || b > len)) trap_range(a, b, len, at); }
+/// `n` is `b - a`. Where the program says `a..a + 8`, that it is not below zero needs no look.
+static inline void range_in(big a, big b, big n, int64_t len, wave_at at) { if (UNLIKELY(a < 0 || n < 0 || b > len)) trap_range(a, b, len, at); }
 static inline void same_len(int64_t a, int64_t b, wave_at at) { if (UNLIKELY(a != b)) wave_trap(at, "`dot` of lengths %lld and %lld", (long long)a, (long long)b); }
 static inline bool wave_starts(str s, int64_t i) { return i == s.len || (s.data[i] & 0xc0) != 0x80; }
-static str text_in(str s, big a, big b, wave_at at) {
-  range_in(a, b, s.len, at);
+static str text_in(str s, big a, big b, big n, wave_at at) {
+  range_in(a, b, n, s.len, at);
   if (UNLIKELY(!wave_starts(s, (int64_t)a) || !wave_starts(s, (int64_t)b))) trap_cut((int64_t)a, (int64_t)b, at);
-  return (str){s.data + a, (int64_t)(b - a)};
+  return (str){s.data + a, (int64_t)n};
 }
 
 // ---- text
