@@ -1,6 +1,5 @@
 // What a number looks like in binary. Each of these is one instruction where the chip has one. A narrower number goes in
-// with `u64(…)`. Turning the bits round by a fixed number needs no function: `x << 7 | x >> 25` for a `u32` is one
-// instruction as well.
+// with `u64(…)`.
 
 // How many bits are set.
 pub fn ones(x: u64) -> i64 needs {}
@@ -33,6 +32,35 @@ pub fn leading_zeros(x: u64) -> i64 needs {}
         n = n -% 1
     }
     n
+}
+
+// Moves all bits up by `by` places, and those that fall out at the top come in at the bottom. A negative `by` goes down.
+pub fn rotate(x: u64, by: i64) -> u64 needs {}
+    example rotate(0x8000_0000_0000_0001, 1) == 3
+    example rotate(3, -1) == 0x8000_0000_0000_0001
+    example rotate(5, 0) == 5
+{
+    x << u64(by & 63) | x >> u64((0 -% by) & 63)
+}
+
+// The same for 32 bits.
+pub fn rotate_32(x: u32, by: i64) -> u32 needs {}
+    example rotate_32(0x8000_0001, 1) == 3
+    example rotate_32(3, -1) == 0x8000_0001
+    example rotate_32(5, 32) == 5
+{
+    x << u32(by & 31) | x >> u32((0 -% by) & 31)
+}
+
+// The last byte first, as a number is sent over a network. For a `u32` it is `u32(reverse_bytes(u64(x)) >> 32)`, and one
+// instruction as well.
+pub fn reverse_bytes(x: u64) -> u64 needs {}
+    example reverse_bytes(0x0102_0304_0506_0708) == 0x0807_0605_0403_0201
+    example reverse_bytes(0x0102_0304) >> 32 == 0x0403_0201
+{
+    let one = x >> 8 & 0x00ff_00ff_00ff_00ff | (x & 0x00ff_00ff_00ff_00ff) << 8
+    let two = one >> 16 & 0x0000_ffff_0000_ffff | (one & 0x0000_ffff_0000_ffff) << 16
+    two << 32 | two >> 32
 }
 
 test "one bit at every place, and all from it on" {
