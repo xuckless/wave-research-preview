@@ -118,23 +118,34 @@ static void *hooks(void *with) {
 static void many_hooks(void) { on_threads(4, 0, hooks); }
 
 static atomic_bool enough;
+/// How much was done beside the child that runs now. One that hangs has ten seconds, and Linux takes back what each
+/// io_uring had only seconds after it is closed, so without an end here it comes to gigabytes.
+static atomic_int beside;
 static void *works(void *with) {
-  while (!atomic_load(&enough)) loops(with), tasks(with), hooks(with);
+  while (!atomic_load(&enough))
+    if (atomic_fetch_add(&beside, 1) < 100) loops(with), tasks(with), hooks(with);
+    else usleep(1000);
   return with;
 }
 static void child(void) { loops(NULL), tasks(NULL), hooks(NULL), loops(NULL); }
 static void *forks(void *with) {
   if (with) return works(with);
-  for (int i = 0; i < 25; i++) in_child(child);
+  for (int i = 0; i < 25; i++) atomic_store(&beside, 0), in_child(child);
   atomic_store(&enough, true);
   return with;
 }
 static void forked(void) { on_threads(3, 0, forks); }
 /// Where a loop has two threads, one in a child has them too, though those of its parent are gone.
 static void meets(void) { CHECK(busy_meet(5000)); }
-static void helpers_of_child(void) {
+static void hands_of_child(void) {
   if (busy_meet(5000)) in_child(meets);
 }
+/// Here a helper waits for the next call, and a child does not have it. Its only call needs one of its own.
+static void asks(void) {
+  int64_t names = -1;
+  CHECK(busy_names_in((const uint8_t *)".", 1, &names) == busy_ok && names >= 0);
+}
+static void helpers_of_child(void) { asks(), usleep(100000), in_child(asks); }
 
 static void nothing_handed_on(void) { CHECK(busy_hand_on(NULL, 0) && busy_hand_on((const uint8_t *)"a", 1)); }
 
@@ -159,6 +170,6 @@ static void come_and_go(void) {
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
   CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
-  CASE(signals_stay), CASE(forked), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
+  CASE(signals_stay), CASE(forked), CASE(hands_of_child), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

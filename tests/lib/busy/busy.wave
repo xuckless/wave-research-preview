@@ -76,6 +76,15 @@ pub extern fn size_of(path: slice[u8]) -> i64 fails busy_err needs { alloc, susp
     len(await fs.read_all(mut f) catch _ { fail missing })
 }
 
+/// Always asks a helper thread, while a file that is at hand is read without one.
+pub extern fn names_in(path: slice[u8]) -> i64 fails busy_err needs { alloc, suspend, io.fs.read } {
+    let name = match string.from_bytes(path) {
+        some(p) => p,
+        none => fail refused,
+    }
+    len(await fs.list(name) catch _ { fail missing })
+}
+
 /// A name that is looked up on a helper thread while the caller has given up.
 pub extern fn give_up(millis: i64) -> bool needs { alloc, suspend, io.clock, io.net } {
     var there = false

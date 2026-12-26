@@ -39,7 +39,7 @@ PAUSED = ("return begin(), atomic_store", "return usleep(2000), begin(), usleep(
 # The sanitizers have locks of their own, which may be locked for ever in a child, and memory of their own. That of threads
 # has room for a few calls only, and waits for whoever holds a file when it ends.
 OTHERS = [way for way in WAYS if way not in ("thread", SLOW)]
-ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "helpers_of_child": PLAIN, "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
+ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "hands_of_child": PLAIN, "helpers_of_child": PLAIN, "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
 FULL = "the stack is full, in "
 REQUIRES = "71:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"
 RECORD = "this `requires` of `half` is false: the sides are 1 and 0|71|14\n"
@@ -143,8 +143,8 @@ MISTAKES = [
     ("a child waits for one that is not there", "if (seen == mine) sched_yield();", "if (seen) sched_yield();", SLOW, "kit forked"),
     ("a fork does not wait for the slabs", "if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go))", "if (false)", "static", "kit forked"),
     ("a fork does not wait for the hands", "if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget))", "if (false)", "static", "busy forked"),
-    ("a child counts on helpers that it does not have", "  wave_helpers.waiting = wave_helpers.threads = wave_helpers.idle = 0;\n", "", "static", "busy forked"),
-    ("a child counts on hands that it does not have", "wave_hands.newest = NULL, wave_hands.started = 0;", "wave_hands.newest = NULL;", "static", "busy helpers_of_child"),
+    ("a child counts on helpers that it does not have", "  wave_helpers.waiting = wave_helpers.threads = wave_helpers.idle = 0;\n", "", "static", "busy helpers_of_child"),
+    ("a child counts on hands that it does not have", "wave_hands.newest = NULL, wave_hands.started = 0;", "wave_hands.newest = NULL;", "static", "busy hands_of_child"),
     ("a lock is taken twice where a child began again", "if (wave_fork_begins(&wave_slabs_fork)) ", "", SLOW, "kit forked"),
     ("only the calls are counted, and not the stack", " || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))", ")", "static", "kit trap_deep_small"),
     ("any stack is that of the thread", "- wave_stack.low >= wave_stack.size) return 0;", "- wave_stack.low >= wave_stack.size) {}", "static", "kit other_stack"),
