@@ -659,6 +659,13 @@ impl Cx<'_> {
         self.say("E0701", at, message).fix(class, "put `await` in front", vec![Edit::before(at, "await ")]);
     }
 
+    /// Reports a failure that nothing handles. `front` is where a `try` would go, which a deferred statement may not have.
+    fn unhandled(&mut self, at: Span, front: Span, message: String) {
+        let deferred = matches!(self.frame().ret, Returns::Deferred);
+        let d = self.say("E0119", at, message);
+        if deferred { d.hint("handle it with `catch e { … }`") } else { d.put(front, "try ", "put `try` in front, or handle it with `catch e { … }`") };
+    }
+
     fn may_fail(&mut self, ty: &Ty, at: Span) {
         let f = self.frames.last_mut().unwrap();
         if *ty == Ty::Never || f.fails.contains(ty) {
@@ -2210,7 +2217,7 @@ impl Cx<'_> {
         }
         if !marks.handled && !fails.is_empty() {
             let why = fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | ");
-            self.say("E0119", at, format!("this nursery can fail with `{why}`")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
+            self.unhandled(at, marks.front, format!("this nursery can fail with `{why}`"));
         }
         if size.is_some() {
             self.diags.push(Diag::unbuilt(at, "a nursery of a fixed size"));
@@ -2569,7 +2576,7 @@ impl Cx<'_> {
                 fails.push(open);
             }
             if !marks.handled && !fails.is_empty() {
-                self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
+                self.unhandled(at, marks.front, format!("`{name}` can fail"));
             }
         }
         // What it is given may lead back to it.
@@ -2803,7 +2810,7 @@ impl Cx<'_> {
             out.push((*mode, e));
         }
         if !marks.handled && !fails.is_empty() {
-            self.say("E0119", at, format!("`{name}` can fail")).put(marks.front, "try ", "put `try` in front, or handle it with `catch e { … }`");
+            self.unhandled(at, marks.front, format!("`{name}` can fail"));
         }
         if shares {
             self.room_for_each(out.iter().map(|a| &a.1));

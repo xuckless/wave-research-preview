@@ -449,11 +449,22 @@ fn offered_fixes_can_be_made_by_edit() {
     assert!(made > 45, "only {made} fixes with a change");
 }
 
-/// People see no change that does not help, as agents do not.
+/// People see no change that does not help, as agents do not, and no advice that is refused where it was followed.
 #[test]
 fn a_change_that_does_not_help_is_not_shown() {
-    let said = check(&wave("tests/reject/clause_calls_given")).1;
-    assert!(said.contains("fix: add `f` to its `needs`") && !said.contains("await f"), "{said}");
+    for (name, shown, not) in [
+        ("clause_calls_given", "fix: add `f` to its `needs`", "await f"),
+        ("type_mismatch_sides", "a + i64(b)", "u8("),
+        ("variant_of_union_payload", "`line.full`", "`disk.full`"),
+        ("failure_of_parameter_in_defer", "fix: handle it with `catch e { … }`", "`try`"),
+        // Only the signature has to say more then.
+        ("rand_copied_silently", "`copy a`", "`move a`"),
+        // The error itself, and nothing to do about it.
+        ("spawn_waits_for_room", "E0701", "fix:"),
+    ] {
+        let said = check(&wave(&format!("tests/reject/{name}"))).1;
+        assert!(said.contains(shown) && !said.contains(not), "{said}");
+    }
 }
 
 /// Each fix is tried, and yet a file with very many is told and mended soon.

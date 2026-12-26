@@ -290,13 +290,13 @@ fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool
     if let Some(told) = told {
         diags.retain(|d| told.insert(format!("{}:{}:{} {} {}", source.path(d.at), d.at.line, d.at.col, d.code, d.message)));
     }
+    settle(&source, &mut diags);
     if todo.json() {
-        settle(&source, &mut diags);
         let defs = if source.slips.is_empty() { source.defs() } else { Vec::new() };
         diags.iter().for_each(|d| println!("{}", report::json(&source, &defs, d, several)));
     } else {
         report::people(&source, &diags);
-        let easy = decided(&source, &diags);
+        let easy = diags.iter().filter(|d| d.fixes.iter().any(|f| f.class == Class::Mechanical)).count();
         if easy > 0 {
             println!("    fix: `wave check --fix` makes each change here that needs no decision, {easy} in all");
         }
@@ -1005,13 +1005,17 @@ fn found(source: Arc<Source>) -> Vec<Diag> {
     check(source).map_or_else(|r| r.diags, |(_, _, diags)| diags)
 }
 
+/// What an error says, wherever it stands.
+fn said(d: &Diag) -> (&str, &str) {
+    (d.code, &d.message)
+}
+
 /// How far a program gets, and what stands in its way there.
-type Standing = (Stage, Vec<(&'static str, String)>);
+type Standing = (Stage, Vec<Diag>);
 
 fn standing(source: &Arc<Source>) -> Standing {
-    let (stage, diags) = check(source.clone()).map_or_else(|r| (r.stage, r.diags), |(_, _, diags)| (Stage::Bodies, diags));
-    let mut found: Vec<_> = diags.into_iter().map(|d| (d.code, d.message)).collect();
-    found.sort();
+    let (stage, mut found) = check(source.clone()).map_or_else(|r| (r.stage, r.diags), |(_, _, diags)| (Stage::Bodies, diags));
+    found.sort_by(|a, b| said(a).cmp(&said(b)));
     (stage, found)
 }
 
@@ -1031,9 +1035,40 @@ fn better(before: (&Source, &Standing), after: (&Source, &Standing)) -> bool {
 }
 
 /// Whether each of `some` is in `all`, as many times. Both are in order.
-fn within<T: PartialEq>(some: &[T], all: &[T]) -> bool {
+fn within(some: &[Diag], all: &[Diag]) -> bool {
     let mut all = all.iter();
-    some.iter().all(|x| all.any(|y| x == y))
+    some.iter().all(|x| all.any(|y| said(x) == said(y)))
+}
+
+/// What only asks the signature to say more: an effect, or an error that it can fail with. That is the next step, and no dead end.
+fn asks_for_more(d: &Diag) -> bool {
+    d.code == "E0502" || d.code == "E0122" && d.fixes.iter().any(|f| !f.edits.is_empty())
+}
+
+/// The dead ends of `now` that `before` does not have. A syntax error hides all others, so what follows one says nothing of its fix.
+fn brought(before: &Standing, now: &Standing) -> Vec<Diag> {
+    if before.0 == Stage::Parse {
+        return vec![];
+    }
+    let mut old: Vec<_> = before.1.iter().map(said).collect();
+    now.1.iter().filter(|d| d.refuses() && !asks_for_more(d) && old.iter().position(|o| *o == said(d)).map(|i| old.remove(i)).is_none()).cloned().collect()
+}
+
+/// Whether one of `new` is about what `fix` wrote, or about the place that `d` is about. `all` are the changes made of `source`.
+fn refused_there(new: &[Diag], d: &Diag, fix: &diag::Fix, source: &Source, all: &[diag::Edit], after: &Source) -> bool {
+    let replaced = |edits: &[diag::Edit]| edits.iter().filter_map(|e| if let diag::Edit::Replace(at, text) = e { Some((*at, text.len())) } else { None }).collect::<Vec<_>>();
+    let all = replaced(all);
+    let end_after = |file: usize| after.parts.iter().find(|p| p.module == source.parts[file].module).map_or(0, |p| p.end);
+    // An import may come in further up, so places are counted from the end of a file.
+    let place = |at: ast::Span| {
+        let file = source.number(at);
+        let later = |from: usize| all.iter().filter(|(e, _)| source.number(*e) == file && e.start >= from).map(|(e, len)| *len as isize - (e.end - e.start) as isize).sum::<isize>();
+        let end = |from: usize, more: isize| end_after(file) as isize - (source.parts[file].end - from) as isize - more;
+        (end(at.start, later(at.start)), end(at.end, later(at.end + 1)))
+    };
+    let places: Vec<_> = replaced(&fix.edits).into_iter().map(|e| e.0).chain([d.at]).map(place).collect();
+    let meets = |at: ast::Span| places.iter().any(|p| at.start as isize <= p.1 && p.0 <= at.end as isize);
+    new.iter().any(|n| meets(n.at) || n.because.iter().any(|b| meets(b.0)))
 }
 
 /// One of the fixes: that of which diagnostic, and which of its own.
@@ -1065,8 +1100,8 @@ fn together(diags: &[Diag], offers: &mut Vec<Offer>) -> Vec<Offer> {
     taken
 }
 
-/// The program with all these changes.
-fn changed(source: &Source, diags: &[Diag], offers: &[Offer]) -> Arc<Source> {
+/// All these changes.
+fn edits(diags: &[Diag], offers: &[Offer]) -> Vec<diag::Edit> {
     let mut edits: Vec<diag::Edit> = Vec::new();
     for &(d, f) in offers {
         let new = &diags[d].fixes[f].edits;
@@ -1074,25 +1109,37 @@ fn changed(source: &Source, diags: &[Diag], offers: &[Offer]) -> Arc<Source> {
             edits.extend(new.iter().cloned());
         }
     }
-    Arc::new(source.with(&source.applied(&edits)))
+    edits
+}
+
+/// The program with all these changes.
+fn changed(source: &Source, diags: &[Diag], offers: &[Offer]) -> Arc<Source> {
+    Arc::new(source.with(&source.applied(&edits(diags, offers))))
 }
 
 /// Tries every fix. One that the tool may make must leave the program better. Any other must rid it of this error, though
-/// it may bring up the next one; a change that does not is left out, and only the advice stays.
+/// it may bring up the next one; a change that does not is left out, and only the advice stays. Where the next one is about
+/// that very change, there is no such advice either.
 fn settle(source: &Arc<Source>, diags: &mut [Diag]) {
     let mut offers: Vec<Offer> = diags.iter().enumerate().flat_map(|(d, of)| of.fixes.iter().enumerate().filter(|(_, f)| !f.edits.is_empty()).map(move |(f, _)| (d, f))).collect();
     if offers.is_empty() {
         return;
     }
     let before = standing(source);
+    let mut useless: Vec<Offer> = Vec::new();
     while !offers.is_empty() {
         // A check for each would take a second for some hundred findings. When all keep their promise at once, each does.
         let mut open = vec![together(diags, &mut offers)];
         while let Some(group) = open.pop() {
             let after = changed(source, diags, &group);
             let now = standing(&after);
+            let new = brought(&before, &now);
+            if !new.is_empty() {
+                let all = edits(diags, &group);
+                useless.extend(group.iter().filter(|(d, f)| diags[*d].fixes[*f].class == Class::Semantic && refused_there(&new, &diags[*d], &diags[*d].fixes[*f], source, &all, &after)));
+            }
             let gone = |d: &Diag, times: usize| {
-                let same = |found: &[(&str, String)]| found.iter().filter(|f| (f.0, &f.1) == (d.code, &d.message)).count();
+                let same = |found: &[Diag]| found.iter().filter(|f| said(f) == said(d)).count();
                 now.0 >= before.0 && same(&now.1) + times <= same(&before.1)
             };
             let first = &diags[group[0].0].fixes[group[0].1];
@@ -1110,7 +1157,7 @@ fn settle(source: &Arc<Source>, diags: &mut [Diag]) {
                 }
                 continue;
             }
-            let alike = |d: usize| group.iter().filter(|o| (diags[o.0].code, &diags[o.0].message) == (diags[d].code, &diags[d].message)).count();
+            let alike = |d: usize| group.iter().filter(|o| said(&diags[o.0]) == said(&diags[d])).count();
             let kept = now.0 == before.0 && (first.class != Class::Mechanical || within(&now.1, &before.1)) && group.iter().all(|&(d, _)| gone(&diags[d], alike(d)));
             if !kept {
                 let half = group.len() / 2;
@@ -1118,15 +1165,10 @@ fn settle(source: &Arc<Source>, diags: &mut [Diag]) {
             }
         }
     }
-}
-
-/// How many of `diags` the tool may mend by itself.
-fn decided(source: &Arc<Source>, diags: &[Diag]) -> usize {
-    let mut diags = diags.to_vec();
-    diags.iter_mut().for_each(|d| d.fixes.retain(|f| f.class == Class::Mechanical));
-    diags.retain(|d| !d.fixes.is_empty());
-    settle(source, &mut diags);
-    diags.iter().filter(|d| d.fixes.iter().any(|f| f.class == Class::Mechanical)).count()
+    for (d, of) in diags.iter_mut().enumerate() {
+        let mut n = 0..;
+        of.fixes.retain(|_| !useless.contains(&(d, n.next().unwrap())));
+    }
 }
 
 /// The program with every mechanical fix made, one after the other, and laid out.

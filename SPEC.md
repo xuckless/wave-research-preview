@@ -925,6 +925,8 @@ The tool speaks JSON. It answers one question per call, names code by definition
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 
+Every change is tried before it is shown, also as plain text. One that leaves its error standing is left out. One that is refused right where it was made is not suggested at all, unless all that is missing then is an effect or an error in the signature.
+
 An effect below the ceiling on a private function is `semantic`. This keeps approvals rare enough to be read.
 
 What a private function begins to need, its callers need too. So the suggestion shows the whole change: every effect the function lacks, the same for each private caller, and the `await` at each call that can pause now. It names the callers, and the public functions that would need the effect too, which it leaves to their owner. `check --fix` makes none of it.
