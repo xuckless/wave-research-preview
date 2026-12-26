@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cache
 
+import verdict
+
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
 FILES = ["callback.rs", "check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs", "package.rs", "project.rs", "ceiling.rs"]
@@ -145,10 +147,7 @@ def main():
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         results = list(pool.map(lambda s: noticed(*s[1]), sites))
     missed = [(here, line) for (here, _, line), ok in zip(sites, results) if not ok]
-    print(f"{len(sites)} places report an error; {len(missed)} can be switched off unnoticed")
-    for site, line in missed:
-        print(f"src/{site}: {line[:140]}")
-    return bool(missed)
+    return verdict.over(len(sites), [f"src/{site}: {line[:140]}" for site, line in missed], f"{len(sites)} places report an error; {len(missed)} can be switched off unnoticed")
 
 
 if __name__ == "__main__":

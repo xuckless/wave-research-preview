@@ -16,7 +16,7 @@ It needs Lean 4.37.1, as `lean` or by its path in the variable LEAN. Without it 
 import collections, copy, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-import core_tasks
+import core_tasks, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target" / "debug" / "wave"
@@ -1125,8 +1125,7 @@ def main():
     seconds, seed = float(args[0]) if args else 60, int(args[1]) if len(args) > 1 else random.randrange(10**8)
     lean = shutil.which(os.environ.get("LEAN", "lean"))
     if not lean:
-        print("SKIPPED: Lean is not here, so nothing was compared. Put `lean` on the path, or its path into LEAN.")
-        return
+        sys.exit("Lean is not here, so nothing was compared. Put `lean` on the path, or its path into LEAN.")
     folder = tempfile.mkdtemp()
     judge, both = Judge(core, lean), collections.Counter()
     rules, kinds, places, differ, refused, found = (collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter(),
@@ -1180,12 +1179,11 @@ def main():
         lines = re.findall(r"^\S.*?^\}\n", text[len(HEAD):], re.S | re.M)
         idle = re.compile(r"fn (f\d+)\(p: i64, q: i64\) -> i64 needs \{( alloc )?\} \{\n\d\n\}\n")
         print("".join(l for l in lines if not (m := idle.fullmatch(l)) or len(re.findall(rf"\b{m[1]}\b", text)) > 1))
-    print(f"{len(found)} differences that no row explains")
     if "--blunt" in sys.argv:
         blunt(core, refused, folder)
     shutil.rmtree(folder)
     judge.lean.stdin.close()
-    sys.exit(bool(found))
+    sys.exit(verdict.over(count, [], f"{len(found)} differences that no row explains") or bool(found))
 
 
 if __name__ == "__main__":

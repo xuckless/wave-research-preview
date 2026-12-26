@@ -26,7 +26,7 @@ import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import signs, tasks, turns
+import signs, tasks, turns, verdict
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
@@ -768,17 +768,13 @@ def main():
             if time.time() - told > EVERY:
                 print(f"up to seed {seed}: {so_far()}", flush=True)
                 told = time.time()
-    print(so_far())
     print("refused with:", ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda c: -c[1])))
     if not all(kinds):
         # A kind that the checker always refuses tests nothing.
         print("accepted of each kind:", kinds)
-        return True
-    for s, text in holes[:5]:
-        print(f"--- {folder}/{s}.wave\n{text.strip()[:800]}")
     if not holes:
         os.rmdir(folder)
-    return bool(holes)
+    return verdict.over(all(kinds), [f"--- {folder}/{s}.wave\n{text.strip()[:800]}" for s, text in holes[:5]], so_far())
 
 
 if __name__ == "__main__":

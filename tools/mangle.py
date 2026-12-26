@@ -14,7 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import cache, parse, split
+import cache, parse, split, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -281,10 +281,9 @@ def main():
     seconds, first = float((sys.argv[1:2] or [60])[0]), int((sys.argv[2:3] or [random.randrange(10**6)])[0])
     tried, wrong = search(seconds, first, folder)
     codes = [c for c in seen_by if re.fullmatch(r"E\d+", c)]
-    print(f"from seed {first}: {tried} damaged programs, {', '.join(f'{seen_by[k]} {k}' for k in ('laid out', 'fixed', 'offered fixes', 'accepted', 'compiled'))}, {len(codes)} error codes seen, {len(wrong)} findings")
-    print("\n".join(wrong))
+    line = (f"from seed {first}: {tried} damaged programs, {', '.join(f'{seen_by[k]} {k}' for k in ('laid out', 'fixed', 'offered fixes', 'accepted', 'compiled'))}, {len(codes)} error codes seen, {len(wrong)} findings")
     if not wrong: shutil.rmtree(folder)
-    return bool(wrong)
+    return verdict.over(tried, wrong, line)
 
 
 if __name__ == "__main__":
