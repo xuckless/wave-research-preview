@@ -74,6 +74,12 @@ later_threads *later_start(void (*on)(void *, const later_event *, const uint8_t
   for (int i = 0; i < threads; i++) if (pthread_create(&all->all[i], NULL, many, all)) abort();
   return all;
 }
+void later_leave(void (*on)(void *, const later_event *, const uint8_t *, int64_t), void *with) {
+  static later_threads one;
+  pthread_t thread;
+  one.on = on, one.with = with, one.times = 1;
+  if (pthread_create(&thread, NULL, many, &one) || pthread_detach(thread)) abort();
+}
 int64_t later_end(later_threads *all) {
   for (int i = 0; i < all->threads; i++) pthread_join(all->all[i], NULL);
   int64_t called = all->called;

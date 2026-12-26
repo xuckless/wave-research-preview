@@ -62,7 +62,8 @@ MISTAKES = [
     ("nobody asks whether C is still inside", "if (UNLIKELY(wave_hook_shut((uint64_t)number)))", "if (wave_hook_shut((uint64_t)number), false)", "plain", "lent_kept"),
 ]
 
-# The same for the C of a program in `hook/`: the program, what it is told to do, and what it ends with otherwise.
+# The same for the C of a program in `hook/`: the program, what it is told to do, what it ends with otherwise, and how it is
+# built.
 IN_A_PROGRAM = [
     ("a handler does not give the state back", "wave_hook_leave(hook, (uint64_t)id, ALONE);\n", "", "hook", "", 0),
     ("nobody knows that C may still wake a task", "if (sends) wave_hook_sends(1);", "", "hook", "", 0),
@@ -70,7 +71,10 @@ IN_A_PROGRAM = [
     ("a handler does not know the stack that C gave it", "(t, wave_depth_here(), state", "(t, 1, state", "wrong", "deep", 101),
     ("those who sleep do not hear that nobody is left", "wave_ring(wave_threads.all[i]);", ";", "wrong", "stuck", 101),
     ("a context is lent for good", "wave_lent_close(lent", "(void)(lent", "wrong", "after", 101),
+    ("the last one out rings threads that are gone", "    wave_threads.all[0] = NULL;\n", "", "wrong", "ends", 0, "address"),
 ]
+# What runs without a mistake, how it is built, and how often.
+WHOLE = [("hook", "", "thread", 10), ("wrong", "ends", "thread", 5), ("wrong", "ends", "address", 5), ("wrong", "ends", "plain", 10)]
 
 
 def run(command, limit=120):
@@ -120,13 +124,14 @@ def main():
             code, said = run([WAVE, "build", HERE / f"hook/{name}.wave", "-o", room / f"{name}.c"])
             if code: sys.exit(said)
             programs[name] = (room / f"{name}.c").read_text()
-        threads = compiled(room, programs["hook"], "thread")
-        for _ in range(10):
-            code, said = run([threads])
-            if code: notices.append(f"a whole program: exit {code}, {said[:1500]}")
-        for what, was, now, name, word, ends in IN_A_PROGRAM:
+        for name, word, how, often in WHOLE:
+            program = compiled(room, programs[name], how)
+            for _ in range(often):
+                code, said = run([program, *word.split()])
+                if code: notices.append(f"{how}: {name} {word}: exit {code}, {said[:1500]}")
+        for what, was, now, name, word, ends, *how in IN_A_PROGRAM:
             if was not in programs[name]: sys.exit(f"nothing says any more: {was}")
-            if run([compiled(room, programs[name].replace(was, now), "plain"), *word.split()], limit=10)[0] == ends: notices.append(f"not noticed: {what}")
+            if run([compiled(room, programs[name].replace(was, now), *how or ["plain"]), *word.split()], limit=10)[0] == ends: notices.append(f"not noticed: {what}")
         for how in BUILDS:
             program = build(room, how)
             notices += [f"{how}: {what}" for row in ROWS if (how, row) not in NOT_IN and (what := wrong(program, row))]

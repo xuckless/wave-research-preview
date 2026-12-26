@@ -26,6 +26,8 @@ int64_t later_forked(later_ask ask, void *with, int64_t n);
 
 /// Calls on `threads` threads until each has called `times` times.
 later_threads *later_start(void (*on)(void *with, const later_event *what, const uint8_t *text, int64_t len), void *with, int threads, int64_t times);
+/// Calls once on another thread, and nobody waits for that one.
+void later_leave(void (*on)(void *with, const later_event *what, const uint8_t *text, int64_t len), void *with);
 /// Waits for them. Says how often they called.
 int64_t later_end(later_threads *all);
 

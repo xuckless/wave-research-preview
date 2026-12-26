@@ -17,6 +17,7 @@ type later_event = extern struct { code: i32, thread: i32 }
 type later_threads = linear extern struct {}
 extern "c" fn later_start[s](on: fnptr(hook.id[s], later_event, slice[u8]), with_: hook.id[s], threads: c_int, times: i64) -> cptr[later_threads] needs { ffi }
 extern "c" fn later_end(every: move cptr[later_threads]) -> i64 needs { ffi }
+extern "c" fn later_leave[s](on: fnptr(hook.id[s], later_event, slice[u8]), with_: hook.id[s]) needs { ffi }
 extern "c" fn later_rest(millis: i64) needs { ffi }
 extern "c" fn later_inside() needs { ffi }
 
@@ -101,6 +102,25 @@ fn stuck() needs { alloc, par, ffi, suspend } {
     _ = offer(tx, 1)
 }
 
+extern fn quickly(_out: channel.sender[i64], _what: later_event, _text: slice[u8]) needs { ffi } else {} { later_rest(1) }
+
+// Handlers leave a closed hook while the threads of the loop start. Later the program is over while one is still in its
+// hook, and the threads of the loop are gone or going. Once it is out, nobody is left to be told.
+fn ends() -> i64 needs { alloc, par, ffi, suspend } {
+    let sum = atomic.new(0)
+    let channel(tx, _rx) = channel.new[i64](1)
+    let early = hook.new(copy tx, quickly)
+    let few = later_start(quickly, hook.id(early), 3, 1)
+    defer { _ = later_end(move few) }
+    hook.close(move early)
+    await par for i in 0..64 { _ = add(sum, i) }
+    let h = hook.new(move tx, slowly)
+    later_leave(slowly, hook.id(h))
+    later_rest(100)
+    hook.close(move h)
+    load(sum)
+}
+
 fn main(args: vec[string]) -> i64 needs { alloc, par, ffi, suspend, io.term } {
     var t = tally(sum: 0)
     match args[1] {
@@ -116,6 +136,7 @@ fn main(args: vec[string]) -> i64 needs { alloc, par, ffi, suspend, io.term } {
         "deep" => { _ = work(9000, true) },
         "forks" => { term.print("{forks()}") },
         "never" => { never() },
+        "ends" => { term.print("{await ends()}") },
         "stuck" => { await stuck() },
         _ => { return 1 },
     }

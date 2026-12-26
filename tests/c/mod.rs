@@ -104,16 +104,17 @@ fn real_c_finds_what_it_expects() {
 
 /// What `tests/c/hook/wrong.wave` prints for each word, and how it traps.
 const HANDLERS: &[(&str, &str, &str)] = &[
-    ("after", "", "23:11: trap: C called this while its context was in use, or after the call was over that lent it"),
-    ("again", "", "28:11: trap: C called this while its context was in use, or after the call was over that lent it"),
-    ("there", "", "23:11: trap: C called this on another thread than that of the call that lent its context"),
-    ("mixed", "", "35:11: trap: C called this with the number of a hook that has another state"),
+    ("after", "", "24:11: trap: C called this while its context was in use, or after the call was over that lent it"),
+    ("again", "", "29:11: trap: C called this while its context was in use, or after the call was over that lent it"),
+    ("there", "", "24:11: trap: C called this on another thread than that of the call that lent its context"),
+    ("mixed", "", "36:11: trap: C called this with the number of a hook that has another state"),
     ("works", "so far 4950\n5\n", ""),
-    ("traps", "so far 4950\n", "54:5: trap: this assertion is false: the sides are 7 and 7"),
-    ("deep", "so far 4950\n", "42:4: trap: the stack is full, in `deeper`"),
+    ("traps", "so far 4950\n", "55:5: trap: this assertion is false: the sides are 7 and 7"),
+    ("deep", "so far 4950\n", "43:4: trap: the stack is full, in `deeper`"),
     // 34 from a child, and 255 is what is left of -1 there.
     ("forks", "34255\n", ""),
-    ("stuck", "", "waits in `recv` at 100:15; senders are held by the main task"),
+    ("ends", "2016\n", ""),
+    ("stuck", "", "waits in `recv` at 101:15; senders are held by the main task"),
     ("never", "", " trap: the program has ended, and C is still inside a handler of a closed `hook` after 5 seconds"),
 ];
 
