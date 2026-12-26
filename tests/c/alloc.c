@@ -335,8 +335,8 @@ static void deadlines(void) {
   for (int i = 0; i < THREADS; i++) pthread_join(all[i], NULL);
   CHECK(!wave_watch.all);
   for_ever(MS, INT64_MAX);
-  // The helper has gone to sleep by then, and has to be woken.
-  nanosleep(&(struct timespec){0, 20 * MS}, NULL);
+  // The helper looks a few times more before it goes to sleep, and then has to be woken.
+  while (atomic_load(&wave_watch.next) != INT64_MAX) nanosleep(&(struct timespec){0, MS}, NULL);
   for_ever(5000 * MS, MS);
   rests();
   // A child has no helper, and gets one.

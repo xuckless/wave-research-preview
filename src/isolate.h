@@ -10,7 +10,7 @@
 /// When the first of the isolates of a thread has to end, or never. One for each thread that has had an isolate.
 typedef struct wave_watched { _Atomic int64_t due; struct wave_watched *next; } wave_watched;
 /// Those who are not late lose up to three quarters of their speed in a try, so rests are up to 64 times as long.
-enum { TRY = 2000000, REST = 64 * TRY, LINGERS = 1000000000 };
+enum { TRY = 2000000, REST = 64 * TRY, LINGERS = 1000000000, SHORT_NAP = 10000000, NAPS = 64 };
 /// A thread that sleeps until the first of them. It starts with an isolate, and ends a second after the last one.
 static struct {
   pthread_mutex_t lock;
@@ -60,7 +60,10 @@ static bool wave_watch_called(int64_t within) {
 }
 static void *wave_watch_run(void *unused) {
   // Up to where the deadlines have been tried, when the try or the rest behind it ends, and how long the last rest was.
-  int64_t tried = 0, until = 0, rest = 0;
+  int64_t tried = 0, until = 0, rest = 0, nap = 0;
+  // Where isolates come one after another there is often none just now. Whoever comes next would have to wake it, which costs
+  // more than to look again after as long as it has slept last.
+  int naps = 0;
   bool tries = false;
   pthread_mutex_lock(&wave_watch.lock);
   while (true) {
@@ -68,6 +71,8 @@ static void *wave_watch_run(void *unused) {
     bool late = next <= now;
     if (!late) {
       tried = 0, tries = false;
+      if (next != INT64_MAX) nap = next - now, naps = 0;
+      else if (nap && nap <= SHORT_NAP && naps++ < NAPS) next = now + nap;
     } else {
       if (wave_watch_first(tried) <= now) tries = true, until = now + TRY, rest = TRY, tried = now;
       else if (now >= until) tries = !tries, until = now + (tries ? TRY : (rest = rest < REST / 2 ? 2 * rest : REST));
