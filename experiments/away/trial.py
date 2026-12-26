@@ -26,9 +26,9 @@ fn spins(rounds: i64) -> reply needs { alloc } {
     while size != 0 {
         size = size * 3 % 1_000_003
         left -= 1
-        if left == 0 { return plain(fine, "done\\n") }
+        if left == 0 { return plain(200, "done\\n") }
     }
-    plain(fine, "{size}")
+    plain(200, "{size}")
 }
 '''
 # Puts another time in the place of FIRST_TRY in src/away.h, on the way to the real `clang`.
@@ -55,7 +55,7 @@ def server(room, name, first):
     into = room / re.sub(r"\W", "_", name)
     into.mkdir()
     text = (ROOT / "examples" / "server.wave").read_text().split("// ---- Tests")[0]
-    text = once(text, "fn answer(r: request) -> reply needs { alloc } {\n", SPINS + "\nfn answer(r: request) -> reply needs { alloc } {\n    if starts_with(r.path, \"/spin/\") { return spins(unwrap_or(parse_i64(r.path[6..len(r.path)]), 0)) }\n")
+    text = once(text, "fn answer(r: request) -> reply needs { alloc } {\n", SPINS + "\nfn answer(r: request) -> reply needs { alloc } {\n    if starts_with(http.path(r.head), \"/spin/\") { return spins(unwrap_or(parse_i64(http.path(r.head)[6..len(http.path(r.head))]), 0)) }\n")
     if first is None: text = once(text, "await isolate.run(", "isolate.run(")
     clang = shutil.which("clang")
     (into / "clang").write_text(CLANG % ((first or 0) * 1000, clang, PLACES + 1, clang))
