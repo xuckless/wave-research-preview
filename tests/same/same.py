@@ -1,11 +1,11 @@
 """What modules of the library say to random and to awkward input, against Python's own: `binary`, `lines`,
-`paths`, `csv` and `dates`, whose zones are the files of this system.
+`paths`, `csv`, `checksums` and `dates`, whose zones are the files of this system.
 
   python3 tests/same/same.py [CASES] [SEED]    so many for each function, 2000 if it is not said
 
 `cargo build` comes first.
 """
-import calendar, csv, email.utils, functools, io, os, posixpath, random, re, struct, subprocess, sys, tempfile, zoneinfo
+import calendar, csv, email.utils, functools, hashlib, hmac, io, os, posixpath, random, re, struct, subprocess, sys, tempfile, zoneinfo
 from datetime import MAXYEAR, date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
@@ -111,6 +111,21 @@ def usable(p, s):
 
 def matches(p, s):
     return str(PurePosixPath(s).full_match(p)).lower()
+
+
+HASHES = ["md5", "sha1", "sha256", "sha384", "sha512"]
+
+
+def to_hash():
+    """What comes in pieces, with a size close to that of some blocks as often as not."""
+    size = random.choice([random.randint(0, 600), random.randint(1, 5) * 64 - random.choice([0, 1, 8, 9, 16, 17])])
+    return random.randbytes(size), f"{random.choice([1, 63, 64, 65, 127, 128, 129, 1000])} {random.randint(0, 150)}"
+
+
+def hashes(v, how):
+    """The digests, and those with the first bytes as the key."""
+    key = v[:int(how.split()[1])]
+    return " ".join([hashlib.new(h, v).hexdigest() for h in HASHES] + [hmac.digest(key, v, h).hex() for h in HASHES[1:]])
 
 
 UTC, SECOND = timezone.utc, timedelta(seconds=1)
@@ -273,6 +288,7 @@ CASES = {
     "varint": (lambda: (bytes(random.choice([0, 1, 2, 127, 128, 255, 255]) for _ in range(random.randint(0, 12))),), varint),
     "lines": (lambda: (bytes(random.choices(b"ab\xff\r\r\n\n", k=random.randint(0, 40))), f"{random.randint(1, 9)} {random.randint(3, 9)}"), lines),
     "csv": (table, rows),
+    "hashes": (to_hash, hashes),
     # Python lets the second one win if it begins with `/`, which is no way to stay below a folder.
     "join": (lambda: (path(), path()), lambda a, b: a if not b.strip("/") and a else a.rstrip("/") + "/" + b.lstrip("/") if a else b),
     "name": (lambda: (path(),), lambda p: posixpath.basename(p.rstrip("/"))),
