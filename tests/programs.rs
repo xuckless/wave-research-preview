@@ -1925,6 +1925,13 @@ fn other_languages_call_a_library() {
     assert!(ok, "{text}");
 }
 
+/// What Python's zlib packs, whole and with single bytes changed: `deflate` takes the same and gives the same.
+#[test]
+fn what_zlib_packs_is_unpacked() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/deflate/packed.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// Sockets, files and C that waits: programs in both ways, against peers in Python and a driver that answers at random.
 #[test]
 fn sockets_end_in_every_way() {

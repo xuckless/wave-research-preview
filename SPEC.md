@@ -1334,7 +1334,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1872,7 +1872,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings` and `json` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json` and `deflate` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1916,6 +1916,7 @@ pub fn main() needs { alloc, io.term } {
 | `checksums` | Of a `slice[u8]`: `crc_32` and `adler_32`, which zip, gzip, png and zlib ask for, `crc_32_on` and `adler_32_on` for data that goes on behind what one of them was made of; `sha_256`, or `begin_sha_256`, `add` and `digest` for what comes in pieces; `hmac_sha_256`, which with a key that only two have shows who sent something, to be compared with `same_bytes` | Grows with the length, about as fast as the same in C. The instructions that chips have for it are not used yet |
 | `encodings` | Bytes as text and back: `to_hex`, `from_hex`, and `to_base64`, `from_base64` with the usual alphabet or the one for URLs, filled up with `=` or `bare`. A text that is wrong is refused with the place, and no two texts give the same bytes in base64 | Grows with the length |
 | `json` | `parse` and `written` for a value of any shape, `at`, `text_at`, `i64_at` and others for what stands at a place such as `ops[2].text`, `member_called` for a name that is data; a `reader` and a `writer` for one piece at a time, see JSON below | Grows with the length. A reader keeps the piece it is at, and one level for each list and object around it |
+| `deflate` | Unpacks what is packed by DEFLATE, `bare` or inside of `zlib` or `gzip`: `unpack` for all of it at once, an `unpacker` for one part at a time, see DEFLATE below | Grows with what comes out. An unpacker keeps the last 128 KB of it, and the part it was given |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
 
@@ -1946,6 +1947,13 @@ fn main() needs { alloc, io.term } {
 - `next` does not see a name that comes twice, since it keeps none. Values do.
 - What it answers to each file of the [JSONTestSuite](https://github.com/nst/JSONTestSuite) is in `tests/json/`.
 
+**DEFLATE.** `deflate.unpack(data, gzip, 1 << 20)` gives the bytes that were packed, or fails with an `unpack_err`.
+
+- **How much may come out** is always said, since a few bytes of a stranger can unpack to a thousand times as many. What is beyond that is `too_large`, and none of it is kept.
+- **Refused** is all that is broken, with the number of the byte where that shows: `broken(at, what)`. The checksums and lengths that zlib and gzip put behind the data are always compared. Nothing may follow the data, but in gzip further members, whose data then belongs together, and zeros.
+- **In parts.** `deflate.new_unpacker(gzip, most)` works as the reader of JSON does: `next` gives `more` when it needs another part from `give`, `part` when `deflate.unpacked(u)` has some of the data, and `over` at the end. Until then what came out may still be wrong. After a failure `next` fails in the same way again.
+- What needs a dictionary is refused. Packing is to come.
+
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
 | Go | Here already | To be written, or why not |
@@ -1961,6 +1969,7 @@ fn main() needs { alloc, io.term } {
 | `hash/crc32`, `hash/adler32`, `crypto/sha256`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
+| `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate`, which unpacks | Packing. The name and the time in the head of a gzip are passed over |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 

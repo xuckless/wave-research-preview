@@ -1,0 +1,799 @@
+// Data packed by DEFLATE, by itself or inside of gzip or zlib: `unpack` for all of it at once, an `unpacker` for one part
+// at a time. RFC 1950 to 1952.
+//
+// A few bytes of a stranger can unpack to a thousand times as many. So whoever unpacks says how much may come out at most.
+// The checksums and lengths behind the data are always compared. Until `next` says `over`, what came out may be wrong.
+//
+// What comes in parts, from a file or a connection, is given to an `unpacker` part by part, and it gives parts back:
+//
+//     var u = deflate.new_unpacker(gzip, 1 << 30)
+//     while true {
+//         match try deflate.next(mut u) {
+//             more => deflate.give(mut u, try await fs.read(mut f, 65536)),
+//             part => use(deflate.unpacked(u)),
+//             over => break,
+//         }
+//     }
+import bits
+import checksums
+import encodings
+
+// What is around the packed data. `bare` is nothing, as inside of a zip. In `gzip` several may follow each other, whose data
+// then belongs together.
+pub type wrap = copy enum { bare, zlib, gzip } derives eq, show
+
+// Broken, by the number of the byte where that shows, or more than was allowed.
+pub type unpack_err = copy enum { broken(i64, fault), too_large(i64) } derives eq
+
+pub type fault = copy enum {
+    cut_short, no_zlib, no_gzip, other_method, needs_dictionary, wrong_head, wrong_block, wrong_length, wrong_codes, wrong_code, too_far_back, wrong_sum,
+    not_the_end,
+} derives eq
+
+impl show for unpack_err {
+    fn show(x: unpack_err, out: mut string) needs { alloc } {
+        match x {
+            broken(at, what) => append(mut out, "byte {at}: {described(what)}"),
+            too_large(most) => append(mut out, "more than {most} bytes come out"),
+        }
+    }
+}
+
+fn described(f: fault) -> str from f needs {} {
+    match f {
+        cut_short => "the end is missing",
+        no_zlib => "this is no zlib",
+        no_gzip => "this is no gzip",
+        other_method => "this is packed in another way than DEFLATE",
+        needs_dictionary => "this needs a dictionary, which is not supported",
+        wrong_head => "the head is broken",
+        wrong_block => "there is no such kind of block",
+        wrong_length => "the length is not right",
+        wrong_codes => "the codes of this block are broken",
+        wrong_code => "this code stands for nothing",
+        too_far_back => "this copies from before the beginning",
+        wrong_sum => "the checksum is not right",
+        not_the_end => "nothing may follow the data",
+    }
+}
+
+// What `next` found: it wants another part, a part of the data is there for `unpacked`, or that was all.
+pub type step = copy enum { more, part, over } derives eq, show
+
+// What is read next.
+type stage = copy enum {
+    head, extra_length, extra(i64), name, comment, head_sum, block, stored_length, stored(i64), codes, tail, behind, finished,
+    failed(unpack_err),
+} derives eq
+
+pub type unpacker = struct {
+    wrap: wrap,
+    most: i64,
+    // What was given and is still needed, with `PADDING` zeros behind it, and the bit of it that is read next.
+    src: vec[u8],
+    bit: i64,
+    // How many bytes were there before `src`, and whether no more will come.
+    passed: i64,
+    ended: bool,
+    stage: stage,
+    // Of a gzip head.
+    flags: u8,
+    sum: u32,
+    last_block: bool,
+    lengths: vec[u32],
+    distances: vec[u32],
+    // The last 32 KB that came out, and room for more. `unpacked` is `out[start..end]`, and this member began at `first`.
+    out: vec[u8],
+    first: i64,
+    start: i64,
+    end: i64,
+    // How many bytes came out in this member and in all, up to `start`.
+    member: i64,
+    total: i64,
+}
+    invariant bit >= 0 and bit >> 3 <= len(src) - PADDING and 0 <= first and first <= start and start <= end and end <= ROOM and len(out) == ROOM
+
+// How far back a copy may reach.
+const WINDOW: i64 = 32768
+const ROOM: i64 = 131072
+// The longest copy, and the bytes that a copy by sixteen may write too many.
+const LONGEST: i64 = 273
+// Any bits of one step are loaded from here on without a look whether they were given. That is looked at afterwards.
+const PADDING: i64 = 16
+
+pub fn new_unpacker(wrap: wrap, most: i64) -> unpacker needs { alloc }
+    requires most >= 0
+{
+    unpacker(
+        wrap: wrap, most: most, src: many[u8](0, PADDING), bit: 0, passed: 0, ended: false, stage: if wrap == bare { block } else { head }, flags: 0, sum: 0,
+        last_block: false, lengths: many[u32](0, LENGTHS), distances: many[u32](0, DISTANCES), out: many[u8](0, ROOM), first: 0, start: 0, end: 0, member: 0, total: 0,
+    )
+}
+
+fn many[t](x: t, n: i64) -> vec[t] needs { alloc } {
+    var v = vec.new[t]()
+    for _ in 0..n { push(mut v, copy x) }
+    v
+}
+
+// All of `data` at once.
+pub fn unpack(data: slice[u8], wrap: wrap, most: i64) -> vec[u8] fails unpack_err needs { alloc }
+    requires most >= 0
+{
+    var u = new_unpacker(wrap, most)
+    give(mut u, data)
+    give(mut u, [])
+    var out = vec.new[u8]()
+    while true {
+        match try next(mut u) {
+            part => append(mut out, unpacked(u)),
+            more | over => break,
+        }
+    }
+    out
+}
+
+// The next part, cut anywhere. An empty one says that there are no more, which is what a `read` gives at the end.
+pub fn give(u: mut unpacker, part: slice[u8]) needs { alloc }
+    changes u.src, u.bit, u.passed, u.ended
+{
+    if u.ended { return }
+    if len(part) == 0 {
+        u.ended = true
+        return
+    }
+    let done = u.bit >> 3
+    let left = copy u.src[done..given(u)]
+    clear(mut u.src)
+    append(mut u.src, left)
+    append(mut u.src, part)
+    append(mut u.src, array.filled[u8, 16](0))
+    u.bit &= 7
+    u.passed += done
+}
+
+// The data that the last `next` found, until it is asked again.
+pub fn unpacked(u: unpacker) -> slice[u8] from u needs {} {
+    u.out[u.start..u.end]
+}
+
+fn given(u: unpacker) -> i64 needs {} {
+    len(u.src) - PADDING
+}
+
+// After a failure it fails in the same way again, and nothing of what failed is given.
+pub fn next(u: mut unpacker) -> step fails unpack_err needs {}
+    changes u
+{
+    match catch go_on(mut u) {
+        ok(found) => found,
+        err(e) => {
+            u.stage = failed(e)
+            u.start = u.end
+            fail e
+        },
+    }
+}
+
+fn go_on(u: mut unpacker) -> step fails unpack_err needs {}
+    changes u
+{
+    let had = u.end - u.start
+    u.member += had
+    u.total += had
+    u.start = u.end
+    if u.end > ROOM - LONGEST { slide(mut u) }
+    while true {
+        let on = match u.stage {
+            head => try read_head(mut u),
+            extra_length => try read_extra_length(mut u),
+            extra(n) => pass_extra(mut u, n),
+            name => pass_text(mut u, 16, comment),
+            comment => pass_text(mut u, 8, head_sum),
+            head_sum => try read_head_sum(mut u),
+            block => try read_block(mut u),
+            stored_length => try read_stored_length(mut u),
+            stored(n) => copy_stored(mut u, n),
+            codes => try read_codes(mut u),
+            // The sum is that of all that came out, so what is there goes first.
+            tail => u.start == u.end and try read_tail(mut u),
+            behind => try look_behind(mut u),
+            finished => return over,
+            failed(e) => fail e,
+        }
+        if not on { return try found(mut u) }
+    }
+}
+
+// What to say once a stage does not go on.
+fn found(u: mut unpacker) -> step fails unpack_err needs {}
+    changes u.sum
+{
+    if u.start == u.end {
+        if u.ended { fail broken(u.passed + given(u), cut_short) }
+        return more
+    }
+    let new = u.out[u.start..u.end]
+    if u.total + len(new) > u.most { fail too_large(u.most) }
+    match u.wrap {
+        bare => { },
+        zlib => { u.sum = checksums.adler_32_on(u.sum, new) },
+        gzip => { u.sum = checksums.crc_32_on(u.sum, new) },
+    }
+    part
+}
+
+// Moves the last 32 KB to the front, so that there is room behind them.
+fn slide(u: mut unpacker) needs {}
+    requires u.end >= 2 * WINDOW
+    changes u.out, u.first, u.start, u.end
+{
+    let by = u.end - WINDOW
+    with mut front, mut rest = split(mut u.out, by) {
+        for i in 0..WINDOW { front[i] = rest[i] }
+    }
+    u.first = max(u.first - by, 0)
+    u.start = WINDOW
+    u.end = WINDOW
+}
+
+fn broken_at(u: unpacker, bit: i64, what: fault) -> unpack_err needs {} {
+    broken(u.passed + (bit >> 3), what)
+}
+
+// ---- What is around
+
+// Whether the next `n` bytes are there.
+fn has(u: unpacker, n: i64) -> bool needs {} {
+    ((u.bit + 7) >> 3) + n <= given(u)
+}
+
+// Those bytes as a number, the first one lowest.
+fn take(u: mut unpacker, n: i64) -> u64 needs {}
+    requires n >= 1 and n <= 8 and has(u, n)
+    changes u.bit
+{
+    let at = (u.bit + 7) >> 3
+    u.bit = (at + n) * 8
+    load(u.src, at) << u64(64 - 8 * n) >> u64(64 - 8 * n)
+}
+
+fn begin(u: mut unpacker) needs {}
+    changes u.stage, u.sum, u.member, u.first
+{
+    u.stage = block
+    u.sum = if u.wrap == zlib { 1 } else { 0 }
+    u.member = 0
+    u.first = u.end
+}
+
+fn read_head(u: mut unpacker) -> bool fails unpack_err needs {} {
+    let begins = u.bit
+    if u.wrap == zlib {
+        if not has(u, 2) { return false }
+        let x = take(mut u, 2)
+        if (x << 8 | x >> 8) % 65536 % 31 != 0 { fail broken_at(u, begins, no_zlib) }
+        if x & 0x8f != 8 { fail broken_at(u, begins, other_method) }
+        if x & 0x2000 != 0 { fail broken_at(u, begins + 8, needs_dictionary) }
+        begin(mut u)
+        return true
+    }
+    // Method, flags, a time and two notes of who packed it.
+    if not has(u, 10) { return false }
+    let x = take(mut u, 4)
+    if x & 0xffff != 0x8b1f { fail broken_at(u, begins, no_gzip) }
+    if x >> 16 & 255 != 8 { fail broken_at(u, begins + 16, other_method) }
+    if x >> 24 >= 0x20 { fail broken_at(u, begins + 24, wrong_head) }
+    _ = take(mut u, 6)
+    u.flags = u8(x >> 24)
+    u.sum = 0
+    add_head(mut u, begins)
+    u.stage = extra_length
+    true
+}
+
+// A gzip head has a sum of its own, of all bytes in front of it.
+fn add_head(u: mut unpacker, from: i64) needs {}
+    changes u.sum
+{
+    u.sum = checksums.crc_32_on(u.sum, u.src[from >> 3..u.bit >> 3])
+}
+
+fn read_extra_length(u: mut unpacker) -> bool fails unpack_err needs {} {
+    if u.flags & 4 == 0 {
+        u.stage = name
+        return true
+    }
+    if not has(u, 2) { return false }
+    let begins = u.bit
+    u.stage = extra(i64(take(mut u, 2)))
+    add_head(mut u, begins)
+    true
+}
+
+fn pass_extra(u: mut unpacker, n: i64) -> bool needs {} {
+    let begins = u.bit
+    let there = min(n, given(u) - (begins >> 3))
+    u.bit += there * 8
+    add_head(mut u, begins)
+    u.stage = if there == n { name } else { extra(n - there) }
+    there == n
+}
+
+// A text that ends with a zero, if the head has the one with this flag.
+fn pass_text(u: mut unpacker, flag: u8, after: stage) -> bool needs {} {
+    if u.flags & flag == 0 {
+        u.stage = after
+        return true
+    }
+    let begins = u.bit
+    var at = begins >> 3
+    let end = given(u)
+    while at < end and u.src[at] != 0 { at += 1 }
+    let whole = at < end
+    if whole { at += 1 }
+    u.bit = at * 8
+    add_head(mut u, begins)
+    if whole { u.stage = after }
+    whole
+}
+
+fn read_head_sum(u: mut unpacker) -> bool fails unpack_err needs {} {
+    if u.flags & 2 != 0 {
+        if not has(u, 2) { return false }
+        let begins = u.bit
+        if take(mut u, 2) != u64(u.sum & 0xffff) { fail broken_at(u, begins, wrong_head) }
+    }
+    begin(mut u)
+    true
+}
+
+fn read_tail(u: mut unpacker) -> bool fails unpack_err needs {} {
+    let size = match u.wrap { bare => 0, zlib => 4, gzip => 8 }
+    if not has(u, size) { return false }
+    // The rest of a byte belongs to the data. What follows begins with a whole one.
+    u.bit = ((u.bit + 7) >> 3) * 8
+    let begins = u.bit
+    match u.wrap {
+        bare => { },
+        zlib => if take(mut u, 4) != bits.reverse_bytes(u64(u.sum)) >> 32 { fail broken_at(u, begins, wrong_sum) },
+        gzip => {
+            if take(mut u, 4) != u64(u.sum) { fail broken_at(u, begins, wrong_sum) }
+            if take(mut u, 4) != u64(u.member & 0xffff_ffff) { fail broken_at(u, begins + 32, wrong_length) }
+        },
+    }
+    u.stage = behind
+    true
+}
+
+// Another member may follow in gzip, and zeros, with which a tape is filled up.
+fn look_behind(u: mut unpacker) -> bool fails unpack_err needs {} {
+    let end = given(u)
+    var at = u.bit >> 3
+    if u.wrap == gzip { while at < end and u.src[at] == 0 { at += 1 } }
+    u.bit = at * 8
+    if at < end {
+        if u.wrap != gzip { fail broken_at(u, u.bit, not_the_end) }
+        u.stage = head
+        return true
+    }
+    if u.ended { u.stage = finished }
+    u.ended
+}
+
+// ---- Blocks
+
+// Eight bytes as one number, the first one lowest. A slice that ends at a constant needs one check for all of them, which
+// `v[at..at + 8]` does not.
+fn load(v: slice[u8], at: i64) -> u64 needs {} {
+    let e = v[at..len(v)][0..8]
+    u64(e[0]) | u64(e[1]) << 8 | u64(e[2]) << 16 | u64(e[3]) << 24 | u64(e[4]) << 32 | u64(e[5]) << 40 | u64(e[6]) << 48 | u64(e[7]) << 56
+}
+
+// The `n` bits at `at`. Those that were not given yet are 0.
+fn bits_at(u: unpacker, at: i64, n: i64) -> i64 needs {} {
+    i64(load(u.src, at >> 3) >> u64(at & 7) & ((1 << u64(n)) - 1))
+}
+
+fn read_block(u: mut unpacker) -> bool fails unpack_err needs {} {
+    if u.last_block {
+        u.last_block = false
+        u.stage = tail
+        return true
+    }
+    let limit = given(u) * 8
+    if u.bit + 3 > limit { return false }
+    let x = bits_at(u, u.bit, 3)
+    match x >> 1 {
+        0 => {
+            u.bit += 3
+            u.stage = stored_length
+        },
+        1 => {
+            _ = fill(mut u.lengths, FIXED[0..288], LENGTH_BITS, LENGTH_CODES)
+            _ = fill(mut u.distances, FIXED[288..320], DISTANCE_BITS, DISTANCE_CODES)
+            u.bit += 3
+            u.stage = codes
+        },
+        2 => {
+            let end = try read_lengths(mut u, u.bit + 3)
+            if end > limit { return false }
+            u.bit = end
+            u.stage = codes
+        },
+        _ => fail broken_at(u, u.bit, wrong_block),
+    }
+    u.last_block = x & 1 == 1
+    true
+}
+
+fn read_stored_length(u: mut unpacker) -> bool fails unpack_err needs {} {
+    if not has(u, 4) { return false }
+    let x = take(mut u, 4)
+    if x & 0xffff ^ x >> 16 != 0xffff { fail broken_at(u, u.bit - 32, wrong_length) }
+    u.stage = stored(i64(x & 0xffff))
+    true
+}
+
+fn copy_stored(u: mut unpacker, n: i64) -> bool needs {} {
+    let at = u.bit >> 3
+    let there = min(n, min(given(u) - at, ROOM - u.end))
+    with mut to = u.out[u.end..u.end + there] {
+        let from = u.src[at..at + there]
+        for i in 0..there { to[i] = from[i] }
+    }
+    u.end += there
+    u.bit += there * 8
+    u.stage = if there == n { block } else { stored(n - there) }
+    there == n
+}
+
+// The tables of a block that brings its own codes, and where its data begins. If that is behind what was given, they are
+// worth nothing, and all of it is read again once there is more.
+fn read_lengths(u: mut unpacker, from: i64) -> i64 fails unpack_err needs {} {
+    let limit = given(u) * 8
+    let x = bits_at(u, from, 14)
+    var at = from + 14
+    let many_lengths = (x & 31) + 257
+    let all_codes = many_lengths + (x >> 5 & 31) + 1
+    let many = (x >> 10) + 4
+    if at + 3 * many > limit { return limit + 1 }
+    if many_lengths > 286 or all_codes - many_lengths > 30 { fail broken_at(u, from, wrong_codes) }
+    // First the code in which the lengths of the others are written.
+    var sizes = array.filled[u8, 320](0)
+    for i in 0..many { sizes[i64(ORDER[i])] = u8(bits_at(u, at + 3 * i, 3)) }
+    at += 3 * many
+    if not fill(mut u.distances, sizes[0..19], 7, SIZE_CODES) or u.distances[127] & WRONG != 0 { fail broken_at(u, from + 14, wrong_codes) }
+    sizes = array.filled[u8, 320](0)
+    var i = 0
+    while i < all_codes {
+        if at > limit { return at }
+        let e = u.distances[bits_at(u, at, 7)]
+        let begins = at
+        at += i64(e & 15)
+        let size = u8(e >> 16)
+        if size < 16 {
+            sizes[i] = size
+            i += 1
+            continue
+        }
+        // 16 is the last one 3 to 6 times more, 17 and 18 are some zeros.
+        let extra = if size == 16 { 2 } else if size == 17 { 3 } else { 7 }
+        let again = bits_at(u, at, extra) + (if size == 18 { 11 } else { 3 })
+        at += extra
+        if at > limit { return limit + 1 }
+        if size == 16 and i == 0 or i + again > all_codes { fail broken_at(u, begins, wrong_codes) }
+        let last = if size == 16 { sizes[i - 1] } else { 0 }
+        for k in i..i + again { sizes[k] = last }
+        i += again
+    }
+    if at > limit { return at }
+    // Without a code for the end of the block it would have none.
+    if sizes[256] == 0 or not fill(mut u.lengths, sizes[0..many_lengths], LENGTH_BITS, LENGTH_CODES)
+        or not fill(mut u.distances, sizes[many_lengths..all_codes], DISTANCE_BITS, DISTANCE_CODES) { fail broken_at(u, from, wrong_codes) }
+    at
+}
+
+fn read_codes(u: mut unpacker) -> bool fails unpack_err needs {} {
+    let limit = given(u) * 8
+    let r = run(u.src, u.bit, limit, mut u.out, u.first, u.end, u.lengths, u.distances)
+    u.bit = r.bit
+    u.end = r.end
+    match r.why {
+        starved | full => false,
+        ended => {
+            u.stage = block
+            true
+        },
+        no_code => fail broken_at(u, r.bit, wrong_code),
+        no_data => fail broken_at(u, r.bit, too_far_back),
+    }
+}
+
+type stop = copy enum { starved, full, ended, no_code, no_data }
+type ran = copy struct { bit: i64, end: i64, why: stop }
+
+// Unpacks until there is no whole step before `limit` or no room, or to the end of the block. A step is one byte, or one
+// copy of what came before. All of its bits are read, and then it is looked whether they were given.
+fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, end: i64, lengths: slice[u32], distances: slice[u32]) -> ran needs {}
+    requires len(lengths) == LENGTHS and len(distances) == DISTANCES
+{
+    var o = end
+    // `have` bits from `at - have` on are in `bits`. Above them there may be some that are loaded again.
+    var at = from >> 3
+    var hold = load(src, at) >> u64(from & 7)
+    var have = 64 - (from & 7)
+    at += 8
+    let last = len(out) - LONGEST
+    let sure = limit >> 3
+    while o <= last {
+        if have < 48 {
+            hold |= load(src, at) << u64(have & 63)
+            at += (63 - have) >> 3
+            have |= 56
+        }
+        var e = lengths[i64(hold & 1023)]
+        if e & SUB != 0 { e = lengths[i64(e >> 16) + i64(hold >> 10 & ((1 << u64(e & 15)) - 1))] }
+        let used = i64(e & 63)
+        if at > sure and at * 8 - have + used > limit { return ran(bit: at * 8 - have, end: o, why: starved) }
+        if e & LITERAL != 0 {
+            out[o] = u8(e >> 16)
+            o += 1
+            hold >>= u64(used)
+            have -= used
+            continue
+        }
+        if e & (END | WRONG) != 0 { return ran(bit: at * 8 - have + (if e & END != 0 { used } else { 0 }), end: o, why: if e & END != 0 { ended } else { no_code }) }
+        let size = value(e, hold)
+        hold >>= u64(used)
+        have -= used
+        var d = distances[i64(hold & 255)]
+        if d & SUB != 0 { d = distances[i64(d >> 16) + i64(hold >> 8 & ((1 << u64(d & 15)) - 1))] }
+        let more_used = i64(d & 63)
+        if at > sure and at * 8 - have + more_used > limit { return ran(bit: at * 8 - have - used, end: o, why: starved) }
+        if d & WRONG != 0 { return ran(bit: at * 8 - have - used, end: o, why: no_code) }
+        let back = value(d, hold)
+        hold >>= u64(more_used)
+        have -= more_used
+        if back > o - first { return ran(bit: at * 8 - have - used - more_used, end: o, why: no_data) }
+        // Most are short, and a call would take as long as the copy.
+        if size <= 16 and back >= 16 { copy_16(mut out, o, o - back) } else { copy_back(mut out, o, back, size) }
+        o += size
+    }
+    ran(bit: at * 8 - have, end: o, why: full)
+}
+
+// What an entry stands for, with the bits behind its code.
+fn value(e: u32, hold: u64) -> i64 needs {} {
+    i64(e >> 16) + i64((hold & ((1 << u64(e & 63)) - 1)) >> u64(e >> 8 & 15))
+}
+
+// `size` bytes at `o` again from `back` before it. They may overlap, and then what was just copied is copied again.
+fn copy_back(out: mut slice[u8], o: i64, back: i64, size: i64) needs {} {
+    if back < 16 {
+        for k in 0..size { out[o + k] = out[o + k - back] }
+        return
+    }
+    var k = 0
+    while k < size {
+        copy_16(mut out, o + k, o + k - back)
+        k += 16
+    }
+}
+
+// By way of an array, since nobody tells Clang that the two places are apart.
+fn copy_16(out: mut slice[u8], to: i64, from: i64) needs {} {
+    let old = load_16(out, from)
+    with mut new = out[to..len(out)][0..16] {
+        for i in 0..16 { new[i] = old[i] }
+    }
+}
+
+fn load_16(v: slice[u8], at: i64) -> array[u8, 16] needs {} {
+    let from = v[at..len(v)][0..16]
+    var sixteen = array.filled[u8, 16](0)
+    for i in 0..16 { sixteen[i] = from[i] }
+    sixteen
+}
+
+// ---- Tables of codes
+
+// An entry has the bits that it takes in all, up to 63, then from bit 8 on how many of them are the code. The value above
+// bit 16 is a byte, or the least length or distance, to which the bits behind the code are added. With `SUB` the code is
+// longer: a table of so many bits as are said in front begins at that value.
+const LITERAL: u32 = 1 << 12
+const SUB: u32 = 1 << 13
+const END: u32 = 1 << 14
+const WRONG: u32 = 1 << 15
+
+// The bits of the first look, and the entries that any code takes with it: 1334 and 402 at most, by the `enough` of zlib.
+const LENGTH_BITS: i64 = 10
+const DISTANCE_BITS: i64 = 8
+const LENGTHS: i64 = 2048
+const DISTANCES: i64 = 512
+
+// The order in which the lengths of the first code come.
+const ORDER: array[u8, 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+const FIXED: array[u8, 320] = fixed_sizes()
+
+// What each symbol becomes, but for its code.
+const SIZE_CODES: array[u32, 19] = size_codes()
+const LENGTH_CODES: array[u32, 288] = length_codes()
+const DISTANCE_CODES: array[u32, 32] = distance_codes()
+
+fn fixed_sizes() -> array[u8, 320] needs {} {
+    var t = array.filled[u8, 320](8)
+    for i in 144..256 { t[i] = 9 }
+    for i in 256..280 { t[i] = 7 }
+    for i in 288..320 { t[i] = 5 }
+    t
+}
+
+fn size_codes() -> array[u32, 19] needs {} {
+    var t = array.filled[u32, 19](0)
+    for i in 0..19 { t[i] = u32(i) << 16 }
+    t
+}
+
+fn length_codes() -> array[u32, 288] needs {} {
+    var t = array.filled[u32, 288](WRONG)
+    for i in 0..256 { t[i] = u32(i) << 16 | LITERAL }
+    t[256] = END
+    // Eight lengths of one each, then always four with one bit more. The longest has a code of its own.
+    var size = 3
+    for i in 0..28 {
+        let extra = if i < 8 { 0 } else { i / 4 - 1 }
+        t[257 + i] = u32(size) << 16 | u32(extra)
+        size += 1 << extra
+    }
+    t[285] = 258 << 16
+    t
+}
+
+fn distance_codes() -> array[u32, 32] needs {} {
+    var t = array.filled[u32, 32](WRONG)
+    var back = 1
+    for i in 0..30 {
+        let extra = if i < 4 { 0 } else { i / 2 - 1 }
+        t[i] = u32(back) << 16 | u32(extra)
+        back += 1 << extra
+    }
+    t
+}
+
+// Makes the table for codes of these sizes, each below 16, or says that there is no such code: more than there is room for, or fewer. Only
+// a single code of one bit, or none at all, may leave the rest unused.
+fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]) -> bool needs {}
+    requires len(sizes) <= 288 and len(sizes) <= len(meaning) and len(table) >= 1 << first
+{
+    var counts = array.filled[i64, 16](0)
+    for s in sizes { counts[i64(s & 15)] += 1 }
+    counts[0] = 0
+    var longest = 15
+    while longest > 0 and counts[longest] == 0 { longest -= 1 }
+    // Where the symbols of each size begin among all, in the order of their codes.
+    var places = array.filled[i64, 17](0)
+    var free = 1
+    for n in 1..16 {
+        free = 2 * free - counts[n]
+        if free < 0 { return false }
+        places[n + 1] = places[n] + counts[n]
+    }
+    if free > 0 {
+        if longest > 1 { return false }
+        for i in 0..1 << first { table[i] = WRONG | 257 }
+    }
+    var order = array.filled[u16, 288](0)
+    for i in 0..len(sizes) {
+        let n = i64(sizes[i] & 15)
+        if n > 0 {
+            order[places[n]] = u16(i)
+            places[n] += 1
+        }
+    }
+    // Codes are numbers one after the other, with their first bit lowest. So the next one is found by adding at the top.
+    var code = 0
+    var at = 0
+    var sub = 0
+    var sub_bits = 0
+    var end = 1 << first
+    var prefix = -1
+    for n in 1..longest + 1 {
+        for _ in 0..counts[n] {
+            var e = meaning[i64(order[at])] +% u32(257 * n)
+            at += 1
+            if n <= first {
+                var i = code
+                while i < 1 << first {
+                    table[i] = e
+                    i += 1 << n
+                }
+            } else {
+                let low = code & ((1 << first) - 1)
+                if low != prefix {
+                    prefix = low
+                    // So many bits that the codes with this beginning fill it.
+                    sub_bits = n - first
+                    var room = (1 << sub_bits) - (counts[n] - (at - 1 - (places[n] - counts[n])))
+                    while room > 0 and first + sub_bits < longest {
+                        sub_bits += 1
+                        room = 2 * room - counts[first + sub_bits]
+                    }
+                    sub = end
+                    end += 1 << sub_bits
+                    table[low] = u32(sub) << 16 | SUB | u32(sub_bits)
+                }
+                var i = code >> first
+                while i < 1 << sub_bits {
+                    table[sub + i] = e
+                    i += 1 << (n - first)
+                }
+            }
+            var bit = 1 << (n - 1)
+            while code & bit != 0 {
+                code ^= bit
+                bit >>= 1
+            }
+            code |= bit
+        }
+    }
+    true
+}
+
+// ---- Tests. What Python's zlib makes of real files, whole and broken, is compared in `tests/deflate/packed.py`.
+
+type sample = struct { hex: string, wrap: wrap, most: i64, gives: string }
+
+test "each thing that can be wrong, and where" {
+    let rows: vec[sample] = [
+        sample(hex: "4bca49cc5048422100", wrap: bare, most: 19, gives: "blah blah blah blah"),
+        sample(hex: "78da4bca49cc5048422100435d06bd", wrap: zlib, most: 100, gives: "blah blah blah blah"),
+        sample(hex: "1f8b08000000000002134bca49cc5048422100fc6f8af513000000", wrap: gzip, most: 100, gives: "blah blah blah blah"),
+        // Two members, with zeros between them and at the end.
+        sample(hex: "1f8b0800000000000213030000000000000000000000001f8b08000000000002134bca49cc5048422100fc6f8af5130000000000", wrap: gzip, most: 19, gives: "blah blah blah blah"),
+        sample(hex: "4bca49cc5048422100", wrap: bare, most: 18, gives: "more than 18 bytes come out"),
+        sample(hex: "4bca49cc50484221", wrap: bare, most: 100, gives: "byte 8: the end is missing"),
+        sample(hex: "", wrap: bare, most: 100, gives: "byte 0: the end is missing"),
+        sample(hex: "1f8b08000000000002134bca49cc5048422100fc6f8af513000000", wrap: zlib, most: 100, gives: "byte 0: this is no zlib"),
+        sample(hex: "78da4bca49cc5048422100435d06bd", wrap: gzip, most: 100, gives: "byte 0: this is no gzip"),
+        sample(hex: "1f8b07000000000002134bca49cc5048422100fc6f8af513000000", wrap: gzip, most: 100, gives: "byte 2: this is packed in another way than DEFLATE"),
+        sample(hex: "78f94bca49cc5048422100435d06bd", wrap: zlib, most: 100, gives: "byte 1: this needs a dictionary, which is not supported"),
+        sample(hex: "1f8b08200000000002134bca49cc5048422100fc6f8af513000000", wrap: gzip, most: 100, gives: "byte 3: the head is broken"),
+        sample(hex: "07", wrap: bare, most: 100, gives: "byte 0: there is no such kind of block"),
+        sample(hex: "0101000000", wrap: bare, most: 100, gives: "byte 1: the length is not right"),
+        sample(hex: "05000000000000000000", wrap: bare, most: 100, gives: "byte 2: the codes of this block are broken"),
+        sample(hex: "033e00", wrap: bare, most: 100, gives: "byte 0: this code stands for nothing"),
+        sample(hex: "0302", wrap: bare, most: 100, gives: "byte 0: this copies from before the beginning"),
+        sample(hex: "78da4bca49cc5048422100435d0601", wrap: zlib, most: 100, gives: "byte 11: the checksum is not right"),
+        sample(hex: "1f8b08000000000002134bca49cc5048422100fc6f8af501000000", wrap: gzip, most: 100, gives: "byte 23: the length is not right"),
+        sample(hex: "78da4bca49cc5048422100435d06bd78", wrap: zlib, most: 100, gives: "byte 15: nothing may follow the data"),
+    ]
+    for r in rows {
+        let data = encodings.from_hex(r.hex) catch _ { vec.new() }
+        let told = match catch unpack(data, r.wrap, r.most) {
+            ok(v) => unwrap_or(string.from_bytes(v), ""),
+            err(e) => "{e}",
+        }
+        assert "{r.hex} {told}" == "{r.hex} {r.gives}"
+    }
+}
+
+test "what failed once does not go on" {
+    // Without its end, which is given too late.
+    var u = new_unpacker(bare, 100)
+    give(mut u, [0x4b, 0xca])
+    give(mut u, [])
+    var before = 0
+    while true {
+        match catch next(mut u) {
+            ok(_) => { before += len(unpacked(u)) },
+            err(e) => {
+                assert e == broken(2, cut_short)
+                break
+            },
+        }
+    }
+    give(mut u, [0x49, 0xcc, 0x50, 0x48, 0x42, 0x21, 0])
+    assert before == 1 and catch next(mut u) == err(broken(2, cut_short)) and len(unpacked(u)) == 0
+}

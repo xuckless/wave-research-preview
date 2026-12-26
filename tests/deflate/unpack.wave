@@ -1,0 +1,69 @@
+// Unpacks what `packed.py` packed or broke, all at once and in parts, which has to end the same.
+import checksums
+import deflate
+import fs
+import term
+
+// How much may come out.
+const MOST: i64 = 1 << 26
+
+const WRAPS: array[deflate.wrap, 3] = [deflate.wrap.bare, deflate.wrap.zlib, deflate.wrap.gzip]
+
+fn in_parts(data: slice[u8], wrap: deflate.wrap, part: i64) -> vec[u8] fails deflate.unpack_err needs { alloc } {
+    var u = deflate.new_unpacker(wrap, MOST)
+    var out = vec.new[u8]()
+    var at = 0
+    while true {
+        match try deflate.next(mut u) {
+            more => {
+                let end = min(at + part, len(data))
+                deflate.give(mut u, data[at..end])
+                at = end
+            },
+            part => append(mut out, deflate.unpacked(u)),
+            over => break,
+        }
+    }
+    out
+}
+
+fn number(v: slice[u8], at: i64) -> i64 needs {} {
+    i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
+}
+
+fn told(r: result[vec[u8], deflate.unpack_err]) -> string needs { alloc } {
+    match r {
+        ok(v) => "ok {len(v)} {checksums.crc_32(v)}",
+        err(e) => "err {e}",
+    }
+}
+
+// Each case is what is around it, how long the parts are, how long it is in all, and then the data.
+fn try_all(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    var at = 0
+    while at < len(data) {
+        let wrap = WRAPS[i64(data[at])]
+        let end = at + 9 + number(data, at + 5)
+        let packed = data[at + 9..end]
+        let whole = told(catch deflate.unpack(packed, wrap, MOST))
+        let parts = told(catch in_parts(packed, wrap, number(data, at + 1)))
+        term.print(if whole == parts { whole } else { "at once {whole}, in parts {parts}" })
+        at = end
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    await try_all(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}
