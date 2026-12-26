@@ -101,7 +101,7 @@ def one(data):
     method, target, major, minor = parts.groups()
     if major != b"1":
         raise Refused(505)
-    if not re.fullmatch(rb"[\x21-\x7e]+", target):
+    if not re.fullmatch(rb"[\x21-\x7e]+", target) or b"#" in target or b"\\" in target.partition(b"?")[0]:
         raise Refused(400)
     fields, data, size = cut_fields(data, 0, HEADERS)
     try:
@@ -181,7 +181,7 @@ BAD = [
     GET.replace(b"Host", b" Host"), POST + b"A: b\r\n c\r\n\r\n", GET.replace(b": a", b": a\0"), GET.replace(b": a", b": \xff"),
     b"GET http://a/echo HTTP/1.1\r\nHost: b\r\n\r\n", b"GET http:// HTTP/1.1\r\nHost: b\r\n\r\n", b"GET * HTTP/1.1\r\nHost: b\r\n\r\n",
     b"OPTIONS * HTTP/1.1\r\nHost: b\r\n\r\n", b"CONNECT a:1 HTTP/1.1\r\nHost: b\r\n\r\n", b"get / HTTP/1.1\r\nHost: b\r\n\r\n",
-    b"GET / http/1.1\r\nHost: b\r\n\r\n", b"GET / HTTP/1.10\r\nHost: b\r\n\r\n", b"GET / HTTP/0.9\r\n\r\n", b"GET /\r\n", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+    b"GET / http/1.1\r\nHost: b\r\n\r\n", b"GET / HTTP/1.10\r\nHost: b\r\n\r\n", b"GET / HTTP/0.9\r\n\r\n", b"GET /\r\n", b"GET /?{a|b}^\\ HTTP/1.1\r\nHost: b\r\n\r\n", b"GET /#a HTTP/1.1\r\nHost: b\r\n\r\n", b"GET /a\\b HTTP/1.1\r\nHost: b\r\n\r\n", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
     b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03", b"\r\n\r\n" + GET, b"\r\n" * 5, b"\r\n", b"\n", b"\r", b"\0", b"",
     *[b"GET /" + b"a" * n + b" HTTP/1.1\r\nHost: a\r\n\r\n" for n in (LINE - 14, LINE - 13, 20_000, 200_000)],
     *[POST + b"A: " + b"a" * n + b"\r\n\r\n" for n in (LINE - 3, LINE - 2, 200_000)],
@@ -190,7 +190,7 @@ BAD = [
 ]
 GOOD = GET + POST + b"Content-Length: 7\r\n\r\na\r\n\r\nb\xff" + b"\r\nHEAD /no?x HTTP/1.1\r\nhost:a\r\nConnection: a , CLOSE\r\n\r\n"
 PIECES = [b"\r\n", b"\r", b"\n", b" ", b"\t", b":", b"\0", b"\xff", b",", b"0", b"1", b"9", b"Content-Length: 3\r\n", b"Host: a\r\n", b"\r\n\r\n", b"HTTP/1.1",
-          b"Transfer-Encoding: chunked\r\n", b"3\r\nabc\r\n", b"0\r\n\r\n", b"Connection: close\r\n", b"Expect: 100-continue\r\n", b"/", b"?", b"GET ", GET, b"abc"]
+          b"Transfer-Encoding: chunked\r\n", b"3\r\nabc\r\n", b"0\r\n\r\n", b"Connection: close\r\n", b"Expect: 100-continue\r\n", b"/", b"?", b"#", b"\\", b"|", b"GET ", GET, b"abc"]
 
 
 def at_random(rng):

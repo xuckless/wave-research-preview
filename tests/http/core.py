@@ -22,7 +22,7 @@ STRICTER = {
     "length_and_coding": "Go passes over the length, and the next program may go by it",
     "bad_length": "Go takes `Content-Length: 5, 5`, and an empty one in a reply",
     "bad_field": "Go takes a line that goes on from the one before",
-    "bad_target": "Go takes a target that is only a name with `http:` in front, or signs that belong in no target",
+    "bad_target": "Go takes a target that is only a name with `http:` in front, or a `#` or, in the path, a `\\`",
     "bad_chunk": "Go takes blanks behind the size of a chunk, and longer extensions",
     "bad_start": "Go takes other methods and words",
     "not_text": "Go hands on what is no UTF-8",
@@ -34,7 +34,7 @@ POST = "POST /a HTTP/1.1\r\nHost: a\r\n"
 CHUNKS = POST + "Transfer-Encoding: chunked\r\n\r\n"
 REQUESTS = [
     "GET / HTTP/1.1\r\nHost: a.b:80\r\n\r\n", "GET /a/%41?b=c&d HTTP/1.1\r\nHost: a\r\nAccept: */*\r\nA:  b c\t \r\nCookie: x=1; y=2\r\nCookie: z\r\n\r\n",
-    "GET http://a/b?c HTTP/1.1\r\nHost: a\r\n\r\n", "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n", "GET / HTTP/1.0\r\n\r\n", "HEAD / HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: x, Close\r\n\r\n",
+    "GET /[a]?b={c|d}^\\e HTTP/1.1\r\nHost: a\r\n\r\n", "GET /a#b HTTP/1.1\r\nHost: a\r\n\r\n", "GET /a\\b HTTP/1.1\r\nHost: a\r\n\r\n", "GET http://a/b?c HTTP/1.1\r\nHost: a\r\n\r\n", "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n", "GET / HTTP/1.0\r\n\r\n", "HEAD / HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: x, Close\r\n\r\n",
     POST + "Content-Length: 5\r\n\r\nh\r\n\ti", POST + "Expect: 100-continue\r\nContent-Length: 0\r\n\r\n", "\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
     CHUNKS + "5\r\nhello\r\nA;x=\"y\"\r\n0123456789\r\n0\r\n\r\n", CHUNKS + "0005\r\nhello\r\n0\r\nX-Sum: 1\r\n\r\n", CHUNKS + "0\r\n\r\n",
     # Known for smuggling: https://portswigger.net/web-security/request-smuggling and RFC 9112, 11.2.
@@ -56,7 +56,7 @@ REPLIES = [
     ("GET", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nhi"), ("GET", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
     ("GET", "HTTP/2.0 200 OK\r\n\r\n"), ("GET", "HTTP/1.1 20 OK\r\n\r\n"), ("GET", "HTTP/1.1 99999 OK\r\n\r\n"), ("GET", "ICY 200 OK\r\n\r\n"), ("GET", "HTTP/1.1 302 Found\r\nLocation: /b\r\nConnection: close\r\n\r\n"),
 ]
-PIECES = ["\r\n", "\r", "\n", " ", "\t", ":", "\0", "\xff", ",", "0", "1", "9", "/", "?", "*", "Content-Length: 3\r\n", "Host: a\r\n", "\r\n\r\n", "HTTP/1.1", "HTTP/1.0", "Transfer-Encoding: chunked\r\n", "Connection: close\r\n", "GET ", ";a=b", "3\r\nabc\r\n", "a" * 300, "http://", "\x7f", "\xc3\xa9"]
+PIECES = ["\r\n", "\r", "\n", " ", "\t", ":", "\0", "\xff", ",", "0", "1", "9", "/", "?", "*", "#", "\\", "|", "{", "Content-Length: 3\r\n", "Host: a\r\n", "\r\n\r\n", "HTTP/1.1", "HTTP/1.0", "Transfer-Encoding: chunked\r\n", "Connection: close\r\n", "GET ", ";a=b", "3\r\nabc\r\n", "a" * 300, "http://", "\x7f", "\xc3\xa9"]
 
 
 def broken():

@@ -35,6 +35,9 @@ func said(first string, major, minor int, stays bool, header http.Header, body i
 	return fmt.Sprintf("%x %d %v %s %x", first, minor, minor == 1 && stays, strings.Join(fields, ","), all), err
 }
 
+// An error may quote the message, and `|` stands between the parts of an answer.
+func words(err error) string { return strings.ReplaceAll(err.Error(), "|", "/") }
+
 func requests(in *bufio.Reader) string {
 	out := ""
 	for {
@@ -47,7 +50,7 @@ func requests(in *bufio.Reader) string {
 		}
 		r, err := http.ReadRequest(in)
 		if err != nil {
-			return out + err.Error()
+			return out + words(err)
 		}
 		path := r.URL.EscapedPath()
 		if _, rest, found := strings.Cut(r.RequestURI, "//"); found && !strings.HasPrefix(r.RequestURI, "/") {
@@ -60,7 +63,7 @@ func requests(in *bufio.Reader) string {
 		}
 		one, err := said(fmt.Sprintf("%s %s %s %s %s", r.Method, r.RequestURI, path, r.URL.RawQuery, r.Host), r.ProtoMajor, r.ProtoMinor, !r.Close, r.Header, r.Body)
 		if err != nil {
-			return out + err.Error()
+			return out + words(err)
 		}
 		out += one + "|"
 		if r.Close {
@@ -76,14 +79,14 @@ func reply(in *bufio.Reader, method string) string {
 	for {
 		r, err := http.ReadResponse(in, &http.Request{Method: method})
 		if err != nil {
-			return err.Error()
+			return words(err)
 		}
 		if r.StatusCode < 200 && r.StatusCode != 101 {
 			continue
 		}
 		one, err := said(fmt.Sprint(r.StatusCode), r.ProtoMajor, r.ProtoMinor, !r.Close, r.Header, r.Body)
 		if err != nil {
-			return err.Error()
+			return words(err)
 		}
 		return one + "|over"
 	}

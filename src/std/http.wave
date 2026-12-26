@@ -397,11 +397,21 @@ fn start_request(r: mut reader) fails http_err needs { alloc } {
     if first == 0 or second == 0 { fail bad_start }
     for c in line[0..first] { if kind_of[i64(c)] == 0 { fail bad_start } }
     r.minor = try version(rest[second + 1..len(rest)])
-    for c in rest[0..second] { if c <= ' ' or c >= 0x7f { fail bad_target } }
+    try check_letters(rest[0..second])
     append(mut r.raw, line[0..first])
     append(mut r.raw, rest[0..second])
     r.method = first
     r.target = first + second
+}
+
+// Browsers send `|`, `[`, `{` and more as they are in a query, though no address may have them, so these pass. A `#` never
+// belongs to a request, and some programs take a `\` in a path for a `/`.
+fn check_letters(target: slice[u8]) fails http_err needs {} {
+    var in_query = false
+    for c in target {
+        if c <= ' ' or c >= 0x7f or c == '#' or c == '\\' and not in_query { fail bad_target }
+        if c == '?' { in_query = true }
+    }
 }
 
 // `HTTP/1.1 200 OK`, whose words may be missing, and with them the blank in front.
@@ -640,7 +650,7 @@ pub fn put_request(w: mut writer, method: str, target: str, host: str, fields: s
     if len(method) == 0 or method == "CONNECT" { fail bad_start }
     for c in bytes(method) { if kind_of[i64(c)] == 0 { fail bad_start } }
     if not starts_with(target, "/") and scheme_end(target) == 0 and target != "*" { fail bad_target }
-    for c in bytes(target) { if c <= ' ' or c >= 0x7f { fail bad_target } }
+    try check_letters(bytes(target))
     if not is_host(host) { fail bad_host }
     let from = len(w.out)
     append(mut w.out, bytes("{method} {target} HTTP/1.1\r\nHost: {host}\r\n"))
@@ -775,6 +785,7 @@ fn read_as(data: str, side: side, method: str) -> string needs { alloc } {
 test "requests, one behind the other" {
     assert read_as("\r\nGET /a?b?c HTTP/1.1\r\nHost: x:1\r\nA:\t b c \r\n\r\nPOST http://Y HTTP/1.1\r\nhost: y\r\nContent-Length: 3\r\n\r\na\r\nGET / HTTP/1.0\r\n\r\nrest", requests, "") ==
         "GET x:1 /a b?c host=x:1 a=b c<> POST Y /  host=y content-length=3<a\r\n> GET  / <>last "
+    assert read_as("GET /[a]?b=\{c|d}^\\e HTTP/1.1\r\nHost: a\r\n\r\n", requests, "") == "GET a /[a] b=\{c|d}^\\e host=a<> "
     assert read_as("OPTIONS * HTTP/1.1\r\nHost:\r\nConnection: a, Close\r\n\r\nGET", requests, "") == "OPTIONS  *  host= connection=a, Close<>last "
     let chunks = "PUT /\u{25}41 HTTP/1.1\r\nhost: a\r\ntransfer-encoding: Chunked\r\n\r\n"
     assert read_as("{chunks}3;a=\"b\"\r\nab\n\r\n007\r\n1234567\r\n0\r\nX: y\r\n\r\n", requests, "") == "PUT a /%41  host=a transfer-encoding=Chunked<ab\n1234567> "
@@ -819,6 +830,8 @@ test "what could be read in two ways, or is too much" {
         row(sent: "GET http://b/ HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_host),
         row(sent: "GET / HTTP/1.1\r\nHost: a@b\r\n\r\n", why: bad_host),
         row(sent: "GET a HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
+        row(sent: "GET /a#b HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
+        row(sent: "GET /a\\b?c HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
         row(sent: "GET  / HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_start),
         row(sent: "GET / HTTP/1.1 \r\nHost: a\r\n\r\n", why: bad_start),
         row(sent: "\r\n\r\nGET / HTTP/1.1\r\n", why: bad_start),
