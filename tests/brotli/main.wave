@@ -1,0 +1,96 @@
+// Unpacks and packs what `brotli.py` packed, broke or asks for, all at once and in parts, which has to end the same.
+import binary
+import brotli
+import checksums
+import encodings
+import fs
+import term
+
+// Goes on for so many steps at most, and may so leave in the middle.
+fn in_parts(data: slice[u8], size: i64, most: i64, steps: i64) -> vec[u8] fails brotli.unpack_err needs { ffi, alloc } {
+    var u = try brotli.new_unpacker(most)
+    defer brotli.close_unpacker(move u)
+    var out = vec.new[u8]()
+    var at = 0
+    for _ in 0..steps {
+        match try brotli.next(mut u) {
+            more => {
+                let end = min(at + size, len(data))
+                brotli.give(mut u, data[at..end])
+                at = end
+            },
+            part => append(mut out, brotli.unpacked(u)),
+            over => break,
+        }
+    }
+    out
+}
+
+fn packed_in_parts(data: slice[u8], size: i64, quality: i64, ends: bool) -> vec[u8] needs { ffi, alloc } {
+    var p = brotli.new_packer(quality)
+    defer brotli.close_packer(move p)
+    var out = vec.new[u8]()
+    var at = 0
+    while at < len(data) {
+        let end = min(at + size, len(data))
+        brotli.write(mut p, data[at..end])
+        append(mut out, brotli.take(mut p))
+        at = end
+    }
+    if ends {
+        brotli.finish(mut p)
+        append(mut out, brotli.take(mut p))
+    }
+    out
+}
+
+fn told(r: result[vec[u8], brotli.unpack_err]) -> string needs { alloc } {
+    match r {
+        ok(v) => "ok {len(v)} {checksums.crc_32(v)}",
+        err(e) => "err {e}",
+    }
+}
+
+const ALWAYS: i64 = 1 << 40
+
+// Each case is a quality to pack with or 255 to unpack, how long the parts are, how much may come out, how long it is, and the data.
+fn answer(path: str) fails fs_err needs { suspend, io.fs.read, io.term, ffi, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    var at = 0
+    while at < len(data) {
+        let quality = i64(data[at])
+        let size = i64(binary.u32_at(data, at + 1, little))
+        let most = i64(binary.u32_at(data, at + 5, little))
+        let begin = at + 13
+        at = begin + i64(binary.u32_at(data, at + 9, little))
+        let given = data[begin..at]
+        if quality < 12 {
+            let packed = packed_in_parts(given, size, quality, true)
+            assert told(catch brotli.unpack(brotli.pack(given, quality), len(given))) == "ok {len(given)} {checksums.crc_32(given)}"
+            _ = packed_in_parts(given, size, quality, false)
+            term.print(encodings.to_hex(packed))
+            continue
+        }
+        let whole = told(catch brotli.unpack(given, most))
+        let parts = told(catch in_parts(given, size, most, ALWAYS))
+        _ = catch in_parts(given, size, most, 3)
+        // Where it is broken and too long, either may show first.
+        let same = whole == parts or starts_with(whole, "err ") and starts_with(parts, "err ")
+        term.print(if same { whole } else { "at once {whole}, in parts {parts}" })
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, ffi, alloc } {
+    await answer(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}

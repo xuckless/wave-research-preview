@@ -1545,6 +1545,8 @@ A package brings in a C library in one of three ways:
 - A module may have one file per platform, such as `clock.linux` and `clock.macos`. All must have the same signatures, and `check` reads all of them on any machine. Their public functions must need some effect other than `alloc`, because an effect-free function has to give the same answer everywhere.
 - Building for macOS needs Apple's SDK, which `wave` cannot ship.
 
+`packages/brotli` is the first package here around C: Brotli of Google from its sources, with a small C file in between, and the shape of `deflate`. But for `ffi`, nothing public shows the C, and `spec.lock` holds it to that, so a patch changes no program. It is no part of the library, so only a program that asks for it carries it.
+
 ### `wave cc`
 
 `wave cc` runs the bundled Clang with the options of an ordinary C compiler, so an existing C project can use it by setting `CC="wave cc"`.

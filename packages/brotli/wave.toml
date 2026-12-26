@@ -1,0 +1,10 @@
+[package]
+name = "brotli"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi"]
+
+[c]
+library = "brotli"
+headers = ["between.h"]
+sources = ["between.c", "common/*.c", "dec/*.c", "enc/*.c"]
