@@ -2019,7 +2019,7 @@ pub fn main() needs { alloc, io.term } {
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 | `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
-| `http` | HTTP/1.1 as bytes, for servers and clients: a `reader` by `new_reader(side, limits)`, `give` and `next`, then its `head`, `part` and `stays`; a `writer` by `new_writer()`, `put_reply` or `put_request`, `put_body` and `put_end`, see Messages of HTTP below | Grows with the length. A head of 401 bytes took 0.6 µs, and 2 with Go's `ReadRequest`, which makes a map and a URL of it (a trial on a busy Mac) |
+| `http` | HTTP/1.1: `serve` for a server, `get` and `ask` for a client, see HTTP below. Under them as bytes: a `reader` by `new_reader(side, limits)`, `give` and `next`, then its `head`, `part` and `stays`; a `writer` by `new_writer()`, `put_reply` or `put_request`, `put_body` and `put_end`, see Messages of HTTP below | Grows with the length. A head of 401 bytes took 0.6 µs, and 2 with Go's `ReadRequest`, which makes a map and a URL of it (a trial on a busy Mac) |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
 
@@ -2239,7 +2239,41 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 - An empty part says that nothing more comes, which is what `fs.read` and `net.read` give at the end.
 - **Head and body.** `rest` lends what was given and not read as lines yet, and `skip` passes over a part of it. `http` reads the body of a message like that.
 
-**Messages of HTTP.** `http` reads and writes the messages of HTTP/1.1 (RFC 9110 and 9112). It waits for nothing and knows no connection, so the same code serves on `net`, with TLS in between, and in a test. A server and a client that wait are to come on top of it.
+**HTTP.** `http.serve` answers the requests that come to a listener, and `http.get` asks a server for one thing. `examples/server.wave` and `examples/client.wave` are whole programs.
+
+```lang
+import http
+import net
+
+type settings = struct { name: string }
+
+fn answer(m: http.message, s: settings) -> http.reply needs { alloc } {
+    match http.path(m.head) {
+        "/" => http.text(200, "this is {s.name}\n"),
+        _ => http.text(404, "nothing here\n"),
+    }
+}
+
+fn serves(l: move net.listener) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc } {
+    try await http.serve(move l, http.server_defaults(), settings(name: "a server"), answer)
+}
+
+fn length_of(address: str) -> i64 fails net_err | http_err | url_err | timed_out needs { suspend, io.net.connect, io.clock, alloc } {
+    len((try await http.get(address, http.client_defaults())).body)
+}
+```
+
+- **A connection has an isolate of its own.** If `answer` traps, takes more than `memory` or works for longer than `work` without waiting, that connection is closed, what the isolate had opened as well, and all others go on. The client hears nothing, as with Go. Whoever wants to tell it `500` makes the page in an isolate further in, as `examples/server.wave` does.
+- **A reply** has a `status`, `fields` and a `body`. `text(status, words)` makes one of plain text.
+- **`answer` may wait,** read files, open connections and start other programs. It has one task and gets to nothing that others change, see Work that waits. `serve` needs what `answer` needs and no more, and one that gets to C is refused where it is given (`E0503`), also if a package answers for that C.
+- **The settings** are lent to each answer. They are of any type that is an `isolate.value`. Something that others change, such as a pool of connections to a database, is not reached from in there. Until work in an isolate can ask outside, each session opens a connection of its own to the database, so there may be as many as clients.
+- **Limits.** `server_defaults()` gives all of them, and each may be set: 1,000 sessions, 10 s for a head, 60 s for a body, 60 s until the client has taken a reply, 60 s of silence between two requests, 32 MB, and 1 s of work between two waits. That last one is time on the clock, and holds up everybody on the thread, but with less a busy machine or `wave run` would cut off a session that did nothing wrong. Each time counts for the whole and not for one part, so a client that sends a byte now and then is late as well. More connections than there may be wait until one ends.
+- **What is refused** gets its status as a short text, and a second to read that. Then the connection ends. A reply that cannot be written, such as one with a line end in a field, is a `500`.
+- **The end.** When the program is asked to end, `serve` closes the listener, gives who is there 5 s (`grace`), cancels the rest and returns. It runs on one thread, the first, since only that one hears of a signal.
+- **A client.** `get(address, limits)` and `ask(method, address, fields, body, limits)` open a connection, send, read the whole answer and close it, within 30 s in all and with a body of at most 1 MB, which is what `client_defaults()` says. Any status is an answer. Nobody is sent on by himself: `examples/client.wave` shows how to follow a `location`. `https` is `not_built` until there is TLS.
+- **Not built yet:** bodies in parts, connections that are used again, routes by a pattern, and several threads.
+
+**Messages of HTTP.** Below that, `http` reads and writes the messages of HTTP/1.1 (RFC 9110 and 9112) as bytes. This part waits for nothing and knows no connection, so the same code serves on `net`, with TLS in between, and in a test.
 
 ```lang
 import http
@@ -2280,7 +2314,6 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 - **Chunks.** What stands behind the size of one is passed over, up to the limit of a line in all. Fields behind the last chunk are checked and dropped, and never join those of the head.
 - **For a client** `asks(mut r, method)` comes before each request is sent, since the reply to `HEAD` tells a length and has no body, and since what came before the question is no answer to it. Replies such as `100 Continue` are passed over, five at most, and bytes that nobody asked for are `unasked`. If the connection ends before anything of the reply came, that is `over`, and after that it is `cut_short`. A body without length or chunks goes on until the end, and nothing says whether it is whole. No redirect is followed.
 - **Writing.** The size of a body is `nothing`, `exactly(n)` or `chunks`. `written` lends what is ready to be sent, and `sent` empties it. `words_of` gives the words beside a status. More or fewer bytes than told are `wrong_length`. `Content-Length`, `Transfer-Encoding`, `Connection` and the `Host` of a request come from the writer alone, and giving one of them is `reserved_field`. A name or a value that would end the line is `bad_field`, so nothing that a stranger chose can begin a field of its own. After either nothing of the head is left in `written`. `asked_in(r, stays)` tells the writer what matters of the request: a reply to `HEAD` leaves the body out, and a client of version 1.0 gets no chunks but everything until the end. `for_refused()` is for a request that was refused. No date is written unless it is given as a field, see `http_date`.
-- **To come: `serve` and `get`,** which wait. `serve` is to put each session with a client into an isolate of its own, so a mistake in an answer ends one connection and no other. Settings are lent to it, as an `isolate.value`. Something that others change, such as a pool of connections to a database, is not reached from in there: until work in an isolate can ask outside, each session opens a connection to the database of its own, so there may be as many of them as clients.
 - **Not here:** `CONNECT`, `Upgrade` and other codings, which are `not_built`. HTTP/2 is another protocol, see Roadmap.
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
@@ -2302,7 +2335,7 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `hash/crc32`, `hash/adler32`, `crypto/md5`, `crypto/sha1`, `crypto/sha256`, `crypto/sha512`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
 | `encoding/csv` | `csv` | Lines that begin with a sign for a remark, and quotes that are taken as they come |
-| `net/http` | `http` | What waits: a server and a client on a connection. Cookies, forms, `multipart`, files and routes by a pattern come after it |
+| `net/http` | `http` | Bodies in parts, and connections that are used again. Cookies, forms, `multipart`, files and routes by a pattern come after it |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |

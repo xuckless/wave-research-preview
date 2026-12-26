@@ -1779,11 +1779,11 @@ fn text_is_made_only_where_it_must_be() {
 /// `examples/server.wave` with something to ask for that has no end: twelve who do keep nobody else waiting.
 #[test]
 fn a_server_goes_on_while_answers_take_long() {
-    const HELLO: &str = "fn hello(_r: request) -> reply needs { alloc } {";
+    const HELLO: &str = "fn hello(_m: http.message, s: settings) -> http.reply needs { alloc } {";
     let path = copy(&wave("examples/server"), "endless");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(HELLO));
-    std::fs::write(&path, text.replace(HELLO, "fn hello(r: request) -> reply needs { alloc } {\n    with _yes = http.value_of(r.head, \"endless\") { return endless(r) } else { }\n   ")).unwrap();
+    std::fs::write(&path, text.replace(HELLO, "fn hello(m: http.message, s: settings) -> http.reply needs { alloc } {\n    with _yes = http.value_of(m.head, \"endless\") {\n        var size = 7\n        while size != 0 { size = size * 3 % 1_000_003 }\n    } else { }\n   ")).unwrap();
     let program = build(&path, "endless", &[]).unwrap();
     let mut server = Command::new(program).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut line = String::new();
@@ -1833,7 +1833,7 @@ fn only_work_of_isolates_looks_at_the_time() {
     assert!(ok, "{text}");
     let c = std::fs::read_to_string(&out).unwrap();
     // `page` is reached through a pointer alone.
-    let wrong = [("page", true), ("plain", true), ("main", false), ("serve", false), ("read_request", false)].iter().filter(|(name, looks)| {
+    let wrong = [("page", true), ("echo", true), ("main", false), ("serve", false), ("read_request", false)].iter().filter(|(name, looks)| {
         let body = c.split(&format!(" {name}$")).find(|part| part.lines().next().unwrap().ends_with(") {")).unwrap_or_else(|| panic!("no C for `{name}`"));
         let body = body.split("\n}\n").next().unwrap();
         ["WAVE_LOOK", "WAVE_MOST_CALLS"].iter().any(|look| body.contains(look)) != *looks

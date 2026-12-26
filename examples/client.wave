@@ -1,110 +1,63 @@
-import clock
-import fs
+// Prints what is at an address, such as `client http://localhost:8000/notes.txt`. Where a server sends it on, it asks there.
+//
+// Usage: client ADDRESS
+import http
 import net
 import term
+import url
+import utf8
 
-type client_err = enum { bad_status } derives eq, show
+const most_hops: i64 = 5
 
-fn check_status(reply: str) fails client_err needs {} {
-    if len(reply) < 12 { fail bad_status }
-    if reply[9..12] != "200" { fail bad_status }
-}
+type trouble = enum { status(i64), too_many_hops, no_place } derives eq, show
 
-// A file of more than 64 MiB is not taken: the server is a stranger, and all of it lies in memory.
-const MOST: i64 = 64 << 20
-
-fn download(addr: str, path: str, dest: str)
-    fails net_err | fs_err | client_err
-    needs { suspend, io.net.connect, io.fs.write, alloc }
-{
-    var c = try await net.connect(addr)
-    defer await net.close(move c)
-    let request = "GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n"
-    try await net.write(mut c, bytes(request))
-    let reply = try await net.read_all(mut c, MOST)
-    try check_status(reply)
-    var tmp = try await fs.create_temp(dest)
-    errdefer await fs.discard(move tmp)
-    try await fs.write(mut tmp, bytes(reply))
-    try await fs.persist(move tmp, dest)
-}
-
-fn fetch_to(addr: str, path: str, dest: str)
-    fails net_err | fs_err | client_err | timed_out
-    needs { suspend, io.net.connect, io.fs.write, io.clock, alloc }
-{
-    try await nursery n within ms(10000) {
-        try await download(addr, path, dest)
+fn page(address: str) -> vec[u8] fails net_err | http_err | url_err | timed_out | trouble needs { suspend, io.net.connect, io.clock, alloc } {
+    var at = try url.read(address)
+    for _ in 0..most_hops {
+        let got = try await http.get("{at}", http.client_defaults())
+        match got.head.status {
+            200 => { return copy got.body },
+            301 | 302 | 303 | 307 | 308 => {
+                let to = with there = http.value_of(got.head, "location") { copy there } else { fail no_place }
+                at = try url.join(at, try url.read(to))
+            },
+            other => { fail status(other) },
+        }
     }
+    fail too_many_hops
 }
 
-pub fn main(args: vec[string])
-    needs { suspend, io.net.connect, io.fs.write, io.clock, io.term, alloc }
-{
-    if len(args) < 4 {
-        term.print("usage: get <host:port> <path> <dest>")
+pub fn main(args: vec[string]) needs { suspend, io.net.connect, io.clock, io.term, alloc } {
+    if len(args) != 2 {
+        term.print("usage: client ADDRESS")
         return
     }
-    await fetch_to(args[1], args[2], args[3]) catch e {
-        term.print("fetch failed: {e}")
+    match catch await page(args[1]) {
+        ok(body) => term.print(utf8.repaired(body)),
+        err(e) => term.print("no page: {e}"),
     }
 }
 
-// A server for one visitor. It reads the request up to its empty line, says `reply`, and gives what it was asked.
-fn answer_once(server: mut net.listener, reply: str) -> string fails net_err needs { suspend, io.net.listen, alloc } {
-    var c = try await net.accept(mut server)
-    defer await net.close(move c)
-    var request: vec[u8] = []
-    while not ends_with(unwrap_or(string.from_bytes(request), ""), "\r\n\r\n") {
-        let some = try await net.read(mut c, 100)
-        if len(some) == 0 { break }
-        append(mut request, some)
-    }
-    try await net.write(mut c, bytes(reply))
-    unwrap_or(string.from_bytes(request), "no text")
+// A server for one test, which sends everybody on from `/old` to `/new`, and from `/round` to `/round`.
+fn sends_on(m: http.message, to: string) -> http.reply needs { alloc } {
+    let path = http.path(m.head)
+    if path == "/new" { return http.text(200, "here") }
+    let there = if path == "/old" { "{to}/new#top" } else { copy path }
+    http.reply(status: 302, fields: [http.field(name: "Location", value: move there)], body: [])
 }
 
-fn fetched(reply: str, asked: mut string) -> string
-    fails net_err | fs_err | client_err | timed_out
-    needs { suspend, io, alloc }
-{
-    var server = try await net.listen("127.0.0.1:8080")
-    defer await net.close(move server)
-    try await nursery n {
-        spawn(n, fn[mut server, mut asked] { asked = try await answer_once(mut server, reply) })
-        // The listener is there already, and the other task accepts when its turn comes.
-        try await fetch_to("127.0.0.1:8080", "/a", "copy.txt")
-    }
-    var f = try await fs.open("copy.txt")
-    defer await fs.close(move f)
-    try await fs.read_all(mut f)
+fn found(path: str) -> string needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = await net.listen("127.0.0.1:80") catch e { return "{e}" }
+    var got = ""
+    await nursery n {
+        spawn(n, fn[move l] { try await http.serve(move l, http.server_defaults(), "http://127.0.0.1", sends_on) })
+        got = match catch await page("http://127.0.0.1{path}") { ok(body) => utf8.repaired(body), err(e) => "{e}" }
+        fail disconnected
+    } catch _ { }
+    got
 }
 
-test "a page is kept, and asked for as it should be" {
-    var asked = ""
-    let reply = "HTTP/1.0 200 OK\r\n\r\nhello"
-    let kept = await fetched(reply, mut asked) catch e { "{e}" }
-    assert kept == reply
-    assert asked == "GET /a HTTP/1.0\r\nHost: 127.0.0.1:8080\r\n\r\n"
-}
-
-test "an error page is not kept" {
-    var asked = ""
-    let kept = await fetched("HTTP/1.0 404 Not Found\r\n\r\n", mut asked) catch e { "{e}" }
-    assert kept == "bad_status"
-    let left = catch await fs.size("copy.txt")
-    assert left == err(not_found)
-}
-
-fn asks_nobody() fails net_err | fs_err | client_err | timed_out needs { suspend, io, alloc } {
-    let server = try await net.listen("127.0.0.1:8080")
-    defer await net.close(move server)
-    try await fetch_to("127.0.0.1:8080", "/", "copy.txt")
-}
-
-test "a server that says nothing is given up" {
-    let start = clock.now()
-    let how = catch await asks_nobody()
-    assert "{how}" == "err(timed_out)"
-    assert clock.now() - start == 10_000_000_000
+test "it goes where it is sent, but not for ever" {
+    assert await found("/old") == "here"
+    assert await found("/round") == "too_many_hops"
 }

@@ -1,8 +1,7 @@
 // A server for HTTP/1.1. It answers GET, HEAD and small POST requests, one after the other on each connection. What the module
-// `http` refuses gets an answer, and is the last on its connection.
+// `http` refuses gets an answer, and is the last on its connection. When it is asked to end, it finishes what it has begun.
 //
-// Usage: server [ADDRESS]
-import channel
+// Usage: server [ADDRESS [GREETING]]
 import clock
 import http
 import isolate
@@ -10,203 +9,55 @@ import net
 import proc
 import term
 
-// ---- What a client may ask for
-
-const longest_body: i64 = 100_000
-// Milliseconds that a client has for each request, for each reply, and to leave after it was refused.
-const patience: i64 = 10_000
-const goodbye: i64 = 1000
-// And for all that they still want, once the program is asked to end.
-const grace: i64 = 5000
-// More connections than this wait until another one ends.
-const most_connections: i64 = 1000
-
-fn limits() -> http.limits needs {} {
-    var most = http.defaults()
-    most.body = longest_body
+fn limits() -> http.server_limits needs {} {
+    var most = http.server_defaults()
+    most.message.body = 100_000
+    // All that is on offer is small, so nobody needs long for it.
+    most.body = sec(10)
+    most.reply = sec(10)
+    most.idle = sec(10)
     most
 }
 
-type request = struct { head: http.head, body: vec[u8], asked: http.asked, stays: bool }
-// With the status that the client hears. After it the connection ends.
-type refusal = copy enum { rejected(i64) } derives eq, show
-
-type reply = struct { status: i64, fields: vec[http.field], body: vec[u8] }
-
-fn plain(status: i64, text: str) -> reply needs { alloc } {
-    reply(status: status, fields: [http.field(name: "Content-Type", value: "text/plain")], body: copy bytes(text))
-}
+// What is read once, at the beginning, and then lent to every answer.
+type settings = struct { greeting: string }
 
 // ---- What is on offer
 
-type route = struct { method: string, path: string, run: fnptr(request) -> reply needs { alloc } }
+type route = struct { method: string, path: string, run: fnptr(http.message, settings) -> http.reply needs { alloc } }
 
 const routes: array[route, 2] = [route(method: "GET", path: "/", run: hello), route(method: "POST", path: "/echo", run: echo)]
 
-fn hello(_r: request) -> reply needs { alloc } { plain(200, "Hello, World!") }
+fn hello(_m: http.message, s: settings) -> http.reply needs { alloc } { http.text(200, s.greeting) }
 
-fn echo(r: request) -> reply needs { alloc } { reply(status: 200, fields: [], body: copy r.body) }
+fn echo(m: http.message, _s: settings) -> http.reply needs { alloc } { http.reply(status: 200, fields: [], body: copy m.body) }
 
-fn answer(r: request) -> reply needs { alloc } {
-    // A HEAD asks for what a GET would get. The writer leaves the body out.
-    let asked = http.method(r.head)
+fn page(m: http.message, s: settings) -> http.reply needs { alloc } {
+    // A HEAD asks for what a GET would get. Its body is left out when it is sent.
+    let asked = http.method(m.head)
     let method = if asked == "HEAD" { "GET" } else { copy asked }
     var others: vec[string] = []
     for x in routes {
-        if x.path != http.path(r.head) { continue }
+        if x.path != http.path(m.head) { continue }
         if x.method == method {
             let run = x.run
-            return run(r)
+            return run(m, s)
         }
         push(mut others, copy x.method)
     }
-    if len(others) == 0 { return plain(404, "there is nothing here\n") }
-    var no = plain(405, "not with this method\n")
+    if len(others) == 0 { return http.text(404, "there is nothing here\n") }
+    var no = http.text(405, "not with this method\n")
     push(mut no.fields, http.field(name: "Allow", value: join(others, ", ")))
     no
 }
 
-fn written(r: reply, asked: http.asked) -> vec[u8] fails http_err needs { alloc } {
-    var w = http.new_writer()
-    try http.put_reply(mut w, asked, r.status, r.fields, exactly(len(r.body)))
-    try http.put_body(mut w, r.body)
-    try http.put_end(mut w)
-    copy http.written(w)
-}
-
-// ---- Connections
-
-// The next request, or nothing when the client has no more.
-fn read_request(c: mut net.conn, r: mut http.reader) -> option[request] fails net_err | refusal needs { suspend, alloc } {
-    var body: vec[u8] = []
-    while true {
-        match http.next(mut r) catch e { fail rejected(http.status_of(e)) } {
-            more => http.give(mut r, try await net.read(mut c, 16384)),
-            head => if http.waits(r) { try await net.write(mut c, bytes(http.go_on)) },
-            body => append(mut body, http.part(r)),
-            end => {
-                let asked = http.asked_in(r, true)
-                let stays = http.stays(r)
-                return some(request(head: http.take_head(mut r), body: move body, asked: asked, stays: stays))
-            },
-            over => { return none },
-        }
-    }
-}
-
-fn send(c: mut net.conn, data: slice[u8]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
-    try await nursery n within ms(patience) { try await net.write(mut c, data) }
-}
-
-// Closing a connection with something unread in it can destroy a reply on its way. So one that was refused hears that
-// nothing more comes, and gets some time to read that and to leave by itself.
-fn let_go(c: mut net.conn) needs { suspend, io.clock, alloc } {
-    await nursery n within ms(goodbye) {
-        try await net.finish(mut c)
-        while len(try await net.read(mut c, 16384)) > 0 { }
-    } catch _ { }
-}
-
-fn page(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] fails http_err needs { alloc } { try written(how(r), r.asked) }
-
-// What `how` answers. A mistake in there is told, and costs nobody else anything. One that takes long is made elsewhere, so the
-// others here do not wait for it.
-fn answered(r: request, how: fnptr(request) -> reply needs { alloc }) -> vec[u8] fails http_err needs { suspend, par, io.clock, alloc } {
-    await isolate.run(mb(16), ms(500), page, r, how) catch why {
-        let instead = match why {
-            no_place => plain(503, "too much to do, so come again\n"),
-            _ => plain(500, "a mistake of ours\n"),
-        }
-        try written(instead, r.asked)
-    }
-}
-
-// Answers one request after the other, until one of the two has enough.
-fn converse(c: mut net.conn) fails net_err | http_err | timed_out needs { suspend, par, io.clock, alloc } {
-    var r = http.new_reader(requests, limits())
-    while true {
-        let status = match catch await nursery n within ms(patience) { try await read_request(mut c, mut r) } {
-            ok(some(asked)) => {
-                let out = try await answered(asked, answer)
-                try await send(mut c, out)
-                if asked.stays { continue }
-                // It said that this was its last request, so nothing unread can be left.
-                return
-            },
-            ok(none) => { return },
-            err(timed_out) => {
-                // Between two requests nobody waits for an answer.
-                if http.is_idle(r) { return }
-                408
-            },
-            err(rejected(status)) => status,
-            err(_) => { return },
-        }
-        try await send(mut c, try written(plain(status, "{status} {http.words_of(status)}\n"), http.for_refused()))
-        await let_go(mut c)
-        return
-    }
-}
-
-fn session(c: move net.conn) needs { suspend, par, io.clock, alloc } {
-    var sock = move c
-    defer await net.close(move sock)
-    // Whoever left does not hear why it ended.
-    await converse(mut sock) catch _ { }
-}
-
-// The next connection. A system that has no room for one more gets some time.
-fn next(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen, io.clock } {
-    while true {
-        match catch await net.accept(mut l) {
-            ok(c) => { return move c },
-            err(exhausted) => { await clock.sleep(ms(50)) },
-            err(e) => { fail e },
-        }
-    }
-}
-
-// Why nobody new gets in any more, or why whoever is still there has to go.
-type ends = enum { asked_to_end, out_of_time, lost(net_err) }
-
-// Until the program is asked to end. Whoever has a place may accept a connection, and there are `most` places. In the end nobody
-// new gets in, and whoever is there has `grace` to be done.
-fn serve(l: move net.listener, most: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc }
-    requires most > 0
-{
-    let channel(free, places) = channel.new[i64](most)
-    for i in 0..most { assert offer(free, i) }
-    await nursery sessions {
-        errdefer await net.close(move l)
-        await nursery n {
-            spawn(n, fn() {
-                _ = await proc.asked()
-                fail asked_to_end
-            })
-            while true {
-                let place = unwrap_or(await recv(places), 0)
-                errdefer assert offer(free, place)
-                let c = await next(mut l) catch e { fail lost(move e) }
-                spawn(sessions, fn[move c, move place] {
-                    defer assert offer(free, place)
-                    // A mistake of ours in there costs this one connection, which is closed. The time is for each piece of work
-                    // between two waits, so a client may be as slow as `patience` allows.
-                    await isolate.run(mb(32), ms(100), session, move c) catch _ { }
-                })
-            }
-        } catch why {
-            match move why {
-                asked_to_end => { },
-                other => { fail move other },
-            }
-        }
-        await net.close(move l)
-        // Once all places are back, everybody has left.
-        await nursery n within ms(grace) { for i in 0..most { _ = await recv(places) } } catch _ { fail out_of_time }
-    } catch why {
-        match move why {
-            lost(e) => { fail e },
-            asked_to_end | out_of_time => { },
+// `http.serve` would end the connection at a mistake in `page`. In an isolate of its own it is told, and the connection goes on.
+// A page that takes long is made elsewhere, so the others here do not wait for it.
+fn answer(m: http.message, s: settings) -> http.reply needs { suspend, par, io.clock, alloc } {
+    await isolate.run(mb(16), ms(500), page, m, s) catch why {
+        match why {
+            no_place => http.text(503, "too much to do, so come again\n"),
+            _ => http.text(500, "a mistake of ours\n"),
         }
     }
 }
@@ -214,23 +65,24 @@ fn serve(l: move net.listener, most: i64) fails net_err needs { suspend, par, io
 pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
     // Port 0 asks for any that is free.
     let addr = if len(args) > 1 { copy args[1] } else { "127.0.0.1:0" }
-    var l = await net.listen(addr) catch e {
+    let said = settings(greeting: if len(args) > 2 { copy args[2] } else { "Hello, World!" })
+    let l = await net.listen(addr) catch e {
         term.print("cannot listen: {e}")
         return
     }
     term.print("port {net.port(l)}")
-    await serve(move l, most_connections) catch e {
+    await http.serve(move l, limits(), said, answer) catch e {
         term.print("server failed: {e}")
     }
 }
 
 // ---- Tests, on the network in memory
 
-fn careless(r: request) -> reply needs { alloc } { plain(200, "{r.body[0]}") }
-fn endless(r: request) -> reply needs { alloc } {
-    var size = len(http.path(r.head))
-    while size != 0 { size = size * 3 % 1_000_003 }
-    plain(200, "{size}")
+// With two places, and so far without anybody who asks it to end.
+fn serves(l: move net.listener) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc } {
+    var most = limits()
+    most.sessions = 2
+    try await http.serve(move l, most, settings(greeting: "Hello, World!"), answer)
 }
 
 // Sends the parts, a second between them, and gives back all that is answered until the server closes.
@@ -250,7 +102,7 @@ fn asked(parts: slice[string]) -> string needs { suspend, par, io.net, io.clock,
     var got = ""
     // The server never ends by itself, so it is stopped when everything else is long over.
     await nursery n within ms(60_000) {
-        spawn(n, fn[move l] { try await serve(move l, 2) })
+        spawn(n, fn[move l] { try await serves(move l) })
         got = await told("127.0.0.1:80", parts)
     } catch _ { }
     got
@@ -258,18 +110,18 @@ fn asked(parts: slice[string]) -> string needs { suspend, par, io.net, io.clock,
 
 fn refused_with(status: i64) -> string needs { alloc } {
     let text = "{status} {http.words_of(status)}\n"
-    "HTTP/1.1 {text[0..len(text) - 1]}\r\nContent-Type: text/plain\r\nContent-Length: {len(text)}\r\nConnection: close\r\n\r\n{text}"
+    "HTTP/1.1 {text[0..len(text) - 1]}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len(text)}\r\nConnection: close\r\n\r\n{text}"
 }
 
-const hello_said: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, World!"
-const hello_last: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello, World!"
+const hello_said: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 13\r\n\r\nHello, World!"
+const hello_last: string = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello, World!"
 
 test "requests that come at once are answered in their order" {
     let first = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
     let second = "\r\nPOST /echo?x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nh\r\n\ti"
     let third = "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: x, Close\r\n\r\n"
     let echoed = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nh\r\n\ti"
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\n"
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 13\r\nConnection: close\r\n\r\n"
     assert await asked(["{first}{second}{third}"]) == "{hello_said}{echoed}{head}"
 }
 
@@ -329,7 +181,7 @@ fn refused_at_once() -> string fails net_err needs { suspend, par, io.net, io.cl
     let l = try await net.listen("127.0.0.1:80")
     var got = ""
     await nursery n within ms(60_000) {
-        spawn(n, fn[move l] { try await serve(move l, 2) })
+        spawn(n, fn[move l] { try await serves(move l) })
         var c = try await net.connect("127.0.0.1:80")
         defer await net.close(move c)
         got = try await heard(mut c)
@@ -365,7 +217,7 @@ fn sent_away() -> vec[i64] fails net_err needs { suspend, par, io.net, io.clock,
     let start = clock.now()
     let channel(tx, rx) = channel.new[i64](3)
     await nursery n within ms(60_000) {
-        spawn(n, fn[move l] { try await serve(move l, 2) })
+        spawn(n, fn[move l] { try await serves(move l) })
         for _ in 0..3 {
             spawn(n, fn() {
                 _ = await told("127.0.0.1:80", [""])
@@ -383,18 +235,6 @@ test "one more than there are places waits for one to leave" {
     assert "{seconds}" == "[10, 10, 20]"
 }
 
-test "a mistake in an answer is told, and the connection goes on" {
-    var read = http.new_reader(requests, limits())
-    http.give(mut read, bytes("GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
-    assert (catch http.next(mut read)) == ok(head)
-    let asked = http.asked_in(read, true)
-    let r = request(head: http.take_head(mut read), body: [], asked: asked, stays: true)
-    let head = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 18\r\n\r\n"
-    assert (catch await answered(r, careless)) == ok(copy bytes("{head}a mistake of ours\n"))
-    assert (catch await answered(r, endless)) == ok(copy bytes("{head}a mistake of ours\n"))
-    assert (catch await answered(r, answer)) == catch page(r, answer)
-}
-
 // What a server says that is asked to end after a second and a half. `first` it has by then, and `second` comes after it.
 fn ended(first: str, second: str) -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, alloc } {
     let l = try await net.listen("127.0.0.1:80")
@@ -404,7 +244,7 @@ fn ended(first: str, second: str) -> string fails net_err needs { suspend, par, 
         spawn(n, fn[mut got] {
             got = await told("127.0.0.1:80", [copy first, "", copy second])
         })
-        try await serve(move l, 2)
+        try await serves(move l)
     }
     "{(clock.now() - start) / 1_000_000_000} {got}"
 }

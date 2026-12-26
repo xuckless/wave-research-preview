@@ -1,5 +1,12 @@
-// HTTP/1.1 as bytes: a `reader` finds heads and bodies in what comes in parts, wherever it is cut, and a `writer` puts them
-// together. Nothing here waits or knows a connection, so the same code serves with TLS in between, in a test and in a file.
+// HTTP/1.1, whole and as bytes. `serve` answers requests on a listener, and `get` and `ask` send one:
+//
+//     fn hello(m: http.message, name: string) -> http.reply needs { alloc } { http.text(200, "{name} has {http.path(m.head)}") }
+//
+//     await http.serve(move l, http.server_defaults(), "a server", hello) catch e { … }
+//     let page = try await http.get("http://example.com/a", http.client_defaults())
+//
+// Below that, a `reader` finds heads and bodies in what comes in parts, wherever it is cut, and a `writer` puts them together.
+// Neither waits or knows a connection, so the same code serves with TLS in between, in a test and in a file.
 //
 //     var r = http.new_reader(requests, http.defaults())
 //     while true {
@@ -15,8 +22,15 @@
 // Whatever two programs could read in two ways is refused, since that is how a request is smuggled past the one that should
 // stop it. After that nobody knows where the next message begins, so the connection has to end.
 import bytes
+import channel
+import clock
+import isolate
 import lines
+import net
 import numbers
+import proc
+import url
+import utf8
 
 pub type http_err = copy enum {
     // The first line is not one.
@@ -610,9 +624,9 @@ pub fn sent(w: mut writer) needs {}
 
 // Of the request whose head was found last, before `take_head`. The connection goes on after the reply if the client and the reader agree to that
 // and `stays` does too.
-pub fn asked_in(r: reader, stays: bool) -> asked needs {} {
-    asked(shows_body: method(r.head) != "HEAD", minor: r.head.minor, stays: stays and r.stays)
-}
+pub fn asked_in(r: reader, stays: bool) -> asked needs {} { asked_in_head(r.head, stays and r.stays) }
+
+fn asked_in_head(h: head, stays: bool) -> asked needs {} { asked(shows_body: method(h) != "HEAD", minor: h.minor, stays: stays) }
 
 // In the place of `asked_in`, for the answer to a request that was refused.
 pub fn for_refused() -> asked needs {} { asked(shows_body: true, minor: 1, stays: false) }
@@ -739,6 +753,259 @@ pub fn words_of(status: i64) -> string needs {} {
         505 => "HTTP Version Not Supported", 507 => "Insufficient Storage", 511 => "Network Authentication Required",
         _ => "Other",
     }
+}
+
+// ---- Whole messages on a connection
+
+// A request, or what was answered to one.
+pub type message = struct { pub head: head, pub body: vec[u8] }
+
+// A part of a message at most. Everything that touches the connection stands in `hear`, `say` and `let_go`.
+const part_size: i64 = 16_384
+
+fn hear(c: mut net.conn, r: mut reader) fails net_err needs { suspend, alloc } { give(mut r, try await net.read(mut c, part_size)) }
+
+fn say(c: mut net.conn, data: slice[u8]) fails net_err needs { suspend } { try await net.write(mut c, data) }
+
+// Closing a connection with something unread in it can destroy a reply on its way. So one that was refused hears that
+// nothing more comes, and gets some time to read that and to leave by itself.
+fn let_go(c: mut net.conn, longest: clock.duration) needs { suspend, io.clock, alloc } {
+    await nursery n within longest {
+        try await net.finish(mut c)
+        while len(try await net.read(mut c, part_size)) > 0 { }
+    } catch _ { }
+}
+
+// Goes on to the next head, or behind one to the end of its body, which it adds to `body`. Or to `over`.
+fn read_on(c: mut net.conn, r: mut reader, body: mut vec[u8]) -> step fails net_err | http_err needs { suspend, alloc } {
+    while true {
+        match try next(mut r) {
+            more => try await hear(mut c, mut r),
+            step.body => append(mut body, part(r)),
+            found => { return found },
+        }
+    }
+}
+
+// ---- A server
+
+pub type reply = struct { pub status: i64, pub fields: vec[field], pub body: vec[u8] }
+
+pub fn text(status: i64, body: str) -> reply needs { alloc } {
+    reply(status: status, fields: [field(name: "Content-Type", value: "text/plain; charset=utf-8")], body: copy bytes(body))
+}
+
+pub type server_limits = copy struct {
+    pub message: limits,
+    // More connections than this wait until another one ends.
+    pub sessions: i64,
+    // How long a client may take for a head from its first byte on, for all of a body, and to read a reply.
+    pub head: clock.duration,
+    pub body: clock.duration,
+    pub reply: clock.duration,
+    // How long it may say nothing between two requests. Before the first it has the time for a head.
+    pub idle: clock.duration,
+    // How long one that was refused may take to read that.
+    pub goodbye: clock.duration,
+    // How long all who are there have to be done, once the program is asked to end.
+    pub grace: clock.duration,
+    // What one session may take of memory in bytes, and of time between two waits.
+    pub memory: i64,
+    pub work: clock.duration,
+}
+
+pub fn server_defaults() -> server_limits needs {} {
+    server_limits(
+        message: defaults(), sessions: 1000, head: sec(10), body: sec(60), reply: sec(60), idle: sec(60), goodbye: sec(1), grace: sec(5),
+        memory: mb(32), work: sec(1),
+    )
+}
+
+// Why a request gets no answer of the program: the client hears a status, or it is gone or silent.
+type refusal = copy enum { rejected(i64), gone } derives eq
+
+// Why nobody new gets in any more, or why whoever is still there has to go.
+type ends = enum { asked_to_end, out_of_time, lost(net_err) }
+
+// Answers each request with what `answer` makes of it and of `settings`, until the program is asked to end. Then the listener is
+// closed, and whoever is there has the time of grace.
+//
+// Each connection has an isolate of its own. A mistake in `answer`, or too much memory or time, ends that one connection, and
+// all others go on. So `answer` has one task and gets to nothing that others change. It may wait, read files and open
+// connections, which are closed with the isolate.
+pub fn serve[s: isolate.value](
+    l: move net.listener, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
+) fails net_err needs { suspend, await answer, par, io.net.listen, io.clock, io.proc, alloc }
+    requires most.sessions > 0
+{
+    // Whoever has a place may accept a connection.
+    let channel(free, places) = channel.new[i64](most.sessions)
+    for i in 0..most.sessions { assert offer(free, i) }
+    await nursery sessions {
+        errdefer await net.close(move l)
+        await nursery n {
+            spawn(n, fn() {
+                _ = await proc.asked()
+                fail asked_to_end
+            })
+            while true {
+                let place = unwrap_or(await recv(places), 0)
+                errdefer assert offer(free, place)
+                let c = await accepted(mut l) catch e { fail lost(move e) }
+                spawn(sessions, fn[move c, move place] {
+                    defer assert offer(free, place)
+                    await isolate.run(most.memory, most.work, session, move c, most, settings, answer) catch _ { }
+                })
+            }
+        } catch why {
+            match move why {
+                asked_to_end => { },
+                reason => { fail move reason },
+            }
+        }
+        await net.close(move l)
+        // Once all places are back, everybody has left.
+        await nursery n within most.grace { for _ in 0..most.sessions { _ = await recv(places) } } catch _ { fail out_of_time }
+    } catch why {
+        match move why {
+            lost(e) => { fail e },
+            asked_to_end | out_of_time => { },
+        }
+    }
+}
+
+// The next connection. A system that has no room for one more gets some time.
+fn accepted(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen, io.clock } {
+    while true {
+        match catch await net.accept(mut l) {
+            ok(c) => { return move c },
+            err(exhausted) => { await clock.sleep(ms(50)) },
+            err(e) => { fail e },
+        }
+    }
+}
+
+fn session[s: isolate.value](
+    c: move net.conn, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
+) needs { suspend, await answer, io.clock, alloc } {
+    var sock = move c
+    defer await net.close(move sock)
+    // Whoever left does not hear why it ended.
+    await converse(mut sock, most, settings, answer) catch _ { }
+}
+
+// Answers one request after the other, until one of the two has enough.
+fn converse[s: isolate.value](
+    c: mut net.conn, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
+) fails net_err | timed_out needs { suspend, await answer, io.clock, alloc } {
+    var r = new_reader(requests, most.message)
+    var quiet = most.head
+    while true {
+        let status = match catch await read_request(mut c, mut r, most, quiet) {
+            ok(m) => {
+                let asked = asked_in_head(m.head, stays(r))
+                match catch written_reply(await box answer(m, settings), asked) {
+                    ok(out) => {
+                        try await nursery n within most.reply { try await say(mut c, out) }
+                        // It said that this was its last request, so nothing unread can be left.
+                        if not stays(r) { return }
+                        quiet = most.idle
+                        continue
+                    },
+                    // A reply that cannot be written is a mistake of `answer`.
+                    err(_) => 500,
+                }
+            },
+            err(rejected(status)) => status,
+            err(gone) => { return },
+        }
+        let why = text(status, "{status} {words_of(status)}\n")
+        let out = written_reply(why, for_refused()) catch _ { return }
+        try await nursery n within most.reply { try await say(mut c, out) }
+        await let_go(mut c, most.goodbye)
+        return
+    }
+}
+
+fn written_reply(r: reply, asked: asked) -> vec[u8] fails http_err needs { alloc } {
+    var w = new_writer()
+    try put_reply(mut w, asked, r.status, r.fields, exactly(len(r.body)))
+    try put_body(mut w, r.body)
+    try put_end(mut w)
+    let writer(out, _) = move w
+    move out
+}
+
+fn read_request(c: mut net.conn, r: mut reader, most: server_limits, quiet: clock.duration) -> message fails refusal needs { suspend, io.clock, alloc } {
+    // Nobody waits for an answer here.
+    if is_idle(r) { await nursery n within quiet { try await hear(mut c, mut r) } catch _ { fail gone } }
+    var body: vec[u8] = []
+    let found = try await in_time(mut c, mut r, mut body, most.head)
+    if found == over { fail gone }
+    if waits(r) { await say(mut c, bytes(go_on)) catch _ { fail gone } }
+    _ = try await in_time(mut c, mut r, mut body, most.body)
+    message(head: take_head(mut r), body: move body)
+}
+
+fn in_time(c: mut net.conn, r: mut reader, body: mut vec[u8], longest: clock.duration) -> step fails refusal needs { suspend, io.clock, alloc } {
+    match catch await nursery n within longest { try await read_on(mut c, mut r, mut body) } {
+        ok(found) => found,
+        err(timed_out) => { fail rejected(408) },
+        err(_) => match r.state {
+            broken(e) => { fail rejected(status_of(e)) },
+            _ => { fail gone },
+        },
+    }
+}
+
+// ---- A client
+
+pub type client_limits = copy struct {
+    pub message: limits,
+    // For all of it: to connect, to send and to read the answer.
+    pub time: clock.duration,
+}
+
+pub fn client_defaults() -> client_limits needs {} { client_limits(message: defaults(), time: sec(30)) }
+
+// What a server has at that address, on a connection of its own. Any status is an answer. Where it is `301` or the like, the
+// field `location` says where to ask instead, and nobody goes there by himself.
+pub fn get(address: str, most: client_limits) -> message fails net_err | http_err | url_err | timed_out needs { suspend, io.net.connect, io.clock, alloc } {
+    try await ask("GET", address, [], [], most)
+}
+
+// `https` is `not_built`.
+pub fn ask(
+    method: str, address: str, fields: slice[field], body: slice[u8], most: client_limits,
+) -> message fails net_err | http_err | url_err | timed_out needs { suspend, io.net.connect, io.clock, alloc } {
+    let u = try url.read(address)
+    if url.scheme(u) == "" { fail relative }
+    let to = match url.address(u) { some(to) => move to, none => { fail no_host } }
+    if url.scheme(u) != "http" { fail not_built }
+    var w = new_writer()
+    try put_request(mut w, method, url.target(u), url.authority(u), fields, if len(body) == 0 { nothing } else { exactly(len(body)) })
+    try put_body(mut w, body)
+    try put_end(mut w)
+    try await nursery n within most.time {
+        var c = try await net.connect(to)
+        defer await net.close(move c)
+        try await exchange(mut c, method, w.out, most.message)
+    }
+}
+
+fn exchange(c: mut net.conn, method: str, out: slice[u8], most: limits) -> message fails net_err | http_err needs { suspend, alloc } {
+    var r = new_reader(replies, most)
+    asks(mut r, method)
+    // A server may refuse a long request before it has read all of it, so there can be an answer all the same.
+    let sent = catch await say(mut c, out)
+    var body: vec[u8] = []
+    let found = catch await read_on(mut c, mut r, mut body)
+    if found != ok(head) {
+        match move sent { ok(_) => { }, err(e) => { fail move e } }
+        match move found { ok(_) => { fail disconnected }, err(e) => { fail move e } }
+    }
+    _ = try await read_on(mut c, mut r, mut body)
+    message(head: take_head(mut r), body: move body)
 }
 
 // ---- Tests
@@ -912,4 +1179,63 @@ test "nobody writes a line that was not meant" {
     assert (catch put_request(mut w, "GET /", "/", "a", [], nothing)) == err(bad_start)
     assert (catch put_request(mut w, "GET", "/", "a\r\nb", [], nothing)) == err(bad_host)
     assert len(written(w)) == 0
+}
+
+// Says how often it was asked, by the path: `/3` is a third of the settings, and `/0` a mistake.
+fn shares(m: message, whole: i64) -> reply needs { suspend, io.clock, alloc } {
+    let by = path(m.head)
+    if by == "/slow" { await clock.sleep(sec(3)) }
+    if by == "/bad" { return reply(status: 200, fields: [field(name: "x", value: "a\r\nb")], body: []) }
+    text(200, "{whole / unwrap_or(parse_i64(by[1..len(by)]), 1)}{utf8.repaired(m.body)}")
+}
+
+// What a server that has only one place says to each of these in turn.
+fn answers(paths: slice[string]) -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var most = server_defaults()
+    most.sessions = 1
+    var out = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[move l] { try await serve(move l, most, 12, shares) })
+        for p in paths {
+            let got = catch await ask("POST", "http://127.0.0.1{p}", [], bytes("!"), client_defaults())
+            match got { ok(m) => append(mut out, "{m.head.status} {utf8.repaired(m.body)};"), err(e) => append(mut out, "{e};") }
+        }
+        fail disconnected
+    } catch _ { }
+    out
+}
+
+test "a mistake in an answer ends one connection and no other" {
+    assert (catch await answers(["/3", "/0", "/4", "/slow", "/bad"])) == ok("200 4!;disconnected;200 3!;200 12!;500 500 Internal Server Error\n;")
+}
+
+test "a server that is asked to end closes the listener and waits for who has begun" {
+    let l = await net.listen("127.0.0.1:80") catch _ { return }
+    proc.pretend_asked(sec(1), stop)
+    let start = clock.now()
+    var first = ""
+    var second = ""
+    await nursery n {
+        spawn(n, fn[mut first] { first = utf8.repaired((try await get("http://127.0.0.1/slow", client_defaults())).body) })
+        spawn(n, fn[mut second] {
+            await clock.sleep(sec(2))
+            second = match catch await get("http://127.0.0.1/", client_defaults()) { ok(_) => "came in", err(e) => "{e}" }
+        })
+        try await serve(move l, server_defaults(), 12, shares)
+    } catch _ { }
+    assert first == "12"
+    assert second == "refused"
+    assert (clock.now() - start) / 1_000_000_000 == 3
+}
+
+// Why there is no page at that address.
+fn why_not(address: str) -> string needs { suspend, io.net.connect, io.clock, alloc } {
+    match catch await get(address, client_defaults()) { ok(_) => "there is one", err(e) => "{e}" }
+}
+
+test "who asks hears why it cannot be" {
+    assert await why_not("https://a/") == "not_built"
+    assert await why_not("/a") == "relative"
+    assert await why_not("http://127.0.0.1:81/") == "refused"
 }

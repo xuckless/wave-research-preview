@@ -25,7 +25,7 @@ REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not All
            505: "HTTP Version Not Supported"}
 TOKEN = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 HOST = rb"[^\0-\x20\"#/<>?@\\^`{|},\x7f-\xff]*"
-TEXT = "Content-Type: text/plain\r\n"
+TEXT = "Content-Type: text/plain; charset=utf-8\r\n"
 CONTINUE = b"HTTP/1.1 100 Continue\r\n\r\n"
 
 GET = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
