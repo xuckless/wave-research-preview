@@ -79,7 +79,7 @@ pub const RAW_HINT: &str = "or write the whole text raw, where nothing is specia
 const ESCAPES: &[(char, char)] = &[('n', '\n'), ('t', '\t'), ('r', '\r'), ('\\', '\\'), ('"', '"'), ('\'', '\''), ('{', '{')];
 
 /// Lexes `src[from.start..from.end]`, with positions counted from `from`.
-pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
+pub fn lex(src: &str, from: Span, slips: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
     let mut out: Vec<Token> = Vec::new();
     let mut open: Vec<&str> = Vec::new();
     let mut at = from;
@@ -144,10 +144,13 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
             if first.is_alphanumeric() {
                 d.message = format!("a name has only the letters `a` to `z`, in both sizes, digits and `_`, and no `{first}`");
             }
-            if first == ';' {
-                d.fix(Class::Mechanical, "a new line ends a statement, and nothing else does", vec![Edit::Replace(d.at, "\n".into())]);
+            if first != ';' || matches!(open.last(), Some(&"(") | Some(&"[")) {
+                return Err(d);
             }
-            return Err(d);
+            let last = rest[1..].lines().next().is_none_or(|l| l.trim().is_empty());
+            d.fix(Class::Mechanical, "a new line ends a statement, and nothing else does", vec![Edit::Replace(d.at, if last { "" } else { "\n" }.into())]);
+            slips.push(d);
+            (Some(Tok::Newline), 1)
         };
         let span = here(at, len);
         match tok {

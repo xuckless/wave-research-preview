@@ -53,8 +53,15 @@ pub fn parse(src: &str) -> Res<(File, Vec<Token>)> {
 
 /// The same for the file at `at` in `src`, with every mistake that can be told apart, in order.
 pub fn parse_all(src: &str, at: Span) -> Result<(File, Vec<Token>), Vec<Diag>> {
-    let toks = lex(src, at).map_err(|d| vec![d])?;
-    let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), deep: 0, tall: 0, slips: Vec::new() };
+    let mut slips = Vec::new();
+    let toks = match lex(src, at, &mut slips) {
+        Ok(toks) => toks,
+        Err(d) => {
+            slips.push(d);
+            return Err(slips);
+        }
+    };
+    let mut p = Parser { src, toks, i: 0, ids: 0, lists: Vec::new(), deep: 0, tall: 0, slips };
     let file = p.file();
     let mut found = p.slips;
     match file {
@@ -314,7 +321,7 @@ impl Parser<'_> {
             })?)
         } else if self.opt("enum") {
             self.eat("{")?;
-            Shape::Enum(self.list("}", |p| Ok((p.name()?, if p.opt("(") { p.list(")", |p| p.ty())? } else { Vec::new() })))?)
+            Shape::Enum(self.list("}", |p| Ok((p.name()?, if p.opt("(") { p.list(")", |p| p.carried())? } else { Vec::new() })))?)
         } else if matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "id") {
             self.i += 1;
             Shape::Id
@@ -420,6 +427,18 @@ impl Parser<'_> {
         d.fix(Class::Mechanical, format!("write `{}: {word} …`", name.text), [vec![Edit::up_to(front, name.at, "")], there].concat());
         self.slips.push(d);
         Ok(Param { name, mode: if mode == Mode::Read { early } else { mode }, ty: self.ty()? })
+    }
+
+    /// The type of a value that a variant carries.
+    fn carried(&mut self) -> Res<Type> {
+        let at = self.at();
+        if let [Token { tok: Tok::Name(_), .. }, Token { tok: Tok::Sym(":"), .. }, next, ..] = &self.toks[self.i..] {
+            let mut d = Diag::new("E0002", at, "what a variant carries has no names".into());
+            d.fix(Class::Mechanical, "leave the name out", vec![Edit::up_to(at, next.at, "")]);
+            self.slips.push(d);
+            self.i += 2;
+        }
+        self.ty()
     }
 
     fn capture(&mut self) -> Res<(Mode, Name)> {
@@ -819,7 +838,8 @@ impl Parser<'_> {
             if begins.is_empty() || begins.starts_with(['"', '\\']) {
                 return Err(brace_meant(written, at, from));
             }
-            let mut sub = Parser { src: self.src, toks: lex(self.src, inner)?, i: 0, ids: self.ids, lists: Vec::new(), deep: self.deep, tall: 0, slips: Vec::new() };
+            let toks = lex(self.src, inner, &mut self.slips)?;
+            let mut sub = Parser { src: self.src, toks, i: 0, ids: self.ids, lists: Vec::new(), deep: self.deep, tall: 0, slips: Vec::new() };
             let e = sub.expr()?;
             if sub.toks[sub.i].tok != Tok::End {
                 return sub.fail("the end of the interpolation").map_err(|mut d| {

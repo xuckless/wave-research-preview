@@ -124,6 +124,8 @@ fn errors_show_the_line_and_its_repair() {
         ("match_uncaught", &["    >     match catch await proc.run(proc.command(\"ls\", [])) {"]),
         ("match_after_try", &["    >     match catch half(3) {"]),
         ("param_mode_first", &["    > fn add(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }"]),
+        ("semicolons", &["    >     let b = a", "    >     if b > 1 { return 1", "    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
+        ("variant_names", &["    > type job = enum { waits(i64, text: string), over }"]),
         ("capture_part", &["    fix: a closure takes whole variables; give the part a name first: `with mut part = c.… { … fn[mut part] … }`"]),
         ("catch_nothing", &["    fix: leave it out", "    >     abs(-3)"]),
         ("move_part", &["    fix: take it apart with `let proc.finished(ending, out, error) = move …`, or swap it with `replace`"]),
