@@ -52,7 +52,7 @@ IN_THE_ALLOCATOR = [
     ("a long limit ends the short naps", "else if (wave_watch.nap &&", "else if (next == INT64_MAX && wave_watch.nap &&", "isolates"),
     ("it asks all threads for as long as one is late", "tries = !tries, until", "until", "isolates"),
     ("a child thinks that it has a helper", "  wave_watch.runs = false;\n  atomic_store(&wave_watch.next", "  atomic_store(&wave_watch.next", "isolates"),
-    ("an isolate that is cut off forgets those inside", "for (; wave_opened != wave_in; wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);", "wave_opened = wave_in;", "isolates"),
+    ("an isolate that is cut off forgets those inside", "for (; wave_opened != wave_in; wave_opened = wave_opened->under) wave_isolate_empty(wave_opened);", "wave_opened = wave_in;", "isolates"),
 ]
 # Only macOS takes `wave_mine` from a thread that ends before the shelves.
 if sys.platform == "darwin":

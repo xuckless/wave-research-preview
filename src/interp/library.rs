@@ -786,6 +786,13 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             }
             most => return cx.trap(at, format!("`isolate.run` allows at least one byte, not {most}")),
         },
+        ("isolate", "outside") => {
+            cx.start()?;
+            let (f, question) = args.split_first().expect("the function comes first");
+            let out = cx.asks(f, question.to_vec(), at)?;
+            cx.turn()?;
+            return Ok(out);
+        }
         ("env", "get") => {
             let name = cx.text(&args[0]);
             let found = match &cx.files {

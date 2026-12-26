@@ -300,6 +300,10 @@ interface isolate {
     // an `fs.file`, an `fs.appended` or a `proc.child` along by `move`, which are closed when it traps. There the time is what
     // it may take without waiting.
     fn run[t](most: i64, longest: clock.duration, work: fn() -> t) -> t fails work | isolate.ended needs { work, io.clock, alloc }
+    // `f` for work that waits, which calls it like any function: `isolate.run(mb(32), ms(100), session, isolate.outside(look))`.
+    // It runs on this side, with the memory and the effects of the caller, while the work stands still. It reads the question
+    // where that lies, and its answer is copied. It stands nowhere but among what such work takes.
+    fn outside[f](f: f) -> f needs {}
 }
 interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }

@@ -203,6 +203,8 @@ struct Cx<'a> {
     left_loop: bool,
     /// The call that a `with` or a `for` is about to open, and the kind of function it opens.
     opened: Option<(Span, FnKind)>,
+    /// Where `isolate.outside` may stand: right among what the work of an isolate takes.
+    asked: Vec<Span>,
     /// Whether the function being checked is public, and how it starts. Nothing else has a `needs`.
     head: Option<(bool, Head)>,
     /// What the body being checked fails with only because something it was given does.
@@ -373,6 +375,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         in_audit: false,
         left_loop: false,
         opened: None,
+        asked: vec![],
         head: None,
         fails_like: Vec::new(),
         lets: HashMap::new(),
@@ -550,6 +553,8 @@ pub fn goes_out(e: &Ex) -> bool {
     }
 }
 
+pub use isolate::asked;
+
 /// An `await isolate.run`, whose work may go on on a helper thread.
 pub fn awaits_work(e: &Ex) -> bool {
     matches!(&e.kind, ExKind::Call { wait: Wait::Inside | Wait::Boxed, .. }) && isolates(e).is_some_and(|work| !work.ty.waits())
@@ -558,7 +563,7 @@ pub fn awaits_work(e: &Ex) -> bool {
 /// The work, if this is an `isolate.run`.
 pub fn isolates(e: &Ex) -> Option<&Ex> {
     match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, ..), args, .. } if module == "isolate" => args.get(2).map(|a| &a.1),
+        ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if module == "isolate" && name == "run" => args.get(2).map(|a| &a.1),
         _ => None,
     }
 }
@@ -2550,6 +2555,7 @@ impl Cx<'_> {
                     let made = self.type_named(head).and_then(|t| self.w.types.get(&t));
                     return match self.w.fns.get(&(home.clone(), name.text.clone())).cloned() {
                         Some(sig) if (home.as_str(), &*name.text) == ("isolate", "run") => self.isolate(&sig, types, args, want, at, marks),
+                        Some(_) if (home.as_str(), &*name.text) == ("isolate", "outside") => self.outside(args, want, at),
                         Some(sig) => self.through(&sig, Make::Fn(home), types, args, None, want, at, marks),
                         // Where the library has a function and a type of one name, the function is what makes one.
                         None if matches!(made, Some(TypeInfo { shape: ShapeTy::Struct(_), .. })) => {
@@ -3020,8 +3026,8 @@ impl Cx<'_> {
                 needs = vec![self.as_declared(p, name)];
             }
         }
-        // A function that needs no `alloc` starts no task, nor does anything it calls.
-        let mut shares = sig.needs.iter().any(|n| n == "alloc");
+        // A function that needs no `alloc` starts no task, nor does anything it calls. Work of an isolate never starts any.
+        let mut shares = sig.needs.iter().any(|n| n == "alloc") && !matches!(&make, Make::Fn(m) if m == "isolate");
         for n in sig.needs.iter().filter(|n| sig.given(n)) {
             let like = passed(n);
             // One that may not pause here is reported where it is passed.
@@ -3323,7 +3329,8 @@ impl Cx<'_> {
     fn held(&self, e: &Ex) -> Held {
         let known = |i: usize| self.held.get(&i).cloned().unwrap_or(Held { names: vec![i], inside: vec![] });
         let mut out = Held::default();
-        for from in e.origins() {
+        // While the work asks one function outside it goes on nowhere else.
+        for from in e.origins().into_iter().filter(|from| isolate::asks(from).is_none()) {
             if let ExKind::Local(i) = from.kind && self.waits(i) {
                 let of = known(i);
                 out.names.extend(of.names);

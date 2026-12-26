@@ -1,0 +1,181 @@
+// Work that waits asks functions which stay with the caller. What they answer is copied, and what they do counts for the caller.
+import clock
+import isolate
+import map
+import term
+
+type query = struct { name: string, times: i64 }
+type lost = enum { gone(string), broken } derives eq, show
+type tree = enum { leaf, node(box[tree], string, box[tree]) }
+type found = struct { words: vec[string], counts: map[string, i64], first: option[string], pair: array[string, 2], below: tree }
+
+fn deep(n: i64) -> tree needs { alloc } { if n == 0 { leaf } else { node(box deep(n - 1), "at {n}", box deep(n - 1)) } }
+fn nodes(t: tree) -> i64 needs {} {
+    match t {
+        leaf => 0,
+        node(a, s, b) => nodes(a) + len(s) + nodes(b),
+    }
+}
+
+// ---- every kind that owns something, as a question and as an answer
+
+fn all_of(q: query) -> found fails lost needs { alloc } {
+    if q.times < 0 { fail gone("{q.name} {q.times}") }
+    var words: vec[string] = []
+    var counts: map[string, i64] = map.new()
+    for i in 0..q.times {
+        push(mut words, "{q.name} {i}")
+        map.insert(mut counts, "{q.name} {i}", i)
+    }
+    found(words: move words, counts: move counts, first: if q.times > 0 { some(copy q.name) } else { none }, pair: [copy q.name, "b"], below: deep(q.times))
+}
+
+fn sizes(ask: fn(query) -> found fails lost needs { suspend }, back: fn(found) -> i64 needs { suspend }) -> string needs { suspend, alloc } {
+    var out = ""
+    for n in [3, 0, -1, 5] {
+        match catch await ask(query(name: "word", times: n)) {
+            ok(f) => {
+                let first = match f.first { some(s) => copy s, none => "nothing" }
+                // What was answered goes out again as a question.
+                append(mut out, "{f.words} {map.len(f.counts)} {first} {f.pair[0]} {nodes(f.below)} {await back(f)}; ")
+            },
+            err(e) => append(mut out, "{e}; "),
+        }
+    }
+    move out
+}
+
+// ---- how often, and what the function does meanwhile
+
+fn sum(n: i64, ask: mut fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } {
+    var total = 0
+    for i in 0..n { total += await ask(i) }
+    total
+}
+
+fn slowly(n: i64) -> i64 needs { suspend, io.clock } {
+    await clock.sleep(ms(30))
+    n
+}
+
+fn risky(n: i64) -> string needs { alloc } {
+    assert n != 1
+    "kept {n}"
+}
+
+fn three(ask: fn(i64) -> string needs { suspend }) -> string needs { suspend, alloc } {
+    let a = await ask(0)
+    let b = await ask(1)
+    "{a}, {b}, {await ask(2)}"
+}
+
+fn traps_with_it(ask: mut fn(i64) -> string needs { suspend }) needs { suspend, alloc } {
+    let held = await ask(7)
+    assert len(held) == 0
+}
+
+fn large(ask: fn(i64) -> string needs { suspend }) -> i64 needs { suspend } { len(await ask(20_000_000)) }
+
+// The type leaves open what the function needs and how it fails.
+fn open_one(ask: fn(i64) -> string) -> string fails ask needs { suspend, await ask } { try await ask(4) }
+
+fn by_name(n: i64) -> string fails string needs { alloc } { if n == 4 { fail "no {n}" } else { "{n}" } }
+
+fn handed(look: fn(i64) -> string fails string needs { suspend, alloc }) -> string needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), open_one, isolate.outside(look)) catch e { "{e}" }
+}
+
+fn pointed(look: fnptr(i64) -> string fails string needs { alloc }) -> string needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), open_one, isolate.outside(look)) catch e { "{e}" }
+}
+
+// The work has one task, and what it asks may have any number.
+fn with_tasks(n: i64) -> i64 needs { suspend, io.clock, alloc } {
+    var out = [0, 0]
+    await nursery both {
+        spawn(both, fn[mut out]() { out[0] = await slowly(n) })
+        await clock.sleep(ms(1))
+    }
+    out[0]
+}
+
+// ---- isolates in isolates
+
+fn inner(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } { await ask(1) + await ask(2) }
+
+// Hands the questions on, one border further out, and adds to each.
+fn middle(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), inner, isolate.outside(fn(n: i64) { await ask(n * 10) + 1 })) catch _ { -1 }
+}
+
+// The function outside is in this isolate, so this is what a trap in it ends.
+fn around(breaks: bool) -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), inner, isolate.outside(fn(n: i64) {
+        assert not breaks or n < 2
+        n
+    })) catch _ { -1 }
+}
+
+// ---- cancelled
+
+fn long(ask: fn(query) -> string needs { suspend }, before: i64, after: i64) needs { suspend, io.clock, io.term, alloc } {
+    let name = "asked"
+    defer { term.print("the work ends, with {name}") }
+    await clock.sleep(ms(before))
+    let said = await ask(query(name: "a {name}", times: 50))
+    term.print("the work has {said}")
+    await clock.sleep(ms(after))
+}
+
+fn cut_off(before: i64, during: i64, after: i64) needs { suspend, io.clock, io.term, alloc } {
+    let r = catch await nursery both within ms(100) {
+        await isolate.run(mb(1), ms(100), long, isolate.outside(fn(q: query) {
+            // The question is still there when this runs.
+            defer { term.print("the function ends, with {q.name}") }
+            await clock.sleep(ms(during))
+            "an answer to {q.name}"
+        }), before, after) catch e { term.print("{e}") }
+    }
+    match r {
+        ok(_) => term.print("in time"),
+        err(e) => term.print("{e}"),
+    }
+}
+
+fn main() needs { suspend, io.clock, io.term, alloc } {
+    term.print(await isolate.run(mb(1), ms(100), sizes, isolate.outside(all_of), isolate.outside(fn(f: found) { len(f.words) + map.len(f.counts) })) catch e { "{e}" })
+
+    var asked = 0
+    for n in [0, 1, 1000] {
+        let total = await isolate.run(mb(1), ms(100), sum, n, isolate.outside(fn[mut asked](i: i64) {
+            asked += 1
+            i
+        })) catch _ { -1 }
+        term.print("{n} times: {total}, and {asked} in all")
+    }
+    // It waits for longer than the work may go on, ten times.
+    term.print("{await isolate.run(mb(1), ms(20), sum, 10, isolate.outside(slowly)) catch _ { -1 }}")
+
+    term.print("{await isolate.run(mb(1), ms(20), sum, 3, isolate.outside(with_tasks)) catch _ { -1 }}")
+    term.print("{await handed(by_name)}, {await handed(fn(n: i64) { "closure {n}" })}, {await pointed(by_name)}")
+
+    // Only the part that may trap is in an isolate of its own there.
+    term.print(await isolate.run(mb(1), ms(100), three, isolate.outside(fn(n: i64) {
+        isolate.run(mb(1), ms(100), risky, n) catch _ { "nothing for {n}" }
+    })) catch e { "{e}" })
+
+    var given = 0
+    await isolate.run(mb(1), ms(100), traps_with_it, isolate.outside(fn[mut given](n: i64) {
+        given += n
+        "held {n}"
+    })) catch e { term.print("{e}, after {given}") }
+    term.print("{await isolate.run(131_072, ms(100), large, isolate.outside(fn(n: i64) { repeat("x", n) })) catch _ { -1 }}")
+
+    term.print("{await isolate.run(mb(4), ms(100), middle, isolate.outside(fn(n: i64) { n * 100 })) catch _ { -2 }}")
+    for breaks in [false, true] { term.print("{await isolate.run(mb(4), ms(100), around, breaks) catch _ { -2 }}") }
+
+    await cut_off(200, 0, 0)
+    await cut_off(0, 200, 0)
+    await cut_off(0, 0, 200)
+    await cut_off(0, 0, 0)
+}

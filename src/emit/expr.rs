@@ -1747,7 +1747,7 @@ impl<'a> Emit<'a> {
                 let stays = crate::check::isolates(e).filter(|work| work.ty.waits());
                 // What moved into the closure still stands where it came from.
                 let takes: Vec<(Ty, String)> = match stays.map(|work| &work.kind) {
-                    Some(ExKind::Closure { captures, .. }) => captures.iter().map(|c| (self.local_type(c.1), self.local(c.1))).collect(),
+                    Some(ExKind::Closure { captures, .. }) => captures.iter().filter(|c| c.0 == Mode::Move).map(|c| (self.local_type(c.1), self.local(c.1))).collect(),
                     _ => vec![],
                 };
                 let turns = match (waits, stays.is_some()) {
@@ -1756,7 +1756,7 @@ impl<'a> Emit<'a> {
                     (true, false) => turns,
                 };
                 let out = self.in_turn(turns, e.at, |cx| {
-                    if stays.is_some() { cx.stays(&sig, &values, &takes, e.at) } else { cx.library(row, declared, &types, &sig, &values, &to, e.at) }
+                    if stays.is_some() { cx.stays(&sig, &values, &takes, e.at) } else if let Some(f) = crate::check::asked(e) { cx.asks(&sig, &values, cx.told(f)) } else { cx.library(row, declared, &types, &sig, &values, &to, e.at) }
                 });
                 self.clause = clause;
                 out
@@ -1812,7 +1812,7 @@ impl<'a> Emit<'a> {
     }
 
     /// Runs a call for its effect, and keeps what it gives.
-    fn outcome(&mut self, sig: &Signature, call: &str) -> String {
+    pub(super) fn outcome(&mut self, sig: &Signature, call: &str) -> String {
         if gives_nothing(sig) {
             self.line(format!("{call};"));
             return "0".into();

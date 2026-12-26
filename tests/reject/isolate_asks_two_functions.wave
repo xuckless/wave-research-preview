@@ -1,0 +1,8 @@
+// E0105 each function outside is marked by itself
+import isolate
+
+fn asks(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } { await ask(1) }
+
+fn f() -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), asks, isolate.outside(fn(n: i64) { n }, fn(n: i64) { n })) catch _ { 0 }
+}

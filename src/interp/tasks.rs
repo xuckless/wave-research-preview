@@ -166,6 +166,8 @@ struct Task<'a> {
     /// How many of them it stood in from the start. The rest it opened itself.
     given: usize,
     state: State,
+    /// How often others had their turn while it waited.
+    waits: u64,
     /// What the interpreter keeps for it while it does not run.
     kept: Option<Kept<'a>>,
     /// Wakes the thread that waits with it.
@@ -350,7 +352,7 @@ pub struct Tasks<'a> {
 
 impl Tasks<'_> {
     pub fn new() -> Self {
-        let first = Task { at: Span::default(), nursery: None, scopes: vec![], given: 0, state: State::Runs, kept: None, thread: None };
+        let first = Task { at: Span::default(), nursery: None, scopes: vec![], given: 0, state: State::Runs, kept: None, waits: 0, thread: None };
         // The first task has had a turn when it does anything.
         Tasks { all: vec![first], turns: 1, ..Tasks::default() }
     }
@@ -624,8 +626,14 @@ impl<'a> Interp<'a> {
         Leave::Trap(self.tasks.stopped.get_or_insert(trap).clone())
     }
 
+    /// How often this task has waited.
+    pub(super) fn waited(&self) -> u64 {
+        self.tasks.all[self.tasks.me].waits
+    }
+
     /// Lets others go on until it is this task's turn again.
     fn pass(&mut self) -> Run<Given> {
+        self.tasks.all[self.tasks.me].waits += 1;
         let isolates = self.steps_out();
         let out = self.passes();
         self.steps_in(isolates);
@@ -878,7 +886,7 @@ impl<'a> Interp<'a> {
         // It stands in its nursery, wherever this task stands.
         let around = &self.tasks.all[self.tasks.nurseries[n].owner].scopes;
         let scopes = around[..=around.iter().position(|s| *s == Scope::Nursery(n)).unwrap()].to_vec();
-        self.tasks.all.push(Task { at: task.at, nursery: Some(n), given: scopes.len(), scopes, state: State::New(body), kept: Some(kept), thread: None });
+        self.tasks.all.push(Task { at: task.at, nursery: Some(n), given: scopes.len(), scopes, state: State::New(body), kept: Some(kept), waits: 0, thread: None });
         self.tasks.nurseries[n].live.insert(id);
         self.tasks.ready.push_back(id);
         Ok(())
@@ -955,7 +963,7 @@ impl<'a> Interp<'a> {
         let kept = Kept { base: first, calls: self.calls.clone(), types: vec![], resumes: vec![], contracts: self.contracts };
         let Task { at, ref scopes, .. } = self.tasks.all[self.tasks.me];
         let scopes = scopes.clone();
-        self.tasks.all.push(Task { at, nursery: None, given: scopes.len(), scopes, state: State::Hand(l), kept: Some(kept), thread: None });
+        self.tasks.all.push(Task { at, nursery: None, given: scopes.len(), scopes, state: State::Hand(l), kept: Some(kept), waits: 0, thread: None });
         self.tasks.hands.push(id);
     }
 

@@ -1001,6 +1001,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/module_methods/module_methods", &[], "5 8 16 100\n", 0),
     ("tests/run/module_opens/module_opens", &[], "1 one\n20 two\n23 21\n8 15\n6 4950\n4950\n700 801\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
+    ("tests/tasks/isolates_ask", &[], "[word 0, word 1, word 2] 3 word word 28 6; [] 0 nothing word 0 0; gone(word -1); [word 0, word 1, word 2, word 3, word 4] 5 word word 124 10; \n0 times: 0, and 0 in all\n1 times: 0, and 1 in all\n1000 times: 499500, and 1001 in all\n45\n3\nno 4, closure 4, no 4\nkept 0, nothing for 1, kept 2\ntrapped, after 7\n-1\n3002\n3\n-2\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\nin time\n", 0),
     ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
     ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
@@ -2276,7 +2277,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("isolates_take_along", 6), ("isolates_wait", 3), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("isolates_ask", 6), ("isolates_take_along", 6), ("isolates_wait", 3), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
 
 /// What it said of traps in isolates, without the places: the interpreter alone knows where memory ran out.
 fn told(out: &std::process::Output) -> Vec<String> {

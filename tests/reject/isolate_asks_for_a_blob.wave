@@ -1,0 +1,8 @@
+// E0714 nor does one come in, as an answer
+import isolate
+
+fn wants(ask: fn(i64) -> blob needs { suspend }) -> i64 needs { suspend } { len(await ask(1)) }
+
+fn f(b: blob) -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), wants, isolate.outside(fn(_: i64) { copy b })) catch _ { 0 }
+}

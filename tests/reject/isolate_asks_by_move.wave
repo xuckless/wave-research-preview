@@ -1,0 +1,8 @@
+// E0714 a question by `move` would go away with the isolate
+import isolate
+
+fn tells(ask: fn(move string) needs { suspend }) needs { suspend, alloc } { await ask(copy "a") }
+
+fn f() needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), tells, isolate.outside(fn(name: move string) { })) catch _ { }
+}
