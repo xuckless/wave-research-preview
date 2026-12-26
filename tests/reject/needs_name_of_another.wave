@@ -1,0 +1,12 @@
+// E0502 the `f` in what `gives` needs is its own, and not the one here
+import term
+
+fn loud() needs { io.term } { term.print("loud") }
+
+fn gives(f: fnptr() needs { io.term }) needs { f } { f() }
+
+fn quiet(f: fnptr() needs {}) needs { f } {
+    let g = gives
+    g(loud)
+    f()
+}

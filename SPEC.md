@@ -2774,6 +2774,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `let a2 = pair(a1, a1)` and so on, each type twice the one before | `wave check` took time and memory without end | `E0104` |
 | `1e999`, `1e-999`, or `1e60` as an `f32` | The program went on with infinity or zero | `E0106` |
 | An example or a recursion that needs more memory than there is | `wave check` and `wave run` took all the memory of the machine, where the compiled program trapped | They stop, and say so |
+| `let g = gives` and then `g(loud)`, where `gives` and the function around it both say `needs { f }`, each for an `f` of its own with a limit | The one name stood for the other, and nobody saw what `loud` does | `E0502`. As a value, `gives` needs what the limit allows |
 | A `par for` that work of an isolate reaches by a `fnptr` whose type says `par` but does not wait | Its threads went on after a trap in memory that was thrown away, and the program crashed | `E0715` |
 | `isolate.outside(f)`, where `f` fails with a type parameter that has no bound | The error could hold a `blob`, whose count a trap in the isolate would make wrong | `E0714` |
 | A client of `http.serve` that reads nothing, and wants to hear `100 Continue` when its connection has no room left | It kept its place for as long as it liked, so as many of these as there are places kept everybody else out | Those bytes have the time of a reply |
