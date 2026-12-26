@@ -1096,7 +1096,7 @@ impl<'a> Emit<'a> {
         }
         self.enter(map, &f.locals, sig.params.iter().map(|p| p.1.clone()).collect());
         self.cuts = false;
-        self.naturals = naturals(&f.body);
+        self.naturals = naturals(f, self.bare);
         self.behind = behind(&f.body, &self.naturals);
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
@@ -1729,6 +1729,14 @@ impl<'a> Emit<'a> {
                         cx.line(format!("go = {c};"));
                     });
                     cx.line("if (!go) break;".into());
+                    for (i, limit) in under(cond, &cx.naturals) {
+                        let ((), said) = cx.nested(|cx| cx.scoped(Kind::Statement, |cx| {
+                            let most = cx.value(limit, &Ty::named("i64"), How::Lend(false));
+                            let (local, at) = (cx.local(i), cx.at(cond.at));
+                            cx.line(format!("wave_under({local}, {most}, {at});"));
+                        }));
+                        cx.line(said);
+                    }
                     cx.round(body, LOOP);
                 });
                 let quick = self.quick_while(cond, body);
@@ -1858,21 +1866,92 @@ impl<'a> Emit<'a> {
 
 /// Whether `e` cannot be below zero when none of `known` is. A sum that does not fit traps, so it never wraps to there.
 fn natural(e: &Ex, known: &HashSet<usize>) -> bool {
+    let all = |b: &Block| b.value.as_deref().is_some_and(|v| natural(v, known));
     match &e.kind {
+        _ if int_range(&e.ty).is_some_and(|(least, _)| least == 0) => true,
         ExKind::Int(n) => *n >= 0,
         ExKind::Local(i) => known.contains(i),
-        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None, false).is_some(),
-        ExKind::Binary(BinOp::Add | BinOp::Mul | BinOp::Div, a, b) => natural(a, known) && natural(b, known),
+        ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if library::row(module, name, Some(&e.ty), false).is_some() => match (module.as_str(), name.as_str()) {
+            (_, "len") | ("core", "abs") => true,
+            ("core", "min") => args.iter().all(|a| natural(&a.1, known)),
+            ("core", "max") => args.iter().any(|a| natural(&a.1, known)),
+            _ => false,
+        },
+        ExKind::Binary(BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::BitOr | BinOp::BitXor, a, b) => natural(a, known) && natural(b, known),
+        // The sign of what is divided or shifted stays, and `&` keeps only what both have.
+        ExKind::Binary(BinOp::Rem | BinOp::Shr, a, _) => natural(a, known),
+        ExKind::Binary(BinOp::BitAnd, a, b) => natural(a, known) || natural(b, known),
+        // It keeps the value or traps.
+        ExKind::Convert(a) => int_range(&a.ty).is_some() && natural(a, known),
+        ExKind::Block(b) => all(b),
+        ExKind::If(_, then, other) => all(then) && other.as_deref().is_some_and(|e| natural(e, known)),
         _ => false,
     }
 }
 
-/// The locals of a body that are never below zero. An index that is one needs no check after `i < len(v)`.
+/// Whether a clause that holds says that the local `i` is not below zero.
+fn asks_natural(clause: &Ex, i: usize) -> bool {
+    let (is_it, zero) = (|e: &Ex| matches!(e.kind, ExKind::Local(l) if l == i), |e: &Ex| matches!(e.kind, ExKind::Int(n) if n >= 0));
+    match &clause.kind {
+        ExKind::Binary(BinOp::And, a, b) => asks_natural(a, i) || asks_natural(b, i),
+        ExKind::Binary(BinOp::Le | BinOp::Lt, a, b) => zero(a) && is_it(b),
+        ExKind::Binary(BinOp::Ge | BinOp::Gt, a, b) => is_it(a) && zero(b),
+        _ => false,
+    }
+}
+
+/// The locals that a true condition shows to be below what is on its right, and that. `2 * i + 1 < len(v)` shows it for `i`:
+/// of numbers that are not below zero, neither a sum nor a product with at least one is less than `i`, and one that does
+/// not fit has trapped. The condition calls nothing but `len`, so all is still as it was when the block begins.
+fn under<'a>(condition: &'a Ex, naturals: &HashSet<usize>) -> Vec<(usize, &'a Ex)> {
+    fn holds_up(e: &Ex, naturals: &HashSet<usize>, out: &mut Vec<usize>) {
+        match &e.kind {
+            ExKind::Local(i) if naturals.contains(i) => out.push(*i),
+            ExKind::Binary(BinOp::Add, a, b) if natural(a, naturals) && natural(b, naturals) => [a, b].into_iter().for_each(|e| holds_up(e, naturals, out)),
+            ExKind::Binary(BinOp::Mul, a, b) => match (&a.kind, &b.kind) {
+                (ExKind::Int(1..), _) => holds_up(b, naturals, out),
+                (_, ExKind::Int(1..)) => holds_up(a, naturals, out),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    fn parts<'a>(e: &'a Ex, naturals: &HashSet<usize>, out: &mut Vec<(usize, &'a Ex)>) {
+        let (less, more) = match &e.kind {
+            ExKind::Binary(BinOp::And, a, b) => return [a, b].into_iter().for_each(|e| parts(e, naturals, out)),
+            ExKind::Binary(BinOp::Lt, a, b) => (a, b),
+            ExKind::Binary(BinOp::Gt, a, b) => (b, a),
+            _ => return,
+        };
+        let mut found = vec![];
+        holds_up(less, naturals, &mut found);
+        // Clang knows the comparison itself.
+        if !matches!(less.kind, ExKind::Local(_)) && less.ty.is("i64") && matches!(more.kind, ExKind::Local(_) | ExKind::Int(_) | ExKind::Call { .. }) {
+            out.extend(found.into_iter().map(|i| (i, &**more)));
+        }
+    }
+    let mut quiet = true;
+    condition.walk(&mut |e| quiet &= match &e.kind {
+        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None, false).is_some(),
+        ExKind::Int(_) | ExKind::Bool(_) | ExKind::Local(_) | ExKind::Field(..) | ExKind::Binary(..) | ExKind::Not(_) => true,
+        _ => false,
+    });
+    let mut out = vec![];
+    if quiet {
+        parts(condition, naturals, &mut out);
+    }
+    out
+}
+
+/// The locals of a function that are never below zero. An index that is one needs no check after `i < len(v)`.
 ///
 /// Why it holds: take the first moment at which one of them is below zero. Something wrote it just then. It was no `mut`
-/// loan, since a local that is lent so is left out, so it was a `let`, `=` or `+=` of a value that `natural` accepts.
-/// That value was made of others that were not yet below zero, and so it is not either.
-fn naturals(body: &Block) -> HashSet<usize> {
+/// loan, since a local that is lent so is left out. So it was a parameter, of which a clause that is checked before the
+/// body says that it is not; or the number of a loop over a range, which only grows from where the range starts; or a
+/// `let`, `=` or `+=` of a value that `natural` accepts. That value was made of others that were not yet below zero, and
+/// so it is not either.
+fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
+    let body = &f.body;
     let (mut all, mut writes, mut lent) = (HashSet::new(), Vec::new(), Vec::<&Ex>::new());
     for s in body.statements() {
         match &s.kind {
@@ -1881,9 +1960,17 @@ fn naturals(body: &Block) -> HashSet<usize> {
                 writes.push((*i, e));
             }
             StKind::Assign(None | Some(BinOp::Add), Ex { kind: ExKind::Local(i), .. }, e) => writes.push((*i, e)),
+            StKind::For { binds, seq: Ex { kind: ExKind::Range(from, _), .. }, turns: None, .. } => {
+                all.insert(binds[0]);
+                writes.push((binds[0], from));
+            }
             StKind::Assign(_, e, _) | StKind::For { seq: e, .. } | StKind::Par { seq: e, .. } | StKind::AwaitPar { seq: e, .. } => lent.push(e),
             StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => {}
         }
+    }
+    if !bare {
+        let taken = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 != Mode::Mut).map(|(i, _)| i);
+        all.extend(taken.filter(|i| f.requires.iter().any(|c| asks_natural(c, *i))));
     }
     for e in body.exprs() {
         match &e.kind {

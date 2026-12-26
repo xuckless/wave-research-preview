@@ -1,0 +1,89 @@
+// Which numbers are taken to be never below zero, and so need half a check as an index. Each function goes by one rule, once
+// where it holds and once where it only looks as if it did. A wrong one reads in front of the list, or a tested build says so.
+import term
+
+// No input can be made up for a function, so nobody tries these with an empty list.
+fn idle() needs {} { }
+
+fn asked(_untried: fn(), v: slice[i64], i: i64) -> i64 needs {}
+    requires 0 <= i and i <= 100
+{ v[i] }
+
+fn asked_too_little(_untried: fn(), v: slice[i64], i: i64) -> i64 needs {}
+    requires i >= -1 or len(v) == 0
+{ v[i] }
+
+fn asked_in_tests(_untried: fn(), v: slice[i64], i: i64) -> i64 needs {}
+    audit requires i >= -9
+{ v[i] }
+
+fn wraps(_untried: fn(), v: slice[i64], by: i64) -> i64 needs {}
+    requires by >= 0
+{
+    var i = 1
+    while 2 * i +% by < len(v) { i = i *% 3 +% by }
+    v[i]
+}
+
+fn in_a_branch(v: slice[i64], n: i64) -> i64 needs {} {
+    var i = 0
+    if n > 3 { i = n - 9 }
+    let j = if n > 3 { i } else { 1 }
+    v[j]
+}
+
+fn rest_of(v: slice[i64], n: i64) -> i64 needs {} { v[n % 3] + v[(n & 1) + (abs(n) >> 1) % 2] }
+
+fn least_of(v: slice[i64], n: i64) -> i64 needs {} { v[max(n, 0)] + v[min(n, 1)] }
+
+fn from_below(v: slice[i64], from: i64) -> i64 needs {} {
+    var sum = 0
+    for i in from..2 { sum += v[i] }
+    sum
+}
+
+// `i` is past the end here, while the condition holds: nothing says that `by` is not below zero.
+fn under(_untried: fn(), v: slice[i64], start: i64, by: i64) -> i64 needs {}
+    requires start >= 0
+{
+    var i = start
+    var sum = 0
+    while 2 * i + by < len(v) {
+        sum += v[i]
+        i += 1
+    }
+    sum
+}
+
+fn times_nothing(_untried: fn(), v: slice[i64], by: i64) -> i64 needs {}
+    requires by >= 0
+{
+    var i = 7
+    while i * by < len(v) { return v[i] }
+    i
+}
+
+fn halves(v: slice[i64]) -> i64 needs {} {
+    var i = 0
+    while 2 * i + 1 < len(v) and v[0] != 0 { i = 2 * i + 1 }
+    var n = 0
+    while 3 * n + 1 < len(v) { n += v[n] }
+    i + n
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.term } {
+    let v = [1, 2, 3, 4, 5]
+    let zero = len(args) - len(args)
+    term.print("{asked(idle, v, 1)} {asked_too_little(idle, v, 1)} {asked_in_tests(idle, v, 1)} {wraps(idle, v, 1)} {in_a_branch(v, 9)} {rest_of(v, 5)} {least_of(v, 1)} {from_below(v, 0)} {under(idle, v, 1, 1)} {times_nothing(idle, v, 1)} {halves(v)}")
+    if len(args) == 1 { return }
+    let name = args[1]
+    if name == "asked_too_little" { term.print("{asked_too_little(idle, v, zero - 1)}") }
+    if name == "asked_in_tests" { term.print("{asked_in_tests(idle, v, zero - 1)}") }
+    if name == "wraps" { term.print("{wraps(idle, v, zero + 9223372036854775807)}") }
+    if name == "in_a_branch" { term.print("{in_a_branch(v, zero + 8)}") }
+    if name == "rest_of" { term.print("{rest_of(v, zero - 5)}") }
+    if name == "least_of" { term.print("{least_of(v, zero - 1)}") }
+    if name == "from_below" { term.print("{from_below(v, zero - 1)}") }
+    if name == "under" { term.print("{under(idle, v, 3, zero - 9)}") }
+    if name == "times_nothing" { term.print("{times_nothing(idle, v, zero)}") }
+}
