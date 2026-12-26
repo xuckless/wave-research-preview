@@ -80,46 +80,22 @@ static void wave_spell_full(wave_words *w, const wave_walk *walk) { (void)w, (vo
 #include <libunwind.h>
 #endif
 
-/// Each call of C in the program: where it is, the function that it is in, and what it calls.
-typedef struct { wave_at at; const char *by, *name; const void *function; } wave_site;
-static const wave_site *wave_sites;
 /// Those with pointers among the C functions that Clang knows, as they are told. Empty if there are none.
 static const char *wave_known;
-
-/// A row of the table that the marks make: how far from it the mark is, and twice the number of the call, or 1 more behind it.
-typedef struct { int32_t away, what; } wave_mark;
 #ifdef __APPLE__
 #define WAVE_SECTION(type, variable, segment, name) \
   extern type variable[] __asm__("section$start$" segment "$" name), variable##_end[] __asm__("section$end$" segment "$" name)
-#define WAVE_MARKS "__DATA_CONST,w_marks" WAVE_WHOSE ",regular,live_support"
-// A row with a name of its own stays only where its function does, for a linker that takes out what nobody needs.
-#define WAVE_ROW "l_wave_mark%=:\n"
-#define WAVE_SITES const
 #else
 // There may be no such section, as when nothing is called back.
 #define WAVE_SECTION(type, variable, segment, name) \
   extern type variable[] __asm__("__start_" name) __attribute__((weak, visibility("hidden"))); \
   extern type variable##_end[] __asm__("__stop_" name) __attribute__((weak, visibility("hidden")))
-#define WAVE_MARKS "w_marks" WAVE_WHOSE ",\"aR\",@progbits"
-#define WAVE_ROW ""
-// In a program at a fixed address, what may only be read has the address of a stub in the program for a function of a library.
-#define WAVE_SITES __attribute__((section(".data.wave_sites")))
 #endif
 WAVE_SECTION(const wave_mark, wave_marks, "__DATA_CONST", "w_marks" WAVE_WHOSE);
 /// The code of the functions by which Wave begins, on a thread or in an export, and of those that C calls back.
 WAVE_SECTION(const char, wave_own_code, "__TEXT", WAVE_BEGINS);
 WAVE_SECTION(const char, wave_back_code, "__TEXT", WAVE_BACK);
 #define WAVE_WITHIN(p, section) ((p) > (uintptr_t)(section) && (p) <= (uintptr_t)(section##_end))
-/// Stands right before and right behind a call of C, so that Clang neither makes one call of two nor gives up the frame for it.
-#define WAVE_MARK(what) __asm__ volatile(".pushsection " WAVE_MARKS "\n.p2align 2\n" WAVE_ROW ".long 1f - .\n.long " #what "\n.popsection\n1:" ::)
-
-/// The same around a function that Clang knows. It turns those into instructions and vectors and moves them out of loops, but not
-/// past a mark. Under Apple's names it does not know them, so there nothing is lost.
-#ifdef __APPLE__
-#define WAVE_MARK_KNOWN WAVE_MARK
-#else
-#define WAVE_MARK_KNOWN(what) ((void)0)
-#endif
 
 /// What the innermost function on the stack that is known here says about the crash.
 typedef enum {
@@ -157,6 +133,7 @@ enum { WAVE_CALL = 6 };
 #else
 enum { WAVE_CALL = 4 };
 #endif
+static const wave_site *wave_site_of(const wave_mark *m) { return (const wave_site *)((uintptr_t)&m->site + (uintptr_t)(intptr_t)(m->site & ~1)); }
 /// The call of C that goes on at `at`, or null. Clang knows that `abort` does not come back, and may leave out the mark behind
 /// it. Then only what follows the call itself belongs to it.
 static const wave_site *wave_call_at(uintptr_t at) {
@@ -167,8 +144,9 @@ static const wave_site *wave_call_at(uintptr_t at) {
     if (p < at && p >= from) before = m, from = p;
     if (p >= at && p < to) after = m, to = p;
   }
-  bool whole = before && after && after->what == before->what + 1;
-  return before && before->what % 2 == 0 && (whole || at - from <= WAVE_CALL) ? &wave_sites[before->what / 2] : NULL;
+  if (!before || before->site & 1) return NULL;
+  bool whole = after && after->site & 1 && wave_site_of(after) == wave_site_of(before);
+  return whole || at - from <= WAVE_CALL ? wave_site_of(before) : NULL;
 }
 /// Looks at one frame, which goes on at `at`. Says whether that is enough.
 static bool wave_frame(wave_walk *w, uintptr_t at) {

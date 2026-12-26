@@ -72,7 +72,7 @@ NO_C = f"none.wave{crash('SIGSEGV', '0x8')}\n    this program calls no C, so it 
 # What it is, the text of the C, that with the mistake, and the word that notices it.
 FOUND = "if (w->behind && (w->site = wave_call_at(at)))"
 MISTAKES = [
-    ("a call has no mark behind it", r"WAVE_MARK\((\d*[13579])\);", ";", "last"),
+    ("a call has no mark behind it", r"WAVE_MARK\([^(]*, 1\);", ";", "last"),
     ("the place of a crash counts as one where C comes back", re.escape(FOUND), "if ((w->site = wave_call_at(at)))", "at once"),
     ("a mark at the end of one call begins the next", re.escape("if (p >= at && p < to)"), "if (p > at && p < to)", "back" if MAC else "third"),
     ("what C calls back is not known", re.escape("if (WAVE_WITHIN(at, wave_back_code))"), "if (false)", "wrong list"),
