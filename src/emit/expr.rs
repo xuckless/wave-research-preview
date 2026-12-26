@@ -1095,6 +1095,8 @@ impl<'a> Emit<'a> {
     /// The code of the function `name` as a value of the type `want`, unless it is written in C.
     fn named(&mut self, name: &str, want: &Ty) -> Option<String> {
         let (Some(f), Ty::Fn(to)) = (self.fns.get(&apart(name)), want) else { return None };
+        // Who will call it is not known.
+        self.calling = f.at;
         let (name, from) = self.instance(f, &[], &[], self.clause, false);
         Some(self.bridge(&from, "", Bridged::Name(name, None), to))
     }
@@ -1567,6 +1569,7 @@ impl<'a> Emit<'a> {
             }
             Callee::Fn(module, name, sig) => match self.fns.get(&(module.as_str(), name.as_str())) {
                 Some(f) => {
+                    self.calling = e.at;
                     let (name, sig) = self.instance(f, &types, &given, self.clause, block);
                     (Target::Name(name), sig)
                 }
@@ -1715,7 +1718,7 @@ impl<'a> Emit<'a> {
     }
 
     /// Calls C by the name it has there. The declaration is ours, so it is given a name that no header uses.
-    pub(super) fn foreign(&mut self, f: &Func, sig: &Signature) -> String {
+    pub(super) fn foreign(&mut self, wrapper: &str, f: &Func, sig: &Signature) -> String {
         let (mut types, mut args, mut lent) = (vec![], vec![], None);
         for (i, (mode, ty)) in sig.params.iter().enumerate() {
             let v = self.bodies[0].vars[&i].clone();
@@ -1755,10 +1758,23 @@ impl<'a> Emit<'a> {
         // `facts` measures a function without asking any header.
         let symbol = self.p.symbols.get(&f.name).cloned().unwrap_or_else(|| format!("C_NAME({})", quoted(&f.name)));
         self.heads.push_str(&format!("extern {c} {name}({list}) {};\n", symbol));
+        let marks = self.marks.get(wrapper).map(|&site| {
+            self.sites[site].push_str(&format!(", (const void *){name}"));
+            let called = crate::headers::in_c(&f.name);
+            let known = [Some(called), called.strip_suffix('f')].iter().flatten().any(|n| KNOWN.contains(n));
+            if known && types.iter().any(|c| c.ends_with('*')) {
+                self.known.insert(called.into());
+            }
+            [2 * site, 2 * site + 1].map(|what| format!("WAVE_MARK{}({what});", if known { "_KNOWN" } else { "" }))
+        }).unwrap_or_default();
         let out = if self.io && f.sig.needs.iter().any(|n| n == "suspend") {
-            self.on_helper(f, given, &name, &types, &args)
+            self.on_helper(f, given, &name, &types, &args, &marks)
         } else {
-            self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")))
+            let [before, after] = marks;
+            self.line(before);
+            let out = self.outcome(&Signature::plain(given.clone()), &format!("{name}({})", args.join(", ")));
+            self.line(after);
+            out
         };
         if let Some(number) = lent {
             self.line(format!("wave_lent_close({number}, {});", self.at(f.at)));
@@ -1773,7 +1789,7 @@ impl<'a> Emit<'a> {
     }
 
     /// Lets a helper thread call the C function `name`, while the task waits.
-    fn on_helper(&mut self, f: &Func, ret: &Ty, name: &str, types: &[String], args: &[String]) -> String {
+    fn on_helper(&mut self, f: &Func, ret: &Ty, name: &str, types: &[String], args: &[String], [before, after]: &[String; 2]) -> String {
         let (call, unit) = (self.name("call"), ret.is("unit"));
         let mut fields: String = types.iter().enumerate().map(|(i, c)| format!(" {c} a{i};")).collect();
         if !unit {
@@ -1782,7 +1798,7 @@ impl<'a> Emit<'a> {
         let given: Vec<String> = (0..args.len()).map(|i| format!("c->a{i}")).collect();
         let result = if unit { "" } else { "c->out = " };
         self.frames.push((call.clone(), vec![], format!("typedef struct {{ wave_call call;{fields} }} {call};\n")));
-        self.heads.push_str(&format!("static void run_{call}(void *p) {{ {call} *c = p; {result}{name}({}); }}\n", given.join(", ")));
+        self.heads.push_str(&format!("static void run_{call}(void *p) {{ {call} *c = p; {before} {result}{name}({}); {after} }}\n", given.join(", ")));
         let (w, at) = (self.waiter(&call, &call, &[&call]), self.at(f.at));
         let set: String = args.iter().enumerate().map(|(i, a)| format!(", .a{i} = {a}")).collect();
         let wait = self.pause(&call, &w, &format!("({w} = ({call}){{.call = {{0}}{set}}}, wave_on_helper(t, &{w}.call, IN_C, run_{call}, &{w}, {at}))"));

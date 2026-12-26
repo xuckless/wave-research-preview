@@ -1,0 +1,1 @@
+long few(long n);

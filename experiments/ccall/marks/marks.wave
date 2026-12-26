@@ -1,0 +1,27 @@
+// What the marks around calls of C cost, by which a crash is told: a thousand million calls in each of three places.
+//
+//     wave build marks.wave -o with.c && sed '/define/!s/WAVE_MARK[_KNOW]*([0-9]*);//g' with.c > without.c
+//     for c in with without; do clang -std=gnu11 -O3 -w -fno-strict-aliasing -fno-finite-loops $c.c few.c -o $c; done
+//     time ./with last; time ./without last
+import term
+
+extern "c" fn few(n: c_long) -> c_long needs { ffi }
+
+// Clang opens this one where it is called.
+fn opened(n: i64) -> i64 needs { ffi } { i64(few(c_long(n))) }
+
+// And not this one, whose last act is to call C.
+fn last(n: i64, k: i64) -> i64 needs { ffi } {
+    if k == 7 { return i64(few(c_long(n + 1))) + last(n, k - 1) }
+    if k == 9 { return i64(few(c_long(n + 5))) + last(n, k - 2) }
+    i64(few(c_long(n)))
+}
+
+fn main(args: vec[string]) needs { ffi, io.term, alloc } {
+    var n = 0
+    let k = len(args)
+    if args[1] == "loop" { for i in 0..1000000000 { n = i64(few(c_long(n))) } }
+    if args[1] == "opened" { for i in 0..1000000000 { n = opened(n) } }
+    if args[1] == "last" { for i in 0..1000000000 { n = last(n, k) } }
+    term.print("{n}")
+}

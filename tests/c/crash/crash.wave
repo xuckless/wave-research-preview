@@ -1,0 +1,71 @@
+// Each word goes wrong in a way of its own, and crash.py knows what has to be said of it.
+import term
+
+extern "c" fn hurt(how: c_int) -> c_int needs { ffi }
+extern "c" fn hurt_third(n: c_int) -> c_int needs { ffi }
+extern "c" fn hurt_lock(bytes: mut slice[u8], count: c_size) needs { ffi }
+    requires i64(count) <= len(bytes)
+extern "c" fn hurt_back(f: fnptr(c_int), n: c_int) needs { ffi }
+extern "c" fn hurt_apart(f: fnptr(c_int), n: c_int) needs { ffi }
+extern "c" fn hurt_list(f: fnptr(slice[u8])) needs { ffi }
+extern "c" fn memset(to: mut slice[u8], byte: c_int, count: c_size) -> option[cptr[place]] needs { ffi }
+    requires i64(count) <= len(to)
+
+type place = extern struct {}
+
+const HARMS: array[string, 11] = ["inside", "aborts", "jumps", "text", "damages", "alone", "exits", "deep", "waits", "traps", "circles"]
+
+extern fn again(n: c_int) needs { ffi } {
+    _ = hurt(n)
+}
+extern fn sums(bytes: slice[u8]) needs {} {
+    let sum = summed(bytes)
+    assert sum > 0
+}
+
+fn summed(bytes: slice[u8]) -> i64 needs {} {
+    var sum = 0
+    for b in bytes { sum += i64(b) }
+    sum
+}
+// Nobody opens it, since it calls itself, and C comes last.
+fn last(how: i32, more: i64) -> i32 needs { ffi } {
+    if more > 100 { return last(how, more - 1) }
+    i32(hurt(c_int(how)))
+}
+
+fn main(args: vec[string]) needs { ffi, io.term, alloc } {
+    let word = copy args[1]
+    for i in 0..len(HARMS) {
+        if word == HARMS[i] { term.print("{hurt(c_int(i))}") }
+    }
+    var bytes = vec.new[u8]()
+    for i in 0..200000 { push(mut bytes, u8(i % 7)) }
+    match word {
+        "last" => term.print("{last(0, len(args))}"),
+        "third" => {
+            for i in 0..4 { term.print("{hurt_third(c_int(i))}") }
+        },
+        "back" => hurt_back(again, 0),
+        "apart" => hurt_apart(again, 0),
+        "wrong list" => hurt_list(sums),
+        "locked" => {
+            hurt_lock(mut bytes, 200000)
+            term.print("{summed(bytes)}")
+        },
+        // Nothing is left to do between the call and the crash.
+        "at once" => {
+            let at = len(args) * 50000
+            let byte = bytes[at + 1]
+            assert at >= 0 and at < len(bytes)
+            hurt_lock(mut bytes, 200000)
+            bytes[at] = byte
+        },
+        "known" => {
+            hurt_lock(mut bytes, 200000)
+            _ = memset(mut bytes, 1, 200000)
+        },
+        _ => { },
+    }
+    term.print("done")
+}

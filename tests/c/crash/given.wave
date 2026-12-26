@@ -1,0 +1,4 @@
+// A library is in a program that is not ours, so it says nothing of a crash.
+extern "c" fn hurt(how: c_int) -> c_int needs { ffi }
+
+pub extern fn harm(how: c_int) -> c_int needs { ffi } { hurt(how) }

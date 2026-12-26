@@ -61,6 +61,12 @@ typedef struct { void *data; int64_t len, cap; } wave_list;
 /// Dropping and copying what owns nothing.
 #define NOTHING(p) ((void)(p))
 #define PLAIN(p) (*(p))
+/// Where crash.h finds by which function a thread of Wave begins, and what C called back.
+#ifdef __APPLE__
+#define WAVE_CODE(name) __attribute__((noinline, section("__TEXT,__" #name ",regular,pure_instructions")))
+#else
+#define WAVE_CODE(name) __attribute__((noinline, section(#name)))
+#endif
 #define TEXT(s) ((str){(const uint8_t *)(s), sizeof(s) - 1})
 
 static _Alignas(16) uint8_t wave_nowhere[16];
@@ -1717,6 +1723,17 @@ static uint8_t *wave_stack_new(void) {
   uint8_t *stack = mmap(0, WAVE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
   return stack == MAP_FAILED || mprotect(stack, GUARD, PROT_NONE) ? 0 : stack;
 }
+/// Room for a program to say why it crashes on another thread than its first, whose own stack may be full. A library says nothing,
+/// and a sanitizer says it itself. Null when there is none.
+static void *wave_listen_here(void) {
+  void *room = NULL;
+#ifndef WAVE_LIBRARY
+#if !__has_feature(address_sanitizer)
+  if ((room = malloc(1 << 16))) sigaltstack(&(stack_t){.ss_sp = room, .ss_size = 1 << 16}, 0);
+#endif
+#endif
+  return room;
+}
 #ifdef WAVE_PAR
 enum { MOST_HELPERS = 64 };
 #ifdef WAVE_ACROSS
@@ -1780,23 +1797,6 @@ static const wave_function *wave_culprit(void *context, const uint8_t *end) {
   return f;
 }
 
-static void wave_fault(int which, siginfo_t *info, void *context) {
-  const uint8_t *end = wave_full_at(info->si_addr);
-  if (end) {
-    wave_last_words();
-    const wave_function *f = wave_culprit(context, end);
-    char text[1024];
-    int n = f ? snprintf(text, sizeof text, "%s:%u:%u: trap: the stack is full, in `%s`\n", WAVE_PATH(f->at), WAVE_LINE(f->at), WAVE_COL(f->at), f->name)
-              : snprintf(text, sizeof text, "%s: trap: the stack is full\n", wave_file);
-    (void)!write(2, text, (size_t)n < sizeof text ? (size_t)n : sizeof text - 1);
-#ifdef WAVE_PROC
-    wave_children_end();
-#endif
-    _Exit(TRAPPED);
-  }
-  signal(which, SIG_DFL);
-}
-
 #ifdef WAVE_PROC
 static void wave_forget_roles(void);
 #endif
@@ -1811,14 +1811,14 @@ static void wave_hooks_end(void);
 #endif
 static struct { int count; char **args; int (*run)(int, char **); int code; } wave_start;
 
-static void *wave_thread(void *unused) {
+/// Has the program say why it crashes. See crash.h.
+static void wave_listen(void);
+WAVE_CODE(wave_own_code) static void *wave_thread(void *unused) {
   (void)unused;
 #if !__has_feature(address_sanitizer)
   static uint8_t room[1 << 16];
   sigaltstack(&(stack_t){.ss_sp = room, .ss_size = sizeof room}, 0);
-  struct sigaction act = {.sa_sigaction = wave_fault, .sa_flags = SA_SIGINFO | SA_ONSTACK};
-  sigaction(SIGSEGV, &act, 0);
-  sigaction(SIGBUS, &act, 0);
+  wave_listen();
 #endif
   wave_start.code = wave_start.run(wave_start.count, wave_start.args);
   wave_thread_over();

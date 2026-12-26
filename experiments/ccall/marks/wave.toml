@@ -1,0 +1,4 @@
+[c]
+library = "few"
+headers = ["few.h"]
+sources = ["few.c"]

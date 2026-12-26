@@ -68,7 +68,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | A solver discharges most index, range and call obligations | Measured on Dafny | 654 programs with their hints removed: 92.5% of index checks, 97.6% of preconditions, 78.5% of postconditions (`experiments/dafny_rates.py`) |
 | Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorems `block_ok` and `sizes_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
 | Speed close to C is reachable | Measured on compiler output for five kernels, and on hand-written C for ten | See Performance. `experiments/backend/run.out` and `experiments/perf/kernels.c`, Apple M2 Pro |
-| Calling C costs nothing extra | Measured on hand-written C | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro) |
+| Calling C costs what it costs in C, but in one place | Measured on hand-written C, and what a crash needs on compiler output, on a busy machine | 0.87 ns a call, the same as C calling C, and 0.59 ns when both are optimised together. Go's cgo took 23.6 ns (`experiments/ccall`, Apple M2 Pro). So that a crash can name the call, one that is the last act of a function that Clang does not open takes 0.3 ns more, 1.90 against 1.60; in a loop and in a function that Clang opens it is 0.94 with and without (`experiments/ccall/marks`) |
 | Calling Wave from C costs nothing extra, and other languages can use the header | Measured on compiler output, on a busy machine | Two numbers: 0.91 ns a call against 0.89 ns for the same function in C, which looks for an overflow as well. Two structs: 3.60 against 3.54 ns (`experiments/export/cost.sh`, Apple M2 Pro). `tests/lib.py` calls libraries from C, C++ and Rust; a prototype was also called from Swift, Go, Python and Bun |
 | Sequentially consistent atomics are cheap enough to be the only kind | Measured, uncontended | See Atomics. `experiments/atomics.c`, Apple M2 Pro |
 | No data race between the items of a `par for` | Argued, and tested | The body is checked as a function that takes nothing along and changes nothing outside. `tests/reject/par_*.wave` are the ways around that were tried, and `tests/par.py` runs random programs under ThreadSanitizer. `Freeze.lean` covers the same rule for tasks |
@@ -971,7 +971,7 @@ pub fn checksum(data: slice[u8]) -> u32 needs { ffi } {
 | `fnptr(…)`, only for the name of an `extern fn` that is not `pub` | A pointer to a function that C calls back, see Callbacks during a call |
 | `mut s` and `hook.id[s]`, where `s` is the extern's one type parameter | `void *`, which C hands back to the function |
 
-- **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well, but for a struct of the program's own (below). A function that a header has and nothing else does is `E0814`, after what the linker says of it: at the `extern`, or in `wave.toml` at the file of C that uses it. Clang decides all of it, with the options that also compile the program, and nothing is run. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
+- **Headers are checked.** `wave build` compares every `extern "c"` and every `extern struct` with the headers, for the target that it builds for, and refuses each difference at the Wave type that is wrong. It looks in the headers that `wave.toml` lists and in those of C and POSIX. What none of them has cannot be compared, and is refused as well, but for a struct of the program's own (below). A function that a header has and nothing else does is `E0814`, after what the linker says of it: at the `extern`, or in `wave.toml` at the file of C that uses it. Clang decides all of it, with the options that also compile the program, and nothing is run. `wave check` runs no Clang, so it does not see this. Measured on an Apple M2 Pro, it adds about 0.1 s to a build that calls C.
   - A number has the kind, the size and the sign that it has in C, so an enum is the number that Clang takes for it. `c_char` alone is a `char`, since its sign depends on the target, and `i8` is a `signed char`. In a slice, a `u8` is any byte.
   - What is read has to be `const` in C, and what is `mut` must not be. `volatile` is refused.
   - An `extern struct` has the name that it has in C, or that of its `typedef`, and so have its fields. All fields are there. A pointer among them is an `option[cptr[t]]`, because C may leave null in it.
@@ -1092,6 +1092,35 @@ The hook owns the state. The first parameter of the handler is that state, and i
 - **Left to the binding.** An API with no context argument, an Objective-C delegate or a block needs a small C file that stores the number. The `core` profile has no hooks, since interrupts do that job.
 
 Parallax, a user interface framework in Rust, does the same by hand: it takes each callback out of a lock, runs it, puts it back, and passes a display number instead of a pointer to a display link that cannot be stopped safely.
+
+### Where Wave's promise ends
+
+Wave answers for its own code, and for what crosses the border as the sections above say. It answers for nothing that C does. C can write anywhere, free what is in use, keep a pointer too long or end the process, and no check of Wave runs inside of it. After C wrote where it should not, nothing that this document says of the program holds. `wave build --sanitize` looks for that in the C that it compiles.
+
+What Wave does is tell which side it was. A crash says so after whatever C said itself, which is never changed:
+
+```
+png.wave:88:9: crash: SIGSEGV at the address 0x10
+    inside of C: `next_row` calls `png_read_row` of libpng16.16.dylib here
+    Wave checks nothing in there
+    `wave build --sanitize` looks for what C does wrong
+```
+
+- **Which crashes.** SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE and SIGABRT. The exit code and the report of the system stay as they are, and a handler that was there before the program began gets the signal afterwards. One that somebody sent from outside, or may have, is passed on without a word.
+- **What it says is what the stack shows:**
+
+| The innermost function that Wave knows | It says |
+|---|---|
+| A call of C | Inside of C: the call, its place, the library if the system loaded one, and the address |
+| Code of Wave | In code of Wave. C may have damaged memory before. If it did not, it is a mistake in `wave` |
+| Code of Wave that C called back | The same, and that C may have given it what is not there |
+| None | C made the thread, hides who called it, or damaged the stack |
+| The stack makes no sense | That nobody can tell |
+
+- **Without any C** in the program a crash is a mistake in `wave`, and it says that.
+- **A full stack** of the program is a trap, also when C filled it, and it names the call if that is not too many frames away. On a thread of C, or a helper thread that C runs on, it is a crash like any other.
+- **What it costs.** Two marks around each call of C note its addresses in a table. A mark is no instruction, but Clang cannot let C return past one, so a call that is the last act of a function that is not opened takes 0.3 ns more. Clang turns functions such as `sqrt`, `memcpy` and `strlen` into instructions and moves them. It would not do that past a mark, so where it knows them, which is not under Apple's names, they have none. A crash there counts as one in code of Wave, and the message lists those that take pointers.
+- **What it cannot see.** C that calls `exit` ends the program, and nothing is added. C that takes away the handler of a signal has the word, and so has Apple's check for a stack that was written over. A library says nothing of crashes, since the program around it is not ours. Under the address sanitizer that one speaks.
 
 ### Calling Wave from C
 

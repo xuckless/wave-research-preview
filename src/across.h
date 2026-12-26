@@ -168,12 +168,9 @@ static step wave_guest_main(task *t, void *frame) {
   wave_begins(t, &g->wait, IN_JOIN, 0);
   return wave_pause(&g->wait);
 }
-static void *wave_guest_thread(void *p) {
+WAVE_CODE(wave_own_code) static void *wave_guest_thread(void *p) {
   wave_guest *g = p;
-#if !__has_feature(address_sanitizer)
-  void *room = malloc(1 << 16);
-  if (room) sigaltstack(&(stack_t){.ss_sp = room, .ss_size = 1 << 16}, 0);
-#endif
+  void *room = wave_listen_here();
   task *t = wave_tasks_open(&g->x, REAL, 0);
   if (g->x.io.driver < 0) atomic_store(&g->start, REFUSED_DRIVER);
   else {
