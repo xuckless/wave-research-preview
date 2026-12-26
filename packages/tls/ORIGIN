@@ -1,0 +1,19 @@
+The C of s2n-tls and of the cryptography below it, AWS-LC, unchanged. `packages/fetch.py tls` compares it with what is there, and
+takes a newer release of either. What no source of the four systems reads is left out, and so is all C++ and with it the TLS of AWS-LC.
+
+From     https://github.com/aws/s2n-tls
+Release  v1.7.17
+Commit   64cc836e9ad9c5178582c964e35b608c478e0501
+Content  a4e44f224cb06a601bf617149e7b3033559a5cf192a003692ad1164720520efb
+Licence  Apache-2.0: LICENSE-s2n-tls, NOTICE-s2n-tls
+Copied   api as api, crypto as crypto, error as error, stuffer as stuffer, tls as tls, utils as utils, LICENSE as LICENSE-s2n-tls, NOTICE as NOTICE-s2n-tls
+
+From     https://github.com/aws/aws-lc
+Release  v5.19.0
+Commit   99ba05918ab9a80159d7404f8aefc2c21fb668ed
+Content  a7a48fa8d4e41f3ae261320a236a3b400559de9c05b94e706fd711f552603821
+Licence  Apache-2.0 or ISC, and that of each part: LICENSE-aws-lc
+Copied   include/openssl as openssl, crypto as aws-lc/crypto, generated-src as aws-lc/generated-src, third_party as aws-lc/third_party, LICENSE as LICENSE-aws-lc
+
+Ours are `between.c`, `between.h` and the two `with-*.h`, and `packages/tls.py` writes `made/`, the headers in the folder itself,
+those in `aws-lc/crypto/crypto` and `aws-lc/crypto/fipsmodule/crypto`, and the two with `prefix` in `openssl`.

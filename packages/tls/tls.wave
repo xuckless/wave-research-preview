@@ -1,0 +1,8 @@
+// TLS 1.2 and 1.3, by s2n-tls and the cryptography of AWS-LC, see `ORIGIN`. So far only its C is here: it can be built and got
+// ready.
+
+extern "c" fn wave_tls_ready() -> c_int needs { ffi }
+
+test "both libraries start" {
+    assert wave_tls_ready() == 0
+}

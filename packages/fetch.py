@@ -1,13 +1,15 @@
 """Takes the C sources of a package from GitHub, unchanged, and says in its ORIGIN where they come from.
 
-  python3 packages/fetch.py NAME          whether the files here are those of the commit that ORIGIN names
-  python3 packages/fetch.py NAME RELEASE  takes those of another release in their place
+  python3 packages/fetch.py NAME                       whether the files here are those of the commits that ORIGIN names
+  python3 packages/fetch.py NAME RELEASE [REPOSITORY]  takes those of another release in their place. REPOSITORY says of which, if there are several
 
-It needs `gh`. Look for open advisories first, and run the tests of the package afterwards. Nobody needs this to build the package.
+A package that needs only some of the files, or more around them, says so in `packages/NAME.py`. It needs `gh`. Look for open
+advisories first, and run the tests of the package afterwards. Nobody needs this to build the package.
 """
-import hashlib, io, json, os, re, shutil, subprocess, sys, tarfile
+import hashlib, importlib, io, json, os, re, shutil, subprocess, sys, tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
 
 
 def github(path):
@@ -30,8 +32,8 @@ def fetched(repository, commit, copied):
     return files
 
 
-def present(folder, copied):
-    paths = [os.path.join(folder, target) for _, target in copied]
+def present(folder, places):
+    paths = [os.path.join(folder, p) for p in places]
     inside = [os.path.join(d, f) for p in paths for d, _, names in os.walk(p) for f in names]
     return {os.path.relpath(p, folder): open(p, "rb").read() for p in inside + [p for p in paths if os.path.isfile(p)]}
 
@@ -43,30 +45,51 @@ def content(files):
 
 
 def main():
-    name, release = (sys.argv[1:] + [None])[:2]
+    name, release, of = (sys.argv[1:] + [None] * 2)[:3]
     folder = os.path.join(HERE, name)
-    origin = open(os.path.join(folder, "ORIGIN")).read()
-    says = lambda key: re.search(rf"^{key} +(.+)$", origin, re.M)[1]
-    repository = says("From").removeprefix("https://github.com/")
-    copied = [tuple(pair.split(" as ")) for pair in says("Copied").split(", ")]
-    commit = json.loads(github(f"repos/{repository}/commits/{release}"))["sha"] if release else says("Commit")
-    files = fetched(repository, commit, copied)
+    # One part for each repository, all behind the line that says where it is.
+    head, *parts = re.split(r"^(?=From )", open(os.path.join(folder, "ORIGIN")).read(), flags=re.M)
+    says = lambda part, key: re.search(rf"^{key} +(.+)$", part, re.M)[1]
+    repositories = [says(p, "From").removeprefix("https://github.com/") for p in parts]
+    if release and (of or repositories[0]) not in repositories or release and not of and len(parts) > 1:
+        sys.exit(f"which of {', '.join(repositories)}?")
+    owner, files, places = {}, {}, set()
+    for i, (repository, part) in enumerate(zip(repositories, parts)):
+        commit = says(part, "Commit")
+        if release and repository == (of or repository):
+            commit = json.loads(github(f"repos/{repository}/commits/{release}"))["sha"]
+            for key, value in [("Release", release), ("Commit", commit)]:
+                parts[i] = re.sub(rf"^({key} +).*$", rf"\g<1>{value}", parts[i], flags=re.M)
+        copied = [tuple(pair.split(" as ")) for pair in says(part, "Copied").split(", ")]
+        new = fetched(repository, commit, copied)
+        places |= {target for _, target in copied}
+        owner |= dict.fromkeys(new, i)
+        files |= new
+    ours = {}
+    if os.path.exists(os.path.join(HERE, name + ".py")):
+        licences = {n: files.pop(n) for n in list(files) if os.path.basename(n).startswith(("LICENSE", "NOTICE"))}
+        files, ours = importlib.import_module(name).around(files)
+        # The licence of a folder stays if a file from there does.
+        files |= {n: data for n, data in licences.items() if any(f.startswith(os.path.dirname(n)) for f in files)}
+        places |= {p.split("/")[0] for p in ours}
+    contents = [content({n: data for n, data in files.items() if owner[n] == i}) for i in range(len(parts))]
+    wanted = files | ours
     if not release:
-        here = present(folder, copied)
-        differ = sorted(n for n in files.keys() | here.keys() if files.get(n) != here.get(n))
-        return print("\n".join(differ + [f"{len(files)} files, {len(differ)} differ"])) or (differ or content(files) != says("Content")) and 1
-    for _, target in copied:
-        path = os.path.join(folder, target)
+        here = present(folder, places)
+        differ = sorted(n for n in wanted.keys() | here.keys() if wanted.get(n) != here.get(n))
+        print("\n".join(differ + [f"{len(files)} files, {len(ours)} around them, {len(differ)} differ"]))
+        return int(bool(differ) or contents != [says(p, "Content") for p in parts])
+    for place in places:
+        path = os.path.join(folder, place)
         shutil.rmtree(path) if os.path.isdir(path) else os.path.exists(path) and os.remove(path)
-    for path, data in files.items():
+    for path, data in wanted.items():
         os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
         with open(os.path.join(folder, path), "wb") as f:
             f.write(data)
-    for key, value in [("Release", release), ("Commit", commit), ("Content", content(files))]:
-        origin = re.sub(rf"^({key} +).*$", rf"\g<1>{value}", origin, flags=re.M)
+    parts = [re.sub(r"^(Content +).*$", rf"\g<1>{c}", p, flags=re.M) for p, c in zip(parts, contents)]
     with open(os.path.join(folder, "ORIGIN"), "w") as f:
-        f.write(origin)
-    print(f"{len(files)} files of {release}, {commit}")
+        f.write(head + "".join(parts))
+    print(f"{len(files)} files, {len(ours)} around them")
 
 
 sys.exit(main())

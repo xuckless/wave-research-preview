@@ -1,0 +1,10 @@
+[package]
+name = "tls"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["ffi"]
+
+[c]
+library = "tls"
+headers = ["between.h"]
+sources = ["between.c", "made/*.c", "made/*.S"]
