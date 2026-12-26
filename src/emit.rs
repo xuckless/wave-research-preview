@@ -1283,7 +1283,7 @@ impl<'a> Emit<'a> {
                     self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
                 }
                 let message = format!("`{}` left a `{written}` that breaks this invariant", f.name);
-                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, {}))) wave_trap({}, \"%s\", {});", self.passed("depth + 1"), self.at(clause.at), quoted(&message)));
+                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, {}))) trap_false({}, {});", self.passed("depth + 1"), quoted(&message), self.at(clause.at)));
             }
         }
     }
@@ -1705,17 +1705,12 @@ impl<'a> Emit<'a> {
             None => self.value(e, &Ty::named("bool"), How::Lend(false)),
         };
         let Some((_, a, b, ty)) = sides else {
-            return self.line(format!("if (UNLIKELY(!({holds}))) wave_trap({}, \"%s\", {});", self.at(span), quoted(what)));
+            return self.line(format!("if (UNLIKELY(!({holds}))) trap_false({}, {});", quoted(what), self.at(span)));
         };
-        let text = self.name("text");
-        let ((), code) = self.nested(|cx| {
-            cx.line(format!("string {text} = string_empty; string_c(&{text}, {});", quoted(&format!("{what}: the sides are "))));
-            cx.show(&text, &a, &ty, Shown::Parts);
-            cx.line(format!("string_c(&{text}, \" and \");"));
-            cx.show(&text, &b, &ty, Shown::Parts);
-            cx.line(format!("wave_trap_text({}, {text});", cx.at(span)));
-        });
-        self.line(format!("if (UNLIKELY(!({holds}))) {{\n{code}}}"));
+        if !self.state.dead {
+            let trap = if int_range(&ty).is_some() { "trap_sides".into() } else { self.glue(Glue::Sides, &ty) };
+            self.line(format!("if (UNLIKELY(!({holds}))) {trap}({}, {a}, {b}, {});", quoted(what), self.at(span)));
+        }
     }
 
     fn stmt(&mut self, s: &'a St) {

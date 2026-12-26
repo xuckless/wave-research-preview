@@ -13,8 +13,18 @@ fn shifted(a: u8, b: i8, c: i32) -> vec[i64] needs { alloc } {
     [i64(small[1] << 7 >> 5), i64(a << 3), i64(u8(-(b >> 1))), i64(c) >> 40 & 255, i64(trunc[u8](c >> 28)) >> 1 & 7]
 }
 
+// With contracts it is as small: what they say when they are broken is made elsewhere.
+fn capped(x: i64, high: i64) -> i64 needs {}
+    requires high >= 0
+    ensures result <= high
+    ensures result <= x
+{
+    if x > high { high } else { x }
+}
+
 fn main() needs { io.term, alloc } {
     let v: vec[u8] = [1, 2, 3, 4, 5, 6, 7, 8]
     term.print("{both(v, 0)} {bits.ones(0x3_ffff)} {bits.trailing_zeros(8)} {8 - 4}")
     term.print("{shifted(3, -64, -1)}")
+    term.print("{capped(3, 7)} {capped(len(v), 7)}")
 }

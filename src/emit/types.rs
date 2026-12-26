@@ -91,6 +91,9 @@ pub enum Glue {
     Eq,
     Order,
     Show,
+    /// Traps and shows both sides of a comparison. It is a call, so that a function with a contract stays short enough to be
+    /// built in where it is called.
+    Sides,
     Hash,
 }
 
@@ -447,6 +450,10 @@ impl<'a> Emit<'a> {
             Glue::Eq => format!("static bool {name}(const {c} *x, const {c} *y)"),
             Glue::Order => format!("static int {name}(const {c} *x, const {c} *y)"),
             Glue::Show => format!("static void {name}(string *out, const {c} *x)"),
+            Glue::Sides => {
+                let taken = if self.by_pointer(ty, false) { format!("const {c} *") } else { format!("{c} ") };
+                format!("static COLD void {name}(const char *what, {taken}a, {taken}b, wave_at at)")
+            }
             Glue::Hash => format!("static uint64_t {name}(uint64_t h, const {c} *x)"),
         };
         let body = match what {
@@ -457,10 +464,14 @@ impl<'a> Emit<'a> {
             Glue::Eq => self.eq_body(ty),
             Glue::Order => self.order_body(ty),
             Glue::Show => self.show_body(ty, Shown::Parts),
+            Glue::Sides => {
+                let (show, to) = (self.glue(Glue::Show, ty), if self.by_pointer(ty, false) { "" } else { "&" });
+                format!("string text = string_empty; string_c(&text, what); string_c(&text, \": the sides are \"); {show}(&text, {to}a); string_c(&text, \" and \"); {show}(&text, {to}b);\nwave_trap_text(at, text);")
+            }
             Glue::Hash => self.hash_body(ty),
         };
         let down = match what {
-            Glue::Drop | Glue::Find => "",
+            Glue::Drop | Glue::Find | Glue::Sides => "",
             Glue::Hold | Glue::Copy | Glue::Eq | Glue::Order | Glue::Show | Glue::Hash => self.goes_down(ty),
         };
         self.function(name, &head, &format!("{down}{body}\n"));

@@ -225,6 +225,8 @@ COLD static void trap_shift(big a, const char *op, big b, int bits, wave_at at) 
 COLD static void trap_index(const char *what, big i, const char *of, int64_t len, wave_at at) { wave_trap(at, "%s%s is outside %s of %lld", what, DECIMAL(i), of, (long long)len); }
 COLD static void trap_range(big a, big b, int64_t len, wave_at at) { wave_trap(at, "%s..%s is outside a length of %lld", DECIMAL(a), DECIMAL(b), (long long)len); }
 COLD static void trap_cut(int64_t a, int64_t b, wave_at at) { wave_trap(at, "%lld..%lld cuts a character in half", (long long)a, (long long)b); }
+COLD static void trap_false(const char *what, wave_at at) { wave_trap(at, "%s", what); }
+COLD static void trap_sides(const char *what, big a, big b, wave_at at) { wave_trap(at, "%s: the sides are %s and %s", what, DECIMAL(a), DECIMAL(b)); }
 COLD static void trap_stale(wave_at at) { wave_trap(at, "this handle is stale: its element was removed"); }
 
 // ---- memory
