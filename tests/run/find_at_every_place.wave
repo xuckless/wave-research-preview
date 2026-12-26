@@ -1,0 +1,22 @@
+// A text is found where a plain search finds it, whatever its length and place, and however often its first byte comes before.
+fn plain(s: str, what: str) -> option[i64] needs {} {
+    for i in 0..len(s) - len(what) + 1 {
+        if s[i..i + len(what)] == what { return some(i) }
+    }
+    none
+}
+
+test "a text is found where it is" {
+    let texts = ["ss", "so", "s of", "source of truth", "zz", "e~", "xs", "rare: s"]
+    for what in texts {
+        for before in 0..150 {
+            for after in [0, 1, 63, 64, 65, 130] {
+                var s = ""
+                for i in 0..before { append(mut s, if i % 7 == 3 { "s" } else { "x" }) }
+                if (before + after) % 5 != 0 { append(mut s, what) }
+                for i in 0..after { append(mut s, if i % 5 == 1 { "s" } else { " " }) }
+                assert find(s, what) == plain(s, what)
+            }
+        }
+    }
+}

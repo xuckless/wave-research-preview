@@ -604,15 +604,46 @@ static inline bool next_word(str *left, str *word) {
   *left = (str){left->data + n, left->len - n};
   return true;
 }
-/// Where `what` starts, or -1.
+/// How common each byte is in texts and programs, from the rarest to the most common. Counted in the files of this repository.
+static const uint8_t wave_common[256] = {
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 131, 245, 9, 10, 132, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+  255, 194, 236, 184, 169, 168, 212, 196, 243, 242, 204, 193, 240, 215, 235, 219, 221, 210, 202, 191, 206, 178, 203, 172, 179, 170, 231, 222, 197, 232, 218, 173,
+  165, 205, 176, 195, 188, 211, 180, 171, 174, 192, 164, 177, 190, 181, 201, 200, 187, 163, 198, 208, 207, 175, 189, 183, 167, 166, 158, 217, 199, 216, 161, 229,
+  213, 251, 223, 239, 244, 254, 241, 226, 237, 247, 182, 220, 246, 234, 252, 248, 233, 186, 249, 250, 253, 238, 224, 230, 214, 225, 185, 228, 209, 227, 156, 29,
+  160, 30, 146, 31, 32, 33, 148, 34, 133, 144, 35, 36, 37, 38, 39, 40, 41, 42, 150, 139, 43, 44, 45, 149, 46, 152, 47, 48, 140, 141, 49, 137,
+  50, 51, 52, 53, 54, 55, 159, 153, 134, 154, 56, 57, 147, 58, 59, 135, 142, 138, 60, 61, 62, 151, 63, 136, 64, 65, 66, 67, 145, 68, 69, 70,
+  71, 72, 155, 157, 143, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+  100, 101, 162, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+};
+/// Where `what` starts, or -1. Its two rarest bytes are looked for, a block at a time and at their distance.
 static int64_t str_find(str s, str what) {
+  enum { BLOCK = 64 };
   if (!what.len) return 0;
-  const uint8_t *end = s.data + s.len;
-  for (const uint8_t *p = s.data; end - p >= what.len; p++) {
-    p = memchr(p, what.data[0], (size_t)(end - p - what.len + 1));
+  if (what.len == 1) { const uint8_t *p = s.len ? memchr(s.data, what.data[0], (size_t)s.len) : 0; return p ? p - s.data : -1; }
+  int64_t last = s.len - what.len, at = 0, a = 0, b = 1;
+  // The first byte alone does if it is rare here, or if the text is short.
+  for (int wrong = 0; at <= last && (wrong < 4 || last - at < BLOCK); at++, wrong++) {
+    const uint8_t *p = memchr(s.data + at, what.data[0], (size_t)(last - at + 1));
     if (!p) return -1;
-    if (memcmp(p, what.data, (size_t)what.len) == 0) return p - s.data;
+    at = p - s.data;
+    if (memcmp(p, what.data, (size_t)what.len) == 0) return at;
   }
+  if (last - at >= BLOCK) {
+    if (wave_common[what.data[b]] < wave_common[what.data[a]]) a = 1, b = 0;
+    for (int64_t i = 2; i < what.len && i < 256; i++) {
+      if (wave_common[what.data[i]] < wave_common[what.data[a]]) b = a, a = i;
+      else if (wave_common[what.data[i]] < wave_common[what.data[b]]) b = i;
+    }
+    uint8_t rare = what.data[a], next = what.data[b];
+    for (; at + BLOCK <= last + 1; at += BLOCK) {
+      const uint8_t *x = s.data + at + a, *y = s.data + at + b;
+      uint8_t hit[BLOCK], any = 0;
+      for (int i = 0; i < BLOCK; i++) hit[i] = (uint8_t)((x[i] == rare) & (y[i] == next)), any |= hit[i];
+      if (!any) continue;
+      for (int i = 0; i < BLOCK; i++) if (hit[i] && memcmp(s.data + at + i, what.data, (size_t)what.len) == 0) return at + i;
+    }
+  }
+  for (; at <= last; at++) if (s.data[at] == what.data[0] && memcmp(s.data + at, what.data, (size_t)what.len) == 0) return at;
   return -1;
 }
 /// How text is cut. SPENT is a SPLIT that has given its last piece, which may be empty.
