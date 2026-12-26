@@ -1039,9 +1039,10 @@ fn within(some: &[Diag], all: &[Diag]) -> bool {
     some.iter().all(|x| all.any(|y| said(x) == said(y)))
 }
 
-/// What only asks the signature to say more: an effect, or an error that it can fail with. That is the next step, and no dead end.
+/// What only asks the signature to say more: an effect, or an error that it can fail with. So does a block that can fail now
+/// and has to be marked. That is the next step, and no dead end.
 fn asks_for_more(d: &Diag) -> bool {
-    d.code == "E0502" || d.code == "E0122" && d.fixes.iter().any(|f| !f.edits.is_empty())
+    d.code == "E0502" || d.code == "E0119" || d.code == "E0122" && d.fixes.iter().any(|f| !f.edits.is_empty())
 }
 
 /// The dead ends of `now` that `before` does not have. A syntax error hides all others, so what follows one says nothing of its fix.

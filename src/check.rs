@@ -126,6 +126,8 @@ const C_TELLS: &str = "C reports a failure in what it gives back, so look at it.
 /// What to do with the pieces of a text, other than looping over them.
 const PIECES: &str = "pieces of text can only be looped over; `collect(…)` copies them into a `vec[string]`";
 
+const LAST: &str = "`main` and a `test` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`";
+
 fn of_text(ty: &Ty) -> bool {
     *peel(ty) == Ty::of("items", Ty::named("str"))
 }
@@ -662,11 +664,19 @@ impl Cx<'_> {
         self.say("E0701", at, message).fix(class, "put `await` in front", vec![Edit::before(at, "await ")]);
     }
 
+    /// Whether a failure at `at` would have to leave `main` or a `test`, which nothing calls that could handle it.
+    fn last(&mut self, at: Span) -> bool {
+        let begins = self.head.as_ref().is_none_or(|(_, h)| h.name.text == "main" && self.w.source.number(at) == 0);
+        let f = self.frame();
+        begins && f.gathers == Gathers::Nothing && !matches!(f.ret, Returns::Deferred)
+    }
+
     /// Reports a failure that nothing handles. `front` is where a `try` would go, which a deferred statement may not have.
     fn unhandled(&mut self, at: Span, front: Span, message: String) {
         let deferred = matches!(self.frame().ret, Returns::Deferred);
+        let last = self.last(at);
         let d = self.say("E0119", at, message);
-        if deferred { d.hint("handle it with `catch e { … }`") } else { d.put(front, "try ", "put `try` in front, or handle it with `catch e { … }`") };
+        if last { d.hint(LAST) } else if deferred { d.hint("handle it with `catch e { … }`") } else { d.put(front, "try ", "put `try` in front, or handle it with `catch e { … }`") };
     }
 
     fn may_fail(&mut self, ty: &Ty, at: Span) {
@@ -683,9 +693,13 @@ impl Cx<'_> {
             return;
         }
         let def = self.def.clone();
-        let head = self.head.clone();
+        let (head, last) = (self.head.clone(), self.last(at));
         let near = if let Ty::Named(name, args) = ty { Ty::Named(self.w.spelled(name, at), args.clone()) } else { ty.clone() };
         let d = self.say("E0122", at, format!("this can fail with `{ty}`, which `{def}` does not declare"));
+        if last {
+            d.hint(LAST);
+            return;
+        }
         let edit = head.map(|(_, h)| match h.fails.last() {
             Some(last) => Edit::after(last.at, &format!(" | {near}")),
             None => Edit::before(h.needs_at, &format!("fails {near} ")),
@@ -1300,7 +1314,14 @@ impl Cx<'_> {
         let known = !(got.holds_never() || want.holds_never()) || !self.diags.iter().any(Diag::refuses);
         let opened = self.diags.iter().any(|d| d.code == "E0114" && d.at == at);
         if !ok && known && !opened {
+            // A list is an `array` where nothing says otherwise, so where the variable begins is the place to say it.
+            let own_text = self.w.source.text.get(at.start..at.end);
+            let made = self.locals.iter().rfind(|l| own_text == Some(&l.name) && self.lets.contains_key(&l.at.start)).map(|l| (l.name.clone(), l.at));
             let fix = match (got, want) {
+                (Ty::Named(g, of), Ty::Named(w, a)) if g == "array" && w == "vec" && of[0] == a[0] && made.is_some() => {
+                    made.map(|(name, at)| (format!("a list is an `array` where nothing says otherwise; say it where it is made: `{name}: {want} = …`"), vec![Edit::after(at, &format!(": {want}"))]))
+                }
+                (Ty::Named(g, _), Ty::Named(w, a)) if ["string", "str", "blob"].contains(&g.as_str()) && w == "slice" && a[0].is("u8") => Some(("`bytes(…)` lends what is in it".into(), Edit::around(at, "bytes(", ")"))),
                 (Ty::Named(g, _), Ty::Named(w, _)) if (g == "str" && (w == "string" || w == "cstr")) || (g == "slice" && w == "vec") => Some(("write `copy` in front to own the data".to_string(), vec![Edit::before(at, "copy ")])),
                 (Ty::Named(g, _), Ty::Named(w, a)) if g == "items" && w == "vec" && a[0].is("string") => Some((PIECES.to_string(), Edit::around(at, "collect(", ")"))),
                 _ if got.is("unit") => Some((format!("this gives no value: end it with a `{want}`, or leave with `return` or `fail`"), vec![])),
@@ -2667,7 +2688,14 @@ impl Cx<'_> {
             let named = matches!(make, Make::Struct);
             if (named && label != Some(&p.0)) || (!named && label.is_some_and(|l| l != p.0)) {
                 let how = if named { format!("`{name}` is built with its fields named, in order; `{}:` comes here", p.0) } else { format!("this parameter is called `{}`", p.0) };
-                return self.bad("E0117", a.value.at, how);
+                let bad = self.bad("E0117", a.value.at, how);
+                if named && args.iter().all(|a| a.label.is_none()) {
+                    // With one field there is nothing to mix up.
+                    let class = if args.len() == 1 { Fixer::Mechanical } else { Fixer::Semantic };
+                    let names = args.iter().zip(&sig.params).map(|(a, p)| Edit::before(a.value.at, &format!("{}: ", p.0))).collect();
+                    self.diags.last_mut().unwrap().fix(class, "name what each is for", names);
+                }
+                return bad;
             }
         }
         let ret = sig.ret.with(&fresh);

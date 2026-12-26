@@ -1,0 +1,5 @@
+// E0002 a condition takes nothing apart
+import heap
+fn drained(h: mut heap[i64]) needs {} {
+    while let some(x) = heap.first(h) { _ = pop(mut h) }
+}

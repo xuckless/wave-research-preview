@@ -1,0 +1,5 @@
+// E0002 a closure takes whole variables, also by move
+import channel
+fn f(ch: move channel[i64]) needs { suspend, par } {
+    await nursery n { spawn(n, fn[move ch.tx] { _ = offer(ch.tx, 1) }) }
+}

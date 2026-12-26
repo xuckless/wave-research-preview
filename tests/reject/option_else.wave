@@ -1,0 +1,5 @@
+// E0002 what an option holds is taken out by a match
+fn after(line: str) -> i64 needs {} {
+    let at = find(line, " ") else { return 0 }
+    at + 1
+}

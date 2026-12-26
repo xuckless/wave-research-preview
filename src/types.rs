@@ -1164,7 +1164,12 @@ impl World {
                     return Ty::Never;
                 }
                 for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str())) {
-                    diags.push(Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument")));
+                    let mut d = Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument"));
+                    if name == "option" {
+                        let whole = if let Ty::Named(n, of) = a && n == "slice" { Ty::Named("vec".into(), of.clone()) } else { Ty::Named("string".into(), Vec::new()) };
+                        d.hint(format!("`{whole}?` with a `from` is a result that lends one or nothing, and `option[{whole}]` gives one away"));
+                    }
+                    diags.push(d);
                 }
                 if let Some(a) = args.first().filter(|a| name == "atomic" && !self.meets(a, "atomic.value", generics)) {
                     let mut d = Diag::new("E0113", t.at, format!("an `atomic` holds a `bool`, a whole number or an id, and not a `{a}`"));
@@ -1463,6 +1468,15 @@ impl World {
         let TypeInfo { generics, shape: ShapeTy::Struct(fs), .. } = self.types.get(name)? else { return None };
         let map = bind_args(generics, args);
         Some(fs.iter().map(|(n, t)| (n.clone(), t.with(&map))).collect())
+    }
+
+    /// The functions of its module that use up a `ty` of the library, and `await` where they wait.
+    pub fn ends(&self, ty: &Ty) -> Vec<String> {
+        let Ty::Named(name, _) = ty else { return Vec::new() };
+        let Some(module) = self.modules.iter().find(|m| name.strip_prefix(m.as_str()).is_some_and(|n| n.starts_with('.'))) else { return Vec::new() };
+        let ends = |sig: &Sig| matches!(sig.params.as_slice(), [(_, Mode::Move, first), ..] if first.is(name) || matches!(first, Ty::Param(p) if sig.generics.iter().any(|g| g.name.text == *p && g.bounds.iter().any(|b| b.text() != "any" && self.meets(ty, &b.text(), &[])))));
+        let of = self.fns.iter().filter(|((m, _), sig)| m == module && ends(sig));
+        of.map(|((m, f), sig)| format!("{}{m}.{f}", if sig.needs.iter().any(|n| n == "suspend") { "await " } else { "" })).collect()
     }
 
     /// Whether `ty` meets `bound`. `generics` are the parameters in scope.

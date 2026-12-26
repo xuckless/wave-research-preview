@@ -1,0 +1,9 @@
+// E0119 a send can fail, and with it the whole nursery
+import channel
+pub fn main() needs { suspend, par, alloc } {
+    let channel(tx, rx) = channel.new[i64](4)
+    await nursery n {
+        spawn(n, fn[move tx] { await send(tx, 1) })
+        for await x in rx { assert x == 1 }
+    }
+}

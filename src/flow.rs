@@ -493,17 +493,19 @@ impl<'a> Walk<'a> {
             return roots;
         }
         if class == Class::Linear {
-            self.leak(e.at, "this value", "", vec![]);
+            self.leak(e.at, "this value", &e.ty, "", vec![]);
         }
         vec![Root::Temporary(e.at)]
     }
 
-    fn leak(&mut self, at: Span, what: &str, when: &str, because: Vec<(Span, String)>) {
+    fn leak(&mut self, at: Span, what: &str, ty: &Ty, when: &str, because: Vec<(Span, String)>) {
         // A variable that nobody uses up is one mistake, however many ways out there are.
         if !because.is_empty() && self.diags.iter().any(|d| d.code == "E0402" && d.because == because) {
             return;
         }
-        self.say("E0402", at, format!("{what} must be used up on every path{when}, and this one drops it"), because, Some("hand it to the function that ends it, or `defer` that call"));
+        let ends = self.w.ends(ty).into_iter().map(|f| format!("`{f}(move …)`")).collect::<Vec<_>>().join(" or ");
+        let how = format!("hand it to {}, or `defer` that call where it is made", if ends.is_empty() { "the function that ends it" } else { &ends });
+        self.say("E0402", at, format!("{what} must be used up on every path{when}, and this one drops it"), because, Some(&how));
     }
 
     // ---- expressions
@@ -918,7 +920,7 @@ impl<'a> Walk<'a> {
     fn pattern(&mut self, p: &Pat, ty: &Ty, mode: Mode, at: Span, binds: &mut Vec<usize>) {
         match p {
             Pat::Bind(i) if !binds.contains(i) => binds.push(*i),
-            Pat::Any if mode == Mode::Move && self.class(ty) == Class::Linear => self.leak(at, "the part matched by `_`", "", vec![]),
+            Pat::Any if mode == Mode::Move && self.class(ty) == Class::Linear => self.leak(at, "the part matched by `_`", ty, "", vec![]),
             Pat::Variant(owner, i, parts) => {
                 let tys = self.w.variants(crate::check::peel(ty)).into_iter().find(|v| v.0 == *owner && v.1 == *i).map_or(vec![], |v| v.3);
                 parts.iter().zip(&tys).for_each(|(p, t)| self.pattern(p, t, mode, at, binds));
@@ -971,7 +973,7 @@ impl<'a> Walk<'a> {
             StKind::Discard(e) => {
                 self.value(e, false);
                 if self.class(&e.ty) == Class::Linear && e.lends(self.w).is_none() {
-                    self.leak(e.at, "this result", "", vec![]);
+                    self.leak(e.at, "this result", &e.ty, "", vec![]);
                 }
             }
             StKind::Yield(e) => self.yielded(e, s.at),
@@ -1253,9 +1255,9 @@ impl<'a> Walk<'a> {
                 let local = &self.locals[l];
                 let live = self.state.as_ref().is_some_and(|s| s.moved[l].is_none());
                 if live && local.origin.owns() && self.must_end(&local.ty) {
-                    let (name, born) = (local.name.clone(), local.at);
+                    let (name, born, ty) = (local.name.clone(), local.at, local.ty.clone());
                     let lost = if how == Exit::Cancelled { ", also when the task is cancelled here" } else { "" };
-                    self.leak(at, &format!("`{name}`"), lost, vec![(born, format!("`{name}` is declared here"))]);
+                    self.leak(at, &format!("`{name}`"), &ty, lost, vec![(born, format!("`{name}` is declared here"))]);
                 }
             }
             if self.scopes[i].nursery.is_some() {

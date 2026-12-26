@@ -1,0 +1,3 @@
+// E0110 text is no list of bytes
+fn sent(reply: string) -> i64 needs {} { size(reply) }
+fn size(data: slice[u8]) -> i64 needs {} { len(data) }

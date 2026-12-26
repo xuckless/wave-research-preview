@@ -24,6 +24,7 @@ const PREFIX: &[(&str, UnOp)] = &[
     ("copy", UnOp::Copy), ("move", UnOp::Move), ("catch", UnOp::Catch),
 ];
 
+const OPENED: &str = "what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure";
 const IN_BRACES: &str = "this is a statement; where a value stands, put it in braces: `{ … }`";
 const ASSIGN: &[(&str, Option<BinOp>)] = &[
     ("=", None), ("+=", Some(BinOp::Add)), ("-=", Some(BinOp::Sub)), ("*=", Some(BinOp::Mul)), ("/=", Some(BinOp::Div)),
@@ -440,7 +441,10 @@ impl Parser<'_> {
         let taken = (self.mode(), self.name()?);
         if self.is(".") {
             return self.fail("`,` or `]`").map_err(|mut d| {
-                d.hint(format!("a closure takes whole variables; give the part a name first: `with mut part = {}.… {{ … fn[mut part] … }}`", taken.1.text));
+                d.hint(match taken.0 {
+                    Mode::Move => format!("a closure takes whole variables; take `{0}` apart first, by its type: `let channel(tx, rx) = move {0}` for a channel", taken.1.text),
+                    Mode::Read | Mode::Mut => format!("a closure takes whole variables; give the part a name first: `with mut part = {}.… {{ … fn[mut part] … }}`", taken.1.text),
+                });
                 d
             });
         }
@@ -452,6 +456,12 @@ impl Parser<'_> {
     }
 
     fn needs(&mut self) -> Res<Vec<Effect>> {
+        if self.is("{") {
+            let mut d = self.fail::<()>("`needs`").unwrap_err();
+            d.fix(Class::Semantic, "a signature says what the function may do: `needs {}` for nothing, `needs { alloc }` to make a `string` or a `vec`", vec![Edit::before(self.at(), "needs {} ")]);
+            self.slips.push(d);
+            return Ok(Vec::new());
+        }
         self.eat("needs")?;
         self.eat("{")?;
         self.list("}", |p| {
@@ -505,7 +515,13 @@ impl Parser<'_> {
         while !self.is("}") {
             stmts.push(self.stmt()?);
             if !self.is("}") && self.toks[self.i].tok != Tok::Newline {
-                return self.fail("the end of the statement");
+                let opened = self.one_of(&["?", "else"]);
+                return self.fail("the end of the statement").map_err(|mut d| {
+                    if opened {
+                        d.hint(OPENED);
+                    }
+                    d
+                });
             }
             self.newlines();
         }
@@ -807,12 +823,15 @@ impl Parser<'_> {
             ExprKind::Quant { all, name, range, body: Box::new(self.expr()?) }
         } else {
             let open_range = self.is("..") || self.i > 0 && matches!(self.toks[self.i - 1].tok, Tok::Sym(".."));
+            let asked = self.is("let") && self.i > 0 && ["if", "while"].contains(&&self.src[self.toks[self.i - 1].at.start..self.toks[self.i - 1].at.end]);
             let statement = ["let", "var", "assert", "for", "while", "return", "fail", "break", "continue", "defer"].iter().any(|w| self.is(w));
             return self.fail("an expression").map_err(|mut d| {
                 if open_range {
                     d.hint("a range has both its ends: `v[0..b]`, `v[a..len(v)]`");
                 }
-                if statement {
+                if asked {
+                    d.hint("a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`");
+                } else if statement {
                     d.hint(IN_BRACES);
                 }
                 d
