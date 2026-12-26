@@ -13,8 +13,14 @@ const PHASES: &[(&str, &str)] = &[
     ("E06", "contract"), ("E07", "task"), ("E08", "package"), ("E09", "module"), ("unused", "scope"),
 ];
 
+pub fn people(source: &Source, diags: &[Diag]) {
+    let mut shown = Vec::new();
+    diags.iter().for_each(|d| one(source, d, &mut shown));
+}
+
 /// The line of the source is shown, and the line as a fix would leave it: a reader may be bad at counting to line 41.
-pub fn people(source: &Source, d: &Diag) {
+/// `shown` holds the changes that stand further up already.
+fn one(source: &Source, d: &Diag, shown: &mut Vec<String>) {
     let (src, path) = (source.text.as_str(), source.path(d.at));
     let def = if d.def.is_empty() { String::new() } else { format!(" (in `{}`)", d.def) };
     println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, harmless(&d.message));
@@ -24,9 +30,12 @@ pub fn people(source: &Source, d: &Diag) {
         println!("    | {}\n    | {gap}^", harmless(src[from..to].trim_end()));
     }
     for fix in &d.fixes {
-        println!("    fix: {}", harmless(&fix.note));
-        for line in changed(src, &fix.edits).lines() {
-            println!("    > {}", harmless(line));
+        let new = changed(src, &fix.edits);
+        let again = shown.contains(&new);
+        println!("    fix: {}{}", harmless(&fix.note), if again { ", which the change above does" } else { "" });
+        if !new.is_empty() && !again {
+            new.lines().for_each(|line| println!("    > {}", harmless(line)));
+            shown.push(new);
         }
     }
     for (at, why) in &d.because {
@@ -42,11 +51,23 @@ fn lines(src: &str, from: usize, to: usize) -> (usize, usize) {
 
 /// The lines that edits touch, as they leave them. An import has its own place and is only named.
 fn changed(src: &str, edits: &[Edit]) -> String {
-    let spans: Option<Vec<&Span>> = edits.iter().map(|e| if let Edit::Replace(at, _) = e { Some(at) } else { None }).collect();
-    let Some((first, last)) = spans.and_then(|s| Some((s.iter().map(|a| a.start).min()?, s.iter().map(|a| a.end).max()?))) else { return String::new() };
-    let (from, to) = lines(src, first, last);
-    let new = applied(src, edits);
-    new[from..new.len() - (src.len() - to)].to_string()
+    let mut pieces: Vec<((usize, usize), Vec<Edit>)> = Vec::new();
+    for e in edits {
+        let Edit::Replace(at, _) = e else { return String::new() };
+        let mut piece = (lines(src, at.start, at.end), vec![e.clone()]);
+        // Those that share a line are made together.
+        while let Some(i) = pieces.iter().position(|p| p.0.0 <= piece.0.1 && piece.0.0 <= p.0.1) {
+            let ((from, to), mut others) = pieces.swap_remove(i);
+            others.append(&mut piece.1);
+            piece = ((piece.0.0.min(from), piece.0.1.max(to)), others);
+        }
+        pieces.push(piece);
+    }
+    pieces.sort_by_key(|p| p.0);
+    pieces.iter().map(|((from, to), edits)| {
+        let new = applied(src, edits);
+        new[*from..new.len() - (src.len() - to)].to_string() + "\n"
+    }).collect()
 }
 
 /// One record, on one line. Without `files` a place in the first file does not name it.

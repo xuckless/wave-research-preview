@@ -1,0 +1,12 @@
+// E0502 what a function begins to need is shown for all that call it, and a public one is left to its owner
+import clock
+
+fn low(n: i64) -> i64 needs { alloc } {
+    await clock.sleep(ms(n))
+    n + 1
+}
+fn middle() -> i64 needs { alloc } { low(1) + low(2) }
+fn high() needs { suspend, alloc } {
+    await nursery n { spawn(n, fn() { _ = middle() }) }
+}
+pub fn top() needs { suspend, alloc } { await high() }
