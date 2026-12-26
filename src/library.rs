@@ -74,7 +74,13 @@ pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sa
     }
     let (archive, file) = (format!("lib{name}.a"), format!("lib{name}.{SHARED}"));
     let (made, shared) = (format!("{dir}/{archive}"), format!("{dir}/{file}"));
-    let link = linking(&file, sanitized);
+    let mut link = linking(&file, sanitized);
+    if cfg!(target_os = "linux") {
+        // GNU's linker also shows where the sections of ours begin and end, although they are hidden.
+        let versions = format!("{dir}/versions");
+        std::fs::write(&versions, format!("{{ global: {} local: *; }};\n", parts.seen.iter().map(|n| format!("{n};")).collect::<String>()))?;
+        link.push(format!("-Wl,--version-script={versions}"));
+    }
     let link: Vec<&str> = link.iter().map(String::as_str).collect();
     for (tools, args) in [(ARCHIVERS, vec!["rcs", &made, &whole]), (&["clang"], [flags, &["-o", &shared, &whole], parts.system, &link].concat())] {
         if let Some(said) = first_of(tools, &args)? {
