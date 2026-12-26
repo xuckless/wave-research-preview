@@ -1860,7 +1860,7 @@ pub fn main() needs { alloc, io.term } {
 | `bitset` | Whole numbers from 0 on, one bit for each up to the largest: `new`, `below`, `add`, `remove`, `contains`, `next`, `add_all`, `keep_common`, `remove_all`, `is_within`, `each`, in order, and `len`, which counts. Two that hold the same are equal | One number: the same for every size. The others go through 64 numbers in a step |
 | `sorted_map` | A map that keeps its keys in order: `new`, `insert`, `entry`, `lookup`, `contains`, `remove`, `len`; `first`, `last`, `after`, `before`, `at_or_after`, `at_or_before`, which lend an item with its `key` and `value`; `each`, `each_from`, `each_between`. The order is that of the type, or another by `ordered.down` | A search grows with the logarithm of the length. To put one in or take one out moves up to 256 items, and now and then the list of all runs of so many |
 | `sample` | Picks by chance, with a `rand.repeatable`: `one` of a list, and `places` for some of many, each choice as likely as the others. The numbers can be worked out, so what nobody may guess takes `rand.secret_range` | `places` grows with how many are picked, not with how many there are |
-| `checksums` | Of a `slice[u8]`: `crc_32` and `adler_32`, which zip, gzip, png and zlib ask for, each also `_on` what came before; `sha_256`, or `begin_sha_256`, `add` and `digest` for what comes in pieces. No key goes into any of them, so none proves who sent something | Grows with the length, about as fast as the same in C. The instructions that chips have for it are not used yet |
+| `checksums` | Of a `slice[u8]`: `crc_32` and `adler_32`, which zip, gzip, png and zlib ask for, each also `_on` what came before; `sha_256`, or `begin_sha_256`, `add` and `digest` for what comes in pieces; `hmac_sha_256`, which with a key that only two have shows who sent something, to be compared with `same_bytes` | Grows with the length, about as fast as the same in C. The instructions that chips have for it are not used yet |
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -1874,7 +1874,7 @@ pub fn main() needs { alloc, io.term } {
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }` | `cut` at a separator, trimming what is named, the last place of something, comparing without case |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }` | Other bases and types of numbers, a chosen number of digits, quoting |
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
-| `hash/crc32`, `hash/adler32`, `crypto/sha256` | `checksums` | `hmac`, and the instructions of the chip |
+| `hash/crc32`, `hash/adler32`, `crypto/sha256`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
