@@ -277,7 +277,7 @@ The type system has structs, tagged enums and generics with interface bounds. Th
 - Lengths and indexes are `i64` on every target. There is no pointer-sized integer, so `len(v) - 1` is -1 on an empty vector, and the interpreter agrees with a 32-bit device. The compiler narrows where it can prove the range.
 - There is no null. Absence is `option[t]`, and a stored outcome is `result[t, e]`.
 - `array[t, n]` is inline and needs no heap.
-- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap.
+- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. So it is for a parameter `vec[t]` whose `t` the call is still to work out: `fn one[t](a: vec[t])` is called as `one([1])`. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap.
 - `none` and `[]` do not say of what they are. As arguments they learn it from the others, wherever they stand: `unwrap_or(none, 3)`.
 - Fields are private to the module unless `pub`: another file can neither read nor change them, nor build the struct or take it apart, for which all of its fields are needed (`E0127`).
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.

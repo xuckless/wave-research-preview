@@ -31,7 +31,7 @@ impl Cx<'_> {
             return bad;
         }
         let start = self.diags.len();
-        self.frames.push(Frame { ret: Returns::Undecided, lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        self.frames.push(Frame { ret: Returns::Undecided(None), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let nurseries = std::mem::take(&mut self.nurseries);
         let first = self.locals.len();

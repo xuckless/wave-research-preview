@@ -153,8 +153,9 @@ struct Nursery {
 enum Returns {
     /// Gives a value of this type.
     Value(Ty),
-    /// Gives a value that nothing around the closure decides. The first `return` does, or else the end.
-    Undecided,
+    /// Gives a value that nothing around the closure decides. The first `return` does, or else the end. What is known
+    /// of its type says what a list in brackets becomes.
+    Undecided(Option<Ty>),
     /// Nothing: a deferred statement runs while the function is already leaving.
     Deferred,
     /// Nothing: a clause or a constant ends in its value.
@@ -1027,14 +1028,14 @@ impl Cx<'_> {
                 }
                 let lends = self.returns_lent();
                 let why = match self.frame().ret.clone() {
-                    Returns::Value(ret) => Ok(Some(ret)),
-                    Returns::Undecided => Ok(None),
+                    Returns::Value(ret) => Ok((Some(ret), None)),
+                    Returns::Undecided(outline) => Ok((None, outline)),
                     Returns::Deferred => Err(STAYS),
                     Returns::Item(_) => return St { at: s.at, kind: StKind::Do(self.leaves_items("return", s.at)) },
                     Returns::Clause => Err("a clause or a constant ends in its value, and has nothing to return from"),
                 };
-                let ret = match why {
-                    Ok(ret) => ret,
+                let (ret, outline) = match why {
+                    Ok(known) => known,
                     Err(why) => return St { at: s.at, kind: StKind::Do(self.bad("E0114", s.at, why.into())) },
                 };
                 let maybe = self.frame().yields.clone().filter(|t| t.is("maybe"));
@@ -1049,7 +1050,7 @@ impl Cx<'_> {
                         None
                     }
                     Some(e) => {
-                        let mut e = self.expr(e, ret.as_ref());
+                        let mut e = self.expr(e, ret.as_ref().or(outline.as_ref()));
                         let ret = ret.unwrap_or_else(|| self.decided(e.ty.clone()));
                         if !self.fit(&e.ty, &ret, e.at) {
                             e.ty = Ty::Never;
@@ -1076,7 +1077,7 @@ impl Cx<'_> {
                     (None, Returns::Item(_)) if breaks => return St { at: s.at, kind: StKind::Do(self.leaves_items("break", s.at)) },
                     (None, Returns::Item(Across::AwaitPar)) => {}
                     (None, Returns::Item(Across::Par | Across::Turn | Across::Await)) => return St { at: s.at, kind: leave(ExKind::Return(None)) },
-                    (None, Returns::Value(_) | Returns::Undecided | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
+                    (None, Returns::Value(_) | Returns::Undecided(_) | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
                 }
                 leave(if breaks { ExKind::Break } else { ExKind::Continue })
             }
@@ -1282,7 +1283,7 @@ impl Cx<'_> {
         let list = |t: &Ty| matches!(t, Ty::Named(n, _) if n == "vec" || n == "array" || n == "slice");
         match (got, want) {
             (Ty::Never, _) | (_, Ty::Never) => true,
-            _ if got == want => true,
+            _ if agree(got, want) => true,
             (Ty::Fn(g), Ty::Fn(w)) => g.params == w.params && (g.ret == w.ret || g.ret == Ty::Never) && (g.pointer || !w.pointer) && (g.mode == w.mode || g.mode == Mode::Read || w.mode == Mode::Move),
             (Ty::Named(..), Ty::Named(w, args)) if w == "slice" && list(got) => matches!(got, Ty::Named(_, a) if a[0] == args[0]),
             (Ty::Named(g, _), Ty::Named(w, _)) if g == "string" && (w == "str" || w == "cstr") => true,
@@ -1555,9 +1556,9 @@ impl Cx<'_> {
                 let nothing = unit();
                 let then = self.block(then, if other.is_none() { Some(&nothing) } else { want });
                 let Some(other) = other else { return ex(nothing, ExKind::If(cond, then, None)) };
-                let hint = want.cloned().or_else(|| Some(beside(&then.ty)).filter(|t| *t != Ty::Never));
+                let hint = for_next(want, &then.ty);
                 let other = self.expr(other, hint.as_ref());
-                if let (None, Some(hint)) = (want, &hint) {
+                if let (None, Some(hint)) = (want.filter(|w| !w.holds_never()), &hint) {
                     self.fit(&other.ty, hint, other.at);
                 }
                 let ty = if then.ty == Ty::Never { other.ty.clone() } else { then.ty.clone() };
@@ -1568,7 +1569,7 @@ impl Cx<'_> {
             ExprKind::Closure { captures, params, body } => self.closure(captures, params, body, want, at),
             ExprKind::Array(items) => {
                 let mut inner = match want {
-                    Some(Ty::Named(n, args)) if n == "array" || n == "slice" || n == "vec" => Some(args[0].clone()),
+                    Some(Ty::Named(n, args)) if n == "array" || n == "slice" || n == "vec" => Some(args[0].clone()).filter(|t| *t != Ty::Never),
                     _ => None,
                 };
                 let grows = want.is_some_and(|w| w.is("vec"));
@@ -1585,7 +1586,7 @@ impl Cx<'_> {
                     if inner.is_none() {
                         self.own(&mut e, false);
                     }
-                    inner = inner.or(Some(e.ty.clone()));
+                    inner = inner.filter(|t| !t.holds_never()).or(Some(e.ty.clone()));
                     out.push(e);
                 }
                 match inner {
@@ -1849,14 +1850,16 @@ impl Cx<'_> {
             needs: vec![],
         };
         let unnamed = |tys: Vec<Ty>| tys.into_iter().map(|t| (String::new(), t)).collect::<Vec<_>>();
-        if let Some(want) = want {
-            if let Some((owner, i, _, tys)) = self.variant_of(want, of, n, at)? {
-                let ret = match want {
-                    Ty::Named(o, all) if o == "one_of" => all.iter().find(|t| t.is(&owner)).unwrap().clone(),
-                    _ => want.clone(),
-                };
-                return Ok(Some((owned(n, vec![], unnamed(tys), ret), Make::Variant(i))));
-            }
+        let found = want.map(|w| self.variant_of(w, of, n, at)).transpose()?.flatten();
+        // Of a type with open parts only this much is known: which one it is.
+        let open = found.as_ref().filter(|f| want.is_some_and(Ty::holds_never) && self.types.contains_key(&f.0)).map(|f| f.0.clone());
+        let of = of.or(open.as_deref());
+        if let (Some(want), Some((owner, i, _, tys))) = (want.filter(|w| !w.holds_never()), found) {
+            let ret = match want {
+                Ty::Named(o, all) if o == "one_of" => all.iter().find(|t| t.is(&owner)).unwrap().clone(),
+                _ => want.clone(),
+            };
+            return Ok(Some((owned(n, vec![], unnamed(tys), ret), Make::Variant(i))));
         }
         let generic = |g: &str| Generic { name: Name { at, text: g.into() }, bounds: vec![ast::Path { at, parts: vec!["any".into()] }] };
         let param = |g: &str| Ty::Param(g.into());
@@ -2165,7 +2168,7 @@ impl Cx<'_> {
         }).collect();
         let body = self.block(body, want);
         self.scopes.pop();
-        let hint = want.cloned().or_else(|| Some(beside(&body.ty)).filter(|t| *t != Ty::Never));
+        let hint = for_next(want, &body.ty);
         let other = other.map(|o| self.block(o, hint.as_ref()));
         let ty = match &other {
             Some(o) if body.ty == Ty::Never => o.ty.clone(),
@@ -2469,12 +2472,16 @@ impl Cx<'_> {
         // The first argument's type opens its namespace.
         let of = self.w.fns.get(&(here.clone(), n.clone())).cloned();
         let of = of.as_ref();
-        // `none` and `[]` open one too, and wait for the other arguments to say of what they are.
-        let told = |a: &&ast::Arg| self.turn_of(&a.value) != Turn::Empty || of.is_some_and(|s| s.generics.is_empty());
-        let empty = args.first().filter(|a| !told(a)).map(|a| if let ExprKind::Array(_) = a.value.kind { Ty::of("slice", Ty::Never) } else { Ty::of("option", Ty::Never) });
-        let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).filter(told).map(|a| {
+        // `none` and a list in brackets open one too, and wait for what else says of what they are.
+        let waits = |a: &&ast::Arg| of.is_none_or(|s| !s.generics.is_empty()) && (matches!(a.value.kind, ExprKind::Array(_)) || self.turn_of(&a.value) == Turn::Empty);
+        let waiting = args.first().filter(waits).map(|a| Ty::of(match &a.value.kind {
+            ExprKind::Array(items) if items.is_empty() => "slice",
+            ExprKind::Array(_) => "array",
+            _ => "option",
+        }, Ty::Never));
+        let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).filter(|_| waiting.is_none()).map(|a| {
             self.for_c = of.is_some_and(|s| gives_to_c(s, 0)) && named(&a.value);
-            let own = of.filter(|s| s.generics.is_empty()).and_then(|s| s.params.first().map(|p| p.2.clone()));
+            let own = of.and_then(|s| outline(&s.params.first()?.2.with(&fresh(s))));
             self.expr(&a.value, own.as_ref())
         });
         let mut found: Vec<(Arc<Sig>, Make)> = Vec::new();
@@ -2482,7 +2489,7 @@ impl Cx<'_> {
         for m in [here.as_str(), "core"] {
             found.extend(self.w.fns.get(&(m.into(), n.clone())).map(|s| (s.clone(), Make::Fn(m.into()))));
         }
-        match first.as_ref().map(|f| peel(&f.ty)).or(empty.as_ref()) {
+        match first.as_ref().map(|f| peel(&f.ty)).or(waiting.as_ref()) {
             Some(Ty::Never) if found.is_empty() => return Ex { at, ty: Ty::Never, kind: ExKind::Bad },
             Some(Ty::Named(t, of)) if t == "dyn" => {
                 let i = of[0].to_string();
@@ -2636,7 +2643,7 @@ impl Cx<'_> {
             let how = if sig.kind == FnKind::Access { "an `access fn`, so only `with` can open it" } else { "an `iter fn`, so only `for` can run it" };
             return self.bad("E0308", at, format!("`{name}` is {how}"));
         }
-        let fresh: HashMap<String, Ty> = sig.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect();
+        let fresh = fresh(sig);
         let mut solved: HashMap<String, Ty> = HashMap::new();
         if !types.is_empty() {
             if types.len() != sig.generics.len() {
@@ -2679,7 +2686,7 @@ impl Cx<'_> {
             let mut all = HashMap::new();
             solve(&ret, want, &mut all);
             for (name, ty) in all {
-                if matches!(&ty, Ty::Fn(f) if !f.pointer || f.needs.is_none()) { &mut asked } else { &mut solved }.entry(name).or_insert(ty);
+                if ty.holds_never() || matches!(&ty, Ty::Fn(f) if !f.pointer || f.needs.is_none()) { &mut asked } else { &mut solved }.entry(name).or_insert(ty);
             }
         }
         let mut done: Vec<Option<Ex>> = args.iter().map(|_| None).collect();
@@ -2706,13 +2713,19 @@ impl Cx<'_> {
                 let param = open.with(&learned);
                 let hint = if matches!(a.value.kind, ExprKind::Closure { .. }) { param } else { param.with(&asked) };
                 self.for_c = named(&a.value) && (gives_to_c(sig, i) || i == 1 && makes_hook(&make, name));
-                let e = self.expr(&a.value, Some(&hint).filter(|p| !unsolved(p) || matches!(p, Ty::Fn(_))));
+                let hint = if let Ty::Fn(_) = hint { Some(hint) } else { outline(&hint).filter(|t| *t != Ty::Never) };
+                let e = self.expr(&a.value, hint.as_ref());
                 solve(&open, &e.ty, &mut learned);
                 done[i] = Some(e);
             }
         }
         solved.extend(learned);
         for (name, ty) in asked {
+            // It comes from the name of a type that was refused already.
+            if ty.holds_never() && self.diags.iter().any(Diag::refuses) {
+                solved.entry(name).or_insert(ty);
+                continue;
+            }
             // Only an `fnptr` can be a type argument.
             if let Ty::Fn(f) = ty {
                 solved.entry(name).or_insert_with(|| Ty::Fn(Arc::new(FnTy { pointer: true, mode: Mode::Read, ..(*f).clone() })));
@@ -3081,7 +3094,7 @@ impl Cx<'_> {
                 None => drop(self.unknown(&name.text, name.at)),
             }
         }
-        let ret = if unsolved(&f.ret) { Returns::Undecided } else { Returns::Value(f.ret.clone()) };
+        let ret = if unsolved(&f.ret) { Returns::Undecided(outline(&f.ret)) } else { Returns::Value(f.ret.clone()) };
         self.frames.push(Frame { ret, lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
@@ -3110,7 +3123,7 @@ impl Cx<'_> {
         let nurseries = std::mem::take(&mut self.nurseries);
         let before = self.diags.len();
         let given = |cx: &Self| if let Returns::Value(ret) = &cx.frames.last().unwrap().ret { Some(ret.clone()) } else { None };
-        let mut body = self.block_for(body, given);
+        let mut body = self.block_for(body, |cx| given(cx).or_else(|| outline(&f.ret)));
         self.nurseries = nurseries;
         let mut ret = given(self).unwrap_or_else(|| body.ty.clone());
         if unsolved(&f.ret) {
@@ -3224,7 +3237,7 @@ impl Cx<'_> {
             }
             let body = self.stmt_value(&arm.body, hint.as_ref());
             self.scopes.pop();
-            hint = hint.or_else(|| Some(beside(&body.ty)).filter(|t| *t != Ty::Never));
+            hint = for_next(hint.as_ref(), &body.ty);
             out.push(hir::Arm { patterns, body });
         }
         if clear {
@@ -3479,6 +3492,36 @@ fn beside(ty: &Ty) -> Ty {
     match ty {
         Ty::Fn(f) => Ty::Fn(Arc::new(FnTy { pointer: false, mode: Mode::Move, ..(**f).clone() })),
         Ty::Named(..) | Ty::Param(_) | Ty::Int(_) | Ty::Never => ty.clone(),
+    }
+}
+
+/// What the next branch is told, after one that gave a `first`.
+fn for_next(want: Option<&Ty>, first: &Ty) -> Option<Ty> {
+    let known = want.filter(|w| !w.holds_never() || *first == Ty::Never).cloned();
+    known.or_else(|| Some(beside(first)).filter(|t| *t != Ty::Never))
+}
+
+/// Whether two types are the same, as far as both are known.
+fn agree(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Never, _) | (_, Ty::Never) => true,
+        (Ty::Named(m, x), Ty::Named(n, y)) => m == n && x.len() == y.len() && x.iter().zip(y).all(|(x, y)| agree(x, y)),
+        _ => a == b,
+    }
+}
+
+/// The type parameters of a function, as those that a call is to work out.
+fn fresh(sig: &Sig) -> HashMap<String, Ty> {
+    sig.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect()
+}
+
+/// What is known of a type with open parts, which become `never`. It says which of its forms a literal takes, and nothing
+/// more, so there is none where the whole type or a function in it is open.
+fn outline(ty: &Ty) -> Option<Ty> {
+    match ty {
+        _ if !unsolved(ty) => Some(ty.clone()),
+        Ty::Named(n, args) => Some(Ty::Named(n.clone(), args.iter().map(|a| outline(a).unwrap_or(Ty::Never)).collect())),
+        Ty::Param(_) | Ty::Fn(_) | Ty::Int(_) | Ty::Never => None,
     }
 }
 
