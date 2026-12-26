@@ -3,9 +3,9 @@
 use super::*;
 use std::borrow::Cow;
 use std::io::{Read, Write};
+use std::path::Path;
 
 /// These are the same on every system that Wave compiles for.
-const NOT_A_DIRECTORY: i32 = 20;
 const IS_A_DIRECTORY: i32 = 21;
 const INVALID: i32 = 22;
 
@@ -792,33 +792,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
     }))
 }
 
-/// The file at `path`, or why there is none. A directory is there once something was written into it.
-fn kept_at<'a>(files: &'a HashMap<String, Vec<u8>>, path: &str) -> std::io::Result<&'a Vec<u8>> {
-    let under = |path: &str, dir: &str| path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
-    let bare = path.strip_suffix('/').unwrap_or(path);
-    under::path(path)?;
-    let missing = Err(std::io::ErrorKind::NotFound.into());
-    let why = match files.get(bare) {
-        _ if path.is_empty() => return missing,
-        Some(bytes) if bare == path => return Ok(bytes),
-        Some(_) => NOT_A_DIRECTORY,
-        None if files.keys().any(|f| under(f, bare)) => IS_A_DIRECTORY,
-        None if files.keys().any(|f| under(bare, f)) => NOT_A_DIRECTORY,
-        None => return missing,
-    };
-    Err(std::io::Error::from_raw_os_error(why))
-}
-
-/// The same for the file `name` below the folder `root`.
-fn kept_under<'a>(files: &'a HashMap<String, Vec<u8>>, root: &str, name: &str) -> std::io::Result<&'a Vec<u8>> {
-    let is_directory = |e: &std::io::Error| e.raw_os_error() == Some(IS_A_DIRECTORY);
-    match kept_at(files, root) {
-        Ok(_) => return Err(std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)),
-        Err(e) if is_directory(&e) => {}
-        Err(e) => return Err(e),
-    }
-    let whole = format!("{}/{name}", root.strip_suffix('/').unwrap_or(root));
-    kept_at(files, &whole).map_err(|e| if is_directory(&e) { std::io::ErrorKind::PermissionDenied.into() } else { e })
+/// The same as `under::open` in the files of a test.
+fn opened_below(disk: &Disk, root: &Path, name: &[u8]) -> std::io::Result<disk::Reader> {
+    disk.list(root.as_os_str().as_encoded_bytes())?;
+    let whole = [root.as_os_str().as_encoded_bytes(), b"/", name].concat();
+    disk.open(&whole).map_err(|e| if e.raw_os_error() == Some(IS_A_DIRECTORY) { std::io::ErrorKind::PermissionDenied.into() } else { e })
 }
 
 /// These use up a file, so nothing calls them back.
@@ -829,7 +807,7 @@ fn in_memory(bytes: Vec<u8>) -> Open {
 }
 
 /// Reads the first bytes of a file, so that a folder fails here. A short file does not stay open.
-fn reading(mut file: std::fs::File) -> std::io::Result<Open> {
+fn reading(mut file: impl Read + Send + 'static) -> std::io::Result<Open> {
     const FIRST: u64 = 1 << 16;
     let mut first = Vec::new();
     let n = (&mut file).take(FIRST).read_to_end(&mut first)?;
@@ -850,10 +828,12 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             let opened = match (&cx.files, below) {
                 _ if name == "create_temp" => Ok(Open::Writing(vec![])),
                 (_, Some(below)) if under::bytes(below).is_none_or(|b| !under::goes_down(&b)) => Err(std::io::ErrorKind::PermissionDenied.into()),
-                (Files::Real, Some(below)) => under::path(path).and_then(|root| under::open(&root, &under::bytes(below).unwrap())).and_then(reading),
-                (Files::Real, None) => under::path(path).and_then(under::open_whole).and_then(reading),
-                (Files::Memory(m), Some(below)) => kept_under(m, path, below).map(|bytes| in_memory(bytes.clone())),
-                (Files::Memory(m), None) => kept_at(m, path).map(|bytes| in_memory(bytes.clone())),
+                (files, below) => under::path(path).and_then(|path| match (files, below.map(|name| under::bytes(name).unwrap())) {
+                    (Files::Real, Some(name)) => under::open(&path, &name).and_then(reading),
+                    (Files::Real, None) => under::open_whole(path).and_then(reading),
+                    (Files::Memory(disk), Some(name)) => opened_below(disk, &path, &name).and_then(reading),
+                    (Files::Memory(disk), None) => disk.open(path.as_os_str().as_encoded_bytes()).and_then(reading),
+                }),
             };
             opened.map(|o| {
                 cx.open.push(o);
@@ -895,10 +875,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
                     }
                     done.map(|()| Value::Unit)
                 }
-                (Ok(_), Files::Memory(m)) => {
-                    m.insert(path, bytes);
-                    Ok(Value::Unit)
-                }
+                (Ok(path), Files::Memory(disk)) => disk.write(path.as_os_str().as_encoded_bytes(), bytes).map(|()| Value::Unit),
             }
         }
         "close" | "discard" => {
@@ -906,21 +883,23 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             cx.open[i] = Open::Closed;
             Ok(Value::Unit)
         }
+        "make_directory" => under::path(under::unslashed(cx.text(&args[0]))).and_then(|path| match &mut cx.files {
+            Files::Real => std::fs::create_dir(path),
+            Files::Memory(disk) => disk.make_directory(path.as_os_str().as_encoded_bytes()),
+        }).map(|()| Value::Unit),
         "size" => {
-            let path = cx.text(&args[0]);
-            let size = match &cx.files {
-                Files::Real => under::path(path).and_then(std::fs::metadata).and_then(|m| {
+            let size = under::path(cx.text(&args[0])).and_then(|path| match &cx.files {
+                Files::Real => std::fs::metadata(path).and_then(|m| {
                     let why = if m.is_dir() { IS_A_DIRECTORY } else { INVALID };
                     if m.is_file() { Ok(m.len() as i128) } else { Err(std::io::Error::from_raw_os_error(why)) }
                 }),
-                Files::Memory(m) => kept_at(m, path).map(|bytes| bytes.len() as i128),
-            };
+                Files::Memory(disk) => disk.size(path.as_os_str().as_encoded_bytes()).map(|n| n as i128),
+            });
             size.map(whole)
         }
         "list" => {
-            let path = cx.text(&args[0]);
-            let found: std::io::Result<Vec<(String, usize)>> = match &cx.files {
-                Files::Real => under::path(path).and_then(std::fs::read_dir).and_then(|all| {
+            let found: std::io::Result<Vec<(String, usize)>> = under::path(cx.text(&args[0])).and_then(|path| match &cx.files {
+                Files::Real => std::fs::read_dir(path).and_then(|all| {
                     let mut found = Vec::new();
                     for one in all {
                         let one = one?;
@@ -934,16 +913,8 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
                     }
                     Ok(found)
                 }),
-                Files::Memory(m) => match kept_at(m, path) {
-                    Ok(_) => Err(std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)),
-                    Err(e) if e.raw_os_error() == Some(IS_A_DIRECTORY) => {
-                        let start = format!("{}/", path.strip_suffix('/').unwrap_or(path));
-                        let inside = m.keys().filter_map(|k| k.strip_prefix(&start));
-                        Ok(inside.map(|k| k.split_once('/').map_or((k.to_string(), 0), |(name, _)| (name.to_string(), 1))).collect())
-                    }
-                    Err(e) => Err(e),
-                },
-            };
+                Files::Memory(disk) => disk.list(path.as_os_str().as_encoded_bytes()).map(|all| all.into_iter().map(|(name, folder)| (under::shown(name), usize::from(folder))).collect()),
+            });
             found.map(|mut found| {
                 found.sort();
                 found.dedup_by(|a, b| a.0 == b.0);

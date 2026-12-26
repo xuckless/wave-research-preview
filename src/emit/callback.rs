@@ -72,7 +72,7 @@ impl<'a> Emit<'a> {
         if ty.is("unit") {
             return String::new();
         }
-        let known = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).alone(0, "else", |cx| cx.example(e)).ok().expect("`check` computed it before");
+        let known = Interp::new(self.w, self.p, Files::in_memory()).alone(0, "else", |cx| cx.example(e)).ok().expect("`check` computed it before");
         self.data_of(&known, ty).expect("a number")
     }
 }

@@ -1,0 +1,99 @@
+// What `fs` says of paths of every kind: in a `test`, and in a real folder when `main` does the same.
+import fs
+import term
+
+// What is done, to which path, and what is said. Each begins with a folder `d`, a folder `full` with a file `x`, and a file `f`.
+const attempts: array[string, 34] = [
+    "make new done",
+    "make new/ done",
+    "make d/new// done",
+    "make d/../new done",
+    "make d exists",
+    "make f exists",
+    "make f/ exists",
+    "make d/. exists",
+    "make d/.. exists",
+    "make none/new not_found",
+    "make none/. not_found",
+    "make none/../new not_found",
+    "make f/new not_a_directory",
+    "make new\u{0} io_failed(0)",
+    "save new done",
+    "save f done",
+    "save ./d//new done",
+    "save d is_a_directory",
+    "save none/new not_found",
+    "save none/../new not_found",
+    "save f/new not_a_directory",
+    "open full/x done",
+    "open full/../f done",
+    "open none not_found",
+    "open none/ not_found",
+    "open f/ not_a_directory",
+    "open f/.. not_a_directory",
+    "open f/x not_a_directory",
+    "open d is_a_directory",
+    "list d done",
+    "list full/. done",
+    "list f not_a_directory",
+    "list none not_found",
+    "list d/x not_found",
+]
+
+fn save(path: str) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes("text"))
+    try await fs.persist(move tmp, path)
+}
+
+fn open(path: str) fails fs_err needs { suspend, io.fs.read } {
+    await fs.close(try await fs.open(path))
+}
+
+fn tried(does: str, path: str) fails fs_err needs { suspend, io.fs, alloc } {
+    if does == "make" { try await fs.make_directory(path) }
+    if does == "save" { try await save(path) }
+    if does == "open" { try await open(path) }
+    if does == "list" { _ = try await fs.list(path) }
+}
+
+fn answer(does: str, path: str) -> string needs { suspend, io.fs, alloc } {
+    await tried(does, path) catch e { return "{e}" }
+    "done"
+}
+
+fn begin(root: str) fails fs_err needs { suspend, io.fs, alloc } {
+    try await fs.make_directory(root)
+    try await fs.make_directory("{root}/d")
+    try await fs.make_directory("{root}/full")
+    try await save("{root}/full/x")
+    try await save("{root}/f")
+}
+
+// Every attempt that went another way, each in a folder of its own.
+fn surprises() -> string needs { suspend, io.fs, alloc } {
+    var out = ""
+    for i in 0..len(attempts) {
+        let a = collect(split(attempts[i], " "))
+        let root = "{i}"
+        await begin(root) catch e { return "no beginning: {e}" }
+        let said = await answer(a[0], "{root}/{a[1]}")
+        if said != a[2] { append(mut out, "{attempts[i]}: {said}\n") }
+    }
+    out
+}
+
+test "a test refuses what a system refuses" {
+    assert await surprises() == ""
+}
+
+test "a test has a few folders" {
+    assert await answer("save", "/tmp/x") == "done" and await answer("save", "/tmp/a/x") == "not_found"
+    assert await answer("make", "/tmp") == "exists" and await answer("make", "/") == "exists" and await answer("make", "") == "not_found"
+    assert await answer("save", "x") == "done" and await answer("open", "/home/x") == "done" and await answer("open", "../../tmp/x") == "done"
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs, io.term, alloc } {
+    term.print(if len(args) == 3 { await answer(args[1], args[2]) } else { await surprises() })
+}

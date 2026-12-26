@@ -9,6 +9,10 @@ fn save(path: str) fails fs_err needs { suspend, io.fs.write } {
     try await fs.persist(move tmp, path)
 }
 
+fn folders(paths: slice[string]) needs { suspend, io.fs.write } {
+    for path in paths { await fs.make_directory(path) catch e { assert false } }
+}
+
 fn named(entries: slice[fs.dir_entry]) -> string needs { alloc } {
     var out = ""
     for e in entries { append(mut out, "{e.name}:{e.kind} ") }
@@ -38,6 +42,7 @@ fn listed(path: str) -> string needs { suspend, io.fs.read, alloc } {
 }
 
 test "names are sorted by their bytes and come once" {
+    await folders(["a", "a/b", "ab"])
     for path in ["a/z", "a/b/1", "a/b/2", "a/é", "a/B", "a/b c", "ab/no", "a/z"] {
         await save(path) catch e { assert false }
     }
@@ -47,6 +52,7 @@ test "names are sorted by their bytes and come once" {
 }
 
 test "what is no directory fails" {
+    await folders(["a"])
     await save("a/file") catch e { assert false }
     assert await listed("a/none") == "not_found"
     assert await listed("a/file") == "not_a_directory"

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod disk;
 pub mod inputs;
 mod library;
 mod loopback;
@@ -27,6 +28,7 @@ mod par;
 pub mod tasks;
 mod under;
 
+use disk::Disk;
 use stack::Stack;
 use tasks::{End, Tasks};
 
@@ -169,7 +171,13 @@ type Deferred<'s> = (Option<Vec<usize>>, &'s St);
 
 pub enum Files {
     Real,
-    Memory(HashMap<String, Vec<u8>>),
+    Memory(Disk),
+}
+
+impl Files {
+    pub fn in_memory() -> Files {
+        Files::Memory(Disk::new())
+    }
 }
 
 enum Open {

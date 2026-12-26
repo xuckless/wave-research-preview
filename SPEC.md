@@ -452,7 +452,7 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 
 A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
 
-What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size` and `list`.
+What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size`, `list` and `make_directory`.
 
 ### Rules
 
@@ -896,7 +896,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
 - An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
 - `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
-- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network. They may use any effect.
+- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, files in memory, see Files in a `test`, and a loopback network. They may use any effect.
 
 ### Vacuity
 
@@ -1721,7 +1721,7 @@ const usage: str = r##"usage: raw FILE
 | `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
 | `buf` | `new`, `from_vec`, `push`, `pop`, `swap`, `pair`, `drain`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `ringbuf` | `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `drain`, `cap`, `len`, and `r[i]` for the one that has `i` before it. It never grows and no element moves; `deque` is the one that grows. What it holds need not lie side by side, so there is no slice of it |
-| `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
+| `fs` | `make_directory` makes one folder; `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
@@ -1809,6 +1809,13 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 - Only a regular file is opened. A folder, a pipe, a socket and a device are `denied`, and opening one never waits.
 - Every folder on the way must be readable, not only searchable.
 - A file outside that has a second name below `root`, by a hard link or a mount, cannot be told from any other.
+
+**Files in a `test`** are in memory, and refused where a system refuses them, with the same error.
+
+- There are three folders: `/`, `/tmp` and `/home`, where the test stands, so a path without a `/` in front begins there. Any other folder has to be made first: `fs.make_directory("a")`, and then `fs.make_directory("a/b")`. Writing `a/b/c` without them is `not_found`.
+- Who has a file open reads on in it, whatever its path leads to meanwhile, and finds what was put behind its end.
+- Not simulated: links, permissions and a full disk. No test sees one of these, so a program that depends on them has to be tried on real files.
+- Under `wave run --seed` the files are the real ones.
 
 **Names that are not text.** To the system a name is bytes, and to a program it is a `str`. `list` writes a byte that belongs to no UTF-8 character as a zero byte and two digits from `0` to `9` and `a` to `f`, such as `"caf\u{0}e9"`. Every function of `fs` that takes a path understands that.
 

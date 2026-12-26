@@ -1705,14 +1705,10 @@ static bool path_bytes(str path, string *out) {
   if (!same) string_drop(out);
   return same;
 }
-#ifdef WAVE_TESTS
-static bool path_is_one(str path) {
-  string bytes;
-  bool is = path_bytes(path, &bytes);
-  if (is) string_drop(&bytes);
-  return is;
+/// Takes the slashes at the end away, or systems disagree whether a link there is followed.
+static void path_unslashed(string *path) {
+  while (path->len > 1 && path->data[path->len - 1] == '/') path->data[--path->len] = 0;
 }
-#endif
 
 /// Whether each part of `name` names something directly inside the folder it is looked up in.
 static bool goes_down(str name) {
@@ -1725,92 +1721,160 @@ static bool goes_down(str name) {
   return true;
 }
 
+/// So much `open` reads ahead.
+enum { FIRST_BYTES = 1 << 16 };
 #ifdef WAVE_TESTS
-typedef struct wave_kept { string path, bytes; struct wave_kept *next; } wave_kept;
-static wave_kept *wave_files;
+/// A file or a folder of a test. `src/interp/disk.rs` has the same. A folder has others from `first` on. What was removed is in
+/// none, and stays for whoever has it open.
+typedef struct wave_node { string name, bytes; enum { A_FILE, A_FOLDER } kind; struct wave_node *in, *first, *next; } wave_node;
+typedef struct { wave_node **data; int64_t len, cap; } wave_nodes;
+WAVE_VEC(wave_nodes, wave_node *)
+/// All that there ever were: at first the root, `/tmp` and the folder that the program stands in.
+static wave_nodes wave_disk;
+enum { THE_ROOT, THE_TMP, THE_HOME };
 
-static bool is_under(str path, str dir) { return path.len > dir.len && path.data[dir.len] == '/' && str_starts_with(path, dir); }
-/// The file at `path`, or why there is none. A directory is there once something was written into it.
-static int kept_at(str path, wave_kept **out) {
-  if (!path_is_one(path)) return NO_CODE;
-  bool as_directory = path.len && path.data[path.len - 1] == '/';
-  if (as_directory) path.len--;
-  int code = ENOENT;
-  if (!path.len && !as_directory) return code;
-  for (wave_kept *f = wave_files; f; f = f->next) {
-    str at = str_of(f->path);
-    if (str_eq(at, path)) return *out = f, as_directory ? ENOTDIR : 0;
-    if (is_under(at, path)) code = EISDIR;
-    else if (code != EISDIR && is_under(path, at)) code = ENOTDIR;
+static int node_put(wave_node node, wave_node *in, str name) {
+  wave_node *n = wave_alloc(1, sizeof *n);
+  *n = node, n->name = string_copy(name), n->in = in ? in : n;
+  if (in) n->next = in->first, in->first = n;
+  wave_nodes_push(&wave_disk, n);
+  return 0;
+}
+/// Takes it out of its folder.
+static void node_take(wave_node *n) {
+  wave_node **at = &n->in->first;
+  while (*at != n) at = &(*at)->next;
+  *at = n->next, n->next = NULL, n->in = NULL;
+}
+/// What a path leads to, or an errno. A last part that is missing has its place: `name` in the folder `in`.
+static int node_at(str path, wave_node **out, wave_node **in, str *name) {
+  static const char *const first[] = {[THE_ROOT] = "", [THE_TMP] = "tmp", [THE_HOME] = "home"};
+  for (int i = (int)wave_disk.len; i <= THE_HOME; i++) node_put((wave_node){.kind = A_FOLDER}, i ? wave_disk.data[THE_ROOT] : NULL, (str){(const uint8_t *)first[i], (int64_t)strlen(first[i])});
+  *in = NULL;
+  if (!path.len) return ENOENT;
+  wave_node *at = wave_disk.data[*path.data == '/' ? THE_ROOT : THE_HOME];
+  for (bool more = true; more;) {
+    const uint8_t *end = memchr(path.data, '/', (size_t)path.len);
+    more = end;
+    str part = str_take(&path, more ? end - path.data : path.len, more);
+    *in = NULL;
+    if (!at) return ENOENT;
+    if (at->kind == A_FILE || !at->in) return ENOTDIR;
+    if (!part.len || (part.len == 1 && *part.data == '.')) continue;
+    if (part.len == 2 && part.data[0] == '.' && part.data[1] == '.') { at = at->in; continue; }
+    *in = at, *name = part;
+    for (at = at->first; at && !str_eq(str_of(at->name), part);) at = at->next;
   }
-  return code;
+  *out = at;
+  return at ? 0 : ENOENT;
+}
+static int node_find(str path, wave_node **out) { return node_at(path, out, &(wave_node *){0}, &(str){0}); }
+
+static void file_stop(wave_source *f) { f->more = false; }
+/// What was put behind the end meanwhile is found, as in a system.
+static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) {
+  (void)pace;
+  if (!f->more) return 0;
+  str bytes = str_of(wave_disk.data[f->fd]->bytes);
+  int64_t left = bytes.len - f->taken, wants = most - out->len, n = left < wants ? left : wants;
+  string_add(out, bytes.data + f->taken, n);
+  f->taken += n, f->more = n == wants;
+  return 0;
+}
+static int node_open(str path, wave_source *out) {
+  wave_node *n;
+  int code = node_find(path, &n);
+  if (code || n->kind == A_FOLDER) return code ? code : EISDIR;
+  *out = (wave_source){.next = string_empty, .more = true};
+  while (wave_disk.data[out->fd] != n) out->fd++;
+  return file_more(out, &out->next, FIRST_BYTES, MAY_WAIT);
 }
 static int file_open(str path, wave_source *out, wave_pace pace) {
   (void)pace;
-  wave_kept *f;
-  int code = kept_at(path, &f);
-  if (!code) *out = (wave_source){.next = string_copy(str_of(f->bytes))};
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = node_open(str_of(name), out);
+  string_drop(&name);
   return code;
 }
-static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) { return (void)f, (void)out, (void)most, (void)pace, 0; }
-static void file_stop(wave_source *f) { (void)f; }
 static int file_open_under(str root, str name, wave_source *out, wave_pace pace) {
-  if (!path_is_one(name) || !goes_down(name)) return EPERM;
-  wave_kept *f;
-  int code = kept_at(root, &f);
-  if (code != EISDIR) return code ? code : ENOTDIR;
-  if (root.data[root.len - 1] == '/') root.len--;
-  string whole = string_copy(root);
-  string_c(&whole, "/");
-  string_push(&whole, name);
-  code = file_open(str_of(whole), out, pace);
-  string_drop(&whole);
-  return code == EISDIR ? EPERM : code;
+  (void)pace;
+  string top, parts;
+  if (!path_bytes(name, &parts)) return EPERM;
+  int code = !goes_down(str_of(parts)) ? EPERM : !path_bytes(root, &top) ? NO_CODE : 0;
+  if (code) return string_drop(&parts), code;
+  wave_node *n;
+  code = node_find(str_of(top), &n);
+  if (!code && n->kind == A_FILE) code = ENOTDIR;
+  string_c(&top, "/");
+  string_push(&top, str_of(parts));
+  if (!code) code = node_open(str_of(top), out), code = code == EISDIR ? EPERM : code;
+  string_drop(&top);
+  string_drop(&parts);
+  return code;
 }
 static int file_size(str path, int64_t *out, wave_pace pace) {
   (void)pace;
-  wave_kept *f;
-  int code = kept_at(path, &f);
-  if (!code) *out = f->bytes.len;
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  wave_node *n;
+  int code = node_find(str_of(name), &n);
+  if (!code) code = n->kind == A_FOLDER ? EISDIR : (*out = n->bytes.len, 0);
+  string_drop(&name);
   return code;
 }
 static int file_write(str path, str bytes) {
-  if (!path_is_one(path)) return NO_CODE;
-  wave_kept *f = wave_alloc(1, sizeof *f);
-  *f = (wave_kept){string_copy(path), string_copy(bytes), wave_files};
-  wave_files = f;
-  return 0;
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  wave_node *old = NULL, *in;
+  str last;
+  int code = node_at(str_of(name), &old, &in, &last);
+  if (!code && old->kind == A_FOLDER) code = EISDIR;
+  else if (in) {
+    if (old) node_take(old);
+    code = node_put((wave_node){.kind = A_FILE, .bytes = string_copy(bytes)}, in, last);
+  }
+  string_drop(&name);
+  return code;
+}
+static int directory_make(str path) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  path_unslashed(&name);
+  wave_node *old, *in;
+  str last;
+  int code = node_at(str_of(name), &old, &in, &last);
+  code = !code ? EEXIST : in ? node_put((wave_node){.kind = A_FOLDER}, in, last) : code;
+  string_drop(&name);
+  return code;
 }
 static int dir_read(str path, wave_names *out, wave_pace pace) {
   (void)pace;
-  wave_kept *file;
-  int code = kept_at(path, &file);
-  if (code != EISDIR) return code ? code : ENOTDIR;
-  if (path.data[path.len - 1] == '/') path.len--;
-  for (wave_kept *f = wave_files; f; f = f->next) {
-    str at = str_of(f->path);
-    if (!is_under(at, path)) continue;
-    str name = {at.data + path.len + 1, at.len - path.len - 1};
-    const uint8_t *end = memchr(name.data, '/', (size_t)name.len);
-    if (end) name.len = end - name.data;
-    wave_names_push(out, (wave_name){string_copy(name), end ? DIRECTORY : REGULAR});
-  }
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  wave_node *n;
+  int code = node_find(str_of(name), &n);
+  if (!code && n->kind == A_FILE) code = ENOTDIR;
+  string_drop(&name);
+  if (code) return code;
+  for (n = n->first; n; n = n->next) wave_names_push(out, (wave_name){name_shown(str_of(n->name)), n->kind == A_FOLDER ? DIRECTORY : REGULAR});
   names_settle(out);
   return 0;
 }
 static void wave_forget_files(void) {
-  while (wave_files) {
-    wave_kept *f = wave_files;
-    wave_files = f->next;
-    string_drop(&f->path);
-    string_drop(&f->bytes);
-    wave_free(f, 1, sizeof *f);
+  for (int64_t i = 0; i < wave_disk.len; i++) {
+    wave_node *n = wave_disk.data[i];
+    string_drop(&n->name);
+    string_drop(&n->bytes);
+    wave_free(n, 1, sizeof *n);
   }
+  if (wave_disk.cap) wave_free(wave_disk.data, wave_disk.cap, sizeof *wave_disk.data);
+  wave_disk = (wave_nodes){0};
 }
 #else
 static void wave_forget_files(void) {}
 /// macOS refuses to read more at once than an `int` counts.
-enum { FIRST_BYTES = 1 << 16, ONE_READ = 1 << 30 };
+enum { ONE_READ = 1 << 30 };
 #ifdef __linux__
 #include <linux/openat2.h>
 #include <sys/syscall.h>
@@ -1978,6 +2042,14 @@ static int dir_read(str path, wave_names *out, wave_pace pace) {
   if (!code) return names_settle(out), 0;
   for (int64_t i = 0; i < out->len; i++) string_drop(&out->data[i].name);
   out->len = 0;
+  return code;
+}
+static int directory_make(str path) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  path_unslashed(&name);
+  int code = mkdir((const char *)name.data, 0777) ? errno : 0;
+  string_drop(&name);
   return code;
 }
 /// Written beside the target and renamed, so nobody ever sees half a file.

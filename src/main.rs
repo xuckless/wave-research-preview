@@ -1198,7 +1198,7 @@ fn compute_constants(world: &types::World, program: &hir::Program) -> Vec<Diag> 
     let mut out: Vec<Diag> = Vec::new();
     for (name, _, value) in &program.consts {
         // Each has all the steps for itself, as when it is compiled.
-        let Err(Some(trap)) = Interp::new(world, program, Files::Memory(HashMap::new())).known(name) else { continue };
+        let Err(Some(trap)) = Interp::new(world, program, Files::in_memory()).known(name) else { continue };
         // One that uses a wrong one is not wrong itself.
         if out.iter().any(|d| trap.calls.contains(&d.def)) {
             continue;
@@ -1211,7 +1211,7 @@ fn compute_constants(world: &types::World, program: &hir::Program) -> Vec<Diag> 
     // What C gets without a handler is as good as a constant.
     for f in &program.fns {
         let Some(e) = &f.fallback else { continue };
-        let Err(Some(trap)) = Interp::new(world, program, Files::Memory(HashMap::new())).alone(0, "else", |cx| cx.example(e)) else { continue };
+        let Err(Some(trap)) = Interp::new(world, program, Files::in_memory()).alone(0, "else", |cx| cx.example(e)) else { continue };
         out.push(Diag { def: f.name.clone(), ..Diag::new("E0615", e.at, format!("what C gets without `{}` cannot be computed: {}", f.name, trap.message)) });
     }
     out.sort_by_key(|d| d.at.start);
@@ -1226,7 +1226,7 @@ fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<
         format!("{file}line {}: {}", t.at.line, t.message)
     });
     let example = |f: &hir::Func, e: &hir::Example| {
-        let mut cx = Interp::new(world, program, Files::Memory(HashMap::new()));
+        let mut cx = Interp::new(world, program, Files::in_memory());
         let got = cx.alone(f.locals.len(), "example", |cx| cx.example(&e.value));
         match (got, e.traps) {
             (Ok(Value::Bool(true)), false) | (Err(Some(_)), true) => None,
@@ -1236,7 +1236,7 @@ fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<
         }
     };
     let test = |(name, at, locals, body): &(String, ast::Span, Vec<hir::Local>, hir::Block)| {
-        let t = played(world, program, Files::Memory(HashMap::new()), Order::Played(seed), |cx| cx.alone(locals.len(), "test", |cx| cx.test(body))).err()?;
+        let t = played(world, program, Files::in_memory(), Order::Played(seed), |cx| cx.alone(locals.len(), "test", |cx| cx.test(body))).err()?;
         say("E0613", *at, name, format!("this test failed: {}", trapped(t, *at)))
     };
     let examples: Vec<_> = program.fns.iter().flat_map(|f| f.examples.iter().map(move |e| (f, e))).collect();

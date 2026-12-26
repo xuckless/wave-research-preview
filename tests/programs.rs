@@ -1635,16 +1635,40 @@ fn a_test_ends_with_its_program() {
     assert!(start.elapsed().as_secs() < 10, "the test went on for {:?}", start.elapsed());
 }
 
+/// A copy of a program with a function that waits.
+fn with_a_task(program: &Path) -> PathBuf {
+    let source = std::fs::read_to_string(program).unwrap();
+    let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
+    let path = copy(program, "waits");
+    std::fs::write(&path, format!("{import}{source}\nfn waits_a_while() needs {{ suspend, io.clock }} {{ await clock.sleep(ms(1)) }}\n")).unwrap();
+    path
+}
+
+/// Each row of `tests/run/paths.wave` in a real folder. Its tests do the same in the files of a test. With a task the calls go
+/// to helper threads.
+#[test]
+fn a_real_folder_refuses_what_a_test_refuses() {
+    let program = wave("tests/run/paths");
+    let mut interpreted = Command::new(env!("CARGO_BIN_EXE_wave"));
+    interpreted.arg("run").arg(&program);
+    let built = [("alone", program.clone()), ("tasks", with_a_task(&program))].map(|(how, path)| Command::new(build(&path, how, &[]).unwrap()));
+    let root = std::env::temp_dir().join(format!("wave-paths-{}", std::process::id()));
+    let wrong = [interpreted].into_iter().chain(built).filter_map(|mut command| {
+        std::fs::create_dir(&root).unwrap();
+        let wrong = wrong_output(command.current_dir(&root), &("tests/run/paths", &[], "\n", 0));
+        std::fs::remove_dir_all(&root).unwrap();
+        wrong
+    }).collect();
+    report(wrong);
+}
+
 /// Where any function waits, each is handed the task it runs in, so the C of every program is another. A program that is
 /// right without such a function is right with one.
 #[test]
 fn programs_hold_with_a_task_in_them() {
     let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p) && !has_library(p)).collect();
     all_of(&all, |p| {
-        let source = std::fs::read_to_string(p).unwrap();
-        let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
-        let path = copy(p, "waits");
-        std::fs::write(&path, format!("{import}{source}\nfn waits_a_while() needs {{ suspend, io.clock }} {{ await clock.sleep(ms(1)) }}\n")).unwrap();
+        let path = with_a_task(p);
         let runs = RUNS.iter().chain(BUILT).filter(|run| wave(run.0) == *p);
         let wrong = match build(&path, "tested", &["--tests"]) {
             Ok(program) => Some(output(&mut sanitized(&program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
