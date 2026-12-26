@@ -352,6 +352,9 @@ static inline int64_t sure_add(int64_t a, int64_t b, bool *sure) { int64_t r; if
 static inline int64_t sure_sub(int64_t a, int64_t b, bool *sure) { int64_t r; if (__builtin_sub_overflow(a, b, &r)) *sure = false; return r; }
 static inline int64_t sure_mul(int64_t a, int64_t b, bool *sure) { int64_t r; if (__builtin_mul_overflow(a, b, &r)) *sure = false; return r; }
 static inline void sure_in(int64_t i, int64_t len, bool *sure) { if ((uint64_t)i >= (uint64_t)len) *sure = false; }
+/// Says at the end of a block whether every number was from -2^50 to 2^50 - 1, as `wave_adds` does.
+static inline int64_t sure_small(int64_t n, uint64_t *bits) { *bits |= (uint64_t)n + (1ull << 50); return n; }
+#define SURE_SMALL(bits) (!((bits) >> 51))
 /// Whether a counter may still go 2^62 either way.
 static inline bool sure_room(int64_t n) { return (uint64_t)n + (1ull << 62) < 1ull << 63; }
 

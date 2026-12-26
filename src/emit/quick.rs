@@ -8,8 +8,11 @@
 //! - **Indexes** are sums and products of the loop's number and of things the loop leaves alone, with the number in one
 //!   factor of a product at most. Such a value only rises or only falls, and so does each part of it. What neither
 //!   overflows nor leaves the list in the first and in the last iteration does so in none between them.
+//! - **`while i < end { …; i += step }`** is such a loop as well, over every `step`th number, if `step` is above zero when it
+//!   begins and the last number has room for one more step.
 //! - **Counters** are `i64` and only have small numbers added. Within 2^62 of zero before a block of 1,024 iterations,
-//!   they cannot overflow in it.
+//!   they cannot overflow in it. Where nobody knows whether a number is small, the flag says for the whole block whether
+//!   all were. A counter that has something else added may be wrong until then, like any sum below.
 //! - **Other sums** wrap, and one flag says for the whole block whether any did. Then the block runs again. That finds
 //!   what the first run found, because the variables are written back only after a good block, and a loop with such sums
 //!   writes to no list it also reads: `mut` overlaps nothing, so lists of two names are two lists. A wrapped value never
@@ -20,14 +23,38 @@ use super::*;
 
 /// How many iterations go between two looks at the flag.
 const BLOCK: i128 = 1024;
+/// What is small, where only the program can tell: four of these in each iteration still leave a counter room.
+const SMALL: i128 = 1 << 50;
 
 /// What becomes of a variable from outside of the loop.
 #[derive(Clone, Copy, PartialEq)]
 enum Fate {
-    /// At most so much is added in an iteration, one way or the other.
-    Counter(i128),
+    /// At most so much is added in an iteration, one way or the other, or the flag is raised if it is not `sure`.
+    Counter { by: i128, sure: bool },
     /// Something else is put into it.
     Set,
+}
+
+/// A loop, as far as it matters here.
+#[derive(Clone, Copy)]
+pub(super) struct Turn<'a, 'c> {
+    pub at: Span,
+    /// The local that is the element or the number.
+    pub bind: usize,
+    /// The list that it goes over, and where its elements are.
+    pub list: Option<(&'a Ex, &'c str)>,
+    /// The list whose length its numbers stay under, from 0 on.
+    pub under: Option<&'a Ex>,
+    pub numbers: Numbers<'a, 'c>,
+    pub body: &'a Block,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Numbers<'a, 'c> {
+    /// One after the other, in the new variable `i`.
+    All { i: &'c str, from: &'c str, end: &'c str },
+    /// While the local is below `end`, or `with` it, and the last statement of the body adds `step` to it.
+    While { end: &'a Ex, with: bool, step: &'a Ex },
 }
 
 struct Quick<'a> {
@@ -87,60 +114,99 @@ impl Quick<'_> {
 }
 
 impl<'a> Emit<'a> {
-    /// The quick version of a loop over the numbers `i`, from `from` to `end`, and the head of the loop that does the rest;
-    /// or `None` when there is none or it would gain nothing. In a loop over a list, `bind` is the element in `data` with
-    /// that number. Else it is the number itself.
-    pub(super) fn quick(&mut self, bind: usize, seq: &'a Ex, data: Option<&str>, body: &'a Block, (i, from, end): (&str, &str, &str)) -> Option<(String, String)> {
+    /// The quick version of a loop, and the name of what its numbers stay under. They go on where the loop with every check
+    /// has to. `None` when there is none or it would gain nothing.
+    pub(super) fn quick(&mut self, turn: Turn<'a, '_>) -> Option<(String, String)> {
+        let Turn { bind, list, .. } = turn;
+        let (step, stmts) = match (turn.numbers, turn.body.stmts.split_last()) {
+            (Numbers::While { .. }, Some((step, stmts))) => (Some(step), stmts),
+            (Numbers::While { .. }, None) | (Numbers::All { .. }, _) => (None, &turn.body.stmts[..]),
+        };
         if self.clause || self.state.dead || !self.is_simple(&self.local_type(bind)) || self.locals[bind].origin == (Origin::Ref { mutable: true }) {
             return None;
         }
-        let under = match &seq.kind {
-            ExKind::Range(from, to) if matches!(from.kind, ExKind::Int(0..)) => self.length_of(to),
-            _ => None,
-        };
         let mut q = Quick {
-            index: data.is_none().then_some(bind), under, names: HashMap::new(), lets: HashMap::new(), outside: self.fates(body)?, kept: vec![],
+            index: list.is_none().then_some(bind), under: turn.under, names: HashMap::new(), lets: HashMap::new(), outside: self.fates(turn.body, step)?, kept: vec![],
             ends: vec![], read: HashSet::new(), written: HashSet::new(), wrapped: HashSet::new(), wraps: false, flag: false,
         };
+        if q.outside.iter().any(|o| o.0 == bind) {
+            return None;
+        }
         let number = self.name("n");
-        q.names.insert(bind, data.map_or(number.clone(), |d| format!("{d}[{number}]")));
-        q.read.extend(data.and(root(seq)));
+        q.names.insert(bind, list.map_or(number.clone(), |(_, data)| format!("{data}[{number}]")));
+        q.read.extend(list.and_then(|l| root(l.0)));
         for (local, _) in &q.outside {
             let name = self.name(&self.locals[*local].name);
             q.names.insert(*local, name);
         }
-        let (done, code) = self.nested(|cx| cx.quick_block(body, &mut q));
+        q.wrapped.extend(q.outside.iter().filter(|o| matches!(o.1, Fate::Counter { sure: false, .. })).map(|o| o.0));
+        let (done, code) = self.nested(|cx| cx.quick_all(stmts, turn.body.value.as_deref(), &mut q));
         done?;
-        let counts = q.outside.iter().any(|o| matches!(o.1, Fate::Counter(_)));
+        let counts = q.outside.iter().any(|o| matches!(o.1, Fate::Counter { .. }));
         if q.ends.is_empty() && !q.flag && !counts || q.flag && !q.read.is_disjoint(&q.written) {
             return None;
         }
-        let last = self.name("end");
-        let mut out = format!("int64_t {i} = {from}, {last} = {end};\nif ({i} < {last}) {{\nbool sure = true;\n");
-        for at in [i.to_string(), format!("({last} - 1)")] {
-            out.extend(q.ends.iter().map(|e| format!("{};\n", e.replace(NUMBER, &at))));
+        // Each way to begin declares `sure`, the last number of all, and what comes after it.
+        let (mut out, i, last, stop_all, next, after) = match turn.numbers {
+            Numbers::All { i, from, end } => {
+                let last = self.name("end");
+                let out = format!("int64_t {i} = {from}, {last} = {end};\nif ({i} < {last}) {{\nbool sure = true;\n");
+                (out, i.to_string(), format!("({last} - 1)"), last.clone(), format!("{number}++"), "}\n".to_string())
+            }
+            Numbers::While { end, with, step } => {
+                let (end, by) = (self.quick_ends(end, &q)?, self.quick_ends(step, &q)?);
+                if end.contains(NUMBER) || by.contains(NUMBER) {
+                    return None;
+                }
+                let end = if with { format!("sure_add({end}, 1, &sure)") } else { end };
+                let (i, last, place) = (self.name("i"), self.name("last"), self.local(bind));
+                // What the loop would add after its last iteration has to fit as well.
+                let out = format!(
+                    "{{\nbool sure = true;\nconst int64_t end = {end}, by = {by};\nint64_t {i} = {place};\nif (sure && by > 0 && {i} < end) {{\n\
+                     const int64_t {last} = (int64_t)((uint64_t){i} + ((uint64_t)end - 1 - (uint64_t){i}) / (uint64_t)by * (uint64_t)by), stop_all = sure_add({last}, by, &sure);\n"
+                );
+                (out, i.clone(), last, "stop_all".into(), format!("{number} += by"), format!("{place} = {i};\n}}\n}}\n"))
+            }
+        };
+        for at in [&i, &last] {
+            out.extend(q.ends.iter().map(|e| format!("{};\n", e.replace(NUMBER, at))));
         }
         out.extend(q.kept.iter().map(|(value, name)| format!("__typeof__({value}) {name} = {value};\n")));
         // Without anything to look at in between, all of it is one block.
-        let stop = if q.flag || counts { format!("(uint64_t){last} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {last}") } else { last.clone() };
-        out += &format!("while (sure && {i} < {last}) {{\nconst int64_t stop = {stop};\nbool wrapped = false;\n");
+        let stop = match turn.numbers {
+            _ if !q.flag && !counts => stop_all.clone(),
+            Numbers::All { .. } => format!("(uint64_t){stop_all} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {stop_all}"),
+            Numbers::While { .. } => format!("((uint64_t){last} - (uint64_t){i}) / (uint64_t)by >= {BLOCK} ? {i} + {BLOCK} * by : {stop_all}"),
+        };
+        out += &format!("while (sure && {i} <= {last}) {{\nconst int64_t stop = {stop};\nbool wrapped = false;\nuint64_t bits = 0;\n");
         let mut back = String::new();
         for (local, fate) in &q.outside {
             let (ty, name, place) = (self.local_type(*local), &q.names[local], self.local(*local));
             out += &format!("{} {name} = {place};\n", self.c(&ty));
-            if let Fate::Counter(_) = fate {
+            if let Fate::Counter { .. } = fate {
                 out += &format!("if (!sure_room({name})) break;\n");
             }
             back += &format!("{place} = {name};\n");
         }
-        let ((), code) = self.nested(|cx| cx.looped(cx.marked(mark(seq.at)), &format!("for (int64_t {number} = {i}; {number} < stop; {number}++) "), code));
-        out += &format!("{code}if (wrapped) break;\n{back}{i} = stop;\n}}\n}}\n");
-        Some((out, format!("for (; {i} < {last}; {i}++) ")))
+        let ((), code) = self.nested(|cx| cx.looped(cx.marked(mark(turn.at)), &format!("for (int64_t {number} = {i}; {number} < stop; {next}) "), code));
+        Some((out + &format!("{code}if (wrapped || !SURE_SMALL(bits)) break;\n{back}{i} = stop;\n}}\n{after}"), stop_all))
     }
 
-    /// What the body does to the variables around it, or `None` when that is not simple.
-    fn fates(&mut self, body: &Block) -> Option<Vec<(usize, Fate)>> {
-        let all = body.statements();
+    /// The quick version of `while i < end { …; i += step }`, where nothing else in the loop changes any of the three.
+    pub(super) fn quick_while(&mut self, cond: &'a Ex, body: &'a Block) -> Option<String> {
+        let ExKind::Binary(op @ (BinOp::Lt | BinOp::Le), number, end) = &cond.kind else { return None };
+        let St { kind: StKind::Assign(Some(BinOp::Add), to, step), .. } = body.stmts.last()? else { return None };
+        let (ExKind::Local(bind), ExKind::Local(to)) = (&number.kind, &to.kind) else { return None };
+        if bind != to || body.value.is_some() || !self.local_type(*bind).is("i64") {
+            return None;
+        }
+        self.quick(Turn { at: cond.at, bind: *bind, list: None, under: None, numbers: Numbers::While { end, with: *op == BinOp::Le, step }, body }).map(|q| q.0)
+    }
+
+    /// What the body does to the variables around it, apart from its `step`, or `None` when that is not simple.
+    fn fates(&mut self, body: &Block, step: Option<&St>) -> Option<Vec<(usize, Fate)>> {
+        let mut all = body.statements();
+        all.retain(|s| !step.is_some_and(|step| std::ptr::eq(*s, step)));
         let inside: HashSet<usize> = all.iter().filter_map(|s| if let StKind::Let(i, _) = s.kind { Some(i) } else { None }).collect();
         let mut out: Vec<(usize, Fate)> = vec![];
         for s in all {
@@ -150,7 +216,8 @@ impl<'a> Emit<'a> {
             }
             let ty = self.local_type(*i);
             let fate = match op {
-                Some(BinOp::Add | BinOp::Sub) if ty.is("i64") => Fate::Counter(reach_of(value)?),
+                Some(BinOp::Add | BinOp::Sub) if ty.is("i64") => reach_of(value).map_or(Fate::Counter { by: SMALL, sure: false }, |by| Fate::Counter { by, sure: true }),
+                _ if is_float(&ty) => Fate::Set,
                 Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) => return None,
                 _ if int_range(&ty).is_some() || ty.is("bool") => Fate::Set,
                 _ => return None,
@@ -158,17 +225,21 @@ impl<'a> Emit<'a> {
             match out.iter_mut().find(|o| o.0 == *i) {
                 None => out.push((*i, fate)),
                 Some((_, all)) => *all = match (*all, fate) {
-                    (Fate::Counter(a), Fate::Counter(b)) => Fate::Counter(a + b),
+                    (Fate::Counter { by: a, sure: x }, Fate::Counter { by: b, sure: y }) => Fate::Counter { by: a + b, sure: x && y },
                     (Fate::Set, Fate::Set) => Fate::Set,
-                    (Fate::Counter(_), Fate::Set) | (Fate::Set, Fate::Counter(_)) => return None,
+                    (Fate::Counter { .. }, Fate::Set) | (Fate::Set, Fate::Counter { .. }) => return None,
                 },
             }
         }
-        out.iter().all(|o| if let Fate::Counter(by) = o.1 { by * BLOCK <= 1 << 62 } else { true }).then_some(out)
+        out.iter().all(|o| if let Fate::Counter { by, .. } = o.1 { by * BLOCK <= 1 << 62 } else { true }).then_some(out)
     }
 
     fn quick_block(&mut self, b: &'a Block, q: &mut Quick<'a>) -> Option<()> {
-        for s in &b.stmts {
+        self.quick_all(&b.stmts, b.value.as_deref(), q)
+    }
+
+    fn quick_all(&mut self, stmts: &'a [St], value: Option<&'a Ex>, q: &mut Quick<'a>) -> Option<()> {
+        for s in stmts {
             match &s.kind {
                 StKind::Let(i, e) => {
                     let ty = self.local_type(*i);
@@ -206,7 +277,13 @@ impl<'a> Emit<'a> {
                     let (v, mut wraps) = self.quick_value(value, q)?;
                     let v = match op {
                         None => v,
-                        Some(op) if counts => format!("{place} {} {v}", if *op == BinOp::Add { "+" } else { "-" }),
+                        Some(op) if counts => {
+                            let sign = if *op == BinOp::Add { "+" } else { "-" };
+                            if reach_of(value).is_some() { format!("{place} {sign} {v}") } else {
+                                (q.flag, wraps) = (true, false);
+                                format!("(int64_t)((uint64_t){place} {sign} (uint64_t)sure_small({v}, &bits))")
+                            }
+                        }
                         Some(op) => {
                             q.wraps = false;
                             let v = self.quick_sum(*op, &place, &v, value, &ty, q)?;
@@ -226,7 +303,7 @@ impl<'a> Emit<'a> {
                 StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::Yield(_) => return None,
             }
         }
-        b.value.as_ref().map_or(Some(()), |e| self.quick_choice(e, q))
+        value.map_or(Some(()), |e| self.quick_choice(e, q))
     }
 
     /// Something that is worth nothing.
@@ -381,7 +458,7 @@ impl<'a> Emit<'a> {
     }
 
     /// The list whose length `e` is.
-    fn length_of(&self, e: &'a Ex) -> Option<&'a Ex> {
+    pub(super) fn length_of(&self, e: &'a Ex) -> Option<&'a Ex> {
         match &e.kind {
             ExKind::Call { callee: Callee::Fn(module, name, _), args, .. } if name == "len" && library::row(module, name, None, false).is_some() => root(&args[0].1).map(|_| &args[0].1),
             _ => None,

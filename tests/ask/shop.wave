@@ -52,6 +52,14 @@ fn clear(v: mut slice[u32], from: i64, to: i64) needs {} {
     for i in from..to { v[i] = 0 }
 }
 
+fn walked(v: mut slice[u32], by: slice[u32]) needs {} {
+    var i = 0
+    while i < len(v) {
+        v[i] = by[i] + 1
+        i += 1
+    }
+}
+
 fn plus(v: mut slice[u32], by: slice[u32]) needs {} {
     for i in 0..len(v) { v[i] = by[i] + 1 }
 }
