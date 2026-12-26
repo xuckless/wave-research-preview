@@ -1,0 +1,67 @@
+// What is dropped gives memory back and needs none for that, however deep and wide it is.
+import isolate
+import term
+
+type nest = struct { list: vec[nest], names: map[string, nest], live: pool[nest], ring: ringbuf[nest], next: option[box[nest]] }
+
+fn empty_nest() -> nest needs { alloc } {
+    nest(list: [], names: map.new[string, nest](), live: pool.new[nest](), ring: ringbuf.new[nest](2), next: none)
+}
+
+fn nested(n: i64, last: move nest) -> nest needs { alloc } {
+    var inside = move last
+    for i in 0..n {
+        var next = empty_nest()
+        match i *% 7 % 5 {
+            0 => insert(mut next.names, "inside {i}", move inside),
+            1 => {
+                let gone = add(mut next.live, empty_nest())
+                _ = remove(mut next.live, gone)
+                _ = add(mut next.live, move inside)
+            },
+            2 => {
+                push_front(mut next.ring, empty_nest())
+                push_back(mut next.ring, move inside)
+            },
+            3 => { next.next = some(box (move inside)) },
+            _ => push(mut next.list, move inside),
+        }
+        inside = move next
+    }
+    move inside
+}
+
+fn wide(n: i64) -> nest needs { alloc } {
+    var last = empty_nest()
+    for i in 0..n {
+        var one = empty_nest()
+        push(mut one.list, empty_nest())
+        push(mut last.list, move one)
+    }
+    last
+}
+
+fn thrown(_n: move nest) needs {} { }
+
+fn work(deep: i64, broad: i64) -> i64 needs { alloc } {
+    thrown(nested(deep, wide(broad)))
+    deep + broad
+}
+
+fn is_enough(m: i64, deep: i64) -> bool needs { alloc, io.term, io.clock } {
+    (catch isolate.run(mb(m), sec(100), work, deep, 20000)) == ok(deep + 20000)
+}
+
+fn main() needs { alloc, io.term, io.clock } {
+    var little = 0
+    var enough = 512
+    while enough - little > 1 {
+        let m = (little + enough) / 2
+        if is_enough(m, 0) { enough = m } else { little = m }
+    }
+    // What holds the rest is far below 1 MB.
+    for deep in 0..36 {
+        if not is_enough(enough + 1, deep) { term.print("{deep} deep it needs more to be dropped than to be there") }
+    }
+    term.print("{work(100_000, 10)}")
+}

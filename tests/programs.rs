@@ -1052,6 +1052,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/search", &["-i", "MATHS", "tests/people.json", "/does/not/exist"], "tests/people.json:2:  {\"name\": \"Ann\", \"born\": 1815.0, \"tags\": [\"maths\", \"caf\\u00e9\"]},\n", 2),
     ("tests/json/suite", &["tests/json/JSONTestSuite/test_parsing"], READ, 0),
     ("tests/json/suite", &["tests/json/JSONTestSuite/test_transform"], TRANSFORMED, 0),
+    ("tests/run/drops", &[], "100010\n", 0),
     ("tests/run/memory", &[], "8191 8191 99999 1\n22602 526199 74034 22180 51015\n", 0),
 ];
 
