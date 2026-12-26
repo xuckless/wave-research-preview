@@ -866,15 +866,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             let Open::Writing(bytes) = std::mem::replace(&mut cx.open[i], Open::Closed) else { unreachable!("an open file") };
             match (under::path(&path), &mut cx.files) {
                 (Err(why), _) => Err(why),
-                // Written beside the target and renamed, so nobody ever sees half a file.
-                (Ok(path), Files::Real) => {
-                    let beside = path.with_added_extension("wave-tmp");
-                    let done = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, &path));
-                    if done.is_err() {
-                        let _ = std::fs::remove_file(&beside);
-                    }
-                    done.map(|()| Value::Unit)
-                }
+                (Ok(path), Files::Real) => under::write(&path, &bytes).map(|()| Value::Unit),
                 (Ok(path), Files::Memory(disk)) => disk.write(path.as_os_str().as_encoded_bytes(), bytes).map(|()| Value::Unit),
             }
         }

@@ -1826,6 +1826,12 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 - **In a `test`** no program starts. Its block says what one would do: `proc.pretend(c, sec(5), proc.finished(ending: exited(2), out: …, error: …))`. It goes for a command that is equal in every field. The last one said counts, and any other command is `not_found`. The outputs are there at once and the end comes after that time, which passes only while everybody waits. A seed cuts up what `read` gives. Only the block of a `test` calls it (`E0616`).
 - `wave run --seed` traps when a program is to be started, since nothing could make that do the same again.
 
+**Writing a file.** `create_temp` begins one that nobody sees, and `persist(move tmp, path)` puts it at its place.
+
+- Whoever opens `path` finds the file that was there before or all of the new one, never a half. When `persist` fails, the old one stays and nothing is left of the new one.
+- It is written beside its target, in a file of its own whose name begins with `.wave-`, and then renamed. A program that is killed in the middle leaves that file, and no other program uses it again. It is safe to remove once its program is gone.
+- This protects from a program that ends, not from a computer that loses its power: `persist` does not wait until the disk has everything.
+
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 
 - A `name` that is empty or absolute, or that has an empty part, a `.` or a `..`, or that is no name at all, see below, is `denied` before anything is looked at. So `a//b` and `a/` are.
