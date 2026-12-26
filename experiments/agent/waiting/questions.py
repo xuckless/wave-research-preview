@@ -198,15 +198,14 @@ def many_in_one_order(program):
         cs = [s.client(f"m{i}") for i in range(20)]
         for i, c in enumerate(cs):
             c.hears(f"welcome m{i}") if i == 0 else None
-        watch = s.client("watch"); other = s.client("other")
         def upto(c, what):
             out = []
             while (l := c.hear()) != what:
                 assert l is not None, "the server closed the connection"
                 out.append(l)
             return out
-        upto(watch, "* other joined")
-        upto(other, "welcome other")
+        watch = s.client("watch"); upto(watch, "welcome watch")
+        other = s.client("other"); upto(watch, "* other joined"); upto(other, "welcome other")
         for r in range(5):
             for c in cs:
                 c.say(f"line {r}")
@@ -276,10 +275,11 @@ class Shop:
             with self.lock:
                 self.tries[name].append(time.time())
                 wait, *pieces = self.how(name, len(self.tries[name]))
+            # Whoever says that it sends no more may still read.
             c.settimeout(wait or 0.001)
             try:
                 if wait and c.recv(1) == b"":
-                    return
+                    time.sleep(wait)
             except TimeoutError:
                 pass
             for p in pieces:
