@@ -405,6 +405,8 @@ static const struct { const char *name; void (*run)(void); } rows[] = {
   {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"gaps", gaps}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
 };
 int main(int count, char **args) {
+  // alloc.py ends it after 120 s. If that one has ended before, it ends by itself.
+  alarm(150);
   wave_paths = (const char *const[]){"t"};
   for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) if (count == 2 && !strcmp(args[1], rows[i].name)) return rows[i].run(), 0;
   return 2;
