@@ -1652,7 +1652,7 @@ impl<'a> Emit<'a> {
                 None => {
                     let s = self.signature(sig, &types, &given).1;
                     let io = self.io && *wait != Wait::No;
-                    (Target::Library(library::row(module, name, types.first(), io).expect("refused without one"), sig, library::turns(module, name, io)), s)
+                    (Target::Library(library::row(module, name, types.first(), io).expect("refused without one"), sig, library::turns(module, name, types.first(), io)), s)
                 }
             },
             Callee::Method(_, name, sig) if types.last().unwrap().is("dyn") => {
@@ -1908,7 +1908,7 @@ impl<'a> Emit<'a> {
     fn constant(&mut self, name: &str, span: Span) -> Got {
         if !self.consts.contains_key(name) {
             let ty = self.plain(&self.w.consts[name]);
-            let value = Interp::new(self.w, self.p, Files::Memory(HashMap::new())).known(name).ok().expect("a constant that was computed before");
+            let value = Interp::new(self.w, self.p, Files::in_memory()).known(name).ok().expect("a constant that was computed before");
             // Whoever uses it first, a function in it keeps its contracts.
             let (clause, bare) = (std::mem::take(&mut self.clause), std::mem::take(&mut self.bare));
             let data = self.data_of(&value, &ty);

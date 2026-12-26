@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod disk;
+mod files;
 pub mod inputs;
 mod library;
 mod loopback;
@@ -27,6 +29,7 @@ mod par;
 pub mod tasks;
 mod under;
 
+pub use files::Files;
 use stack::Stack;
 use tasks::{End, Tasks};
 
@@ -167,15 +170,10 @@ type Run<T> = Result<T, Leave>;
 /// A deferred statement. An `errdefer` comes with what it takes from outside, and runs only while that is all there.
 type Deferred<'s> = (Option<Vec<usize>>, &'s St);
 
-pub enum Files {
-    Real,
-    Memory(HashMap<String, Vec<u8>>),
-}
-
 enum Open {
-    /// What was not read yet. Its first bytes were read when it was opened.
-    Reading(Box<dyn std::io::Read + Send>),
+    Reading(files::Source),
     Writing(Vec<u8>),
+    Appending(files::Appended),
     Listener(std::net::TcpListener),
     Conn(std::net::TcpStream, net::Sends),
     /// A listener on simulated time: its port, and the connections that nobody accepted yet.
@@ -243,6 +241,8 @@ pub struct Interp<'a> {
     secrets: Option<rand::Numbers>,
     /// The variables of the environment that a `test` has made up.
     variables: HashMap<String, String>,
+    /// The date where simulated time began, in nanoseconds since 1970.
+    began: i128,
     /// The programs that it has.
     roles: Vec<proc::Role>,
     tasks: Tasks<'a>,
@@ -278,7 +278,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, needs_c: false, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), began: 0, roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, needs_c: false, turn: None }
     }
 
     /// One that the checker saw.
@@ -1697,7 +1697,7 @@ impl<'a> Interp<'a> {
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",
             Value::Handle(..) => name == "handle",
-            Value::File(_) => ["fs.file", "fs.temp_file", "net.reading", "net.writing", "net.listener", "proc.child"].contains(&name),
+            Value::File(_) => ["fs.file", "fs.temp_file", "fs.appended", "net.reading", "net.writing", "net.listener", "proc.child"].contains(&name),
             Value::Signal(_) => name == "signal",
             Value::Atomic(_) => name == "atomic",
             Value::Numbers(_) => name == "rand.repeatable",

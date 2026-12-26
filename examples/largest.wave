@@ -1,4 +1,5 @@
 // Prints the largest files under a directory, the largest first.
+import folders
 import fs
 import term
 
@@ -15,28 +16,24 @@ fn is_before(a: sized, b: sized) -> bool needs {}
 // read is counted in `missed` and does not stop the rest.
 fn sizes(root: str, missed: mut i64) -> vec[sized] needs { suspend, io.fs.read, io.term, alloc } {
     var found = vec.new[sized]()
-    var todo: vec[string] = [copy root]
-    while len(todo) > 0 {
-        let at = pop(mut todo)
-        let entries = await fs.list(at) catch e {
-            term.print_error("{at}: {e}")
+    var w = folders.new_walk(root)
+    while true {
+        let next = await folders.next(mut w) catch e {
+            term.print_error("{e.path}: {e.why}")
             missed += 1
             continue
         }
-        for entry in entries {
-            match entry.kind {
-                directory => push(mut todo, "{at}/{entry.name}"),
-                symlink | special => { },
-                regular => {
-                    let path = "{at}/{entry.name}"
-                    let size = await fs.size(path) catch e {
-                        term.print_error("{path}: {e}")
-                        missed += 1
-                        continue
-                    }
-                    push(mut found, sized(path: move path, size: size))
-                },
-            }
+        match next {
+            some(e) => {
+                if e.kind != regular { continue }
+                let size = await fs.size(e.path) catch why {
+                    term.print_error("{e.path}: {why}")
+                    missed += 1
+                    continue
+                }
+                push(mut found, sized(path: copy e.path, size: size))
+            },
+            none => { break },
         }
     }
     found

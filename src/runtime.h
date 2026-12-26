@@ -228,6 +228,10 @@ COLD static void trap_stale(wave_at at) { wave_trap(at, "this handle is stale: i
 #ifndef WAVE_ISOLATES
 #define wave_no_memory() wave_trap(0, "out of memory")
 #endif
+/// For what is asked of the system once, at the beginning.
+static inline void wave_must(const char *what, int error) {
+  if (UNLIKELY(error)) wave_trap(0, "the system refused %s: %s", what, strerror(error));
+}
 #include "alloc.h"
 
 static void *wave_check(void *p) {
@@ -761,7 +765,7 @@ __attribute__((noinline)) static void string_grow(string *s, int64_t more) {
   int64_t cap = s->cap ? s->cap : 16;
   while (cap <= s->len + more) cap *= 2;
   uint8_t *data = s->cap ? wave_resize(s->data, s->cap, cap, 1) : wave_alloc(cap, 1);
-  if (!s->cap) memcpy(data, s->data, (size_t)s->len);
+  if (!s->cap && s->len) memcpy(data, s->data, (size_t)s->len);
   s->data = data;
   s->cap = cap;
 }
@@ -1603,6 +1607,37 @@ static bool term_write(const uint8_t *data, int64_t len) {
   return !ferror(stdout);
 #endif
 }
+#ifndef WAVE_TESTS
+/// What was read ahead of standard input. `term.read` and `term.read_line` both take from here, so neither loses anything of
+/// the other. Whoever waits for more keeps the lock, so that no line is torn apart.
+static struct { pthread_mutex_t lock; int64_t at, len; uint8_t data[1 << 16]; } wave_input = {.lock = PTHREAD_MUTEX_INITIALIZER};
+/// Waits for more if nothing is left, and says how much there is by then. Nothing is the end, whatever ended it.
+static int64_t wave_input_more(void) {
+  while (wave_input.at == wave_input.len) {
+    ssize_t n = read(0, wave_input.data, sizeof wave_input.data);
+    // A signal may come in the middle, and that is not the end of the input.
+    if (n < 0 && errno == EINTR) continue;
+    wave_input.at = 0, wave_input.len = n > 0 ? n : 0;
+    break;
+  }
+  return wave_input.len - wave_input.at;
+}
+/// Puts the next line, with its end if it has one, into `part`, which is for `free`.
+static void wave_input_line(char **part, size_t *used) {
+  bool ended = false;
+  pthread_mutex_lock(&wave_input.lock);
+  for (int64_t n; !ended && (n = wave_input_more());) {
+    const uint8_t *from = wave_input.data + wave_input.at, *end = memchr(from, '\n', (size_t)n);
+    if (end) n = end - from + 1, ended = true;
+    char *more = realloc(*part, *used + (size_t)n);
+    if (!more) pthread_mutex_unlock(&wave_input.lock), wave_no_memory();
+    *part = more;
+    memcpy(*part + *used, from, (size_t)n);
+    *used += (size_t)n, wave_input.at += n;
+  }
+  pthread_mutex_unlock(&wave_input.lock);
+}
+#endif
 static bool term_read_line(string *out) {
   WAVE_HEARD;
 #ifdef WAVE_TESTS
@@ -1610,19 +1645,14 @@ static bool term_read_line(string *out) {
 #else
   wave_flush();
   char *part = 0;
-  size_t room = 0;
+  size_t used = 0;
   string line = string_empty;
 #ifdef WAVE_ISOLATES
   // `line` may not have room for it.
   if (wave_in) wave_in->foreign = &part;
 #endif
-  // A signal may end it in the middle of a line, and that is not the end of the input.
-  for (bool more = true; more;) {
-    ssize_t n = getline(&part, &room, stdin);
-    more = ferror(stdin) && errno == EINTR;
-    if (more) clearerr(stdin);
-    if (n > 0) string_add(&line, part, n);
-  }
+  wave_input_line(&part, &used);
+  if (used) string_add(&line, part, (int64_t)used);
   free(part);
 #ifdef WAVE_ISOLATES
   if (wave_in) wave_in->foreign = NULL;
@@ -1641,6 +1671,35 @@ static void wave_dbg(string shown, wave_at at) {
   fprintf(stderr, "%u:%u: %.*s\n", WAVE_LINE(at), WAVE_COL(at), (int)shown.len, (const char *)shown.data);
 }
 
+// ---- the date
+
+/// `clock.moment`. `nanos` counts forwards, also before 1970.
+typedef struct { int64_t seconds, nanos; } wave_date;
+/// Where simulated time is, for a program that has one: where a test has no tasks, it stands still.
+#ifdef WAVE_TESTS
+static uint64_t wave_stands;
+static const uint64_t *wave_simulated = &wave_stands;
+#else
+static const uint64_t *wave_simulated;
+#endif
+/// What it was then. A test may say so, and the date goes on from there.
+static struct { wave_date is; uint64_t at; } wave_pretended;
+static wave_date wave_wall(void) {
+  if (wave_simulated) {
+    uint64_t nanos = *wave_simulated - wave_pretended.at + (uint64_t)wave_pretended.is.nanos;
+    return (wave_date){wave_pretended.is.seconds + (int64_t)(nanos / 1000000000), (int64_t)(nanos % 1000000000)};
+  }
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (wave_date){t.tv_sec, t.tv_nsec};
+}
+#ifdef WAVE_TESTS
+static void wave_wall_pretend(wave_date m, wave_at at) {
+  if (m.nanos < 0 || m.nanos >= 1000000000 || m.seconds < -(INT64_C(1) << 62) || m.seconds > INT64_C(1) << 62) wave_trap(at, "no clock shows this: `nanos` is from 0 to 999999999, and `seconds` within 2^62 of 1970");
+  wave_pretended.is = m, wave_pretended.at = *wave_simulated;
+}
+#endif
+
 // ---- files
 
 // `open` reads the first bytes of a file. If that is all of it, nothing stays open. A `temp_file` is its bytes, which
@@ -1649,16 +1708,20 @@ static void wave_dbg(string shown, wave_at at) {
 enum { NO_CODE = -1, NO_TEXT = -2, WOULD_WAIT = -3 };
 typedef enum { MAY_WAIT, AT_ONCE } wave_pace;
 /// The variants of `fs_err` in `std.wave`, in order.
-enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_TEXT, IO_FAILED };
-static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == NO_TEXT ? NOT_TEXT : IO_FAILED; }
-#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v6._0 = (code) == NO_CODE ? 0 : (code)})
+enum { NOT_FOUND, DENIED, EXISTS, NOT_A_DIRECTORY, IS_A_DIRECTORY, NOT_EMPTY, NOT_TEXT, IO_FAILED };
+static uint8_t wave_fs_tag(int code) { return code == ENOENT ? NOT_FOUND : code == EACCES || code == EPERM ? DENIED : code == EEXIST ? EXISTS : code == ENOTDIR ? NOT_A_DIRECTORY : code == EISDIR ? IS_A_DIRECTORY : code == ENOTEMPTY ? NOT_EMPTY : code == NO_TEXT ? NOT_TEXT : IO_FAILED; }
+#define FS_ERR(E, code) ((E){.tag = wave_fs_tag(code), .as.v7._0 = (code) == NO_CODE ? 0 : (code)})
 
 /// A file that is read. `next` was read ahead, and `at` bytes of it were given out. The system has given `taken` bytes. `fd` is
-/// open as long as there may be `more`.
+/// open as long as there may be `more`, and in a program that calls `read_at` until the file is closed.
 typedef struct { string next; int64_t at, taken; int fd; bool more; } wave_source;
+
+/// Where `file_more` goes on: where the last read ended, or after `taken` bytes.
+typedef enum { WHERE_IT_WAS, AT_A_PLACE } wave_from;
 
 /// The variants of `fs.entry_kind` in `std.wave`, in order.
 enum { REGULAR, DIRECTORY, SYMLINK, SPECIAL };
+typedef struct { uint8_t kind; int64_t size; wave_date changed; } wave_facts;
 typedef struct { string name; uint8_t kind; } wave_name;
 typedef struct { wave_name *data; int64_t len, cap; } wave_names;
 WAVE_VEC(wave_names, wave_name)
@@ -1708,15 +1771,19 @@ static bool path_bytes(str path, string *out) {
   if (!same) string_drop(out);
   return same;
 }
-#ifdef WAVE_TESTS
-static bool path_is_one(str path) {
-  string bytes;
-  bool is = path_bytes(path, &bytes);
-  if (is) string_drop(&bytes);
-  return is;
+/// Takes the slashes at the end away, and says whether there were some. Systems disagree whether a link before them is followed.
+static bool path_unslashed(string *path) {
+  int64_t before = path->len;
+  while (path->len > 1 && path->data[path->len - 1] == '/') path->data[--path->len] = 0;
+  return path->len < before;
 }
-#endif
 
+/// What is behind the last `/`.
+static str path_last(str path) {
+  int64_t from = path.len;
+  while (from && path.data[from - 1] != '/') from--;
+  return (str){path.data + from, path.len - from};
+}
 /// Whether each part of `name` names something directly inside the folder it is looked up in.
 static bool goes_down(str name) {
   for (int64_t at = 0; at <= name.len;) {
@@ -1728,92 +1795,208 @@ static bool goes_down(str name) {
   return true;
 }
 
+/// So much `open` reads ahead.
+enum { FIRST_BYTES = 1 << 16 };
 #ifdef WAVE_TESTS
-typedef struct wave_kept { string path, bytes; struct wave_kept *next; } wave_kept;
-static wave_kept *wave_files;
+/// A file or a folder of a test. `src/interp/disk.rs` has the same. A folder has others from `first` on. What was removed is in
+/// none, and stays for whoever has it open.
+typedef struct wave_node { string name, bytes; uint8_t kind; wave_date changed; struct wave_node *in, *first, *next; } wave_node;
+typedef struct { wave_node **data; int64_t len, cap; } wave_nodes;
+WAVE_VEC(wave_nodes, wave_node *)
+/// All that there ever were: at first the root, `/tmp` and the folder that the program stands in.
+static wave_nodes wave_disk;
+enum { THE_ROOT, THE_TMP, THE_HOME };
 
-static bool is_under(str path, str dir) { return path.len > dir.len && path.data[dir.len] == '/' && str_starts_with(path, dir); }
-/// The file at `path`, or why there is none. A directory is there once something was written into it.
-static int kept_at(str path, wave_kept **out) {
-  if (!path_is_one(path)) return NO_CODE;
-  bool as_directory = path.len && path.data[path.len - 1] == '/';
-  if (as_directory) path.len--;
-  int code = ENOENT;
-  if (!path.len && !as_directory) return code;
-  for (wave_kept *f = wave_files; f; f = f->next) {
-    str at = str_of(f->path);
-    if (str_eq(at, path)) return *out = f, as_directory ? ENOTDIR : 0;
-    if (is_under(at, path)) code = EISDIR;
-    else if (code != EISDIR && is_under(path, at)) code = ENOTDIR;
+/// Puts it at a place where nothing is.
+static void node_hang(wave_node *n, wave_node *in, str name) {
+  string own = string_copy(name);
+  string_drop(&n->name);
+  n->name = own, n->in = in, n->next = in->first, in->first = n, in->changed = wave_wall();
+}
+/// Takes it out of its folder.
+static void node_take(wave_node *n) {
+  wave_node **at = &n->in->first;
+  while (*at != n) at = &(*at)->next;
+  *at = n->next, n->in->changed = wave_wall(), n->next = NULL, n->in = NULL;
+}
+static wave_node *node_new(uint8_t kind) {
+  wave_node *n = wave_alloc(1, sizeof *n);
+  *n = (wave_node){.kind = kind, .changed = wave_wall()};
+  wave_nodes_push(&wave_disk, n);
+  return n;
+}
+static void disk_begin(void) {
+  wave_node *root = node_new(DIRECTORY);
+  root->in = root;
+  for (int i = THE_TMP; i <= THE_HOME; i++) node_hang(node_new(DIRECTORY), root, i == THE_TMP ? (str){(const uint8_t *)"tmp", 3} : (str){(const uint8_t *)"home", 4});
+  for (int i = 0; i <= THE_HOME; i++) wave_disk.data[i]->changed = (wave_date){0};
+}
+/// What a path leads to, or an errno. A last part that names something has its place, also where nothing is: `name` in the
+/// folder `in`.
+static int node_at(str path, wave_node **out, wave_node **in, str *name) {
+  if (!wave_disk.len) disk_begin();
+  *in = NULL;
+  if (!path.len) return ENOENT;
+  wave_node *at = wave_disk.data[*path.data == '/' ? THE_ROOT : THE_HOME];
+  for (bool more = true; more;) {
+    const uint8_t *end = memchr(path.data, '/', (size_t)path.len);
+    more = end;
+    str part = str_take(&path, more ? end - path.data : path.len, more);
+    *in = NULL;
+    if (!at) return ENOENT;
+    if (at->kind != DIRECTORY) return ENOTDIR;
+    if (!at->in) return ENOENT;
+    if (!part.len || (part.len == 1 && *part.data == '.')) continue;
+    if (part.len == 2 && part.data[0] == '.' && part.data[1] == '.') { at = at->in; continue; }
+    *in = at, *name = part;
+    for (at = at->first; at && !str_eq(str_of(at->name), part);) at = at->next;
   }
-  return code;
+  *out = at;
+  return at ? 0 : ENOENT;
+}
+static int node_find(str path, wave_node **out) { return node_at(path, out, &(wave_node *){0}, &(str){0}); }
+
+static void file_stop(wave_source *f) { f->more = false; }
+static void file_end(wave_source *f) { f->more = false; }
+/// What was put behind the end meanwhile is found, as in a system.
+static int file_more(wave_source *f, string *out, int64_t most, wave_from from, wave_pace pace) {
+  (void)pace, (void)from;
+  if (!f->more) return 0;
+  str bytes = str_of(wave_disk.data[f->fd]->bytes);
+  int64_t left = bytes.len > f->taken ? bytes.len - f->taken : 0, wants = most - out->len, n = left < wants ? left : wants;
+  string_add(out, bytes.data + f->taken, n);
+  f->taken += n, f->more = n == wants;
+  return 0;
+}
+static int node_open(str path, wave_source *out) {
+  wave_node *n;
+  int code = node_find(path, &n);
+  if (code || n->kind == DIRECTORY) return code ? code : EISDIR;
+  *out = (wave_source){.next = string_empty, .more = true};
+  while (wave_disk.data[out->fd] != n) out->fd++;
+  return file_more(out, &out->next, FIRST_BYTES, WHERE_IT_WAS, MAY_WAIT);
 }
 static int file_open(str path, wave_source *out, wave_pace pace) {
   (void)pace;
-  wave_kept *f;
-  int code = kept_at(path, &f);
-  if (!code) *out = (wave_source){.next = string_copy(str_of(f->bytes))};
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = node_open(str_of(name), out);
+  string_drop(&name);
   return code;
 }
-static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) { return (void)f, (void)out, (void)most, (void)pace, 0; }
-static void file_stop(wave_source *f) { (void)f; }
 static int file_open_under(str root, str name, wave_source *out, wave_pace pace) {
-  if (!path_is_one(name) || !goes_down(name)) return EPERM;
-  wave_kept *f;
-  int code = kept_at(root, &f);
-  if (code != EISDIR) return code ? code : ENOTDIR;
-  if (root.data[root.len - 1] == '/') root.len--;
-  string whole = string_copy(root);
-  string_c(&whole, "/");
-  string_push(&whole, name);
-  code = file_open(str_of(whole), out, pace);
-  string_drop(&whole);
-  return code == EISDIR ? EPERM : code;
-}
-static int file_size(str path, int64_t *out, wave_pace pace) {
   (void)pace;
-  wave_kept *f;
-  int code = kept_at(path, &f);
-  if (!code) *out = f->bytes.len;
+  string top, parts;
+  if (!path_bytes(name, &parts)) return EPERM;
+  int code = !goes_down(str_of(parts)) ? EPERM : !path_bytes(root, &top) ? NO_CODE : 0;
+  if (code) return string_drop(&parts), code;
+  wave_node *n;
+  code = node_find(str_of(top), &n);
+  if (!code && n->kind != DIRECTORY) code = ENOTDIR;
+  string_c(&top, "/");
+  string_push(&top, str_of(parts));
+  if (!code) code = node_open(str_of(top), out), code = code == EISDIR ? EPERM : code;
+  string_drop(&top);
+  string_drop(&parts);
   return code;
 }
-static int file_write(str path, str bytes) {
-  if (!path_is_one(path)) return NO_CODE;
-  wave_kept *f = wave_alloc(1, sizeof *f);
-  *f = (wave_kept){string_copy(path), string_copy(bytes), wave_files};
-  wave_files = f;
+static int disk_look(const string *name, bool follow, wave_facts *out, wave_pace pace) {
+  (void)follow, (void)pace;
+  wave_node *n;
+  int code = node_find(str_of(*name), &n);
+  if (!code) *out = (wave_facts){n->kind, n->bytes.len, n->changed};
+  return code;
+}
+static int disk_put(const string *name, str bytes) {
+  wave_node *old = NULL, *in, *new;
+  str last;
+  int code = node_at(str_of(*name), &old, &in, &last);
+  if (!in) return code;
+  if (old && old->kind == DIRECTORY) return EISDIR;
+  if (old) node_take(old);
+  new = node_new(REGULAR);
+  new->bytes = string_copy(bytes);
+  return node_hang(new, in, last), 0;
+}
+static int disk_make(const string *name) {
+  wave_node *old, *in;
+  str last;
+  int code = node_at(str_of(*name), &old, &in, &last);
+  if (!code) return EEXIST;
+  return in ? node_hang(node_new(DIRECTORY), in, last), 0 : code;
+}
+static int disk_remove(const string *name) {
+  wave_node *n;
+  int code = node_find(str_of(*name), &n);
+  if (!code) code = n->kind == DIRECTORY ? EISDIR : (node_take(n), 0);
+  return code;
+}
+static int disk_remove_directory(const string *name) {
+  wave_node *n;
+  int code = node_find(str_of(*name), &n);
+  if (!code) code = n->kind != DIRECTORY ? ENOTDIR : n->first ? ENOTEMPTY : (node_take(n), 0);
+  return code;
+}
+/// Both names end in what names something.
+static int disk_rename(const string *from, const string *to) {
+  wave_node *n, *old = NULL, *in;
+  str last;
+  int code = node_find(str_of(*from), &n);
+  if (code) return code;
+  code = node_at(str_of(*to), &old, &in, &last);
+  if (!in) return code;
+  if (n == old) return 0;
+  for (wave_node *at = in; at; at = at == at->in ? NULL : at->in) if (at == n) return EINVAL;
+  if (old && old->kind != n->kind) return n->kind == DIRECTORY ? ENOTDIR : EISDIR;
+  if (old && old->first) return ENOTEMPTY;
+  if (old) node_take(old);
+  node_take(n);
+  return node_hang(n, in, last), 0;
+}
+static int disk_open_append(const string *name, int *fd) {
+  wave_node *n = NULL, *in;
+  str last;
+  int code = node_at(str_of(*name), &n, &in, &last);
+  if (code && !in) return code;
+  if (!code && n->kind == DIRECTORY) return EISDIR;
+  if (code) node_hang(n = node_new(REGULAR), in, last);
+  for (*fd = 0; wave_disk.data[*fd] != n;) ++*fd;
   return 0;
 }
+static int append_write(int fd, str bytes) {
+  wave_node *n = wave_disk.data[fd];
+  string_push(&n->bytes, bytes);
+  if (bytes.len) n->changed = wave_wall();
+  return 0;
+}
+static void append_close(int fd) { (void)fd; }
 static int dir_read(str path, wave_names *out, wave_pace pace) {
   (void)pace;
-  wave_kept *file;
-  int code = kept_at(path, &file);
-  if (code != EISDIR) return code ? code : ENOTDIR;
-  if (path.data[path.len - 1] == '/') path.len--;
-  for (wave_kept *f = wave_files; f; f = f->next) {
-    str at = str_of(f->path);
-    if (!is_under(at, path)) continue;
-    str name = {at.data + path.len + 1, at.len - path.len - 1};
-    const uint8_t *end = memchr(name.data, '/', (size_t)name.len);
-    if (end) name.len = end - name.data;
-    wave_names_push(out, (wave_name){string_copy(name), end ? DIRECTORY : REGULAR});
-  }
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  wave_node *n;
+  int code = node_find(str_of(name), &n);
+  if (!code && n->kind != DIRECTORY) code = ENOTDIR;
+  string_drop(&name);
+  if (code) return code;
+  for (n = n->first; n; n = n->next) wave_names_push(out, (wave_name){name_shown(str_of(n->name)), n->kind});
   names_settle(out);
   return 0;
 }
 static void wave_forget_files(void) {
-  while (wave_files) {
-    wave_kept *f = wave_files;
-    wave_files = f->next;
-    string_drop(&f->path);
-    string_drop(&f->bytes);
-    wave_free(f, 1, sizeof *f);
+  for (int64_t i = 0; i < wave_disk.len; i++) {
+    wave_node *n = wave_disk.data[i];
+    string_drop(&n->name);
+    string_drop(&n->bytes);
+    wave_free(n, 1, sizeof *n);
   }
+  if (wave_disk.cap) wave_free(wave_disk.data, wave_disk.cap, sizeof *wave_disk.data);
+  wave_disk = (wave_nodes){0};
 }
 #else
 static void wave_forget_files(void) {}
 /// macOS refuses to read more at once than an `int` counts.
-enum { FIRST_BYTES = 1 << 16, ONE_READ = 1 << 30 };
+enum { ONE_READ = 1 << 30 };
 #ifdef __linux__
 #include <linux/openat2.h>
 #include <sys/syscall.h>
@@ -1828,20 +2011,30 @@ static int open_at_once(int at, const uint8_t *name, int flags) {
   if (errno == ENOSYS || errno == EINVAL || errno == EPERM) atomic_store_explicit(&wave_can_ask, false, memory_order_relaxed);
   return errno = WOULD_WAIT, -1;
 }
-static ssize_t read_at_once(int fd, uint8_t *to, size_t most) {
-  // RWF_NOWAIT, which glibc only names under _GNU_SOURCE. The place is that of the file itself.
-  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, -1L, -1L, 8);
+static ssize_t read_at_once(int fd, uint8_t *to, size_t most, int64_t from) {
+  // RWF_NOWAIT, which glibc only names under _GNU_SOURCE. A place of -1 is that of the file itself.
+  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, (long)from, from < 0 ? -1L : 0L, 8);
 }
 /// O_PATH, which needs _GNU_SOURCE as well.
 enum { ONLY_THE_NAME = 010000000 };
 #else
 static int open_at_once(int at, const uint8_t *name, int flags) { return (void)at, (void)name, (void)flags, errno = WOULD_WAIT, -1; }
-static ssize_t read_at_once(int fd, uint8_t *to, size_t most) { return (void)fd, (void)to, (void)most, -1; }
+static ssize_t read_at_once(int fd, uint8_t *to, size_t most, int64_t from) { return (void)fd, (void)to, (void)most, (void)from, -1; }
 enum { ONLY_THE_NAME = 0 };
 #endif
+/// There is no more to read.
 static void file_stop(wave_source *f) {
+#ifndef WAVE_READS_AT
   if (f->more) close(f->fd);
+#endif
   f->more = false;
+}
+/// Nobody will use it again. Only what was opened may be given to it.
+static void file_end(wave_source *f) {
+#ifdef WAVE_READS_AT
+  close(f->fd);
+#endif
+  file_stop(f);
 }
 /// So much is copied AT_ONCE at most, since other tasks stand still meanwhile.
 enum { SHORT_COPY = 1 << 18 };
@@ -1855,15 +2048,17 @@ static void file_until_ready(int fd) {
 }
 /// Reads until `out` has `most` bytes or the file ends. There, and when it fails, nothing stays open. After WOULD_WAIT the
 /// same call goes on where this one stopped.
-static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) {
+static int file_more(wave_source *f, string *out, int64_t most, wave_from from, wave_pace pace) {
   int code = 0;
   // What the system says about its length saves copies. It may be wrong by now, and is zero for a pipe.
   struct stat own;
   bool regular = !fstat(f->fd, &own) && S_ISREG(own.st_mode);
+  // Systems disagree about places far behind the end.
+  if (from == AT_A_PLACE && regular && f->taken >= own.st_size) return 0;
   int64_t about = regular ? own.st_size - f->taken + 1 : 0;
   // Zero is for what is no regular file as well, and that may wait although the system says nothing of it.
   if (pace == AT_ONCE && (about < 1 || WAVE_LEAST(about, most - out->len) > SHORT_COPY)) return WOULD_WAIT;
-  if (!regular && f->more && pace == MAY_WAIT) file_until_ready(f->fd);
+  if (!regular && f->more && from == WHERE_IT_WAS && pace == MAY_WAIT) file_until_ready(f->fd);
   while (f->more && out->len < most) {
     int64_t room = out->cap ? out->cap - 1 - out->len : 0;
     if (!room) {
@@ -1877,7 +2072,8 @@ static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) 
     }
     if (room > most - out->len) room = most - out->len;
     size_t part = (size_t)(room < ONE_READ ? room : ONE_READ);
-    ssize_t n = pace == AT_ONCE ? read_at_once(f->fd, out->data + out->len, part) : read(f->fd, out->data + out->len, part);
+    uint8_t *to = out->data + out->len;
+    ssize_t n = pace == AT_ONCE ? read_at_once(f->fd, to, part, from == AT_A_PLACE ? f->taken : -1) : from == AT_A_PLACE ? pread(f->fd, to, part, f->taken) : read(f->fd, to, part);
     if (n > 0) out->len += n, f->taken += n;
     // It gave all that it says it has, and less than was asked for, so one read more would only say that it is at its end.
     if (n == 0 || (n > 0 && regular && f->taken == own.st_size && (size_t)n < part)) file_stop(f);
@@ -1892,8 +2088,8 @@ static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) 
 /// Takes over `fd`, unless `code` says why there is none.
 static int file_begin(int fd, int code, wave_source *out, wave_pace pace) {
   *out = (wave_source){.next = string_empty, .fd = fd, .more = fd >= 0};
-  if (!code) code = file_more(out, &out->next, FIRST_BYTES, pace);
-  if (code && code != WOULD_WAIT) file_stop(out), string_drop(&out->next);
+  if (!code) code = file_more(out, &out->next, FIRST_BYTES, WHERE_IT_WAS, pace);
+  if (code && code != WOULD_WAIT && fd >= 0) file_end(out), string_drop(&out->next);
   return code;
 }
 /// Below the open folder `at`. A signal may end the wait for a disk far away. Another program may hold a lease on a file, as
@@ -1942,17 +2138,38 @@ static int file_open_under(str root, str name, wave_source *out, wave_pace pace)
   string_drop(&parts);
   return file_begin(fd, code, out, pace);
 }
-static int file_size(str path, int64_t *out, wave_pace pace) {
-  string name;
-  if (!path_bytes(path, &name)) return NO_CODE;
+#ifdef __APPLE__
+#define WAVE_CHANGED(own) (own).st_mtimespec
+#else
+#define WAVE_CHANGED(own) (own).st_mtim
+#endif
+static int disk_look(const string *name, bool follow, wave_facts *out, wave_pace pace) {
   struct stat own;
-  int fd = pace == AT_ONCE ? file_at(AT_FDCWD, name.data, ONLY_THE_NAME | O_CLOEXEC, pace) : -1;
-  int code = (pace == AT_ONCE ? fd < 0 || fstat(fd, &own) : stat((const char *)name.data, &own)) ? errno : S_ISDIR(own.st_mode) ? EISDIR : S_ISREG(own.st_mode) ? 0 : EINVAL;
+  int fd = pace == AT_ONCE ? file_at(AT_FDCWD, name->data, ONLY_THE_NAME | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW), pace) : -1;
+  int code = (pace == AT_ONCE ? fd < 0 || fstat(fd, &own) : (follow ? stat : lstat)((const char *)name->data, &own)) ? errno : 0;
   if (fd >= 0) close(fd);
-  string_drop(&name);
-  if (!code) *out = own.st_size;
-  return code;
+  if (code) return code;
+  uint8_t kind = S_ISREG(own.st_mode) ? REGULAR : S_ISDIR(own.st_mode) ? DIRECTORY : S_ISLNK(own.st_mode) ? SYMLINK : SPECIAL;
+  *out = (wave_facts){kind, kind == REGULAR ? own.st_size : 0, {WAVE_CHANGED(own).tv_sec, WAVE_CHANGED(own).tv_nsec}};
+  return 0;
 }
+static int disk_make(const string *name) { return mkdir((const char *)name->data, 0777) ? errno : 0; }
+static int disk_remove(const string *name) { return unlink((const char *)name->data) ? errno : 0; }
+static int disk_remove_directory(const string *name) { return rmdir((const char *)name->data) ? errno : 0; }
+static int disk_rename(const string *from, const string *to) { return rename((const char *)from->data, (const char *)to->data) ? errno : 0; }
+static int disk_open_append(const string *name, int *fd) {
+  *fd = file_at(AT_FDCWD, name->data, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, MAY_WAIT);
+  return *fd < 0 ? errno : 0;
+}
+static int append_write(int fd, str bytes) {
+  while (bytes.len) {
+    ssize_t n = write(fd, bytes.data, (size_t)(bytes.len < ONE_READ ? bytes.len : ONE_READ));
+    if (n >= 0) bytes.data += n, bytes.len -= n;
+    else if (errno != EINTR) return errno;
+  }
+  return 0;
+}
+static void append_close(int fd) { close(fd); }
 static int dir_read(str path, wave_names *out, wave_pace pace) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
@@ -1983,26 +2200,154 @@ static int dir_read(str path, wave_names *out, wave_pace pace) {
   out->len = 0;
   return code;
 }
-/// Written beside the target and renamed, so nobody ever sees half a file.
-static int file_write(str path, str bytes) {
-  string name;
-  if (!path_bytes(path, &name)) return NO_CODE;
-  string beside = string_copy(str_of(name));
-  string_c(&beside, ".wave-tmp");
-  int fd = file_at(AT_FDCWD, beside.data, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, MAY_WAIT), code = fd < 0 ? errno : 0;
-  while (!code && bytes.len) {
-    ssize_t n = write(fd, bytes.data, (size_t)bytes.len);
-    if (n >= 0) bytes.data += n, bytes.len -= n;
-    else if (errno != EINTR) code = errno;
+static _Atomic uint32_t wave_beside;
+/// Opens a new file in the folder of `name`, under a name that nobody else has.
+static int file_beside(str name, string *out) {
+  for (;;) {
+    char own[64];
+    snprintf(own, sizeof own, ".wave-%lld-%u", (long long)getpid(), atomic_fetch_add(&wave_beside, 1));
+    *out = string_copy((str){name.data, name.len - path_last(name).len});
+    string_c(out, own);
+    int fd = file_at(AT_FDCWD, out->data, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, MAY_WAIT);
+    // Another program may have had this number, and left it there when it was killed.
+    if (fd >= 0 || errno != EEXIST) return fd;
+    string_drop(out);
   }
+}
+/// Written beside the target and renamed, so nobody ever sees half a file.
+static int disk_put(const string *name, str bytes) {
+  string beside;
+  int fd = file_beside(str_of(*name), &beside), code = fd < 0 ? errno : append_write(fd, bytes);
   if (fd >= 0) close(fd);
-  if (!code && rename((const char *)beside.data, (const char *)name.data)) code = errno;
-  if (code && fd >= 0) unlink((const char *)beside.data);
-  string_drop(&name);
+  if (!code) code = disk_rename(&beside, name);
+  if (code && fd >= 0) disk_remove(&beside);
   string_drop(&beside);
   return code;
 }
 #endif
+
+// What systems see differently is settled here, before and after one is asked. `src/interp/files.rs` does the same.
+
+static bool path_names(const string *path) { return goes_down(path_last(str_of(*path))); }
+static int file_facts(str path, bool follow, wave_facts *out, wave_pace pace) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = disk_look(&name, follow, out, pace);
+  string_drop(&name);
+  return code;
+}
+static int file_size(str path, int64_t *out, wave_pace pace) {
+  wave_facts own;
+  int code = file_facts(path, true, &own, pace);
+  if (!code) *out = own.size, code = own.kind == REGULAR ? 0 : own.kind == DIRECTORY ? EISDIR : EINVAL;
+  return code;
+}
+/// Zero if a folder is there, and no link to one.
+static int path_is_folder(const string *name) {
+  wave_facts own;
+  int code = disk_look(name, false, &own, MAY_WAIT);
+  return code ? code : own.kind == DIRECTORY ? 0 : ENOTDIR;
+}
+/// Why nothing but a folder can be at a path that names nothing, or had a slash at its end.
+static int path_no_file(const string *name) {
+  int code = path_is_folder(name);
+  return code ? code : EISDIR;
+}
+static int file_write(str path, str bytes) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = path_names(&name) ? disk_put(&name, bytes) : path_no_file(&name);
+  string_drop(&name);
+  return code;
+}
+static int append_open(str path, int *fd) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = path_names(&name) ? disk_open_append(&name, fd) : path_no_file(&name);
+  string_drop(&name);
+  return code;
+}
+static int directory_make(str path) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  path_unslashed(&name);
+  int code = disk_make(&name);
+  string_drop(&name);
+  return code;
+}
+static int file_remove(str path) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = path_unslashed(&name) ? path_is_folder(&name) : 0;
+  if (!code) code = disk_remove(&name);
+  // macOS says of a folder that it is not permitted.
+  if (code == EPERM && !path_is_folder(&name)) code = EISDIR;
+  string_drop(&name);
+  return code;
+}
+static int directory_remove(str path) {
+  string name;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  bool slashed = path_unslashed(&name);
+  int code = name.len && !path_names(&name) ? EINVAL : slashed ? path_is_folder(&name) : 0;
+  if (!code) code = disk_remove_directory(&name);
+  string_drop(&name);
+  // A system may say either of the two.
+  return code == EEXIST ? ENOTEMPTY : code;
+}
+static int file_rename(str path, str new_path) {
+  string from, to;
+  if (!path_bytes(path, &from)) return NO_CODE;
+  if (!path_bytes(new_path, &to)) return string_drop(&from), NO_CODE;
+  bool from_slashed = path_unslashed(&from), to_slashed = path_unslashed(&to);
+  int code = (from.len && !path_names(&from)) || (to.len && !path_names(&to)) ? EINVAL : from_slashed || to_slashed ? path_is_folder(&from) : 0;
+  if (code == ENOTDIR && !from_slashed) code = path_no_file(&to);
+  if (!code) {
+    code = disk_rename(&from, &to);
+    // Linux says the same of a file that is to replace the folder it is in.
+    if (code == EEXIST || code == ENOTEMPTY) code = path_is_folder(&from) ? EISDIR : ENOTEMPTY;
+  }
+  string_drop(&from);
+  string_drop(&to);
+  return code;
+}
+#ifndef WAVE_TESTS
+/// Takes the lock of what was read ahead, and says how much there is, up to `most`. Negative, and without the lock, where it
+/// would have to wait.
+static int64_t wave_input_some(int64_t most, wave_pace pace) {
+  if (pace == AT_ONCE) {
+    // Whoever has the lock may wait with it.
+    if (pthread_mutex_trylock(&wave_input.lock)) return -1;
+    if (wave_input.at == wave_input.len) return pthread_mutex_unlock(&wave_input.lock), -1;
+  } else pthread_mutex_lock(&wave_input.lock);
+  int64_t n = wave_input_more();
+  return n < most ? n : most;
+}
+#endif
+/// What standard input has, up to `most` bytes. Waits until there is something, and nothing says that it has ended.
+static int term_read(int64_t most, string *out, wave_pace pace) {
+  WAVE_HEARD;
+  *out = string_empty;
+#ifdef WAVE_TESTS
+  (void)most, (void)pace;
+#else
+  if (pace == MAY_WAIT) wave_flush();
+  int64_t n = wave_input_some(most, pace);
+  if (n < 0) return WOULD_WAIT;
+  pthread_mutex_unlock(&wave_input.lock);
+  if (!n) return 0;
+  // There may be no memory, and a trap gives no lock back. So nothing is taken yet, and somebody else may be first.
+  string room = string_empty;
+  string_room(&room, n);
+  n = wave_input_some(n, pace);
+  if (n < 0) return string_drop(&room), WOULD_WAIT;
+  string_add(&room, wave_input.data + wave_input.at, n);
+  wave_input.at += n;
+  pthread_mutex_unlock(&wave_input.lock);
+  if (n) *out = room; else string_drop(&room);
+#endif
+  return 0;
+}
 /// Whether what was read ahead is less than `most` bytes, and more may come.
 static bool file_waits(const wave_source *f, int64_t most) { return f->more && f->next.len - f->at < most; }
 /// The next `most` bytes, or fewer where the file ends.
@@ -2011,11 +2356,19 @@ static int file_next(wave_source *f, int64_t most, string *out, wave_pace pace) 
   if (!f->at && n == left) *out = f->next, f->next = string_empty;
   else *out = string_copy((str){f->next.data + f->at, n}), f->at += n;
   if (f->at == f->next.len) string_drop(&f->next), f->next = string_empty, f->at = 0;
-  int code = file_waits(f, most - out->len) ? file_more(f, out, most, pace) : 0;
+  int code = file_waits(f, most - out->len) ? file_more(f, out, most, WHERE_IT_WAS, pace) : 0;
   if (code && code != WOULD_WAIT) string_drop(out);
   return code;
 }
-static void file_close(wave_source *f) { file_stop(f), string_drop(&f->next); }
+/// Leaves alone where the next read goes on, so several tasks may do this with one file.
+static int file_read_at(const wave_source *f, int64_t place, int64_t most, string *out, wave_pace pace) {
+  wave_source at = {.fd = f->fd, .taken = place, .more = true};
+  *out = string_empty;
+  int code = file_more(&at, out, most, AT_A_PLACE, pace);
+  if (code) string_drop(out);
+  return code;
+}
+static void file_close(wave_source *f) { file_end(f), string_drop(&f->next); }
 
 // ---- starting
 

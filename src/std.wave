@@ -4,7 +4,8 @@
 // What is open is private to its module: only what stands between its braces here can be named.
 type fs.file = linear struct { }
 type fs.temp_file = linear struct { }
-type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_text, io_failed(i64) } derives eq, show
+type fs.appended = linear struct { }
+type fs_err = enum { not_found, denied, exists, not_a_directory, is_a_directory, not_empty, not_text, io_failed(i64) } derives eq, show
 type net.conn = linear struct { pub incoming: net.reading, pub outgoing: net.writing }
 type net.reading = linear struct { }
 type net.writing = linear struct { }
@@ -23,8 +24,12 @@ type proc.piece = enum { out(vec[u8]), error(vec[u8]) } derives eq, show
 type proc.finished = struct { pub ending: proc.ending, pub out: vec[u8], pub error: vec[u8] } derives eq, show
 type proc_err = enum { not_found, denied, no_directory, bad_text, exhausted, too_much, io_failed(i64) } derives eq, show
 type proc.child = linear struct { }
+// Since 1970 began in UTC. `nanos` is from 0 to 999999999 and counts forwards, also where `seconds` is negative.
+type clock.moment = copy struct { pub seconds: i64, pub nanos: i64 } derives eq, order, show
 type fs.entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
 type fs.dir_entry = struct { pub name: string, pub kind: fs.entry_kind } derives eq, show
+// `size` is in bytes, and 0 for whatever is no regular file.
+type fs.facts = copy struct { pub kind: fs.entry_kind, pub size: i64, pub changed: clock.moment } derives eq, show
 type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.receiver[t] }
 // Wide enough that no two of them share a line of any cache.
 type atomic.padded[t: any] = struct { pub value: t }
@@ -218,6 +223,9 @@ interface term {
     // The bytes as they are, with no line end. False once nobody reads them any more, which may show only at a later call.
     fn write(data: slice[u8]) -> bool needs { io.term }
     fn read_line() -> option[string] needs { io.term, alloc }
+    // Waits until standard input has something, and gives that, up to `most` bytes. Nothing once it has ended. Nothing is lost
+    // between this and `read_line`. While nobody types, no `within` ends it.
+    fn read(most: i64) -> vec[u8] needs { suspend, io.term, alloc }
 }
 interface channel {
     // Room for `cap` items, at least one.
@@ -266,6 +274,14 @@ interface signal {
     fn notify(s: signal) needs {}
     fn wait(s: signal) needs { suspend }
 }
+interface parallel {
+    // Puts the lists behind each other. What the elements own stays where it is, and the lists give their room back at the
+    // end, so for a moment there are two of each element. Below 2 MB one thread does it, since waking others takes longer.
+    fn joined[t: any](each: move vec[vec[t]]) -> vec[t] needs { par, alloc }
+    // How many threads may sort elements of that type at once and gain by it: the cores that the program may use, and one for
+    // numbers, which are sorted without comparing them. In a test, and where the program is not compiled, it is one.
+    fn sorters[t: order]() -> i64 needs { par }
+}
 interface isolate {
     // Runs `work` on a heap of its own of at most so many bytes, for at most so long, and copies out what it gives. A trap, too
     // much memory or too much time ends `work` alone. It is written as the name of a function and what that takes:
@@ -277,6 +293,11 @@ interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
     // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.
     fn now() -> i64 needs { io.clock }
+    // The date: how long after the beginning of 1970 in UTC. It is what the computer believes, so it may jump, also back.
+    // `now` is for how long something takes, and this for when it was.
+    fn wall() -> clock.moment needs { io.clock }
+    // Only the block of a `test` calls it. A test begins at 0, and the date goes on with its simulated time.
+    fn pretend(m: clock.moment) needs { io.clock }
 }
 // Each does the same to all sixteen lanes, on every chip. Where lanes are compared, 255 says yes and 0 no.
 interface simd {
@@ -350,11 +371,30 @@ interface fs {
     fn read(f: mut fs.file, most: i64) -> vec[u8] fails fs_err needs { suspend, alloc }
     // All that was not read yet, if it is text.
     fn read_all(f: mut fs.file) -> string fails fs_err needs { suspend, alloc }
-    fn close(f: move fs.file) needs { suspend }
+    // The `most` bytes from the place `from` on, or fewer where the file ends, as it is by now. `read` goes on where it was,
+    // so several tasks may do this with one file.
+    fn read_at(f: fs.file, from: i64, most: i64) -> vec[u8] fails fs_err needs { suspend, alloc }
+    // Any file that is open. What was written is there, but nobody waits for the disk.
+    fn close[t: any + fs.opened](f: move t) needs { suspend }
     fn create_temp(path: str) -> fs.temp_file fails fs_err needs { suspend, io.fs.write }
-    fn write(f: mut fs.temp_file, data: slice[u8]) fails fs_err needs { suspend }
+    // Opens a file to write behind its end, or makes one that is empty.
+    fn open_append(path: str) -> fs.appended fails fs_err needs { suspend, io.fs.write }
+    // Takes a `fs.temp_file` or a `fs.appended`. There it goes to the end as it is by then, whoever else writes there. When
+    // it fails, a part may have been written.
+    fn write[t: any + fs.writes](f: mut t, data: slice[u8]) fails fs_err needs { suspend }
     fn persist(f: move fs.temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
     fn discard(f: move fs.temp_file) needs { suspend }
+    // One folder. The one that it is in must be there, and nothing yet at `path`.
+    fn make_directory(path: str) fails fs_err needs { suspend, io.fs.write }
+    // A file, or a symbolic link itself. A directory fails, whatever is in it.
+    fn remove(path: str) fails fs_err needs { suspend, io.fs.write }
+    // Fails with `not_empty` if anything is in it.
+    fn remove_directory(path: str) fails fs_err needs { suspend, io.fs.write }
+    // In one step. A file replaces a file, and a directory an empty one.
+    fn rename(from: str, to: str) fails fs_err needs { suspend, io.fs.write }
+    // What is at `path`. A symbolic link is told as one, and `facts_behind` tells what it leads to.
+    fn facts(path: str) -> fs.facts fails fs_err needs { suspend, io.fs.read }
+    fn facts_behind(path: str) -> fs.facts fails fs_err needs { suspend, io.fs.read }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
     // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }

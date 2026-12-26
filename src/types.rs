@@ -170,12 +170,14 @@ pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
 const OPENED_BY: &[(&str, &[&str], &str)] = &[
+    ("fs.opened", &["fs.file", "fs.appended"], "only a `fs.file` and a `fs.appended` have it, and a `fs.temp_file` ends with `persist` or `discard`"),
+    ("fs.writes", &["fs.temp_file", "fs.appended"], "only a `fs.temp_file` and a `fs.appended` have it"),
     ("net.socket", &["net.conn", "net.listener"], "only a whole `net.conn` or a `net.listener` has it"),
     ("net.reads", &["net.conn", "net.reading"], "only a `net.conn` and its `incoming` have it"),
     ("net.writes", &["net.conn", "net.writing"], "only a `net.conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[&str] = &["fs.file", "fs.temp_file", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
+const SEALED: &[&str] = &["fs.file", "fs.temp_file", "fs.appended", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -385,7 +387,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("binary", include_str!("std/binary.wave")), ("bits", include_str!("std/bits.wave")), ("bitset", include_str!("std/bitset.wave")), ("bytes", include_str!("std/bytes.wave")), ("checksums", include_str!("std/checksums.wave")), ("deflate", include_str!("std/deflate.wave")), ("deque", include_str!("std/deque.wave")), ("encodings", include_str!("std/encodings.wave")), ("heap", include_str!("std/heap.wave")), ("json", include_str!("std/json.wave")), ("lines", include_str!("std/lines.wave")), ("lists", include_str!("std/lists.wave")), ("numbers", include_str!("std/numbers.wave")), ("parallel", include_str!("std/parallel.wave")), ("paths", include_str!("std/paths.wave")), ("sample", include_str!("std/sample.wave")), ("set", include_str!("std/set.wave")), ("sorted_map", include_str!("std/sorted_map.wave")), ("text", include_str!("std/text.wave")), ("utf8", include_str!("std/utf8.wave")), ("whole", include_str!("std/whole.wave")), ("zip", include_str!("std/zip.wave"))];
+const WRITTEN: &[(&str, &str)] = &[("binary", include_str!("std/binary.wave")), ("bits", include_str!("std/bits.wave")), ("bitset", include_str!("std/bitset.wave")), ("bytes", include_str!("std/bytes.wave")), ("checksums", include_str!("std/checksums.wave")), ("dates", include_str!("std/dates.wave")), ("deflate", include_str!("std/deflate.wave")), ("deque", include_str!("std/deque.wave")), ("encodings", include_str!("std/encodings.wave")), ("folders", include_str!("std/folders.wave")), ("heap", include_str!("std/heap.wave")), ("json", include_str!("std/json.wave")), ("lines", include_str!("std/lines.wave")), ("lists", include_str!("std/lists.wave")), ("log", include_str!("std/log.wave")), ("numbers", include_str!("std/numbers.wave")), ("parallel", include_str!("std/parallel.wave")), ("paths", include_str!("std/paths.wave")), ("sample", include_str!("std/sample.wave")), ("set", include_str!("std/set.wave")), ("sorted_map", include_str!("std/sorted_map.wave")), ("text", include_str!("std/text.wave")), ("utf8", include_str!("std/utf8.wave")), ("whole", include_str!("std/whole.wave")), ("zip", include_str!("std/zip.wave"))];
 
 /// Two types of `ordered` whose order is not that of their part. It is told here, since Wave cannot say one.
 pub const DOWN: &str = "ordered.down";

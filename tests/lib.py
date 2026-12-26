@@ -39,7 +39,7 @@ PAUSED = ("return begin(), atomic_store", "return usleep(2000), begin(), usleep(
 # The sanitizers have locks of their own, which may be locked for ever in a child, and memory of their own. That of threads
 # has room for a few calls only, and waits for whoever holds a file when it ends.
 OTHERS = [way for way in WAYS if way not in ("thread", SLOW)]
-ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "hands_of_child": PLAIN, "helpers_of_child": PLAIN, "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
+ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "hands_of_child": PLAIN, "helpers_of_child": PLAIN, "trap_begins": PLAIN, "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
 FULL = "the stack is full, in "
 REQUIRES = "71:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"
 RECORD = "this `requires` of `half` is false: the sides are 1 and 0|71|14\n"
@@ -62,6 +62,7 @@ SAYS = {
     "kit trap_too_long": ("", from_outside(32, "given", "a length for `v` that no list has")), "kit trap_null_struct": ("", from_outside(47, "shift", "a null pointer for `by`")),
     "kit trap_null_object": ("", from_outside(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", from_outside(102, "counter_end", "a null pointer for `c`")),
     "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
+    "busy trap_begins": ("", "trap: the system refused to keep something for each thread: Resource temporarily unavailable\n"),
     "busy trap_within": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"), "busy trap_called_back": ("", "53:36: trap: this assertion is false: the sides are 63 and 63\n"),
     "busy trap_deep_item": ("", f"23:4: trap: {FULL}`deeper`\n"), "busy said_before_trap": ("part 1 ", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "parts trap_elsewhere": ("shapes.wave:28:14: this `requires` of `half` is false: the sides are 1 and 0\n", "28:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"),
@@ -145,6 +146,7 @@ MISTAKES = [
     ("what a trap left half changed is given on", "wave_break(p0);\n", "", "static", "kit survives"),
     ("a queue whose room has moved is given on", "wave_break(p0);\n", "", "address,undefined", "kit survives_room"),
     ("a trap goes back over C", "wave_back *way = wave_way_back; wave_way_back = NULL", "wave_back *way = wave_way_back", "static", "busy trap_within"),
+    ("a trap in a beginning goes back", "  WAVE_NO_WAY_BACK;\n  pid_t mine", "  pid_t mine", "static", "busy trap_begins"),
     ("a trap in a loop is forgotten", "  if (!l->trapped) return;\n", "  return;\n", "static", "busy item_stops"),
     ("what a hand trapped on stays with it", "  wave_last.said = l->said;\n", "", "static", "busy item_stops"),
     ("a hook that traps comes back", "  if (wave_last.tells) _Exit(TRAPPED);\n", "", "static", "kit hook_in_call_traps"),
@@ -153,8 +155,8 @@ MISTAKES = [
     ("each of the first threads has a seed", "return atomic_compare_exchange_strong(&wave_seed, &none, mine) ? mine : none;", "return usleep(200), atomic_store(&wave_seed, mine), mine;", "static", "kit first"),
     ("nobody waits for the one that begins", "if (seen == mine) sched_yield();\n    else", "if (seen == mine) return;\n    else", SLOW, "kit first"),
     ("a child waits for one that is not there", "if (seen == mine) sched_yield();", "if (seen) sched_yield();", SLOW, "kit forked"),
-    ("a fork does not wait for the slabs", "if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go))", "if (false)", "static", "kit forked"),
-    ("a fork does not wait for the hands", "if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget))", "if (false)", "static", "busy forked"),
+    ("a fork does not wait for the slabs", "pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go)", "0", "static", "kit forked"),
+    ("a fork does not wait for the hands", "pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget)", "0", "static", "busy forked"),
     ("a child counts on helpers that it does not have", "  pool->waiting = pool->threads = pool->idle = 0;\n", "", "static", "busy helpers_of_child"),
     ("a child counts on hands that it does not have", "wave_hands.newest = NULL, wave_hands.started = 0;", "wave_hands.newest = NULL;", "static", "busy hands_of_child"),
     ("a lock is taken twice where a child began again", "if (wave_fork_begins(&wave_slabs_fork)) ", "", SLOW, "kit forked"),

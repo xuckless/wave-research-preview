@@ -73,7 +73,7 @@ static void wave_hooks_forget(void) {
 }
 /// A program does this before it has a second thread, and a library before its first hook.
 static void wave_hooks_first(void) {
-  if (pthread_atfork(NULL, NULL, wave_hooks_forget)) wave_trap(0, "out of memory");
+  wave_must("to tell of a `fork`", pthread_atfork(NULL, NULL, wave_hooks_forget));
 }
 
 /// A slot that never was used.

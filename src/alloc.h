@@ -291,9 +291,9 @@ static void wave_slabs_hold(void) {
 static void wave_slabs_let_go(void) { if (wave_fork_ends(&wave_slabs_fork)) pthread_mutex_unlock(&wave_slabs.lock); }
 #endif
 static void wave_shelves_first(void) {
-  if (pthread_key_create(&wave_shelves_key, wave_shelves_end)) wave_trap(0, "out of memory");
+  wave_must("to keep something for each thread", pthread_key_create(&wave_shelves_key, wave_shelves_end));
 #ifdef WAVE_LIBRARY
-  if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go)) wave_trap(0, "out of memory");
+  wave_must("to tell of a `fork`", pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go));
 #endif
 }
 static void wave_shelves_begin(void) {

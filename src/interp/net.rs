@@ -161,7 +161,7 @@ impl Interp<'_> {
                 let port = match &self.open[number(self)] {
                     Open::Listener(l) => l.local_addr().map_or(0, |a| a.port()),
                     Open::Port(port, _) => *port,
-                    Open::Conn(..) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Child(_) | Open::Closed => unreachable!("an open listener"),
+                    Open::Conn(..) | Open::End(_) | Open::Reading(_) | Open::Writing(_) | Open::Appending(_) | Open::Child(_) | Open::Closed => unreachable!("an open listener"),
                 };
                 return Ok(Ok(Value::Int(port.into(), int_kind("i64"))));
             }
@@ -237,7 +237,7 @@ impl Interp<'_> {
         match &mut self.open[i] {
             Open::Conn(_, sends) => sends,
             Open::End(end) => &mut end.sends,
-            Open::Reading(_) | Open::Writing(_) | Open::Listener(_) | Open::Port(..) | Open::Child(_) | Open::Closed => unreachable!("an open connection"),
+            Open::Reading(_) | Open::Writing(_) | Open::Appending(_) | Open::Listener(_) | Open::Port(..) | Open::Child(_) | Open::Closed => unreachable!("an open connection"),
         }
     }
 

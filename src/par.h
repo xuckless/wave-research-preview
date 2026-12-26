@@ -111,7 +111,7 @@ static void wave_hands_first(void) {
 #ifndef WAVE_CHECKED
   wave_once(&wave_shelves_once, wave_shelves_first);
 #endif
-  if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget)) wave_trap(0, "out of memory");
+  wave_must("to tell of a `fork`", pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget));
 }
 #endif
 /// Starts helpers for `count` items, as many as there are other cores. Fewer do as well when the system has no more.
@@ -160,6 +160,71 @@ static void wave_par(wave_items *l) {
   wave_last.said.trap.message = wave_last.said.text;
   wave_goes_back();
 #endif
+}
+
+/// `parallel.sorters` for what is compared. The items of a test take turns, so there more of them gain nothing.
+static int64_t wave_sorters(void) {
+#ifdef WAVE_TESTS
+  return 1;
+#else
+  return wave_cores();
+#endif
+}
+
+/// `parallel.joined`: lists behind each other in one block, whose pages each thread asks for where it writes. Nothing in here
+/// traps, and nobody else sees the block before all of it is written.
+typedef struct {
+  wave_list *each;
+  int64_t *from; // where in bytes each list goes, and at the end how many there are in all
+  int64_t count;
+  uint8_t *to;
+} wave_joins;
+/// What a thread copies at once, and how much there has to be before other threads are asked. For less, waking them takes longer.
+enum { JOINED = 256 << 10 };
+#ifndef WAVE_WORTH
+#define WAVE_WORTH (2 << 20)
+#endif
+/// The piece `i` of the result, which may begin and end within a list.
+static void wave_joins_copy(wave_items *l, int64_t i, int64_t to) {
+  const wave_joins *j = l->over;
+  int64_t at = i * JOINED, end = WAVE_LEAST(to * JOINED, j->from[j->count]), low = 0, high = j->count;
+  // The last list that begins there or before.
+  while (high - low > 1) {
+    int64_t half = low + (high - low) / 2;
+    if (j->from[half] <= at) low = half; else high = half;
+  }
+  for (; at < end; low++) {
+    int64_t stop = WAVE_LEAST(end, j->from[low + 1]);
+    if (stop <= at) continue;
+    memcpy(j->to + at, (uint8_t *)j->each[low].data + (at - j->from[low]), (size_t)(stop - at));
+    at = stop;
+  }
+}
+/// By one thread, since more of them stand in line for the lock of the heap.
+static void wave_joins_free(const wave_list *each, int64_t count, size_t size) {
+  for (int64_t i = 0; i < count; i++) if (each[i].cap) wave_free(each[i].data, each[i].cap, size);
+}
+/// Takes the lists. The block that they were in stays with the caller.
+static wave_list wave_joined(wave_list *each, int64_t count, size_t size) {
+  wave_list all = {(void *)wave_nowhere, 0, 0};
+  if (!count) return all;
+  int64_t only = 0;
+  for (int64_t i = 0; i < count; i++) if (each[i].len) only = i, all.len += each[i].len;
+  if (each[only].len == all.len) {
+    // No other one has elements.
+    all = each[only], each[only].cap = 0;
+    wave_joins_free(each, count, size);
+    return all;
+  }
+  wave_joins j = {each, wave_alloc(count + 1, sizeof(int64_t)), count, wave_alloc(all.len, size)};
+  all.data = j.to, all.cap = all.len;
+  j.from[0] = 0;
+  for (int64_t i = 0; i < count; i++) j.from[i + 1] = j.from[i] + each[i].len * (int64_t)size;
+  wave_items copies = {.run = wave_joins_copy, .count = (j.from[count] + JOINED - 1) / JOINED, .over = &j, .failed = NONE_FAILED};
+  if (j.from[count] < WAVE_WORTH) wave_joins_copy(&copies, 0, copies.count); else wave_par(&copies);
+  wave_joins_free(each, count, size);
+  wave_free(j.from, count + 1, sizeof(int64_t));
+  return all;
 }
 
 /// Whether item `i` is the first that failed, so far. Then its error takes the place of any that is there. Nobody else

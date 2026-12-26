@@ -175,7 +175,7 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize)
     ]).collect();
     // Most of them have a name that no header has, which is nothing to refuse.
     let constants: Vec<(usize, String, Span)> = p.consts.iter().filter(|k| varies(&k.2.ty) && here(k.2.at)).filter_map(|(name, _, value)| {
-        let Ok(Value::Int(n, _)) = Interp::new(w, p, Files::Memory(HashMap::new())).known(name) else { return None };
+        let Ok(Value::Int(n, _)) = Interp::new(w, p, Files::in_memory()).known(name) else { return None };
         let number = if n < 0 { format!("(-{}LL - 1)", -(n + 1)) } else { format!("{n}ULL") };
         Some((asked.line(format!("_Static_assert(({}) == ({}){number}, \"\");", in_c(name), in_number(&value.ty).unwrap())), name.clone(), value.at))
     }).collect();

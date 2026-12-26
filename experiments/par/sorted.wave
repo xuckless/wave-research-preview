@@ -1,0 +1,96 @@
+// What `parallel.sort`, `parallel.keep` and `parallel.map` take as a whole, and what one thread takes: sorted.py runs it.
+//   sorted TASK WAY LENGTH ROUNDS        the median of the rounds in nanoseconds, and what came
+import clock
+import parallel
+import term
+
+type place = struct { a: i64, b: i64 } derives eq, order
+
+fn next(x: mut i64) -> i64 needs {} {
+    x = x *% 6364136223846793005 +% 1442695040888963407
+    x >> 20 & 0x3ff_ffff_ffff
+}
+
+fn made[t](n: i64, one: fn(mut i64) -> t needs { alloc }) -> vec[t] needs { alloc } {
+    var x = 7
+    var v = vec.new[t]()
+    for _ in 0..n { push(mut v, one(mut x)) }
+    v
+}
+
+fn texts(n: i64) -> vec[string] needs { alloc } { made(n, fn(x: mut i64) { "name {next(mut x) % 1_000_000_000}" }) }
+
+fn numbers(n: i64) -> vec[i64] needs { alloc } { made(n, fn(x: mut i64) { next(mut x) }) }
+
+fn fits(x: i64) -> bool needs {} { ((x ^ (x >> 7)) *% 6364136223846793005) % 3 == 0 }
+
+fn sorts[t: order](from: vec[t], way: str, rounds: i64) needs { alloc, par, io.clock, io.term } {
+    var took: vec[i64] = []
+    for _ in 0..rounds {
+        var v = copy from
+        let at = clock.now()
+        if way == "one" { sort(mut v) } else { parallel.sort(mut v) }
+        push(mut took, clock.now() - at)
+        for i in 1..len(v) { assert not (v[i] < v[i - 1]) }
+    }
+    say(move took, len(from))
+}
+
+fn makes[u](rounds: i64, work: fn() -> vec[u] needs { alloc, par }, sum: fn(slice[u]) -> i64 needs {}) needs { alloc, par, io.clock, io.term } {
+    var took: vec[i64] = []
+    var came = 0
+    for _ in 0..rounds {
+        let at = clock.now()
+        let out = work()
+        push(mut took, clock.now() - at)
+        came = sum(out)
+    }
+    say(move took, came)
+}
+
+fn say(took: move vec[i64], came: i64) needs { alloc, io.term } {
+    var v = move took
+    sort(mut v)
+    term.print("{v[len(v) / 2]} {came}")
+}
+
+fn number(s: str) -> i64 needs {} { unwrap_or(parse_i64(s), 1) }
+
+pub fn main(args: vec[string]) needs { alloc, par, io.clock, io.term } {
+    let way = copy args[2]
+    let n = number(args[3])
+    let rounds = number(args[4])
+    match args[1] {
+        "sort texts" => sorts(texts(n), way, rounds),
+        "sort pairs" => sorts(made(n, fn(x: mut i64) { place(a: next(mut x) % 1000, b: next(mut x)) }), way, rounds),
+        "sort numbers" => sorts(numbers(n), way, rounds),
+        "keep" => {
+            let v = numbers(n)
+            makes(rounds, fn() {
+                if way != "one" { return parallel.keep(v, 4096, fits) }
+                var out: vec[i64] = []
+                for x in v { if fits(x) { push(mut out, x) } }
+                out
+            }, fold)
+        },
+        _ => {
+            let v = texts(n)
+            makes(rounds, fn() {
+                if way != "one" { return parallel.map(v, 4096, fn(s: string) { ascii_upper(s) }) }
+                var out: vec[string] = []
+                for s in v { push(mut out, ascii_upper(s)) }
+                out
+            }, fn(all_of: slice[string]) {
+                var sum = 0
+                for s in all_of { sum = sum *% 31 +% i64(bytes(s)[len(s) - 1]) }
+                sum
+            })
+        },
+    }
+}
+
+fn fold(v: slice[i64]) -> i64 needs {} {
+    var sum = 0
+    for x in v { sum = sum *% 31 +% x }
+    sum
+}

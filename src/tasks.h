@@ -845,8 +845,9 @@ typedef struct { wave_channel *in; } wave_slot;
 #define WAVE_WHO(C) ((C)->x ? (C)->x->runs->id : NOBODY)
 #endif
 static wave_sender *wave_sender_new(wave_channel *c) {
-  WAVE_SHARED;
+  // Before the lock, which a trap would not give back.
   wave_sender *s = wave_alloc(1, sizeof *s);
+  WAVE_SHARED;
   WAVE_LOCK(c);
   *s = (wave_sender){.to = c, .prev = c->last, .holder = WAVE_WHO(c)};
   if (c->last) c->last->next = s; else c->first = s;
@@ -1239,6 +1240,7 @@ static task *wave_tasks_open(wave_tasks *x, int clock, uint64_t seed) {
   x->number = number;
 #endif
   x->top = (scope){.kind = TOP, .owner = &x->main};
+  if (clock == VIRTUAL) wave_simulated = &x->now;
   x->main = (task){.x = x, .scope = &x->top, .outer = &x->top, .baton = &x->own};
   x->own = (wave_baton){.state = HOLDS};
 #ifndef WAVE_LIBRARY

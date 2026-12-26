@@ -1,0 +1,39 @@
+// `parallel.joined` puts lists behind each other, on several threads where there is enough to move. What the elements own moves along.
+import parallel
+import term
+
+// So wide that a few thousand of them are shared out.
+type wide = struct { at: array[i64, 63], own: box[i64] }
+
+fn some_of(from: i64, to: i64) -> vec[wide] needs { alloc } {
+    var out = vec.new[wide]()
+    for i in from..to { push(mut out, wide(at: array.filled(i), own: box (i))) }
+    out
+}
+
+fn right(v: slice[wide]) -> bool needs {} {
+    for i, x in v { if x.at[0] != i or x.at[62] != i or x.own != i { return false } }
+    true
+}
+
+pub fn main() needs { alloc, par, io.term } {
+    // Little enough for one thread, and enough for all. Some lists are empty, and one is larger than all the others.
+    for most in [40, 900] {
+        var each = vec.new[vec[wide]]()
+        var n = 0
+        for i in 0..40 {
+            let more = if i == 20 { 5 * most } else { i % 3 * i * most / 80 }
+            push(mut each, some_of(n, n + more))
+            n += more
+        }
+        let v = parallel.joined(move each)
+        term.print("{len(v)} {len(v) == n} {right(v)}")
+    }
+    // The only list that has any is the result as it is, and still grows.
+    var one = parallel.joined([some_of(0, 0), some_of(0, 5), some_of(0, 0)])
+    push(mut one, wide(at: array.filled(5), own: box (5)))
+    term.print("{len(one)} {right(one)}")
+    let nothing: vec[vec[i64]] = []
+    let few: vec[vec[i64]] = [[], [1, 2], [], [3]]
+    term.print("{parallel.joined(move nothing)} {parallel.joined(move few)}")
+}

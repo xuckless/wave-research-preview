@@ -1,0 +1,6 @@
+// E0113 a file that nobody sees yet is persisted or discarded, not closed
+import fs
+fn f() fails fs_err needs { suspend, io.fs.write } {
+    let tmp = try await fs.create_temp("a")
+    await fs.close(move tmp)
+}

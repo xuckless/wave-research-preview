@@ -8,7 +8,6 @@ use crate::interp::inputs::{Outcome, Rng};
 use crate::interp::{Files, Interp, Trap, Value};
 use crate::mutants::{Mutant, mutants};
 use crate::types::{Ty, World, covers};
-use std::collections::HashMap;
 
 /// How many inputs each function with a contract is tried on, and how long one may run.
 const INPUTS: usize = 100;
@@ -40,7 +39,7 @@ fn remark(f: &Func, word: &'static str, at: Span, why: String) -> Diag {
 }
 
 fn interp<'a>(w: &'a World, p: &'a Program) -> Interp<'a> {
-    Interp::new(w, p, Files::Memory(HashMap::new()))
+    Interp::new(w, p, Files::in_memory())
 }
 
 /// Makes up `n` inputs, and gives those that `f` returned from, with what went wrong if anything did.

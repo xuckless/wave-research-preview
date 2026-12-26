@@ -39,6 +39,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("atomic", &["atomic"]),
     ("fs.file", &["fs"]),
     ("fs.temp_file", &["fs"]),
+    ("fs.appended", &["fs"]),
     ("net.conn", &["net"]),
     ("net.reading", &["net"]),
     ("net.writing", &["net"]),
@@ -55,14 +56,14 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
 /// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
-const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend")];
+const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
-    ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "append"), ("vec", "append_moved"), ("vec", "insert_at"),
+    ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("parallel", "joined"), ("vec", "append"), ("vec", "append_moved"), ("vec", "insert_at"),
     ("vec", "remove_at"), ("vec", "clear"), ("vec", "turn"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
@@ -501,8 +502,8 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     let sends = bodies(&p).any(|b| b.exprs().into_iter().any(|e| hooks(e).is_some_and(|state| w.on_tasks(state))));
     p.across = across || sends;
     p.par |= sends;
-    let calls = |of: &str| bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), .. } if module == of)));
-    (p.proc, p.isolates) = (calls("proc"), calls("isolate"));
+    let calls = |of: fn(&str, &str) -> bool| bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if of(module, name))));
+    (p.proc, p.isolates, p.par, p.reads_at) = (calls(|module, _| module == "proc"), calls(|module, _| module == "isolate"), p.par || calls(|module, _| module == "parallel"), calls(|module, name| (module, name) == ("fs", "read_at")));
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     p.away = p.io && bodies(&p).any(|b| b.exprs().into_iter().any(awaits_work));
@@ -525,7 +526,7 @@ fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
 /// Whether `e` calls what blocks a thread, so that another one or the driver does it.
 pub fn goes_out(e: &Ex) -> bool {
     match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend") || awaits_work(e),
+        ExKind::Call { callee: Callee::Fn(module, name, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || (&**module, &**name) == ("term", "read") || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend") || awaits_work(e),
         _ => false,
     }
 }
@@ -549,7 +550,7 @@ fn has_tasks(w: &World, p: &Program) -> bool {
 
 /// The runtime of tasks has the clock, but whoever asks for the time needs no task.
 fn tells_time(e: &Ex) -> bool {
-    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if module == "clock" && name == "now")
+    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if module == "clock" && name != "sleep")
 }
 
 /// Whether this body needs the runtime of tasks by itself.

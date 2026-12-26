@@ -6,6 +6,8 @@ enum On {
     Any,
     Whole,
     Fraction,
+    /// A `fs.appended`. The other rows of such a function are for the other files.
+    Appended,
 }
 use On::*;
 
@@ -23,16 +25,19 @@ pub enum Turns {
 }
 
 /// `io` says that the program's tasks wait for what is outside of it.
-pub fn turns(module: &str, name: &str, io: bool) -> Turns {
+pub fn turns(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Turns {
     match (module, name) {
-        ("fs", "open" | "open_under" | "read" | "read_all" | "size" | "list") if io => Turns::Pauses,
         ("fs", "persist") if io => Turns::Shielded,
         ("isolate", "run") if io => Turns::Pauses,
         ("isolate", _) => Turns::AtOnce,
         ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
         ("fs", "name_bytes") => Turns::None,
-        ("fs", _) => Turns::AtOnce,
+        ("term", "read") if !io => Turns::AtOnce,
+        // A `fs.temp_file` is in memory.
+        ("fs", "create_temp") => Turns::AtOnce,
+        ("fs", "write") if !on.is_some_and(is_appended) => Turns::AtOnce,
+        ("fs", _) if !io => Turns::AtOnce,
         ("proc", "stop") => Turns::Shielded,
         (_, "drain") => Turns::Shielded,
         _ => Turns::Pauses,
@@ -88,6 +93,8 @@ const ROWS: &[Row] = &[
     // A list that never had room takes that of the other.
     ("vec", "append_moved", Any, "if ($0->cap) { wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); if ($1.cap) wave_free(ROOM($1)); } else *$0 = $1; (void)$r;"),
     ("vec", "pop", Any, "$V_pop($0, $at)"),
+    ("parallel", "joined", Any, "wave_list $t = wave_joined((wave_list *)$0.data, $0.len, sizeof($T)); if ($0.cap) wave_free(ROOM($0)); $r = ($R){$t.data, $t.len, $t.cap};"),
+    ("parallel", "sorters", Any, "$sorters"),
     ("vec", "insert_at", Any, "$V_insert_at($0, $1, $2, $at)"),
     ("vec", "remove_at", Any, "$V_remove_at($0, $1, $at)"),
     ("vec", "clear", Any, "for (int64_t $t = 0; $t < $0->len; $t++) $drop(&$0->data[$t]); $0->len = 0; (void)$r;"),
@@ -193,9 +200,13 @@ const ROWS: &[Row] = &[
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
+    ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
+        string $t; term_read($0, &$t, MAY_WAIT); $r = ($R){$t.data, $t.len, $t.cap};"),
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($2, $0, $1, $depth);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
+    ("clock", "wall", Any, "wave_date $t = wave_wall(); $r = ($R){$t.seconds, $t.nanos};"),
+    ("clock", "pretend", Any, "wave_wall_pretend((wave_date){$0.f_seconds, $0.f_nanos}, $at); (void)$r;"),
     // One step each, as C has it. The one order of all of them is `__ATOMIC_SEQ_CST`.
     ("atomic", "new", Any, "{$0}"),
     ("atomic", "load", Any, "__atomic_load_n(&$0->f_value, __ATOMIC_SEQ_CST)"),
@@ -265,6 +276,19 @@ const ROWS: &[Row] = &[
         if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $r.ok = ($R){$t.data, $t.len, $t.cap};"),
     ("fs", "read_all", Any, "int $t = file_next($0, INT64_MAX, &$r.ok, MAY_WAIT); if (!$t && !wave_is_utf8($r.ok.data, $r.ok.len)) string_drop(&$r.ok), $t = NO_TEXT; \
         if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "make_directory", Any, "int $t = directory_make($0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "remove", Any, "int $t = file_remove($0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "remove_directory", Any, "int $t = directory_remove($0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "rename", Any, "int $t = file_rename($0, $1); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "open_append", Any, "int $t = append_open($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "write", Appended, "int $t = append_write(*$0, (str){$1.data, $1.len}); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "close", Appended, "append_close($0)"),
+    ("fs", "facts", Any, "wave_facts $t_own; int $t = file_facts($0, false, &$t_own, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else $r.ok = ($R){{$t_own.kind}, $t_own.size, {$t_own.changed.seconds, $t_own.changed.nanos}};"),
+    ("fs", "facts_behind", Any, "wave_facts $t_own; int $t = file_facts($0, true, &$t_own, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else $r.ok = ($R){{$t_own.kind}, $t_own.size, {$t_own.changed.seconds, $t_own.changed.nanos}};"),
+    ("fs", "read_at", Any, "if (UNLIKELY($2 < 1)) wave_trap($at, \"`fs.read_at` asks for at least one byte, not for %lld\", (long long)$2); \
+        if (UNLIKELY($1 < 0)) wave_trap($at, \"`fs.read_at` from %lld, which is before the first byte\", (long long)$1); \
+        string $t; int $t_code = file_read_at($p0, $1, $2, &$t, MAY_WAIT); \
+        if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $r.ok = ($R){$t.data, $t.len, $t.cap};"),
     ("fs", "close", Any, "file_close($p0)"),
     ("proc", "command", Any, "$r.f_program = string_copy($0); $r.f_args.data = (void *)wave_nowhere; $r.f_env.data = (void *)wave_nowhere; $r.f_stdin.data = (void *)wave_nowhere; \
         wave_append((wave_list *)&$r.f_args, $1.data, $1.len, sizeof(string)); for (int64_t $t = 0; $t < $1.len; $t++) $r.f_args.data[$t] = string_copy(str_of($1.data[$t])); \
@@ -300,6 +324,8 @@ const WAITS: &[(&str, &str, &str)] = &[("$wait{", "wave_wait", "wait"), ("$net{"
 const IO_ROWS: &[Row] = &[
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); \
         $work{($w.work = $2, wave_go_away(t, &$w.away, $away, $0, $1, $calls, $at))} if (!t->gone) $r = $w.out;"),
+    ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
+        $file{($w = (wave_file_call){.size = $0}, wave_file_now(t, &$w, wave_term_read, $at))} if (!t->gone) $r = ($R){$w.text.data, $w.text.len, $w.text.cap};"),
     ("fs", "open", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_open, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.file; }"),
     ("fs", "open_under", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_file_now(t, &$w, wave_file_open_under, $at))} if (!t->gone) { \
@@ -310,6 +336,26 @@ const IO_ROWS: &[Row] = &[
     ("fs", "read_all", Any, "$file{($w = (wave_file_call){.from = $0, .size = INT64_MAX}, wave_file_now(t, &$w, wave_file_next, $at))} if (!t->gone) { \
         if (!$w.code && !wave_is_utf8($w.text.data, $w.text.len)) string_drop(&$w.text), $w.code = NO_TEXT; \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
+    ("fs", "make_directory", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_directory_make, &$w, $at))} \
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "remove", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_remove, &$w, $at))} \
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "remove_directory", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_directory_remove, &$w, $at))} \
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "rename", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_rename, &$w, $at))} \
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "open_append", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_append_open, &$w, $at))} \
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else if (!t->gone) $r.ok = $w.fd;"),
+    ("fs", "write", Appended, "$file{($w = (wave_file_call){.fd = *$0, .more = {$1.data, $1.len}}, wave_on_helper(t, &$w.call, IN_FILE, wave_append_write, &$w, $at))} \
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "facts", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_facts, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){{$w.facts.kind}, $w.facts.size, {$w.facts.changed.seconds, $w.facts.changed.nanos}}; }"),
+    ("fs", "facts_behind", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_facts_behind, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){{$w.facts.kind}, $w.facts.size, {$w.facts.changed.seconds, $w.facts.changed.nanos}}; }"),
+    ("fs", "read_at", Any, "if (UNLIKELY($2 < 1)) wave_trap($at, \"`fs.read_at` asks for at least one byte, not for %lld\", (long long)$2); \
+        if (UNLIKELY($1 < 0)) wave_trap($at, \"`fs.read_at` from %lld, which is before the first byte\", (long long)$1); \
+        $file{($w = (wave_file_call){.lent = $p0, .place = $1, .size = $2}, wave_file_now(t, &$w, wave_file_read_at, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){$w.text.data, $w.text.len, $w.text.cap}; }"),
     ("fs", "persist", Any, "$file{($w = (wave_file_call){.path = $1, .more = str_of($0)}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_persist, &$w, $at))} \
         string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
     ("fs", "size", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_size, $at))} if (!t->gone) { \
@@ -324,8 +370,13 @@ pub(super) fn row(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Option
         Any => true,
         Whole => on.is_some_and(|t| !is_float(t)),
         Fraction => on.is_some_and(is_float),
+        Appended => on.is_some_and(is_appended),
     };
     IO_ROWS.iter().filter(|_| io).chain(ROWS).find(fits).map(|r| r.3)
+}
+
+fn is_appended(t: &Ty) -> bool {
+    t.is("fs.appended")
 }
 
 /// Whether a library function may trap at the place it is called from. `dbg` only prints the place.
@@ -514,6 +565,7 @@ impl Emit<'_> {
                 },
                 "sure" => self.sure.get(&span.start).cloned().unwrap_or_else(|| "false".into()),
                 "sort" => self.sorter(&types[0], sig.params.get(1).map(|p| &p.1)),
+                "sorters" => if place_of(&types[0], "").is_some() { "1".into() } else { "wave_sorters()".into() },
                 "made" => {
                     let call = format!("{f}.call({f}.env, {}, {fresh})", self.deeper(), f = args[0]);
                     if sig.err == Ty::Never {

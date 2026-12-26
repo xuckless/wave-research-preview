@@ -912,7 +912,7 @@ fn every_module_is_explained() {
         let name = p.file_stem().unwrap().to_str().unwrap();
         let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", name]));
         let own = std::fs::read_to_string(&p).unwrap();
-        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.trim_end_matches([' ', '{']));
+        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.split_once("} { ").map_or(l.trim_end_matches([' ', '{']), |(head, _)| &l[..head.len() + 1]));
         heads.find(|l| !text.contains(l)).map(|l| format!("{name} lacks {l}: {text}"))
     });
     report(wrong.collect());
@@ -972,6 +972,8 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/place_in_loop", &["x"], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 101),
     ("tests/run/array_from_fn", &[], "0 a name that lies on the heap, 0\n1 a name that lies on the heap, 1\n4 a name that lies on the heap, 2\nasked for 0\nasked for 1\nasked for 2\nno 2\nasked for 0\nno 0\nasked for 0\nasked for 1\nasked for 2\nasked for 3\na name that lies on the heap, 3\n[2, 4, 8, 16, 32, 64] [0, 3, 6, 9] 0\n[none, some(1)]\n", 0),
     ("tests/run/append_moved", &[], "true\n0 a 0\n1 b 1\n2 d 0\n2\n", 0),
+    ("tests/run/joined", &[], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", 0),
+    ("tests/run/sorted", &[], "40003 texts, true\ntrue true\ntrue true\ntrue\n6999 first\n", 0),
     ("tests/run/pieces", &[], "20000: -2124686.6758065904\n2858: -2124686.6758065904\n20: -2124686.6758065876\n1: -2124686.675806582\n1: -2124686.675806582\ntrue A NAME THAT LIES ON THE HEAP, 999\n50 pieces\n2999 first\n699 first\n[]\n", 0),
     ("tests/run/pieces", &["x"], "20000: -2124686.6758065904\n2858: -2124686.6758065904\n20: -2124686.6758065876\n1: -2124686.675806582\n1: -2124686.675806582\ntrue A NAME THAT LIES ON THE HEAP, 999\n50 pieces\n2999 first\n699 first\n[]\n", 101),
     ("tests/run/filled_elsewhere", &[], "2\n4\n8\n-1: 4 4 [7, 0] 8 item 7\n2: 0 1 1 5\n", 0),
@@ -1637,16 +1639,108 @@ fn a_test_ends_with_its_program() {
     assert!(start.elapsed().as_secs() < 10, "the test went on for {:?}", start.elapsed());
 }
 
+/// A copy of a program with a function that waits.
+fn with_a_task(program: &Path) -> PathBuf {
+    let source = std::fs::read_to_string(program).unwrap();
+    let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
+    let path = copy(program, "waits");
+    std::fs::write(&path, format!("{import}{source}\nfn waits_a_while() needs {{ suspend, io.clock }} {{ await clock.sleep(ms(1)) }}\n")).unwrap();
+    path
+}
+
+/// `term.read` and `term.read_line` take turns, whoever does the waiting.
+#[test]
+fn standard_input_is_read_alike() {
+    let path = wave("tests/run/input");
+    let built = [("alone", path.clone()), ("tasks", with_a_task(&path))].map(|(how, path)| build(&path, &format!("input-{how}"), &[]).unwrap());
+    let ways = [(Path::new(env!("CARGO_BIN_EXE_wave")), vec!["run", path.to_str().unwrap()]), (&built[0], vec![]), (&built[1], vec![])];
+    let long = "é".repeat(100_000);
+    let cases = [("", "no line\n"), ("one\ntwo\nth\u{0}ree", "one|two\nth\u{0}ree|\n"), ("one\r\n", "one||\n"), ("one", "one||\n"), (&format!("{long}\n{long}\n"), &format!("{long}|{long}\n|\n"))];
+    report(ways.iter().flat_map(|(tool, args)| cases.iter().filter_map(move |(input, prints)| {
+        let mut child = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // Whoever does not read all of it has printed something else.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let said = child.wait_with_output().unwrap().stdout;
+        (said != prints.as_bytes()).then(|| format!("{tool:?} {} bytes: {:?}", input.len(), String::from_utf8_lossy(&said[..said.len().min(80)])))
+    })).collect());
+}
+
+/// While one task waits for a key the others go on.
+#[test]
+fn a_program_goes_on_while_nobody_types() {
+    let mut child = Command::new(build(&wave("tests/tasks/typed"), "typed", &[]).unwrap()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    assert_eq!(said.next().unwrap(), "still here");
+    child.stdin.take().unwrap().write_all(b"q").unwrap();
+    assert_eq!(said.next().unwrap(), "typed q");
+    assert!(child.wait().unwrap().success());
+}
+
+/// What `tests/run/paths.wave` says of links, which a test has none of: `folder` leads to `d`, `file` to `d/x`, and `lost` to
+/// nothing. What is behind a link stays, also where a slash at the end would make a system follow it.
+const LINKED: &[(&[&str], &str)] = &[
+    (&["remove", "folder", ""], "done"),
+    (&["remove", "lost", ""], "done"),
+    (&["remove", "folder/", ""], "not_a_directory"),
+    (&["unmake", "folder", ""], "not_a_directory"),
+    (&["unmake", "folder/", ""], "not_a_directory"),
+    (&["rename", "folder", "new"], "done"),
+    (&["rename", "folder/", "new"], "not_a_directory"),
+    (&["rename", "d", "folder/"], "not_a_directory"),
+    (&["rename", "d/x", "folder"], "done"),
+    (&["make", "lost", ""], "exists"),
+    (&["make", "lost/", ""], "exists"),
+    (&["build", "folder", ""], "done"),
+    (&["build", "folder/new/a", ""], "done"),
+    (&["build", "lost", ""], "exists"),
+    (&["build", "lost/new", ""], "exists"),
+    (&["save", "folder", ""], "done"),
+    (&["save", "folder/new", ""], "done"),
+    (&["append", "file", ""], "done"),
+    (&["append", "folder", ""], "is_a_directory"),
+    (&["facts", "lost", ""], "done"),
+    (&["behind", "lost", ""], "not_found"),
+];
+
+/// Each row of `tests/run/paths.wave` in a real folder, and what there is no simulating of. Its tests do the same in the files
+/// of a test. With a task the calls go to helper threads.
+#[test]
+fn a_real_folder_refuses_what_a_test_refuses() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("wave-paths-{}", std::process::id()));
+    let mut wrong = vec![];
+    for (program, says) in [("tests/run/paths", "\n"), ("tests/run/files_kept_open", "as it should\n")] {
+        let path = wave(program);
+        let built = [("alone", path.clone()), ("tasks", with_a_task(&path))].map(|(how, path)| build(&path, how, &[]).unwrap());
+        let ways = [(Path::new(env!("CARGO_BIN_EXE_wave")), vec!["run", path.to_str().unwrap()]), (&built[0], vec![]), (&built[1], vec![])];
+        for (tool, before) in ways {
+            let mut run = |args: &[&str], says: &str| {
+                std::fs::create_dir(&root).unwrap();
+                std::fs::create_dir(root.join("d")).unwrap();
+                std::fs::write(root.join("d/x"), "").unwrap();
+                for (to, name) in [("d", "folder"), ("d/x", "file"), ("gone", "lost")] {
+                    symlink(to, root.join(name)).unwrap();
+                }
+                wrong.extend(wrong_output(Command::new(tool).args(&before).current_dir(&root), &(program, args, says, 0)));
+                assert!(root.join("d").is_dir(), "{args:?}");
+                std::fs::remove_dir_all(&root).unwrap();
+            };
+            run(&[], says);
+            if program == "tests/run/paths" {
+                LINKED.iter().for_each(|(args, says)| run(args, &format!("{says}\n")));
+            }
+        }
+    }
+    report(wrong);
+}
+
 /// Where any function waits, each is handed the task it runs in, so the C of every program is another. A program that is
 /// right without such a function is right with one.
 #[test]
 fn programs_hold_with_a_task_in_them() {
     let all: Vec<PathBuf> = ["tests/run", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p) && !has_library(p)).collect();
     all_of(&all, |p| {
-        let source = std::fs::read_to_string(p).unwrap();
-        let import = if source.lines().any(|l| l == "import clock") { "" } else { "import clock\n" };
-        let path = copy(p, "waits");
-        std::fs::write(&path, format!("{import}{source}\nfn waits_a_while() needs {{ suspend, io.clock }} {{ await clock.sleep(ms(1)) }}\n")).unwrap();
+        let path = with_a_task(p);
         let runs = RUNS.iter().chain(BUILT).filter(|run| wave(run.0) == *p);
         let wrong = match build(&path, "tested", &["--tests"]) {
             Ok(program) => Some(output(&mut sanitized(&program))).filter(|(ok, _)| !ok).map(|(_, text)| text),
@@ -1934,11 +2028,19 @@ fn what_zlib_packs_is_unpacked() {
     assert!(ok, "{text}");
 }
 
-/// What `binary`, `lines` and `paths` say to random input is what Python says.
+/// What `binary`, `lines`, `paths` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/same/same.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
     assert!(ok, "{text}");
+}
+
+/// Lines of `log` that many threads write at once are whole. Where there is a Go, they are also those of its `log/slog`.
+#[test]
+fn logs_are_whole_and_as_go_writes_them() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/log/said.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+    print!("{text}");
 }
 
 /// Archives that Python and `zip` make are read, those that `zip` of the library makes are read by them, and what is made to deceive is refused.
@@ -1953,6 +2055,20 @@ fn archives_say_one_thing_to_all() {
 fn sockets_end_in_every_way() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/net.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
     assert!(ok, "{text}");
+}
+
+/// What a program came to, or nothing if a minute was not enough. Then it is ended.
+fn in_a_minute(command: &mut Command) -> Option<std::process::Output> {
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let pid = child.id().to_string();
+    let (says, hears) = std::sync::mpsc::channel();
+    let waits = std::thread::spawn(move || says.send(child.wait_with_output().unwrap()));
+    let out = hears.recv_timeout(std::time::Duration::from_secs(60)).ok();
+    if out.is_none() {
+        output(Command::new("kill").args(["-9", &pid]));
+    }
+    waits.join().unwrap().ok();
+    out
 }
 
 /// What `tests/net/PROGRAM.wave` says when it stops, by its argument, with a seed or on the real clock. Interpreted and
@@ -1992,7 +2108,8 @@ fn what_stops_a_program_with_sockets_is_told() {
             (None, Some(seed)) => command.args(["run", "--seed", seed]).arg(&program),
             (None, None) => command.arg("run").arg(&program),
         };
-        let out = command.arg(arg).output().unwrap();
+        // The system may drop a connection to this machine before anybody accepts it, and then nobody comes.
+        let Some(out) = in_a_minute(command.arg(arg)) else { return Some(format!("{name} {arg}, seed {seed:?}, compiled {compiled:?}: still there after a minute")) };
         (out.status.code() != Some(101) || !why(&out).ends_with(&format!("{name}.wave:{wanted}"))).then(|| format!("{name} {arg}, compiled {compiled:?}: {}", why(&out)))
     });
 }
@@ -2193,6 +2310,23 @@ fn the_environment_is_read_alike() {
     };
     let mut seeded = Command::new(env!("CARGO_BIN_EXE_wave"));
     report([set(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), set(seeded.args(["run", "--seed", "3"]).arg(&path)), set(&mut Command::new(&program)), set(Command::new(&program).env("WAVE_SEED", "3"))].into_iter().flatten().collect());
+}
+
+/// The date is that of the computer. Where time is simulated it begins at 0, or no run could be repeated.
+#[test]
+fn the_date_is_read_alike() {
+    let path = wave("tests/run/moments");
+    let program = build(&path, "date", &[]).unwrap();
+    let interpreted = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wave"));
+        command.args(options).arg(&path);
+        command
+    };
+    let mut seeded = Command::new(&program);
+    seeded.env("WAVE_SEED", "3");
+    let played = "clock.moment(seconds: 0, nanos: 0) clock.moment(seconds: 0, nanos: 20000000)\n";
+    let ways = [(interpreted(&["run"]), "true\n"), (Command::new(&program), "true\n"), (interpreted(&["run", "--seed", "3"]), played), (seeded, played)];
+    report(ways.into_iter().filter_map(|(mut command, prints)| wrong_output(&mut command, &("date", &[], prints, 0))).collect());
 }
 
 /// On simulated time a secret is the seed's, and otherwise nobody's. Why a run stops is the same in every way.

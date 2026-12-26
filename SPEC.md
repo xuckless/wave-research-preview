@@ -452,7 +452,7 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 
 A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
 
-What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `size` and `list`.
+What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file`, a `fs.appended` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `open_append`, `size`, `facts`, `facts_behind`, `list`, `make_directory`, `remove`, `remove_directory` and `rename`.
 
 ### Rules
 
@@ -642,7 +642,7 @@ The tasks of a thread share one queue, and each runs until it must wait or ends.
 - Cleanup that takes exactly five seconds is in time.
 - When a task traps, no `defer` of any task runs.
 - In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
-- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path, a `read` of more than was read ahead and a call of C that waits, always waits for its turn. The interpreter does files at once, and other tasks wait meanwhile.
+- Outside a test the system decides which io ends first. An operation of `net`, in a test too, and in a compiled program also one of `fs` that takes a path or writes behind a file, a `read` of more than was read ahead, of `term` too, and a call of C that waits, always waits for its turn. The interpreter does files and standard input at once, and other tasks wait meanwhile.
 
 ### Data parallelism
 
@@ -896,7 +896,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
 - An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
 - `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
-- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network. They may use any effect.
+- Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, files in memory, see Files in a `test`, and a loopback network. They may use any effect.
 - **A test that calls C** runs only compiled. `check` leaves it out and says how many there are, in one line that is no error, and as `calls_c` in records. It never starts C, since C may do anything on the machine of somebody who only asked for a check. `wave ci` runs these tests, and so does a program that `wave build --tests` makes. What Wave does in them is on simulated time and in memory all the same. An `example` never calls C, since it needs at most `alloc`.
 
 ### Vacuity
@@ -1279,6 +1279,7 @@ A null pointer where a struct, an object or the place of the result should be tr
   - **What is lost.** The memory that the call held is never freed, and there is no bound on how much that is: whoever expects many traps in large work puts that into an isolate, which gives everything back. An object that the call was changing may be half changed, so nobody gets it any more: a later call with it traps, and to free it does nothing. One that was given for good is gone. A list or an `extern struct` that C lent as `mut` may be half written. A hook whose state the call was using answers with its `else` value from then on. All other objects are as they were.
   - **`par for`.** A trap in one item lets the others end the item that they are at, begins no more, and then ends the call.
   - **C in between.** A trap never leaves a function of C, which may hold locks. One in a function that C calls back ends the process, also when an export that says `fails` waits for that C. If C calls an export that says `fails`, that call alone ends, and C goes on.
+  - **The beginning.** The first call that needs memory, threads or files asks the system for what they stand on. If it refuses, the process ends with a message that says what was refused: no later call could do without it.
   - **Waiting.** An export that waits ends the process still, whatever it says, since what its tasks have open would stay open.
   - **Cost.** 3 ns for a call that says `fails` and may trap, on a Mac, and 1 µs for a trap besides its line on stderr. An export that says no `fails`, or cannot trap once its arguments are looked at, has the same machine code as without all this. If it takes an object that some other export may leave half changed, it looks at one flag for that.
 - **The caller's duties.** C must pass valid pointers, must not overlap a `mut` argument with another, must not use a freed object, must not touch one object from two threads at once, must not call an export from a signal handler, must not change the environment while an export reads it, must not call back into Wave with an object Wave is still using, and must not throw C++ exceptions through Wave. Builds with sanitizers catch many of these, and nothing catches them all.
@@ -1336,7 +1337,7 @@ fn main() needs { alloc, io.term } {
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `lines` |
-| `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
+| `os` | `fs`, `folders`, `dates`, `log`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
 
@@ -1739,20 +1740,20 @@ const usage: str = r##"usage: raw FILE
 | `str`, `string`, `items` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number, `string.from_bytes` checks UTF-8 and `string.from_c` copies text from C. `find`, the two that parse and the three that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |
 | `blob` | `new`, `bytes`, `len` |
 | `array` | `filled`, `from_fn`, `drain`, `len`. `from_fn(f)` asks `f(i)` for each element, from 0 on, so nothing is copied. If `f` fails, that ends it: what was made before is dropped, and nothing else. So the elements are none that must be used up |
-| `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
+| `term` | `print`, `print_error`, `read_line`, and `read`, see Standard input below; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
 | `simd` | `load`, `splat`, `equal`, `either`, `first`, see Vector code |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round` |
 | `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
 | `buf` | `new`, `from_vec`, `push`, `pop`, `swap`, `pair`, `drain`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `ringbuf` | `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `drain`, `cap`, `len`, and `r[i]` for the one that has `i` before it. It never grows and no element moves; `deque` is the one that grows. What it holds need not lie side by side, so there is no slice of it |
-| `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
+| `fs` | `open`, `create_temp`, `open_append`, `read`, `read_at`, `read_all`, `write`, `persist`, `discard`, `close`; `facts`, `facts_behind`, `make_directory`, `remove`, `remove_directory` and `rename`, see What a path leads to below; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read`, `read_at` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_empty`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
 | `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
-| `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
+| `clock` | `now`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
@@ -1791,11 +1792,26 @@ The numbers of a `rand.repeatable` are fixed. It is xoshiro256** 1.0, whose stat
 - Nothing changes the environment of the program itself. C gives no safe way to do that while there are other threads.
 - A `test` begins without any variable, and its block says what there is: `env.pretend("PORT", "9000")`. Only that block can call it (`E0616`), and nothing that it calls. It traps for a variable that no system could have. Under `wave run --seed` the variables are the real ones, as the arguments are.
 
+**Standard input.** `term.read_line()` gives the next line without its end, and `none` when there is no more. `term.read(most)` gives bytes as they come: it waits until there is something, and gives that, up to `most` bytes. None at all says that the input has ended. `most` below 1 traps.
+
+- Both take from what was read ahead, so they can take turns and lose nothing of each other. C that reads standard input by itself misses what is there.
+- `read` is awaited, and in a compiled program other tasks go on meanwhile. `read_line` stops its thread, and with it all tasks there.
+- What waits for a terminal cannot be cut short: while nobody types, no `within` and no cancelling ends a `read`, and the nursery around it waits for a key.
+- In a `test` the input is empty.
+
+**The date.** `clock.wall()` gives a `clock.moment`: the whole `seconds` since 1970 began in UTC, and the `nanos` within the second.
+
+- `nanos` is from 0 to 999,999,999 and counts forwards, also before 1970, where `seconds` is negative. So moments compare as they should, and two equal ones are one time.
+- It is what the computer believes. Somebody may set it, and it may jump, also back. So it never tells how long something took: that is for `now`, which never goes back and is a plain `i64`, so nobody takes one for the other. Which day that is tells `dates`.
+- A `test` begins at 0, and the date goes on with its simulated time. `clock.pretend(m)` says another one, and only the block of a `test` can call it (`E0616`). It traps for `nanos` outside of their range, and for `seconds` further from 1970 than 2^62. The time of `now`, and whatever sleeps, notices nothing.
+- Under `wave run --seed` it begins at 0 as well.
+
 **Reading a file.** What `open` gives stands at the first byte, and each read goes on where the last one ended.
 
 - `read(mut f, most)` gives the next bytes as a `vec[u8]`, whatever they are. There are `most` of them unless the file ends before, and none once it has ended. So the pieces are the same on every system. Asking for less than one byte traps.
+- `read_at(f, from, most)` gives the bytes from the place `from` on, `most` of them or fewer where the file ends. It moves nothing: `read` goes on where it was, so several tasks may read one file in several places at the same time. Asking for less than one byte traps, and so does a place before the first one. What has no places, such as a pipe, is `io_failed(29)`.
 - `read_all(mut f)` gives all that is left as a `string`, and is `not_text` if that is no UTF-8.
-- A file is read as it is asked for, and not kept in memory. Whoever changes it meanwhile may be seen. `open` reads the first 64 KB ahead, so a shorter file is not open in the system any more when `open` has ended.
+- A file is read as it is asked for, and not kept in memory. Whoever changes it meanwhile may be seen. `open` reads the first 64 KB ahead, so a shorter file is not open in the system any more when `open` has ended. In a program that calls `read_at` it stays open until `close`, and `read_at` gives what the file has by then.
 
 **Other programs.** `proc` starts them, as children of this one. That needs `io.proc`, whichever program it is.
 
@@ -1826,6 +1842,22 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 - **In a `test`** no program starts. Its block says what one would do: `proc.pretend(c, sec(5), proc.finished(ending: exited(2), out: …, error: …))`. It goes for a command that is equal in every field. The last one said counts, and any other command is `not_found`. The outputs are there at once and the end comes after that time, which passes only while everybody waits. A seed cuts up what `read` gives. Only the block of a `test` calls it (`E0616`).
 - `wave run --seed` traps when a program is to be started, since nothing could make that do the same again.
 
+**Writing a file.** `create_temp` begins one that nobody sees, and `persist(move tmp, path)` puts it at its place.
+
+- Whoever opens `path` finds the file that was there before or all of the new one, never a half. When `persist` fails, the old one stays and nothing is left of the new one.
+- It is written beside its target, in a file of its own whose name begins with `.wave-`, and then renamed. A program that is killed in the middle leaves that file, and no other program uses it again. It is safe to remove once its program is gone.
+- This protects from a program that ends, not from a computer that loses its power: `persist` does not wait until the disk has everything.
+
+- `open_append(path)` opens a file to write behind its end, or makes one that is empty. That is a `fs.appended`, and `write` and `close` take it as they take the others. Each `write` goes to the end as it is by then, so programs that write into one log do not write over each other. When one fails, a part of it may be there. Nobody waits for the disk here either.
+
+**What a path leads to.** These look at folders and change them. A failure leaves all as it was.
+
+- `facts(path)` gives a `fs.facts`: its `kind`, as in `list`, its `size` in bytes, and when it was `changed`, as a `clock.moment`. The size is 0 for whatever is no regular file. A link is told as a link, and `facts_behind` tells what it leads to.
+- `make_directory(path)` makes one folder. If anything is there, it is `exists`, and `not_found` without the folder around it. `folders.make` makes those as well, see Folders and what is in them.
+- `remove(path)` removes a file, or a link and not what it leads to. A folder is `is_a_directory`. `remove_directory(path)` removes an empty folder, and any other is `not_empty`. Nothing here removes what is in a folder.
+- `rename(from, to)` does it in one step, so nobody finds neither. A file replaces a file, and a folder an empty folder. Otherwise it is `is_a_directory`, `not_a_directory` or `not_empty`, as for `remove`. To another disk it is `io_failed(18)`: that takes a copy. A folder does not go into itself: `io_failed(22)`.
+- Systems disagree about paths that end in `/`, so here one always means a folder and never a link to one: `remove("link/")` is `not_a_directory`. To rename or remove a folder by a path that ends in `.` or `..` is `io_failed(22)`. One difference is left: a folder that is to replace a file inside of itself is `not_a_directory` on macOS and `io_failed(22)` on Linux and in a `test`.
+
 **Files below a folder.** `fs.open_under(root, name)` opens a file below `root` and never leaves it, whatever `name` says and whoever changes the folder meanwhile.
 
 - A `name` that is empty or absolute, or that has an empty part, a `.` or a `..`, or that is no name at all, see below, is `denied` before anything is looked at. So `a//b` and `a/` are.
@@ -1833,6 +1865,13 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 - Only a regular file is opened. A folder, a pipe, a socket and a device are `denied`, and opening one never waits.
 - Every folder on the way must be readable, not only searchable.
 - A file outside that has a second name below `root`, by a hard link or a mount, cannot be told from any other.
+
+**Files in a `test`** are in memory, and refused where a system refuses them, with the same error.
+
+- There are three folders: `/`, `/tmp` and `/home`, where the test stands, so a path without a `/` in front begins there. Any other folder has to be made first: `fs.make_directory("a")`, and then `fs.make_directory("a/b")`. Writing `a/b/c` without them is `not_found`.
+- Who has a file open reads on in it, whatever its path leads to meanwhile, and finds what was put behind its end.
+- Not simulated: links, permissions and a full disk. No test sees one of these, so a program that depends on them has to be tried on real files.
+- Under `wave run --seed` the files are the real ones.
 
 **Names that are not text.** To the system a name is bytes, and to a program it is a `str`. `list` writes a byte that belongs to no UTF-8 character as a zero byte and two digits from `0` to `9` and `a` to `f`, such as `"caf\u{0}e9"`. Every function of `fs` that takes a path understands that.
 
@@ -1915,7 +1954,7 @@ pub fn main() needs { alloc, io.term } {
 }
 ```
 
-- A program that imports one has it among its files, so it is checked, compiled where it is used and cached like the rest. Whoever imports none pays nothing.
+- A program that imports one has it among its files, so it is checked, compiled where it is used and cached like the rest. Whoever imports none pays nothing. Only `parallel.joined` and `parallel.sorters` are no such code. They come with the compiler, as the functions of `vec` do, since one moves elements that it knows nothing of, and the other asks what the machine has.
 - `wave explain heap` shows its public types and signatures with their contracts and what is written above them. `context` and `facts` answer about `heap.pop` as about any function, and a trap inside names `std/heap.wave` and the line.
 - Its examples and tests are run by whoever changes the library. It is not changed from a program, and no fix offers that.
 - Whatever gives one of its elements away traps when it is empty, as the `pop` of a `vec` does, so one asks for its `len` before.
@@ -1926,7 +1965,7 @@ pub fn main() needs { alloc, io.term } {
 | `heap` | The least comes out first, by the order of the type: `new`, `from_vec`, `push`, `pop`, `first`, `len` | `push` and `pop` grow with the logarithm of the length |
 | `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls: when all places are taken, all move into a room of twice the size. Only a `push` allocates |
 | `lists` | In a list in order: `find_place` for where something stands or would go, `merge` for one out of two, `is_sorted`. In any: `find_where` with a function, `find_least`, `find_greatest`, `sort_least` puts the least few in front, `reverse`, `keep` drops those that do not fit, `dedup` drops repeats that are side by side, `partition` puts those that fit in front. | `find_place` grows with the logarithm of the length, the others with the length. `sort_least` grows with the length, and at worst also with the logarithm of how many are wanted |
-| `parallel` | `each_piece(v, size, f)` hands pieces of `size` elements to `f` on several cores, and gives the results in the order of the pieces, so a sum of fractions is the same on any number of cores. It stands apart from `lists`, since a program with threads pays for them wherever it counts and allocates | It grows with the length, shared out among the cores |
+| `parallel` | `each_piece(v, size, f)` hands pieces of `size` elements to `f` on several cores, and gives the results in the order of the pieces, so a sum of fractions is the same on any number of cores. `map(v, size, f)` gives what `f` makes of each element, and `keep(v, size, fits)` a copy of those that fit, both in the order of the list; the first failure in that order counts. `sort(mut v)` leaves what `slice.sort` leaves, see Sorting on several cores below, and `sorters` says how many threads that may take. `joined(each)` takes a list of lists and puts them behind each other, on several cores from 2 MB on; what the elements own is moved, not copied, and until the end there is room for both. A list that is the only one with elements is the result as it is. The module stands apart from `lists`, since a program with threads pays for them wherever it counts and allocates | It grows with the length, shared out among the cores. A list of one piece stays on the thread of its caller |
 | `bits` | Of a `u64`: `ones`, `leading_zeros`, `trailing_zeros`, `rotate`, `reverse_bytes`; of a `u32`: `rotate_32` | One instruction where the chip has one |
 | `binary` | Numbers as bytes, `little` or `big` first: `u16_at`, `u32_at` and `u64_at` in a `slice[u8]`, `set_u16`, `set_u32` and `set_u64` over what is there, `put_u16`, `put_u32` and `put_u64` at the end of a list; `varint_at` and `put_varint` for as many bytes as a number needs (LEB128), with `to_zigzag` and `from_zigzag` for those below zero. A place outside traps; a `varint` that is cut short or has more than 64 bits is a failure | The same for every number; as fast as the shifts written out |
 | `bytes` | In a `slice[u8]`: `find_byte`, `find_any` for the first of a few bytes, `find_last_byte`, `trimmed`; `pieces` between one byte and the next and `fields` between spaces give parts to loop over | Grows with what is looked at, for the first two sixteen bytes at a time |
@@ -1944,6 +1983,9 @@ pub fn main() needs { alloc, io.term } {
 | `deflate` | Packs and unpacks by DEFLATE, `bare` or inside of `zlib` or `gzip`: `pack` and `unpack` for all of it at once, a `packer` and an `unpacker` for one part at a time, see DEFLATE below | Grows with the length, whatever the data. An unpacker keeps up to 128 KB of what came out, and the part it was given. A packer takes about 1 MB |
 | `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
+| `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
+| `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
+| `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
@@ -2001,6 +2043,89 @@ fn main() needs { alloc, io.term } {
 - `folder("b.txt")` is `.`, which `fs` takes as it is. `ending(".profile")` is empty, and `ending("a.tar.gz")` is `.gz`.
 - **Patterns.** `matches(pattern, path)` asks for the whole path. `*` and `?` never stand for a `/`, a part that is `**` stands for any number of parts, and `a/**` is what lies in `a` without `a`. There is no wrong pattern: a `[` that nothing closes is itself.
 
+**Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
+
+```lang
+import folders
+import fs
+
+fn total(root: str) -> i64 fails folders_err needs { suspend, io.fs.read, alloc } {
+    var bytes = 0
+    var w = folders.new_walk(root)
+    while true {
+        match try await folders.next(mut w) {
+            some(e) => {
+                if e.path == "{root}/target" { folders.skip(mut w) }
+                if e.kind == regular { bytes += await fs.size(e.path) catch _ { 0 } }
+            },
+            none => { break },
+        }
+    }
+    bytes
+}
+```
+
+- **Order.** `next` gives a folder and then all that is in it, and names in the order of their bytes. The folder that the walk began with is not given, and begins each `path`. `skip` leaves out what is in the folder that `next` gave last.
+- **Links** are given as `symlink` and not followed, so every walk ends. Only one that the walk begins with is followed. Paths are looked up anew each time, so whoever swaps a folder for a link during the walk can lead it elsewhere. What a stranger may change is opened with `fs.open_under`.
+- **What changes meanwhile.** A folder is read when the walk gets to what is in it. If it is gone by then, or no folder any more, nothing of it comes, and that is no failure. A file may be gone when it is opened, which `fs` tells then.
+- **A folder that cannot be read** fails with a `folders_err`, which has its `path` and `why`. The next call goes on behind it. So does a folder whose path is longer than the system takes, which is 1,023 bytes on macOS and 4,095 on Linux.
+- **Any depth.** Nothing calls itself, so no tree fills the stack.
+- `make(path)` makes a folder and those around it that are missing. It is no failure if it is there, or if another program makes one meanwhile. Whatever else is in the way fails as `fs.make_directory` does, and what was made until then stays. It needs `io.fs.read` too, to see whether what is there is a folder.
+
+**Dates.** A `dates.local` is what a calendar and a clock on a wall show, and a `clock.moment` is when something was. An offset from UTC or a zone leads from one to the other, and nothing in `dates` takes one for the other without it.
+
+```lang
+import clock
+import dates
+
+fn reminder(place: dates.zone, now: clock.moment) -> string fails dates_err needs { alloc } {
+    let today = (try dates.in_zone(place, now)).local.day
+    let at = dates.local(day: try dates.add_days(today, 1), time: try dates.new_time(8, 30, 0, 0))
+    let when = match dates.moments(place, at) {
+        once(m) => m,
+        twice(first, _) => first,
+        never(_, after) => after,
+    }
+    try dates.rfc3339(when)
+}
+```
+
+- **Days.** A `dates.day` is in the years 1 to 9999 of the calendar of today, also before that was introduced, and there is no `day` that no calendar has: `new_day(2023, 2, 29)` is `no_such_date`. `parts`, `weekday` and `days_between` ask it, and a day is written as `2024-02-29`. Whatever would leave those years is `out_of_range` and no trap.
+- **Months.** `add_months` gives the last day where the month is too short, so a month after 31 January is 28 or 29 February. A month after that is the 28th or 29th of March, and not the 31st: whoever goes on from month to month counts them from the first day.
+- **Times.** A `dates.clock_time` ends at 23:59:59.999999999. A second 60, which RFC 3339 allows for the seconds that UTC has now and then, is `no_such_date`: a `clock.moment` does not count it.
+- **RFC 3339.** `rfc3339(m)` is in UTC with a `Z`, and `rfc3339_at(m, offset)` as clocks show it that are `offset` seconds ahead. The form has whole minutes below a day, so any other offset is a `bad_offset` and is not rounded; some zones had seconds in theirs until 1972. A fraction has 0, 3, 6 or 9 digits, as few as lose nothing. `read_rfc3339` gives a `dates.stamp`, which is a `local` and its offset, and `moment_of` the moment. It takes a small `t` and `z`, no space for the `T`, and at most nine digits of a fraction. `-00:00` says that the offset is not known, and is read as 0.
+- **HTTP.** `http_date` writes the form that a server has to write, and `read_http_date` reads the three that it has to understand. One has a year of two digits, for which it asks for `now`: it is the last such year that is not more than 50 years ahead. If the day of the week is another, it is `no_such_date`.
+- **Zones.** `load_zone("Europe/Berlin")` reads what the system has in `/usr/share/zoneinfo`, and it alone needs `io.fs.read`. `read_zone` takes the bytes of such a file from anywhere: no number in it is believed before it was compared with what is there, and `not_a_zone` says at which byte it is wrong. Files that count leap seconds are refused. `in_zone` gives the `stamp` for a moment, and `short_name` what the time is called then, such as `CEST`.
+- **Twice or never.** Where clocks are set back a time comes twice, and where they are put forward one never comes. `moments(zone, local)` says which it is: `once`, `twice` with both, or `never`. Then it has the moment before the change and the one after it that are off by as much as the clock jumped, so 2:30 becomes 1:30 or 3:30. `only(moments(z, l))` fails with `twice` or `never` instead. Nothing chooses in silence.
+- Forms by a pattern, other languages and weeks by their number are not here.
+
+**Logs.** A `log.logger` is handed to whoever writes a log. There is none that a program has anyway, so the signature of a function says that it may write one.
+
+```lang
+import log
+
+fn answer(l: log.logger, path: str, millis: i64) needs { io.term, io.clock, alloc } {
+    let mine = log.with_fields(l, [log.field("path", path)])
+    log.say(mine, info, "answered", fn() { [log.number("ms", millis)] })
+    if millis > 500 { log.say(mine, warning, "slow", fn() { [log.number("ms", millis), log.truth("again", false)] }) }
+}
+```
+
+- **The line.** `time`, `level` and `msg`, then the fields of `with_fields`, then those of the call, as Go's `log/slog` has them: `time=2024-02-29T08:30:00Z level=WARNING msg=slow path=/a ms=612`, or in the form `json` one object. The levels are `DEBUG`, `INFO`, `WARNING` and `ERROR`, where Go says `WARN`. The time is that of `clock.wall` in UTC, written by `dates.rfc3339`; outside of the years 1 to 9999 it is the seconds of the moment. `line` is given the moment, needs no `io` and asks for no level, so a test can say what comes out.
+- **Kinds.** `number` and `truth` have no quotes in JSON, nor has a `fraction`. An infinite one and what is no number are texts there, `"inf"` and `"NaN"`.
+- **Nothing forges a line.** A message, a name or a text may be from a stranger. Ends of lines, `\"`, `\\`, all other control signs, blanks that are no plain one, and signs that nobody sees or that turn the direction of a text are written as escapes, in both forms. In the form `text` whatever is empty or has a blank, a `"`, a `=` or one of those signs stands in quotes. Letters that only look like others are left as they are, and so are U+FE00 to U+FE0F, which say how the sign before them looks.
+- **No name comes twice.** A field gets a `_` behind its name, or several, where the line has that name already: `time`, `level`, `msg`, one of `with_fields`, or one of the same call. Go writes both, and then a reader of JSON takes one of them and does not say which.
+- **At once.** `say` only reads the logger, so tasks and the threads of a `par for` share one. Each line is written whole to standard error; which comes first is open.
+- **A level that is off.** `say` does not call the function, so no field is made and no clock is asked. That costs about 2 ns, for the call and the closure. Asking `is_on` before was not to be told from no log at all, which is for the innermost loops. A line that is made costs about 400 ns, without writing it.
+
+**Sorting on several cores.** `parallel.sort` cuts a list into eight parts, sorts each on a thread of its own, and joins neighbours until one is left. So that the last join is not the work of one thread, both runs are first cut where the parts of the result end. It needs no second list.
+
+- **It is `slice.sort` where that is faster:** below 16,000 elements, on one core, in a test, and for whole numbers and `ordered.float` at any length. Those are sorted without comparing, and with eight threads 8 million of them still took twice as long. `sorters[t]()` is 1 then.
+- **From two threads on it pays** for whatever is compared. A million texts of 14 bytes took 124 to 174 ms with one thread, 71 to 101 with two, 54 to 84 with three and 30 to 35 with eight; 16,000 of them 1.0 to 1.1, 0.8 to 1.1, 0.6 to 0.8 and 0.5 to 0.6 ms.
+- **`map` and `keep`** begin to gain at two pieces. On one thread they take 5 to 20% longer than a loop with `push`, and with two about 0.6 of its time from 64,000 elements of cheap work on.
+
+Measured on a Mac with an M2 Pro on which other work ran, the least and the greatest of five starts: `experiments/par/sorted.out`.
+
 **Lines.** A `lines.reader` takes parts from anywhere, cut anywhere, and gives the same lines.
 
 ```lang
@@ -2040,7 +2165,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |
-| `path`, `path/filepath` | `paths` | Going through all folders below one, which waits for more of `fs`. Paths of Windows |
+| `path`, `path/filepath` | `paths`, `folders` | Paths of Windows |
 | `bufio` | `lines`. `net.read` and `fs.read` give parts of any size, so nothing else needs a buffer around it | |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }`, `numbers`, `text.quoted` | A number for a smaller type is `parse_i64` and a comparison. Exponents such as `1.5e+07` are left out until somebody needs them |
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
@@ -2049,8 +2174,30 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
+| `time` | `clock`, `dates` | Forms by a pattern, names of months in other languages, weeks by their number |
+| `log/slog` | `log` | Groups of fields, the place in the program, other levels, and lines that go elsewhere than to standard error: `line` gives them |
 | `math/rand` | `rand`, `sample` | Numbers along a bell curve |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
+
+**Being asked to end.** Not built yet, and only designed. A system asks a program to end with a signal, and a server then wants to finish what it has begun. A task waits for that as for anything else:
+
+```
+await nursery n {
+    spawn(n, fn { await serve(…) })
+    _ = await proc.asked()
+    fail stopping
+}
+```
+
+- `proc.asked()` gives a `proc.wish` and needs `suspend` and `io.proc`. A wish is `stop`, `key` or `hung_up`: the signals `TERM`, `INT` and `HUP`. No other signal is given to a program.
+- **There is no new way to end.** The block fails, the nursery cancels its tasks, and each runs its `defer` with the five seconds that a cancelled scope has. Whoever wants to finish requests first tells the tasks through a channel, and fails later. The exit code is up to `main`: other programs expect 143 after `stop` and 130 after `key`.
+- **Only while somebody waits.** Before the first `asked` and after a cancelled one, a signal does what it always does, which is to end the program. So a program that never asks is as before, and one that hangs before it asks can be ended.
+- **The second one ends the program at once.** When the first is delivered, the way of the system is back. A cleanup that hangs is then ended by asking again, as people do.
+- Several tasks that wait all get the same wish. Two signals before any of them runs count as the first.
+- The handler writes one byte into a pipe and does nothing else, since hardly anything is allowed there. The loop of the thread that waits reads it. A handler that was there before, such as one of C, is put back afterwards.
+- A key at the terminal reaches the children of the program as well. What they do about it is theirs.
+- Refused where the process is not ours: in a library for other languages, and in an isolate. To begin with, only the first thread may wait, and not the items of an `await par for`.
+- In a `test` no signal of the system counts. `proc.pretend_asked(sec(3), stop)` says that one comes after that time. Under `wave run --seed` it is the real one.
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 
@@ -2445,7 +2592,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 
 ### The runtime under tasks
 
-Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. Its licence is MIT or Apache-2.0, as the user chooses, and `vendor/libratev` holds the part that is used here. A program has it only if its tasks use `net`, `fs` or C that waits.
+Sockets, waking and cancelling run on [libratev](https://github.com/xuckless/libratev), a C driver that offers one completion interface over io_uring, epoll, kqueue and IOCP. It fits because it already keeps the rules set here for C. Its licence is MIT or Apache-2.0, as the user chooses, and `vendor/libratev` holds the part that is used here. A program has it only if its tasks use `net`, `fs`, `term.read` or C that waits.
 
 | This language says | libratev does |
 |---|---|

@@ -44,6 +44,12 @@ static void item_stops(void) {
     CHECK(busy_squares(1000) == squares(1000) && busy_stops_in_item(2) == busy_ok);
   }
 }
+/// The system refuses what the library begins with. That is no trap of one call, since the next would find nothing begun.
+static void trap_begins(void) {
+  pthread_key_t key;
+  while (!pthread_key_create(&key, NULL));
+  busy_stops_in_item(2);
+}
 /// What traps below C ends no call above that C.
 static void within_c(void) {
   int64_t got = 0;
@@ -192,7 +198,7 @@ static void come_and_go(void) {
 
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
-  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(item_stops), CASE(within_c), CASE(hook_lost), CASE(trap_within), CASE(trap_called_back), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
+  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(item_stops), CASE(trap_begins), CASE(within_c), CASE(hook_lost), CASE(trap_within), CASE(trap_called_back), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
   CASE(signals_stay), CASE(forked), CASE(hands_of_child), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

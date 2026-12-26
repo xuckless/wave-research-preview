@@ -1,0 +1,20 @@
+// One task waits for a key, and the others go on. In a `test` there is no input, so nobody waits.
+import clock
+import term
+
+fn key() -> string needs { suspend, io.term, alloc } { unwrap_or(string.from_bytes(await term.read(1)), "no text") }
+
+fn waits() needs { suspend, io.term, io.clock, alloc } {
+    await nursery n {
+        spawn(n, fn { term.print("typed {await key()}") })
+        await clock.sleep(ms(20))
+        term.print("still here")
+    }
+}
+
+test "nothing is typed" {
+    assert await key() == ""
+    await waits()
+}
+
+pub fn main() needs { suspend, io.term, io.clock, alloc } { await waits() }

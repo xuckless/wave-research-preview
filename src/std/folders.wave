@@ -1,0 +1,123 @@
+// Folders with all that is in them. A walk gives what lies below a folder, however deep, and follows no link:
+//
+//     var w = folders.new_walk("src")
+//     while true {
+//         match try await folders.next(mut w) {
+//             some(e) => use(e.path, e.kind),
+//             none => break,
+//         }
+//     }
+import fs
+import paths
+import text
+
+// Something below the folder that the walk began with. That one begins each `path`.
+pub type entry = struct { pub path: string, pub kind: fs.entry_kind } derives eq, show
+
+// The folder that cannot be read, and why.
+pub type folders_err = struct { pub path: string, pub why: fs_err } derives eq, show
+
+pub type walk = struct {
+    begin: string,
+    // The folder whose names come next: the one that the walk begins with, or the one that it gave last.
+    unread: option[string],
+    // Still to come, the next one last.
+    ahead: vec[entry],
+}
+
+// Nothing is read before the first `next`. If `folder` itself is a link, it is followed.
+pub fn new_walk(folder: str) -> walk needs { alloc } {
+    walk(begin: copy folder, unread: some(copy folder), ahead: [])
+}
+
+// What comes next, or nothing at the end: a folder, then all that is in it, and names in the order of their bytes. A folder is
+// read when the walk gets to what is in it. What was taken away by then is left out. If it cannot be read, this fails, and the
+// next call goes on behind it.
+pub fn next(w: mut walk) -> option[entry] fails folders_err needs { suspend, io.fs.read, alloc }
+    changes w.unread, w.ahead
+{
+    // It stays in `w` until it is read, so a call that is cancelled leaves nothing out.
+    match copy w.unread {
+        some(folder) => {
+            let names = await fs.list(folder) catch why {
+                w.unread = none
+                if folder == w.begin or (why != not_found and why != not_a_directory) { fail folders_err(path: move folder, why: move why) }
+                []
+            }
+            w.unread = none
+            for i in 0..len(names) {
+                let e = names[len(names) - 1 - i]
+                push(mut w.ahead, entry(path: paths.join(folder, e.name), kind: e.kind))
+            }
+        },
+        none => { },
+    }
+    if len(w.ahead) == 0 { return none }
+    let e = pop(mut w.ahead)
+    if e.kind == directory { w.unread = some(copy e.path) }
+    some(move e)
+}
+
+// Leaves out what is in the folder that `next` gave last.
+pub fn skip(w: mut walk) needs {}
+    changes w.unread
+{
+    w.unread = none
+}
+
+// Makes a folder, and those around it that are missing. It is no failure if it is there already, or if another program makes
+// one of them meanwhile. Those that were made stay when a later one fails.
+pub fn make(path: str) fails fs_err needs { suspend, io.fs } {
+    var end = len(path)
+    // Up to the first that is there, and down again.
+    while not try await stands(path[0..end]) {
+        end = match text.find_last(text.trim_end(path[0..end], "/"), "/") { some(i) => len(text.trim_end(path[0..i], "/")), none => 0 }
+        if end == 0 { fail not_found }
+    }
+    while end < len(path) {
+        let from = len(path) - len(text.trim_start(path[end..len(path)], "/"))
+        end = match find(path[from..len(path)], "/") { some(i) => from + i, none => len(path) }
+        if not try await stands(path[0..end]) { fail not_found }
+    }
+}
+
+// Whether the folder is there now. Only the one around it may be missing.
+fn stands(path: str) -> bool fails fs_err needs { suspend, io.fs } {
+    await fs.make_directory(path) catch why {
+        if why == not_found { return false }
+        // Systems say different things of a folder that is there, such as `denied` where nothing may be made beside it.
+        let behind = await fs.facts_behind(path) catch _ { fail why }
+        if behind.kind != directory { fail why }
+    }
+    true
+}
+
+fn walked(folder: str) -> string fails folders_err needs { suspend, io.fs, alloc } {
+    var w = new_walk(folder)
+    var out = ""
+    while true {
+        match try await next(mut w) {
+            some(e) => {
+                append(mut out, "{e.path} ")
+                if paths.name(e.path) == "skipped" { skip(mut w) }
+                // As another program may, just before the walk gets there.
+                if paths.name(e.path) == "gone" { await fs.remove_directory(e.path) catch _ { assert false } }
+            },
+            none => { break },
+        }
+    }
+    out
+}
+
+test "a folder comes before what is in it, and names in order" {
+    for path in ["t/a/b/c", "t/a-b", "t/é", "t/a/gone", "t/a/skipped/d", "t//B"] { await make(path) catch _ { assert false } }
+    assert catch await walked("t") == ok("t/B t/a t/a/b t/a/b/c t/a/gone t/a/skipped t/a-b t/é ")
+    assert catch await walked("t/a/") == ok("t/a/b t/a/b/c t/a/skipped ")
+    assert catch await walked("t/none") == err(folders_err(path: "t/none", why: not_found))
+}
+
+test "a tree may be deep" {
+    await make(repeat("d/", 2000)) catch _ { assert false }
+    let deep = await walked("d") catch _ { "" }
+    assert len(collect(words(deep))) == 1999
+}
