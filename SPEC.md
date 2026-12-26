@@ -1342,7 +1342,7 @@ fn main() needs { alloc, io.term } {
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines`, `http` |
-| `os` | `fs`, `folders`, `dates`, `log`, `flags`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
+| `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
 
@@ -1952,7 +1952,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `lines`, `mime` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -2009,6 +2009,7 @@ pub fn main() needs { alloc, io.term } {
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 | `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
+| `mime` | What a file is: `of_path` by its ending, `read_type`, `parameter_of` and `write_type` for a `Content-Type`; forms with files by a `reader` with limits and `give`, `next`, `current` and `data`, and by a `writer` with `add`, `add_file` or `begin_file` and `write`, and `finish`; `safe_name` for the name of a file from elsewhere, see Mime below | Grows with the length. A reader keeps the part it was given, and at most the head of one entry |
 | `http` | HTTP/1.1 as bytes, for servers and clients: a `reader` by `new_reader(side, limits)`, `give` and `next`, then its `head`, `part` and `stays`; a `writer` by `new_writer()`, `put_reply` or `put_request`, `put_body` and `put_end`, see Messages of HTTP below | Grows with the length. A head of 401 bytes took 0.6 µs, and 2 with Go's `ReadRequest`, which makes a map and a URL of it (a trial on a busy Mac) |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
@@ -2097,6 +2098,16 @@ fn dial(link: str) -> net.conn fails url_err | net_err needs { suspend, io.net.c
 - **Paths.** `path` is as it came, with every `..` and `%2e`. `segments` decodes each part after cutting, so one may hold a `/`, and it refuses `.` and `..`, also those written with `%`. What is decoded is text, or `not_text`.
 - **`join`** follows 5.2 of the RFC and takes away `.` and `..`. It refuses a path that would then be read as a host. The result may be another server, which `same_origin` tells.
 - **Pairs** keep their order, and a name may come twice: `?a=1&a=2` gives both, and which one counts is up to the program. A `+` is a blank there and nowhere else, and `;` separates nothing.
+
+**Mime.** `mime` says what a file is, reads and writes the value of a `Content-Type`, and does the same with forms that have files in them, `multipart/form-data`. Mail is not in it.
+
+- **By the ending.** `mime.of_path("a/index.html")` is `text/html; charset=utf-8`. The table is part of the module and the same on every system. For an ending that is not in it, or none, it is `application/octet-stream`, which a browser keeps and does not show. Nobody looks into the file.
+- **A type.** `mime.read_type(value)` gives a `media` with its `name` and `parameters`, all names in small letters, and `parameter_of(m, "charset")` one of them. A parameter that comes twice is refused, and so is one in pieces (`a*0=`). `write_type` is the other way, and fails where a sign could end the line.
+- **Reading a form.** `mime.new_reader(content_type, mime.limits(parts: 20, head: 4096, each: 1 << 24, all_together: 1 << 25))`, then `give`, `next`, `current` and `data` as for `tar`: `more`, `begins`, `part`, and `over`, with which alone the form is known to be whole. After a failure `next` fails in the same way again. Fields and files come in the same way, so the program says which it keeps in memory.
+- **An entry** has the `name` of the field, `file` if a file was sent, and `kind`, which is what the sender says of it and no more. `file` is empty where none was chosen.
+- **Names of files** have gone through `mime.safe_name`: folders and drives in front are taken off, of `/` and of `\`, each sign that nobody would see is a `_`, and `..` is no name at all. What is left is the name of a file below any folder. It may still be there already, or be one that a system keeps for itself, so whoever writes to a disk does best with names of its own.
+- **Refused** is what two readers would understand in two ways: a name or a type said twice, blanks around a `=`, a line without a carriage return, text in front of the first boundary or behind the last, and a boundary whose line goes on. `filename*`, with letters in UTF-8, goes before `filename`, as in Go.
+- **Writing a form.** `new_writer` with a boundary that nobody can guess, `add` for a field, `add_file`, or `begin_file` and `write` for what is too long to be kept, `finish` and `take`. `content_type(w)` is what the request says. A control sign in a name is refused, and so is a file whose name `safe_name` would change. `new_writer_by(boundary)` gives the same bytes each time.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
@@ -2365,7 +2376,8 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `hash/crc32`, `hash/adler32`, `crypto/md5`, `crypto/sha1`, `crypto/sha256`, `crypto/sha512`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
 | `encoding/csv` | `csv` | Lines that begin with a sign for a remark, and quotes that are taken as they come |
-| `net/http` | `http` | What waits: a server and a client on a connection. Cookies, forms, `multipart`, files and routes by a pattern come after it |
+| `net/http` | `http` | What waits: a server and a client on a connection. Cookies, files and routes by a pattern come after it |
+| `mime`, `mime/multipart` | `mime` | The types that a system knows besides, other lines in the head of a part, all of a form at once with its files on the disk, and everything for mail |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/tar` | `tar` | Files with holes, who owns a file, the numbers of devices, and writing devices |

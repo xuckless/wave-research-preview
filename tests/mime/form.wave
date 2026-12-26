@@ -1,0 +1,101 @@
+// Reads the forms that `forms.py` made or broke, and makes some that others read.
+import encodings
+import fs
+import mime
+import term
+
+const MOST: mime.limits = mime.limits(parts: 1000, head: 4096, each: 1 << 26, all_together: 1 << 26)
+
+fn hex(s: str) -> string needs { alloc } { encodings.to_hex(bytes(s)) }
+
+// Each part as its name, its file or `-`, its type and its data, in parts of `size` bytes.
+fn read(kind: str, form: slice[u8], size: i64) -> string fails mime_err needs { alloc } {
+    var r = try mime.new_reader(kind, MOST)
+    var out = "ok"
+    var at = 0
+    while true {
+        match try mime.next(mut r) {
+            more => {
+                let to = min(at + size, len(form))
+                mime.give(mut r, form[at..to])
+                at = to
+            },
+            begins => {
+                let e = mime.current(r)
+                append(mut out, " {hex(e.name)},{match e.file { some(name) => hex(name), none => "-" }},{hex(e.kind.name)},")
+            },
+            part => append(mut out, encodings.to_hex(mime.data(r))),
+            over => break,
+        }
+    }
+    out
+}
+
+// The other way round, from lines of what `read` gives, with a file written in two parts.
+fn made(told: str) -> vec[u8] fails mime_err needs { alloc } {
+    var w = mime.new_writer_by("a boundary:x")
+    for e in split(told, " ") {
+        let parts = collect(split(e, ","))
+        let data = from_hex(parts[3])
+        if parts[1] == "-" {
+            try mime.add(mut w, text_in(parts[0]), text_in(parts[3]))
+        } else {
+            try mime.begin_file(mut w, text_in(parts[0]), text_in(parts[1]), text_in(parts[2]))
+            mime.write(mut w, data[0..len(data) / 2])
+            mime.write(mut w, data[len(data) / 2..len(data)])
+        }
+    }
+    mime.finish(mut w)
+    mime.take(mut w)
+}
+
+fn from_hex(s: str) -> vec[u8] needs { alloc } {
+    match catch encodings.from_hex(s) { ok(v) => v, err(_) => [] }
+}
+
+fn text_in(s: str) -> string needs { alloc } { unwrap_or(string.from_bytes(from_hex(s)), "?") }
+
+fn number(v: slice[u8], at: i64) -> i64 needs {} {
+    i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
+}
+
+// Each case is 0 to read a form, 1 to make one or 2 to read a type alone, how large the parts are, how long the type and the rest
+// are, and then both.
+fn try_all(path: str) fails fs_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    var at = 0
+    while at < len(data) {
+        let middle = at + 13 + number(data, at + 5)
+        let end = middle + number(data, at + 9)
+        let kind = unwrap_or(string.from_bytes(data[at + 13..middle]), "?")
+        let rest = data[middle..end]
+        match data[at] {
+            0 => match catch read(kind, rest, number(data, at + 1)) { ok(said) => term.print(said), err(e) => term.print("err {e}") },
+            1 => match catch made(unwrap_or(string.from_bytes(rest), "?")) { ok(v) => term.print(encodings.to_hex(v)), err(e) => term.print("err {e}") },
+            _ => match catch mime.read_type(kind) {
+                ok(m) => {
+                    var line = "ok {hex(m.name)}"
+                    for p in m.parameters { append(mut line, " {hex(p.name)},{hex(p.value)}") }
+                    term.print(line)
+                },
+                err(e) => term.print("err {e}"),
+            },
+        }
+        at = end
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    await try_all(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}

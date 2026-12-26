@@ -1,0 +1,726 @@
+// What a file is, as the web says it: the type for the ending of a name, the value of a `Content-Type`, and forms with files in
+// them, `multipart/form-data`, as a browser sends an upload.
+//
+//     var r = try mime.new_reader(content_type, mime.limits(parts: 20, head: 4096, each: 1 << 24, all_together: 1 << 25))
+//     while true {
+//         match try mime.next(mut r) {
+//             more => mime.give(mut r, …),
+//             begins => { … mime.current(r).name … },
+//             part => { … mime.data(r) … },
+//             over => break,
+//         }
+//     }
+//
+// Everything in a form is what a stranger says, also the type of a file. What two readers could understand in two ways is
+// refused. Mail is not read here.
+import bytes
+import encodings
+import paths
+import rand
+import text
+import url
+import utf8
+
+pub type mime_err = enum {
+    // By the number of the byte where that shows.
+    broken(i64, fault),
+    // A name with a sign that no name should have, or of a file with a folder in front.
+    unsafe_name(string),
+    not_supported(string), too_many(i64), too_large(string, i64),
+} derives eq
+
+pub type fault = copy enum { no_type, wrong_parameter, said_twice, no_boundary, wrong_head, no_name, not_text, cut_short, boundary_goes_on, more_behind_the_end } derives eq
+
+impl show for mime_err {
+    fn show(x: mime_err, out: mut string) needs { alloc } {
+        match x {
+            broken(at, what) => append(mut out, "byte {at}: {described(what)}"),
+            unsafe_name(name) => append(mut out, "{text.quoted(name)} is no name to send"),
+            not_supported(what) => append(mut out, "{what} is not supported"),
+            too_many(most) => append(mut out, "it has more than {most} parts"),
+            too_large(name, most) => append(mut out, "with {text.quoted(name)} it is more than {most} bytes"),
+        }
+    }
+}
+
+fn described(f: fault) -> str from f needs {} {
+    match f {
+        no_type => "this is no type, such as `text/plain`",
+        wrong_parameter => "this is no parameter, such as `charset=utf-8`",
+        said_twice => "this was said already",
+        no_boundary => "the boundary has to be here",
+        wrong_head => "this line is no name, colon and value",
+        no_name => "this part is no field of a form with a name",
+        not_text => "this is no UTF-8",
+        cut_short => "the form ends too early",
+        boundary_goes_on => "the boundary is here, but its line goes on",
+        more_behind_the_end => "something follows the end",
+    }
+}
+
+// ---- By the ending
+
+// The type for a file of this name, as a `Content-Type` has it. For an ending that is not here, or none, it is
+// `application/octet-stream`, which a browser keeps as a file and does not show. Files are not looked into.
+pub fn of_path(path: str) -> string needs { alloc }
+    example of_path("a/index.HTML") == "text/html; charset=utf-8" and of_path("x.tar.gz") == "application/gzip"
+    example of_path("a.png/b") == "application/octet-stream" and of_path(".png") == "application/octet-stream"
+{
+    match ascii_lower(paths.ending(path)) {
+        ".html" | ".htm" => "text/html; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".js" | ".mjs" => "text/javascript; charset=utf-8",
+        ".txt" | ".text" | ".log" => "text/plain; charset=utf-8",
+        ".md" => "text/markdown; charset=utf-8",
+        ".csv" => "text/csv; charset=utf-8",
+        ".ics" => "text/calendar; charset=utf-8",
+        ".vtt" => "text/vtt; charset=utf-8",
+        ".xml" | ".xsl" => "text/xml; charset=utf-8",
+        // UTF-8 by its own rules, so it says no `charset`.
+        ".json" | ".map" => "application/json",
+        ".webmanifest" => "application/manifest+json",
+        ".xhtml" | ".xht" => "application/xhtml+xml",
+        ".wasm" => "application/wasm",
+        ".pdf" => "application/pdf",
+        ".rtf" => "application/rtf",
+        ".ps" | ".eps" | ".ai" => "application/postscript",
+        ".zip" => "application/zip",
+        ".gz" | ".tgz" => "application/gzip",
+        ".tar" => "application/x-tar",
+        ".epub" => "application/epub+zip",
+        ".doc" => "application/msword",
+        ".xls" => "application/vnd.ms-excel",
+        ".ppt" => "application/vnd.ms-powerpoint",
+        ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".png" => "image/png",
+        ".apng" => "image/apng",
+        ".jpg" | ".jpeg" | ".jfif" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".avif" => "image/avif",
+        ".svg" => "image/svg+xml",
+        ".ico" => "image/vnd.microsoft.icon",
+        ".bmp" => "image/bmp",
+        ".tif" | ".tiff" => "image/tiff",
+        ".mp3" => "audio/mpeg",
+        ".m4a" => "audio/mp4",
+        ".ogg" | ".oga" | ".opus" => "audio/ogg",
+        ".wav" => "audio/wav",
+        ".flac" => "audio/flac",
+        ".weba" => "audio/webm",
+        ".mp4" => "video/mp4",
+        ".webm" => "video/webm",
+        ".ogv" => "video/ogg",
+        ".woff" => "font/woff",
+        ".woff2" => "font/woff2",
+        ".ttf" => "font/ttf",
+        ".otf" => "font/otf",
+        _ => "application/octet-stream",
+    }
+}
+
+// ---- The value of a `Content-Type`
+
+pub type parameter = struct { pub name: string, pub value: string } derives eq, show
+
+// `name` is such as `text/html`. It and the names of the parameters are in small letters, however they were sent.
+pub type media = struct { pub name: string, pub parameters: vec[parameter] } derives eq, show
+
+// What a `Content-Type` says. The same parameter twice is refused, since one reader takes the first and another the last.
+pub fn read_type(value: str) -> media fails mime_err needs { alloc } {
+    let found = try read_value(value, 0)
+    if not contains(found.name, "/") { fail broken(0, no_type) }
+    for p in found.parameters { if contains(p.name, "*") { fail not_supported("a parameter in pieces or with its own letters") } }
+    found
+}
+
+// The value of a parameter, by its name in small letters.
+pub fn parameter_of(m: media, name: str) -> str? from m needs {} {
+    match place_of(m.parameters, name) { some(i) => some(m.parameters[i].value), none => none }
+}
+
+fn place_of(all_of: slice[parameter], name: str) -> option[i64] needs {} {
+    for i in 0..len(all_of) { if all_of[i].name == name { return some(i) } }
+    none
+}
+
+// As `read_type` takes it. It fails where a name is none, or a sign in a value could end the line.
+pub fn write_type(m: media) -> string fails mime_err needs { alloc } {
+    let at = unwrap_or(find(m.name, "/"), 0)
+    if at == 0 or not is_token(m.name[0..at]) or not is_token(m.name[at + 1..len(m.name)]) { fail broken(0, no_type) }
+    var out = copy m.name
+    for p in m.parameters {
+        if not is_token(p.name) or contains(p.name, "*") or holds_control(p.value) { fail broken(len(out), wrong_parameter) }
+        append(mut out, "; {p.name}={if is_token(p.value) { copy p.value } else { in_quotes(p.value) }}")
+    }
+    out
+}
+
+fn in_quotes(s: str) -> string needs { alloc }
+    example in_quotes("a\"b\\") == "\"a\\\"b\\\\\""
+{
+    "\"{replace_all(replace_all(s, "\\", "\\\\"), "\"", "\\\"")}\""
+}
+
+fn is_blank(c: u8) -> bool needs {} { c == ' ' or c == '\t' }
+fn is_control(c: u8) -> bool needs {} { c < ' ' and c != '\t' or c == 0x7f }
+
+fn holds_control(s: str) -> bool needs {} {
+    for c in bytes(s) { if is_control(c) { return true } }
+    false
+}
+
+// What a name is made of in every line of a head.
+fn is_letter(c: u8) -> bool needs {} {
+    c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or is_some(bytes.find_byte(bytes("!#$%&'*+-.^_`|~"), c))
+}
+
+fn is_token(s: str) -> bool needs {} {
+    for c in bytes(s) { if not is_letter(c) { return false } }
+    s != ""
+}
+
+// Where what begins at `from` is over.
+fn token_end(s: str, from: i64) -> i64 needs {}
+    requires from >= 0 and from <= len(s)
+{
+    var i = from
+    while i < len(s) and is_letter(s[i]) { i += 1 }
+    i
+}
+
+fn past_blanks(s: str, from: i64) -> i64 needs {}
+    requires from >= 0 and from <= len(s)
+{
+    var i = from
+    while i < len(s) and is_blank(s[i]) { i += 1 }
+    i
+}
+
+// A first word, which may have a `/` in it, and the parameters behind it. The text begins at the byte `at` of what was sent.
+fn read_value(s: str, at: i64) -> media fails mime_err needs { alloc }
+    requires at >= 0 and at < 1 << 62
+{
+    let from = past_blanks(s, 0)
+    var i = token_end(s, from)
+    if i == from { fail broken(at + i, no_type) }
+    if i < len(s) and s[i] == '/' {
+        let second = i + 1
+        i = token_end(s, second)
+        if i == second { fail broken(at + i, no_type) }
+    }
+    var found = media(name: ascii_lower(s[from..i]), parameters: [])
+    while true {
+        i = past_blanks(s, i)
+        if i == len(s) { break }
+        if s[i] != ';' { fail broken(at + i, wrong_parameter) }
+        i = past_blanks(s, i + 1)
+        // Some end with one. Two in a row stop other readers, which then miss what follows.
+        if i == len(s) { break }
+        let to = token_end(s, i)
+        if to == i or to == len(s) or s[to] != '=' { fail broken(at + i, wrong_parameter) }
+        let name = ascii_lower(s[i..to])
+        if is_some(place_of(found.parameters, name)) { fail broken(at + i, said_twice) }
+        i = to + 1
+        var value = ""
+        if i < len(s) and s[i] == '"' {
+            i = try read_quoted(s, i, at, mut value)
+        } else {
+            let end = token_end(s, i)
+            if end == i { fail broken(at + i, wrong_parameter) }
+            append(mut value, s[i..end])
+            i = end
+        }
+        push(mut found.parameters, parameter(name: move name, value: move value))
+    }
+    found
+}
+
+// Puts what stands between the quotes into `out`, and gives where it goes on.
+fn read_quoted(s: str, from: i64, at: i64, out: mut string) -> i64 fails mime_err needs { alloc }
+    requires from >= 0 and from < len(s) and at >= 0 and at < 1 << 62
+{
+    var i = from + 1
+    var kept = i
+    while i < len(s) and s[i] != '"' {
+        if is_control(s[i]) { fail broken(at + i, wrong_parameter) }
+        // In front of other signs it is one itself: some send `C:\new\a.txt` as it is.
+        if s[i] == '\\' and i + 1 < len(s) and is_some(bytes.find_byte(bytes("\"\\()<>@,;:/[]?="), s[i + 1])) {
+            append(mut out, s[kept..i])
+            kept = i + 1
+            i += 1
+        }
+        i += 1
+    }
+    if i >= len(s) { fail broken(at + from, wrong_parameter) }
+    append(mut out, s[kept..i])
+    i + 1
+}
+
+// ---- Names of files
+
+// What is left of the name of a file that a stranger sent: no folder in front and no drive, and `_` for what nobody would see.
+// It is empty where nothing is left, and otherwise the name of a file below any folder. Some systems know names that are more
+// than that, such as `CON`, and a file may be there already: who writes to a disk does best with a name of its own.
+pub fn safe_name(sent: str) -> string needs { alloc }
+    audit ensures result == "" or paths.stays_below(result) and not contains(result, "/")
+    example safe_name("../../etc/passwd") == "passwd" and safe_name("C:\\new\\a.txt") == "a.txt" and safe_name("C:a.txt") == "a.txt"
+    example safe_name("..") == "" and safe_name("a/") == "" and safe_name("a/.") == "" and safe_name("...") == "..."
+    example safe_name("a\u{0}\r\nb\u{202e}gpj.exe") == "a___b_gpj.exe" and safe_name("é.txt") == "é.txt"
+{
+    var from = 0
+    for i in 0..len(sent) { if sent[i] == '/' or sent[i] == '\\' { from = i + 1 } }
+    while len(sent) - from >= 2 and sent[from + 1] == ':' and (sent[from] | 32) >= 'a' and (sent[from] | 32) <= 'z' { from += 2 }
+    let last = sent[from..len(sent)]
+    if last == "." or last == ".." { return "" }
+    var out = ""
+    for c in utf8.chars(last) { append(mut out, if text.is_unseen(c) { "_" } else { unwrap_or(string.from_code(c), "_") }) }
+    out
+}
+
+// ---- Reading a form
+
+// How much a form may hold: `head` is for the lines in front of one part, `each` for the data of one, and `all_together` for that
+// of all.
+pub type limits = copy struct { pub parts: i64, pub head: i64, pub each: i64, pub all_together: i64 }
+
+pub type entry = struct {
+    // Of the field.
+    pub name: string,
+    // Of a file that was sent for it, made safe by `safe_name`. It is there and empty if none was chosen, or nothing was left.
+    pub file: option[string],
+    // What the sender says it is, or `text/plain` if it says nothing.
+    pub kind: media,
+} derives eq, show
+
+pub type step = copy enum { more, begins, part, over } derives eq, show
+
+// Of what the bytes are that come next. `front` is in front of the first boundary, and `first_data` right behind a head, where the
+// empty line may also be the one of the next boundary.
+type stage = copy enum { front, at_a_boundary, behind_a_boundary, heads, first_data, inside, behind_the_end } derives eq
+
+pub type reader = struct {
+    most: limits,
+    // With its `--`, and the end of a line in front.
+    boundary: string,
+    src: vec[u8],
+    at: i64,
+    // How many bytes were given before `src`.
+    passed: i64,
+    ended: bool,
+    stage: stage,
+    current: entry,
+    has_name: bool,
+    has_kind: bool,
+    head_size: i64,
+    size: i64,
+    // The last part of the data, in `src`.
+    from: i64,
+    to: i64,
+    parts: i64,
+    total: i64,
+    failure: option[mime_err],
+}
+    invariant at >= 0 and at <= len(src) and from >= 0 and from <= to and to <= len(src) and len(boundary) >= 5
+
+// For the body of a request with this `Content-Type`, which has the boundary in it.
+pub fn new_reader(content_type: str, most: limits) -> reader fails mime_err needs { alloc } {
+    let kind = try read_type(content_type)
+    if kind.name != "multipart/form-data" { fail not_supported("a form of the type `{kind.name}`") }
+    let boundary = with b = parameter_of(kind, "boundary") { copy b } else { "" }
+    if not is_boundary(boundary) { fail broken(0, no_boundary) }
+    // So the first boundary has the end of a line in front of it as all others.
+    reader(
+        most: most, boundary: "\r\n--{boundary}", src: copy bytes("\r\n"), at: 0, passed: -2, ended: false, stage: front, current: no_entry(), has_name: false, has_kind: false,
+        head_size: 0, size: 0, from: 0, to: 0, parts: 0, total: 0, failure: none,
+    )
+}
+
+fn no_entry() -> entry needs { alloc } { entry(name: "", file: none, kind: media(name: "text/plain", parameters: [])) }
+
+fn is_boundary(s: str) -> bool needs {}
+    example is_boundary("----WebKitFormBoundary7MA4") and not is_boundary("") and not is_boundary("a ") and not is_boundary("a\"")
+{
+    for c in bytes(s) {
+        let is_fine = c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or is_some(bytes.find_byte(bytes("'()+_,-./:=? "), c))
+        if not is_fine { return false }
+    }
+    s != "" and len(s) <= 70 and s[len(s) - 1] != ' '
+}
+
+// The next bytes, cut anywhere. None at all says that there are no more, which is what a `read` gives at the end.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r
+{
+    if r.ended { return }
+    if len(part) == 0 {
+        r.ended = true
+        return
+    }
+    let left = copy r.src[r.at..len(r.src)]
+    r.passed += r.at
+    r.at = 0
+    r.from = 0
+    r.to = 0
+    r.src = move left
+    append(mut r.src, part)
+}
+
+// `begins` is a new entry, for `current`, and each `part` some of its data, for `data`. Who does not want it goes on to the
+// next `begins`. Only with `over` the form is known to be whole. After a failure it fails in the same way again.
+pub fn next(r: mut reader) -> step fails mime_err needs { alloc }
+    changes r
+{
+    match r.failure { some(why) => { fail copy why }, none => { } }
+    r.from = r.to
+    match catch go_on(mut r) {
+        ok(found) => found,
+        err(why) => {
+            r.from = r.to
+            r.failure = some(copy why)
+            fail move why
+        },
+    }
+}
+
+// The entry that began last.
+pub fn current(r: reader) -> entry from r needs {} { r.current }
+
+// What the last `part` found, until the next call.
+pub fn data(r: reader) -> slice[u8] from r needs {} { r.src[r.from..r.to] }
+
+fn wrong(r: reader, what: fault) -> mime_err needs {} { broken(max(r.passed + r.at, 0), what) }
+
+fn go_on(r: mut reader) -> step fails mime_err needs { alloc } {
+    while true {
+        // False is that it needs more bytes for this.
+        let went = match r.stage {
+            at_a_boundary => pass_mark(mut r),
+            behind_a_boundary => {
+                let went = try pass_line_end(mut r)
+                if went {
+                    r.stage = heads
+                    r.head_size = 0
+                }
+                went
+            },
+            heads => {
+                if try read_line(mut r) {
+                    if r.stage == first_data { return begins }
+                    true
+                } else {
+                    false
+                }
+            },
+            front | first_data | inside => match try pass_data(mut r) {
+                some(n) => {
+                    if n > 0 { return part }
+                    true
+                },
+                none => false,
+            },
+            behind_the_end => {
+                let went = try pass_line_end(mut r)
+                if not went and r.ended and r.at == len(r.src) { return over }
+                went
+            },
+        }
+        if not went {
+            if not r.ended { return more }
+            fail wrong(r, cut_short)
+        }
+    }
+}
+
+// The line of a boundary goes on with `--` if it is the last, and otherwise with blanks at most.
+fn pass_mark(r: mut reader) -> bool needs {} {
+    let here = r.src[r.at..len(r.src)]
+    if len(here) == 0 or here == bytes("-") { return false }
+    if starts_with_bytes(here, "--") {
+        r.at += 2
+        r.stage = behind_the_end
+    } else {
+        r.stage = behind_a_boundary
+    }
+    true
+}
+
+// Over blanks and the end of a line. The last one may also have neither.
+fn pass_line_end(r: mut reader) -> bool fails mime_err needs {} {
+    while r.at < len(r.src) and is_blank(r.src[r.at]) { r.at += 1 }
+    let here = r.src[r.at..len(r.src)]
+    if len(here) == 0 or here == bytes("\r") { return false }
+    if not starts_with_bytes(here, "\r\n") { fail wrong(r, if r.stage == behind_the_end { more_behind_the_end } else { boundary_goes_on }) }
+    r.at += 2
+    true
+}
+
+fn starts_with_bytes(v: slice[u8], s: str) -> bool needs {} { len(v) >= len(s) and v[0..len(s)] == bytes(s) }
+
+// Up to the next boundary, or as far as none can begin. How much of it is data, or nothing if more bytes are needed.
+fn pass_data(r: mut reader) -> option[i64] fails mime_err needs { alloc } {
+    let size = len(r.boundary)
+    let here = r.src[r.at..len(r.src)]
+    if r.stage == first_data and not starts_with_bytes(here, r.boundary) {
+        if len(here) < size and here == bytes(r.boundary)[0..len(here)] { return none }
+        r.at += 2
+        r.stage = inside
+        return some(0)
+    }
+    var i = 0
+    var is_over = false
+    while i < len(here) {
+        i += unwrap_or(bytes.find_byte(here[i..len(here)], '\r'), len(here) - i)
+        if i == len(here) { break }
+        let rest = here[i..min(i + size, len(here))]
+        if rest == bytes(r.boundary)[0..len(rest)] {
+            is_over = len(rest) == size
+            break
+        }
+        i += 1
+    }
+    if r.stage == front {
+        // Text for people stood here in mail. Nobody sends any with a form, but an empty line comes.
+        if not is_over and i == 0 and len(here) < size { return none }
+        if not is_over and here[0..i] == bytes("\r\n") and len(here) - i < size { return none }
+        if not is_over or i != 0 and here[0..i] != bytes("\r\n") { fail wrong(r, no_boundary) }
+        r.at += i + size
+        r.stage = at_a_boundary
+        return some(0)
+    }
+    if i > r.most.each - r.size { fail too_large(copy r.current.name, r.most.each) }
+    if i > r.most.all_together - r.total { fail too_large(copy r.current.name, r.most.all_together) }
+    r.size += i
+    r.total += i
+    r.from = r.at
+    r.at += i
+    r.to = r.at
+    if i > 0 { return some(i) }
+    if not is_over { return none }
+    r.at += size
+    r.stage = at_a_boundary
+    some(0)
+}
+
+// One line of a head, or the empty one behind it.
+fn read_line(r: mut reader) -> bool fails mime_err needs { alloc } {
+    let here = len(r.src) - r.at
+    let end = unwrap_or(bytes.find_byte(r.src[r.at..len(r.src)], '\r'), here)
+    if r.head_size + end > r.most.head { fail too_large("the head of a part", r.most.head) }
+    if end + 1 >= here { return false }
+    if r.src[r.at + end + 1] != '\n' { fail wrong(r, wrong_head) }
+    if end == 0 {
+        if not r.has_name { fail wrong(r, no_name) }
+        r.parts += 1
+        if r.parts > r.most.parts { fail too_many(r.most.parts) }
+        r.has_name = false
+        r.has_kind = false
+        r.size = 0
+        r.stage = first_data
+        return true
+    }
+    if r.head_size == 0 { r.current = no_entry() }
+    let line = match string.from_bytes(r.src[r.at..r.at + end]) { some(s) => s, none => { fail wrong(r, not_text) } }
+    try read_field(mut r, line)
+    r.head_size += end + 2
+    r.at += end + 2
+    true
+}
+
+fn read_field(r: mut reader, line: str) fails mime_err needs { alloc } {
+    let colon = token_end(line, 0)
+    if colon == 0 or colon == len(line) or line[colon] != ':' or holds_control(line) { fail wrong(r, wrong_head) }
+    let value = line[colon + 1..len(line)]
+    let at = r.passed + r.at + colon + 1
+    match ascii_lower(line[0..colon]) {
+        "content-disposition" => {
+            if r.has_name { fail wrong(r, said_twice) }
+            let said = try read_value(value, at)
+            if said.name != "form-data" { fail wrong(r, no_name) }
+            r.current.name = match place_of(said.parameters, "name") { some(i) => copy said.parameters[i].value, none => { fail wrong(r, no_name) } }
+            var file: option[string] = none
+            for p in said.parameters {
+                if p.name == "filename*" {
+                    // Not allowed in a form, and yet some send it, and `filename` beside it for those who do not know it.
+                    file = some(try own_letters(p.value, at))
+                } else if starts_with(p.name, "filename*") or starts_with(p.name, "name*") {
+                    fail not_supported("a name in pieces or with its own letters")
+                } else if p.name == "filename" and file == none {
+                    file = some(copy p.value)
+                }
+            }
+            r.current.file = match file { some(s) => some(safe_name(s)), none => none }
+            r.has_name = true
+        },
+        "content-type" => {
+            if r.has_kind { fail wrong(r, said_twice) }
+            let kind = try read_value(value, at)
+            if not contains(kind.name, "/") { fail broken(at, no_type) }
+            r.current.kind = move kind
+            r.has_kind = true
+        },
+        // What is not packed again may say so.
+        "content-transfer-encoding" => match ascii_lower(trim(value)) {
+            "7bit" | "8bit" | "binary" => { },
+            _ => { fail not_supported("data that is packed by `Content-Transfer-Encoding`") },
+        },
+        _ => { },
+    }
+}
+
+// Such as `utf-8''%e2%82%ac.txt`, with a language between the two signs.
+fn own_letters(s: str, at: i64) -> string fails mime_err needs { alloc } {
+    let first = match find(s, "'") { some(i) => i, none => { fail broken(at, wrong_parameter) } }
+    let rest = s[first + 1..len(s)]
+    let second = match find(rest, "'") { some(i) => i, none => { fail broken(at, wrong_parameter) } }
+    if not text.same_letters(s[0..first], "utf-8") { fail not_supported("a name in other letters than UTF-8") }
+    match catch url.decode(rest[second + 1..len(rest)]) { ok(name) => name, err(_) => { fail broken(at, not_text) } }
+}
+
+// ---- Writing a form
+
+// Makes the body of a request that sends a form. `take` gives what is there already, so nothing has to be kept.
+//
+//     var w = mime.new_writer()
+//     try mime.add(mut w, "title", "Summer")
+//     try mime.add_file(mut w, "picture", "beach.jpg", data)
+//     mime.finish(mut w)
+//
+// `content_type` is what the request says of it.
+pub type writer = struct { out: vec[u8], boundary: string, stage: writing }
+
+type writing = copy enum { nothing, between, in_a_file, finished } derives eq
+
+// With a boundary that nobody can guess, so nobody can have put it into the data.
+pub fn new_writer() -> writer needs { io.rand, alloc } { new_writer_by(encodings.to_hex(rand.secret_bytes(24))) }
+
+// With this one, so that the same form gives the same bytes. It must not stand in any data.
+pub fn new_writer_by(boundary: str) -> writer needs { alloc }
+    audit requires is_boundary(boundary)
+{
+    writer(out: [], boundary: copy boundary, stage: nothing)
+}
+
+pub fn content_type(w: writer) -> string needs { alloc } {
+    "multipart/form-data; boundary={if is_token(w.boundary) { copy w.boundary } else { in_quotes(w.boundary) }}"
+}
+
+fn put_head(w: mut writer, name: str, more: str) fails mime_err needs { alloc } {
+    if holds_control(name) { fail unsafe_name(copy name) }
+    append(mut w.out, bytes("{if w.stage == nothing { "" } else { "\r\n" }}--{w.boundary}\r\nContent-Disposition: form-data; name={in_quotes(name)}{more}\r\n\r\n"))
+}
+
+// A field with a text. It fails if the name has a control sign in it, and then nothing is written.
+pub fn add(w: mut writer, name: str, value: str) fails mime_err needs { alloc }
+    requires w.stage != finished
+    changes w
+{
+    try put_head(mut w, name, "")
+    append(mut w.out, bytes(value))
+    w.stage = between
+}
+
+// Begins a file for the field `name`, whose data `write` gives. `kind` is such as `image/png`, or what `of_path` finds. The name of
+// the file has to be one that `safe_name` leaves as it is.
+pub fn begin_file(w: mut writer, name: str, file: str, kind: str) fails mime_err needs { alloc }
+    requires w.stage != finished
+    changes w
+{
+    if file == "" or safe_name(file) != file { fail unsafe_name(copy file) }
+    let as_kind = try write_type(try read_type(kind))
+    try put_head(mut w, name, "; filename={in_quotes(file)}\r\nContent-Type: {as_kind}")
+    w.stage = in_a_file
+}
+
+// More of the data of the file that began last.
+pub fn write(w: mut writer, part: slice[u8]) needs { alloc }
+    requires w.stage == in_a_file
+    changes w.out
+{
+    append(mut w.out, part)
+}
+
+// A whole file, of the type that its ending says.
+pub fn add_file(w: mut writer, name: str, file: str, data: slice[u8]) fails mime_err needs { alloc }
+    requires w.stage != finished
+    changes w
+{
+    try begin_file(mut w, name, file, of_path(file))
+    write(mut w, data)
+}
+
+// Writes the end.
+pub fn finish(w: mut writer) needs { alloc }
+    requires w.stage != finished
+    changes w
+{
+    append(mut w.out, bytes("{if w.stage == nothing { "" } else { "\r\n" }}--{w.boundary}--\r\n"))
+    w.stage = finished
+}
+
+// What was written so far, and lets go of it.
+pub fn take(w: mut writer) -> vec[u8] needs { alloc }
+    changes w.out
+{
+    replace(mut w.out, [])
+}
+
+// ---- Tests. What Go, Python and `curl` make and read, and forms made to deceive, are in `tests/mime/forms.py`.
+
+fn told(form: str, size: i64, most: limits) -> vec[string] fails mime_err needs { alloc } {
+    var r = try new_reader("multipart/form-data; boundary=x", most)
+    var at = 0
+    var found = vec.new[string]()
+    while true {
+        match try next(mut r) {
+            more => {
+                let to = min(at + size, len(form))
+                give(mut r, bytes(form)[at..to])
+                at = to
+            },
+            begins => push(mut found, "{current(r).name} {unwrap_or(copy current(r).file, "-")} {current(r).kind.name}:"),
+            part => append(mut found[len(found) - 1], unwrap_or(string.from_bytes(data(r)), "?")),
+            over => break,
+        }
+    }
+    found
+}
+
+const PLENTY: limits = limits(parts: 3, head: 100, each: 20, all_together: 30)
+
+test "what is written is read, however it is cut" {
+    var w = new_writer_by("x")
+    add(mut w, "a \"b\" \\", "one\r\n--\r\n-") catch why { assert "{why}" == "" }
+    add_file(mut w, "f", "é.png", bytes("two")) catch why { assert "{why}" == "" }
+    add(mut w, "none", "") catch why { assert "{why}" == "" }
+    assert catch add(mut w, "a\nb", "") == err(unsafe_name("a\nb"))
+    assert catch add_file(mut w, "f", "../a", []) == err(unsafe_name("../a"))
+    finish(mut w)
+    let form = unwrap_or(string.from_bytes(take(mut w)), "?")
+    let wanted = ["a \"b\" \\ - text/plain:one\r\n--\r\n-", "f é.png image/png:two", "none - text/plain:"]
+    for size in 1..12 { assert catch told(form, size, PLENTY) == ok(copy wanted[0..3]) }
+    assert catch told(form[0..len(form) - 4], 5, PLENTY) == err(broken(len(form) - 4, cut_short))
+    assert catch told(form, 5, limits(parts: 2, head: 100, each: 20, all_together: 30)) == err(too_many(2))
+    assert catch told(form, 5, limits(parts: 3, head: 100, each: 9, all_together: 30)) == err(too_large("a \"b\" \\", 9))
+    assert catch told(form, 5, limits(parts: 3, head: 100, each: 20, all_together: 12)) == err(too_large("f", 12))
+    assert catch told(form, 5, limits(parts: 3, head: 60, each: 20, all_together: 30)) == err(too_large("the head of a part", 60))
+}
+
+test "a type is read and written" {
+    let one = "Text/HTML ;Charset=\"utf-8\"; q=\"a\\\"; b\";"
+    match catch read_type(one) {
+        ok(m) => {
+            assert m.name == "text/html" and place_of(m.parameters, "x") == none
+            with c = parameter_of(m, "charset") { assert c == "utf-8" } else { assert false }
+            assert catch write_type(m) == ok("text/html; charset=utf-8; q=\"a\\\"; b\"")
+        },
+        err(why) => { assert "{why}" == "" },
+    }
+    assert catch read_type("text") == err(broken(0, no_type))
+    assert catch read_type("a/b; c=1; C=2") == err(broken(10, said_twice))
+    assert catch read_type("a/b; c = 1") == err(broken(5, wrong_parameter))
+    assert catch read_type("a/b; c=\"1") == err(broken(7, wrong_parameter))
+    assert catch write_type(media(name: "a/b", parameters: [parameter(name: "c", value: "1\r\nx: y")])) == err(broken(3, wrong_parameter))
+}
