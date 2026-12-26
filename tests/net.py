@@ -33,7 +33,7 @@ SANITIZERS = {"address,undefined": "-fsanitize=address,undefined", "thread": "-f
 COLD = "cold files"
 COLD_FILES = [
     ("a file is not in memory", "  struct open_how how = {", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = WOULD_WAIT, -1;\n  struct open_how how = {"),
-    ("a few bytes are", "  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, -1L, -1L, 8);", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = EAGAIN, -1;\n  return syscall(SYS_preadv2, fd, &(struct iovec){to, WAVE_LEAST(most, 777)}, 1, -1L, -1L, 8);"),
+    ("a few bytes are", "  return syscall(SYS_preadv2, fd, &(struct iovec){to, most}, 1, (long)from, from < 0 ? -1L : 0L, 8);", "  static _Thread_local unsigned turn;\n  if ((turn = turn * 5 + 3) & 8) return errno = EAGAIN, -1;\n  return syscall(SYS_preadv2, fd, &(struct iovec){to, WAVE_LEAST(most, 777)}, 1, (long)from, from < 0 ? -1L : 0L, 8);"),
 ]
 # What a program is built with that may not ask again and again whether anything has happened. It looks about 14 times in
 # all, and one that does not wait 40,000 times: how much of the processor either gets changes nothing about that.
@@ -473,7 +473,7 @@ MISTAKES = [
     ("a lookup is freed while a thread has it", "l->of = NULL, n->lookup = NULL;", "l->of = NULL;", "address,undefined", ["random"]),
     ("a call into C is not waited for", "if (!wave_call_end((wave_call *)w)) return;", "wave_call_end((wave_call *)w);", "address,undefined", ["waits"]),
     ("a call that is over tells nobody", "    ratev_driver_notify(home->driver);\n", "", "address,undefined", ["waits"]),
-    ("more than 64 calls run at once", "HELPERS = 64", "HELPERS = 200", "address,undefined", ["waits"]),
+    ("more than 64 calls run at once", "enum { HELPERS = 64 };", "enum { HELPERS = 200 };", "address,undefined", ["waits"]),
     ("who never waits keeps the sockets waiting", "static void wave_look(wave_tasks *x) { wave_look_for(x, 0); }", "static void wave_look(wave_tasks *x) { wave_fire_due(x); }", "address,undefined", ["ready"]),
     ("who never waits keeps everybody waiting", "  if (++x->turns < TURNS) return DONE;", "  if (++x->turns) return DONE;", "address,undefined", ["ready"]),
     ("timers wait for sockets", "patience = due <= now ? 0 :", "patience = 1 ? -1 :", "address,undefined", ["is_silent"]),
@@ -536,9 +536,9 @@ MISTAKES = [
     ("to stop a child is to wait for it", "(c->off || kind == IN_STOP)", "c->off", "address,undefined", ["children"]),
     ("our ends of the pipes stay open", "  for (int i = 0; i < 2; i++) if (c->out[i] >= 0) close(c->out[i]);\n", "", "address,undefined", ["children"]),
     ("what a read has is lost when it is called off", "    if (f->from) f->from->next = f->text, f->from->at = 0;\n", "    string_drop(&f->text);\n", COLD, ["parts"]),
-    ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, MAY_WAIT);\n", COLD, ["parts"]),
+    ("a helper reads from the start of what was asked for", "  f->code = file_more(f->from, &f->text, f->size, WHERE_IT_WAS, MAY_WAIT);\n", "  string_drop(&f->text), f->text = string_empty;\n  f->code = file_more(f->from, &f->text, f->size, WHERE_IT_WAS, MAY_WAIT);\n", COLD, ["parts"]),
     *([
-        ("a file that was opened at once stays open when it is called off", "    file_close(&f->file);\n", "    string_drop(&f->file.next);\n", COLD, ["parts"]),
+        ("a file that was opened at once stays open when it is called off", "    if (f->file.more) file_close(&f->file);\n", "    if (f->file.more) string_drop(&f->file.next);\n", COLD, ["parts"]),
         ("a file with a lease is refused", " || (errno == EAGAIN && !usleep(1000))", "", "address,undefined", ["leased"]),
     ] if sys.platform == "linux" else []),
     ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["pipe"]),
