@@ -1,0 +1,326 @@
+// A map that keeps its keys in order. It knows the first, the last and what is next to a key, and goes through any part.
+//
+// The items lie side by side in runs, and one list has the runs, each with where it begins. Two levels are enough: that
+// list changes only when a run is full or empty, and a search in it touches nothing else. Where order is nothing, a `map`
+// is faster.
+
+pub type sorted_map[k, v] = struct { runs: vec[run[k, v]], count: i64 }
+    invariant count >= 0 and count <= slice.len(runs) * most
+
+pub type item[k, v] = struct { pub key: k, pub value: v }
+
+// No key in `items` is before `begin`, and all in the run ahead of it are. The first run may begin anywhere.
+type run[k, v] = struct { begin: k, items: vec[item[k, v]] }
+
+// Where an item stands: which run, and how many of it come before.
+type seat = copy struct { run: i64, at: i64 }
+
+// How many a run holds. To put one in, half of them move on average; with fewer, the list of runs gets long. For 100,000 to
+// 4 million whole numbers that came up, down and in no order, neither half nor twice of this was faster in most cases.
+const most: i64 = 256
+
+pub fn new[k: order, v]() -> sorted_map[k, v] needs { alloc } {
+    sorted_map(runs: [], count: 0)
+}
+
+pub fn len[k: order, v](m: sorted_map[k, v]) -> i64 needs {} {
+    m.count
+}
+
+// What was there for the key is dropped. Keys that come in order, up or down, fill the runs.
+pub fn insert[k: order, v](m: mut sorted_map[k, v], key: move k, value: move v) needs { alloc }
+    ensures len(m) - old(len(m)) == 0 or len(m) - old(len(m)) == 1
+{
+    let s = seat_for(mut m, key)
+    if holds(m, s, key) { m.runs[s.run].items[s.at].value = move value } else { put(mut m, s, item(key: move key, value: move value)) }
+}
+
+// The value for the key, to be changed. It is `init` if there was none.
+pub access fn entry[k: order, v](m: mut sorted_map[k, v], key: move k, init: move v) -> mut v from m needs { alloc }
+    ensures len(m) - old(len(m)) == 0 or len(m) - old(len(m)) == 1
+{
+    var s = seat_for(mut m, key)
+    if not holds(m, s, key) {
+        let sought = copy key
+        put(mut m, s, item(key: move key, value: move init))
+        // It may have come into another run.
+        s = seat_of(m, sought)
+    }
+    yield mut m.runs[s.run].items[s.at].value
+}
+
+// A map with `string` keys is asked with a `str`.
+pub fn lookup[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> v? from m needs {} {
+    if m.count == 0 { return none }
+    let s = seat_of(m, key)
+    if holds(m, s, key) { some(m.runs[s.run].items[s.at].value) } else { none }
+}
+
+pub fn contains[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> bool needs {} {
+    m.count > 0 and holds(m, seat_of(m, key), key)
+}
+
+pub fn remove[k: order, v](m: mut sorted_map[k, v], key: map.view[k]) -> option[v] needs { alloc }
+    ensures len(m) == old(len(m)) - (if is_some(result) { 1 } else { 0 })
+{
+    if not contains(m, key) { return none }
+    let s = seat_of(m, key)
+    let item(_, value) = remove_at(mut m.runs[s.run].items, s.at)
+    m.count -= 1
+    let runs = slice.len(m.runs)
+    if slice.len(m.runs[s.run].items) == 0 and runs > 1 {
+        _ = remove_at(mut m.runs, s.run)
+    } else {
+        if s.run + 1 < runs { join_next(mut m, s.run) } else { if s.run > 0 { join_next(mut m, s.run - 1) } }
+    }
+    some(move value)
+}
+
+pub fn first[k: order, v](m: sorted_map[k, v]) -> item[k, v]? from m needs {} {
+    item_at(m, seat(run: 0, at: 0))
+}
+
+pub fn last[k: order, v](m: sorted_map[k, v]) -> item[k, v]? from m needs {} {
+    item_before(m, seat(run: slice.len(m.runs), at: 0))
+}
+
+// The next after `key`, which need not be there itself. The same holds for the three below.
+pub fn after[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> item[k, v]? from m needs {} {
+    item_at(m, seat_past(m, key))
+}
+
+pub fn at_or_after[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> item[k, v]? from m needs {} {
+    item_at(m, seat_of(m, key))
+}
+
+pub fn before[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> item[k, v]? from m needs {} {
+    item_before(m, seat_of(m, key))
+}
+
+// What holds at `key` where each item holds until the next: a price from some number on, or a rate from a day on.
+pub fn at_or_before[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> item[k, v]? from m needs {} {
+    item_before(m, seat_past(m, key))
+}
+
+pub iter fn each[k: order, v](m: sorted_map[k, v]) -> item[k, v] from m needs {} {
+    for run in m.runs { for x in run.items { yield x } }
+}
+
+// From `key` to the last, with the one at `key` if it is there.
+pub iter fn each_from[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> item[k, v] from m needs {} {
+    let s = seat_of(m, key)
+    for i in s.run..slice.len(m.runs) {
+        let run = m.runs[i].items
+        for j in (if i == s.run { s.at } else { 0 })..slice.len(run) { yield run[j] }
+    }
+}
+
+// Like the range `low..high`: without the one at `high`.
+pub iter fn each_between[k: order, v](m: sorted_map[k, v], low: map.view[k], high: map.view[k]) -> item[k, v] from m needs {} {
+    let s = seat_of(m, low)
+    let end = seat_of(m, high)
+    for i in s.run..min(end.run + 1, slice.len(m.runs)) {
+        let run = m.runs[i].items
+        for j in (if i == s.run { s.at } else { 0 })..(if i == end.run { end.at } else { slice.len(run) }) { yield run[j] }
+    }
+}
+
+// The last run that does not begin after `key`, or the first of all. No other can hold it.
+fn run_of[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> i64 needs {} {
+    var at = 0
+    var left = slice.len(m.runs)
+    while left > 1 {
+        let half = left / 2
+        at += if m.runs[at + half].begin > key { 0 } else { half }
+        left -= half
+    }
+    at
+}
+
+// The first item that is not before `key`, or the end of the run in which it would be put.
+fn seat_of[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> seat needs {} {
+    let run = run_of(m, key)
+    if run == slice.len(m.runs) { return seat(run: run, at: 0) }
+    var at = 0
+    var left = slice.len(m.runs[run].items)
+    while left > 0 {
+        let half = left / 2
+        if m.runs[run].items[at + half].key < key {
+            at += half + 1
+            left -= half + 1
+        } else { left = half }
+    }
+    seat(run: run, at: at)
+}
+
+fn seat_past[k: order, v](m: sorted_map[k, v], key: map.view[k]) -> seat needs {} {
+    let s = seat_of(m, key)
+    if holds(m, s, key) { seat(run: s.run, at: s.at + 1) } else { s }
+}
+
+fn holds[k: order, v](m: sorted_map[k, v], s: seat, key: map.view[k]) -> bool needs {} {
+    s.run < slice.len(m.runs) and s.at < slice.len(m.runs[s.run].items) and not (m.runs[s.run].items[s.at].key > key)
+}
+
+// The item there, or the first of the next run at the end of one.
+fn item_at[k: order, v](m: sorted_map[k, v], s: seat) -> item[k, v]? from m needs {} {
+    if m.count == 0 { return none }
+    if s.at < slice.len(m.runs[s.run].items) { return some(m.runs[s.run].items[s.at]) }
+    if s.run + 1 < slice.len(m.runs) { some(m.runs[s.run + 1].items[0]) } else { none }
+}
+
+fn item_before[k: order, v](m: sorted_map[k, v], s: seat) -> item[k, v]? from m needs {} {
+    if m.count == 0 { return none }
+    if s.at > 0 { return some(m.runs[s.run].items[s.at - 1]) }
+    if s.run > 0 { some(m.runs[s.run - 1].items[slice.len(m.runs[s.run - 1].items) - 1]) } else { none }
+}
+
+fn seat_for[k: order, v](m: mut sorted_map[k, v], key: k) -> seat needs { alloc } {
+    if slice.len(m.runs) == 0 {
+        push(mut m.runs, run(begin: copy key, items: []))
+    }
+    seat_of(m, key)
+}
+
+// Puts a new item where it belongs. A full run is halved, but not where only one side of it grows.
+fn put[k: order, v](m: mut sorted_map[k, v], s: seat, x: move item[k, v]) needs { alloc } {
+    m.count += 1
+    let size = slice.len(m.runs[s.run].items)
+    if size < most {
+        insert_at(mut m.runs[s.run].items, s.at, move x)
+        return
+    }
+    if s.at == size and s.run == slice.len(m.runs) - 1 {
+        begin(mut m, s.run + 1, [move x])
+        return
+    }
+    if s.at == 0 and s.run == 0 {
+        // Nothing asks where the first run begins, so that may be out of date.
+        m.runs[0].begin = copy m.runs[0].items[0].key
+        begin(mut m, 0, [move x])
+        return
+    }
+    let half = size / 2
+    var upper: vec[item[k, v]] = []
+    while slice.len(m.runs[s.run].items) > half { push(mut upper, pop(mut m.runs[s.run].items)) }
+    for i in 0..(size - half) / 2 { swap(mut upper, i, size - half - 1 - i) }
+    if s.at > half { insert_at(mut upper, s.at - half, move x) } else { insert_at(mut m.runs[s.run].items, s.at, move x) }
+    begin(mut m, s.run + 1, move upper)
+}
+
+fn begin[k: order, v](m: mut sorted_map[k, v], i: i64, items: move vec[item[k, v]]) needs { alloc } {
+    let begin = copy items[0].key
+    insert_at(mut m.runs, i, run(begin: move begin, items: move items))
+}
+
+// Puts two runs together that fill half of one, so that there is room again before the next halving.
+fn join_next[k: order, v](m: mut sorted_map[k, v], i: i64) needs { alloc } {
+    if slice.len(m.runs[i].items) + slice.len(m.runs[i + 1].items) > most / 2 { return }
+    let run(_, items) = remove_at(mut m.runs, i + 1)
+    drain(move items, fn[mut m](x: move item[k, v]) { push(mut m.runs[i].items, move x) })
+}
+
+// Whether every run is in order, holds something, and begins between the one ahead and its own first.
+fn is_sound[k: order, v](m: sorted_map[k, v]) -> bool needs {} {
+    var count = 0
+    for i in 0..slice.len(m.runs) {
+        let items = m.runs[i].items
+        let size = slice.len(items)
+        count += size
+        if size > most or size == 0 and slice.len(m.runs) > 1 { return false }
+        for j in 1..size { if not (items[j - 1].key < items[j].key) { return false } }
+        if i == 0 { continue }
+        let ahead = m.runs[i - 1].items
+        if m.runs[i].begin > items[0].key or not (ahead[slice.len(ahead) - 1].key < m.runs[i].begin) { return false }
+    }
+    count == m.count
+}
+
+test "a rate holds from its day until the next one" {
+    // The main refinancing rate of the European Central Bank, in hundredths of a percent.
+    var rates = new[string, i64]()
+    insert(mut rates, "2023-09-20", 450)
+    insert(mut rates, "2022-07-27", 50)
+    insert(mut rates, "2024-06-12", 425)
+    insert(mut rates, "2022-09-14", 125)
+    with r = at_or_before(rates, "2024-01-01") { assert r.key == "2023-09-20" and r.value == 450 } else { assert false }
+    with r = at_or_before(rates, "2022-07-27") { assert r.value == 50 } else { assert false }
+    with r = before(rates, "2022-07-27") { assert false } else { }
+    with r = after(rates, "2023-09-20") { assert r.value == 425 } else { assert false }
+    with r = at_or_after(rates, "2025-01-01") { assert false } else { }
+    var seen = ""
+    for r in each_between(rates, "2022-09-14", "2024-06-12") { append(mut seen, "{r.value} ") }
+    assert seen == "125 450 "
+    for r in each_between(rates, "2024-06-12", "2022-09-14") { assert false }
+}
+
+test "words come in the order of the alphabet, however often each came" {
+    var counts = new[string, i64]()
+    for w in words("the cat and the dog and the bird") {
+        with mut n = entry(mut counts, copy w, 0) { n += 1 }
+    }
+    var seen = ""
+    for x in each(counts) { append(mut seen, "{x.key} {x.value} ") }
+    assert seen == "and 2 bird 1 cat 1 dog 1 the 3 " and len(counts) == 5
+    assert is_some(remove(mut counts, "cat")) and not is_some(remove(mut counts, "cat")) and not contains(counts, "cat")
+}
+
+test "what comes up or down fills the runs, and all of it can go" {
+    var up = new[i64, i64]()
+    var down = new[i64, i64]()
+    for i in 0..1000 {
+        insert(mut up, i, i)
+        insert(mut down, 999 - i, i)
+    }
+    assert is_sound(up) and is_sound(down) and slice.len(up.runs) == 4 and slice.len(down.runs) == 4
+    for i in 0..1000 {
+        assert unwrap_or(remove(mut up, (i * 7) % 1000), -1) == (i * 7) % 1000
+        if i % 50 == 0 { assert is_sound(up) }
+    }
+    assert len(up) == 0 and is_sound(up)
+    with x = first(up) { assert false } else { }
+    with x = last(up) { assert false } else { }
+    insert(mut up, 5, 6)
+    with x = last(up) { assert x.key == 5 and x.value == 6 } else { assert false }
+}
+
+test "it says what a list says that is searched from end to end" {
+    var m = new[i64, i64]()
+    // The value for each key, or -1.
+    var plain = array.filled[i64, 1500](-1)
+    var x = 1
+    for turn in 0..6000 {
+        x = (x * 48271) % 2147483647
+        let key = x % 1500
+        // First more come than go, and then more go than come.
+        if ((x / 1500) % 4 == 0) == (turn < 3000) {
+            assert unwrap_or(remove(mut m, key), -1) == plain[key]
+            plain[key] = -1
+        } else {
+            insert(mut m, key, turn)
+            plain[key] = turn
+        }
+        if turn % 100 > 0 { continue }
+        assert is_sound(m)
+        var next = key + 1
+        while next < 1500 and plain[next] < 0 { next += 1 }
+        with y = after(m, key) { assert y.key == next and y.value == plain[next] } else { assert next == 1500 }
+        var last = key - 1
+        while last >= 0 and plain[last] < 0 { last -= 1 }
+        with y = before(m, key) { assert y.key == last and y.value == plain[last] } else { assert last == -1 }
+        var at = key
+        for y in each_from(m, key) {
+            while plain[at] < 0 { at += 1 }
+            assert y.key == at and y.value == plain[at]
+            at += 1
+        }
+        while at < 1500 {
+            assert plain[at] < 0
+            at += 1
+        }
+        var held = 0
+        for k in key / 2..key { if plain[k] >= 0 { held += 1 } }
+        for y in each_between(m, key / 2, key) { held -= 1 }
+        assert held == 0
+    }
+}
