@@ -1,0 +1,95 @@
+What this package promises to others. `wave accept` writes it, and `wave check` compares.
+
+brotli.close_packer
+    is fn(p: move brotli.packer) -> unit
+    needs ffi
+
+brotli.close_unpacker
+    is fn(u: move brotli.unpacker) -> unit
+    needs ffi
+
+brotli.finish
+    is fn(p: mut brotli.packer) -> unit
+    needs ffi
+    needs alloc
+    requires not p.finished
+    ensures changes changes p
+
+brotli.give
+    is fn(u: mut brotli.unpacker, part: slice[u8]) -> unit
+    needs alloc
+    ensures changes changes u
+
+brotli.new_packer
+    is fn(quality: i64) -> brotli.packer
+    needs ffi
+    needs alloc
+    requires quality >= 0 and quality <= 11
+
+brotli.new_unpacker
+    is fn(most: i64) -> brotli.unpacker
+    fails brotli.unpack_err
+    needs ffi
+    needs alloc
+    requires most >= 0
+
+brotli.next
+    is fn(u: mut brotli.unpacker) -> brotli.step
+    fails brotli.unpack_err
+    needs ffi
+    needs alloc
+    ensures changes changes u
+
+brotli.pack
+    is fn(data: slice[u8], quality: i64) -> vec[u8]
+    needs ffi
+    needs alloc
+    requires quality >= 0 and quality <= 11
+
+brotli.packer
+    is linear linear type with private fields
+
+brotli.show for unpack_err
+    is implemented
+
+brotli.step
+    is copy copy type
+    is variant more()
+    is variant part()
+    is variant over()
+    derives eq
+    derives show
+
+brotli.take
+    is fn(p: mut brotli.packer) -> vec[u8]
+    needs alloc
+    ensures changes changes p
+
+brotli.unpack
+    is fn(data: slice[u8], most: i64) -> vec[u8]
+    fails brotli.unpack_err
+    needs ffi
+    needs alloc
+    requires most >= 0
+
+brotli.unpack_err
+    is plain owned type
+    is variant broken(string)
+    is variant cut_short()
+    is variant not_the_end(i64)
+    is variant too_large(i64)
+    is variant no_memory()
+    derives eq
+
+brotli.unpacked
+    is fn(u: brotli.unpacker) -> ref slice[u8] from u
+
+brotli.unpacker
+    is linear linear type with private fields
+
+brotli.write
+    is fn(p: mut brotli.packer, part: slice[u8]) -> unit
+    needs ffi
+    needs alloc
+    requires not p.finished
+    ensures changes changes p

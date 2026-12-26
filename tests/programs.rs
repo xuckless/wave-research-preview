@@ -1934,6 +1934,15 @@ fn what_zlib_packs_is_unpacked() {
     assert!(ok, "{text}");
 }
 
+/// The package around the C of Brotli, against its own tool, with broken data, and that nothing is left over.
+#[test]
+fn brotli_reads_and_writes_what_its_tool_does() {
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/packages/brotli")));
+    assert!(ok, "{text}");
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/brotli/brotli.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// What `binary`, `lines` and `paths` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {

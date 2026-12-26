@@ -1,0 +1,11 @@
+The C of Brotli, unchanged. `packages/fetch.py brotli` compares it with what is there, and takes a newer release.
+
+From     https://github.com/google/brotli
+Release  v1.2.1
+Commit   db24a98aed38a16de78cc05ca15cdd8dc2a0d92d
+Content  03a4460fbac8e680c7118209db8bc01a14f84b8b4aa2e98682a20167605b87f7
+Licence  MIT: LICENSE
+Copied   c/include/brotli as brotli, c/common as common, c/dec as dec, c/enc as enc, LICENSE as LICENSE
+
+`between.c` and `between.h` are ours. No release before 1.2.1 may be used: CVE-2026-111497, writing outside of memory while
+unpacking.
