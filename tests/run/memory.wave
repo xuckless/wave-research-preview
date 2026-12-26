@@ -140,8 +140,26 @@ fn shapes() -> i64 needs { alloc } {
     sum
 }
 
+// A `vec` keeps its places when it is emptied, and gives them up as a `buf`: all of them, or down to another class.
+fn handed_over() -> i64 needs { alloc } {
+    var sum = 0
+    for size in [3, 100, 300] {
+        for left in [0, 2, size] {
+            var v: vec[i64] = []
+            for i in 0..size { push(mut v, i) }
+            while len(v) > left { _ = pop(mut v) }
+            var room = buf.from_vec(move v)
+            if left == size { sum += buf.pop_front(mut room) }
+            var back = vec.from_buf(move room)
+            push(mut back, size)
+            for x in back { sum += x }
+        }
+    }
+    sum
+}
+
 fn main() needs { alloc, io.term } {
     let t = grow(12)
     term.print("{nodes(t)} {felled(copy t)} {first(chained(100_000))}")
-    term.print("{texts()} {lists()} {tables()} {shapes()}")
+    term.print("{texts()} {lists()} {tables()} {shapes()} {handed_over()}")
 }

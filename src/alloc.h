@@ -126,6 +126,13 @@ static void wave_put_back(void *p, size_t bytes) {
   wave_live--;
   free(m);
 }
+/// The block is to be freed as one of so many bytes, which is less than it was made with and still not SMALL.
+static void wave_say_less(void *p, size_t bytes) {
+  wave_made *m = (wave_made *)p - 1;
+  WAVE_REVEAL(m, sizeof *m);
+  m->bytes = bytes;
+  WAVE_HIDE(m, sizeof *m);
+}
 /// It always moves, so that whoever still has the old place is found out.
 static void *wave_get_more(void *p, size_t old, size_t bytes) {
   void *to = wave_get(bytes);
@@ -416,6 +423,7 @@ static INLINE inline void wave_put_back(void *p, size_t bytes) {
   if (UNLIKELY(!mine->room)) return wave_shelf_full(p, c);
   wave_shelf_put(mine, p);
 }
+static inline void wave_say_less(void *p, size_t bytes) { (void)p, (void)bytes; }
 static void *wave_get_more(void *p, size_t old, size_t bytes) {
   if (old <= SMALL && bytes <= SMALL && wave_class(old) == wave_class(bytes)) return p;
   bool large = old > SMALL && bytes > SMALL;

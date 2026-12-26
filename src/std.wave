@@ -66,6 +66,8 @@ interface vec {
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
     fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}
     fn clear[t](v: mut vec[t]) needs {}
+    // With whatever places the `buf` had left. Nothing is copied, unless some were free in front: then all move there.
+    fn from_buf[t: any](b: move buf[t]) -> vec[t] needs {}
     fn drain[t: any](c: move vec[t], f: mut fn(move t)) needs { await f }
 }
 interface slice {
@@ -91,6 +93,8 @@ interface items {
 }
 interface buf {
     fn new[t: any](cap: i64) -> buf[t] needs { alloc }
+    // Full, in constant time: what is not small stays where it is.
+    fn from_vec[t: any](v: move vec[t]) -> buf[t] needs { alloc }
     fn push[t: any](b: mut buf[t], x: move t) needs {}
     fn pop[t: any](b: mut buf[t]) -> t needs {}
     // Both ends give and take, and nothing in between moves. What is taken from the front leaves a place free there.

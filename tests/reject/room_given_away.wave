@@ -1,0 +1,5 @@
+// E0214 the elements belong to the `buf` now
+fn f(v: move vec[i64]) -> i64 needs { alloc } {
+    let b = buf.from_vec(move v)
+    len(b) + len(v)
+}

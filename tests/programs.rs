@@ -962,6 +962,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
     ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
     ("tests/run/list_literals_open", &[], "", 0),
+    ("tests/run/room_handed_over", &[], "none 0 1 last last\nitem 0 1 1 last last\nitem 0 5 5 item 1 last\nitem 0 40 40 item 1 last\nitem 0 200 200 item 1 last\n[0, 1]\n3 [d]\ntoken 1\ntoken 2\n", 0),
     ("tests/run/given_on_one_path", &[], "if true: gone\nelse: gone\nelse: gone\nelse false: gone\nif false: gone\n  in the arm: 5\nelse: 7\nelse: gone\nelse true: gone\nmatch w: gone\nw\nafter: gone\nmatch 9: gone\n9\nafter: gone\nmatch 4: gone\n4\nafter: gone\nmatch 1: gone\n1\nafter: gone\nb\nafter: gone\na\nafter: gone\nmatch y: gone\ny\nafter: gone\nerrdefer 0: gone\nfailed 0: gone\nfailed 0: gone\nerrdefer 1: gone\nfailed 1: gone\nfailed 1: gone\nfailed 2: 9\nfailed 2: gone\nwith [12]: gone\nlookup 0: gone\nwith [1]: gone\nlookup 5: gone\n1\niter true: gone\n2\niter true: gone\naccess true: gone\n1\niter false: gone\n2\niter false: gone\naccess false: gone\ndeferred 0: still there\n0 s\ndeferred 1: still there\n1 spare\ndeferred 2: still there\n9 none\nnew 0: still there\nnew 2: 3\nnew 3: still there\n", 0),
     ("tests/tasks/given_on_one_path", &[], "older true: none\nnewer true: none\ngot 1\nover true\nfailed true\nover\na\nnewer false: none\nolder false: none\nover false\nfailed false\nover\nnone\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
@@ -1010,7 +1011,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/writing", &[], "é one\ntwo.\n", 0),
     ("examples/search", &["hello", "tests/hello.txt", "tests/people.json"], "", 1),
     ("examples/search", &["-i", "MATHS", "tests/people.json", "/does/not/exist"], "tests/people.json:2:  {\"name\": \"Ann\", \"born\": 1815.0, \"tags\": [\"maths\", \"caf\\u00e9\"]},\n", 2),
-    ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180\n", 0),
+    ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180 51015\n", 0),
 ];
 
 /// Programs that call C, which only a compiled one can.

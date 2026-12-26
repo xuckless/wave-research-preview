@@ -219,6 +219,15 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             n @ 0.. => Value::Buf(vec![], Room { all: n as usize, before: 0 }),
             n => return cx.trap(at, format!("a `buf` cannot hold {n} values")),
         },
+        ("buf", "from_vec") => {
+            let Value::List(vs) = own(cx, 0) else { unreachable!("a list was asked for") };
+            let all = vs.len();
+            Value::Buf(vs, Room { all, before: 0 })
+        }
+        ("vec", "from_buf") => {
+            let Value::Buf(vs, _) = own(cx, 0) else { unreachable!("a buf was asked for") };
+            Value::List(vs)
+        }
         ("buf", "push" | "push_front" | "pop_front" | "before" | "shift" | "cap") => {
             let given = args.get(1).map(|_| own(cx, 1));
             let Value::Buf(v, room) = cx.at_mut(&place(0)) else { unreachable!("a buf was asked for") };

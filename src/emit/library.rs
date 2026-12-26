@@ -99,6 +99,8 @@ const ROWS: &[Row] = &[
     ("items", "collect", Any, "$r.data = (void *)wave_nowhere; $V $t = $0; for (str $t_piece; next_piece(&$t, &$t_piece);) $R_push(&$r, string_copy($t_piece));"),
     ("buf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `buf` cannot hold %lld values\", (long long)$0); \
         $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
+    ("buf", "from_vec", Any, "wave_list $t = {(void *)$0.data, $0.len, $0.cap}; wave_fill(&$t, sizeof($T)); $r = ($R){.data = (void *)$t.data, .len = $t.len, .cap = $t.cap};"),
+    ("vec", "from_buf", Any, "$r = ($R){.data = $0.data - $0.before, .len = $0.len, .cap = $0.cap}; if ($0.before && $0.len) memmove($r.data, $0.data, (size_t)$0.len * sizeof($T));"),
     ("buf", "push", Any, "if (UNLIKELY($0->before + $0->len == $0->cap)) wave_trap($at, \"`push` on a `buf` of %lld with no place left at its end\", (long long)$0->cap); $0->data[$0->len++] = $1"),
     ("buf", "push_front", Any, "if (UNLIKELY(!$0->before)) wave_trap($at, \"`push_front` on a `buf` of %lld with no place left at its start\", (long long)$0->cap); $0->before--; $0->len++; *--$0->data = $1"),
     ("buf", "pop_front", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_front` on an empty buf\"); $0->before++; $0->len--; $r = *$0->data++;"),

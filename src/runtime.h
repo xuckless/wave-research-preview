@@ -237,6 +237,16 @@ static void wave_move(wave_list *v, int64_t cap, size_t size) {
   v->data = data;
   v->cap = cap;
 }
+/// Leaves a list as many places as it has elements, in constant time. What is not small stays where it is, and keeps the
+/// room behind it until it is freed.
+static void wave_fill(wave_list *v, size_t size) {
+  if (v->cap == v->len) return;
+  size_t old = (size_t)v->cap * size, bytes = (size_t)v->len * size;
+  if (!v->len) wave_free(v->data, v->cap, size), v->data = (void *)wave_nowhere;
+  else if (bytes > SMALL) wave_say_less(v->data, bytes);
+  else v->data = wave_check(wave_get_more(v->data, old, bytes));
+  v->cap = v->len;
+}
 /// Makes room for one more element.
 __attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) { wave_move(v, v->cap ? v->cap * 2 : 4, size); }
 /// Puts the bytes of `count` elements behind those that are there. It grows as if they came one by one.
