@@ -1,6 +1,10 @@
-// E0207 This value stays in the function, so its arms meet.
-fn length(s: move string) -> i64 needs {} { len(s) }
-fn either(c: bool, a: move string) -> i64 needs {} {
-    let n = if c { length(move a) } else { 0 }
+// E0207 This value stays in the function, so its arms meet, and what is linear must be gone from both.
+type token = linear struct { n: i64 }
+fn end(t: move token) -> i64 needs {} {
+    let token(n) = move t
+    n
+}
+fn either(c: bool, a: move token) -> i64 needs {} {
+    let n = if c { end(move a) } else { 0 }
     n + 1
 }

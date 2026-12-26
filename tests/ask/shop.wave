@@ -169,6 +169,18 @@ fn shuffle(b: mut buf[i64], i: i64) needs {} {
     with mut x, mut y = pair(mut b, i, 1) { x += y }
 }
 
+fn hand_out(name: move string, many: bool) -> i64 needs { alloc } {
+    let n = if many { push_twice(move name) } else { 0 }
+    n + 1
+}
+
+fn push_twice(name: move string) -> i64 needs { alloc } {
+    var names = vec.new[string]()
+    push(mut names, copy name)
+    push(mut names, name)
+    len(names)
+}
+
 test "a sale" {
     var i = item(name: "tea", count: 1)
     sell(mut i) catch e { assert false }

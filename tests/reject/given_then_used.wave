@@ -1,0 +1,5 @@
+// E0214 The arm that kept it dropped it when it ended.
+fn f(s: move string, c: bool) -> i64 needs {} {
+    if c { _ = move s }
+    len(s)
+}

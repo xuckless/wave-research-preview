@@ -1,0 +1,8 @@
+// E0207 The value of the other arm is a part of what that arm would drop.
+fn f(s: move string, other: str, c: bool) -> i64 needs {} {
+    let part: str = if c {
+        _ = move s
+        other
+    } else { s }
+    len(part)
+}

@@ -796,29 +796,31 @@ impl<'a> Interp<'a> {
             ExKind::Old(a) => self.olds.get(&(&**a as *const Ex)).cloned().expect("kept on entry"),
             ExKind::Block(b) => self.block(b)?,
             ExKind::If(c, then, other) => {
-                if self.truth(c)? {
-                    self.block(then)?
-                } else if let Some(o) = other {
-                    self.eval(o)?
-                } else {
-                    Value::Unit
-                }
+                let (arm, out) = if self.truth(c)? { (0, self.block(then)?) } else { (1, other.as_ref().map_or(Ok(Value::Unit), |o| self.eval(o))?) };
+                self.let_go(e, arm)?;
+                out
             }
-            ExKind::With { binds, value, body, other } if value.opens().is_some() => match self.open(value, binds, body, false)? {
-                Some(v) => v,
-                None => self.block(other.as_ref().expect("absent without `else`"))?,
-            },
+            ExKind::With { binds, value, body, other } if value.opens().is_some() => {
+                let (arm, out) = match self.open(value, binds, body, false)? {
+                    Some(v) => (0, v),
+                    None => (1, self.block(other.as_ref().expect("absent without `else`"))?),
+                };
+                self.let_go(e, arm)?;
+                out
+            }
             ExKind::With { binds, value, body, other } => {
                 let lent = self.opened(value, other.is_some())?;
-                match lent {
+                let (arm, out) = match lent {
                     Some(places) => {
                         for (b, p) in binds.iter().zip(places) {
                             self.slots[self.base + b] = Some(Value::Ref(p));
                         }
-                        self.block(body)?
+                        (0, self.block(body)?)
                     }
-                    None => self.block(other.as_ref().expect("absent without `else`"))?,
-                }
+                    None => (1, self.block(other.as_ref().expect("absent without `else`"))?),
+                };
+                self.let_go(e, arm)?;
+                out
             }
             ExKind::Match { mode, value, arms } => {
                 let p = if *mode == Mode::Mut {
@@ -827,15 +829,17 @@ impl<'a> Interp<'a> {
                     let v = self.eval(value)?;
                     self.keep(v)
                 };
-                let hit = arms.iter().find_map(|a| a.patterns.iter().find(|q| self.matches(q, &p)).map(|q| (q, &a.body)));
-                let (pattern, body) = hit.expect("internal error: no arm matches");
+                let hit = arms.iter().enumerate().find_map(|(i, a)| a.patterns.iter().find(|q| self.matches(q, &p)).map(|q| (i, q, &a.body)));
+                let (arm, pattern, body) = hit.expect("internal error: no arm matches");
                 self.bind(pattern, &p, *mode);
                 let out = self.eval(body);
                 let mut names = Vec::new();
                 if self.shares {
                     pattern.names(&mut names);
                 }
-                self.gone(names, out)?
+                let out = self.gone(names, out)?;
+                self.let_go(e, arm)?;
+                out
             }
             ExKind::Nursery { .. } => match self.failing(e)? {
                 Ok(v) => v,
@@ -1322,6 +1326,12 @@ impl<'a> Interp<'a> {
             });
         }
         self.gone(names, out)
+    }
+
+    /// Drops what this arm of `e` still has and another one gave away.
+    fn let_go(&mut self, e: &Ex, arm: usize) -> Run<()> {
+        let p = self.p;
+        p.let_go(e.at, arm).iter().try_for_each(|s| self.stmt(s, &mut vec![]))
     }
 
     /// Ends the ends of channels in some locals here and not with their function, the last one first. The rest need not

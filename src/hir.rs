@@ -219,11 +219,20 @@ pub struct Program {
     pub called_back: bool,
     /// Whether it calls anything of `proc`.
     pub proc: bool,
+    /// What each arm of an `if`, `match` or `with` drops when it has ended, because another arm gave it away: `_ = move x`
+    /// for each, by where the whole stands and the number of the arm. An `else` that nobody wrote is an arm too.
+    pub let_go: LetGo,
     /// How the C that is written names each C function for the linker, which may know it by another name than its header.
     pub symbols: HashMap<String, String>,
 }
 
+pub type LetGo = HashMap<(Span, usize), Vec<St>>;
+
 impl Program {
+    pub fn let_go(&self, at: Span, arm: usize) -> &[St] {
+        self.let_go.get(&(at, arm)).map_or(&[], |s| s)
+    }
+
     pub fn find(&self, module: &str, name: &str) -> Option<&Func> {
         Some(&self.fns[*self.places.get(module)?.get(name)?])
     }
@@ -322,6 +331,15 @@ impl Ex {
         if self.ty != Ty::Never {
             let value = std::mem::replace(self, Ex { at: self.at, ty: Ty::Never, kind: ExKind::Bad });
             self.kind = ExKind::Return(Some(Box::new(value)));
+        }
+    }
+
+    /// How many ways go through it that meet again.
+    pub fn arms(&self) -> usize {
+        match &self.kind {
+            ExKind::Match { arms, .. } => arms.len(),
+            ExKind::If(..) | ExKind::With { .. } => 2,
+            _ => 0,
         }
     }
 

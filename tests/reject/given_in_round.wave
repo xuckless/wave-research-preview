@@ -1,0 +1,6 @@
+// E0208 One arm gives it away and the other drops it, and the next round has neither.
+fn f(s: move string) needs {} {
+    for i in 0..3 {
+        if i == 1 { _ = move s } else { }
+    }
+}

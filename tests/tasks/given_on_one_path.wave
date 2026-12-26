@@ -1,0 +1,49 @@
+// What an arm drops is gone before the task goes on, also if it waits in between, and a receiver sees at once that it is over.
+import channel
+import clock
+import term
+
+type bad = enum { bad }
+
+fn eat[t](_x: move t) needs {} { }
+
+fn pause() needs { suspend, io.clock } { await clock.sleep(ms(1)) }
+
+// The sender that one path gives away is not kept for the rest of the function, or the loop below would never end.
+fn ends(c: bool) needs { suspend, par, alloc, io.clock, io.term } {
+    await nursery n {
+        let channel(tx, rx) = channel.new[i64](4)
+        if c { spawn(n, fn[move tx]() { _ = offer(tx, 1) }) } else { await pause() }
+        for await x in rx { term.print("got {x}") }
+        term.print("over {c}")
+    }
+}
+
+// An arm that is cancelled while it waits drops what it has as well.
+fn cancelled(c: bool) needs { suspend, par, alloc, io.clock, io.term } {
+    let channel(tx, rx) = channel.new[i64](4)
+    await nursery n {
+        spawn(n, fn[move tx]() {
+            let mine = copy tx
+            if c { eat(move tx) } else { await clock.sleep(ms(60000)) }
+            await clock.sleep(ms(60000))
+            _ = offer(mine, 1)
+        })
+        await pause()
+        spawn(n, fn() { fail bad })
+    } catch _ { term.print("failed {c}") }
+    match poll(rx) { item(_) => term.print("item"), empty => term.print("empty"), over => term.print("over") }
+}
+
+// The arms at the end of a nursery's block meet, and the value leaves when the tasks are over.
+fn at_end(c: bool, a: move string) -> string needs { suspend, alloc } {
+    await nursery n { if c { a } else { "none" } }
+}
+
+fn main() needs { suspend, par, alloc, io.clock, io.term } {
+    for c in [true, false] {
+        await ends(c)
+        await cancelled(c)
+        term.print(await at_end(c, "a"))
+    }
+}

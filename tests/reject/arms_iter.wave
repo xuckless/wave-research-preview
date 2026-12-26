@@ -1,6 +1,0 @@
-// E0207 Nor does an `iter fn`, whose value is what it yields.
-fn eat(s: move string) needs {} { }
-iter fn some_of(c: bool, s: move string) -> i64 needs {} {
-    yield 1
-    if c { eat(move s) } else { }
-}

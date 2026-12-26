@@ -77,13 +77,25 @@ impl<'a> Emit<'a> {
                 let c = if toss { format!("__builtin_unpredictable({c})") } else { c };
                 let result = self.result(want, how);
                 let (yes, no) = (result.clone(), result.clone());
-                self.either(&c, |cx| cx.inside(then, want, how, &yes), |cx| if let Some(o) = other { cx.arm(o, want, how, &no) });
+                self.either(
+                    &c,
+                    |cx| {
+                        cx.inside(then, want, how, &yes);
+                        cx.let_go(e.at, 0);
+                    },
+                    |cx| {
+                        if let Some(o) = other {
+                            cx.arm(o, want, how, &no);
+                        }
+                        cx.let_go(e.at, 1);
+                    },
+                );
                 self.arrived(result, want, how)
             }
             // A place that is absent: the caller sees that its block never ran.
             ExKind::NoRef if want.is("unit") => "0".into(),
-            ExKind::With { binds, value, body, other } if value.opens().is_some() => self.open_with(binds[0], value, body, other.as_ref(), false, want, how),
-            ExKind::With { binds, value, body, other } => self.with(binds, value, body, other.as_ref(), want, how),
+            ExKind::With { binds, value, body, other } if value.opens().is_some() => self.open_with(binds[0], value, body, other.as_ref().map(|o| (o, e.at)), false, want, how),
+            ExKind::With { binds, value, body, other } => self.with(binds, value, body, other.as_ref(), e.at, want, how),
             ExKind::Match { mode, value, arms } => {
                 let ty = self.real(&value.ty);
                 let taken = if *mode == Mode::Move { How::Own } else { How::Lend(*mode == Mode::Mut) };
@@ -95,7 +107,7 @@ impl<'a> Emit<'a> {
                     How::Lend(_) => v,
                 };
                 let result = self.result(want, how);
-                self.arms(arms, *mode, &place, &ty, want, how, &result);
+                self.arms(arms, 0, *mode, &place, &ty, e.at, want, how, &result);
                 self.arrived(result, want, how)
             }
             ExKind::CatchBlock(call, name, body) => {
@@ -875,7 +887,7 @@ impl<'a> Emit<'a> {
     // ---- with and match
 
     #[allow(clippy::too_many_arguments)]
-    fn with(&mut self, binds: &'a [usize], value: &'a Ex, body: &'a Block, other: Option<&'a Block>, want: &Ty, how: How) -> String {
+    fn with(&mut self, binds: &'a [usize], value: &'a Ex, body: &'a Block, other: Option<&'a Block>, at: Span, want: &Ty, how: How) -> String {
         let mutable = binds.iter().any(|b| self.bound(*b) == How::Lend(true));
         let ty = self.real(&value.ty);
         let (cond, opened): (Option<String>, Vec<Got>) = match (&value.kind, &ty) {
@@ -922,7 +934,17 @@ impl<'a> Emit<'a> {
             cx.inside(body, want, how, &yes);
         });
         match cond {
-            Some(cond) => self.either(&cond, inside, |cx| cx.inside(other.expect("absent without `else`"), want, how, &no)),
+            Some(cond) => self.either(
+                &cond,
+                |cx| {
+                    inside(cx);
+                    cx.let_go(at, 0);
+                },
+                |cx| {
+                    cx.inside(other.expect("absent without `else`"), want, how, &no);
+                    cx.let_go(at, 1);
+                },
+            ),
             None => {
                 let ((), code) = self.nested(inside);
                 self.braces("", code);
@@ -933,17 +955,20 @@ impl<'a> Emit<'a> {
 
     /// Tries the arms in turn. The checker made sure that one matches, so only a tested build asks the last.
     #[allow(clippy::too_many_arguments)]
-    fn arms(&mut self, arms: &'a [Arm], mode: Mode, place: &str, ty: &Ty, want: &Ty, how: How, result: &str) {
-        let Some((arm, rest)) = arms.split_first() else { return };
+    fn arms(&mut self, arms: &'a [Arm], first: usize, mode: Mode, place: &str, ty: &Ty, at: Span, want: &Ty, how: How, result: &str) {
+        let Some(arm) = arms.get(first) else { return };
         let tests: Option<Vec<String>> = arm.patterns.iter().map(|p| self.test(p, place, ty)).collect();
-        let hit = |cx: &mut Self| cx.scoped(Kind::Block, |cx| {
-            cx.open(&arm.patterns, mode, place, ty);
-            cx.arm(&arm.body, want, how, result);
-        });
+        let hit = |cx: &mut Self| {
+            cx.scoped(Kind::Block, |cx| {
+                cx.open(&arm.patterns, mode, place, ty);
+                cx.arm(&arm.body, want, how, result);
+            });
+            cx.let_go(at, first);
+        };
         match tests {
-            Some(tests) if !rest.is_empty() => {
+            Some(tests) if first + 1 < arms.len() => {
                 let cond = tests.join(" || ");
-                self.either(&cond, hit, |cx| cx.arms(rest, mode, place, ty, want, how, result));
+                self.either(&cond, hit, |cx| cx.arms(arms, first + 1, mode, place, ty, at, want, how, result));
             }
             last => {
                 if let Some(tests) = last {
@@ -1422,8 +1447,9 @@ impl<'a> Emit<'a> {
     }
 
     /// Calls the function that `value` names with `body` as its block, and then goes where the block left for.
+    /// `other` is the `else`, and where the whole `with` stands.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn open_with(&mut self, bind: usize, value: &'a Ex, body: &'a Block, other: Option<&'a Block>, again: bool, want: &Ty, how: How) -> String {
+    pub(super) fn open_with(&mut self, bind: usize, value: &'a Ex, body: &'a Block, other: Option<(&'a Block, Span)>, again: bool, want: &Ty, how: How) -> String {
         let (call, handler) = match &value.kind {
             ExKind::Try(call) => (&**call, None),
             ExKind::CatchBlock(call, name, handler) => (&**call, Some((*name, handler))),
@@ -1507,11 +1533,21 @@ impl<'a> Emit<'a> {
         }
         if !again {
             let mut after = end;
-            if let Some(other) = other {
-                let ((), code) = self.nested(|cx| cx.inside(other, want, how, &result));
+            if let Some((other, at)) = other {
+                let ((), code) = self.nested(|cx| {
+                    cx.inside(other, want, how, &result);
+                    cx.let_go(at, 1);
+                });
                 self.out.push_str(&format!("if (!{left}) {{\n{code}}}\n"));
+                let missed = std::mem::replace(&mut self.state, after);
+                // Only now has the function ended that lent it.
+                let ((), code) = self.nested(|cx| cx.let_go(at, 0));
+                if !code.is_empty() {
+                    self.out.push_str(&format!("if ({left} == 1) {{\n{code}}}\n"));
+                }
+                after = std::mem::replace(&mut self.state, before.clone());
                 if after.dead {
-                    after = self.state.clone();
+                    after = missed;
                 }
             }
             after.live.truncate(before.live.len());

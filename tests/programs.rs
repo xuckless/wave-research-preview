@@ -81,7 +81,10 @@ fn errors_show_the_line_and_its_repair() {
         ("arm_statement", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("arm_assignment", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("semicolon", &["    > fn f(a: i64) -> i64 needs {} { let b = a"]),
-        ("move_one_path", &["    fix: move it on both paths, or on neither: `_ = move x` lets go of it, and `copy x` leaves it here"]),
+        ("move_one_path", &["    fix: use it up on both paths, or on neither"]),
+        ("move_in_and", &["    fix: move a `copy`, or move it in an arm of an `if` or a `match`, whose other arms then drop it"]),
+        ("given_then_used", &["3:5: a path that does not move it drops it here"]),
+        ("given_to_task", &["on this path something still refers to it, so it cannot be dropped", "    fix: give what refers to it a copy, or move it on neither path"]),
         ("from_missing_owned", &["    > fn first(n: i64) -> option[string] needs { alloc } { if n > 0 { some(\"a\") } else { none } }"]),
         ("root_returned_optional", &["    fix: `string?` only lends; return `option[string]` to give a value away"]),
         ("try_and_catch", &["    >     g(n) catch e { return }"]),
@@ -540,6 +543,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     // Boxes in boxes are freed a few at a time, and a list in itself all the way down.
     ("shop", &["facts", "shop.freed"], &[r#""stack": {"bytes": "#]),
     // Loops: one that becomes a call of the runtime, one that Clang widens, one it does not, and one in an `iter fn`.
+    ("shop", &["facts", "shop.hand_out"], &[r#""drops": [{"name": "name", "text": "if many { push_twice(move name) } else { 0 }", "nth": 1, "arm": 2}]"#]),
     ("shop", &["facts", "shop.total"], &[r#"{"text": "for x in v { t += x }", "nth": 1, "width": "#]),
     ("shop", &["facts", "shop.mix"], &[r#"{"text": "for i in 0..len(v) { v[i] = v[i] ^ key }", "nth": 1, "width": "#, r#""traps": []"#]),
     ("shop", &["facts", "shop.clear"], &[r#"{"text": "for i in from..to { v[i] = 0 }", "nth": 1, "why": "Clang calls `memset` instead"}"#]),
@@ -926,6 +930,8 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par", &[], "1124750\n", 0),
     ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\n", 0),
+    ("tests/run/given_on_one_path", &[], "if true: gone\nelse: gone\nelse: gone\nelse false: gone\nif false: gone\n  in the arm: 5\nelse: 7\nelse: gone\nelse true: gone\nmatch w: gone\nw\nafter: gone\nmatch 9: gone\n9\nafter: gone\nmatch 4: gone\n4\nafter: gone\nmatch 1: gone\n1\nafter: gone\nb\nafter: gone\na\nafter: gone\nmatch y: gone\ny\nafter: gone\nerrdefer 0: gone\nfailed 0: gone\nfailed 0: gone\nerrdefer 1: gone\nfailed 1: gone\nfailed 1: gone\nfailed 2: 9\nfailed 2: gone\nwith [12]: gone\nlookup 0: gone\nwith [1]: gone\nlookup 5: gone\n1\niter true: gone\n2\niter true: gone\naccess true: gone\n1\niter false: gone\n2\niter false: gone\naccess false: gone\ndeferred 0: still there\n0 s\ndeferred 1: still there\n1 spare\ndeferred 2: still there\n9 none\nnew 0: still there\nnew 2: 3\nnew 3: still there\n", 0),
+    ("tests/tasks/given_on_one_path", &[], "got 1\nover true\nfailed true\nover\na\nover false\nfailed false\nover\nnone\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
     ("tests/tasks/par_inner", &[], "120\n", 0),
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),

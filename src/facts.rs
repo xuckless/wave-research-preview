@@ -8,7 +8,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{self, impl_types, peel};
 use crate::defs::{self, Def};
 use crate::emit::{self, Emitted, Root};
-use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, StKind};
+use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, St, StKind};
 use crate::json::{Json, list, map, text};
 use crate::report::anchor;
 use crate::source::{Source, apart};
@@ -171,6 +171,7 @@ fn of_function(w: &World, p: &Program, defs: &[Def], def: &Def, f: &Func) -> Vec
             Json::Map([("bytes", Json::Int(bytes)), ("states", Json::Int(states))].into_iter().chain(warning).map(|(k, v)| (k.to_string(), v)).collect())
         })),
         ("loops", loops(&w.source, def, f, &measured)),
+        ("drops", drops(w, p, def, f)),
     ]
 }
 
@@ -194,6 +195,19 @@ fn checks(source: &Source, defs: &[Def], def: &Def, sites: &[Site]) -> Json {
             entry.insert(1, ("def".into(), text(home)));
         }
         Json::Map(entry)
+    }))
+}
+
+/// What an arm drops because another one gave it away. Nothing in the text says so.
+fn drops(w: &World, p: &Program, def: &Def, f: &Func) -> Json {
+    let costs = |i: &usize| w.class_in(&f.locals[*i].ty, &f.sig.generics) != Class::Copy;
+    list(f.body.exprs().into_iter().flat_map(|e| {
+        let (quoted, nth) = anchor(&w.source, Some(def), e.at);
+        // Arms count from 1, as the reader does.
+        (1..=e.arms()).flat_map(move |arm| {
+            let dropped = p.let_go(e.at, arm - 1).iter().flat_map(St::takes).filter(costs);
+            dropped.map(move |i| map([("name", text(f.locals[i].name.as_str())), ("text", text(quoted)), ("nth", Json::Int(nth as i64)), ("arm", Json::Int(arm as i64))])).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
     }))
 }
 

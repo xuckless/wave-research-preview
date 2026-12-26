@@ -1,2 +1,9 @@
-fn g(s: move string) needs {} { }
-fn f(s: move string, c: bool) needs {} { if c { g(move s) } else { g(move s) } }
+type token = linear struct { n: i64 }
+fn end(t: move token) needs {} { let token(_) = move t }
+fn f(t: move token, s: move string, c: bool) needs {} {
+    // Both use up `t`, which is linear. The `else` drops `s` when it ends.
+    if c {
+        end(move t)
+        _ = move s
+    } else { end(move t) }
+}

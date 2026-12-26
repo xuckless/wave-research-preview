@@ -1,0 +1,6 @@
+// E0207 A task still reads it when the other arm ends.
+fn f(s: move string, c: bool) needs { suspend, alloc } {
+    await nursery n {
+        if c { _ = move s } else { spawn(n, fn() { _ = len(s) }) }
+    }
+}

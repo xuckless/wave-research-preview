@@ -1,0 +1,8 @@
+// E0207 So is what a `with` opened, if its block gives that away.
+fn f(m: move map[string, string], c: str) -> i64 needs {} {
+    let part: str = with x = lookup(m, "k") { x } else {
+        _ = move m
+        c
+    }
+    len(part)
+}

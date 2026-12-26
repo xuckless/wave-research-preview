@@ -132,7 +132,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0206", "reject/capture_unlisted", "explain/E0206",
         "A closure reads the variables around it freely, and lists what it changes or takes: `fn[mut n, move s](…)`.";
     "E0207", "reject/move_one_path", "explain/E0207",
-        "Where two paths meet, a variable is moved on both or on neither.";
+        "Where two paths meet, a variable is moved on both or on neither. An arm of an `if`, a `match` or a `with` drops what only another arm moved, unless it is linear or something still refers to it.";
     "E0208", "reject/move_in_loop", "explain/E0208",
         "A loop leaves every variable from outside as it found it, since the next round needs it too.";
     "E0209", "reject/view_reassigned", "explain/E0209",

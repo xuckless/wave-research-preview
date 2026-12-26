@@ -1,0 +1,2 @@
+// E0207 `t: any` may be linear, and then nothing may drop it.
+fn f[t: any](x: move t, c: bool, g: fn(move t)) needs { g } { if c { g(move x) } }

@@ -1,0 +1,191 @@
+// A plain value that one arm gives away is dropped by the others when they end. A sender shows when: its receiver is over.
+import channel
+import term
+
+type bad = enum { bad }
+type kind = enum { word(string), number(i64), pair(string, string), blank }
+
+fn eat[t](_x: move t) needs {} { }
+
+fn say(what: str, rx: channel.receiver[i64]) needs { par, alloc, io.term } {
+    let now = match poll(rx) { item(n) => "{n}", empty => "still there", over => "gone" }
+    term.print("{what}: {now}")
+}
+
+fn skipped(tx: move channel.sender[i64], rx: channel.receiver[i64], c: bool) needs { par, alloc, io.term } {
+    if c { eat(move tx) }
+    say("if {c}", rx)
+}
+
+// The value of the arm is made first, and the `defer`s of the arm may still use what goes.
+fn chosen(tx: move channel.sender[i64], rx: channel.receiver[i64], c: bool) -> bool needs { par, alloc, io.term } {
+    let sent = if c {
+        eat(move tx)
+        false
+    } else {
+        defer say("  in the arm", rx)
+        defer _ = offer(tx, 7)
+        offer(tx, 5)
+    }
+    say("else", rx)
+    say("else", rx)
+    say("else {sent}", rx)
+    sent
+}
+
+// Each arm gives away what it likes. Those that leave meet nobody.
+fn many(k: kind, a: move string, b: move string, tx: move channel.sender[i64], rx: channel.receiver[i64]) -> string needs { par, alloc, io.term } {
+    let got = match k {
+        word(w) => {
+            eat(move a)
+            copy w
+        },
+        number(n) => {
+            if n > 5 { eat(move tx) } else if n > 3 { eat(move b) } else if n == 0 { return move b }
+            "{n}"
+        },
+        blank => { return move a },
+        pair(_, w) => {
+            eat(move b)
+            eat(move a)
+            eat(move tx)
+            copy w
+        },
+    }
+    say("match {got}", rx)
+    got
+}
+
+fn may_fail(n: i64) fails bad needs {} { if n > 1 { fail bad } }
+
+// What is dropped is not there for the `errdefer` either, just as if it had been moved.
+fn undone(tx: move channel.sender[i64], rx: channel.receiver[i64], n: i64) fails bad needs { par, alloc, io.term } {
+    errdefer {
+        _ = offer(tx, 9)
+        _ = move tx
+    }
+    if n == 0 { eat(move tx) } else { try may_fail(n) }
+    say("errdefer {n}", rx)
+    fail bad
+}
+
+access fn half(v: mut vec[i64], i: i64) -> mut i64? from v needs {} {
+    if i >= len(v) { return none }
+    yield some(mut v[i])
+    v[i] += 1
+}
+
+// A `with` has two arms, and what it opened is shut before anything goes.
+fn opened(v: mut vec[i64], i: i64, tx: move channel.sender[i64], a: move vec[i64], rx: channel.receiver[i64]) needs { par, alloc, io.term } {
+    with mut x = half(mut v, i) {
+        x += 10
+        eat(move a)
+    } else { eat(move tx) }
+    say("with {v}", rx)
+}
+
+fn found(m: map[string, string], tx: move channel.sender[i64], a: move string, rx: channel.receiver[i64]) needs { par, alloc, io.term } {
+    let n = with x = lookup(m, "k") {
+        eat(move tx)
+        len(x)
+    } else {
+        eat(move a)
+        0
+    }
+    say("lookup {n}", rx)
+}
+
+// Taken along by a closure, and new in every round.
+fn rounds(rx: channel.receiver[i64], tx: channel.sender[i64]) needs { par, alloc, io.term } {
+    for i in 0..4 {
+        let mine = copy tx
+        var text = "text {i}"
+        if i == 1 { continue }
+        if i % 2 == 0 { run(fn[move mine](n: i64) { if n > 1 { _ = offer(mine, n) } else { eat(move mine) } }, i + 1) }
+        if i == 3 { eat(move text) }
+        text = "new {i}"
+        say(text, rx)
+    }
+}
+fn run(f: move fn(i64), n: i64) needs { f } { f(n) }
+
+// An `iter fn` and an `access fn` give no value where they end, so their last arms meet as well.
+iter fn counted(tx: move channel.sender[i64], rx: channel.receiver[i64], c: bool) -> i64 needs { par, alloc, io.term } {
+    yield 1
+    if c { eat(move tx) }
+    say("iter {c}", rx)
+    yield 2
+    say("iter {c}", rx)
+}
+
+access fn lent(v: mut vec[i64], tx: move channel.sender[i64], rx: channel.receiver[i64], c: bool) -> mut i64 from v needs { par, alloc, io.term }
+    requires len(v) > 0
+{
+    yield mut v[0]
+    if c { eat(move tx) }
+    say("access {c}", rx)
+}
+
+// An arm that sits in a deferred statement, which stands for every way out.
+fn deferred(n: i64, rx: channel.receiver[i64], tx: channel.sender[i64]) -> i64 fails bad needs { par, alloc, io.term } {
+    defer {
+        let mine = copy tx
+        if n == 1 { eat(move mine) }
+        say("deferred {n}", rx)
+    }
+    if n == 0 { return 0 }
+    try may_fail(n)
+    n
+}
+
+// The value is what is left, and an arm that ends the function drops all it has.
+fn part(s: move string, spare: move string, n: i64) -> string needs { alloc } {
+    let got = if n == 0 { move s } else if n == 1 { move spare } else { return "none" }
+    got
+}
+
+fn main() needs { par, alloc, io.term } {
+    for c in [true, false] {
+        let channel(tx, rx) = channel.new[i64](4)
+        skipped(move tx, rx, c)
+        let channel(tx2, rx2) = channel.new[i64](4)
+        _ = chosen(move tx2, rx2, c)
+    }
+    for k in [word("w"), number(9), number(4), number(1), number(0), blank, pair("x", "y")] {
+        let channel(tx, rx) = channel.new[i64](4)
+        term.print(many(k, "a", "b", move tx, rx))
+        say("after", rx)
+    }
+    for n in 0..3 {
+        let channel(tx, rx) = channel.new[i64](4)
+        undone(move tx, rx, n) catch _ { say("failed {n}", rx) }
+        say("failed {n}", rx)
+    }
+    for i in 0..2 {
+        var v = [1]
+        var list = vec.new[i64]()
+        append(mut list, v)
+        let channel(tx, rx) = channel.new[i64](4)
+        opened(mut list, i, move tx, vec.new[i64](), rx)
+        var m = map.new[string, string]()
+        if i == 1 { insert(mut m, "k", "found") }
+        let channel(tx2, rx2) = channel.new[i64](4)
+        found(m, move tx2, "a", rx2)
+        v[0] = 2
+    }
+    for c in [true, false] {
+        let channel(tx, rx) = channel.new[i64](4)
+        for x in counted(move tx, rx, c) { term.print("{x}") }
+        let channel(tx2, rx2) = channel.new[i64](4)
+        var v = vec.new[i64]()
+        append(mut v, [1])
+        with mut x = lent(mut v, move tx2, rx2, c) { x += 1 }
+    }
+    for n in 0..3 {
+        let channel(tx, rx) = channel.new[i64](4)
+        let got = deferred(n, rx, tx) catch _ { 9 }
+        term.print("{got} {part("s", "spare", n)}")
+    }
+    let channel(tx, rx) = channel.new[i64](4)
+    rounds(rx, tx)
+}

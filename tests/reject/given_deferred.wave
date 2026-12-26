@@ -1,0 +1,6 @@
+// E0214 The deferred statement runs last, and what it uses is gone on both paths.
+import term
+fn f(s: move string, c: bool) needs { io.term } {
+    defer term.print(s)
+    if c { _ = move s }
+}

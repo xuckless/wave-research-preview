@@ -1,4 +1,0 @@
-// E0207 The arms meet where the nursery waits for its tasks, and only then does the value leave.
-fn either(c: bool, a: move string) -> string needs { suspend, alloc } {
-    await nursery n { if c { a } else { "none" } }
-}

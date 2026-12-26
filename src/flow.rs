@@ -157,6 +157,7 @@ struct Walk<'a> {
     guarded: &'a Guarded,
     /// The parts of `mut` parameters that the body changes.
     changed: Vec<(Place, Span)>,
+    let_go: LetGo,
     diags: Vec<Diag>,
 }
 
@@ -172,8 +173,13 @@ fn guarded(p: &Program) -> Guarded {
     out
 }
 
-pub fn check(w: &World, p: &Program) -> Vec<Diag> {
-    let mut out = Vec::new();
+/// What is wrong, and what each arm lets go of because another one gave it away.
+pub fn check(w: &World, p: &Program) -> (Vec<Diag>, LetGo) {
+    let (mut out, mut let_go) = (Vec::new(), LetGo::new());
+    let mut done = |walk: Walk| {
+        out.extend(walk.diags);
+        let_go.extend(walk.let_go);
+    };
     let guarded = &guarded(p);
     for f in &p.fns {
         let mut walk = Walk { changes: f.changes.as_deref(), ..Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, Some(&f.sig)) };
@@ -184,22 +190,22 @@ pub fn check(w: &World, p: &Program) -> Vec<Diag> {
         if f.public && f.changes.is_none() {
             walk.unsaid(f);
         }
-        out.extend(walk.diags);
+        done(walk);
         let alone = f.clauses().chain(f.examples.iter().map(|e| &e.value));
-        out.extend(alone.flat_map(|e| Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None).alone(e)));
+        alone.for_each(|e| done(Walk::new(w, guarded, &f.name, &f.sig.generics, &f.locals, None).alone(e)));
     }
     for (name, _, locals, body) in &p.tests {
         let mut walk = Walk::new(w, guarded, &format!("test \"{name}\""), &[], locals, None);
         walk.body(body);
-        out.extend(walk.diags);
+        done(walk);
     }
     for (name, locals, e) in &p.consts {
-        out.extend(Walk::new(w, guarded, name, &[], locals, None).alone(e));
+        done(Walk::new(w, guarded, name, &[], locals, None).alone(e));
     }
     for (name, locals, e) in &p.invariants {
-        out.extend(Walk::new(w, guarded, name, &w.types[name].generics, locals, None).alone(e));
+        done(Walk::new(w, guarded, name, &w.types[name].generics, locals, None).alone(e));
     }
-    out
+    (out, let_go)
 }
 
 impl<'a> Walk<'a> {
@@ -222,6 +228,7 @@ impl<'a> Walk<'a> {
             shield: 0,
             pending: Vec::new(),
             changed: Vec::new(),
+            let_go: LetGo::new(),
             diags: Vec::new(),
         }
     }
@@ -330,9 +337,9 @@ impl<'a> Walk<'a> {
     }
 
     /// An expression outside a body only looks at its parameters, but may hold blocks with variables of its own.
-    fn alone(mut self, e: &Ex) -> Vec<Diag> {
+    fn alone(mut self, e: &Ex) -> Walk<'a> {
         self.value(e, false);
-        self.diags
+        self
     }
 
     fn say(&mut self, code: &'static str, at: Span, message: String, because: Vec<(Span, String)>, fix: Option<&str>) {
@@ -420,7 +427,10 @@ impl<'a> Walk<'a> {
         }
         let Some(state) = &self.state else { return };
         if let Some(moved) = state.moved[p.local] {
-            self.say("E0214", at, format!("`{name}` was moved away"), vec![(moved, "it is moved here".into())], Some("use it before the move, or move a `copy` of it"));
+            let mut because = vec![(moved, "it is moved here".to_string())];
+            let dropped = self.let_go.values().flatten().filter(|s| s.takes().contains(&p.local)).map(|s| s.at).min_by_key(|at| at.start);
+            because.extend(dropped.map(|at| (at, "a path that does not move it drops it here".into())));
+            self.say("E0214", at, format!("`{name}` was moved away"), because, Some("use it before the move, or move a `copy` of it"));
             return;
         }
         // What a closure does with a variable from outside is reported once, where the closure stands.
@@ -636,13 +646,12 @@ impl<'a> Walk<'a> {
             ExKind::If(cond, then, other) => {
                 self.value(cond, false);
                 let before = self.state.clone();
-                let mut roots = self.block(then, lend);
+                let first = self.block(then, lend);
                 let after = std::mem::replace(&mut self.state, before);
-                if let Some(o) = other {
-                    roots.extend(self.value(o, lend));
-                }
-                self.join(after, e.at);
-                roots
+                let second = other.as_ref().map_or_else(Vec::new, |o| self.value(o, lend));
+                let end = other.as_ref().map_or(e.at, |o| ends(o));
+                let skipped = self.state.take();
+                self.meet(e.at, vec![(after, first, then.end), (skipped, second, end)])
             }
             ExKind::With { binds, value, body, other } => {
                 let mark = self.holds.len();
@@ -653,16 +662,15 @@ impl<'a> Walk<'a> {
                 self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark, nursery: None });
                 self.bind(binds, &held);
                 binds.iter().for_each(|b| self.pinned[*b] = value.opens().is_some());
-                let mut roots = self.block(body, lend);
-                roots = self.close(body.end, &roots);
+                let first = self.block(body, lend);
+                let first = self.close(body.end, &first);
                 self.holds.truncate(mark);
                 // The `else` block runs with no hold.
-                if let Some(o) = other {
-                    let after = std::mem::replace(&mut self.state, before);
-                    roots.extend(self.block(o, lend));
-                    self.join(after, e.at);
-                }
-                roots
+                let Some(o) = other else { return first };
+                let after = std::mem::replace(&mut self.state, before);
+                let second = self.block(o, lend);
+                let missed = self.state.take();
+                self.meet(e.at, vec![(after, first, body.end), (missed, second, o.end)])
             }
             ExKind::Match { mode, value, arms } => {
                 let mark = self.holds.len();
@@ -673,8 +681,7 @@ impl<'a> Walk<'a> {
                 };
                 self.hold(&held, value.at);
                 let before = self.state.clone();
-                let mut after: State = None;
-                let mut roots = Vec::new();
+                let mut after = Vec::new();
                 for arm in arms {
                     self.state = before.clone();
                     let mut binds = Vec::new();
@@ -682,13 +689,11 @@ impl<'a> Walk<'a> {
                     self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark, nursery: None });
                     self.bind(&binds, &held);
                     let found = self.value(&arm.body, lend);
-                    roots.extend(self.close(arm.body.at, &found));
-                    self.join(after, arm.body.at);
-                    after = self.state.take();
+                    let roots = self.close(arm.body.at, &found);
+                    after.push((self.state.take(), roots, ends(&arm.body)));
                 }
-                self.state = after;
                 self.holds.truncate(mark);
-                roots
+                self.meet(e.at, after)
             }
             ExKind::Closure { .. } => self.closure(e, Runs::Called),
             ExKind::Return(v) => {
@@ -1277,7 +1282,48 @@ impl<'a> Walk<'a> {
         s.takes().into_iter().filter(outside).find_map(|i| Some((i, now.moved[i]?)))
     }
 
-    /// Two paths meet. Each variable must be moved on both or on neither, so no hidden flag is needed.
+    /// The arms of `at` meet, each with what its value refers to and where it ends. One that still has what another gave
+    /// away drops it there, so that all agree and no hidden flag is needed.
+    fn meet(&mut self, at: Span, mut arms: Vec<(State, Vec<Root>, Span)>) -> Vec<Root> {
+        // The last one made goes first, as at the end of a block.
+        for i in self.scopes.iter().flat_map(|s| &s.locals).copied().rev().collect::<Vec<_>>() {
+            let Some(moved) = arms.iter().find_map(|a| a.0.as_ref()?.moved[i]) else { continue };
+            let ty = &self.locals[i].ty;
+            if self.must_end(ty) {
+                continue;
+            }
+            let (kept, mut held) = (|a: &(State, _, _)| a.0.as_ref().is_some_and(|s| s.moved[i].is_none()), None);
+            for (n, arm) in arms.iter_mut().enumerate().filter(|(_, a)| kept(a)) {
+                let state = arm.0.as_mut().unwrap();
+                let of = |p: &Place| p.local == i;
+                // What held it before the arms began refuses the move.
+                let lent = state.tasks.iter().find(|t| of(&t.hold.place)).map(|t| t.hold.at);
+                held = held.or(lent).or(arm.1.iter().any(|r| matches!(r, Root::Place(p, _) if of(p))).then_some(arm.2));
+                let value = |kind| Ex { at: arm.2, ty: ty.clone(), kind };
+                let gone = value(ExKind::Move(Box::new(value(ExKind::Local(i)))));
+                let drops = self.let_go.entry((at, n)).or_default();
+                // A deferred statement is walked once per exit, and drops once.
+                if !drops.iter().any(|s| s.takes().contains(&i)) {
+                    drops.push(St { at: arm.2, kind: StKind::Discard(gone) });
+                }
+                state.moved[i] = Some(moved);
+            }
+            if let Some(held) = held {
+                let name = &self.locals[i].name;
+                let because = vec![(moved, "it is moved here".into()), (held, "on this path something still refers to it, so it cannot be dropped".into())];
+                self.say("E0207", at, format!("`{name}` is moved on one path to here and not on the other"), because, Some("give what refers to it a copy, or move it on neither path"));
+            }
+        }
+        let mut roots = Vec::new();
+        self.state = None;
+        for (state, found, _) in arms {
+            roots.extend(found);
+            self.join(state, at);
+        }
+        roots
+    }
+
+    /// Two paths meet. Each variable must be moved on both or on neither.
     fn join(&mut self, other: State, at: Span) {
         let (Some(a), Some(b)) = (&self.state, &other) else {
             self.state = self.state.take().or(other);
@@ -1289,7 +1335,8 @@ impl<'a> Walk<'a> {
         let differ = self.scopes.iter().flat_map(|s| &s.locals).filter(|i| a[**i].is_some() != b[**i].is_some()).map(|i| (*i, a[*i].or(b[*i]).unwrap())).collect::<Vec<_>>();
         for (i, moved) in differ {
             let name = self.locals[i].name.clone();
-            self.say("E0207", at, format!("`{name}` is moved on one path to here and not on the other"), vec![(moved, "it is moved here".into())], Some("move it on both paths, or on neither: `_ = move x` lets go of it, and `copy x` leaves it here"));
+let fix = if self.must_end(&self.locals[i].ty) { "use it up on both paths, or on neither" } else { "move a `copy`, or move it in an arm of an `if` or a `match`, whose other arms then drop it" };
+            self.say("E0207", at, format!("`{name}` is moved on one path to here and not on the other"), vec![(moved, "it is moved here".into())], Some(fix));
             self.state.as_mut().unwrap().moved[i] = Some(moved);
         }
         if let Some(yielded) = once {
@@ -1311,6 +1358,11 @@ impl<'a> Walk<'a> {
             self.say("E0208", at, format!("`{name}` is moved in one round of this loop, so the next round would not have it"), vec![(moved, "it is moved here".into())], Some("move a `copy`, or leave the loop right after the move"));
         }
     }
+}
+
+/// Where `e` is over: the end of its block, if it is one.
+fn ends(e: &Ex) -> Span {
+    if let ExKind::Block(b) = &e.kind { b.end } else { e.at }
 }
 
 impl Origin {

@@ -939,7 +939,9 @@ fn check_all(source: Arc<Source>) -> Result<(types::World, hir::Program, Vec<Dia
     program.keep(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
     program.tests.retain(|t| !diags.iter().any(|d| (t.1.start..t.1.end).contains(&d.at.start)));
     diags.extend(export::clashes(&world, &program, export::ANY));
-    diags.extend(flow::check(&world, &program));
+    let (wrong, let_go) = flow::check(&world, &program);
+    diags.extend(wrong);
+    program.let_go = let_go;
     diags.extend(ceiling::above(&world, &program));
     diags.extend(ceiling::hidden(&world));
     diags.extend(source.parts.iter().flat_map(|p| scope::unused(&source, p)));

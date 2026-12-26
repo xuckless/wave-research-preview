@@ -1511,6 +1511,13 @@ impl<'a> Emit<'a> {
         });
     }
 
+    /// Drops what this arm of the one at `at` still has and another one gave away.
+    fn let_go(&mut self, at: Span, arm: usize) {
+        if !self.state.dead {
+            self.p.let_go(at, arm).iter().for_each(|s| self.stmt(s));
+        }
+    }
+
     fn fill(&mut self, result: &str, v: &str) {
         self.take(v);
         if !result.is_empty() {
