@@ -1,0 +1,8 @@
+// E0120 `try` has sent the failure on, so there is only one way for it to be here
+fn half(n: i64) -> i64 fails string needs { alloc } { if n % 2 == 1 { fail "odd" } else { n / 2 } }
+fn f() -> i64 fails string needs { alloc } {
+    match try half(3) {
+        ok(n) => n,
+        err(_) => 0,
+    }
+}

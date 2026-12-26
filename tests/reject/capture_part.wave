@@ -1,0 +1,6 @@
+// E0002 a closure takes whole variables
+import net
+
+fn f(c: mut net.conn) needs { suspend, alloc } {
+    await nursery n { spawn(n, fn[mut c.incoming] { _ = await net.read(mut c.incoming, 10) catch _ { return } }) }
+}

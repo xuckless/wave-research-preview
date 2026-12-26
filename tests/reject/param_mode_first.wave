@@ -1,0 +1,3 @@
+// E0002 the mode belongs to the type
+fn add(mut v: vec[i64], x: i64) needs { alloc } { push(mut v, x) }
+fn end(move v: vec[i64]) -> i64 needs {} { len(v) }

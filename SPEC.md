@@ -904,7 +904,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 | Class | Examples | Who applies it |
 |---|---|---|
-| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, a `catch` that a `match` with `ok` and `err` needs | `check --fix` |
+| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter | `check --fix` |
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 

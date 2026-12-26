@@ -122,6 +122,9 @@ fn errors_show_the_line_and_its_repair() {
         ("impl_of_neither", &["    fix: move this to `shapes` or `units`"]),
         ("comma_missing", &["    fix: `wave check --fix` makes each change here that needs no decision, 3 in all"]),
         ("match_uncaught", &["    >     match catch await proc.run(proc.command(\"ls\", [])) {"]),
+        ("match_after_try", &["    >     match catch half(3) {"]),
+        ("param_mode_first", &["    > fn add(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }"]),
+        ("capture_part", &["    fix: a closure takes whole variables; give the part a name first: `with mut part = c.… { … fn[mut part] … }`"]),
         ("catch_nothing", &["    fix: leave it out", "    >     abs(-3)"]),
         ("move_part", &["    fix: take it apart with `let proc.finished(ending, out, error) = move …`, or swap it with `replace`"]),
         ("effect_carried", &[
@@ -141,7 +144,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)

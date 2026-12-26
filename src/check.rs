@@ -3038,14 +3038,18 @@ impl Cx<'_> {
         }
     }
 
-    fn matching(&mut self, mode: Mode, value: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
-        let front = value.at;
+    fn matching(&mut self, mode: Mode, written: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
         let before = self.diags.len();
-        let mut value = self.expr(value, None);
+        let mut value = self.expr(written, None);
         let how = |p: &ast::Pattern| matches!(&p.kind, PatternKind::Variant(path, _) if ["ok", "err"].contains(&path.text().as_str()));
-        if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0119" && d.at == value.at).filter(|_| arms.iter().flat_map(|a| &a.patterns).any(how)) {
+        let ends = arms.iter().flat_map(|a| &a.patterns).any(how);
+        if let Some(d) = self.diags[before..].iter_mut().find(|d| d.code == "E0119" && d.at == value.at).filter(|_| ends) {
             d.fixes.clear();
-            d.fix(Fixer::Mechanical, "put `catch` in front, which gives `ok(x)` or `err(e)` to match on", vec![Edit::before(front, "catch ")]);
+            d.fix(Fixer::Mechanical, "put `catch` in front, which gives `ok(x)` or `err(e)` to match on", vec![Edit::before(written.at, "catch ")]);
+            value.ty = Ty::Never;
+        }
+        if let ExprKind::Unary(UnOp::Try, call) = &written.kind && ends && value.ty != Ty::Never && !self.w.variants(&value.ty).iter().any(|v| ["ok", "err"].contains(&v.2.as_str())) {
+            self.say("E0120", value.at, "`try` hands the failure on, so no `err(e)` is left to match on".into()).fix(Fixer::Mechanical, "write `catch` instead of `try`, which gives `ok(x)` or `err(e)`", vec![Edit::up_to(written.at, call.at, "catch ")]);
             value.ty = Ty::Never;
         }
         self.present(&value);
