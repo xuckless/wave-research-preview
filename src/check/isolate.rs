@@ -170,11 +170,11 @@ impl Cx<'_> {
         }
         self.crosses(&ty.ret, f.at, "the answer");
         let (fails, needs) = self.does(&f);
-        fails.iter().filter(|ty| !matches!(ty, Ty::Param(_))).for_each(|ty| self.crosses(ty, f.at, "what it fails with"));
+        fails.iter().for_each(|ty| self.crosses(ty, f.at, "what it fails with"));
         let pause = || vec!["suspend".to_string()];
         let inner = FnTy { pointer: false, needs: Some([needs, pause()].concat()), fails: fails.clone(), ..(*ty).clone() };
         let outer = FnTy { needs: Some(pause()), ..inner.clone() };
-        let mut sig = Sig { kind: FnKind::Plain, name: "outside".into(), generics: vec![], params: vec![("f".into(), ty.mode, Ty::Fn(Arc::new(inner)))], ret: ty.ret.clone(), lends: None, from: vec![], fails: fails.clone(), fails_like: vec![], needs: pause() };
+        let mut sig = Sig { kind: FnKind::Plain, name: "outside".into(), generics: self.generics.clone(), params: vec![("f".into(), ty.mode, Ty::Fn(Arc::new(inner)))], ret: ty.ret.clone(), lends: None, from: vec![], fails: fails.clone(), fails_like: vec![], needs: pause() };
         let captures = if let ExKind::Closure { captures, .. } = &f.kind { captures.clone() } else { vec![] };
         let (mut given, mut params) = (vec![(ty.mode, f)], vec![]);
         for (_, asked) in &ty.params {
@@ -183,7 +183,7 @@ impl Cx<'_> {
             given.push((Mode::Read, Ex { at, ty: asked.clone(), kind: ExKind::Local(self.locals.len() - 1) }));
             sig.params.push((String::new(), Mode::Read, asked.clone()));
         }
-        let mut call = Ex { at, ty: ty.ret.clone(), kind: ExKind::Call { callee: Callee::Fn("isolate".into(), "outside".into(), Arc::new(sig)), types: vec![], args: given, fails: fails.clone(), wait: Wait::Inside, heap: false } };
+        let mut call = Ex { at, ty: ty.ret.clone(), kind: ExKind::Call { callee: Callee::Fn("isolate".into(), "outside".into(), Arc::new(sig)), types: self.generics.iter().map(|g| Ty::Param(g.name.text.clone())).collect(), args: given, fails: fails.clone(), wait: Wait::Inside, heap: false } };
         if !fails.is_empty() {
             call = Ex { at, ty: ty.ret.clone(), kind: ExKind::Try(Box::new(call)) };
         }
@@ -215,10 +215,14 @@ impl Cx<'_> {
 
     fn crosses(&mut self, ty: &Ty, at: Span, what: &str) {
         let Some(why) = self.w.stays_out(peel(ty), &self.generics) else { return };
-        let told = self.say("E0714", at, format!("{what}, a `{ty}`, does not cross the border of an isolate: {why}"));
-        if let Ty::Param(p) = peel(ty) {
-            told.hint(format!("write `[{p}: {CROSSES}]`, and whoever calls this gives a type that may"));
-        }
+        let told = |p: &str| if self.generics.iter().any(|g| g.name.text == p) {
+            format!("write `[{p}: {CROSSES}]`, and whoever calls this gives a type that may")
+        } else {
+            format!("let the type of `{p}` say what it fails with")
+        };
+        let hint = if let Ty::Param(p) = peel(ty) { Some(told(p)) } else { None };
+        let said = self.say("E0714", at, format!("{what}, a `{ty}`, does not cross the border of an isolate: {why}"));
+        hint.into_iter().for_each(|h| { said.hint(h); });
     }
 }
 
@@ -229,7 +233,7 @@ fn reached<'a>(p: &'a Program, body: &'a hir::Block, with_asked: bool, see: &mut
     let fns = by_name(p);
     let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
     // A pointer may be any of its type that a program makes.
-    let named: Vec<(&str, &Ty)> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && e.ty.waits() { Some((&**f, &e.ty)) } else { None }).collect();
+    let named: Vec<(&str, &Ty)> = bodies(p).flat_map(|b| b.exprs()).chain(p.consts.iter().map(|c| &c.2)).filter_map(|e| if let ExKind::FnName(f) = &e.kind && may_start(&e.ty) { Some((&**f, &e.ty)) } else { None }).collect();
     let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![(String::new(), body)]);
     while let Some((of, b)) = todo.pop() {
         let (mut all, mut statements) = (b.exprs(), b.statements());
@@ -244,7 +248,7 @@ fn reached<'a>(p: &'a Program, body: &'a hir::Block, with_asked: bool, see: &mut
             let held = match &inner.kind {
                 ExKind::FnName(_) => None,
                 ExKind::Call { callee: Callee::Value(held), .. } if with_asked => Some(&held.ty),
-                _ => Some(&inner.ty).filter(|ty| matches!(peel(ty), Ty::Fn(f) if f.pointer) && peel(ty).waits()),
+                _ => Some(&inner.ty).filter(|ty| matches!(peel(ty), Ty::Fn(f) if f.pointer) && may_start(ty)),
             };
             found.extend(held.iter().flat_map(|held| named.iter().filter(|(_, ty)| alike(ty, held))).flat_map(|(f, _)| known(f)));
             match &inner.kind {
@@ -256,6 +260,11 @@ fn reached<'a>(p: &'a Program, body: &'a hir::Block, with_asked: bool, see: &mut
         todo.extend(found.into_iter().filter(|f| !std::mem::replace(&mut seen[*f], true)).map(|f| (format!(" in `{}`", p.fns[f].name), &p.fns[f].body)));
         see(&of, &all, &statements);
     }
+}
+
+/// Whether a function of this type may have something to do with tasks or threads. One that does not say what it needs may.
+fn may_start(ty: &Ty) -> bool {
+    matches!(peel(ty), Ty::Fn(f) if f.needs.as_ref().is_none_or(|needs| needs.iter().any(|n| n == "par" || pauses(n))))
 }
 
 /// The function outside, if this is the call of it that `Cx::outside` made.

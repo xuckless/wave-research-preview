@@ -2774,6 +2774,8 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `let a2 = pair(a1, a1)` and so on, each type twice the one before | `wave check` took time and memory without end | `E0104` |
 | `1e999`, `1e-999`, or `1e60` as an `f32` | The program went on with infinity or zero | `E0106` |
 | An example or a recursion that needs more memory than there is | `wave check` and `wave run` took all the memory of the machine, where the compiled program trapped | They stop, and say so |
+| A `par for` that work of an isolate reaches by a `fnptr` whose type says `par` but does not wait | Its threads went on after a trap in memory that was thrown away, and the program crashed | `E0715` |
+| `isolate.outside(f)`, where `f` fails with a type parameter that has no bound | The error could hold a `blob`, whose count a trap in the isolate would make wrong | `E0714` |
 
 ### What each version holds
 

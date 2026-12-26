@@ -1,0 +1,10 @@
+// E0714 whoever calls `f` decides what `e` is, and it could be a `blob`
+import isolate
+
+fn asks[e](ask: fn(i64) -> i64 fails e needs { suspend }) -> i64 needs { suspend } {
+    match catch await ask(1) { ok(n) => n, err(_) => 0 }
+}
+
+fn f[e](g: fn(i64) -> i64 fails e needs {}) -> i64 needs { suspend, par, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), asks[e], isolate.outside(g)) catch _ { 0 }
+}
