@@ -1,0 +1,8 @@
+// E0205 `pull` alone changes the list
+type job = struct { name: string } derives eq, order
+fn f(v: mut slice[job]) needs {} {
+    with mut free = lift(mut v, 0) {
+        pull(mut free, 1)
+        free[0].name = ""
+    }
+}

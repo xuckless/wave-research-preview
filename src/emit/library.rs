@@ -41,8 +41,9 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// is an expression. In a row:
 /// `$wait{…}` runs an operation that may pause, `$w` is what it waits with, and `t->gone` says whether it was cut off
 /// `$each{…|…}` gives an element to the function or block `$1`, in the loop that is in front
+/// `$keep{…|…}` declares a variable by its type and name, which the row still needs after a block that may pause
 /// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`
-/// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$O` with a failure, `$E` the failure
+/// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$Y` that of what a block is given, `$O` with a failure, `$E` the failure
 /// `$N` the name of a number type, `$n` an array's length
 /// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
 /// `$dropper` `$holder` the first of these, and the one that gives its senders to a task, as pointers to functions
@@ -83,6 +84,9 @@ const ROWS: &[Row] = &[
     ("vec", "clear", Any, "for (int64_t $t = 0; $t < $0->len; $t++) $drop(&$0->data[$t]); $0->len = 0; (void)$r;"),
     ("slice", "len", Any, "$0.len"),
     ("slice", "swap", Any, "WAVE_SWAP($T, $0, $1, $2, $at)"),
+    ("slice", "lift", Any, "index_in($1, $0.len, $at); $keep{int64_t|$t} = $1; $keep{$T|$t_lifted} = $0.data[$t]; $each{|($Y){$0.data, $0.len, &$t, &$t_lifted}} $0.data[$t] = $t_lifted;"),
+    ("slice", "lifted", Any, "$0.lifted"),
+    ("slice", "pull", Any, "index_in($1, $0.len, $at); $0.data[*$0.at] = $0.data[$1]; *$0.at = $1"),
     ("slice", "sort", Any, "$sort($0.data, $0.len, 0, $depth)"),
     ("slice", "sort_by", Any, "$sort($0.data, $0.len, $1, $depth)"),
     ("slice", "count", Any, "WAVE_COUNT($T, $r, $0, $eq(&$0.data[$t], $p1), $t)"),
@@ -396,7 +400,7 @@ impl Emit<'_> {
 
     /// Fills in a row together with the steps in it that are written differently for each way to pause.
     fn expanded(&mut self, row: &str, with: &Filling) -> String {
-        let words = WAITS.iter().map(|w| (w.0, w.1)).chain([("$each{", "")]);
+        let words = WAITS.iter().map(|w| (w.0, w.1)).chain([("$each{", ""), ("$keep{", "")]);
         let Some((at, word, c)) = words.filter_map(|(word, c)| Some((row.find(word)?, word, c))).min() else { return self.filled(row, with) };
         let inside = &row[at + word.len()..];
         let mut deep = 1;
@@ -408,7 +412,7 @@ impl Emit<'_> {
         let step = match inside[..close].split_once('|') {
             Some((head, element)) => {
                 let (head, element) = (self.filled(head, with), self.filled(element, with));
-                self.each_given(with.to, &head, &element)
+                if word == "$keep{" { self.declare(&head, &element) } else { self.each_given(with.to, &head, &element) }
             }
             None => {
                 let operation = self.filled(&inside[..close], with);
@@ -450,6 +454,7 @@ impl Emit<'_> {
                 "U" => self.c(&types[1]),
                 "V" => self.c(&sig.params[0].1),
                 "R" => self.c(&sig.ret),
+                "Y" => self.c(&sig.yields.as_ref().expect("this lends to a block").ty),
                 "O" => {
                     let out = self.out_type(sig);
                     self.c(&out)

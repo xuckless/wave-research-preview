@@ -407,6 +407,35 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.list_mut(&place(0)).swap(i as usize, j as usize);
             Value::Unit
         }
+        ("slice", "lift") => {
+            let (v, len, i) = (place(0), cx.length(&args[0]), index_of(&args[1]));
+            if i < 0 || i >= len as i128 {
+                return cx.trap(at, format!("index {i} is outside a length of {len}"));
+            }
+            let it = cx.items(&args[0])[i as usize].clone();
+            cx.lifted.push((v.clone(), i as usize, it));
+            let out = cx.lend(Value::Ref(v.clone()));
+            let n = cx.lifted.iter().rposition(|l| l.0 == v).expect("nobody else ends it");
+            let (_, i, it) = cx.lifted.remove(n);
+            cx.list_mut(&v)[i] = it;
+            out?;
+            Value::Unit
+        }
+        ("slice", "lifted") => {
+            let v = place(0);
+            cx.lifted.iter().rfind(|l| l.0 == v).expect("lifted before").2.clone()
+        }
+        ("slice", "pull") => {
+            let (v, len, k) = (place(0), cx.length(&args[0]), index_of(&args[1]));
+            if k < 0 || k >= len as i128 {
+                return cx.trap(at, format!("index {k} is outside a length of {len}"));
+            }
+            let it = cx.items(&args[0])[k as usize].clone();
+            let of = cx.lifted.iter_mut().rfind(|l| l.0 == v).expect("lifted before");
+            let free = std::mem::replace(&mut of.1, k as usize);
+            cx.list_mut(&v)[free] = it;
+            Value::Unit
+        }
         ("slice", "sort") => {
             let mut v = cx.items(&args[0]).to_vec();
             v.sort_by(|a, b| cx.order(a, b));

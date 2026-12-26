@@ -218,6 +218,8 @@ pub struct Interp<'a> {
     types: Vec<(usize, HashMap<String, Ty>)>,
     /// Who waits for a `yield`, innermost last.
     resumes: Vec<Resume>,
+    /// What `slice.lift` took out: of which list, the place that is free now, and the element.
+    lifted: Vec<(Place, usize, Value)>,
     olds: HashMap<*const Ex, Value>,
     consts: HashMap<&'a str, Value>,
     contracts: Contracts,
@@ -274,7 +276,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
     }
 
     /// One that the checker saw.

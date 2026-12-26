@@ -1,0 +1,2 @@
+// E0113 `lift` needs a type with `order`, and `atomic[i64]` has none
+fn f(v: mut slice[atomic[i64]]) needs {} { with _ = lift(mut v, 0) { } }

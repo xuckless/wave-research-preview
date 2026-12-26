@@ -1,0 +1,93 @@
+// An element that is taken out comes back into the free place once, however the block ends. With strings, a sanitized build
+// sees one that is freed twice or never.
+import clock
+import term
+
+type odd = enum { odd }
+
+fn names(n: i64) -> vec[string] needs { alloc } {
+    var v = vec.new[string]()
+    for i in 0..n { push(mut v, "a name that is long enough to be on the heap {i}") }
+    v
+}
+
+fn told(v: slice[string]) -> string needs { alloc } {
+    var out = ""
+    for s in v { append(mut out, s[len(s) - 1..len(s)]) }
+    out
+}
+
+// Moves the first element behind the next `n`, and leaves in the way that is asked for.
+fn leave(v: mut slice[string], n: i64, how: str) -> i64 fails odd needs {} {
+    for turn in 0..2 {
+        with mut free = lift(mut v, 0) {
+            for i in 1..n + 1 {
+                pull(mut free, i)
+                if i == 2 and how == "break" { break }
+                if i == 2 and how == "return" { return turn }
+                if i == 2 and how == "fail" { fail odd }
+                if i == 2 and how == "trap" { pull(mut free, len(lifted(free)) * 100) }
+                if i == 2 and how == "read" { return len(free[-n]) }
+            }
+            if how == "continue" { continue }
+        }
+        if how == "once" { return 7 }
+    }
+    8
+}
+
+// The free place shows what was there last, also after the element has gone on.
+fn seen(v: mut slice[string]) -> bool needs {} {
+    with mut free = lift(mut v, 1) {
+        let before = free[1] == lifted(free)
+        pull(mut free, 3)
+        pull(mut free, 3)
+        before and free[1] == free[3] and lifted(free) != free[3]
+    }
+}
+
+fn both(a: mut slice[string], b: mut slice[string]) needs {} {
+    with mut x = lift(mut a, 0) {
+        with mut y = lift(mut b, 2) {
+            pull(mut x, 2)
+            pull(mut y, 0)
+            if lifted(x) < lifted(y) { pull(mut x, 1) }
+        }
+    }
+}
+
+// It is cut off while it waits, or it gets to the end.
+fn waiting(v: mut slice[string], cut: bool) needs { suspend, io.clock, alloc } {
+    await nursery n within if cut { ms(5) } else { sec(9) } {
+        with mut free = lift(mut v, 0) {
+            pull(mut free, 1)
+            if cut { await wait(signal.new()) } else { await clock.sleep(ms(1)) }
+            pull(mut free, 2)
+        }
+    } catch _ { }
+}
+
+pub fn main(args: vec[string]) needs { alloc, suspend, par, io.clock, io.term } {
+    if len(args) > 1 {
+        var v = names(4)
+        let name = args[1]
+        if name == "lift" { with free = lift(mut v, 4) { term.print(lifted(free)) } }
+        if name == "pull" { _ = catch leave(mut v, 3, "trap") }
+        if name == "read" { _ = catch leave(mut v, 3, "read") }
+        return
+    }
+    for how in ["break", "return", "fail", "continue", "once", "all"] {
+        var v = names(5)
+        let got = leave(mut v, 3, how) catch _ { -1 }
+        term.print("{how} {got} {told(v)}")
+    }
+    var a = names(4)
+    var b = names(3)
+    term.print("{seen(mut a)} {told(a)}")
+    both(mut a, mut b)
+    term.print("{told(a)} {told(b)}")
+    for cut in [true, false] {
+        await waiting(mut a, cut)
+        term.print("{cut} {told(a)}")
+    }
+}

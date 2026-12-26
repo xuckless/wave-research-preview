@@ -26,6 +26,8 @@ pub fn named(ty: &str) -> Option<&'static str> {
 pub enum Kept {
     /// Somebody else.
     Lent,
+    /// The same, while one of them is taken out: `slice.gap`.
+    Lifted,
     /// This list, which grows when it is full.
     Grows,
     /// This list, which never moves: `buf`.
@@ -41,7 +43,7 @@ impl Kept {
     fn nth(self) -> &'static str {
         match self {
             Kept::Round => "x->data[RING(*x, i)]",
-            Kept::Lent | Kept::Grows | Kept::Fixed | Kept::Shared => "x->data[i]",
+            Kept::Lent | Kept::Lifted | Kept::Grows | Kept::Fixed | Kept::Shared => "x->data[i]",
         }
     }
 }
@@ -146,6 +148,7 @@ impl<'a> Emit<'a> {
             "box" => Shape::Box(args[0].clone()),
             "$ref" | "cptr" => Shape::Ref(args[0].clone()),
             "$out" => Shape::Out(args[0].clone(), args[1].clone()),
+            "slice.gap" => Shape::List(args[0].clone(), Kept::Lifted),
             "slice.two" => Shape::Two(args[0].clone()),
             "atomic" => Shape::Struct(vec![("value".into(), args[0].clone())]),
             "map" => Shape::Map(args[0].clone(), args[1].clone()),
@@ -274,11 +277,12 @@ impl<'a> Emit<'a> {
                     self.item(Part::Methods, name, format!("WAVE_VEC({name}, {c})\n"));
                 }
                 let more = match kept {
-                    Kept::Lent => "",
-                    Kept::Grows | Kept::Fixed => ", cap",
+                    Kept::Lent => "".into(),
+                    Kept::Lifted => format!(", *at; {c} *lifted"),
+                    Kept::Grows | Kept::Fixed => ", cap".into(),
                     // In this order, no two that change at different times are read as one.
-                    Kept::Round => ", first, cap",
-                    Kept::Shared => ", *copies",
+                    Kept::Round => ", first, cap".into(),
+                    Kept::Shared => ", *copies".into(),
                 };
                 format!("struct {name} {{ {c} *data; int64_t len{more}; }};\n")
             }
@@ -372,7 +376,7 @@ impl<'a> Emit<'a> {
             }
             match self.shape(&ty) {
                 Shape::Text if ty.is("string") => return true,
-                Shape::List(_, kept) if kept != Kept::Lent => return true,
+                Shape::List(_, Kept::Grows | Kept::Fixed | Kept::Round | Kept::Shared) => return true,
                 Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) | Shape::End(_) => return true,
                 Shape::Array(elem, _) => todo.push(elem),
                 Shape::Struct(fields) => todo.extend(fields.into_iter().map(|f| f.1)),
@@ -393,7 +397,7 @@ impl<'a> Emit<'a> {
             Shape::Enum(variants) => variants.into_iter().flat_map(|v| v.1).collect(),
             Shape::OneOf(tys) => tys,
             Shape::Map(k, v) => vec![k, v],
-            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => vec![],
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Lifted | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => vec![],
         };
         parts.into_iter().any(|p| {
             let new = !seen.contains(&p);

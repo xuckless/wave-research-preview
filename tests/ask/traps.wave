@@ -15,6 +15,10 @@ fn vec_remove_at(v: mut vec[i64], i: i64) -> i64 needs {} { remove_at(mut v, i) 
 
 fn slice_swap(v: mut slice[i64], i: i64) needs {} { swap(mut v, i, 0) }
 
+fn slice_lift(v: mut slice[i64], i: i64) -> i64 needs {} { with free = lift(mut v, i) { lifted(free) } }
+
+fn slice_pull(v: mut slice[i64], i: i64) needs {} { with mut free = lift(mut v, 0) { pull(mut free, i) } }
+
 fn slice_sum(v: slice[i64]) -> i64 needs {} { sum(v) }
 
 fn slice_dot(v: slice[i64], w: slice[i64]) -> i64 needs {} { dot(v, w) }

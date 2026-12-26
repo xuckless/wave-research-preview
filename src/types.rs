@@ -97,6 +97,8 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("slice", 1, Builtin::Is(Class::View)),
     ("items", 1, Builtin::Is(Class::View)),
     ("slice.two", 1, Builtin::Is(Class::View)),
+    // What `lift` lends. It must not be exchanged for another one, which `swap_places` would do to an owned value.
+    ("slice.gap", 1, Builtin::Is(Class::View)),
     ("map.view", 1, Builtin::Is(Class::View)),
     ("atomic", 1, Builtin::Is(Class::Owned)),
     ("signal", 0, Builtin::Is(Class::Owned)),
@@ -130,7 +132,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false)];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
-const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state")];
+const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
 
 /// What 0.2 does with an effect.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

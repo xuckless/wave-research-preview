@@ -37,11 +37,13 @@ pub fn push[t: order](h: mut heap[t], x: move t) needs { alloc }
 {
     vec.push(mut h.items, move x)
     var i = len(h) - 1
-    while i > 0 {
-        let above = (i - 1) / 2
-        if h.items[above] <= h.items[i] { return }
-        swap(mut h.items, i, above)
-        i = above
+    with mut free = lift(mut h.items, i) {
+        while i > 0 {
+            let above = (i - 1) / 2
+            if free[above] <= lifted(free) { return }
+            pull(mut free, above)
+            i = above
+        }
     }
 }
 
@@ -59,15 +61,18 @@ pub fn pop[t: order](h: mut heap[t]) -> t needs {}
 
 // Moves the element at `at` down to where it belongs.
 fn sink[t: order](v: mut slice[t], at: i64) needs {}
-    requires 0 <= at and at <= slice.len(v)
+    requires 0 <= at and at < slice.len(v)
 {
+    let n = slice.len(v)
     var i = at
-    while 2 * i + 1 < slice.len(v) {
-        var least = 2 * i + 1
-        if least + 1 < slice.len(v) and v[least + 1] < v[least] { least += 1 }
-        if v[i] <= v[least] { return }
-        swap(mut v, i, least)
-        i = least
+    with mut free = lift(mut v, at) {
+        while 2 * i + 1 < n {
+            var least = 2 * i + 1
+            if least + 1 < n and free[least + 1] < free[least] { least += 1 }
+            if lifted(free) <= free[least] { return }
+            pull(mut free, least)
+            i = least
+        }
     }
 }
 

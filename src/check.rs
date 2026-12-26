@@ -24,6 +24,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("buf", &["buf"]),
     ("ringbuf", &["ringbuf"]),
     ("slice", &["slice"]),
+    ("slice.gap", &["slice"]),
     ("map", &["map"]),
     ("store", &["store"]),
     ("pool", &["pool"]),
@@ -1449,6 +1450,10 @@ impl Cx<'_> {
             ExKind::Index(base, _) if peel(&base.ty).is("string") || peel(&base.ty).is("str") => {
                 self.say("E0205", e.at, "text is not changed byte by byte, since it could stop being UTF-8".into());
             }
+            // The free place still shows an element that lies elsewhere by now, and a change would free it a second time.
+            ExKind::Index(base, _) if peel(&base.ty).is("slice.gap") => {
+                self.say("E0205", e.at, "while an element is lifted out, `pull` alone changes the list".into()).hint("change it before `lift`, or after the block");
+            }
             ExKind::Field(base, _) | ExKind::Index(base, _) => self.writable(base),
             ExKind::Local(i) => {
                 let l = &self.locals[*i];
@@ -1942,7 +1947,7 @@ impl Cx<'_> {
         let (key_ty, elem, slice) = match n.as_str() {
             "vec" | "slice" | "array" | "buf" => (int, args[0].clone(), Some(Ty::of("slice", args[0].clone()))),
             // Its elements need not lie side by side.
-            "ringbuf" => (int, args[0].clone(), None),
+            "ringbuf" | "slice.gap" => (int, args[0].clone(), None),
             "string" | "str" => (int, Ty::named("u8"), Some(Ty::named("str"))),
             "store" => (args[0].clone(), args[1].clone(), None),
             "pool" => (Ty::of("handle", args[0].clone()), args[0].clone(), None),

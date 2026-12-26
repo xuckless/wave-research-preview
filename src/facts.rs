@@ -30,6 +30,8 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("vec", "insert_at", "index"),
     ("vec", "remove_at", "index"),
     ("slice", "swap", "index"),
+    ("slice", "lift", "index"),
+    ("slice", "pull", "index"),
     ("slice", "sum", "overflow"),
     ("slice", "dot", "length"),
     ("slice", "dot", "overflow"),

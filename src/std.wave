@@ -77,6 +77,13 @@ interface vec {
 interface slice {
     fn len[t: any](v: slice[t]) -> i64 needs {}
     fn swap[t: any](v: mut slice[t], i: i64, j: i64) needs {}
+    // Takes the element at `i` out for as long as the block of the `with` runs, and puts it back into the place that is free
+    // then, however the block ends. To move one element past others, this copies each only once.
+    fn lift[t: order](v: mut slice[t], i: i64) -> mut slice.gap[t] from v needs {}
+    // The element that was taken out.
+    fn lifted[t: order](g: slice.gap[t]) -> t from g needs {}
+    // Moves the element at `k` into the free place, and `k` is the free one then. What `g[k]` shows there stays as it was.
+    fn pull[t: order](g: mut slice.gap[t], k: i64) needs {}
     fn sort[t: order](v: mut slice[t]) needs {}
     fn sort_by[t](v: mut slice[t], less: fn(t, t) -> bool) needs { less }
     fn count[t: eq](v: slice[t], x: t) -> i64 needs {}
