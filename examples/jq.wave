@@ -708,9 +708,9 @@ fn answer_all(q: query, src: move string, how: json.layout, print: mut fn(str)) 
     r.several = true
     r.doubled = last_kept
     while true {
-        let d = match try json.next_value(mut r) { some(d) => d, none => break }
-        // Answers are values that this program makes, so it takes one from the beginning on.
-        try answer(q, json.copied(d, json.top(d)), fn[mut print](x: json) { print(json.written_value(x, how) catch e { fail refused("{e}") }) })
+        // Answers are values that this program makes, so it takes one from the beginning on, and lets go of the document.
+        let v = match try json.next_value(mut r) { some(d) => json.copied(d, json.top(d)), none => break }
+        try answer(q, v, fn[mut print](x: json) { print(json.written_value(x, how) catch e { fail refused("{e}") }) })
     }
 }
 
