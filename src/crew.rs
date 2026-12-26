@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{Builder, available_parallelism, scope};
 
-/// The interpreter gives each task that waits a thread, up to 500 of them, and macOS lets a process have 4,096.
+/// The computer belongs to somebody who works on it, so half of it is left alone. Nor may there be more than this: the
+/// interpreter gives each task that waits a thread, up to 500 of them, and macOS lets a process have 4,096.
 const MOST: usize = 8;
 
 /// The place of a job in the line of all of them.
@@ -69,7 +70,7 @@ pub fn all<S, R: Send>(jobs: usize, start: impl Fn() -> S + Sync, one: impl Fn(&
             turn.over();
         }
     };
-    let hands = available_parallelism().map_or(1, usize::from).min(MOST).min(jobs);
+    let hands = (available_parallelism().map_or(1, usize::from) / 2).clamp(1, MOST).min(jobs);
     let mut done = scope(|threads| {
         let others: Vec<_> = (1..hands).filter_map(|_| Builder::new().stack_size(crate::STACK).spawn_scoped(threads, work).ok()).collect();
         let mut done = work();
