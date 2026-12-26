@@ -775,9 +775,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
                 let away = crate::check::awaits_work(e);
                 if away {
                     cx.start()?;
+                    cx.rests(true);
                 }
                 let out = cx.isolate(most as usize, index_of(&args[1]), &args[2], crate::check::isolates(e).is_some_and(|work| work.ty.waits()))?;
                 if away {
+                    cx.rests(false);
                     cx.turn()?;
                 }
                 return Ok(out);

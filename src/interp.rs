@@ -1852,12 +1852,19 @@ impl<'a> Interp<'a> {
 
     /// It goes on, and what limits its time begins again.
     fn steps_in(&mut self, all: Vec<Isolate>) {
-        let now = self.moment();
         self.isolates = all;
         for i in &mut self.isolates {
             i.most = i.most.saturating_add(held());
             i.frames = self.frames - i.frames;
-            i.due = now + i.within;
+        }
+        self.rests(false);
+    }
+
+    /// The task awaits work that a helper would do, or goes on. Its time stands still until then, and begins again.
+    fn rests(&mut self, awaits: bool) {
+        let now = self.moment();
+        for i in &mut self.isolates {
+            i.due = if awaits { i128::MAX } else { now + i.within };
         }
         self.tighten();
     }

@@ -71,6 +71,16 @@ fn tree(n: i64) -> i64 needs { suspend, io.clock, alloc } {
 }
 fn too_deep(n: i64) -> i64 needs { suspend, io.clock, alloc } { 1 + await box too_deep(n + 1) }
 
+// What it awaits has a limit of its own, and may take longer than this one may go on without waiting.
+fn spins(first: i64) -> i64 needs {} {
+    var x = first
+    while x != 0 { x = x * 3 % 1_000_003 }
+    x
+}
+fn awaits_long(n: i64) -> string needs { suspend, par, io.clock, alloc } {
+    shown(catch await isolate.run(mb(1), ms(200), spins, n))
+}
+
 fn cleans(s: signal) needs { suspend, io.clock, io.term } {
     defer term.print("cleaned up")
     await clock.sleep(sec(60))
@@ -83,7 +93,7 @@ fn beside(n: i64) needs { suspend, io.clock, io.term, alloc } {
     }
 }
 
-fn all_ends() needs { suspend, io.clock, io.term, alloc } {
+fn all_ends() needs { suspend, par, io.clock, io.term, alloc } {
     let few = await isolate.run(mb(1), ms(300), turns, 3) catch _ { [] }
     term.print("few: {few}")
     term.print("odd: {shown(catch await isolate.run(mb(1), ms(300), turns, 9))}")
@@ -94,10 +104,11 @@ fn all_ends() needs { suspend, io.clock, io.term, alloc } {
     await clock.sleep(ms(50))
     term.print("tree: {shown(catch await isolate.run(mb(8), ms(300), tree, 6))}")
     term.print("too deep: {shown(catch await isolate.run(mb(8), ms(300), too_deep, 0))}")
+    term.print("awaits long: {shown(catch await isolate.run(mb(4), ms(60), awaits_long, 7))}")
     term.print("deeper: {shown(catch await isolate.run(mb(4), ms(300), deeper, 4))}")
 }
 
-fn main() needs { suspend, io.clock, io.term, alloc } {
+fn main() needs { suspend, par, io.clock, io.term, alloc } {
     await nursery n {
         spawn(n, fn() { await beside(20) })
         await all_ends()
