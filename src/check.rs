@@ -526,7 +526,7 @@ fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
 /// Whether `e` calls what blocks a thread, so that another one or the driver does it.
 pub fn goes_out(e: &Ex) -> bool {
     match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend") || awaits_work(e),
+        ExKind::Call { callee: Callee::Fn(module, name, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || (&**module, &**name) == ("term", "read") || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend") || awaits_work(e),
         _ => false,
     }
 }

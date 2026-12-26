@@ -33,6 +33,7 @@ pub fn turns(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Turns {
         ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
         ("fs", "name_bytes") => Turns::None,
+        ("term", "read") if !io => Turns::AtOnce,
         // A `fs.temp_file` is in memory.
         ("fs", "create_temp") => Turns::AtOnce,
         ("fs", "write") if !on.is_some_and(is_appended) => Turns::AtOnce,
@@ -197,6 +198,8 @@ const ROWS: &[Row] = &[
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
+    ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
+        string $t; term_read($0, &$t, MAY_WAIT); $r = ($R){$t.data, $t.len, $t.cap};"),
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($2, $0, $1, $depth);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
@@ -319,6 +322,8 @@ const WAITS: &[(&str, &str, &str)] = &[("$wait{", "wave_wait", "wait"), ("$net{"
 const IO_ROWS: &[Row] = &[
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); \
         $work{($w.work = $2, wave_go_away(t, &$w.away, $away, $0, $1, $calls, $at))} if (!t->gone) $r = $w.out;"),
+    ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
+        $file{($w = (wave_file_call){.size = $0}, wave_file_now(t, &$w, wave_term_read, $at))} if (!t->gone) $r = ($R){$w.text.data, $w.text.len, $w.text.cap};"),
     ("fs", "open", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_open, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.file; }"),
     ("fs", "open_under", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_file_now(t, &$w, wave_file_open_under, $at))} if (!t->gone) { \

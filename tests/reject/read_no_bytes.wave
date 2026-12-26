@@ -1,0 +1,3 @@
+// E0613 whoever asks for no bytes would take them for the end
+import term
+test "none" { assert len(await term.read(0)) == 0 }

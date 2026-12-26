@@ -1644,6 +1644,34 @@ fn with_a_task(program: &Path) -> PathBuf {
     path
 }
 
+/// `term.read` and `term.read_line` take turns, whoever does the waiting.
+#[test]
+fn standard_input_is_read_alike() {
+    let path = wave("tests/run/input");
+    let built = [("alone", path.clone()), ("tasks", with_a_task(&path))].map(|(how, path)| build(&path, &format!("input-{how}"), &[]).unwrap());
+    let ways = [(Path::new(env!("CARGO_BIN_EXE_wave")), vec!["run", path.to_str().unwrap()]), (&built[0], vec![]), (&built[1], vec![])];
+    let long = "é".repeat(100_000);
+    let cases = [("", "no line\n"), ("one\ntwo\nth\u{0}ree", "one|two\nth\u{0}ree|\n"), ("one\r\n", "one||\n"), ("one", "one||\n"), (&format!("{long}\n{long}\n"), &format!("{long}|{long}\n|\n"))];
+    report(ways.iter().flat_map(|(tool, args)| cases.iter().filter_map(move |(input, prints)| {
+        let mut child = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // Whoever does not read all of it has printed something else.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let said = child.wait_with_output().unwrap().stdout;
+        (said != prints.as_bytes()).then(|| format!("{tool:?} {} bytes: {:?}", input.len(), String::from_utf8_lossy(&said[..said.len().min(80)])))
+    })).collect());
+}
+
+/// While one task waits for a key the others go on.
+#[test]
+fn a_program_goes_on_while_nobody_types() {
+    let mut child = Command::new(build(&wave("tests/tasks/typed"), "typed", &[]).unwrap()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    assert_eq!(said.next().unwrap(), "still here");
+    child.stdin.take().unwrap().write_all(b"q").unwrap();
+    assert_eq!(said.next().unwrap(), "typed q");
+    assert!(child.wait().unwrap().success());
+}
+
 /// What `tests/run/paths.wave` says of links, which a test has none of: `folder` leads to `d`, `file` to `d/x`, and `lost` to
 /// nothing. What is behind a link stays, also where a slash at the end would make a system follow it.
 const LINKED: &[(&[&str], &str)] = &[

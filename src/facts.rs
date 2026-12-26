@@ -70,6 +70,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("net", "read_all", "length"),
     ("net", "read_all", "cleanup"),
     ("net", "write", "cleanup"),
+    ("term", "read", "length"),
     ("fs", "read", "length"),
     ("fs", "read_at", "length"),
     ("net", "finish", "cleanup"),
