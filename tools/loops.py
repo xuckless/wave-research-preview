@@ -59,7 +59,7 @@ class Program:
         return f"({one} {r.choice(['and', 'or'])} not ({self.value(0)} < x))" if r.random() < .2 else one
 
     def step(self):
-        r, k = self.r, self.r.randrange(8)
+        r, k = self.r, self.r.randrange(9)
         if k < 3:
             return f"c[{self.index() if self.over == 'range' else 'k'}] {r.choice(['=', '=', '=', '+='])} {self.value()}"
         if k == 3:
@@ -72,6 +72,9 @@ class Program:
             return f"last {r.choice(['=', '+=', '*=']) if self.ty == 'f64' else '='} {self.value(1)}"
         if k == 6 and self.ty != "f64":
             return f"last = last {r.choice(['^', '+%', '|'])} {self.value(1)}"
+        if k == 7 and self.over == "range":
+            at = self.index()
+            return f"c[{r.choice([at, 'i', 'i + 1'])}] {r.choice(['=', '+='])} c[{r.choice([at, 'i', 'i - 1', 'i - 2', 'i + 1'])}] {r.choice('+-*')} {self.right(1)}"
         return f"if {self.choice()} {{ {self.step()} }}" + (f" else {{ {self.step()} }}" if r.random() < .4 else "")
 
     def loop(self, i):

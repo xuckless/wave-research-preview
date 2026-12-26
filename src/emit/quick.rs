@@ -14,15 +14,19 @@
 //!   they cannot overflow in it. Where nobody knows whether a number is small, the flag says for the whole block whether
 //!   all were. A counter that has something else added may be wrong until then, like any sum below.
 //! - **Other sums** wrap, and one flag says for the whole block whether any did. Then the block runs again. That finds
-//!   what the first run found, because the variables are written back only after a good block, and a loop with such sums
-//!   writes to no list it also reads: `mut` overlaps nothing, so lists of two names are two lists. A wrapped value never
-//!   chooses an address, nor a branch, as SPEC.md has it; no test can tell the latter, since the block runs again.
+//!   what the first run found, because the variables are written back only after a good block, and a list that is read as
+//!   well as written gets its old elements back. `mut` overlaps nothing, so lists of two names are two lists. A wrapped value
+//!   never chooses an address, nor a branch, as SPEC.md has it; no test can tell the latter, since the block runs again.
+//! - **Old elements** are copied in front of a block, where the only such list is written at one index, which goes up by one.
+//!   Then those of a block lie side by side, and are no more than it has iterations.
 
 use super::expr::{fraction, literal};
 use super::*;
 
 /// How many iterations go between two looks at the flag.
 const BLOCK: i128 = 1024;
+/// Fewer iterations than this are not worth a copy of what they change.
+const FEW: i128 = 16;
 /// What is small, where only the program can tell: four of these in each iteration still leave a counter room.
 const SMALL: i128 = 1 << 50;
 
@@ -57,6 +61,17 @@ pub(super) enum Numbers<'a, 'c> {
     While { end: &'a Ex, with: bool, step: &'a Ex },
 }
 
+/// Elements that a loop writes.
+#[derive(Clone, PartialEq)]
+struct Write {
+    /// The local that holds the list, or is what it is in.
+    root: usize,
+    data: String,
+    /// The index, as `quick_ends` has it, and whether it goes up by one from one iteration to the next.
+    index: String,
+    next: bool,
+}
+
 struct Quick<'a> {
     /// The loop's number, when it has one, and the list whose length it stays under.
     index: Option<usize>,
@@ -70,9 +85,9 @@ struct Quick<'a> {
     kept: Vec<(String, String)>,
     /// What must hold in the first iteration and in the last one, with `NUMBER` for the loop's number.
     ends: Vec<String>,
-    /// Locals that hold, or are in, a list that is read or written.
+    /// Locals that hold, or are in, a list that is read.
     read: HashSet<usize>,
-    written: HashSet<usize>,
+    writes: Vec<Write>,
     /// Locals inside that may hold a wrapped value.
     wrapped: HashSet<usize>,
     /// Whether what was written last may have wrapped.
@@ -106,6 +121,25 @@ impl Quick<'_> {
         root(e).filter(|i| !self.names.contains_key(i)).map(|_| ())
     }
 
+    /// Whether an index goes up by one when the loop's number does.
+    fn next(&self, k: &Ex) -> bool {
+        match &k.kind {
+            ExKind::Local(i) => self.index == Some(*i) || self.lets.get(i).is_some_and(|e| self.next(e)),
+            ExKind::Binary(BinOp::Add, a, b) => self.next(a) != self.next(b) && (self.next(a) || self.still(a)) && (self.next(b) || self.still(b)),
+            ExKind::Binary(BinOp::Sub, a, b) => self.next(a) && self.still(b),
+            _ => false,
+        }
+    }
+
+    /// Whether the loop's number is not in it.
+    fn still(&self, k: &Ex) -> bool {
+        match &k.kind {
+            ExKind::Local(i) => self.index != Some(*i) && self.lets.get(i).is_none_or(|e| self.still(e)),
+            ExKind::Binary(_, a, b) => self.still(a) && self.still(b),
+            _ => true,
+        }
+    }
+
     fn need(&mut self, end: String) {
         if !self.ends.contains(&end) {
             self.ends.push(end);
@@ -127,7 +161,7 @@ impl<'a> Emit<'a> {
         }
         let mut q = Quick {
             index: list.is_none().then_some(bind), under: turn.under, names: HashMap::new(), lets: HashMap::new(), outside: self.fates(turn.body, step)?, kept: vec![],
-            ends: vec![], read: HashSet::new(), written: HashSet::new(), wrapped: HashSet::new(), wraps: false, flag: false,
+            ends: vec![], read: HashSet::new(), writes: vec![], wrapped: HashSet::new(), wraps: false, flag: false,
         };
         if q.outside.iter().any(|o| o.0 == bind) {
             return None;
@@ -143,9 +177,23 @@ impl<'a> Emit<'a> {
         let (done, code) = self.nested(|cx| cx.quick_all(stmts, turn.body.value.as_deref(), &mut q));
         done?;
         let counts = q.outside.iter().any(|o| matches!(o.1, Fate::Counter { .. }));
-        if q.ends.is_empty() && !q.flag && !counts || q.flag && !q.read.is_disjoint(&q.written) {
+        if q.ends.is_empty() && !q.flag && !counts {
             return None;
         }
+        // What a block that runs again would find changed.
+        let undo = match q.writes.iter().find(|w| q.flag && q.read.contains(&w.root)) {
+            Some(w) => {
+                let one_by_one = match turn.numbers {
+                    Numbers::All { .. } => true,
+                    Numbers::While { step, .. } => matches!(step.kind, ExKind::Int(1)),
+                };
+                if !w.next || !one_by_one || q.writes.iter().any(|v| v != w && q.read.contains(&v.root)) {
+                    return None;
+                }
+                Some(w.clone())
+            }
+            None => None,
+        };
         // Each way to begin declares `sure`, the last number of all, and what comes after it.
         let (mut out, i, last, stop_all, next, after) = match turn.numbers {
             Numbers::All { i, from, end } => {
@@ -178,6 +226,9 @@ impl<'a> Emit<'a> {
             Numbers::All { .. } => format!("(uint64_t){stop_all} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {stop_all}"),
             Numbers::While { .. } => format!("((uint64_t){last} - (uint64_t){i}) / (uint64_t)by >= {BLOCK} ? {i} + {BLOCK} * by : {stop_all}"),
         };
+        if undo.is_some() {
+            out += &format!("if ((uint64_t){stop_all} - (uint64_t){i} < {FEW}) sure = false;\n");
+        }
         out += &format!("while (sure && {i} <= {last}) {{\nconst int64_t stop = {stop};\nbool wrapped = false;\nuint64_t bits = 0;\n");
         let mut back = String::new();
         for (local, fate) in &q.outside {
@@ -188,8 +239,14 @@ impl<'a> Emit<'a> {
             }
             back += &format!("{place} = {name};\n");
         }
+        let mut again = String::new();
+        if let Some(Write { data, index, .. }) = undo {
+            let (first, old) = (self.name("first"), self.name("old"));
+            out += &format!("const int64_t {first} = {};\nvoid *const {old} = wave_old;\nmemcpy({old}, {data} + {first}, (size_t)(stop - {i}) * sizeof *{data});\n", index.replace(NUMBER, &i));
+            again = format!("memcpy({data} + {first}, {old}, (size_t)(stop - {i}) * sizeof *{data});\n");
+        }
         let ((), code) = self.nested(|cx| cx.looped(cx.marked(mark(turn.at)), &format!("for (int64_t {number} = {i}; {number} < stop; {next}) "), code));
-        Some((out + &format!("{code}if (wrapped || !SURE_SMALL(bits)) break;\n{back}{i} = stop;\n}}\n{after}"), stop_all))
+        Some((out + &format!("{code}if (wrapped || !SURE_SMALL(bits)) {{\n{again}break;\n}}\n{back}{i} = stop;\n}}\n{after}"), stop_all))
     }
 
     /// The quick version of `while i < end { …; i += step }`, where nothing else in the loop changes any of the three.
@@ -266,11 +323,13 @@ impl<'a> Emit<'a> {
                     let (place, counts) = match &to.kind {
                         ExKind::Local(i) => (q.names[i].clone(), q.outside.iter().any(|o| o.0 == *i && o.1 != Fate::Set)),
                         ExKind::Index(list, k) => {
-                            q.written.insert(root(list)?);
                             if op.is_some() {
                                 q.read.insert(root(list)?);
                             }
-                            (self.quick_element(list, k, q)?, false)
+                            let (place, data) = self.quick_element(list, k, q)?;
+                            let write = Write { root: root(list)?, data, index: self.quick_ends(k, q)?, next: q.next(k) };
+                            q.writes.push(write);
+                            (place, false)
                         }
                         _ => return None,
                     };
@@ -356,7 +415,7 @@ impl<'a> Emit<'a> {
             ExKind::Local(_) | ExKind::Field(..) => self.quick_kept(e, q)?,
             ExKind::Index(list, k) => {
                 q.read.insert(root(list)?);
-                format!("(({c}){})", self.quick_element(list, k, q)?)
+                format!("(({c}){})", self.quick_element(list, k, q)?.0)
             }
             ExKind::Neg(a) if is_float(&ty) => format!("(-{})", self.quick_part(a, q)?),
             ExKind::Not(a) => format!("(!{})", self.quick_part(a, q)?),
@@ -476,8 +535,8 @@ impl<'a> Emit<'a> {
         }
     }
 
-    /// An element, by an index that both ends of the loop show to be inside.
-    fn quick_element(&mut self, list: &'a Ex, k: &'a Ex, q: &mut Quick<'a>) -> Option<String> {
+    /// An element, by an index that both ends of the loop show to be inside, and where the first of its list is.
+    fn quick_element(&mut self, list: &'a Ex, k: &'a Ex, q: &mut Quick<'a>) -> Option<(String, String)> {
         let (data, len) = self.quick_list(list, q)?;
         let ends = self.quick_ends(k, q)?;
         // `v[i]` with `i` in `0..len(v)` has no check that Clang keeps.
@@ -490,7 +549,7 @@ impl<'a> Emit<'a> {
         let k = self.quick_part(k, q)?;
         // What is needed for the parts of the index has just been said for all of it.
         q.ends.truncate(before);
-        Some(format!("{data}[{k}]"))
+        Some((format!("{data}[{k}]"), data))
     }
 
     /// An `i64` that only rises or only falls from one iteration to the next, with a look at whether it overflows.
