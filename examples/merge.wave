@@ -1,4 +1,5 @@
 // Merges sorted files of numbers into one, which appears whole or not at all.
+import files
 import flags
 import fs
 import term
@@ -91,10 +92,10 @@ fn replace_file(path: str, fill: fn(mut fs.temp_file) fails fs_err) fails fs_err
 }
 
 fn merge_files(to: str, from: slice[string]) -> i64 fails fs_err | merge_err needs { suspend, io.fs, alloc } {
-    var files = try await open_all(from)
-    defer await close_all(move files)
+    var sources = try await open_all(from)
+    defer await close_all(move sources)
     var all_numbers = vec.new[i64]()
-    for mut f in files {
+    for mut f in sources {
         let text = try await fs.read_all(mut f)
         try numbers(text, mut all_numbers)
     }
@@ -134,21 +135,11 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs, io.term, alloc } {
     0
 }
 
-fn write_text(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
-    try await replace_file(path, fn(out: mut fs.temp_file) { try await fs.write(mut out, bytes(text)) })
-}
-
-fn read_text(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
-    var f = try await fs.open(path)
-    defer await fs.close(move f)
-    try await fs.read_all(mut f)
-}
-
-fn merged(a: str, b: str) -> string fails fs_err | merge_err needs { suspend, io.fs, alloc } {
-    try await write_text("a", a)
-    try await write_text("b", b)
+fn merged(a: str, b: str) -> string fails fs_err | merge_err | files_err needs { suspend, io.fs, alloc } {
+    try await files.write_whole("a", bytes(a))
+    try await files.write_whole("b", bytes(b))
     _ = try await merge_files("out", ["a", "b"])
-    try await read_text("out")
+    try await files.read_text("out")
 }
 
 test "files are merged in order" {
@@ -159,6 +150,6 @@ test "files are merged in order" {
 test "nothing is written when one file is bad" {
     assert catch await merged("1 2", "3 x") == err(bad_number(2))
     assert catch await merged("1 2", "3 2") == err(unsorted(2))
-    assert catch await read_text("out") == err(not_found)
+    assert catch await files.read_text("out") == err(not_found)
     assert catch await merge_files("out", ["a", "nowhere"]) == err(not_found)
 }

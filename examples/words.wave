@@ -1,5 +1,5 @@
+import files
 import flags
-import fs
 import term
 
 fn is_letter(b: u8) -> bool needs {}
@@ -21,12 +21,6 @@ fn tally(src: str) -> map[string, u32] needs { alloc }
     counts
 }
 
-fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
-    var f = try await fs.open(path)
-    defer await fs.close(move f)
-    try await fs.read_all(mut f)
-}
-
 fn program() -> flags.program needs { alloc } {
     flags.program(name: "words", version: "", about: "Counts how often each word is in a file.", more: "", rows: [
         needed("FILE", "which one"),
@@ -35,7 +29,7 @@ fn program() -> flags.program needs { alloc } {
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
     let asked = flags.read(program(), args) catch why { return flags.tell(why) }
-    let src = await load(flags.text(asked, "FILE")) catch e {
+    let src = await files.read_text(flags.text(asked, "FILE")) catch e {
         term.print_error("cannot read {flags.text(asked, "FILE")}: {e}")
         return 1
     }
