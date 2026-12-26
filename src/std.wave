@@ -295,8 +295,8 @@ interface isolate {
     // `isolate.run(mb(16), ms(500), page, r)`. With `await` in front, which needs `suspend` and `par` too, other tasks go on
     // while that takes long. What goes in and comes out holds nothing that others can change, that is counted or that may hide
     // such a thing, and a type parameter says so with the bound `isolate.value`. Work that waits itself may take a `net.conn`,
-    // an `fs.file` or a `proc.child` along by `move`, which are closed when it traps. There the time is what it may take
-    // without waiting.
+    // an `fs.file`, an `fs.appended` or a `proc.child` along by `move`, which are closed when it traps. There the time is what
+    // it may take without waiting.
     fn run[t](most: i64, longest: clock.duration, work: fn() -> t) -> t fails work | isolate.ended needs { work, io.clock, alloc }
 }
 interface clock {

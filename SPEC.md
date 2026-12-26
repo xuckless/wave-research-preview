@@ -829,7 +829,7 @@ fn contained(c: move net.conn) needs { suspend, io.clock, alloc } {
 
 - **It stays** on the thread of its task, goes on there after each wait, and never begins twice. So it needs no `par`, and there is no wait for a place. Work in there that takes long and does not wait gets an `await isolate.run` of its own, whose memory counts for both.
 - **The time** begins again after each wait, so a session may last for days and still not hold up the others. `await nursery n within …` around it or in it limits the whole.
-- **It takes along** by `move` a `net.conn`, an `fs.file` or a `proc.child`, and nothing else. It may need all of `io`, and `par`. What it takes along or opens belongs to it until it is closed or moved into an isolate further in.
+- **It takes along** by `move` a `net.conn`, an `fs.file`, an `fs.appended` or a `proc.child`, and nothing else. It may need all of `io`, and `par`. What it takes along or opens belongs to it until it is closed or moved into an isolate further in.
 - **A trap** runs no `defer`. What belongs to the isolate is closed, and its children are ended, then its memory goes and the caller goes on. What it has sent or written stays so.
 - **Cancelled** from outside, it ends as any task does: its `defer`s run, with five seconds for them.
 - **It has one task.** A `spawn` or a `par for` in there, also far down, is refused with `E0715`, since a trap ends the task that it comes from and no other. Not built yet: tasks inside.

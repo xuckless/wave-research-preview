@@ -163,6 +163,8 @@ PAUSES = {"is_stopped": 40}
 ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False, "away": True, "contained": True}
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
+# What somebody has typed before they begin.
+TYPED = {"contained": b"x" * 21000 + b"\nthe rest\n"}
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
 CARELESS = ["sh", "-c", "PATH=:.:$PATH; exec \"$@\" 9</dev/null", "sh"]
 # They may ignore how children end as well. Only programs that start some change that, and the search for leaks on Linux has
@@ -328,6 +330,8 @@ def alone(command, name):
     with open(os.path.join(folder, "here"), "w", opener=lambda *a: os.open(*a, 0o755)) as f:
         f.write("#!/bin/sh\necho here\n")
     server = Server([*(IGNORES if name in STARTS else []), *CARELESS, *command], [], cwd=folder)
+    server.p.stdin.write(TYPED.get(name, b""))
+    server.p.stdin.flush()
     try:
         said = server.until("over")
         left = [kind for fd, kind in server.open_files() if int(fd) > 2 and kind in LEFT]
@@ -492,6 +496,8 @@ MISTAKES = [
     ("a helper ends the isolate around its work", "  if (s->here) return true;\n", "", "thread", ["contained"]),
     ("what a helper made is not the isolate's", "  if (!t->side) return w->run(w);\n", "  return w->run(w);\n", "address,undefined", ["contained"]),
     ("a file outlives the isolate that has it", "case A_FILE: { wave_source file = g->file; file_close(&file); return; }", "case A_FILE: return;", "address,undefined", ["contained"]),
+    ("a file to write to outlives the isolate that has it", "case AN_APPENDED: append_close(g->appended); return;", "case AN_APPENDED: return;", "address,undefined", ["contained"]),
+    ("a file that was read is not known any more", "  if (at) at->file = *is;\n", "", "address,undefined", ["contained"]),
     ("a child outlives the isolate that has it", "case A_CHILD: wave_child_end(t, g->child); return;", "case A_CHILD: return;", "address,undefined", ["contained"]),
     ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
     ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),

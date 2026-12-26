@@ -66,6 +66,7 @@ static void wave_thing_ends(task *t, const wave_thing *g) {
     case A_SOCKET: wave_socket_close(t, g->socket); return;
 #endif
     case A_FILE: { wave_source file = g->file; file_close(&file); return; }
+    case AN_APPENDED: append_close(g->appended); return;
 #ifdef WAVE_PROC
     case A_CHILD: wave_child_end(t, g->child); return;
 #endif
@@ -75,14 +76,16 @@ static void wave_thing_ends(task *t, const wave_thing *g) {
       if (g->names.cap) wave_free(ROOM(g->names));
   }
 }
-/// Whether both are the same, though a file may have been read meanwhile.
+/// Whether both are the same. A file is kept as it was after the last operation. Its number alone does not name it, since another
+/// may have got the one of a file that was closed at its end.
 static bool wave_thing_is(const wave_thing *a, const wave_thing *b) {
   if (a->kind != b->kind) return false;
   switch (a->kind) {
 #ifdef WAVE_NET
     case A_SOCKET: return a->socket == b->socket;
 #endif
-    case A_FILE: return a->file.more == b->file.more && (a->file.more ? a->file.fd == b->file.fd : a->file.next.cap && a->file.next.data == b->file.next.data);
+    case A_FILE: return a->file.more == b->file.more && a->file.fd == b->file.fd && a->file.next.data == b->file.next.data;
+    case AN_APPENDED: return a->appended == b->appended;
 #ifdef WAVE_PROC
     case A_CHILD: return a->child == b->child;
 #endif
@@ -98,19 +101,20 @@ static void wave_thing_in(task *t, wave_thing g) {
   s->things.data[s->things.len++] = g;
   if (full) wave_step_in(t);
 }
+/// Where `g` stands in the list, or null.
+static wave_thing *wave_thing_at(wave_stay *s, wave_thing g) {
+  for (int64_t i = s ? s->things.len : 0; i--;) if (wave_thing_is(&s->things.data[i], &g)) return &s->things.data[i];
+  return NULL;
+}
 /// Somebody else ends `g`, or has done so.
 static void wave_thing_gone(wave_stay *s, wave_thing g) {
-  for (int64_t i = s ? s->things.len : 0; i--;) {
-    if (!wave_thing_is(&s->things.data[i], &g)) continue;
-    s->things.data[i] = s->things.data[--s->things.len];
-    return;
-  }
+  wave_thing *at = wave_thing_at(s, g);
+  if (at) *at = s->things.data[--s->things.len];
 }
 /// A file that was `was` was read.
 static void wave_file_read(task *t, wave_source was, const wave_source *is) {
-  if (!t->stay) return;
-  wave_thing_gone(t->stay, (wave_thing){A_FILE, .file = was});
-  if (is->more || is->next.cap) wave_thing_in(t, (wave_thing){A_FILE, .file = *is});
+  wave_thing *at = wave_thing_at(t->stay, (wave_thing){A_FILE, .file = was});
+  if (at) at->file = *is;
 }
 /// What came last is not needed any more.
 static void wave_thing_done(task *t) {

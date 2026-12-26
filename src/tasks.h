@@ -278,13 +278,13 @@ typedef struct {
 #ifdef WAVE_NET
     A_SOCKET,
 #endif
-    A_FILE,
+    A_FILE, AN_APPENDED,
 #ifdef WAVE_PROC
     A_CHILD,
 #endif
     A_TEXT, SOME_NAMES
   } kind;
-  union { int socket; wave_source file; struct wave_child *child; string text; wave_names names; };
+  union { int socket, appended; wave_source file; struct wave_child *child; string text; wave_names names; };
 } wave_thing;
 static void wave_thing_in(task *t, wave_thing g);
 static void wave_thing_gone(struct wave_stay *s, wave_thing g);
