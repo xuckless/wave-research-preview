@@ -25,6 +25,7 @@ mod interp;
 mod json;
 mod lex;
 mod library;
+mod memory;
 mod mutants;
 mod native;
 mod new;
@@ -38,8 +39,8 @@ mod report;
 mod scope;
 mod settings;
 mod sha256;
-mod source;
 mod size;
+mod source;
 mod store;
 mod trial;
 mod types;
@@ -106,7 +107,7 @@ pub const TRAPPED: u8 = 101;
 const LOST: u8 = 1;
 /// How many tokens a reply to `context` may take when nobody says.
 const BUDGET: usize = 4000;
-/// The interpreter recurses with the program, and stops it at a fixed depth before this runs out.
+/// The interpreter recurses with the program, and stops it at a fixed depth before this runs out. It uses little of it.
 pub const STACK: usize = 4 << 30;
 
 fn main() -> ExitCode {
@@ -886,13 +887,13 @@ fn check_all(source: Rc<Source>) -> Result<(types::World, hir::Program, Vec<Diag
     if diags.iter().any(Diag::refuses) {
         return Err(refused(Stage::Bodies)(diags));
     }
-    unbuilt.extend(export::unbuilt(&world, &program));
     // Only a program that is right in every other way needs a finite number of types.
     let large = size::limits(&world, &program);
     if !large.is_empty() {
         diags.extend(large);
         return Err(refused(Stage::Bodies)(diags));
     }
+    unbuilt.extend(export::unbuilt(&world, &program));
     unbuilt.sort_by_key(|d| d.at.start);
     // One of them is enough to say why it does not run.
     if let Some(first) = unbuilt.into_iter().next() {

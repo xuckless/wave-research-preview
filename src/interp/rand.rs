@@ -85,6 +85,7 @@ impl Interp<'_> {
                 "bytes" => match whole(self, 0) {
                     n @ 0.. => {
                         self.spend(n as usize, at)?;
+                        self.room((n as usize).saturating_mul(size_of::<Value>()), at)?;
                         let eights: Option<Vec<u64>> = (0..(n as usize).div_ceil(8)).map(|_| self.secret()).collect();
                         eights.map(|all| Value::List(all.into_iter().flat_map(u64::to_le_bytes).take(n as usize).map(|b| Value::Int(b.into(), int_kind("u8"))).collect()))
                     }

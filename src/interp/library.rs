@@ -519,6 +519,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("slice", "join") => {
             let size = cx.items(&args[0]).iter().map(|v| text_of(v).len() + cx.text(&args[1]).len()).sum();
             cx.spend(size, at)?;
+            cx.room(size, at)?;
             let all = cx.items(&args[0]);
             let parts: Vec<&str> = all.iter().map(text_of).collect();
             Value::Str(parts.join(cx.text(&args[1])))
@@ -529,6 +530,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
                 let s = cx.text(&args[0]);
                 let size = s.len().saturating_add(s.matches(old).count().saturating_mul(cx.text(&args[2]).len()));
                 cx.spend(size, at)?;
+                cx.room(size, at)?;
                 Value::Str(cx.text(&args[0]).replace(cx.text(&args[1]), cx.text(&args[2])))
             }
         },
@@ -540,6 +542,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
                 return cx.exhausted(at, "out of memory".into());
             }
             cx.spend(size, at)?;
+            cx.room(size, at)?;
             (0..if s.is_empty() { 0 } else { times }).for_each(|_| out.push_str(&s));
             Value::Str(out)
         }
@@ -594,9 +597,10 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
         ("array", "filled") => {
             let Ty::Named(_, parts) = cx.real(&e.ty) else { unreachable!() };
             let Ty::Int(n) = parts[1] else { return cx.exhausted(at, "the interpreter does not know the length of this array: it is part of the type inside a `dyn`".into()) };
-            cx.spend(n as usize, at)?;
             let x = own(cx, 0);
-            cx.pay(weight(&x).saturating_mul(n as usize));
+            let values = (1 + weight(&x)).saturating_mul(n as usize);
+            cx.spend(values, at)?;
+            cx.room(values.saturating_mul(size_of::<Value>()), at)?;
             Value::List(vec![x; n as usize])
         }
         ("math", _) => {

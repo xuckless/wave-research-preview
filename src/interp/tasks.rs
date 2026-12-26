@@ -8,6 +8,7 @@ use super::loopback::Ports;
 use super::net::{Asked, Doing};
 use super::par::Loop;
 use super::*;
+use crate::memory::go_on_from;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Sender, channel};
@@ -27,8 +28,8 @@ const HANDS: usize = 4;
 /// One step on an atomic in so many gives way to another hand.
 const OFTEN: usize = 3;
 
-/// Hands the interpreter to another thread.
-struct Baton<'a>(Interp<'a>);
+/// Hands the interpreter to another thread, with what it holds.
+struct Baton<'a>(Interp<'a>, isize);
 
 // SAFETY: What keeps an `Interp` from being `Send` are reference counts that are not atomic, and raw pointers into the
 // program, which outlives every thread here and never changes. Values on the stacks of waiting threads share such counts
@@ -37,6 +38,13 @@ struct Baton<'a>(Interp<'a>);
 // waking go through a channel, which orders all that was done before after it. No thread unwinds without the baton
 // either: `alone_or_out` ends the process when one panics, and a trap is carried to one thread after the other.
 unsafe impl Send for Baton<'_> {}
+
+impl<'a> Baton<'a> {
+    fn taken(self) -> Interp<'a> {
+        go_on_from(self.1);
+        self.0
+    }
+}
 
 /// Starts threads that may borrow the program.
 pub trait Crew<'a> {
@@ -584,8 +592,8 @@ impl<'a> Interp<'a> {
         self.slots.leave(me);
         let hollow = Interp::hollow(self.w, self.p);
         std::mem::replace(self, hollow).go_on(next);
-        let Ok(Baton(back)) = woken.recv() else { unreachable!("the first task ends last") };
-        *self = back;
+        let Ok(baton) = woken.recv() else { unreachable!("the first task ends last") };
+        *self = baton.taken();
         self.tasks.depth -= self.calls.len();
         Ok(())
     }
@@ -609,10 +617,10 @@ impl<'a> Interp<'a> {
         let thread = self.tasks.all[next].thread.take().or_else(|| self.tasks.idle.pop());
         let crew = self.tasks.crew.expect("only `played` runs tasks");
         let baton = match thread {
-            Some(thread) => return thread.send(Baton(self)).unwrap_or_else(|_| unreachable!("it waits for this")),
+            Some(thread) => return thread.send(Baton(self, held())).unwrap_or_else(|_| unreachable!("it waits for this")),
             None => {
                 self.tasks.threads += 1;
-                Baton(self)
+                Baton(self, held())
             }
         };
         if !crew.start(Box::new(move || work(baton))) {
@@ -1039,7 +1047,7 @@ impl<'a> Interp<'a> {
 
 /// What a thread does: one new task after the other.
 fn work(baton: Baton) {
-    let mut cx = { baton }.0;
+    let mut cx = baton.taken();
     loop {
         let next = alone_or_out(|| {
             cx.live();
@@ -1056,8 +1064,8 @@ fn work(baton: Baton) {
         cx.tasks.idle.push(wake);
         cx.go_on(next);
         // Nobody holds the other end any more once the program is over.
-        let Ok(Baton(back)) = woken.recv() else { return };
-        cx = back;
+        let Ok(baton) = woken.recv() else { return };
+        cx = baton.taken();
     }
 }
 

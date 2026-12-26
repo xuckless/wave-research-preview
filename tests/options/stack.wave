@@ -1,0 +1,8 @@
+// Three calls of `deep` keep more than the stack has room for, though none of them gets so far as to fill it.
+fn deep(n: i64) -> i64 needs {} {
+    if n < 10 { return deep(n + 1) }
+    let a = array.filled[u8, 16777216](1)
+    i64(a[n])
+}
+
+fn main() -> i64 needs {} { deep(0) }

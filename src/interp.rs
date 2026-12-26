@@ -4,12 +4,15 @@
 use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::hir::*;
-use crate::types::{Class, INTS, ShapeTy, Ty, World, impl_module, int_range, width};
+use crate::types::{Class, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
+use crate::memory::held;
+use crate::size::Sizes;
 use crate::source::apart;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 pub mod inputs;
 mod library;
@@ -199,6 +202,12 @@ pub struct Interp<'a> {
     consts: HashMap<&'a str, Value>,
     contracts: Contracts,
     steps_left: Cell<u64>,
+    /// How much this thread may hold while the program is only checked.
+    most: isize,
+    /// What the frames of all calls that run hold by their types, and what one of each function does.
+    frames: usize,
+    frame_sizes: HashMap<(*const Func, String), usize>,
+    sizes: Sizes<'a>,
     files: Files,
     open: Vec<Open>,
     /// Where secret numbers come from on simulated time. Otherwise the system has them.
@@ -219,17 +228,21 @@ pub struct Interp<'a> {
 const MAX_CALLS: usize = 10_000;
 /// Enough for any example, and a stop for one that never ends.
 const CHECK_STEPS: u64 = 50_000_000;
+/// The same for memory, in MiB. `check` runs code that nobody asked it to, with inputs that nobody chose.
+const CHECK_MEMORY: isize = 512;
+/// What the frames may hold, as in a compiled program, where it is `WAVE_STACK`. Values are larger here.
+const FRAMES: usize = 1 << 30;
 
 impl<'a> Interp<'a> {
     pub fn new(w: &'a World, p: &'a Program, files: Files) -> Interp<'a> {
         let fns = p.fns.iter().map(|f| ((f.module.as_str(), f.name.as_str()), f)).collect();
-        let steps_left = if matches!(files, Files::Real) { u64::MAX } else { CHECK_STEPS };
-        Interp { fns, steps_left: steps_left.into(), files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
+        let (steps_left, most) = if matches!(files, Files::Real) { (u64::MAX, isize::MAX) } else { (CHECK_STEPS, held() + (memory() << 20)) };
+        Interp { fns, steps_left: steps_left.into(), most, files, tasks: Tasks::new(), ..Interp::hollow(w, p) }
     }
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
+        Interp { w, p, fns: HashMap::new(), slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: HashMap::new(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None }
     }
 
     /// Runs `main` and returns the exit code.
@@ -272,6 +285,7 @@ impl<'a> Interp<'a> {
         self.slots = Stack::new(vec![None; locals]);
         self.base = 0;
         self.calls = vec![name];
+        self.frames = 0;
         self.types.clear();
         let out = run(self);
         if let Err(Some(trap)) = &out {
@@ -318,10 +332,20 @@ impl<'a> Interp<'a> {
         })
     }
 
-    /// Counts work. Building something big counts for its size, so a limit on steps also limits memory.
+    /// Counts work. Building something big counts for its size.
     fn spend(&mut self, steps: usize, at: Span) -> Run<()> {
         self.pay(steps);
+        self.room(0, at)?;
         if self.steps_left.get() == 0 { self.exhausted(at, "still running after all the steps it was given".into()) } else { Ok(()) }
+    }
+
+    /// Asks for `bytes` more, before something takes them at once.
+    fn room(&self, bytes: usize, at: Span) -> Run<()> {
+        if held().saturating_add_unsigned(bytes) <= self.most {
+            return Ok(());
+        }
+        let most = memory();
+        self.exhausted(at, format!("out of memory: this holds more than {most} MiB, and `WAVE_MEMORY={}` would allow more", 2 * most))
     }
 
     /// For work that grows with a value, where it is done. If nothing is left after it, the next expression stops.
@@ -1630,10 +1654,27 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn frame_size(&mut self, f: &'a Func, types: &[Ty]) -> usize {
+        let key = (f as *const Func, types.iter().map(|t| format!("{t},")).collect());
+        if let Some(size) = self.frame_sizes.get(&key) {
+            return *size;
+        }
+        let bound = bind_args(&f.sig.generics, types);
+        let size = f.locals.iter().map(|l| self.sizes.layout(&l.ty.with(&bound)).0).fold(0, u128::saturating_add);
+        let size = size.min(FRAMES as u128 + 1) as usize;
+        self.frame_sizes.insert(key, size);
+        size
+    }
+
     fn enter(&mut self, f: &'a Func, types: Vec<Ty>, args: Vec<Value>) -> Run<Result<Value, Value>> {
         if self.calls.len() >= MAX_CALLS {
             return self.exhausted(f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
         }
+        let frame = self.frame_size(f, &types);
+        if self.frames + frame > FRAMES {
+            return self.exhausted(f.at, format!("the stack is full, in `{}`", f.name));
+        }
+        self.frames += frame;
         let outer = (self.base, self.slots.len());
         self.base = self.slots.len();
         self.slots.resize(self.base + f.locals.len());
@@ -1649,6 +1690,7 @@ impl<'a> Interp<'a> {
             return out;
         }
         self.calls.pop();
+        self.frames -= frame;
         if !types.is_empty() {
             self.types.pop();
         }
@@ -1772,6 +1814,12 @@ fn in_clause(l: Leave, clause: Option<(Span, usize)>) -> Leave {
         Leave::Trap(t) => Leave::Trap(Box::new(Trap { clause, ..*t })),
         other => other,
     }
+}
+
+/// How much what is only checked may hold, in MiB.
+fn memory() -> isize {
+    static MOST: OnceLock<isize> = OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("WAVE_MEMORY").ok().and_then(|m| m.parse().ok()).filter(|m| (1..=1 << 30).contains(m)).unwrap_or(CHECK_MEMORY))
 }
 
 /// One step goes through so many bytes of a text, or through one element of anything else.

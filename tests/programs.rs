@@ -1572,6 +1572,18 @@ fn a_full_stack_names_a_function() {
     }
 }
 
+/// The interpreter counts what the frames hold before anything fills them, and what an example takes as it goes.
+#[test]
+fn the_interpreter_does_not_take_all_memory() {
+    let run = |todo: &str, name: &str, most: &str| output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_MEMORY", most).arg(todo).arg(wave(&format!("tests/options/{name}"))));
+    let (_, text) = run("run", "stack", "512");
+    assert!(text.contains("stack.wave:2:4: trap: the stack is full, in `deep`\n"), "{text}");
+    let (ok, text) = run("check", "memory", "4");
+    assert!(!ok && text.contains("out of memory: this holds more than 4 MiB, and `WAVE_MEMORY=8` would allow more"), "{text}");
+    let (ok, text) = run("check", "memory", "64");
+    assert!(ok, "{text}");
+}
+
 /// Without room for the stacks of all helpers, or of any, the others do the work. macOS has no such limit.
 #[test]
 #[cfg(target_os = "linux")]

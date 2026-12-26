@@ -257,6 +257,8 @@ fn build() -> store[node_id, node] needs { alloc } {
 
 A trap is a detected bug: an index out of bounds, integer overflow, division by zero, a stale handle without `else`, a lossy checked conversion, a failed contract, overlapping places without `else`, memory or stack exhaustion, a deadlock, or cleanup that overruns its deadline.
 
+The stack holds 10,000 calls and no more than 1 GiB; the values of the interpreter are larger, so there it may be full sooner than in the compiled program. Each example, test and constant that `check` runs may hold 512 MiB, and the variable `WAVE_MEMORY` gives another number of MiB.
+
 A shift by the width of the type or more also traps, and so does dividing the smallest integer by -1.
 
 Only overflow in `+`, `-` and `*` may trap late, so that a loop can run as vector code with one check per block. The arithmetic wraps in the meantime.
@@ -1448,7 +1450,7 @@ fn make_crc_table() -> array[u32, 256] needs {}
 const crc_table: array[u32, 256] = make_crc_table()
 ```
 
-- The interpreter runs the call during `check`, with limits on steps, stack and result size. The value is stored in the program, so nothing runs before `main`.
+- The interpreter runs the call during `check`, with limits on steps, stack, memory and result size. The value is stored in the program, so nothing runs before `main`.
 - A trap, a broken contract, an unhandled failure or a reached limit is a compile error at the constant, whether or not anything uses it.
 - The result may hold no heap memory, reference, `fn`, linear value or shared type. A constant may be a `str`, since its text lies in the program. A `fnptr` may be in it, since it holds nothing but which function it is, so a table of commands or routes can be a constant.
 - A constant may use other constants, but not in a cycle.

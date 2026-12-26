@@ -579,7 +579,8 @@ def one(seed, folder):
             return f"{source} {how}: does not build: {out[:300]} {err}"
     for n in SEEDS if model else INPUTS:
         a = run([WAVE, "run", "--seed", n, source] if model else [WAVE, "run", source, n])
-        if "the interpreter has threads for" in a[2]:
+        # Its values are larger, so its stack is full sooner. That is said without a number of calls.
+        if "the interpreter has threads for" in a[2] or "the stack is full, in" in a[2]:
             continue
         if isinstance(model, turns.Program) and (a[1].splitlines(), a[2].partition(": trap: ")[2].split("\n")[0]) != turns.Run(model.body, int(n)).all():
             return f"{source} {n}: runs otherwise than the model says"

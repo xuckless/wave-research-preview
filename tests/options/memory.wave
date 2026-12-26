@@ -1,0 +1,8 @@
+// 24 MiB of numbers in the interpreter, and a list that grows until something stops it.
+fn long(n: i64) -> i64 needs { alloc }
+    example long(500000) == 500000
+{
+    var v = vec.new[i64]()
+    for i in 0..n { push(mut v, i) }
+    len(v)
+}
