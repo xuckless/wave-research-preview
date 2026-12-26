@@ -251,12 +251,12 @@ def search(seconds, first, folder, enough=5, **how):
 
 
 def mistakes(folder):
-    """Spoils a file in a way that changes what it does, and switches off what refuses a crossed name."""
+    """Spoils a file in a way that changes what it does, and switches off what refuses a crossed name. No program here has packages."""
     import mutate
     def other_number(files): return {p: re.sub(r"\breplaced \{", "exchanged {", t) for p, t in files.items()}
     rows = [("a text is another one", {"spoil": other_number})]
     wave = mutate.build()
-    rows += [(f"src/{here} is off: {line[:80]}", {"wave": wave, "env": {"MUTE": there}}) for here, (there, _), line in mutate.places() if re.search(r'"E(0127|0901|0902)"', line)]
+    rows += [(f"src/{here} is off: {line[:80]}", {"wave": wave, "env": {"MUTE": there}}) for here, (there, _), line in mutate.places() if re.search(r'"E(0127|0901|0902)"', line) and not re.search("dependency|package", line)]
     missed = []
     for what, how in rows:
         _, wrong = search(60, 1, folder, enough=1, **how)
