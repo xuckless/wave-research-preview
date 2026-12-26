@@ -70,7 +70,7 @@ else:
     ]
 # The same for the C of tests/c/lines.wave, where C has memory of its own.
 IN_A_PROGRAM = [
-    ("a line that C allocated is kept as a text", "    if (n > 0) string_add(&line, part, n);\n  }\n  free(part);", "    if (n > 0) line = (string){(uint8_t *)part, n, n + 1};\n  }"),
+    ("a line that C allocated is kept as a text", "  if (used) string_add(&line, part, (int64_t)used);\n  free(part);\n", "  if (used) line = (string){(uint8_t *)part, (int64_t)used, (int64_t)used + 1};\n"),
     ("a text is given to C to free", "if (s->cap) wave_free(s->data, s->cap, 1);", "if (s->cap) free(s->data);"),
 ]
 
@@ -132,7 +132,7 @@ def wrong_sizes(c):
             at += 1
         said = c[call.start():at + 1]
         # Where it is defined, and what only a `test` has.
-        if said.startswith(("wave_free(void", "wave_found_list(uint64_t", "wave_free(f,")) or said in seen: continue
+        if said.startswith(("wave_free(void", "wave_found_list(uint64_t", "wave_free(n, 1, sizeof *n", "wave_free(wave_disk.")) or said in seen: continue
         seen.add(said)
         yield f"twice the size in {said}", c.replace(said, f"{c[call.start():last]} 2 * ({c[last:at]}))")
     for row in set(re.findall(r"WAVE_KIND wave_kind kind\S+ = .*", c)): yield f"twice the size in {row}", c.replace(row, row.replace("sizeof", "2 * sizeof"))
