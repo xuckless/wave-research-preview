@@ -1,5 +1,6 @@
 // Cutting, trimming and writing text. Places are counted in bytes, as everywhere.
 import bytes
+import numbers
 import utf8
 
 // Where `what` stands for the last time. Nothing at all stands at the end.
@@ -126,32 +127,50 @@ pub fn pad_end(s: str, width: i64, fill: str) -> string needs { alloc }
     "{s}{repeat(fill, max(width, 0) - utf8.count_chars(s))}"
 }
 
+// The first and the last of each group for `is_unseen`. U+FE00 to U+FE0F are left, since
+// they say how the sign before them looks.
+const unseen: array[u32, 40] = [
+    0x80, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680, 0x17b4, 0x17b5, 0x180b, 0x180f,
+    0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000, 0x3164, 0x3164, 0xfeff, 0xfeff,
+    0xffa0, 0xffa0, 0xfff0, 0xfffb, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff,
+]
+
+// Whether nobody would see the character with this number as what it is: ends of lines, tabs, blanks that are no plain one, and
+// what moves a terminal or turns the direction of what follows.
+pub fn is_unseen(code: u32) -> bool needs {}
+    example is_unseen('\n')
+    example is_unseen(0x202e)
+    example not is_unseen('é')
+{
+    if code < 0x80 { return code < 0x20 or code == 0x7f }
+    for i in 0..len(unseen) / 2 { if code >= unseen[2 * i] and code <= unseen[2 * i + 1] { return true } }
+    false
+}
+
 // As it would stand in a program, with its quotes. Nothing in it can end the text, or the line, or change a terminal.
 pub fn quoted(s: str) -> string needs { alloc }
     example quoted("a\n") == "\"a\\n\""
+    example quoted("é\u{1b}\u{9b}\u{202e}") == "\"é\\u\{1b}\\u\{9b}\\u\{202e}\""
 {
     var out = "\""
-    let v = bytes(s)
     var from = 0
-    for i in 0..len(v) {
-        let b = v[i]
-        if b >= 0x20 and b != 0x7f and b != '"' and b != '\\' and b != '{' { continue }
-        append(mut out, s[from..i])
-        from = i + 1
-        match b {
-            '\n' => append(mut out, "\\n"),
-            '\r' => append(mut out, "\\r"),
-            '\t' => append(mut out, "\\t"),
-            '"' => append(mut out, "\\\""),
-            '\\' => append(mut out, "\\\\"),
-            '{' => append(mut out, "\\\{"),
-            _ => {
-                let digits = "0123456789abcdef"
-                let high = i64(b / 16)
-                let low = i64(b % 16)
-                append(mut out, "\\u\{{digits[high..high + 1]}{digits[low..low + 1]}}")
-            },
+    var at = 0
+    for c in utf8.chars(s) {
+        let next = at + if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if c == '"' or c == '\\' or c == '{' or is_unseen(c) {
+            append(mut out, s[from..at])
+            match c {
+                '\n' => append(mut out, "\\n"),
+                '\r' => append(mut out, "\\r"),
+                '\t' => append(mut out, "\\t"),
+                '"' => append(mut out, "\\\""),
+                '\\' => append(mut out, "\\\\"),
+                '{' => append(mut out, "\\\{"),
+                _ => append(mut out, "\\u\{{pad_start(numbers.in_base(u64(c), 16), 2, "0")}}"),
+            }
+            from = next
         }
+        at = next
     }
     append(mut out, s[from..len(s)])
     append(mut out, "\"")
