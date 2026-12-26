@@ -58,7 +58,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | A call does nothing that its function's `needs` does not allow and fails with nothing that its `fails` does not allow, with `f` and `s.draw` filled in by what that call was given. It waits only if `needs` has `suspend` or an `await` | Proved for a fifth core; tested, not proved, for the rest | `proofs/Signs.lean`, theorem `honest`, over the trace of a run stopped at any moment. The core has 23 kinds of expression: closures, functions as values, `mut` parameters, type parameters, interface methods, `dyn`, unions, `catch` and early `return`. Without any one of 15 rules, a program goes wrong. Not modelled: contracts, traps, tasks, C, loops, `defer`, `iter fn` and `access fn`, constants, `io` standing for `io.term`, inferred type arguments, and when a call that waits needs `alloc`. `tools/signs.py` compares runs of random programs with their signatures, most of these included, and `tools/core.py` compares the proved rules with the checker's |
 | The same for tasks: a function that opens a nursery answers for the effects, the pauses and the failures of all that is spawned in it, also by tasks of tasks, in a `defer` and after a cancel, and a `spawn` into an outer nursery adds its failures there. A `within` fails with `timed_out` | Proved for a sixth core; tested, not proved, for the rest | `proofs/Tasks.lean`, theorems `honest` and `never_stuck`, over every step of every interleaving. The core has 18 kinds of expression: functions as values and as parameters, closures, variables that tasks set, nurseries in nurseries, `within`, `catch`, early `return`, `defer` and `errdefer`. Without any one of 13 rules, a program goes wrong. Not modelled: what `Signs.lean` has besides, channels, locks, `par for`, fixed slots, traps, loops and when something needs `alloc`. `tools/core.py --tasks` compares the proved rules with the checker's |
 | Spawning from inside a `with` obeys the same rule | Tested, not proved | `experiments/freeze_fuzz.py`: 104,622 accepted programs, every interleaving, no violation; removing any one of four rules yields counterexamples |
-| Polling a stop flag on every loop iteration is too slow | Measured | A tight sum runs 4.4× slower in cache and 2.3× slower on 64 MB; polling every 1,024 iterations costs about 7% in cache (Apple M2 Pro) |
+| Polling a stop flag on every iteration of a loop that could be vector code is too slow | Measured | A tight sum runs 4.4× slower in cache and 2.3× slower on 64 MB; polling every 1,024 iterations costs about 7% in cache (Apple M2 Pro) |
 | Four-byte append-only ids beat eight-byte handles on large data | Measured | 130 ms against 304 ms walking 4M nodes in random order |
 | One C file per definition is too slow | Measured | 2,000 functions: 7.36 s one per file, 0.10 s at 250 per file (`-O0`, 8 parallel jobs) |
 | A `hook` is safe whatever C does with its number: the state is never used after it is freed, never shared while it changes, and freed once | Proved for the protocol, for any number of threads and hooks; tested | `proofs/Hook.lean`, theorems `safe` and `safe_all`. `src/hook.h` says which line is which step. `tests/c/hooks.py` closes 120,000 hooks while six threads call them, also with old numbers, and runs clean under the address and thread sanitizers. Each of 33 planted mistakes is noticed. Not proved: the list of free slots and the memory order |
@@ -758,22 +758,26 @@ An isolate is what a trap destroys. It has a heap of its own, reads what the cal
 ```lang
 fn page(r: request) -> vec[u8] needs { alloc } { written(answer(r)) }
 
-fn served(r: request) -> vec[u8] needs { alloc } {
-    isolate.run(mb(16), page, r) catch _ { copy bytes("HTTP/1.1 500 Internal Server Error\r\n\r\n") }
+fn served(r: request) -> vec[u8] needs { io.clock, alloc } {
+    isolate.run(mb(16), ms(500), page, r) catch _ { copy bytes("HTTP/1.1 500 Internal Server Error\r\n\r\n") }
 }
 ```
 
-`isolate.run(limit, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped` or `too_much`. So `check` insists on a `try` or a `catch`. The trap is printed as always, and `catch _` hides no bug.
+`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much` or `too_late`. So `check` insists on a `try` or a `catch`, and neither limit can be left out. The trap is printed as always, and `catch _` hides no bug.
 
 - **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it.
 - **Out.** What the work gives, and what it fails with, is a value that can be copied, and is copied into the memory of the caller. Nothing is copied on the way in.
 - **Never across,** in either direction: channels, atomics, signals and hooks, which others can change; a `blob`, whose count a trap would make wrong; a `dyn`, a closure, a `cptr` or a value of an unknown type parameter, which may hold one of these. This is `E0714` too.
 - **The work** is the name of a function, or a `fnptr`. It may need `alloc`, `io.term` and `io.clock`, and anything else is refused with `E0715`. What it has printed stays printed. An isolate may hold others, and `par for` may start one for each item.
 - **Memory.** The limit is in bytes, `mb(n)` is n MiB, and a limit below 1 traps. It counts the 64 KB pieces that the heap takes and each block above 1 KB, not each `alloc`. So it is rounded up to 64 KB, and one that is much smaller than the work's lists have kinds of sizes ends early. What an inner isolate takes counts for the outer ones as well, and the one whose limit is reached ends. If the system has no more memory, the innermost ends with `too_much`. Linux may end the process instead, which nobody can catch. The interpreter counts its own values, which are larger, and allows as much more. So work that has room compiled has room there too, and what ends compiled may go on there.
+- **Time.** The limit is a `clock.duration`, and so `isolate.run` needs `io.clock`. It holds for the work and not for the copy of the result. The deadline of an outer isolate holds inside of it as well, and whichever comes first counts. Each round of a loop looks whether it is over, or each block of up to 1,024 rounds, and so does each function that may recurse. Work that ends before anybody looks is not late, also with a limit of zero or less, and none is ended before its time.
+- **How late.** A deadline is noticed 1 or 2 ms after it has passed, or later if the system has no core free, and then at the next look. Between two looks lies at most one operation of the library, since nothing cuts one short. Its time grows with what it works on: a `sort` of 5 million integers took 60 ms, and copying a list, searching a text or freeing a large tree are such operations too. `term.read_line` waits for as long as nobody types, and `term.print` for as long as nobody reads.
+- **In a test** time stands still while nobody sleeps, so for this limit `check` counts each step of the interpreter as 50 ns. `check` gives up after 50 million steps, as everywhere, so a test of work without an end needs a limit below 2.5 seconds. Under `wave run` the limit is real time, and the interpreter is slower than a compiled program.
+- **The helper.** One thread sleeps until the first deadline of all isolates. The first isolate starts it, and it ends a second after the last one. If the system has no thread left for it, `isolate.run` traps.
 - **Stack.** The work goes on with the stack of the caller, and its limit. Recursion without end is a trap like any other. A crash of the process is not one, and ends it.
-- **Cost.** A program without isolates has the same machine code as before there were any. In others, measured on one busy Mac: about 20 ns around an empty function, 50 ns once it takes memory, and a tenth more where the work makes 200 lists. A trap takes 2.5 µs with its message, and needs no search for the way back. `examples/http.wave`, with each answer made in one, serves 258,500 requests a second on one thread of an i7-14700F instead of 263,200: 1.8% less, with answers of some hundred bytes.
+- **Cost.** A program without isolates has the same machine code as before there were any. In others, measured on one busy Mac: about 27 ns around an empty function, of which 9 are for the time limit, 30 ns more once it takes memory, and a tenth more where the work makes 200 lists. A trap takes 2.5 µs with its message, and needs no search for the way back. `examples/http.wave`, with each answer made in one, serves 258,500 requests a second on one thread of an i7-14700F instead of 263,200: 1.8% less, with answers of some hundred bytes (measured without the time limit). The looks at the deadline cost all loops of such a program, inside of an isolate or not: nothing that could be measured in 12 of 16 kernels and in a function that only calls itself, and 2%, 2%, 4% and 13% of the cycles in the map, the heapsort, the prime sieve and the calculator, whose loops have a few instructions each.
 
-Not built yet, and refused by name: a time limit, `isolate.run(mb(16), ms(500), page, r)`, which will be required; and work that waits. Exports that return an error code instead of ending the process come between the two.
+Not built yet: exports that return an error code instead of ending the process; and work that waits, which is refused by name.
 
 ### Interrupts
 
@@ -803,7 +807,7 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
 - A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
-- A task that computes without awaiting blocks its thread.
+- A task that computes without awaiting blocks its thread, in an isolate until its deadline.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts
@@ -1671,7 +1675,7 @@ const usage: str = r##"usage: raw FILE
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
-| `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped` or `too_much` |
+| `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much` or `too_late` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
@@ -1887,7 +1891,7 @@ The aim is the C++ one: a feature you do not use costs nothing, and one you use 
 
 Source code names no vector instructions. The compiler shapes loops so that Clang can vectorise them.
 
-- **Blocks.** A loop runs in blocks of up to 1,024 iterations. The stop flag is polled between blocks, and overflow is checked once per block where the delay rule allows it. A counter that only has small numbers added is looked at before a block, and cannot overflow in it.
+- **Blocks.** A loop runs in blocks of up to 1,024 iterations. In a program with isolates each block begins with a look at their deadlines, and overflow is checked once per block where the delay rule allows it. A counter that only has small numbers added is looked at before a block, and cannot overflow in it.
 - **Bounds.** One check covers the whole index range before the loop, when each index is a sum or a product of the loop's number and of what the loop leaves alone. If it fails, the loop runs with a check on every access, so the trap is the same.
 - **Which loops.** So far a `for` over a range of `i64` or over a list, or `while i < end { …; i += step }` with an `i64` where the body changes neither `end` nor `step`. Its body only reads and writes numbers in lists and variables and chooses with `if`. One that calls, leaves or loops keeps its checks. So does one with sums of whole numbers that writes to a list it reads, unless it writes one element after the other, all at one index: then a block copies them first, up to 8 KB for each thread, and puts them back if it has to run again. `facts` still lists the checks, since the second copy of the loop has them.
 - **Never negative.** A variable that starts at zero or more and only goes up is known never to be negative, so `while i < len(v)` alone proves `v[i]`.

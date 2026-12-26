@@ -1,4 +1,4 @@
 // E0714 a trap would lose the list, and nobody could give it back
 import isolate
-fn count(v: move vec[i64]) -> i64 needs {} { len(v) }
-fn told(v: move vec[i64]) -> i64 needs { alloc } { isolate.run(mb(1), count, move v) catch _ { 0 } }
+fn size(v: move vec[i64]) -> i64 needs {} { len(v) }
+fn told(v: move vec[i64]) -> i64 needs { io.clock, alloc } { isolate.run(mb(1), ms(100), size, move v) catch _ { 0 } }

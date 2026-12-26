@@ -1,4 +1,0 @@
-// E0001 a time limit comes later, and is not ignored until then
-import isolate
-fn half(n: i64) -> i64 needs {} { n / 2 }
-fn told(n: i64) -> i64 needs { alloc } { isolate.run(mb(1), ms(100), half, n) catch _ { 0 } }

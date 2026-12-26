@@ -1095,7 +1095,7 @@ const EACH_ITS_OWN: &[&str] = &["most", "piece", "room", "here", "there"];
 fn pieces_share_what_can_change() {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shared-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
-    for program in ["tests/tasks/par_across", "tests/tasks/deadlocks", "tests/run/memory", "examples/http", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
+    for program in ["tests/tasks/par_across", "tests/tasks/deadlocks", "tests/run/memory", "tests/run/isolates", "examples/http", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
         let out = cache.join("out");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave(program)).arg("--pieces").arg("-o").arg(out));
         assert!(ok, "{program}: {text}");
@@ -1554,9 +1554,9 @@ fn isolated(text: &str, whole: &str, once: bool) -> String {
     let text = text.replace("pub fn main(", "fn main(").replace("\nfn main(", "\nfn first_main(");
     let after = if once { "term.print(\"{e}\")\n            return" } else { "continue" };
     format!("{imports}{text}
-fn main(args: vec[string]) needs {{ alloc, io.term }} {{
+fn main(args: vec[string]) needs {{ alloc, io.term, io.clock }} {{
     while true {{
-        _ = isolate.run(mb(512), {whole}) catch e {{
+        _ = isolate.run(mb(512), sec(100), {whole}) catch e {{
             {after}
         }}
         term.print(\"the end\")
@@ -1566,15 +1566,15 @@ fn main(args: vec[string]) needs {{ alloc, io.term }} {{
 ")
 }
 
-/// Examples whose tests are cut off.
-const CUT: &[&str] = &["calc", "graph", "hashmap", "jq", "tally", "usage"];
+/// Programs whose tests are cut off, or whose `main` if they have none.
+const CUT: &[&str] = &["examples/calc", "examples/graph", "examples/hashmap", "examples/jq", "examples/tally", "examples/usage", "tests/run/memory"];
 
-/// With WAVE_CUT an isolate traps a bit further on each time it is started. So these examples do what their tests ask for,
+/// With WAVE_CUT an isolate traps a bit further on each time it is started. So these programs do what their tests ask for,
 /// and stop almost everywhere on the way. All they had must be given back, and the last time they must be right.
 #[test]
 fn work_can_be_cut_off_anywhere() {
     all_of(CUT, |name| {
-        let from = wave(&format!("examples/{name}"));
+        let from = wave(name);
         let source = std::fs::read_to_string(&from).unwrap();
         let (mut text, mut whole) = (String::new(), String::from("fn all_tests() needs { alloc } {\n"));
         for (i, part) in source.split("\ntest \"").enumerate() {
@@ -1589,14 +1589,14 @@ fn work_can_be_cut_off_anywhere() {
             }
             text += rest;
         }
-        assert!(whole.contains("test_"), "{name} has no test for this");
+        let work = if whole.contains("test_") { "all_tests" } else { "first_main" };
         let path = copy(&from, "cut");
-        std::fs::write(&path, isolated(&format!("{text}\n{whole}}}\n"), "all_tests", false)).unwrap();
+        std::fs::write(&path, isolated(&format!("{text}\n{whole}}}\n"), work, false)).unwrap();
         let ends = |mut command: Command| {
             let out = command.env("WAVE_CUT", "1").output().unwrap();
             let (printed, told) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             let cuts = told.lines().filter(|l| !l.starts_with("    in `")).collect::<Vec<_>>();
-            let right = out.status.success() && printed == "the end\n" && !cuts.is_empty() && cuts.iter().all(|l| l.ends_with("trap: cut off"));
+            let right = out.status.success() && printed.ends_with("the end\n") && !cuts.is_empty() && cuts.iter().all(|l| l.ends_with("trap: cut off"));
             (!right).then(|| format!("{name}: {:?} {printed} {told}", out.status))
         };
         let mut run = Command::new(env!("CARGO_BIN_EXE_wave"));

@@ -1,4 +1,4 @@
 // E0714 only what is owned is copied out
 import isolate
 fn first(v: slice[string]) -> str from v needs {} { v[0] }
-fn told(v: slice[string]) needs { alloc } { _ = isolate.run(mb(1), first, v) catch _ { "" } }
+fn told(v: slice[string]) needs { io.clock, alloc } { _ = isolate.run(mb(1), ms(100), first, v) catch _ { "" } }

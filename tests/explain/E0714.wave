@@ -7,8 +7,8 @@ fn with_one_more(v: slice[i64], x: i64) -> vec[i64] needs { alloc } {
     out
 }
 
-fn add(v: mut vec[i64], x: i64) needs { alloc } {
-    v = isolate.run(mb(1), with_one_more, v, x) catch _ { return }
+fn add(v: mut vec[i64], x: i64) needs { io.clock, alloc } {
+    v = isolate.run(mb(1), ms(100), with_one_more, v, x) catch _ { return }
 }
 
 test "a list grows" {

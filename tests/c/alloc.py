@@ -17,13 +17,15 @@ WAVE = Path(os.environ.get("WAVE") or HERE.parent.parent / "target/debug/wave")
 FLAGS = ["-std=gnu11", "-O2", "-g", "-w", "-fno-strict-aliasing"]
 BUILDS = {"plain": [], "address": ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"], "thread": ["-fsanitize=thread"]}
 BUILDS["isolates"] = [*BUILDS["address"], "-DWAVE_ISOLATES", "-DWAVE_THREADS"]
+BUILDS["deadlines"] = [*BUILDS["thread"], "-DWAVE_ISOLATES", "-DWAVE_THREADS"]
 CHECKED = [*BUILDS["address"], "-DWAVE_CHECKED"]
 MEMORY = "t: trap: out of memory\n"
 # The rows of alloc.c, what each exits with and what it says.
 ROWS = [("classes", 0, ""), ("threads", 0, ""), ("one_way", 0, ""), ("ends", 0, ""), ("late", 0, ""), ("gaps", 0, ""), ("returns", 0, ""), ("full", 101, MEMORY), ("too_much", 101, MEMORY), ("too_large", 101, MEMORY)]
-ISOLATES = [("isolates", 0, "")]
+ISOLATES = [("isolates", 0, ""), ("deadlines", 0, "")]
+IN = {"isolates": ISOLATES + ROWS, "deadlines": ISOLATES[1:]}
 
-# What it is, the text of alloc.h, that with the mistake, and the build that notices it.
+# What it is, the text of alloc.h or isolate.h, that with the mistake, and the build that notices it.
 IN_THE_ALLOCATOR = [
     ("a class is one step too small", "return (int)((bytes - 1) >> (top - 2)) + 4 * (top - 5);", "return (int)(bytes >> (top - 2)) + 4 * (top - 5) - 1;", "plain"),
     ("a block is given out twice", "  mine->free = first->next;\n", "  mine->free = first;\n", "plain"),
@@ -40,6 +42,11 @@ IN_THE_ALLOCATOR = [
     ("a large block that moved is not on the list", "  wave_held_moved(h);\n", "", "isolates"),
     ("a block in an isolate lies as it falls", "size % 16 ? s->untouched : s->untouched / 16 * 16", "s->untouched", "isolates"),
     ("the outer isolate does not pay", "  for (wave_isolate *i = wave_in; i; i = i->outer) i->used += bytes;", "  wave_in ? wave_in->used += bytes : 0;", "isolates"),
+    ("whoever is late for one is late for all", "if (i->due <= seen) late = i;", "late = i;", "isolates"),
+    ("the time of an inner isolate hides that of the outer one", "  if (own->due < w->due) {", "  if (true) {", "isolates"),
+    ("a deadline outlives its isolate", "  atomic_store_explicit(&wave_mine_watched->due, w->due, memory_order_relaxed);\n", "", "isolates"),
+    ("nobody wakes the helper", "    pthread_cond_signal(&wave_watch.sooner);\n", "", "isolates"),
+    ("a child thinks that it has a helper", "  wave_watch.runs = false;\n  atomic_store(&wave_watch.next", "  atomic_store(&wave_watch.next", "isolates"),
     ("an isolate that is cut off forgets those inside", "for (; wave_opened != wave_in; wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);", "wave_opened = wave_in;", "isolates"),
 ]
 # Only macOS takes `wave_mine` from a thread that ends before the shelves.
@@ -60,7 +67,7 @@ IN_A_PROGRAM = [
 
 def run(command, text=None, limit=120):
     """Ends whatever it started when that takes too long."""
-    p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0:allocator_may_return_null=1", "ASAN_OPTIONS": "allocator_may_return_null=1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "die_after_fork=0:atexit_sleep_ms=0:allocator_may_return_null=1", "ASAN_OPTIONS": "allocator_may_return_null=1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try: out = p.communicate(text and text.encode(), timeout=limit)[0]
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
@@ -122,13 +129,15 @@ def wrong_sizes(c):
 def main():
     room, notices = Path(tempfile.mkdtemp(prefix="wave-alloc-")), []
     try:
-        notices += [f"{how}: {what}" for how in BUILDS if (what := wrong(build(room, how), ISOLATES + ROWS if how == "isolates" else ROWS))]
+        notices += [f"{how}: {what}" for how in BUILDS if (what := wrong(build(room, how), IN.get(how, ROWS)))]
         headers = room / "src"
         shutil.copytree(SOURCE, headers, ignore=lambda _, names: [n for n in names if not n.endswith(".h")])
-        right = (SOURCE / "alloc.h").read_text()
         for what, was, now, how in IN_THE_ALLOCATOR:
-            (headers / "alloc.h").write_text(changed(right, was, now))
-            if not wrong(build(room, how, headers), ISOLATES if how == "isolates" else ROWS): notices.append(f"not noticed: {what}")
+            header = "alloc.h" if was in (SOURCE / "alloc.h").read_text() else "isolate.h"
+            right = (SOURCE / header).read_text()
+            (headers / header).write_text(changed(right, was, now))
+            if not wrong(build(room, how, headers), ISOLATES if how in IN else ROWS): notices.append(f"not noticed: {what}")
+            (headers / header).write_text(right)
         lines, memory = emitted(room, HERE / "lines.wave"), emitted(room, HERE.parent / "run/memory.wave")
         sizes = list(wrong_sizes(memory))
         planted = [("", lines), ("", memory), *((what, changed(lines, was, now)) for what, was, now in IN_A_PROGRAM), *sizes]

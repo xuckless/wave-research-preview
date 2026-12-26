@@ -1,0 +1,4 @@
+// E0110 neither limit can be left out
+import isolate
+fn half(n: i64) -> i64 needs {} { n / 2 }
+fn told(n: i64) -> i64 needs { io.clock, alloc } { isolate.run(mb(1), half, n) catch _ { 0 } }

@@ -3,4 +3,4 @@ import isolate
 interface part { fn size(p: self) -> i64 needs {} }
 impl part for i64 { fn size(p: i64) -> i64 needs {} { p } }
 fn chosen(n: i64) -> dyn[part] needs { alloc } { dyn[part](n) }
-fn told(n: i64) needs { alloc } { _ = isolate.run(mb(1), chosen, n) catch _ { dyn[part](0) } }
+fn told(n: i64) needs { io.clock, alloc } { _ = isolate.run(mb(1), ms(100), chosen, n) catch _ { dyn[part](0) } }

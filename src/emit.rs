@@ -1154,7 +1154,10 @@ impl<'a> Emit<'a> {
         let row = format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name));
         self.names.push_str(&row);
         let head = format!("{inline}static {ret} {name}({}{list})", self.context());
-        let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(WAVE_FULL(depth))) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
+        let deep = if foreign { "(void)depth;\n".into() } else {
+            let (most, ends) = if self.p.isolates { ("WAVE_MOST_CALLS", "wave_deep_or_late(depth, ") } else { ("MAX_CALLS", "trap_depth(") };
+            format!("if (UNLIKELY(WAVE_FULL(depth, {most}))) {ends}{}, {});\n", quoted(&f.name), self.at(f.at))
+        };
         let Some(frame) = body.frame else { return self.function(name, &head, &format!("{deep}{ret} ret;\n{before}{code}return ret;\n")) };
         let head = self.call_head(&sig.params, &ret, false) + &block.map_or(String::new(), |(_, c)| format!(" {c} block;"));
         self.step(Step { name, inline, before: String::new(), head, fixed: &["ret", "block"], top: "int64_t depth = frame->depth;\n".into(), code: format!("{deep}{before}{code}"), ends: ENDS }, frame);
@@ -1726,6 +1729,11 @@ impl<'a> Emit<'a> {
         }
     }
 
+    /// Where work can go on for ever, it looks whether its isolate is late.
+    fn look(&mut self, at: Span) -> String {
+        if self.p.isolates { format!("WAVE_LOOK({});\n", self.at(at)) } else { String::new() }
+    }
+
     /// Writes a loop with its mark.
     fn looped(&mut self, mark: String, head: &str, code: String) {
         self.braces(&format!("{mark} {head}"), format!("{code}{mark}\n"));
@@ -1734,6 +1742,8 @@ impl<'a> Emit<'a> {
     /// A loop body, after which every variable of the outside is as it was.
     fn round(&mut self, body: &'a Block, jumps: Jumps) {
         let before = self.state.clone();
+        let look = self.look(body.at);
+        self.line(look);
         self.bodies.last_mut().unwrap().loops.push((self.scopes.len(), jumps));
         self.inside(body, &unit(), How::Own, "");
         self.bodies.last_mut().unwrap().loops.pop();

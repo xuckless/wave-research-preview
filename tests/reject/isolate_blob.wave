@@ -2,4 +2,4 @@
 import isolate
 type file = struct { name: string, body: blob }
 fn size(f: file) -> i64 needs {} { len(f.body) }
-fn told(f: file) -> i64 needs { alloc } { isolate.run(mb(1), size, f) catch _ { 0 } }
+fn told(f: file) -> i64 needs { io.clock, alloc } { isolate.run(mb(1), ms(100), size, f) catch _ { 0 } }

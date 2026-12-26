@@ -48,9 +48,11 @@ struct wave_isolate {
   wave_held held;
   struct wave_slab *slabs;   // the one in front has room
   char **foreign;            // what C gave, and nobody else would free
-  bool full;                 // whether that ended it
+  int64_t due;               // the moment when it has to end
+  uint32_t why;              // it ended, as the variant of `isolate.ended`
   jmp_buf back;
 };
+enum { TOO_MUCH = 1, TOO_LATE };
 /// The innermost one whose memory is there. While its result is copied, nobody works in it any more.
 static WAVE_OWN wave_isolate *wave_opened;
 
@@ -65,7 +67,7 @@ static void wave_held_out(wave_held *h) { h->prev->next = h->next, h->next->prev
 COLD static void wave_isolate_full(wave_isolate *i) {
   // What is inside of it ends too.
   wave_in = i;
-  i->full = true;
+  i->why = TOO_MUCH;
   wave_trap(0, "out of memory: the isolate has no more than it was given");
 }
 COLD static void wave_no_memory(void) {
