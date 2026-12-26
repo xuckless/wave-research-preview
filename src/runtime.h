@@ -27,6 +27,9 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -34,7 +37,6 @@
 // Not with C that the program calls: glibc would tell it the limits of the first stack.
 #if defined(__GLIBC__) && !defined(WAVE_CALLS_C) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
 #define WAVE_SWITCHES_STACK
-#include <malloc.h>
 #include <ucontext.h>
 #endif
 
