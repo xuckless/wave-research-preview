@@ -20,6 +20,8 @@
 //         }
 //     }
 
+import binary
+import bits
 import bytes
 import utf8
 
@@ -392,20 +394,21 @@ fn read_text(r: mut reader) -> bool fails json_err needs { alloc } {
     var i = start
     if r.seen > r.at { i = r.seen } else { r.escaped = false }
     while true {
-        if i >= len(r.src) {
-            if try waits(mut r, min(i, len(r.src))) { return false }
-            fail wrong(r, len(r.src), "this text has no end")
+        i = plain_end(bytes(r.src), i)
+        if i == len(r.src) {
+            if try waits(mut r, i) { return false }
+            fail wrong(r, i, "this text has no end")
         }
         let c = r.src[i]
         if c == '"' { break }
-        if c < ' ' { fail wrong(r, i, "a text may not hold a line break or another control character") }
-        if c == '\\' {
-            // What follows it may be missing yet.
-            if i + 1 == len(r.src) and try waits(mut r, i) { return false }
-            r.escaped = true
-            i += 1
+        if c != '\\' { fail wrong(r, i, "a text may not hold a line break or another control character") }
+        // What follows it may be missing yet.
+        if i + 1 == len(r.src) {
+            if try waits(mut r, i) { return false }
+            fail wrong(r, i + 1, "this text has no end")
         }
-        i += 1
+        r.escaped = true
+        i += 2
     }
     r.start = start
     r.end = i
@@ -414,16 +417,35 @@ fn read_text(r: mut reader) -> bool fails json_err needs { alloc } {
     true
 }
 
+const EACH: u64 = 0x0101_0101_0101_0101
+
+// The first place from `at` on of a quote, a backslash or a control character, or the end.
+fn plain_end(v: slice[u8], at: i64) -> i64 needs {}
+    requires 0 <= at and at <= len(v)
+    ensures result >= at and result <= len(v)
+{
+    var i = at
+    while i + 8 <= len(v) {
+        // Eight bytes at once. To take away more than a byte has sets its highest bit, and that of no byte before it.
+        let x = binary.u64_at(v, i, little)
+        let less = (x -% EACH * ' ') | ((x ^ EACH * '"') -% EACH) | ((x ^ EACH * '\\') -% EACH)
+        let hits = less & ~x & (EACH * 0x80)
+        if hits != 0 { return i + bits.trailing_zeros(hits) / 8 }
+        i += 8
+    }
+    while i < len(v) and v[i] >= ' ' and v[i] != '"' and v[i] != '\\' { i += 1 }
+    i
+}
+
 fn unescaped(r: reader, start: i64, end: i64) -> string fails json_err needs { alloc } {
     var out = ""
-    var done = start
     var i = start
-    while i < end {
-        if r.src[i] != '\\' {
-            i += 1
-            continue
-        }
-        append(mut out, r.src[done..i])
+    while true {
+        let plain = plain_end(bytes(r.src), i)
+        append(mut out, r.src[i..plain])
+        // Of the three only a backslash stands before the quote that ended the text.
+        if plain >= end { break }
+        i = plain
         let begin = i
         // A quote ended the text, so something stands behind each backslash.
         let c = r.src[i + 1]
@@ -454,9 +476,7 @@ fn unescaped(r: reader, start: i64, end: i64) -> string fails json_err needs { a
             },
             _ => fail wrong(r, begin, "there is no such escape"),
         }
-        done = i
     }
-    append(mut out, r.src[done..end])
     out
 }
 
