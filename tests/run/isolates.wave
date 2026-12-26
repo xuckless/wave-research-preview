@@ -1,7 +1,7 @@
 // Work in an isolate ends alone when it traps or takes too much. What it gives is copied out, and the rest of its memory is
 // thrown away, whatever state that is in.
-import buf
 import isolate
+import ringbuf
 import term
 
 const small: i64 = 1 << 16
@@ -66,19 +66,31 @@ fn waits(inner: clock.duration) -> string needs { io.clock, alloc } {
 
 fn through[t: show](x: t, f: fnptr(t) -> i64 needs { alloc }) -> string needs { alloc } { "{x} {f(x)}" }
 
-// With free places in front of the first one.
-fn begun(n: i64) -> buf[i64] needs { alloc } {
-    var b = buf.new[i64](n + 40)
-    buf.shift(mut b, n + 40)
-    for i in 0..n { buf.push_front(mut b, i) }
-    b
+// Its first element lies near the end of the room, and the others in front of it.
+fn wrapped(n: i64) -> ringbuf[i64] needs { alloc } {
+    var r = ringbuf.new[i64](n + 3)
+    for i in 0..n { ringbuf.push_back(mut r, i) }
+    for _ in 0..n - 1 { _ = ringbuf.pop_front(mut r) }
+    for i in n..2 * n - 1 { ringbuf.push_back(mut r, i) }
+    r
 }
 
-test "a list of either size comes out with the room it has" {
-    for n in [1, 200] {
-        var b = isolate.run(mb(1), sec(10), begun, n) catch _ { buf.new[i64](1) }
-        buf.push_front(mut b, 7)
-        assert buf.before(b) == 39 and len(b) == n + 1 and b[0] == 7 and b[n] == 0
+fn wrapped_names(n: i64) -> ringbuf[string] needs { alloc } {
+    var r = ringbuf.new[string](n)
+    for i in 0..n { ringbuf.push_front(mut r, "name {i}") }
+    r
+}
+
+// 1 KB is 128 numbers: a larger block changes its owner, and a smaller one is copied.
+test "a ring comes out wrapped around its end" {
+    for n in [2, 124, 125, 126, 200, 5000] {
+        var r = isolate.run(mb(1), sec(10), wrapped, n) catch _ { ringbuf.new[i64](0) }
+        assert len(r) == n and ringbuf.cap(r) == n + 3
+        for i in 0..n { assert r[i] == n - 1 + i }
+        for i in 0..3 { ringbuf.push_front(mut r, i) }
+        assert r[0] == 2 and r[n + 2] == 2 * n - 2
+        let names = isolate.run(mb(4), sec(10), wrapped_names, n) catch _ { ringbuf.new[string](0) }
+        assert len(names) == n and names[0] == "name {n - 1}" and names[n - 1] == "name 0"
     }
 }
 
