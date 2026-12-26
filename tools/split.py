@@ -23,10 +23,10 @@ MODULES = ["qa", "geo.qb", "geo.far.qc"]
 BASE = [m.split(".")[-1] for m in MODULES]
 WORD = re.compile(r"[A-Za-z_]\w*")
 # What this tool cannot cut, since it knows names and not what they mean: a field or a variable with the name of a function,
-# two things of one name, C, or a clause about what is public then. The order of `errors_alike` goes by the names in full,
-# and the two with large frames need more stack under a sanitizer.
+# two things of one name, C, or a clause about what is public then. The two with large
+# frames need more stack under a sanitizer.
 WHOLE = set("""account accessors blink blocks c_pointers c_traps calls_c clauses closures contracts date dyn dyn_methods errdefer_again
-    errors_alike flow generics given_on_one_path given_renamed http interfaces jq large_frames library library_impls match_fresh may_pause null_boxes once own_names
+    flow generics given_on_one_path given_renamed http interfaces jq large_frames library library_impls match_fresh may_pause null_boxes once own_names
     par_large_frames qsort raw_text routes search shapes show_own tally text_in_place traps types usage variant_of words_of_the_library""".split())
 ROOT = Path(__file__).resolve().parent.parent
 # Two thirds of the programs are these: the library, what the tests run, and the examples.

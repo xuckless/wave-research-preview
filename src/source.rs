@@ -66,6 +66,13 @@ pub fn apart(name: &str) -> (&str, &str) {
     name.rsplit_once('.').unwrap_or(("", name))
 }
 
+/// The order of errors of different types. The module only counts between two of one name, which no single file has, so
+/// a program means the same in one file as in several.
+pub fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    let key = |name| { let (module, own) = apart(name); (own, module) };
+    key(a).cmp(&key(b))
+}
+
 /// The full name of what `module` calls `own`.
 pub fn whole(module: &str, own: &str) -> String {
     if module.is_empty() { own.into() } else { format!("{module}.{own}") }

@@ -1,0 +1,2 @@
+pub type ant = struct { pub n: i64 } derives eq, order
+pub type moth = struct { pub n: i64 } derives eq, order

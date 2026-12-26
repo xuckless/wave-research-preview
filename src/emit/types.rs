@@ -1,5 +1,6 @@
 //! C types for Wave types, and the functions every type needs: drop, copy, eq, order, show and hash.
 
+use crate::source::by_name;
 use super::*;
 
 /// Wave types with a C type of their own name. A `temp_file` is the bytes that it will have.
@@ -634,7 +635,7 @@ impl<'a> Emit<'a> {
             ),
             Shape::OneOf(tys) => {
                 // Errors of different types go by the names of the types.
-                let rank = |t: &Ty| tys.iter().filter(|o| number(o) < number(t)).count().to_string();
+                let rank = |t: &Ty| tys.iter().filter(|o| by_name(number(o), number(t)).is_lt()).count().to_string();
                 let ranks = tys.iter().map(rank).collect::<Vec<_>>().join(", ");
                 let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
                 let same = Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| first(vec![self.order_of(&tys[0], &format!("x->as.e{i}"), &format!("y->as.e{i}"))]));

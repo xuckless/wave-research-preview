@@ -1,0 +1,18 @@
+// Errors of different types go by their own names. The module decides only where two have the same.
+import term
+import zoo
+
+type moth = struct { n: i64 } derives eq, order
+
+fn risky(n: i64) -> i64 fails moth | zoo.ant | zoo.moth needs {} {
+    if n == 0 { fail zoo.ant(n: 9) }
+    if n == 1 { fail moth(n: 5) }
+    if n == 2 { fail zoo.moth(n: 1) }
+    n
+}
+
+fn main() needs { io.term, alloc } {
+    for i in 0..3 {
+        for j in 0..3 { term.print("{i} {j} {catch risky(i) < catch risky(j)}") }
+    }
+}
