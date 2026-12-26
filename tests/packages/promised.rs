@@ -18,6 +18,19 @@ pub type hidden = struct {
     inside: i64,
 }
 
+pub type tally = struct {
+    pub name: i64,
+    seen: i64,
+    more: i64,
+}
+    invariant seen >= more
+
+pub fn add(t: mut tally, n: i64) needs {}
+    changes t.seen
+{
+    t.seen = max(n, t.more)
+}
+
 pub type spot = extern struct {
     x: i32,
     y: i32,
@@ -71,6 +84,9 @@ const CHANGES: &[(&str, &str, &[&str])] = &[
     ("requires fair(n)", "requires  fair( n )", &[]),
     ("inside: i64", "inside: i64,\n    more: bool", &[]),
     ("fn own(n: i64)", "fn own(m: i64, n: i64)", &[]),
+    ("invariant seen >= more", "invariant seen >= more - 1", &[]),
+    ("    seen: i64,\n    more: i64,\n}\n    invariant seen >= more\n", "    seen: i64,\n}\n", &[]),
+    ("changes t.seen", "changes t.seen, t.more", &[]),
     // More than before.
     ("pub fn plain(p: pair) -> i64 needs {} {", "pub fn plain(p: pair) -> i64 needs {}\n    ensures result == p.left\n{", &["strengthened kit.plain ensures `result == p.left` is new"]),
     ("pub fn plain(p: pair) -> i64 needs {} {", "pub fn plain(p: pair) -> i64 needs {}\n    example plain(pair(left: 1, right: 2)) == 1\n{", &["strengthened kit.plain example `plain(pair(left: 1, right: 2)) == 1` is new"]),
@@ -89,6 +105,7 @@ const CHANGES: &[(&str, &str, &[&str])] = &[
     ("    x: i32,\n    y: i32,\n", "    y: i32,\n    x: i32,\n", &["weakened kit.spot has the same parts in another order"]),
     ("fn size(self: self) -> i64 needs {}\n", "fn size(self: self) -> i64 needs { alloc }\n", &["weakened kit.sized `fn size("]),
     // Only a person can tell.
+    ("changes t.seen", "changes t.seen, t.name", &["unknown kit.add ensures `changes something private of t, t.name`, and before `changes something private of t`"]),
     ("ensures result <= n", "ensures result < n + 1", &["unknown kit.half ensures `result < n + 1`, and before `result <= n`"]),
     ("return n >= 0", "return n > -1", &["unknown kit.half requires `fair(n)` calls something that was changed"]),
     ("i64 = 10", "i64 = 11", &["unknown kit.most value `11`, and before `10`"]),
