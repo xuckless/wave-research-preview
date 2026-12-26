@@ -83,6 +83,12 @@ def driver(folder, how):
     return [os.path.join(into, f) for f in os.listdir(into)]
 
 
+def watched(folder, program, out, how):
+    """Compiles a program with one of CHECKS and nothing changed. `wave build` offers no sanitizer for threads."""
+    subprocess.run([WAVE, "build", program, "-o", out + ".c"], check=True, timeout=120)
+    subprocess.run(["clang", *FLAGS, *CHECKS[how], out + ".c", *driver(folder, how), "-lm", "-o", out], check=True, timeout=300)
+
+
 def built(folder, name, how, mistake=None):
     """Compiles `name.wave` of `folder` with the pauses in it, and perhaps with one place changed."""
     out = os.path.join(folder, name)

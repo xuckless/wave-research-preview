@@ -2,7 +2,7 @@
 """Attacks examples/server.wave over real sockets on 127.0.0.1, compiled with the sanitizers or interpreted.
 What it has to answer comes from `answers` below, which reads requests in a way of its own.
 
-    python3 tests/http/attacks.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads, cores or run
+    python3 tests/http/attacks.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads, cores, races or run
 
 One way at a time, since each opens about 1,300 connections, and after a few thousand quick ones macOS takes no new ones
 for some seconds, whoever asks.
@@ -12,8 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path += [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests")]
-import cache
-from net import dial
+import cache, par
+from net import crowd, dial
 
 WAVE = os.path.join(ROOT, "target", "debug", "wave")
 PROGRAM = os.path.join(ROOT, "examples", "server.wave")
@@ -341,7 +341,7 @@ def many(server, rng, pool):
 def ends(server):
     """It is asked to end: who has begun is answered, nobody new gets in, and who says nothing is waited for only so long."""
     last = GET.replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n")
-    with server.connect() as busy, server.connect() as idle:
+    with server.connect() as busy, server.connect() as idle, crowd(server.port, AT_ONCE, b"Hello, World!"):
         for c in (busy, idle):
             c.sendall(GET)
             assert c.recv(4096) == answers(GET)
@@ -365,6 +365,9 @@ def ends(server):
 
 # How the server is built, or nothing when it is interpreted.
 WAYS = {"machines": ["--sanitize"], "threads": ["--sanitize", "--threads"], "cores": ["--sanitize"], "run": None}
+# With this one it is the sanitizer for threads, and the others have that for memory.
+RACES = "races"
+CORES = {"cores": 4, RACES: 4}
 ATTACKS = [known, split, randomly, resets, slow, many, known]
 
 
@@ -374,10 +377,13 @@ def main():
     folder, wrong = tempfile.mkdtemp(prefix="wave_http_", dir=os.environ.get("TMPDIR")), []
     try:
         command = [WAVE, "run", PROGRAM]
-        if WAYS[way] is not None:
+        if way == RACES:
+            command = [os.path.join(folder, "server")]
+            par.watched(folder, PROGRAM, *command, "thread")
+        elif WAYS[way] is not None:
             command = [os.path.join(folder, "server")]
             subprocess.run([WAVE, "build", PROGRAM, *WAYS[way], "-o", *command], check=True, timeout=120)
-        server = Server(command, folder, 4 if way == "cores" else 1)
+        server = Server(command, folder, CORES.get(way, 1))
         server.interpreted = way == "run"
         try:
             for attack in ATTACKS:

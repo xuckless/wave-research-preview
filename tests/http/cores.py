@@ -9,9 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path += [os.path.dirname(HERE), os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools")]
 import cache, par
-from net import dial
+from net import crowd, dial, without_report
 
 CORES, SESSIONS, GRACE, WORK = 4, 40, 2, 0.4
+# A server hears one signal and ends. Where that disturbs the other threads, the sanitizer sees it in two of three, so there are more.
+ENDS = 5
 PROGRAM = os.path.join(HERE, "cores.wave")
 
 
@@ -22,8 +24,7 @@ def started(folder, way):
     if way == "shipped":
         subprocess.run([par.WAVE, "build", PROGRAM, "-o", out], check=True, timeout=120)
         return [out]
-    subprocess.run([par.WAVE, "build", PROGRAM, "-o", out + ".c"], check=True, timeout=120)
-    subprocess.run(["clang", *par.FLAGS, *par.CHECKS[way], out + ".c", *par.driver(folder, way), "-lm", "-o", out], check=True, timeout=300)
+    par.watched(folder, PROGRAM, out, way)
     return [out]
 
 
@@ -55,6 +56,12 @@ class Client:
         self.socket.close()
 
 
+def works(pool, there):
+    start = time.monotonic()
+    assert list(pool.map(lambda c: c.told(b"/works"), there)) == [b"hello"] * len(there)
+    return time.monotonic() - start
+
+
 def finds_the_idle_core(port, _errors):
     """One connection for each core, and all of them at work at once. Whoever comes for one that left gets its core."""
     with ThreadPoolExecutor(CORES) as pool:
@@ -66,9 +73,8 @@ def finds_the_idle_core(port, _errors):
             while len(there) < CORES:
                 there.append(Client(port))
                 assert there[-1].told(b"/") == b"hello"
-            start = time.monotonic()
-            assert list(pool.map(lambda c: c.told(b"/works"), there)) == [b"hello"] * CORES
-            took = time.monotonic() - start
+            # Two on one core take twice as long each time. Where others need the machine, one time says nothing.
+            took = min(works(pool, there) for _ in range(3))
             assert took < 1.8 * WORK, f"after {left} left, {CORES} answers of {WORK} s each took {took:.2f} s, so two were on one core"
         for c in there:
             c.close()
@@ -114,17 +120,37 @@ def ends_in_order(port, process):
     busy, quiet = [Client(port) for _ in range(3 * CORES)], [Client(port) for _ in range(3 * CORES)]
     for c in busy + quiet:
         assert c.told(b"/") == b"hello"
-    for c in busy:
-        c.asks(b"/waits")
-    time.sleep(0.1)
-    start = time.monotonic()
-    process.terminate()
-    assert [c.hears() for c in busy] == [b"hello"] * len(busy)
-    assert time.monotonic() - start < GRACE, "an answer took all of the grace"
+    with crowd(port, SESSIONS - len(busy + quiet), b"hello"):
+        time.sleep(1)
+        for c in busy:
+            c.asks(b"/waits")
+        time.sleep(0.1)
+        start = time.monotonic()
+        process.terminate()
+        assert [c.hears() for c in busy] == [b"hello"] * len(busy)
+        assert time.monotonic() - start < GRACE, "an answer took all of the grace"
     assert [c.hears() for c in quiet] == [None] * len(quiet)
     took = time.monotonic() - start
     assert GRACE - 0.2 < took < GRACE + 2, f"the silent ones left after {took:.1f} s"
     assert process.wait(20) == 0 and process.stdout.read() == "over\n"
+
+
+def serves(command, folder, parts):
+    """One server goes through the parts and is asked to end."""
+    with open(os.path.join(folder, "errors"), "w+") as errors:
+        process = subprocess.Popen([*command, str(CORES)], stdout=subprocess.PIPE, stderr=errors, text=True)
+        try:
+            port = int(process.stdout.readline().removeprefix("port "))
+            hears = open(errors.name)
+            for part in parts:
+                part(port, hears)
+            ends_in_order(port, process)
+            assert not (said := hears.read()), said
+        finally:
+            process.kill()
+            process.wait()
+            # First what a sanitizer said, since that is why a part failed.
+            without_report(open(errors.name).read())
 
 
 def main():
@@ -132,20 +158,11 @@ def main():
     folder = tempfile.mkdtemp(prefix="wave_cores_", dir=os.environ.get("TMPDIR"))
     try:
         command = started(folder, way)
-        with open(os.path.join(folder, "errors"), "w+") as errors:
-            process = subprocess.Popen([*command, str(CORES)], stdout=subprocess.PIPE, stderr=errors, text=True)
-            try:
-                port = int(process.stdout.readline().removeprefix("port "))
-                hears = open(errors.name)
-                for part in (finds_the_idle_core, ends_alone, counts_all_together):
-                    # All items of `wave run` are on one thread.
-                    if part is not finds_the_idle_core or way != "run" and os.cpu_count() >= CORES:
-                        part(port, hears)
-                ends_in_order(port, process)
-                assert not (said := hears.read()), said
-            finally:
-                process.kill()
-                process.wait()
+        # All items of `wave run` are on one thread.
+        several = way != "run" and os.cpu_count() >= CORES
+        serves(command, folder, [*([finds_the_idle_core] if several else []), ends_alone, counts_all_together])
+        for _ in range(ENDS if way == "thread" else 0):
+            serves(command, folder, [])
         print(f"{way}: a server on {CORES} cores shares out, breaks and ends as it should")
     finally:
         shutil.rmtree(folder)

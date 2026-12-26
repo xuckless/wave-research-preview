@@ -13,8 +13,9 @@ macOS takes no new ones for some seconds, whoever asks: other copies of this fil
 whoever connects here asks again when the system has given up.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
-import os, random, re, resource, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import contextlib, os, random, re, resource, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(ROOT, "tools"))
@@ -56,6 +57,45 @@ def dial(port):
                 raise
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return s
+
+
+def without_report(said):
+    """A trap ends a program before a sanitizer can change its exit code, so what was written has to be read."""
+    report = re.search(".*(Sanitizer|runtime error: )", said)
+    assert not report, said[report.start():][:4000]
+
+
+@contextlib.contextmanager
+def crowd(port, count, body):
+    """So many ask for `/` again and again until the server ends their connection. What goes wrong between its threads goes
+    wrong while all of them have work, and hardly ever on one that rests."""
+    def asks():
+        with dial(port) as c:
+            started.release()
+            while not failed.is_set():
+                got = b""
+                try:
+                    c.sendall(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+                    while not got.endswith(b"\r\n\r\n" + body):
+                        got += (more := c.recv(4096))
+                        if not more:
+                            break
+                except (ConnectionResetError, BrokenPipeError):
+                    more = b""
+                if not more:
+                    return got
+        return b""
+    started, failed = threading.Semaphore(0), threading.Event()
+    with ThreadPoolExecutor(count) as pool:
+        all_of = [pool.submit(asks) for _ in range(count)]
+        for _ in all_of:
+            assert started.acquire(timeout=PATIENCE), "somebody does not get in"
+        try:
+            yield
+        except BaseException:
+            failed.set()
+            raise
+    assert (cut := {one.result() for one in all_of}) == {b""}, f"replies that were begun and not ended: {cut}"
 
 
 def expect(s, data):
@@ -401,6 +441,7 @@ def leaves_nobody(command):
     for how in STOPS:
         out = subprocess.run([*command, how], input="", capture_output=True, text=True, timeout=PATIENCE)
         children = [int(line) for line in out.stdout.splitlines()]
+        without_report(out.stderr)
         assert out.returncode == 101 and len(children) == 2, f"{how}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
         left = [c for c in children if subprocess.run(["ps", "-p", str(c)], capture_output=True).returncode == 0]
         for c in left:
@@ -414,6 +455,7 @@ def leaves_nobody(command):
         left = [int(line.split()[0]) for line in there if line.endswith(f"sleep {time_each}")]
         for c in left:
             os.kill(c, signal.SIGKILL)
+        without_report(out.stderr)
         assert out.returncode == 101 and "div" in out.stderr and not left, f"starts: code {out.returncode}, {len(left)} children go on, {out.stderr[:1500]}"
 
 
@@ -433,14 +475,17 @@ def asked(command, rows=ASKED):
                     time.sleep(0.05)
             out, err = p.communicate()
             timer.cancel()
+        without_report(err)
         got = " ".join([*lines, *out.split()])
         assert (p.returncode, got) == (code, said), f"{how}, {[(l, [s.name for s in all]) for l, all in steps]}: code {p.returncode}, {got}, {err[:1500]}"
 
 
 def tested(command, name):
     for seed in map(str, range(4 * SEEDS)):
-        env, mark = {**os.environ, "WAVE_SEED": seed}, TESTED[name]
+        # Each test is a child of its own, and has threads.
+        env, mark = {**os.environ, "WAVE_SEED": seed, "TSAN_OPTIONS": "die_after_fork=0"}, TESTED[name]
         wanted, got = (subprocess.run(c, env=env, input="", capture_output=True, text=True, timeout=PATIENCE) for c in ([WAVE, "check", "--seed", seed, program(name)], command))
+        without_report(got.stderr)
         same = [(out.returncode == 0, (out.stdout + out.stderr).partition(mark or "\0")[2].partition("\n")[0].partition(" (in ")[0]) for out in (wanted, got)]
         assert same[0] == same[1] and (mark or same[1][0]), f"seed {seed}: {same}, {got.stderr[:1500]}"
         assert not mark or same[1][0] == (seed == "0"), f"seed {seed} changes nothing"
