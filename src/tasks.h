@@ -272,6 +272,9 @@ struct wave_tasks {
 #ifdef WAVE_NET
   wave_loop loop;
 #endif
+#ifdef WAVE_PROC
+  wave_queue wishers;       // who waits until the program is asked to end
+#endif
 };
 
 // ---- turns
@@ -425,7 +428,7 @@ static void wave_away_waited(wave_wait *w);
 static bool wave_try_all(wave_tasks *x);
 static void wave_net_call_back(wave_wait *w);
 #ifdef WAVE_PROC
-static void wave_wishes_settle(void);
+static void wave_wishes_settle(wave_tasks *x);
 static void wave_wish_heard(int result);
 static void wave_wishes_close(void);
 #endif
@@ -458,7 +461,7 @@ COLD static void wave_deadlock(wave_tasks *x);
 static void wave_look_for(wave_tasks *x, int64_t patience) {
   if (wave_on_loop(x)) wave_try_all(x); else wave_io_look(x, patience);
 #ifdef WAVE_PROC
-  wave_wishes_settle();
+  wave_wishes_settle(x);
 #endif
   wave_fire_due(x);
 }
