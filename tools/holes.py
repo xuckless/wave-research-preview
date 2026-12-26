@@ -161,6 +161,9 @@ LENDERS = [
     ("map[string, string]", "string", "entry(mut {x}, \"k\", \"new\")", True, None),
     ("buf[string]", "string", "{x}[0]", None, "len({x}) > 0"),
     ("dyn[named]", "str", "label({x})", False, None),
+    ("vec[string]", "gap", "lift(mut {x}, 1)", True, "len({x}) > 1"),
+    ("gap", "string", "lifted({x})", False, None),
+    ("gap", "string", "{x}[0]", False, None),
     ("string", "str", "trim({x})", False, None),
     ("string", "str", "{x}[0..1]", False, "len({x}) > 1"),
     ("str", "str", "trim({x})", False, None),
@@ -204,10 +207,11 @@ CHANGES = {
     "buf[string]": ['if len({x}) < cap({x}) {{ push(mut {x}, "b") }}', "if len({x}) > 0 {{ eat(pop(mut {x})) }}"],
     "map[string, string]": ['insert(mut {x}, "k", "v {n}")', '_ = remove(mut {x}, "k")'],
     "dyn[named]": ["rename(mut {x})", "{x} = dyn[named](new_purse(2))"],
+    "gap": ["pull(mut {x}, 0)", "pull(mut {x}, 1)"],
     "tok": [],
 }
 READS = {
-    "string": "len({x})", "str": "len({x})", "vec[string]": "len({x})", "vec": "len({x})", "purse": "{x}.cents", "option[string]": "len(copy_of({x}))",
+    "gap": "len(lifted({x}))", "string": "len({x})", "str": "len({x})", "vec[string]": "len({x})", "vec": "len({x})", "purse": "{x}.cents", "option[string]": "len(copy_of({x}))",
     "buf[string]": "len({x})", "map[string, string]": "len({x})", "dyn[named]": "len(label({x}))", "tok": "{x}.n",
 }
 LIBRARY += '\nfn copy_of(o: option[string]) -> string needs { alloc } { match o { some(s) => copy s, none => "" } }\n'
