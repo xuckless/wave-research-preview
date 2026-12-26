@@ -1,0 +1,86 @@
+// A queue that gives out the least first, whatever the order in which things went in.
+//
+// The order is that of the type. A struct that `derives order` is compared by its fields in turn, so what
+// decides stands first: `type job = struct { due: i64, name: string } derives eq, order`.
+
+// Each element is at most as large as the two below it, at `2 * i + 1` and `2 * i + 2`.
+pub type heap[t] = struct { items: vec[t] }
+
+pub fn new[t: order]() -> heap[t] needs { alloc } {
+    heap(items: vec.new[t]())
+}
+
+// Takes the elements of `v` in one go, in time for its length alone.
+pub fn from_vec[t: order](v: move vec[t]) -> heap[t] needs {} {
+    var h = heap(items: move v)
+    var i = slice.len(h.items) / 2
+    while i > 0 {
+        i -= 1
+        sink(mut h.items, i)
+    }
+    h
+}
+
+pub fn len[t: order](h: heap[t]) -> i64 needs {} {
+    slice.len(h.items)
+}
+
+// The least, which stays where it is.
+pub fn first[t: order](h: heap[t]) -> t? from h needs {} {
+    if len(h) == 0 { return none }
+    some(h.items[0])
+}
+
+pub fn push[t: order](h: mut heap[t], x: move t) needs { alloc }
+    audit ensures len(h) == old(len(h)) + 1
+{
+    vec.push(mut h.items, move x)
+    var i = len(h) - 1
+    while i > 0 {
+        let above = (i - 1) / 2
+        if h.items[above] <= h.items[i] { return }
+        swap(mut h.items, i, above)
+        i = above
+    }
+}
+
+// Takes the least out.
+pub fn pop[t: order](h: mut heap[t]) -> option[t] needs {}
+    audit ensures len(h) == max(old(len(h)) - 1, 0)
+{
+    if len(h) == 0 { return none }
+    let last = vec.pop(mut h.items)
+    if len(h) == 0 { return some(move last) }
+    let least = replace(mut h.items[0], move last)
+    sink(mut h.items, 0)
+    some(move least)
+}
+
+// Moves the element at `at` down to where it belongs.
+fn sink[t: order](v: mut slice[t], at: i64) needs {} {
+    var i = at
+    while 2 * i + 1 < slice.len(v) {
+        var least = 2 * i + 1
+        if least + 1 < slice.len(v) and v[least + 1] < v[least] { least += 1 }
+        if v[i] <= v[least] { return }
+        swap(mut v, i, least)
+        i = least
+    }
+}
+
+test "everything comes out in order, however it went in" {
+    for n in 0..40 {
+        var given = vec.new[i64]()
+        for i in 0..n { vec.push(mut given, i * i * 7 % 23) }
+        var some_of_it = vec.new[i64]()
+        append(mut some_of_it, given[0..n / 2])
+        var h = from_vec(move some_of_it)
+        for x in given[n / 2..n] { push(mut h, x) }
+        sort(mut given)
+        for x in given {
+            with least = first(h) { assert least == x } else { assert false }
+            assert pop(mut h) == some(x)
+        }
+        assert pop(mut h) == none
+    }
+}

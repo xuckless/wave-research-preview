@@ -1,0 +1,2 @@
+// E0101 heap needs an import, and is there to be imported
+fn f() -> i64 needs { alloc } { len(heap.new[i64]()) }

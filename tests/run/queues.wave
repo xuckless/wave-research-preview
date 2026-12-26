@@ -1,0 +1,56 @@
+// The queues of the library, with elements that own something and with some that must be used up.
+import deque
+import heap
+import term
+
+type job = struct { due: i64, name: string } derives eq, order, show
+
+type ticket = linear struct { number: i64 }
+
+fn work_off(jobs: move heap[job]) needs { io.term, alloc } {
+    var left = move jobs
+    while true {
+        match pop(mut left) {
+            some(j) => { term.print("{j.name}, {len(left)} left") },
+            none => { return },
+        }
+    }
+}
+
+fn numbers() -> string needs { alloc } {
+    var tickets = deque.new[ticket]()
+    for i in 0..9 { push_back(mut tickets, ticket(number: i)) }
+    var text = ""
+    for _ in 0..3 {
+        match pop_front(mut tickets) {
+            some(t) => {
+                let ticket(number) = move t
+                append(mut text, "{number} ")
+            },
+            none => { },
+        }
+    }
+    push_front(mut tickets, ticket(number: 9))
+    drain(move tickets, fn[mut text](t: move ticket) {
+        let ticket(number) = move t
+        append(mut text, "-{number}")
+    })
+    text
+}
+
+fn main() needs { alloc, io.term } {
+    var jobs = vec.new[job]()
+    for name in ["wash", "cook", "sleep", "eat", "read"] { push(mut jobs, job(due: len(name) % 4, name: copy name)) }
+    var queue = heap.from_vec(move jobs)
+    push(mut queue, job(due: 0, name: "rest"))
+    with next = first(queue) { term.print("{next}") } else { }
+    work_off(move queue)
+    var line = deque.new[string]()
+    for i in 0..12 { if i % 3 == 0 { push_front(mut line, "f{i}") } else { push_back(mut line, "b{i}") } }
+    with mut x = mut_at(mut line, 4) { append(mut x, "!") }
+    _ = pop_back(mut line)
+    let taken = [pop_front(mut line), pop_front(mut line)]
+    term.print("{taken} {len(line)} {at(line, 2)}")
+    for s in each(line) { term.print(s) }
+    term.print(numbers())
+}
