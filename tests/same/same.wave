@@ -1,0 +1,59 @@
+// Does what `same.py` asks and prints what comes out. A case is a line of texts in hex: which function, and what it is given.
+import encodings
+import fs
+import lines
+import term
+
+// What was cut into lines has each line with its number, and what stopped it.
+fn in_lines(data: slice[u8], how: str) -> string needs { alloc } {
+    var out = ""
+    let numbers = collect(split(how, " "))
+    let part = number(numbers[0])
+    var r = lines.new_reader(number(numbers[1]))
+    var at = 0
+    while true {
+        match catch lines.next(mut r) {
+            ok(more) => {
+                let end = min(at + part, len(data))
+                lines.give(mut r, data[at..end])
+                at = end
+            },
+            ok(line) => append(mut out, "{lines.number(r)}:{encodings.to_hex(lines.raw(r))}:{encodings.to_hex(lines.raw_with_end(r))} "),
+            ok(over) => { return out },
+            err(e) => { return "{out}{e}" },
+        }
+    }
+}
+
+fn number(s: str) -> i64 needs {} { unwrap_or(parse_i64(s), -1) }
+
+fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
+    match f {
+        "lines" => in_lines(raw, b),
+        _ => "there is no {f}",
+    }
+}
+
+fn answer(path: str) fails fs_err | lines_err | encodings.encoding_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var r = lines.new_reader(1 << 20)
+    while true {
+        match try lines.next(mut r) {
+            more => lines.give(mut r, try await fs.read(mut f, 65536)),
+            over => break,
+            line => {
+                var given: vec[vec[u8]] = []
+                for one in split(try lines.text(r), " ") { push(mut given, try encodings.from_hex(one)) }
+                let texts = [as_text(given[0]), as_text(given[1]), as_text(given[2])]
+                term.print(encodings.to_hex(bytes(done(texts[0], texts[1], texts[2], given[1]))))
+            },
+        }
+    }
+}
+
+fn as_text(v: slice[u8]) -> string needs { alloc } { unwrap_or(string.from_bytes(copy v), "") }
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    await answer(args[1]) catch e { term.print("{e}") }
+}
