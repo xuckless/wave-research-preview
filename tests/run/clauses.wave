@@ -130,3 +130,21 @@ test "contracts rest in all that a clause reaches, through a dyn and a closure t
     assert rests(1) == 1
     assert boxed(6) == 6 and handed(6) == 12
 }
+
+fn shifted_bit(at: i64) -> u64 needs {} { 1 << (at & 63) }
+fn shifted_top(at: u8) -> u64 needs {} { 0x8000_0000_0000_0000 >> at }
+fn holds_bit(set: u64, at: i64) -> bool needs {} { (1 << at) & set != 0 and set & (1 << at) == 1 << at }
+
+test "a shifted literal has the type of what it is used as" {
+    let far: u8 = 9
+    var set: u64 = 1 << far | 1
+    set |= 1 << 63
+    assert set == 0x8000_0000_0000_0201 and holds_bit(set, 9) and not holds_bit(set, 10)
+    assert shifted_bit(64 + 5) == 32 and shifted_top(63) == 1
+    let words: vec[u64] = [1 << far, shifted_bit(1)]
+    assert words[0] == 512 and max(words[1], 1 << far) == 512
+    assert 1 << far == 512 and 3 + (1 << far) * 2 == 1027
+    let alone = 1 << far
+    let same: i64 = alone
+    assert same == 512
+}

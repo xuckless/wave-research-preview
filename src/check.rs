@@ -2124,17 +2124,18 @@ impl Cx<'_> {
             (self.expr_as(a, &bool), self.expr_as(b, &bool))
         } else {
             let hint = if compares || op == BinOp::Range { None } else { want.filter(|w| is_number(w)).cloned() };
-            // The side that knows its type goes first and tells the other.
-            let (a, b) = if loose(a) && !loose(b) {
+            let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+            // The side that knows its type goes first and tells the other. How far a shift goes has nothing to tell.
+            let (a, b) = if loose(a) && !loose(b) && !shift {
                 let b = self.expr(b, hint.as_ref());
                 (self.expr(a, Some(&b.ty).filter(|t| **t != Ty::Never)), b)
             } else {
                 let a = self.expr(a, hint.as_ref());
-                let ty = Some(&a.ty).filter(|t| **t != Ty::Never && !matches!(op, BinOp::Shl | BinOp::Shr));
+                let ty = Some(&a.ty).filter(|t| **t != Ty::Never && !shift);
                 let b = self.expr(b, ty);
                 (a, b)
             };
-            let shift = matches!(op, BinOp::Shl | BinOp::Shr) && int_range(&b.ty).is_some();
+            let shift = shift && int_range(&b.ty).is_some();
             if !shift && !self.fits(&b.ty, &a.ty) && !self.fits(&a.ty, &b.ty) {
                 let (x, y) = (a.ty.clone(), b.ty.clone());
                 let d = self.say("E0110", at, format!("the two sides differ: `{x}` and `{y}`"));
@@ -3491,6 +3492,7 @@ fn loose(e: &Expr) -> bool {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) => true,
         ExprKind::Name(n) => n == "none",
         ExprKind::Unary(UnOp::Neg | UnOp::BitNot, e) => loose(e),
+        ExprKind::Binary(BinOp::Shl | BinOp::Shr, a, _) => loose(a),
         ExprKind::Binary(op, a, b) => !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or) && loose(a) && loose(b),
         _ => false,
     }
