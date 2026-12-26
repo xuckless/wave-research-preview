@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 COPY = ROOT / "target" / "mutant"
 FILES = ["check.rs", "check/par.rs", "export.rs", "flow.rs", "source.rs", "types.rs", "settings.rs", "native.rs", "headers.rs", "package.rs", "project.rs", "ceiling.rs"]
 # What is wrong here shows with one of these, and with nothing else.
-BUILT = {"settings.rs": "settings packages", "native.rs": "settings", "headers.rs": "checked headers settings libraries",
+BUILT = {"settings.rs": "settings packages", "native.rs": "settings packages", "headers.rs": "checked headers settings libraries",
          "source.rs": "checked packages", "package.rs": "packages", "project.rs": "packages", "ceiling.rs": "packages"}
 REPORTERS = "say|bad|leak|outlives|ask|count|put"
 # Files without a `say` name the code where they make the diagnostic.
