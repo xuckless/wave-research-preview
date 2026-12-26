@@ -290,10 +290,9 @@ static void rounds(uint32_t *seed, int deep) {
   wave_isolate_out(&own);
   wave_isolate_over(&own);
 }
-/// Work without an end in two isolates. Whichever has less time ends it, and at once.
+/// Work without an end in two isolates. Whichever has less time ends it.
 static void for_ever(int64_t outer, int64_t inner) {
   wave_work a, b;
-  int64_t start = wave_moment();
   wave_isolate_in(&a, 1, outer);
   if (!_setjmp(a.own.back)) {
     wave_isolate_in(&b, 1, inner);
@@ -303,8 +302,6 @@ static void for_ever(int64_t outer, int64_t inner) {
     wave_isolate_over(&b);
   }
   CHECK((a.own.why == TOO_LATE) == (outer < inner));
-  // A helper that nobody woke would sleep for as long as it lingers.
-  CHECK(wave_moment() - start < LINGERS / 10 * 9);
   wave_isolate_out(&a);
   wave_isolate_over(&a);
 }
@@ -376,7 +373,10 @@ static void deadlines(void) {
   for_ever(MS, INT64_MAX);
   // The helper looks a few times more before it goes to sleep, and then has to be woken.
   while (atomic_load(&wave_watch.next) != INT64_MAX) nanosleep(&(struct timespec){0, MS}, NULL);
+  int64_t start = wave_moment();
   for_ever(5000 * MS, MS);
+  // One that nobody woke would sleep for as long as it lingers. Elsewhere it needs no waking, and a busy machine may take that long.
+  CHECK(wave_moment() - start < LINGERS / 10 * 9);
   rests();
   naps();
   // A child has no helper, and gets one.
