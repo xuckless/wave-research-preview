@@ -141,7 +141,9 @@ def main():
                 if code: notices.append(f"{how}: {name} {word}: exit {code}, {said[:1500]}")
         for what, was, now, name, word, ends, *how in IN_A_PROGRAM:
             if was not in programs[name]: sys.exit(f"nothing says any more: {was}")
-            if run([compiled(room, programs[name].replace(was, now), *how or ["plain"]), *word.split()], limit=10)[0] == ends: notices.append(f"not noticed: {what}")
+            # Some show only when two threads meet, so none is missed for having run once.
+            program = compiled(room, programs[name].replace(was, now), *how or ["plain"])
+            if all(run([program, *word.split()], limit=10)[0] == ends for _ in range(8)): notices.append(f"not noticed: {what}")
         for how in BUILDS:
             program = build(room, how)
             notices += [f"{how}: {what}" for row in ROWS if (how, row) not in NOT_IN and (what := wrong(program, row))]
