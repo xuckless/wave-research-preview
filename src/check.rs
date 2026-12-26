@@ -1988,7 +1988,9 @@ impl Cx<'_> {
             }
             _ => {
                 let d = self.say("E0120", call.at, "this cannot fail, so it takes no `try` or `catch`".into());
-                without.into_iter().for_each(|(class, edit)| drop(d.fix(class, "leave it out", vec![edit])));
+                if let Some((class, edit)) = without {
+                    d.fix(class, "leave it out", vec![edit]);
+                }
                 Ty::Never
             }
         }
