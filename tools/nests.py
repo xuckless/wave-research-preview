@@ -140,7 +140,8 @@ def search(seconds, first, folder, enough=5, **how):
 MISTAKES = [
     ("a ring is not moved to its start", "if ((R)->first) memmove", "if (0) memmove"),
     ("the way back is written into a word that is not free", "(uint64_t)(at > 2 ? 0 : at)", "(uint64_t)(at > 1 ? 0 : at)"),
-    ("a block is freed though more rows are in it", "if (at == BOX_ROW && last && in != own)", "if (at == BOX_ROW && in != own)"),
+    ("a block is freed though more rows are in it", "if (last && in != own &&", "if (in != own &&"),
+    ("a block that takes the place of another does not say how long it is", "if (kind->words != BOX_ROW) row_end[-1] = says;", ""),
     ("a block is freed with another size", "bytes * (size_t)(row_end[-1] >> 2)", "bytes * (size_t)(row_end[-1] >> 3)"),
 ]
 

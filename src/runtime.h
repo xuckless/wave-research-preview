@@ -386,10 +386,13 @@ __attribute__((noinline)) static void wave_drop_deep(uint64_t *own) {
     else if (kind->words == DYN_ROW) look = ((const wave_dyn_kind *)WAVE_ADDRESS(in[at - 1]))->look;
     uint64_t *end = look(data, len, data);
     if (end != data) {
-      if (at == BOX_ROW && last && in != own) {
-        // Nothing is left here, and a box needs no row to be freed, so it takes the place of this block. A chain is freed
-        // from its beginning on.
-        wave_free_found(around, in, around->words == BOX_ROW ? NULL : wave_behind_row(WAVE_ADDRESS(back)));
+      if (last && in != own && (kind->words == BOX_ROW || around->words != BOX_ROW)) {
+        // Nothing is left here, so the block that hangs in this one takes its place. A chain is freed from its beginning on,
+        // and no block is fetched again on the way back. All that freeing one asks of its row is the last word, which a box
+        // does not have.
+        uint64_t *row_end = around->words == BOX_ROW ? NULL : (uint64_t *)wave_behind_row(WAVE_ADDRESS(back)), says = in[at - 1];
+        wave_free_found(around, in, row_end);
+        if (kind->words != BOX_ROW) row_end[-1] = says;
       } else {
         if (at > 2) in[1] = (uint64_t)at;
         in[0] = back | (last ? LAST_ROW : 0) | (uint64_t)(at > 2 ? 0 : at);
