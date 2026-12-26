@@ -1336,7 +1336,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `lines` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths`, `lines` |
 | `os` | `fs`, `folders`, `dates`, `log`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1935,7 +1935,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate`, `zip`, `paths` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `paths` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1987,6 +1987,7 @@ pub fn main() needs { alloc, io.term } {
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
+| `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
 
@@ -2118,6 +2119,36 @@ fn answer(l: log.logger, path: str, millis: i64) needs { io.term, io.clock, allo
 - **At once.** `say` only reads the logger, so tasks and the threads of a `par for` share one. Each line is written whole to standard error; which comes first is open.
 - **A level that is off.** `say` does not call the function, so no field is made and no clock is asked. That costs about 2 ns, for the call and the closure. Asking `is_on` before was not to be told from no log at all, which is for the innermost loops. A line that is made costs about 400 ns, without writing it.
 
+**Tables as text.** `csv` reads RFC 4180 out of parts, cut anywhere, and writes it.
+
+```lang
+import csv
+import fs
+
+// The sum of the second field in each row.
+fn total(path: str) -> i64 fails fs_err | csv_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var r = csv.new_reader(1 << 16, ';')
+    var sum = 0
+    while true {
+        match try csv.next(mut r) {
+            more => csv.give(mut r, try await fs.read(mut f, 65536)),
+            row => if csv.count(r) > 1 { sum += unwrap_or(parse_i64(csv.field(r, 1)), 0) },
+            over => { return sum },
+        }
+    }
+}
+```
+
+- **A limit.** `most` is how many bytes one row may have. Without it a single quote at the beginning of a file would take all of that into one field. A longer row is `too_long`, and says where it begins.
+- **What is malformed is refused**, with its line and the byte in that line: `stray_quote`, `after_quote`, `unclosed`, `stray_return`, `not_text`. After it nobody knows where a row begins, so the reader fails in the same way from then on.
+- **Python's `csv` takes more than the RFC.** `a"b` is that text to it, `"a"b` is `ab`, a quote that nothing ends goes on to the end of the file, and a carriage return alone ends a row. All four are refused here.
+- **What the RFC does not say, or says otherwise.** A line may end without the carriage return. A U+FEFF at the very beginning is passed over. A separator is any one sign of ASCII but a quote and the ends of lines.
+- **An empty line is a row with one empty field,** as the RFC has it. Go passes over it and Python gives a row without fields, but in a table with one column it is an empty value. Rows may have different numbers of fields, and `count` tells.
+- **Blanks belong to a field,** and no field is a number or a date by itself.
+- **`put`** ends a row with `\r\n` and writes quotes only where they are needed. A row with one empty field is `""`. A field that begins with `=` is written as it is, and an office program may take it for something to work out: whoever writes what strangers said for such a program has to see to that.
+
 **Sorting on several cores.** `parallel.sort` cuts a list into eight parts, sorts each on a thread of its own, and joins neighbours until one is left. So that the last join is not the work of one thread, both runs are first cut where the parts of the result end. It needs no second list.
 
 - **It is `slice.sort` where that is faster:** below 16,000 elements, on one core, in a test, and for whole numbers and `ordered.float` at any length. Those are sorted without comparing, and with eight threads 8 million of them still took twice as long. `sorters[t]()` is 1 then.
@@ -2171,6 +2202,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
 | `hash/crc32`, `hash/adler32`, `crypto/sha256`, `crypto/hmac` | `checksums`, `same_bytes` | The instructions of the chip |
 | `encoding/hex`, `encoding/base64` | `encodings` | Base64 that is broken into lines, without taking the ends of the lines out first |
+| `encoding/csv` | `csv` | Lines that begin with a sign for a remark, and quotes that are taken as they come |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |
 | `archive/zip` | `zip` | Comments, the rights of a file, links when writing, and entries whose length is not known when they begin |
