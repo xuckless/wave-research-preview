@@ -1,0 +1,11 @@
+// E0715 a trap ends one task, and here others would go on in memory that is gone
+import clock
+import isolate
+fn nap() needs { suspend, io.clock } { await clock.sleep(ms(1)) }
+fn two() needs { suspend, io.clock, alloc } {
+    await nursery n {
+        spawn(n, fn() { await nap() })
+        await nap()
+    }
+}
+fn told() needs { suspend, io.clock, alloc } { await isolate.run(mb(1), ms(100), two) catch _ { } }

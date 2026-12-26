@@ -217,7 +217,10 @@ impl Interp<'_> {
         self.tasks.asked.push(Asked { task: self.tasks.me, doing });
         let name = ["listen", "connect", "accept", "read", "read_all", "write", "finish"].into_iter().find(|n| *n == name).unwrap();
         Ok(match self.wait(Wait::Net(name), at)? {
-            Given::Value(v) => Ok(v),
+            Given::Value(v) => {
+                self.takes_over(&v);
+                Ok(v)
+            }
             Given::Failed(e) => Err(e),
             Given::Closed | Given::Cancelled => unreachable!("only a channel closes, and `pass` ends a cancelled task"),
         })

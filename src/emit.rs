@@ -968,6 +968,7 @@ impl<'a> Emit<'a> {
     /// What there is no C for in this expression, apart from its parts.
     fn no_c(&self, e: &Ex) -> Option<String> {
         match &e.kind {
+            _ if crate::check::isolates(e).is_some_and(|work| work.ty.waits()) => Some("work of an isolate that waits".into()),
             ExKind::Call { callee: Callee::Fn(module, name, _), types, .. } if !module.is_empty() && !self.fns.contains_key(&(module.as_str(), name.as_str())) => {
                 library::row(module, name, types.first(), self.io).is_none().then(|| format!("`{module}.{name}`"))
             }
