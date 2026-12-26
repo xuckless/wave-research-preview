@@ -1922,17 +1922,18 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 
 ### A search tool
 
-`examples/search.wave` against `experiments/search/search.c`, which takes the same steps, and `rg` 15.2. Milliseconds on Fedora 44 with an i7-14700F, least of three rounds, 1 / 4 / 8 / 28 threads.
+`examples/search.wave` against `experiments/search/search.c`, which takes the same steps except that it looks for text with `memchr` alone, `rg` 15.2, and `bgrep` 0.1.9, which is written in [Blood](https://github.com/anomalyco/blood). Milliseconds on Fedora 44 with an i7-14700F, the middle of eleven rounds, 1 / 4 / 8 / 28 threads. All but `rg`, which chooses while it runs, are built for x86-64-v3 (`experiments/search/race.py`).
 
-| Search | Wave | C | `rg` |
-|---|---|---|---|
-| 13,990 small files, in memory | 55 / 21 / 16 / 14 | 47 / 17 / 13 / 11 | 42 / 18 / 12 / 11 |
-| The same, contents on disk | 116 / 46 / 35 / 29 | 267 / 80 / 55 / 28 | 257 / 78 / 45 / 21 |
-| One file of 222 MB, in memory | 88 / 45 / 39 / 35 | 143 / 57 / 43 / 36 | 26 / 26 / 26 / 28 |
+| Search for a rare text | Wave | C | `rg` | `bgrep` |
+|---|---|---|---|---|
+| 13,990 small files, in memory | 41 / 18 / 14 / 15 | 48 / 19 / 14 / 11 | 43 / 18 / 13 / 12 | 32 / 14 / 9 / 14 |
+| The same, contents on disk | 106 / 45 / 34 / 29 | 258 / 84 / 54 / 28 | 253 / 76 / 45 / 22 | 242 / 69 / 41 / 19 |
+| One file of 222 MB, in memory | 38 / 30 / 30 / 31 | 103 / 47 / 39 / 39 | 27 / 27 / 27 / 28 | 25 / 14 / 11 / 11 |
 
-- **Small files in memory** are the weak spot. Wave takes 17 to 27% longer than C. On 28 threads it once took 22 ms: 4 went into starting and stopping them, and most of the rest into helper threads that listed the folders while every core was busy already.
-- **From the disk** the first columns are no fair race: the helper threads read up to 64 files at once, however many threads search. With all threads Wave and C are level, and `rg` is ahead.
-- **One large file:** `rg` looks for a rare byte with vector code made by hand, and needs one thread.
+- **How `find` looks.** After four places that only begin alike it looks for the two rarest bytes of the text at their distance, 64 places at a time, in plain C that Clang makes vectors of. The first column of small files was 55 before, and that of the large file 93.
+- **Small files in memory.** `bgrep` is ahead up to 8 threads. It opens, reads and closes each file with one call each, and Wave needs more of them.
+- **From the disk** the first columns are no fair race: the helper threads read up to 64 files at once, however many threads search. With all threads Wave and C are level, and the two others are ahead.
+- **One large file:** `bgrep` reads parts of it on every thread. The Wave program reads it on one, and only searches on the others.
 
 ## Roadmap
 
