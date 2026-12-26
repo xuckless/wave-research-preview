@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -1542,6 +1543,14 @@ static void file_stop(wave_source *f) {
 }
 /// So much is copied AT_ONCE at most, since other tasks stand still meanwhile.
 enum { SHORT_COPY = 1 << 18 };
+/// Waits until what was opened with O_NONBLOCK has something to read or has ended, and lets it wait by itself from then on.
+/// For a pipe that takes a writer, as `open` would. But macOS loses the end of a pipe whose writer writes and goes while
+/// `open` still waits for one, and then `read` never returns.
+static void file_until_ready(int fd) {
+  int flags = fcntl(fd, F_GETFL);
+  if (flags & O_NONBLOCK) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);
+}
 /// Reads until `out` has `most` bytes or the file ends. There, and when it fails, nothing stays open. After WOULD_WAIT the
 /// same call goes on where this one stopped.
 static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) {
@@ -1552,6 +1561,7 @@ static int file_more(wave_source *f, string *out, int64_t most, wave_pace pace) 
   int64_t about = regular ? own.st_size - f->taken + 1 : 0;
   // Zero is for what is no regular file as well, and that may wait although the system says nothing of it.
   if (pace == AT_ONCE && (about < 1 || WAVE_LEAST(about, most - out->len) > SHORT_COPY)) return WOULD_WAIT;
+  if (!regular && f->more && pace == MAY_WAIT) file_until_ready(f->fd);
   while (f->more && out->len < most) {
     int64_t room = out->cap ? out->cap - 1 - out->len : 0;
     if (!room) {
@@ -1595,8 +1605,8 @@ static int file_at(int at, const uint8_t *name, int flags, wave_pace pace) {
 static int file_open(str path, wave_source *out, wave_pace pace) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
-  // Neither a pipe without a writer nor a device is waited for AT_ONCE.
-  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_CLOEXEC | (pace == AT_ONCE ? O_NONBLOCK : 0), pace), code = fd < 0 ? errno : 0;
+  // A pipe without a writer is waited for in `file_more`.
+  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace), code = fd < 0 ? errno : 0;
   string_drop(&name);
   return file_begin(fd, code, out, pace);
 }

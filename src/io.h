@@ -12,7 +12,6 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 
@@ -146,11 +145,9 @@ static step wave_on_helper(task *t, wave_call *c, wave_wait_kind kind, void (*ru
 // ---- files
 
 typedef struct { wave_call call; str path, more; wave_source file, *from; string text; int64_t size; wave_names names; int code; wave_pace pace; } wave_file_call;
-/// What was opened at once goes on from there. A pipe is waited for until it has a writer, as `open` does by itself.
+/// What was opened at once goes on from there.
 static bool wave_file_is_open(wave_file_call *f) {
   if (!f->file.more) return false;
-  fcntl(f->file.fd, F_SETFL, O_RDONLY);
-  while (poll(&(struct pollfd){f->file.fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);
   f->code = file_more(&f->file, &f->file.next, FIRST_BYTES, MAY_WAIT);
   if (f->code) string_drop(&f->file.next);
   return true;
