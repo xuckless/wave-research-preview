@@ -14,7 +14,8 @@ from pathlib import Path
 
 WAVE = Path(__file__).resolve().parent.parent / "target/debug/wave"
 JOBS = int(os.environ.get("JOBS", 3))
-HEAD = """import term
+HEAD = """import signal
+import term
 import vec
 type no = enum { bad }
 type kept = struct { f: fnptr(i64) needs {} }
@@ -23,6 +24,14 @@ fn calm(x: i64) needs {} { _ = x + 1 }
 fn loud(x: i64) needs { io.term } { if x > 0 { term.print("x") } }
 fn eats(x: i64) needs { alloc } { _ = [x] }
 fn odd(x: i64) fails no needs {} { if x > 5 { fail bad } }
+fn slow(x: i64) needs { suspend } {
+    let s = signal.new()
+    if x < 0 { await wait(s) }
+}
+fn slow_loud(x: i64) needs { suspend, io.term } {
+    loud(x)
+    await slow(x)
+}
 fn run(g: fn(i64) needs {}) needs {} { g(1) }
 fn far(g: fnptr(i64) needs {}) needs {} { g(1) }
 fn open(g: fn(i64)) fails g needs { g } { try g(1) }
@@ -35,14 +44,15 @@ fn made_by[t](f: fn() -> t) -> t needs { f } { f() }
 fn same[t](x: move t) -> t needs {} { x }
 fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(xs[i]) } else { none } }
 """
-GIVEN = "n: i64, xs: slice[i64], q: fn(i64) needs {}, m: mut fn(i64) needs {}, l: fn(i64) needs { io.term }, o: fn(i64) fails no needs {}"
+GIVEN = "n: i64, xs: slice[i64], q: fn(i64) needs {}, m: mut fn(i64) needs {}, l: fn(i64) needs { io.term }, o: fn(i64) fails no needs {}, w: fn(i64) needs { suspend }"
 
 # The harmless ones: those that hold nothing, and with them those that do.
-FREE = ["quiet", "calm", "same(quiet)", "made_by(fn() { calm })"]
+FREE = ["quiet", "calm", "same(quiet)", "same(same(calm))", "made_by(fn() { calm })"]
 ANY = [*FREE, "q", "fn(x: i64) { quiet(x + n) }"]
-MORE = ["loud", "eats", "odd", "made_by(fn() { loud })", "same(loud)", "same(odd)"]
-MORE_OR_LENT = [*MORE, "l", "o", "fn(x: i64) { loud(x) }", "fn(x: i64) { l(x) }", "fn(x: i64) { try odd(x) }"]
+MORE = ["loud", "eats", "odd", "slow", "made_by(fn() { loud })", "same(loud)", "same(same(loud))", "same(odd)", "same(same(odd))", "same(slow)"]
+MORE_OR_LENT = [*MORE, "l", "o", "w", "fn(x: i64) { loud(x) }", "fn(x: i64) { l(x) }", "fn(x: i64) { try odd(x) }"]
 HOLDS = ["q", "fn(x: i64) { q(x) }", "fn(x: i64) { quiet(x + len(xs)) }"]
+WAITS_AND_MORE = ["slow_loud", "same(slow_loud)", "same(same(slow_loud))", "same(loud)", "l", "odd", "o"]
 CHANGES = ["m", "fn[mut c](x: i64) { c += x }"]
 # Where a type is asked for, so a closure may come first.
 TYPED, NOT_TYPED = ANY, ANY[:-1]
@@ -53,6 +63,10 @@ ROWS = [
     (NOT_TYPED, MORE_OR_LENT, " needs {} {\nlet g = @\nwide(g)\n}"),
     (NOT_TYPED, MORE_OR_LENT, " needs {} { run(fn(z: i64) {\nlet g = @\ng(z)\n}) }"),
     (TYPED, MORE_OR_LENT, " needs {} { run(@) }"),
+    # What the type of the parameter leaves open, the choice itself has to say.
+    (NOT_TYPED, MORE_OR_LENT, " needs {} { open(@) }"),
+    (NOT_TYPED, MORE_OR_LENT, " needs {} { wide(@) }"),
+    (["quiet", "calm", "q"], WAITS_AND_MORE, " needs { suspend, alloc } {\nlet g: fn(i64) needs { suspend, alloc } = @\nawait box g(n)\n}"),
     (TYPED, MORE_OR_LENT, " needs {} {\nlet g: fn(i64) needs {} = @\ng(n)\n}"),
     (FREE, MORE, " -> fnptr(i64) needs {} needs {} { @ }"),
     (FREE, MORE, " needs {} {\nlet k = kept(f: @)\nlet f = k.f\nf(n)\n}"),
