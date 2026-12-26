@@ -1288,7 +1288,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `whole`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `set`, `bitset`, `sorted_map` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `set`, `bitset`, `sorted_map`, `checksums` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1823,7 +1823,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `bytes`, `bits`, `whole`, `set`, `bitset` and `sorted_map` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `bytes`, `bits`, `whole`, `set`, `bitset`, `sorted_map` and `checksums` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1859,6 +1859,7 @@ pub fn main() needs { alloc, io.term } {
 | `set` | Things of any type that has `hash` and `eq`, each once, in the order in which they came: `new`, `from_vec`, `add` and `remove`, which say whether they changed it, `contains`, `is_within`, `each`, `len` | That of a `map` |
 | `bitset` | Whole numbers from 0 on, one bit for each up to the largest: `new`, `below`, `add`, `remove`, `contains`, `next`, `add_all`, `keep_common`, `remove_all`, `is_within`, `each`, in order, and `len`, which counts. Two that hold the same are equal | One number: the same for every size. The others go through 64 numbers in a step |
 | `sorted_map` | A map that keeps its keys in order: `new`, `insert`, `entry`, `lookup`, `contains`, `remove`, `len`; `first`, `last`, `after`, `before`, `at_or_after`, `at_or_before`, which lend an item with its `key` and `value`; `each`, `each_from`, `each_between`. The order is that of the type, or another by `ordered.down` | A search grows with the logarithm of the length. To put one in or take one out moves up to 256 items, and now and then the list of all runs of so many |
+| `checksums` | Of a `slice[u8]`: `crc_32` and `adler_32`, which zip, gzip, png and zlib ask for, each also `_on` what came before; `sha_256`, or `begin_sha_256`, `add` and `digest` for what comes in pieces. No key goes into any of them, so none proves who sent something | Grows with the length, about as fast as the same in C. The instructions that chips have for it are not used yet |
 
 **What comes next.** This is what the standard library of Go has for work in memory, against what is here. It stands in the order of building, and what is first is used by what follows.
 
@@ -1872,6 +1873,7 @@ pub fn main() needs { alloc, io.term } {
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }` | `cut` at a separator, trimming what is named, the last place of something, comparing without case |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }` | Other bases and types of numbers, a chosen number of digits, quoting |
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |
+| `hash/crc32`, `hash/adler32`, `crypto/sha256` | `checksums` | `hmac`, and the instructions of the chip |
 | `container/ring` | `deque`: what comes out in front goes in behind | |
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
