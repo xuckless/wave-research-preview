@@ -2094,6 +2094,13 @@ fn brotli_reads_and_writes_what_its_tool_does() {
     assert!(ok, "{text}");
 }
 
+/// The C of TLS is taken as it is, compiled and linked, and starts.
+#[test]
+fn tls_is_built_and_starts() {
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/packages/tls")));
+    assert!(ok, "{text}");
+}
+
 /// What `binary`, `lines`, `paths`, `url` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {

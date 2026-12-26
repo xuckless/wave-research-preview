@@ -1,23 +1,25 @@
-# AWS-LC as a package: what was found before building it
+# TLS: why the package is made as it is
 
-Tried on 26 December 2026 with v5.19.0 (21 December 2026, commit 99ba0591) on a Mac with arm64. For Linux only the assembly was
-tried. Not decided yet: its TLS half, `libssl`, is C++, and `SPEC.md` leaves C++ for later.
+Settled on 26 December 2026 with AWS-LC v5.19.0 (21 December 2026) and s2n-tls v1.7.17. The TLS of AWS-LC itself, `libssl`, is C++, and
+`SPEC.md` leaves C++ for later. So s2n-tls, which is C, stands on the C half of AWS-LC.
 
-- **To compile it** takes no CMake, Go or Perl: 252 C files and 125 `.S` for `libcrypto`. `sources` takes `.S`, and no way to
-  choose is needed: the files in `generated-src` guard themselves by system and chip, and around each of the other 207 goes a file of
-  three lines (`#if`, `#include`, `#endif`) that `fetch.py` can write. `bignum_emontredc_8n.S` fails for macOS on x86-64 with the
-  Clang of Apple 21.0.0, and nobody knows yet why.
-- **Defines:** `BORINGSSL_IMPLEMENTATION`, `S2N_BN_HIDE_SYMBOLS`, `NDEBUG`, `DISABLE_CPU_JITTER_ENTROPY`, and
-  `BORINGSSL_NO_STATIC_INITIALIZER`, after which we call `CRYPTO_library_init`. `rand.c` has a function that wipes keys when the
-  program ends, which `wave build` refuses. A file that defines `destructor` away and includes `bcm.c` takes it out, and then nothing
-  wipes them unless we do.
-- **Size:** 957 files with 30.8 MB for macOS and Linux on both chips, both halves and all headers. The limits of a package are enough.
-- **Names:** `BORINGSSL_PREFIX` works without Go. Two headers of `#define`s, for 4,434 names, are made of what `nm` shows, anew for each
-  release. One program had this and OpenSSL 3.6.5 in it. About 20 C++ names stay without the prefix.
+- **One package for both.** s2n-tls is built with the headers of exactly the libcrypto that it is linked with, and what it switches on
+  depends on that version. So the two are tested, released and withdrawn as a pair.
+- **When a release of theirs comes in:** only when it mends something that we use, and not each of the fifteen a year, since every one
+  stays in the history for ever. The two came with 32.6 MB, about 5 MB packed.
+- **To compile it** takes no CMake, Go or Perl. `[c]` has no options for Clang, so a file in `made/` stands for each source: it sets what
+  the builds of the two would set, says for which processor the file is, and includes it. `packages/tls.py` writes these files, and leaves
+  out what no source includes. `bignum_emontredc_8n.S` for x86-64 is out, since only arm64 calls it and Clang on macOS does not take it.
+- **Nothing before `main`:** `BORINGSSL_NO_STATIC_INITIALIZER`, after which we call `CRYPTO_library_init`. `rand.c` has a function that
+  wipes keys when the program ends, which `wave build` refuses. It stays as a function that nobody calls.
+- **Randomness** comes from the system. `DISABLE_CPU_JITTER_ENTROPY` leaves out the source that is slow and measures the processor.
+- **Names:** `BORINGSSL_PREFIX` works without Go, so a program may have an OpenSSL as well. Two headers of `#define`s, for 4,075 names, are
+  made of what `nm` shows, anew for each release and each system: `packages/tls.py` says how. The names of s2n-tls begin with `s2n_`
+  and stay.
 - **`abandon`:** not by our allocator. The random state of each thread comes from the same `OPENSSL_malloc` as everything else and
   outlives the isolate. So the runtime keeps a list of the objects of C, each with the function that frees it, and calls those when the
   isolate ends. The package promises that no lock is held between two calls, and that each object may be freed then.
-- **Threads:** `threads = true` fits. `ssl.h` says that an `SSL_CTX` may be shared once nobody changes it, and that an `SSL` is for one
+- **Threads:** `threads = true` fits. s2n-tls lets connections share a config that nobody changes any more, and a connection is for one
   thread at a time. Errors are kept for each thread, so our C reads them in the same call.
 - **Trusted roots:** `SSL_CERT_FILE`, then the file of the system: `/etc/ssl/cert.pem` on macOS, and on Linux the places of the
   distributions. That file does not know what somebody added to the keychain of macOS.

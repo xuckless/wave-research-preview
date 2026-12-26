@@ -1,0 +1,5 @@
+/* Written by packages/tls.py. */
+#if defined(__aarch64__)
+#include "../with-aws-lc.h"
+#include "../aws-lc/third_party/s2n-bignum/s2n-bignum-to-be-imported/arm/aes/aes-xts-dec.S"
+#endif
