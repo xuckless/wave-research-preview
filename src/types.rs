@@ -1775,4 +1775,29 @@ mod tests {
         let bare: Vec<&str> = w.types.keys().map(String::as_str).chain(built_in).filter(|n| !LANGUAGE.contains(n) && w.module_of(n).is_none()).collect();
         assert!(bare.is_empty(), "in no module: {bare:?}");
     }
+
+    /// What the tables of SPEC.md name besides the library and the types of the language. `bare` is the end of some names.
+    const NO_NAMES: &[&str] = &["some", "none", "ok", "err", "main", "test", "_on", "bare"];
+
+    #[test]
+    fn the_library_has_what_the_spec_names() {
+        let words = |text: &str| -> Vec<String> { text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').map(str::to_string).collect() };
+        let has = |module: &str| -> Vec<String> { crate::explain::module(module).unwrap_or_default().lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(words).collect() };
+        let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SPEC.md")).unwrap();
+        let (mut rows, mut missing) = (0, vec![]);
+        for row in spec.split("\n| Module | ").skip(1).flat_map(|table| table.lines().skip(2).take_while(|l| l.starts_with('|'))) {
+            let quoted = |text: &str| -> Vec<String> { text.split('`').skip(1).step_by(2).map(str::to_string).collect() };
+            let modules = quoted(row.split('|').nth(1).unwrap());
+            let known: Vec<String> = modules.iter().map(String::as_str).chain(["core", "vec", "slice", "items"]).flat_map(has).collect();
+            // `name`, `name(…)` or `module.name`.
+            for name in quoted(row).iter().map(|q| q.split('(').next().unwrap()).map(|q| q.split_once('.').map_or(q, |(m, name)| if modules.iter().any(|own| own == m) { name } else { q })) {
+                let word = name.len() > 1 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                if word && !known.iter().any(|k| k == name) && !LANGUAGE.contains(&name) && !NO_NAMES.contains(&name) && !library_modules().any(|m| m == name) {
+                    missing.push(format!("{}: {name}", modules.join(", ")));
+                }
+            }
+            rows += 1;
+        }
+        assert!(rows > 30 && missing.is_empty(), "{rows} rows, not in the library: {missing:?}");
+    }
 }
