@@ -13,7 +13,7 @@ fn end(t: move tok) needs { io.term, alloc } {
 
 fn take(rx: channel.receiver[i64]) needs { suspend } { while is_some(await recv(rx)) { } }
 
-fn send(tx: channel.sender[i64]) fails channel.closed needs { suspend } { with slot = try await reserve(tx) { put(move slot, 1) } }
+fn give(tx: channel.sender[i64]) fails channel.closed needs { suspend } { with slot = try await reserve(tx) { put(move slot, 1) } }
 
 // The parent keeps a sender that nobody uses.
 fn sender_kept() needs { suspend, alloc } {
@@ -38,17 +38,17 @@ fn cycle() fails channel.closed needs { suspend, alloc } {
     try await nursery n {
         spawn(n, fn() {
             await take(more)
-            try await send(tx)
+            try await give(tx)
         })
         await take(rx)
-        try await send(other)
+        try await give(other)
     }
 }
 
 fn full() fails channel.closed needs { suspend, alloc } {
     let channel(tx, _rx) = channel.new[i64](1)
-    try await send(tx)
-    try await send(tx)
+    try await give(tx)
+    try await give(tx)
 }
 
 fn never_notified() needs { suspend, io.clock, alloc } {
@@ -113,7 +113,7 @@ fn main(args: vec[string]) needs { suspend, par, io, alloc } {
     }
     if how == "room" {
         let channel(tx, _rx) = channel.new[i64](len(args) - 2)
-        await send(tx) catch _ { }
+        await give(tx) catch _ { }
     }
     if how == "time" { await clock.sleep(sec(len(args) * 9000000000)) }
     if how == "many" {

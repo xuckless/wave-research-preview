@@ -199,6 +199,8 @@ const ROWS: &[Row] = &[
     ("channel", "reserve", Any, "$wait{wave_reserve(t, &$w, *$0, $at)} if (!t->gone) { \
         if ($w.state == REFUSED) $r.failed = true; else $each{|(wave_slot){(*$0)->to}} }"),
     ("channel", "put", Any, "wave_slot $t = $0; wave_put(&$t, $p1);"),
+    ("channel", "send", Any, "$wait{wave_reserve(t, &$w, *$0, $at)} if (!t->gone && $w.state == HAPPENED) wave_put((wave_slot[1]){{(*$0)->to}}, $p1); \
+        else { $drop($p1); $r.failed = !t->gone; }"),
     ("channel", "offer", Any, "wave_offer(*$0, $p1)"),
     ("channel", "recv", Any, "$wait{wave_recv(t, &$w, *$0, &$r.as.v1._0, $at)} if (!t->gone) $mark($w.state == HAPPENED);"),
     ("channel", "drain", Any, "$wait{wave_drain(t, &$w, $0, $at)} \

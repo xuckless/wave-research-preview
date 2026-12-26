@@ -660,7 +660,7 @@ fn hits(paths: slice[string], word: str, out: channel.sender[string])
     await par for path in paths {
         let text = try await load(path)
         if contains(text, word) {
-            with slot = try await reserve(out) { put(move slot, copy path) }
+            try await send(out, copy path)
         }
     }
 }
@@ -709,7 +709,8 @@ Only these can change through a read reference.
 - `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender. Receivers and signals cannot be copied.
 - `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`. `recv` only reads the receiver, so several tasks may take from one channel, and each item goes to one of them.
 - A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
-- `with slot = try await reserve(tx) { put(move slot, move j) }` sends. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `channel.closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
+- `try await send(tx, move j)` waits for room and puts the item there. When no receiver is left it fails with `channel.closed`, and the item is dropped, as it is when the task is cancelled before there is room. So `send` takes nothing linear.
+- `with slot = try await reserve(tx) { put(move slot, move j) }` does the same in two steps, for what is linear or is only made once there is room. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `channel.closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
 - Inside a `lock` block, `await`, `yield` and any call that needs `lock` are errors. So is a call to a function value or interface method whose effects are not spelled out, because it might do either. `with mut a, mut b = lock(m1, m2) { }` takes several in one global order, and traps if two are the same mutex. Mutexes therefore cannot deadlock.
 
 ### Atomics
@@ -1639,7 +1640,7 @@ const usage: str = r##"usage: raw FILE
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
-| `channel` | `new`, `offer`, `reserve`, `put`, `recv`, `drain` |
+| `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |

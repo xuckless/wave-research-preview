@@ -1,0 +1,4 @@
+// E0203 what must be used up would be lost when nobody receives, so it goes through `reserve`
+import channel
+import net
+fn hand_on(tx: channel.sender[net.conn], c: move net.conn) fails channel.closed needs { suspend } { try await send(tx, move c) }
