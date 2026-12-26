@@ -1,0 +1,14 @@
+gives: true
+fails: true
+traps: true
+gives: true
+fails: true
+traps: true
+said once: 1
+true
+ten naps
+err(too_late)
+timed_out
+timed_out
+soon: true
+true true 100

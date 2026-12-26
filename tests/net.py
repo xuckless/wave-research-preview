@@ -158,9 +158,9 @@ PEERS = [
 # How often a server is stopped and goes on, as by Ctrl-Z and `fg`, while its peers are there.
 PAUSES = {"is_stopped": 40}
 
-# Programs that need no peer, and whether only the compiled one can run, because it calls C. What they print stands in
+# Programs that need no peer, and whether only the compiled one can run, because it calls C or works on two threads. What they print stands in
 # tests/net.
-ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False}
+ALONE = {"ways": False, "waits": True, "parts": True, "pipe": False, "halves": False, "limits": False, "children": False, "quiet": False, "crowd": False, "ready": False, "away": True}
 # What must not stay open, besides the first three files: sockets, pipes to children, and files.
 LEFT = ("IPv4", "IPv6", "PIPE", "FIFO", "REG")
 # Whoever starts such a program may leave a file open and have a PATH that means any folder.
@@ -172,7 +172,9 @@ IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
 # The most seconds of the processor that it may need. Its children say nothing for two seconds each, and whoever asks
 # again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do. Where a
 # program is not built here, this is all that can be seen. `LOOKS` sees more.
-MOST_WORK = {"quiet": 1.5}
+MOST_WORK = {"quiet": 1.5, "away": 20}
+# These trap in isolates, and say in the last line how often. Each trap is told once.
+TRAPS = {"away"}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
 # Programs of tests/tasks that have the network of a test.
@@ -244,9 +246,14 @@ class Server:
         out = subprocess.run(["lsof", "-a", "-p", str(self.p.pid), "-d", "0-9999", "-Fft"], capture_output=True, text=True).stdout
         return re.findall(r"^f(\d+)\nt(\w+)", out, re.M)
 
-    def end(self):
+    def end(self, traps=False):
         self.p.stdin.close()
         why = self.why()
+        if traps:
+            self.errors.seek(0)
+            *told, count = self.errors.read().decode(errors="replace").splitlines() or [""]
+            assert self.p.returncode == 0 and count == f"{len(told)} traps" and all(": trap: " in t for t in told), f"{len(told)} lines, then {count!r}: {why}"
+            return
         assert self.p.returncode == 0 and why == "code 0, ", why
 
     def stop(self):
@@ -328,7 +335,7 @@ def alone(command, name):
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert not left, f"{left} are open in the end"
         assert said == wanted, "\n" + "\n".join(f"  {a!r}, not {b!r}" for a, b in zip([*said, None], [*wanted, None]) if a != b)
-        server.end()
+        server.end(name in TRAPS)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         work = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
         assert work < MOST_WORK.get(name, PATIENCE), f"it needs {work:.1f} seconds of the processor"
@@ -418,7 +425,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready", "away")
 
 
 def program(name):
@@ -469,8 +476,14 @@ MISTAKES = [
     ("who never waits keeps everybody waiting", "  if (++x->turns < TURNS) return DONE;", "  if (++x->turns) return DONE;", "address,undefined", ["ready"]),
     ("timers wait for sockets", "patience = due <= now ? 0 :", "patience = 1 ? -1 :", "address,undefined", ["is_silent"]),
     ("a socket in flight is no reason to wait", "if (!x->timers.len && !x->io.out) wave_deadlock(x);", "if (!x->timers.len) wave_deadlock(x);", "address,undefined", ["ways"]),
-    ("whether a call has begun is read without the lock", "static bool wave_call_end(wave_call *c) {\n  pthread_mutex_lock(&wave_helpers.lock);\n  bool begun = c->begun;", "static bool wave_call_end(wave_call *c) {\n  bool begun = c->begun;\n  pthread_mutex_lock(&wave_helpers.lock);", "thread", ["random"]),
+    ("whether a call has begun is read without the lock", "static bool wave_call_end(wave_call *c) {\n  pthread_mutex_lock(&wave_helpers_lock);\n  bool begun = c->begun;", "static bool wave_call_end(wave_call *c) {\n  bool begun = c->begun;\n  pthread_mutex_lock(&wave_helpers_lock);", "thread", ["random"]),
     ("helper threads count memory without care", "static _Atomic int64_t wave_live;", "static int64_t wave_live;", "thread", ["waits"]),
+    ("work keeps the thread of its task", "  atomic_store(&wave_mine_watched->off, until);\n", "", "address,undefined", ["away"]),
+    ("a first try is heard", "wave_tries_first = true;", "", "address,undefined", ["away"]),
+    ("work goes on that nobody waits for", "  if (runs) atomic_store(&a->there->off, wave_moment());\n", "", "address,undefined", ["away"]),
+    ("whoever is called off takes the next with it", "  w->there = NULL;\n  atomic_store_explicit(&wave_mine_watched->off, INT64_MAX, memory_order_relaxed);\n", "  w->there = NULL;\n", "address,undefined", ["away"]),
+    ("work waits for a place for ever", "  wave_timer_set(t->x, &w->call.w.timer, PLACE, wave_later(t->x, within));\n", "", "address,undefined", ["away"]),
+    ("the wait for a place outlives the work", "  if (w->call.w.timer.place) wave_timer_unset(t->x, &w->call.w.timer);\n", "", "address,undefined", ["away"]),
     ("in memory: more fits than there is room for", "int64_t fits = n->left.len < ROOM - to->len ? n->left.len : ROOM - to->len;", "int64_t fits = n->left.len;", "address,undefined", ["loopback in memory"]),
     ("in memory: what goes round the end of the room is lost", "  memcpy(to->unread, n->left.data + first, (size_t)(count - first));\n", "", "address,undefined", ["loopback in memory"]),
     ("in memory: a write that is cut up starts again", "to->len += count, n->left.data += count, n->left.len -= count;", "to->len += count, n->left.len -= count;", "address,undefined", ["loopback in memory"]),

@@ -155,7 +155,7 @@ MISTAKES = [
     ("a child waits for one that is not there", "if (seen == mine) sched_yield();", "if (seen) sched_yield();", SLOW, "kit forked"),
     ("a fork does not wait for the slabs", "if (pthread_atfork(wave_slabs_hold, wave_slabs_let_go, wave_slabs_let_go))", "if (false)", "static", "kit forked"),
     ("a fork does not wait for the hands", "if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget))", "if (false)", "static", "busy forked"),
-    ("a child counts on helpers that it does not have", "  wave_helpers.waiting = wave_helpers.threads = wave_helpers.idle = 0;\n", "", "static", "busy helpers_of_child"),
+    ("a child counts on helpers that it does not have", "  pool->waiting = pool->threads = pool->idle = 0;\n", "", "static", "busy helpers_of_child"),
     ("a child counts on hands that it does not have", "wave_hands.newest = NULL, wave_hands.started = 0;", "wave_hands.newest = NULL;", "static", "busy hands_of_child"),
     ("a lock is taken twice where a child began again", "if (wave_fork_begins(&wave_slabs_fork)) ", "", SLOW, "kit forked"),
     ("only the calls are counted, and not the stack", " || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))", ")", "static", "kit trap_deep_small"),

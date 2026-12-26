@@ -52,7 +52,7 @@ struct wave_isolate {
   uint32_t why;              // it ended, as the variant of `isolate.ended`
   jmp_buf back;
 };
-enum { TOO_MUCH = 1, TOO_LATE };
+enum { TOO_MUCH = 1, TOO_LATE, NO_PLACE };
 /// The innermost one whose memory is there. While its result is copied, nobody works in it any more.
 static WAVE_OWN wave_isolate *wave_opened;
 

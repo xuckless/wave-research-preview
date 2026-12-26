@@ -4,9 +4,6 @@
 // hands. Each hand takes the next items from one counter, so runs of neighbours begin in order. Nobody leaves the loop
 // before every hand has let go of it. Helpers never end, so the free blocks that each keeps (alloc.h) go with the program.
 // experiments/par/ has what other ways to share out the items cost.
-#ifdef __linux__
-#include <sys/syscall.h>
-#endif
 #include <time.h>
 
 /// A hand takes twice as many items at once while they take less than SHORT nanoseconds, and half as many after LONG. With
@@ -104,22 +101,6 @@ WAVE_CODE(WAVE_BEGINS) static void *wave_hand(void *unused) {
   }
 }
 
-/// The cores that this program may use.
-static long wave_cores(void) {
-#ifdef WAVE_CORES
-  return WAVE_CORES;
-#else
-#ifdef __linux__
-  // `taskset` or a container may leave it fewer than there are. The wrapper in glibc wants _GNU_SOURCE around everything.
-  unsigned long mine[128];
-  long bytes = syscall(SYS_sched_getaffinity, 0, sizeof mine, mine), cores = 0;
-  for (long i = 0; i < bytes / (long)sizeof *mine; i++) cores += __builtin_popcountl(mine[i]);
-  if (cores > 0) return cores;
-#endif
-  return sysconf(_SC_NPROCESSORS_ONLN);
-#endif
-}
-
 #ifdef WAVE_LIBRARY
 static void wave_hands_hold(void);
 static void wave_hands_let_go(void);
@@ -140,21 +121,9 @@ static void wave_hire(int64_t count) {
     wave_hands.most = cores < 1 ? 1 : cores > MOST_HELPERS ? MOST_HELPERS + 1 : (int)cores;
   }
   while (wave_hands.started < wave_hands.most - 1 && wave_hands.started < count - 1) {
-    uint8_t *stack = wave_stack_new();
+    if (wave_thread_with_stack(FOR_HANDS + wave_hands.started, wave_hand, 0)) wave_hands.started++;
     // The system is not asked again when it has no more.
-    if (!stack) {
-      wave_hands.most = wave_hands.started + 1;
-      return;
-    }
-    pthread_t thread;
-    pthread_attr_t how;
-    pthread_attr_init(&how);
-    pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
-    pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
-    wave_helper_ends[wave_hands.started] = stack + GUARD;
-    if (!wave_thread_start(&thread, &how, wave_hand, 0)) wave_hands.started++;
     else wave_hands.most = wave_hands.started + 1;
-    pthread_attr_destroy(&how);
   }
 }
 

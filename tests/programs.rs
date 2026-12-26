@@ -966,6 +966,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par_await", &[], "8064\n", 0),
     ("tests/tasks/par_inner", &[], "120\n", 0),
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),
+    ("tests/tasks/par_away", &[], "60 of 60\n", 0),
     ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", 0),
     ("tests/tasks/sorted", &[], "5 true\n399 true\n400 true\n3001 true\n", 0),
     ("examples/ledger/ledger", &[JOURNAL], "work      2100.00\nfood       -19.55\nbooks      -30.10\n          2050.35\n", 0),
@@ -1114,7 +1115,7 @@ const EACH_ITS_OWN: &[&str] = &["most", "piece", "room", "here", "there"];
 fn pieces_share_what_can_change() {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shared-{}", std::process::id()));
     std::fs::create_dir_all(&cache).unwrap();
-    for program in ["tests/tasks/par_across", "tests/tasks/deadlocks", "tests/run/memory", "tests/run/isolates", "examples/http", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
+    for program in ["tests/tasks/par_across", "tests/tasks/par_away", "tests/tasks/deadlocks", "tests/run/memory", "tests/run/isolates", "examples/http", "tests/net/children", "tests/c/hook/hook", "tests/c/hook/wrong"] {
         let out = cache.join("out");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave(program)).arg("--pieces").arg("-o").arg(out));
         assert!(ok, "{program}: {text}");
@@ -1951,7 +1952,7 @@ fn what_stops_a_program_with_tasks_is_told() {
 }
 
 /// Programs with tasks that say all they do, and how many orders are tried. Compiled, they count what is never freed.
-const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
+const PLAYED: &[(&str, u32)] = &[("cut_off", 6), ("given", 6), ("halves", 6), ("heap_frames", 10), ("limits", 20), ("loopback", 20), ("no_heap", 10), ("nurseries", 20), ("par", 6), ("par_away", 3), ("par_between", 10), ("par_net", 6), ("relay", 100), ("text_in_place", 10), ("typical", 20), ("ways", 10)];
 
 #[test]
 fn compiled_tasks_take_the_same_turns() {

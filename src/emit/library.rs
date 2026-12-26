@@ -27,6 +27,8 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
     match (module, name) {
         ("fs", "open" | "open_under" | "read" | "read_all" | "size" | "list") if io => Turns::Pauses,
         ("fs", "persist") if io => Turns::Shielded,
+        ("isolate", "run") if io => Turns::Pauses,
+        ("isolate", _) => Turns::AtOnce,
         ("net", "close") => Turns::Finishes,
         ("fs", "close" | "discard" | "persist") => Turns::Finishes,
         ("fs", "name_bytes") => Turns::None,
@@ -41,7 +43,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// is an expression. In a row:
 /// `$wait{…}` runs an operation that may pause, `$w` is what it waits with, and `t->gone` says whether it was cut off
 /// `$each{…|…}` gives an element to the function or block `$1`, in the loop that is in front
-/// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`
+/// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`, `$calls` how many are around it
 /// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$O` with a failure, `$E` the failure
 /// `$N` the name of a number type, `$n` an array's length
 /// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
@@ -50,7 +52,7 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// `$tag0` the variant that the first argument is, `$mark(…)` says whether the `option` in the result is `some`
 /// `$key` a pointer to a map's key, `$own` a copy of the key to keep
 /// `$sort` a function that sorts, by order or by the function given
-/// `$isolated` a function that runs the one given in an isolate
+/// `$isolated` a function that runs the one given in an isolate, `$away` one that gives what `$w` needs to that
 type Row = (&'static str, &'static str, On, &'static str);
 
 const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
@@ -273,11 +275,14 @@ const ROWS: &[Row] = &[
 ];
 
 /// The steps of a row that wait: how one begins, the C type that `$w` has in it, and which room for callees it takes in a
-/// frame. A `wave_wait` comes first in each, and whoever ends the wait finds it by a pointer.
-const WAITS: &[(&str, &str, &str)] = &[("$wait{", "wave_wait", "wait"), ("$net{", "wave_net", "net"), ("$file{", "wave_file_call", "file")];
+/// frame. A `wave_wait` comes first in each, and whoever ends the wait finds it by a pointer. Work of an isolate has a type
+/// of its own each time, see `away`.
+const WAITS: &[(&str, &str, &str)] = &[("$wait{", "wave_wait", "wait"), ("$net{", "wave_net", "net"), ("$file{", "wave_file_call", "file"), ("$work{", "", "work")];
 
 /// These go before the others where tasks wait for what is outside of the program.
 const IO_ROWS: &[Row] = &[
+    ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); \
+        $work{($w.work = $2, wave_go_away(t, &$w.away, $away, $0, $1, $calls, $at))} if (!t->gone) $r = $w.out;"),
     ("fs", "open", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_open, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.file; }"),
     ("fs", "open_under", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_file_now(t, &$w, wave_file_open_under, $at))} if (!t->gone) { \
@@ -319,6 +324,8 @@ struct Filling<'f> {
     to: &'f Given,
     fresh: &'f str,
     result: &'f str,
+    /// The C type of `$w`.
+    waits: &'f str,
     wait: &'f str,
     span: Span,
 }
@@ -372,8 +379,13 @@ impl Emit<'_> {
         };
         let unit = kind.is("unit");
         let (fresh, result) = (self.name("t"), if row.contains("$r") && !unit { self.name("r") } else { "0".into() });
-        let wait = WAITS.iter().find(|w| row.contains(w.0)).map_or(String::new(), |(_, c, name)| self.waiter(c, name, &[]));
-        let text = self.expanded(&row.replace("$find", FIND), &Filling { types, sig, args, to, fresh: &fresh, result: &result, wait: &wait, span });
+        let (mut waits, mut wait) = (String::new(), String::new());
+        if let Some((word, c, name)) = WAITS.iter().find(|w| row.contains(w.0)) {
+            let own = (*word == "$work{").then(|| self.away(sig));
+            waits = own.clone().unwrap_or((*c).into());
+            wait = self.waiter(&waits, own.as_deref().unwrap_or(name), &own.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        let text = self.expanded(&row.replace("$find", FIND), &Filling { types, sig, args, to, fresh: &fresh, result: &result, waits: &waits, wait: &wait, span });
         let behind = if LONG.iter().any(|w| row.contains(w)) { self.look("WAVE_LOOK_BEHIND", span) } else { String::new() };
         if unit {
             self.line(format!("{text}{}{behind}", if text.ends_with([';', '}']) { "" } else { ";" }));
@@ -393,8 +405,8 @@ impl Emit<'_> {
 
     /// Fills in a row together with the steps in it that are written differently for each way to pause.
     fn expanded(&mut self, row: &str, with: &Filling) -> String {
-        let words = WAITS.iter().map(|w| (w.0, w.1)).chain([("$each{", "")]);
-        let Some((at, word, c)) = words.filter_map(|(word, c)| Some((row.find(word)?, word, c))).min() else { return self.filled(row, with) };
+        let words = WAITS.iter().map(|w| w.0).chain(["$each{"]);
+        let Some((at, word)) = words.filter_map(|word| Some((row.find(word)?, word))).min() else { return self.filled(row, with) };
         let inside = &row[at + word.len()..];
         let mut deep = 1;
         let close = inside.find(|c| {
@@ -409,7 +421,7 @@ impl Emit<'_> {
             }
             None => {
                 let operation = self.filled(&inside[..close], with);
-                self.pause(c, with.wait, &operation)
+                self.pause(with.waits, with.wait, &operation)
             }
         };
         before + &step + &self.expanded(&inside[close + 1..], with)
@@ -443,6 +455,7 @@ impl Emit<'_> {
                 "w" => wait.into(),
                 "at" => self.at(span),
                 "depth" => self.deeper(),
+                "calls" => self.bodies.last().unwrap().depth.into(),
                 "T" => self.c(&types[0]),
                 "U" => self.c(&types[1]),
                 "V" => self.c(&sig.params[0].1),
@@ -485,6 +498,10 @@ impl Emit<'_> {
                 "isolated" => {
                     self.works.push(args[2].clone());
                     self.isolated(sig)
+                }
+                "away" => {
+                    self.works.push(args[2].clone());
+                    format!("run_{}", self.away(sig))
                 }
                 _ => unreachable!("`${word}` means nothing in a row"),
             };
@@ -534,6 +551,32 @@ impl Emit<'_> {
         });
         let text = format!("__attribute__((noinline)) static {wanted} {name}({takes} work, int64_t most, int64_t within, {}) {{\n{wanted} out = {{0}};\nwave_work own;\nwave_isolate_in(&own, most, within);\nif (!_setjmp(own.own.back)) {{\n{code}}}\nwave_isolate_over(&own);\nreturn out;\n}}\n", self.context());
         self.item(Part::Methods, &name, text);
+        name
+    }
+
+    /// The C type of an `await` of an isolate, with what the work is and what it gives. `run_` in front names the function
+    /// that does the work, on whichever thread.
+    fn away(&mut self, sig: &Signature) -> String {
+        let work = &sig.params[2].1;
+        let key = format!("away {work:?}");
+        if let Some(name) = self.instances.get(&key) {
+            return name.clone();
+        }
+        let name = known("away", &key);
+        self.instances.insert(key, name.clone());
+        let (out, work, runs) = (self.out_type(sig), self.c(work), self.isolated(sig));
+        let (out, ended) = (self.c(&out), Ty::named("isolate.ended"));
+        let c = self.c(&ended);
+        let (_, no_place) = self.nested(|cx| {
+            let before = std::mem::take(&mut cx.state);
+            let error = cx.widened("e", &ended, &sig.err);
+            cx.line(format!("w->out = ({out}){{.err = {error}, .failed = true}};"));
+            cx.state = before;
+        });
+        self.items.push(Item { part: Part::Frames, name: name.clone(), text: format!("typedef struct {{ wave_away away; {work} work; {out} out; }} {name};\n"), after: Some(vec![]) });
+        let call = format!("{runs}(w->work, w->away.most, w->away.within, {})", self.passed("WAVE_ON_THIS(w->away.depth)"));
+        let body = format!("{name} *w = (void *)away;\ntask *t = away->call.w.who;\nif (away->no_place) {{\n{c} e = {{.tag = NO_PLACE}};\n{no_place}}} else w->out = {call};\n");
+        self.function(&format!("run_{name}"), &format!("static void run_{name}(wave_away *away)"), &body);
         name
     }
 

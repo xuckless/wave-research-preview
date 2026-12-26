@@ -462,7 +462,7 @@ static void wave_child_begin(wave_net *n, wave_child *c) {
   // What this program said before comes first where both write to one place.
   wave_flush();
   c->of = n, c->starts = true;
-  wave_call_begin(n->w.who->x, &c->call, wave_child_spawn, c, wave_child_started, n->w.at);
+  wave_call_begin(n->w.who->x, &wave_helpers, &c->call, wave_child_spawn, c, wave_child_started, n->w.at);
 }
 /// The task was cancelled. What would lose the child ends it first.
 static void wave_child_leave(wave_net *n, wave_child *c) {

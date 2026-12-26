@@ -1,0 +1,4 @@
+// E0502 work that is awaited may go on on another thread
+import isolate
+fn one() -> i64 needs {} { 1 }
+fn f() -> i64 needs { suspend, io.clock, alloc } { await isolate.run(mb(1), ms(100), one) catch _ { 0 } }

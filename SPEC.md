@@ -63,7 +63,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | One C file per definition is too slow | Measured | 2,000 functions: 7.36 s one per file, 0.10 s at 250 per file (`-O0`, 8 parallel jobs) |
 | A `hook` is safe whatever C does with its number: the state is never used after it is freed, never shared while it changes, and freed once | Proved for the protocol, for any number of threads and hooks; tested | `proofs/Hook.lean`, theorems `safe` and `safe_all`. `src/hook.h` says which line is which step. `tests/c/hooks.py` closes 120,000 hooks while six threads call them, also with old numbers, and runs clean under the address and thread sanitizers. Each of 33 planted mistakes is noticed. Not proved: the list of free slots and the memory order |
 | Contracts with examples find as many bugs as Frama-C's prover does | Measured on 16 small functions, with the contracts translated to C by hand | 175 planted bugs: 170 found here; 156 by Frama-C's prover, and 171 when it is given the same examples (`experiments/framac`) |
-| What runs in an isolate may trap at any moment, with tasks inside and around it, lose all that it made, and leave no dead reference behind | Proved for the joined core | `proofs/Joined.lean`, theorem `program_safe`, with `iso`. `writer_rejected` refuses one that changes what it was lent. Not modelled: the copy of the result, moved values, and the runtime that gives the memory back |
+| What runs in an isolate may trap at any moment, with tasks inside and around it, lose all that it made, begin again on another thread, and leave no dead reference behind | Proved for the joined core | `proofs/Joined.lean`, theorem `program_safe`, with `iso`. `writer_rejected` refuses one that changes what it was lent. `twice_accepted` is an `await isolate.run` that begins twice, and `meddler_rejected` a task that changes what is lent to it meanwhile. `proofs/Cancel.lean`, `away_ok`, does the same with cancels. Not modelled: the copy of the result, moved values, and the runtime that gives the memory back |
 | `lock` guards are sound | Argued | No model yet |
 | `needs` on private functions shows effects that public clauses miss | Measured on Go code | 19% to 69% of planted effects, across ten programs, depending on how dynamic calls are resolved (`experiments/effhide`) |
 | A solver discharges most index, range and call obligations | Measured on Dafny | 654 programs with their hints removed: 92.5% of index checks, 97.6% of preconditions, 78.5% of postconditions (`experiments/dafny_rates.py`) |
@@ -513,7 +513,7 @@ There are three ways out of a function besides returning. A failure is expected 
 - Every `await` may end the task. That is part of the meaning of `suspend`, so the signature already says it.
 - It is not a failure and cannot be caught. `defer` and `errdefer` run, and the task ends.
 - It is noticed when an operation of the runtime starts or waits. One operation either happens or is cancelled, never both. If it happened, its result is delivered, and the task ends at its next one. A cancelled read returns only when the kernel has released the buffer.
-- What a helper thread does for a file cannot be cut short once it has begun, as a call of C that waits cannot. The task goes on when it returns, and only then does its cleanup run. A pipe or a terminal to which nobody writes may keep an `open` or a `read` for ever, and no `within` ends that.
+- What a helper thread does for a file cannot be cut short once it has begun, as a call of C that waits cannot. The work of an isolate can. The task goes on when it returns, and only then does its cleanup run. A pipe or a terminal to which nobody writes may keep an `open` or a `read` for ever, and no `within` ends that.
 - `read_all` and `write` are several operations, so a cancelled one may have done a part. The file is then fit only to be closed or discarded. A connection says by itself what it is still fit for, see Connections.
 - `defer`, `errdefer` and `drain` may await and are shielded from cancellation. So are `close`, `discard` and `persist`, because they consume a linear value. A nursery inside is shielded too, and can still be cancelled by its own `within` or by a task that fails.
 - A cancelled scope has five seconds for what is shielded, counted from the first moment after the cancel when it waits there. Overrunning them traps.
@@ -765,7 +765,7 @@ fn served(r: request) -> vec[u8] needs { io.clock, alloc } {
 }
 ```
 
-`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much` or `too_late`. So `check` insists on a `try` or a `catch`, and neither limit can be left out. The trap is printed as always, and `catch _` hides no bug.
+`isolate.run(memory, time, f, …)` calls `f(…)`, evaluates the arguments inside, and gives what `f` gives. It fails as `f` does, or with `isolate.ended`, which is `trapped`, `too_much`, `too_late` or `no_place`. The last comes only where it is awaited. So `check` insists on a `try` or a `catch`, and neither limit can be left out. The trap is printed as always, and `catch _` hides no bug.
 
 - **In.** The work only reads what is outside. The caller stands still meanwhile, so a trap leaves everything there whole. A `mut` or `move` of something outside is refused with `E0714`: a trap would leave it half changed, or lose it.
 - **Out.** What the work gives, and what it fails with, is a value that can be copied, and is copied into the memory of the caller. A `string`, or a list of plain values, that takes more than 1 KB is handed over instead, with the room it has. Nothing is copied on the way in.
@@ -779,7 +779,26 @@ fn served(r: request) -> vec[u8] needs { io.clock, alloc } {
 - **Stack.** The work goes on with the stack of the caller, and its limit. Recursion without end is a trap like any other. A crash of the process is not one, and ends it.
 - **Cost.** A program without isolates has the same machine code as before there were any. In others, measured on one busy Mac: about 27 ns around an empty function, of which 9 are for the time limit, some 65 ns around one that gives an answer of 400 bytes to 20 KB, and a tenth more where the work makes 200 lists. A trap takes 2.5 µs with its message, and needs no search for the way back. `examples/http.wave`, with each answer made in one, serves 258,500 requests a second on one thread of an i7-14700F instead of 263,200: 1.8% less, with answers of some hundred bytes (measured before the time limit, and before large answers were handed over). The looks at the deadline are only in functions that an isolate can reach, and all others have the same machine code as without isolates. Which those are follows from the calls. A pointer to a function counts as one to each function whose address is taken as that type. In there the looks cost nothing that could be measured in 12 of 16 kernels and in a function that only calls itself, and 2%, 2%, 4% and 13% of the cycles in the map, the heapsort, the prime sieve and the calculator, whose loops have a few instructions each.
 
-Not built yet: work that waits, which is refused by name.
+**`await isolate.run(…)`** lets other tasks go on while the work takes long. It needs `suspend` and `par` as well, since another thread may do the work. Everything else is as without `await`, which stays on its own thread and changes nothing for others.
+
+```lang
+fn served(r: request) -> vec[u8] needs { suspend, par, io.clock, alloc } {
+    await isolate.run(mb(16), ms(500), page, r) catch why {
+        copy bytes(if why == no_place { "HTTP/1.1 503 Service Unavailable\r\n\r\n" } else { "HTTP/1.1 500 Internal Server Error\r\n\r\n" })
+    }
+}
+```
+
+- **It may begin twice.** The work begins on the thread of its task. If it is not done after 1 ms it is thrown away there, without a word, and begins again from the start on a helper thread, while the other tasks go on. No task and no running work ever moves. An isolate changes nothing outside, so nobody can tell, but for the clock: `clock.now` in the work may be asked a second time, and then says a later time. What the first start comes to within its 1 ms is the outcome, a failure or a trap as well.
+- **What can be heard begins once.** Work that is about to print, to read from the terminal or to begin an isolate of its own, whose trap would be told, goes to the helper before it does.
+- **Why 1 ms.** That is what one request can cost all others on its thread. Most work is done before a helper would have heard of it, so a short request costs what it costs without `await`. It was chosen in a trial, before it was built in, on a busy Mac with 2 helpers, 5,000 short requests a second and 500 more of 10 ms. The slowest hundredth of the short ones took 3,750 ms without `await`, 3,220 ms with 5 ms, 12 ms with 1 ms and 7 ms with 0.2 ms, but with 0.2 ms the thread that watches the deadlines took 1 to 2.5% of a core, and with 1 ms at most 1%. It has a limit: 500 long requests a second take half of a thread with 1 ms each, and a tenth of it with 0.2 ms. On a Mac with too much other work the same load was too much for 1 ms, and the slowest hundredth took 2,900 ms, against 310 ms with 0.2 ms. `experiments/away/` measures it. The number is the same in every program, and stands in `src/away.h` alone.
+- **What is lent** stays lent until the `await` is over, as for any call.
+- **Helpers.** There is one fewer than the program has cores, at least one and at most 64. They are neither those of `par for` nor those for files and C that waits, and each has a stack as large as the program's. The count of open calls goes on there, so recursion without an end is the same trap. If the system has no thread for the first of them, `await isolate.run` traps, and with some it makes do.
+- **The limit** counts from the start on the helper, not from the first start or from the wait for a helper. If all helpers have work, more of it waits in line, for as long as its own limit says and no longer. Then it fails with `no_place`, and has never begun there. So a caller waits at most 1 ms, the time for a place and the time for the work, and a server can tell that it has too much to do from a mistake of its own. A limit of up to 1 ms never leaves its thread.
+- **Cancelled** work ends as if it were late, without a word, and the task ends once it has. That takes as long as "How late" says. Work that comes to its end before it has looked is finished, and its result is delivered.
+- **In a test,** under `wave run` and with a seed the work runs in place, on one thread, and never fails with `no_place`. It gives the others one turn, as any operation does that is done at once. So a test does the same each time, and a `within` around it is only seen once the work is over.
+
+Not built yet: work that waits itself, which is refused by name.
 
 ### Interrupts
 
@@ -809,7 +828,7 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
 - A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
-- A task that computes without awaiting blocks its thread, in an isolate until its deadline.
+- A task that computes without awaiting blocks its thread, in an isolate until its deadline, and in one that is awaited for 1 ms.
 - Runs under the simulated runtime replay exactly. The thread-per-task lowering passes a baton, so it takes the same turns.
 
 ## Contracts
@@ -1684,7 +1703,7 @@ const usage: str = r##"usage: raw FILE
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
-| `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much` or `too_late` |
+| `isolate` | `run`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
 | `clock` | `now`, `sleep`, `ms`, `sec`. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |

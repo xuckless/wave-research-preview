@@ -128,6 +128,12 @@ static _Atomic int64_t wave_passed;
 /// Whether anybody is to look at that. Each round of a loop asks this, or each block of them. A function that may recurse
 /// compares its depth with `wave_most_calls`, which is zero in that case, since a second branch there costs a quarter of a
 /// small function. All threads pay for the answer, so it is not yes all the time that somebody is late. See isolate.h.
+#ifdef WAVE_AWAY
+/// This thread tries work that may begin again elsewhere, and so nobody may hear of it before it is over. See away.h.
+static WAVE_OWN bool wave_tries_first, wave_thrown;
+COLD static void wave_try_over(void);
+#define WAVE_HEARD if (UNLIKELY(wave_tries_first)) wave_try_over()
+#endif
 static _Atomic bool wave_tries;
 static _Atomic int wave_most_calls = MAX_CALLS;
 #define WAVE_MOST_CALLS atomic_load_explicit(&wave_most_calls, memory_order_relaxed)
@@ -1299,6 +1305,10 @@ typedef struct { uint32_t hash, entry; } wave_place;
 
 // ---- terminal
 
+#ifndef WAVE_AWAY
+#define WAVE_HEARD ((void)0)
+#endif
+
 /// The system's number for why something that was printed did not arrive, for the first that did not. That nobody reads it
 /// any more, or that there was no output from the start, is no such reason.
 static _Atomic int wave_lost;
@@ -1323,6 +1333,7 @@ static void wave_say(FILE *to, str s) {
 }
 #endif
 static void term_print(str s) {
+  WAVE_HEARD;
 #ifndef WAVE_TESTS
   wave_say(stdout, s);
 #endif
@@ -1370,6 +1381,7 @@ __attribute__((cold, noinline)) static void wave_break(const void *it) {
 }
 #endif
 static void term_print_line(void) {
+  WAVE_HEARD;
 #ifndef WAVE_TESTS
   string_add(&wave_printed, "\n", 1);
   if (UNLIKELY(fwrite(wave_printed.data, 1, (size_t)wave_printed.len, stdout) < (size_t)wave_printed.len)) wave_lose();
@@ -1378,12 +1390,14 @@ static void term_print_line(void) {
   if (wave_printed.cap > LONG_LINE) wave_line_over();
 }
 static void term_print_error(str s) {
+  WAVE_HEARD;
 #ifndef WAVE_TESTS
   wave_flush();
   wave_say(stderr, s);
 #endif
 }
 static bool term_write(const uint8_t *data, int64_t len) {
+  WAVE_HEARD;
 #ifdef WAVE_TESTS
   return (void)data, (void)len, true;
 #else
@@ -1393,6 +1407,7 @@ static bool term_write(const uint8_t *data, int64_t len) {
 #endif
 }
 static bool term_read_line(string *out) {
+  WAVE_HEARD;
 #ifdef WAVE_TESTS
   return false;
 #else
@@ -1423,6 +1438,7 @@ static bool term_read_line(string *out) {
 #endif
 }
 static void wave_dbg(string shown, wave_at at) {
+  WAVE_HEARD;
   wave_flush();
   if (WAVE_PATH(at) != wave_file) fprintf(stderr, "%s:", WAVE_PATH(at));
   fprintf(stderr, "%u:%u: %.*s\n", WAVE_LINE(at), WAVE_COL(at), (int)shown.len, (const char *)shown.data);
@@ -1836,14 +1852,43 @@ static void *wave_listen_here(void) {
   return room;
 }
 #ifdef WAVE_PAR
-enum { MOST_HELPERS = 64 };
-#ifdef WAVE_ACROSS
-/// Those of threads that have tasks come behind the others.
-enum { HELPER_STACKS = 2 * MOST_HELPERS };
-#else
-enum { HELPER_STACKS = MOST_HELPERS };
+#ifdef __linux__
+#include <sys/syscall.h>
 #endif
+enum { MOST_HELPERS = 64 };
+/// Whose stacks these are: hands of `par for`, threads that have tasks, and helpers for the work of isolates.
+enum { FOR_HANDS, FOR_TASKS = MOST_HELPERS, FOR_WORK = 2 * MOST_HELPERS, HELPER_STACKS = 3 * MOST_HELPERS };
 static uint8_t *wave_helper_ends[HELPER_STACKS];
+/// The cores that this program may use.
+static long wave_cores(void) {
+#ifdef WAVE_CORES
+  return WAVE_CORES;
+#else
+#ifdef __linux__
+  // `taskset` or a container may leave it fewer than there are. The wrapper in glibc wants _GNU_SOURCE around everything.
+  unsigned long mine[128];
+  long bytes = syscall(SYS_sched_getaffinity, 0, sizeof mine, mine), cores = 0;
+  for (long i = 0; i < bytes / (long)sizeof *mine; i++) cores += __builtin_popcountl(mine[i]);
+  if (cores > 0) return cores;
+#endif
+  return sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
+/// Starts a thread that never ends, with a stack like that of the program. False when the system has no more.
+static bool wave_thread_with_stack(int which, void *(*run)(void *), void *with) {
+  uint8_t *stack = wave_stack_new();
+  if (!stack) return false;
+  pthread_t thread;
+  pthread_attr_t how;
+  pthread_attr_init(&how);
+  pthread_attr_setstack(&how, stack + GUARD, WAVE_STACK - GUARD);
+  pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
+  wave_helper_ends[which] = stack + GUARD;
+  bool starts = !wave_thread_start(&thread, &how, run, with);
+  pthread_attr_destroy(&how);
+  if (!starts) wave_helper_ends[which] = 0, munmap(stack, WAVE_STACK);
+  return starts;
+}
 #endif
 #ifndef WAVE_LIBRARY
 /// The end of the stack that was full if `p` was touched, or null.

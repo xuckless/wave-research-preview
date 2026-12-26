@@ -661,7 +661,18 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
         }
         ("isolate", "run") => match index_of(&args[0]) {
-            most @ 1.. => return cx.isolate(most as usize, index_of(&args[1]), &args[2]),
+            most @ 1.. => {
+                // Whoever awaits it gives the others a turn, and time stands still while it runs.
+                let waits = matches!(e.kind, ExKind::Call { wait: crate::ast::Wait::Inside | crate::ast::Wait::Boxed, .. });
+                if waits {
+                    cx.start()?;
+                }
+                let out = cx.isolate(most as usize, index_of(&args[1]), &args[2])?;
+                if waits {
+                    cx.turn()?;
+                }
+                return Ok(out);
+            }
             most => return cx.trap(at, format!("`isolate.run` allows at least one byte, not {most}")),
         },
         ("env", "get") => {

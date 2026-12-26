@@ -500,6 +500,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     (p.proc, p.isolates) = (calls("proc"), calls("isolate"));
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
+    p.away = p.io && bodies(&p).any(|b| b.exprs().into_iter().any(awaits_work));
     p.keep(|_| true);
     (p, cx.diags)
 }
@@ -519,9 +520,14 @@ fn bodies(p: &Program) -> impl Iterator<Item = &hir::Block> {
 /// Whether `e` calls what blocks a thread, so that another one or the driver does it.
 pub fn goes_out(e: &Ex) -> bool {
     match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend"),
+        ExKind::Call { callee: Callee::Fn(module, _, sig), .. } => ["fs", "net", "proc"].contains(&module.as_str()) || sig.kind == FnKind::C && sig.needs.iter().any(|n| n == "suspend") || awaits_work(e),
         _ => false,
     }
+}
+
+/// An `await isolate.run`, whose work may go on on a helper thread.
+fn awaits_work(e: &Ex) -> bool {
+    matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, ..), wait: Wait::Inside | Wait::Boxed, .. } if module == "isolate")
 }
 
 /// The state, if this makes a hook.
