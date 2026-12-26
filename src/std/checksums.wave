@@ -6,6 +6,7 @@
 //
 // A SHA-256 does not suit passwords, which can be guessed by the billion. Who sent something is shown by `hmac_sha_256`
 // with a key that only both sides have. A secret in front of the data is not enough for that.
+import encodings
 
 // The CRC-32 of zip, gzip and png.
 pub fn crc_32(data: slice[u8]) -> u32 needs {}
@@ -185,27 +186,18 @@ fn take_block(sums: mut array[u32, 8], block: slice[u8]) needs {} {
     for i in 0..8 { sums[i] = sums[i] +% turned[i] }
 }
 
-fn shown(d: slice[u8]) -> string needs { alloc } {
-    let digits = "0123456789abcdef"
-    var out = ""
-    for b in d {
-        for half in [i64(b >> 4), i64(b & 15)] { append(mut out, digits[half..half + 1]) }
-    }
-    out
-}
-
 test "the vectors of FIPS 180, and every way for the end to fit into a block" {
-    assert shown(sha_256(bytes(""))) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    assert shown(sha_256(bytes("abc"))) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    assert shown(sha_256(bytes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    assert encodings.to_hex(sha_256(bytes(""))) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert encodings.to_hex(sha_256(bytes("abc"))) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert encodings.to_hex(sha_256(bytes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     // As Python's `hashlib` has them. The length just fits behind 55 bytes and 119, and not behind the others.
     let text = repeat("abcdefghijklmnopqrstuvwxyz", 5)
-    assert shown(sha_256(bytes(text)[0..55])) == "595615dbe4f0f407ae397d08b4c2cb870cb9b0e11937416f950c5160acf9c005"
-    assert shown(sha_256(bytes(text)[0..56])) == "784f623b787495078e93ff28a25b581df0584055a7e71d8cd90c454716b92f51"
-    assert shown(sha_256(bytes(text)[0..63])) == "5ca3e1ef5207490eac01a795e5cc94d59582a5118bf9534665c8668d87aa647c"
-    assert shown(sha_256(bytes(text)[0..64])) == "2fcd5a0d60e4c941381fcc4e00a4bf8be422c3ddfafb93c809e8d1e2bfffae8e"
-    assert shown(sha_256(bytes(text)[0..119])) == "faef67da856d6fd9c8d12f9ed0a4fefd3cf0ce085ab43e2907418d457e3c354b"
-    assert shown(sha_256(bytes(text)[0..120])) == "c9512b08619c19fbb503c7da6b46ef20301e5f7a7a5f43989182398536f5c5c8"
+    assert encodings.to_hex(sha_256(bytes(text)[0..55])) == "595615dbe4f0f407ae397d08b4c2cb870cb9b0e11937416f950c5160acf9c005"
+    assert encodings.to_hex(sha_256(bytes(text)[0..56])) == "784f623b787495078e93ff28a25b581df0584055a7e71d8cd90c454716b92f51"
+    assert encodings.to_hex(sha_256(bytes(text)[0..63])) == "5ca3e1ef5207490eac01a795e5cc94d59582a5118bf9534665c8668d87aa647c"
+    assert encodings.to_hex(sha_256(bytes(text)[0..64])) == "2fcd5a0d60e4c941381fcc4e00a4bf8be422c3ddfafb93c809e8d1e2bfffae8e"
+    assert encodings.to_hex(sha_256(bytes(text)[0..119])) == "faef67da856d6fd9c8d12f9ed0a4fefd3cf0ce085ab43e2907418d457e3c354b"
+    assert encodings.to_hex(sha_256(bytes(text)[0..120])) == "c9512b08619c19fbb503c7da6b46ef20301e5f7a7a5f43989182398536f5c5c8"
 }
 
 test "pieces cut anywhere give what the whole gives" {
@@ -228,11 +220,11 @@ test "an Adler-32 does not run over with many large bytes" {
 }
 
 test "the vectors of RFC 4231, with keys shorter and longer than a block" {
-    assert shown(hmac_sha_256(array.filled[u8, 20](0x0b), bytes("Hi There"))) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-    assert shown(hmac_sha_256(bytes("Jefe"), bytes("what do ya want for nothing?"))) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-    assert shown(hmac_sha_256(array.filled[u8, 20](0xaa), array.filled[u8, 50](0xdd))) == "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+    assert encodings.to_hex(hmac_sha_256(array.filled[u8, 20](0x0b), bytes("Hi There"))) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert encodings.to_hex(hmac_sha_256(bytes("Jefe"), bytes("what do ya want for nothing?"))) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    assert encodings.to_hex(hmac_sha_256(array.filled[u8, 20](0xaa), array.filled[u8, 50](0xdd))) == "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
     let key = array.filled[u8, 131](0xaa)
-    assert shown(hmac_sha_256(key, bytes("Test Using Larger Than Block-Size Key - Hash Key First"))) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    assert encodings.to_hex(hmac_sha_256(key, bytes("Test Using Larger Than Block-Size Key - Hash Key First"))) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
     let data = "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."
-    assert shown(hmac_sha_256(key, bytes(data))) == "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
+    assert encodings.to_hex(hmac_sha_256(key, bytes(data))) == "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
 }
