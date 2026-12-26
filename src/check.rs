@@ -2853,6 +2853,10 @@ impl Cx<'_> {
                 (got @ Ty::Fn(_), Ty::Fn(f)) if *mode == Mode::Mut && f.pointer && *got != ty => self.fit_exact(&e, &ty),
                 (Ty::Fn(_), Ty::Fn(declared)) => {
                     self.closure_allowed(sig, pname, &e, declared);
+                    // Below, what is moved in has to be of the very type.
+                    if *mode != Mode::Move || e.ty == ty {
+                        self.no_step(&e, declared);
+                    }
                     // The emitter lends room for the frame of a function that is named in a call whose own frame lies here.
                     if !(marks.wait == Wait::Inside && matches!(e.kind, ExKind::FnName(_))) {
                         heap |= self.no_room(&e, &ty, (declared.needs.is_none() && sig.needs.iter().any(|n| passed(n) == pname)).then_some(name));
@@ -3031,10 +3035,34 @@ impl Cx<'_> {
         open.is_some()
     }
 
+    /// A pointer holds nothing but which function it is. To go on as one that may fail or pause in another way, it would need
+    /// code that knows which one it was. There is some for a function that is named here, and none for a value.
+    fn no_step(&mut self, e: &Ex, to: &FnTy) {
+        let alike = |f: &FnTy| {
+            let waits = |f: &FnTy| f.needs.iter().flatten().any(|n| pauses(n));
+            f.fails.len() == to.fails.len() && f.fails.iter().all(|x| to.fails.contains(x)) && waits(f) == waits(to)
+        };
+        // An open type is that of whatever is given.
+        if !to.pointer || to.needs.is_none() {
+            return;
+        }
+        for o in e.origins() {
+            match peel(&o.ty) {
+                Ty::Fn(f) if f.pointer && !matches!(o.kind, ExKind::FnName(_)) && !alike(f) => {
+                    let want = Ty::Fn(Arc::new(to.clone()));
+                    self.say("E0110", o.at, format!("expected `{want}`, found `{}`", o.ty))
+                        .hint("only a function that is named here becomes a `fnptr` that may fail or pause in another way; name it, or let what takes it ask for a `fn`");
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Checks that the function that `e` gives does no more than the type under which it goes on says.
     fn only(&mut self, e: &Ex, ty: &Ty) {
         let (Ty::Fn(f), (fails, needs)) = (ty, self.does(e)) else { return };
         self.no_room(e, ty, None);
+        self.no_step(e, f);
         let Some(allowed) = &f.needs else { return };
         for f in fails.iter().filter(|x| !f.fails.contains(x)) {
             self.say("E0122", e.at, format!("this function can fail with `{f}`, which the type `{ty}` does not allow"));

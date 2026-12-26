@@ -1,0 +1,4 @@
+// E0110 a pointer does not say which function it is, so there is no code that could make it one that may fail
+type unfit = enum { odd }
+fn first(f: fnptr(i64) -> i64 fails unfit needs {}) -> i64 needs {} { f(1) catch _ { 0 } }
+fn f(p: fnptr(i64) -> i64 needs {}) -> i64 needs {} { first(p) }
