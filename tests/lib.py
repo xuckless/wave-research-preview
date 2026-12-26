@@ -75,6 +75,7 @@ REFUSED = [
     (["build", "--lib", "tests/lib/kit.wave", "-o", "somewhere/1kit"], "`somewhere/1kit` is no name for a library"),
     (["build", "--lib", "tests/run/names.wave"], "it has no `pub extern fn`, so there is nothing to call"),
     (["build", "--lib", "tests/lib/kit.wave", "--tests"], "wave build"),
+    (["build", "tests/lib/kit.wave", "--lib", "tests/lib/names.wave"], "wave build"),
     (["build", "--lib", "tests/lib/kit.wave", "--threads"], "wave build"),
     (["build", "--lib", "tests/lib/kit.wave", "--cpu", "x86-64,x86-64-v3"], "E0001 not in 0.3: a library for several processors; `--cpu` takes one of them"),
     # `wave_once` is the runtime's.
@@ -249,6 +250,20 @@ def loaded(folder):
     yield "loaded and let go", None if done.returncode == 0 else f"{done.returncode} {done.stderr[:500]}"
 
 
+def debugged(folder):
+    """Whoever links a library that was made with `--sanitize` hears nothing of our files. The options stand in any order."""
+    into = tempfile.mkdtemp(dir=folder)
+    for name, orders in [("kit", [["--sanitize", "--lib", "FILE", "-o", "OUT"], ["-o", "OUT", "FILE", "--sanitize", "--lib"]]), ("busy", [["--lib", "--sanitize", "FILE", "-o", "OUT"]])]:
+        for order in orders:
+            args = [{"FILE": os.path.join(HERE, f"{LIBRARIES[name]}.wave"), "OUT": os.path.join(into, name)}.get(a, a) for a in order]
+            wave("build", *args)
+            program = os.path.join(into, "caller")
+            for file in [f"lib{name}.a", f"lib{name}.{SHARED}"]:
+                open(program + ".c", "w").write(f'#include "{name}.h"\nint main(void) {{ {name}_on_trap(0); return 0; }}\n')
+                made = [told(c) for c in [["clang", "-g", "-I", into, "-c", program + ".c", "-o", program + ".o"], ["clang", "-fsanitize=address,undefined", program + ".o", os.path.join(into, file), "-lm", "-lpthread", "-o", program], *([["dsymutil", program]] if MAC else [])]]
+                yield f"{file} by {' '.join(order)}", "".join(f"{m.returncode} {m.stderr[:500]}" for m in made if m.returncode or m.stderr) or None
+
+
 def example(folder):
     """`examples/tally.wave`, built as it says itself."""
     into = tempfile.mkdtemp(dir=folder)
@@ -284,7 +299,7 @@ def everything(folder):
         print(f"{what}: {why or 'right'}", flush=True)
         bad.extend([what] if why else [])
 
-    for look in [headers, seen, from_rust, loaded, example, refused]:
+    for look in [headers, seen, from_rust, loaded, debugged, example, refused]:
         for what, why in look(whole):
             note(what, why)
 
