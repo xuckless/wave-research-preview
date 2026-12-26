@@ -1316,6 +1316,8 @@ fn object_files_are_kept() {
     all = kept(&cache);
     let new = library();
     assert_eq!(kept(&cache), all + 1);
+    // Neither has the second in it when it was made.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     assert!(library() == new && kept(&cache) == all + 1);
     // Two at once make the same results, and none of them is in the way of the other.
     assert!(output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).args(["cache", "clean"])).0);

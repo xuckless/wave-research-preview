@@ -13,6 +13,8 @@ pub const HIDDEN: &[&str] = &["-fPIC", "-fvisibility=hidden", "-fno-common"];
 
 /// The tools that can do each step, of which the first that is there does it.
 const ARCHIVERS: &[&str] = if cfg!(target_os = "macos") { &["ar"] } else { &["llvm-ar", "ar"] };
+/// Without the time of day and the user in it, an archive is the same every time. Apple's takes that from `ZERO_AR_DATE`.
+const ARCHIVE: &str = if cfg!(target_os = "macos") { "rcs" } else { "rcsD" };
 /// Apple's linker does it when it makes one object of several.
 const LOCALIZERS: &[&str] = if cfg!(target_os = "macos") { &[] } else { &["llvm-objcopy", "objcopy"] };
 
@@ -36,7 +38,6 @@ pub fn name(out: &str) -> Option<&str> {
 /// Runs the first of `tools` that this system has. Gives what it said if it failed.
 fn first_of(tools: &[&str], args: &[&str]) -> Result<Option<String>> {
     for tool in tools {
-        // Without the time of day in it, an archive is the same every time.
         match Command::new(tool).args(args).env("ZERO_AR_DATE", "1").stderr(Stdio::piped()).spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             started => return driver::failed(started?),
@@ -82,7 +83,7 @@ pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sa
         link.push(format!("-Wl,--version-script={versions}"));
     }
     let link: Vec<&str> = link.iter().map(String::as_str).collect();
-    for (tools, args) in [(ARCHIVERS, vec!["rcs", &made, &whole]), (&["clang"], [flags, &["-o", &shared, &whole], parts.system, &link].concat())] {
+    for (tools, args) in [(ARCHIVERS, vec![ARCHIVE, &made, &whole]), (&["clang"], [flags, &["-o", &shared, &whole], parts.system, &link].concat())] {
         if let Some(said) = first_of(tools, &args)? {
             return Ok(Some(said));
         }
