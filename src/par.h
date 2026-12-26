@@ -111,7 +111,7 @@ static void wave_hands_first(void) {
 #ifndef WAVE_CHECKED
   wave_once(&wave_shelves_once, wave_shelves_first);
 #endif
-  if (pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget)) wave_trap(0, "out of memory");
+  wave_must("to tell of a `fork`", pthread_atfork(wave_hands_hold, wave_hands_let_go, wave_hands_forget));
 }
 #endif
 /// Starts helpers for `count` items, as many as there are other cores. Fewer do as well when the system has no more.

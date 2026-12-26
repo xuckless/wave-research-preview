@@ -155,7 +155,8 @@ static void wave_watched_ends(void *mine) {
 }
 static void wave_watch_opens(void) {
   wave_watch_begins();
-  if (pthread_key_create(&wave_watch_key, wave_watched_ends) || pthread_atfork(NULL, NULL, wave_watch_forget)) wave_trap(0, "out of memory");
+  wave_must("to keep something for each thread", pthread_key_create(&wave_watch_key, wave_watched_ends));
+  wave_must("to tell of a `fork`", pthread_atfork(NULL, NULL, wave_watch_forget));
 }
 __attribute__((cold, noinline)) static void wave_watched_begins(void) {
   wave_once(&wave_watch_once, wave_watch_opens);

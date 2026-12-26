@@ -569,7 +569,7 @@ static void wave_helpers_first(void) {
   // As for the hands of `par for`: whoever holds this lock may want that of the slabs.
   wave_once(&wave_shelves_once, wave_shelves_first);
 #endif
-  if (pthread_atfork(wave_helpers_hold, wave_helpers_let_go, wave_helpers_forget)) wave_trap(0, "out of memory");
+  wave_must("to tell of a `fork`", pthread_atfork(wave_helpers_hold, wave_helpers_let_go, wave_helpers_forget));
 }
 #endif
 static void wave_io_open(wave_tasks *x) {

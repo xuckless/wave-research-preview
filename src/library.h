@@ -115,11 +115,15 @@ static int wave_thread_start(pthread_t *thread, const pthread_attr_t *how, void 
 }
 
 /// Runs `begin` once in this process. If it forks in the middle of that, the child begins again, where `pthread_once` would
-/// wait for a thread that is not there.
+/// wait for a thread that is not there. A trap in it ends the process, also below an export that survives one: whoever
+/// comes next would wait for this beginning for ever.
 enum { BEGUN = -1 };
 typedef _Atomic pid_t wave_first;
 #define WAVE_FIRST 0
 static void wave_once(wave_first *who, void (*begin)(void)) {
+#ifdef WAVE_SURVIVES
+  WAVE_NO_WAY_BACK;
+#endif
   pid_t mine = getpid();
   while (true) {
     pid_t seen = atomic_load_explicit(who, memory_order_acquire);

@@ -228,6 +228,10 @@ COLD static void trap_stale(wave_at at) { wave_trap(at, "this handle is stale: i
 #ifndef WAVE_ISOLATES
 #define wave_no_memory() wave_trap(0, "out of memory")
 #endif
+/// For what is asked of the system once, at the beginning.
+static inline void wave_must(const char *what, int error) {
+  if (UNLIKELY(error)) wave_trap(0, "the system refused %s: %s", what, strerror(error));
+}
 #include "alloc.h"
 
 static void *wave_check(void *p) {
