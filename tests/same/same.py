@@ -1,11 +1,11 @@
 """What modules of the library say to random and to awkward input, against Python's own: `binary`, `lines`,
-`paths` and `dates`, whose zones are the files of this system.
+`paths`, `url` and `dates`, whose zones are the files of this system.
 
   python3 tests/same/same.py [CASES] [SEED]    so many for each function, 2000 if it is not said
 
 `cargo build` comes first.
 """
-import calendar, ctypes, email.utils, functools, io, math, os, posixpath, random, re, struct, subprocess, sys, tempfile, zoneinfo
+import calendar, ctypes, email.utils, functools, io, ipaddress, math, os, posixpath, random, re, struct, subprocess, sys, tempfile, urllib.parse, zoneinfo
 from datetime import MAXYEAR, date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
@@ -93,6 +93,138 @@ def usable(p, s):
 
 def matches(p, s):
     return str(PurePosixPath(s).full_match(p)).lower()
+
+
+# The grammar of RFC 3986, but for the host. No `http` goes without one, and only `read_with_user` takes a user.
+PLAIN = r"(?:[A-Za-z0-9._~!$&'()*+,;=@:-]|%[0-9A-Fa-f]{2})"
+ADDRESS = re.compile(rf"(?:([A-Za-z][A-Za-z0-9+.-]*):|(?![^/?#]*:))(?://([^/?#]*)(?=[/?#]|$)|(?!//))((?:{PLAIN}|/)*)(?:\?((?:{PLAIN}|[/?])*))?(?:#((?:{PLAIN}|[/?])*))?")
+USUAL = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def is_host(h):
+    """No text that some system takes for a number, unless it is the plain form of that."""
+    if h.startswith("["):
+        try:
+            return bool(ipaddress.IPv6Address(h[1:-1])) or True if h.endswith("]") and "%" not in h else False
+        except ValueError:
+            return False
+    name = h.removesuffix(".")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", name):
+        return False
+    if not re.fullmatch(r"\d+|0[xX][0-9a-fA-F]*", name.split(".")[-1]):
+        return True
+    try:
+        return bool(ipaddress.IPv4Address(h)) or True
+    except ValueError:
+        return False
+
+
+def split(s):
+    """Scheme, authority, path, query and fragment, or nothing where the address is refused."""
+    m = ADDRESS.fullmatch(s)
+    if not m:
+        return None
+    scheme, there = (m[1] or "").lower(), m[2] is not None
+    host, colon, port = re.fullmatch(r"(\[[^\]]*\]|[^:\]]*|.*)(:?)(.*)", m[2] or "", re.S).groups()
+    if there and ((host and not is_host(host)) or ((colon or port) and not (host and re.fullmatch("[1-9][0-9]{0,4}", port) and int(port) < 65536))):
+        return None
+    if scheme in USUAL and not host:
+        return None
+    return scheme, m[2].lower() if there else None, *m.group(3, 4, 5)
+
+
+def put(scheme, authority, path, query, fragment):
+    return (scheme and scheme + ":") + ("" if authority is None else "//" + authority) + path + ("" if query is None else "?" + query) + ("" if fragment is None else "#" + fragment)
+
+
+def address(pieces=9):
+    whole = [random.choice(["http", "HTTPS", "ws", "ftp", "a+b", "1a", ""]) + ":", "//"] if random.random() < 0.7 else []
+    hosts = ["a.com", "A.b", "127.0.0.1", "127.1", "0x7f.1", "1.2.3.04", "1.2.3.4.", "[::1]", "[1:2:3:4:5:6:7:8]", "[1::2::3]", "[::1.2.3.4]", "[1:2:3::4:5:6:7]", "[fe80::1%25a]", "a_b-c", "a..b", "a.", "a,b", "%41", "u@a", "[::g]", ""]
+    if whole and random.random() < 0.9:
+        whole += [random.choice(hosts), random.choice(["", "", "", ":80", ":0", ":65535", ":65536", ":", ":8a", ":080"])]
+    more = ["/", "/", "/", ".", "..", "a", "b", "é", "%41", "%2F", "%2e", "%C3%A9", "%ff", "%4", "?", "#", "=", "&", ";", ":", "@", "+", "//", "\\", " ", "\n", "|", "["]
+    # Mostly what may stand there.
+    good = [m for m in more if m not in ("é", "%4", "\\", " ", "\n", "|", "[")]
+    return "".join(whole) + text(good if random.random() < 0.8 else more, pieces)
+
+
+def to_join():
+    """Both mostly in order, since one that is refused says nothing of the way."""
+    way = lambda most: text(["/", "/", "/", ".", "..", "../", "./", "a", "b;c", "%2e", ":"], most)
+    ends = lambda: random.choice(["", "", "?", "?a/../b", "#", "#a", "?a#../b"])
+    base = random.choice(["http://a.b", "https://A:81", "ftp://[::1]", "x:", "x:a", "file://", "//a", ""])
+    return base + "/" * (base[-1:] != "a") + way(6) + ends(), random.choice(["", "", "", "", "//c", "x:", "http:", "ws://d/"]) + way(9) + ends()
+
+
+def parts(s):
+    found = split(s)
+    if not found:
+        return "refused"
+    seen, (scheme, authority, path, query, fragment) = urllib.parse.urlsplit(s), found
+    port = seen.port or USUAL.get(scheme)
+    # Python leaves the brackets out.
+    host = re.sub(r":\d*$", "", authority or "")
+    assert (seen.scheme, seen.netloc.lower(), seen.path, seen.query, seen.fragment, seen.hostname or "") == (scheme, authority or "", path, query or "", fragment or "", host.strip("[]")), f"Python reads {s!r} as {seen}"
+    return " ".join([put(*found), scheme, host, str(port), path, query or "", fragment or ""])
+
+
+def without_dots(path):
+    """RFC 3986, 5.2.4, as it stands there."""
+    out = ""
+    while path:
+        if path.startswith("../"):
+            path = path[3:]
+        elif path.startswith("./") or path.startswith("/./"):
+            path = path[2:]
+        elif path == "/.":
+            path = "/"
+        elif path.startswith("/../") or path == "/..":
+            path, out = "/" + path[4:], out[:out.rfind("/")] if "/" in out else ""
+        elif path in (".", ".."):
+            path = ""
+        else:
+            end = path.find("/", 1) if "/" in path[1:] else len(path)
+            out, path = out + path[:end], path[end:]
+    return out
+
+
+def joined(a, b):
+    base, to = split(a), split(b)
+    if not base or not to:
+        return "refused"
+    if not base[0]:
+        return "refused"
+    scheme, authority, path, query, fragment = to
+    if not scheme:
+        scheme = base[0]
+        if authority is None:
+            authority = base[1]
+            if not path:
+                path, query = base[2], base[3] if query is None else query
+            elif path.startswith("/"):
+                path = without_dots(path)
+            else:
+                path = without_dots("/" + path if base[1] is not None and not base[2] else base[2][:base[2].rfind("/") + 1] + path)
+        else:
+            path = without_dots(path)
+    else:
+        path = without_dots(path)
+    whole = put(scheme, authority, path, query, fragment)
+    if authority is None and path.startswith("//") or not split(whole):
+        return "refused"
+    # Python drops empty parts and an empty query, leaves dots where the scheme is written, and keeps the fragment for nothing at all.
+    if b and base[0] in USUAL and not to[0] and base[1] and "//" not in (a.split("//", 1) + [""])[1] + b and not re.search(r"[?#](#|$)", a + " " + b + " ") and a[-1] not in "?#" and b[-1] not in "?#" and "?#" not in a + b:
+        python = urllib.parse.urljoin(put(*base), b)
+        assert python == whole, f"Python joins {a!r} and {b!r} to {python!r}, and the RFC to {whole!r}"
+    return whole
+
+
+def pairs(s):
+    try:
+        found = urllib.parse.parse_qsl(s, keep_blank_values=True, errors="strict", max_num_fields=None)
+    except UnicodeDecodeError:
+        return "refused"
+    return "refused" if re.search("%(?![0-9A-Fa-f]{2})", s) else "&".join(urllib.parse.quote(n, safe="") + "=" + urllib.parse.quote(v, safe="") for n, v in found)
 
 
 UTC, SECOND = timezone.utc, timedelta(seconds=1)
@@ -264,6 +396,9 @@ CASES = {
     "relative": (lambda: (path(), path()), relative),
     "is_within": (lambda: (path(), path()), lambda a, b: str(relative(a, b) != "none" and relative(a, b).split("/")[0] != "..").lower()),
     "matches": (lambda: next((p, s) for p, s in iter(lambda: (pattern(), posixpath.normpath(text(["a", "b", "é", "/", ".a"], 7)).strip("/")), 0) if usable(p, s) and s not in ("", ".")), matches),
+    "address": (lambda: (address(),), parts),
+    "joined": (to_join, joined),
+    "pairs": (lambda: (text(["a", "b", "=", "=", "&", "&", "+", "%26", "%C3%A9", "%C3", "%+", ";", "%20", "é", "/"], 9),), pairs),
     "day": (days, day),
     "rfc3339": (rfc3339, written),
     "read_date": (said_date, read_date),

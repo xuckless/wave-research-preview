@@ -2039,7 +2039,7 @@ fn brotli_reads_and_writes_what_its_tool_does() {
     assert!(ok, "{text}");
 }
 
-/// What `binary`, `lines`, `paths` and `dates` say to random input is what Python says.
+/// What `binary`, `lines`, `paths`, `url` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/same/same.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));

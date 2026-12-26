@@ -7,6 +7,7 @@ import fs
 import lines
 import paths
 import term
+import url
 
 // What was cut into lines has each line with its number, and what stopped it.
 fn in_lines(data: slice[u8], how: str) -> string needs { alloc } {
@@ -66,6 +67,15 @@ fn varint(v: slice[u8]) -> string needs { alloc } {
         err(e) => "{e}",
     }
 }
+
+fn address(s: str) -> string fails url_err needs { alloc } {
+    let u = try url.read(s)
+    "{u} {url.scheme(u)} {url.host(u)} {match url.port(u) { some(p) => "{p}", none => "None" }} {url.path(u)} {url.query(u)} {url.fragment(u)}"
+}
+
+fn joined(a: str, b: str) -> string fails url_err needs { alloc } { "{try url.join(try url.read(a), try url.read(b))}" }
+
+fn pairs(s: str) -> string fails url_err needs { alloc } { url.write_pairs(try url.read_pairs(s)) }
 
 fn numbers_in(s: str) -> vec[i64] needs { alloc } {
     var out: vec[i64] = []
@@ -132,6 +142,9 @@ fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
         "relative" => unwrap_or(paths.relative(a, b), "none"),
         "is_within" => "{paths.is_within(a, b)}",
         "matches" => "{paths.matches(a, b)}",
+        "address" => address(a) catch _ { "refused" },
+        "joined" => joined(a, b) catch _ { "refused" },
+        "pairs" => pairs(a) catch _ { "refused" },
         "day" => said(catch day(b)),
         "rfc3339" => said(catch rfc3339(b)),
         "read_date" => said(catch read_date(a)),

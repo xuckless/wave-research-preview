@@ -1337,7 +1337,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `lines` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `url`, `lines` |
 | `os` | `fs`, `folders`, `dates`, `log`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1948,7 +1948,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate`, `zip`, `paths` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `deflate`, `zip`, `paths`, `url` and `lines` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1996,6 +1996,7 @@ pub fn main() needs { alloc, io.term } {
 | `deflate` | Packs and unpacks by DEFLATE, `bare` or inside of `zlib` or `gzip`: `pack` and `unpack` for all of it at once, a `packer` and an `unpacker` for one part at a time, see DEFLATE below | Grows with the length, whatever the data. An unpacker keeps up to 128 KB of what came out, and the part it was given. A packer takes about 1 MB |
 | `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
+| `url` | Addresses of RFC 3986: `read`, or `read_with_user`; `scheme`, `user`, `host`, `port`, `authority`, `address` for `net.connect`, `path`, `query`, `fragment`, `target`, `segments` and `pairs` decoded, `same_origin`; `join` for one that is relative; `with_path`, `with_pairs`, `without_fragment`; `encode`, `decode`, `read_pairs`, `write_pairs`. See Addresses below | Grows with the length |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
@@ -2055,6 +2056,28 @@ fn main() needs { alloc, io.term } {
 - To the system `a/..` is another folder if `a` is a link, and `paths` cannot know. So `clean`, `relative` and `is_within` are for names that nobody chose to deceive. What a stranger names is opened with `fs.open_under`.
 - `folder("b.txt")` is `.`, which `fs` takes as it is. `ending(".profile")` is empty, and `ending("a.tar.gz")` is `.gz`.
 - **Patterns.** `matches(pattern, path)` asks for the whole path. `*` and `?` never stand for a `/`, a part that is `**` stands for any number of parts, and `a/**` is what lies in `a` without `a`. There is no wrong pattern: a `[` that nothing closes is itself.
+
+**Addresses.** `url` reads what RFC 3986 allows, less what two readers could take for two different addresses. Who checks an address and who uses it are often two programs, and an attacker looks for what they read differently. So nothing is mended:
+
+```lang
+import net
+import url
+
+fn dial(link: str) -> net.conn fails url_err | net_err needs { suspend, io.net.connect, alloc } {
+    let u = try url.read(link)
+    match url.address(u) { some(to) => try await net.connect(to), none => { fail url_err.no_host } }
+}
+```
+
+- **Refused anywhere:** a `\`, blanks, control signs and ends of lines, letters that are not ASCII, and a `%` without two digits. Browsers send `|`, `[`, `{` and `^` in a query without a `%`, which the RFC forbids. Those are refused as well.
+- **Refused as a host:** all but letters, digits, `-`, `_` and `.`, four numbers from 0 to 255, or an IPv6 address without a zone. A name whose last part is a number is none: some systems take `127.1`, `0x7f000001`, `2130706433` and `0177.0.0.1` for `127.0.0.1`. The RFC allows more here, such as `%41`, `a,b` and `[v1.a]`.
+- **Refused as a port:** anything but 1 to 65535 without a zero in front. The RFC lets it be empty.
+- **`http`, `https`, `ws` and `wss` have a host.** Browsers find one in `http:evil.com` and `http:///evil.com`.
+- **A user before the host** is refused by `read`, since `good.com@evil.com` leads to `evil.com`. `read_with_user` is for the address of a database.
+- **Letters.** The scheme and the host get small letters. Everything else stays as it was written, so two addresses that lead to the same place may differ.
+- **Paths.** `path` is as it came, with every `..` and `%2e`. `segments` decodes each part after cutting, so one may hold a `/`, and it refuses `.` and `..`, also those written with `%`. What is decoded is text, or `not_text`.
+- **`join`** follows 5.2 of the RFC and takes away `.` and `..`. It refuses a path that would then be read as a host. The result may be another server, which `same_origin` tells.
+- **Pairs** keep their order, and a name may come twice: `?a=1&a=2` gives both, and which one counts is up to the program. A `+` is a blank there and nowhere else, and `;` separates nothing.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
@@ -2178,6 +2201,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |
+| `net/url` | `url` | Addresses that are not strict, the user inside of a link unless it is asked for, and hosts with letters that are not ASCII |
 | `path`, `path/filepath` | `paths`, `folders` | Paths of Windows |
 | `bufio` | `lines`. `net.read` and `fs.read` give parts of any size, so nothing else needs a buffer around it | |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }`, `numbers`, `text.quoted` | A number for a smaller type is `parse_i64` and a comparison. Exponents such as `1.5e+07` are left out until somebody needs them |

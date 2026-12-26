@@ -1,0 +1,593 @@
+// Addresses such as `https://example.com:8080/a/b?q=1#top`, as RFC 3986 has them.
+//
+//     let u = try url.read("https://example.com/find?q=a%20b")
+//     let c = try await net.connect(unwrap_or(url.address(u), ""))
+//
+// Whatever two readers could take for two different addresses is refused here and never mended: a `\`, a blank, a control sign
+// or a letter that is not ASCII, a `%` without two digits, a name of a user before the host, a host that is a number in
+// disguise such as `127.1` or `0x7f000001`, a port that is empty or none, and `http` without a host. Only the scheme and the
+// host lose their capitals. How long an address may be is up to whoever reads it from a stranger.
+import bytes
+import text
+import utf8
+
+// The first four say at which byte. `not_text` is a `%` whose bytes are no UTF-8. `dots` is a part of a path that is `.` or
+// `..`, which leads elsewhere than its name says. `relative` is a base that is none.
+pub type url_err = enum { misplaced(i64), bad_host(i64), bad_port(i64), user_name(i64), no_host, not_text(i64), dots, relative } derives eq, show
+
+// Where each part ends in the text. A scheme, user or host that is not there is -1.
+pub type url = struct {
+    text: string,
+    scheme: i64,
+    user: i64,
+    host: i64,
+    // Of the scheme and what stands before the path.
+    front: i64,
+    path: i64,
+    query: i64,
+    port: option[i64],
+} derives eq
+    invariant scheme >= -1 and scheme < front and front <= path and path <= query and query <= len(text)
+    invariant user == -1 or (scheme + 3 <= user and user < host)
+    invariant host == -1 or (scheme + 3 <= host and host <= front)
+
+// One of what a query lists. A name may come more than once.
+pub type pair = struct { pub name: string, pub value: string } derives eq, show
+
+impl show for url {
+    fn show(x: url, out: mut string) needs { alloc } { append(mut out, x.text) }
+}
+
+// ---- Reading
+
+// An address, or what stands for one beside another, such as `../a?b` or `//example.com/a`; see `join`.
+pub fn read(s: str) -> url fails url_err needs { alloc }
+    example (catch read("http://good.com@bad.com/")) == err(user_name(7))
+    example (catch read("http:\\\\bad.com")) == err(misplaced(5))
+    example (catch read("http://2130706433/")) == err(bad_host(7))
+{
+    let u = try read_with_user(s)
+    if u.user >= 0 { fail user_name(host_from(u.scheme, -1)) }
+    u
+}
+
+// The same, where a user may stand before the host, as in the address of a database. No link of a stranger needs one.
+pub fn read_with_user(s: str) -> url fails url_err needs { alloc } {
+    try all_belong(s)
+    let v = bytes(s)
+    let first = first_of(v, 0, ":/?#")
+    let scheme = if first < len(v) and v[first] == ':' { first } else { -1 }
+    if scheme >= 0 { try scheme_of(v[0..scheme]) }
+    let name = ascii_lower(s[0..max(scheme, 0)])
+    let from = scheme + 1
+    let has_host = len(v) >= from + 2 and v[from] == '/' and v[from + 1] == '/'
+    let front = if has_host { first_of(v, from + 2, "/?#") } else { from }
+    let path = first_of(v, front, "?#")
+    let query = first_of(v, path, "#")
+    var user = -1
+    var host = -1
+    var port = usual_port(name)
+    if has_host {
+        let start = from + 2
+        let at = first_of(v[0..front], start, "@")
+        if at < front {
+            try only(v, start, at, PLAIN | SUB | COLON)
+            user = at
+        }
+        host = try host_to(s[0..front], host_from(scheme, user))
+        if host < front { port = some(try port_of(v[0..front], host + 1)) }
+        if host == host_from(scheme, user) and (user >= 0 or host < front) { fail bad_host(host) }
+    }
+    // Browsers find a host in `http:bad.com` all the same.
+    if usual_port(name) != none and host <= host_from(scheme, user) { fail no_host }
+    try only(v, front, path, PLAIN | SUB | COLON | AT | SLASH)
+    try only(v, path, query, PLAIN | SUB | COLON | AT | SLASH | ASK)
+    try only(v, min(query + 1, len(v)), len(v), PLAIN | SUB | COLON | AT | SLASH | ASK)
+    let host_start = if host >= 0 { host_from(scheme, user) } else { from }
+    let host_end = max(host, host_start)
+    let whole = "{name}{s[max(scheme, 0)..host_start]}{ascii_lower(s[host_start..host_end])}{s[host_end..len(s)]}"
+    url(text: move whole, scheme: scheme, user: user, host: host, front: front, path: path, query: query, port: port)
+}
+
+fn host_from(scheme: i64, user: i64) -> i64 needs {} { if user >= 0 { user + 1 } else { scheme + 3 } }
+
+fn usual_port(scheme: str) -> option[i64] needs {} {
+    match scheme {
+        "http" | "ws" => some(80),
+        "https" | "wss" => some(443),
+        _ => none,
+    }
+}
+
+// Which places a character may take: a name, a separator inside of a part, and those that separate parts.
+const PLAIN: u8 = 1
+const SUB: u8 = 2
+const COLON: u8 = 4
+const AT: u8 = 8
+const SLASH: u8 = 16
+const ASK: u8 = 32
+// Of a host in brackets, and the one in front of a fragment.
+const REST: u8 = 64
+const CLASS: array[u8, 256] = classes()
+
+fn classes() -> array[u8, 256] needs {} {
+    var out = array.filled[u8, 256](0)
+    let rows: array[row, 7] = [
+        row(of: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~", class: PLAIN),
+        row(of: "!$&'()*+,;=", class: SUB), row(of: ":", class: COLON), row(of: "@", class: AT), row(of: "/", class: SLASH), row(of: "?", class: ASK),
+        row(of: "[]#", class: REST),
+    ]
+    for r in rows { for b in bytes(r.of) { out[i64(b)] = r.class } }
+    out
+}
+
+type row = struct { of: string, class: u8 }
+
+// Every byte is one of an address, and behind each `%` are two digits.
+fn all_belong(s: str) fails url_err needs {} {
+    let v = bytes(s)
+    for i in 0..len(v) {
+        if v[i] == '%' {
+            if byte_at(v, i) == none { fail misplaced(i) }
+        } else if CLASS[i64(v[i])] == 0 { fail misplaced(i) }
+    }
+}
+
+fn only(v: slice[u8], from: i64, to: i64, class: u8) fails url_err needs {} {
+    for i in from..to { if v[i] != '%' and CLASS[i64(v[i])] & class == 0 { fail misplaced(i) } }
+}
+
+// Where one of these comes first, or the end.
+fn first_of(v: slice[u8], from: i64, set: str) -> i64 needs {} {
+    var i = from
+    while i < len(v) and bytes.find_byte(bytes(set), v[i]) == none { i += 1 }
+    i
+}
+
+fn is_letter(b: u8) -> bool needs {} { b | 32 >= 'a' and b | 32 <= 'z' }
+
+fn is_digit(b: u8) -> bool needs {} { b >= '0' and b <= '9' }
+
+fn scheme_of(v: slice[u8]) fails url_err needs {} {
+    if len(v) == 0 or not is_letter(v[0]) { fail misplaced(0) }
+    for i in 0..len(v) { if not (is_letter(v[i]) or is_digit(v[i]) or bytes.find_byte(bytes("+-."), v[i]) != none) { fail misplaced(i) } }
+}
+
+fn port_of(v: slice[u8], from: i64) -> i64 fails url_err needs {} {
+    if len(v) == from or len(v) > from + 5 or v[from] == '0' { fail bad_port(from) }
+    var n = 0
+    for b in v[from..len(v)] {
+        if not is_digit(b) { fail bad_port(from) }
+        n = n * 10 + i64(b - '0')
+    }
+    if n > 65535 { fail bad_port(from) }
+    n
+}
+
+// Where the host ends that begins at `from`. A `:` or the end of the text follows it.
+fn host_to(s: str, from: i64) -> i64 fails url_err needs {} {
+    let v = bytes(s)
+    if from < len(v) and v[from] == '[' {
+        let end = first_of(v, from, "]")
+        if end == len(v) or not is_ipv6(s[from + 1..end]) or (end + 1 < len(v) and v[end + 1] != ':') { fail bad_host(from) }
+        return end + 1
+    }
+    let end = first_of(v, from, ":")
+    if not is_name(s[from..end]) { fail bad_host(from) }
+    end
+}
+
+// A name as DNS has them, or four numbers. A system that reads `127.1`, `0x7f.1` or `0177.0.0.1` finds the same host as in
+// `127.0.0.1`, and whoever compared the text did not. No name of DNS ends in a number.
+fn is_name(host: str) -> bool needs {} {
+    if host == "" { return true }
+    let name = text.without_end(host, ".")
+    var last = 0
+    for part in split(name, ".") {
+        if part == "" { return false }
+        for b in bytes(part) { if not (is_letter(b) or is_digit(b) or b == '-' or b == '_') { return false } }
+        last = len(part)
+    }
+    let v = bytes(name)[len(name) - last..len(name)]
+    let is_hex = len(v) >= 2 and v[0] == '0' and v[1] | 32 == 'x' and are_hex(v[2..len(v)])
+    var is_number = true
+    for b in v { is_number = is_number and is_digit(b) }
+    not (is_hex or is_number) or is_ipv4(host)
+}
+
+fn are_hex(v: slice[u8]) -> bool needs {} {
+    for b in v { if digit_of(b) == none { return false } }
+    true
+}
+
+fn is_ipv4(host: str) -> bool needs {} {
+    var parts = 0
+    for part in split(host, ".") {
+        let v = bytes(part)
+        if len(v) == 0 or len(v) > 3 or (v[0] == '0' and len(v) > 1) { return false }
+        for b in v { if not is_digit(b) { return false } }
+        if unwrap_or(parse_i64(part), 256) > 255 { return false }
+        parts += 1
+    }
+    parts == 4
+}
+
+// Eight groups of up to four digits, the last two also as four numbers. One `::` stands for one group of zeros or more.
+fn is_ipv6(host: str) -> bool needs {} {
+    let short = find(host, "::")
+    match short {
+        some(i) => {
+            let behind = host[i + 2..len(host)]
+            let a = groups(host[0..i], false)
+            let b = groups(behind, true)
+            a >= 0 and b >= 0 and a + b < 8 and not contains(behind, "::")
+        },
+        none => host != "" and groups(host, true) == 8,
+    }
+}
+
+// How many groups these are, or -1 where one is wrong.
+fn groups(s: str, may_end_in_ipv4: bool) -> i64 needs {} {
+    if s == "" { return 0 }
+    var n = 0
+    var from = 0
+    while from <= len(s) {
+        let end = first_of(bytes(s), from, ":")
+        let v = bytes(s)[from..end]
+        if may_end_in_ipv4 and end == len(s) and is_ipv4(s[from..end]) { return n + 2 }
+        if len(v) == 0 or len(v) > 4 or not are_hex(v) { return -1 }
+        n += 1
+        from = end + 1
+    }
+    n
+}
+
+// ---- Its parts. One that is not there is empty.
+
+pub fn scheme(u: url) -> str from u needs {} { if u.scheme >= 0 { u.text[0..u.scheme] } else { "" } }
+
+// The user, and behind a `:` a password, as they stand there: `decode` each. Nobody should write it into a log.
+pub fn user(u: url) -> str from u needs {} { if u.user >= 0 { u.text[u.scheme + 3..u.user] } else { "" } }
+
+// In small letters, and with the brackets of an IPv6 address.
+pub fn host(u: url) -> str from u needs {} { if u.host >= 0 { u.text[host_from(u.scheme, u.user)..u.host] } else { "" } }
+
+// The one that is written, or else the usual one of `http`, `https`, `ws` and `wss`.
+pub fn port(u: url) -> option[i64] needs {} { u.port }
+
+// The host with the port if one is written, as a request names it in `Host`.
+pub fn authority(u: url) -> str from u needs {} { if u.host >= 0 { u.text[host_from(u.scheme, u.user)..u.front] } else { "" } }
+
+// The host and the port for `net.connect`.
+pub fn address(u: url) -> option[string] needs { alloc } {
+    let name = host(u)
+    match u.port { some(p) => if name == "" { none } else { some("{name}:{p}") }, none => none }
+}
+
+// These four as they stand there. A path may have `..` in it, and `%2e%2e`; `segments` refuses both.
+pub fn path(u: url) -> str from u needs {} { u.text[u.front..u.path] }
+
+pub fn query(u: url) -> str from u needs {} { if u.query > u.path { u.text[u.path + 1..u.query] } else { "" } }
+
+pub fn fragment(u: url) -> str from u needs {} { if len(u.text) > u.query { u.text[u.query + 1..len(u.text)] } else { "" } }
+
+// The path and the query, as the first line of a request has them.
+pub fn target(u: url) -> string needs { alloc } {
+    let rest = u.text[u.front..u.query]
+    if starts_with(rest, "/") { copy rest } else { "/{rest}" }
+}
+
+// The path cut at each `/`, and each part decoded. One that ends in `/` has an empty part at the end. A part may have a `/` in
+// it, which was `%2F`, so whoever makes a name of a file of it opens that with `fs.open_under`.
+pub fn segments(u: url) -> vec[string] fails url_err needs { alloc } {
+    var out: vec[string] = []
+    var from = if u.path > u.front and bytes(u.text)[u.front] == '/' { u.front + 1 } else { u.front }
+    if u.path == u.front { return out }
+    while from <= u.path {
+        let end = min(first_of(bytes(u.text), from, "/"), u.path)
+        let part = try decoded(u.text, from, end, false)
+        if part == "." or part == ".." { fail dots }
+        push(mut out, move part)
+        from = end + 1
+    }
+    out
+}
+
+// What the query lists, in its order; see `read_pairs`.
+pub fn pairs(u: url) -> vec[pair] fails url_err needs { alloc } { try pairs_in(u.text, min(u.path + 1, u.query), u.query) }
+
+// Whether both are on one server, as browsers see it: the scheme, the host and the port are the same. Ask this before a password
+// or a cookie goes along to where somebody was sent on.
+pub fn same_origin(a: url, b: url) -> bool needs {} {
+    if a.port == none or a.port != b.port or a.scheme < 0 or a.host < 0 or b.host < 0 { return false }
+    a.text[0..a.scheme] == b.text[0..max(b.scheme, 0)] and host(a) == host(b)
+}
+
+// ---- Joining
+
+// Where `to` leads for whoever is at `base`, by the rules of RFC 3986, 5.2. It may be another server: `//bad.com` is.
+pub fn join(base: url, to: url) -> url fails url_err needs { alloc } {
+    if base.scheme < 0 { fail relative }
+    let has_host = to.host >= 0 or (to.scheme < 0 and base.host >= 0)
+    let front = if to.scheme >= 0 {
+        copy to.text[0..to.front]
+    } else if to.host >= 0 {
+        "{base.text[0..base.scheme]}:{to.text[0..to.front]}"
+    } else {
+        copy base.text[0..base.front]
+    }
+    let way = path(to)
+    let stays = to.scheme < 0 and to.host < 0 and way == ""
+    let path = if stays {
+        copy path(base)
+    } else if to.scheme >= 0 or to.host >= 0 or starts_with(way, "/") {
+        without_dots(way)
+    } else if base.host >= 0 and path(base) == "" {
+        without_dots("/{way}")
+    } else {
+        without_dots("{match text.find_last(path(base), "/") { some(i) => path(base)[0..i + 1], none => "" }}{way}")
+    }
+    let query = if stays and to.query == to.path { base.text[base.path..base.query] } else { to.text[to.path..to.query] }
+    // What was a path would be read as a host.
+    if not has_host and starts_with(path, "//") { fail no_host }
+    try read_with_user("{front}{path}{query}{to.text[to.query..len(to.text)]}")
+}
+
+// RFC 3986, 5.2.4.
+fn without_dots(path: str) -> string needs { alloc } {
+    var out: vec[string] = []
+    var at = 0
+    while at < len(path) {
+        let rest = path[at..len(path)]
+        if starts_with(rest, "../") {
+            at += 3
+        } else if starts_with(rest, "./") {
+            at += 2
+        } else if starts_with(rest, "/./") {
+            at += 2
+        } else if starts_with(rest, "/../") {
+            at += 3
+            if len(out) > 0 { _ = pop(mut out) }
+        } else if rest == "/." or rest == "/.." {
+            if rest == "/.." and len(out) > 0 { _ = pop(mut out) }
+            push(mut out, "/")
+            break
+        } else if rest == "." or rest == ".." {
+            break
+        } else {
+            let end = first_of(bytes(path), at + 1, "/")
+            push(mut out, copy path[at..end])
+            at = end
+        }
+    }
+    join(out, "")
+}
+
+// ---- Writing
+
+// The same with another path, each part encoded. None may be `.` or `..`.
+pub fn with_path(u: url, parts: slice[string]) -> url fails url_err needs { alloc } {
+    var path = ""
+    for part in parts {
+        if part == "." or part == ".." { fail dots }
+        append(mut path, "/{encode(part)}")
+    }
+    if u.host < 0 and starts_with(path, "//") { fail no_host }
+    try read_with_user("{u.text[0..u.front]}{path}{u.text[u.path..len(u.text)]}")
+}
+
+// The same with another query, or with none if there are no pairs.
+pub fn with_pairs(u: url, pairs: slice[pair]) -> url needs { alloc } {
+    let query = if len(pairs) == 0 { "" } else { "?{write_pairs(pairs)}" }
+    let whole = "{u.text[0..u.path]}{query}{u.text[u.query..len(u.text)]}"
+    url(text: move whole, scheme: u.scheme, user: u.user, host: u.host, front: u.front, path: u.path, query: u.path + len(query), port: u.port)
+}
+
+// The same without what stands behind the `#`, which no server gets to see.
+pub fn without_fragment(u: url) -> url needs { alloc } {
+    url(text: copy u.text[0..u.query], scheme: u.scheme, user: u.user, host: u.host, front: u.front, path: u.path, query: u.query, port: u.port)
+}
+
+// ---- Text in an address
+
+// Every byte but letters, digits, `-`, `.`, `_` and `~` as `%` and two digits, so it can stand in any part.
+pub fn encode(s: str) -> string needs { alloc }
+    example encode("a b/ü") == "a%20b%2F%C3%BC"
+    ensures len(result) >= len(s)
+{
+    var out: vec[u8] = []
+    for b in bytes(s) {
+        if CLASS[i64(b)] == PLAIN {
+            push(mut out, b)
+        } else {
+            push(mut out, '%')
+            push(mut out, bytes(DIGITS)[i64(b >> 4)])
+            push(mut out, bytes(DIGITS)[i64(b & 15)])
+        }
+    }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+const DIGITS: str = "0123456789ABCDEF"
+
+// The other way round. A `+` stays one; only in pairs it is a blank.
+pub fn decode(s: str) -> string fails url_err needs { alloc }
+    example (catch decode("a%20b+%C3%BC")) == ok("a b+ü")
+    example (catch decode("a%ff")) == err(not_text(1))
+{
+    try decoded(s, 0, len(s), false)
+}
+
+// `a=1&b=x+y` as a query or a form has it: in order, each decoded, and a `+` is a blank. One without a `=` has an empty value.
+pub fn read_pairs(s: str) -> vec[pair] fails url_err needs { alloc }
+    example (catch read_pairs("a=1&&a=x+y%26&b")) == ok([pair(name: "a", value: "1"), pair(name: "a", value: "x y&"), pair(name: "b", value: "")])
+{
+    try pairs_in(s, 0, len(s))
+}
+
+pub fn write_pairs(pairs: slice[pair]) -> string needs { alloc }
+    example write_pairs([pair(name: "a", value: "x y"), pair(name: "a", value: "=")]) == "a=x%20y&a=%3D"
+{
+    var out = ""
+    for p in pairs { append(mut out, "{if out == "" { "" } else { "&" }}{encode(p.name)}={encode(p.value)}") }
+    out
+}
+
+fn pairs_in(s: str, from: i64, to: i64) -> vec[pair] fails url_err needs { alloc } {
+    var out: vec[pair] = []
+    var at = from
+    while at < to {
+        let end = min(first_of(bytes(s), at, "&"), to)
+        let mark = min(first_of(bytes(s), at, "="), end)
+        if end > at { push(mut out, pair(name: try decoded(s, at, mark, true), value: try decoded(s, min(mark + 1, end), end, true))) }
+        at = end + 1
+    }
+    out
+}
+
+fn decoded(s: str, from: i64, to: i64, plus_is_blank: bool) -> string fails url_err needs { alloc } {
+    let v = bytes(s)[0..to]
+    var out: vec[u8] = []
+    var i = from
+    while i < to {
+        let b = v[i]
+        if b == '%' {
+            match byte_at(v, i) { some(x) => push(mut out, x), none => { fail misplaced(i) } }
+            i += 3
+        } else {
+            push(mut out, if b == '+' and plus_is_blank { ' ' } else { b })
+            i += 1
+        }
+    }
+    let good = utf8.valid_length(out)
+    if good < len(out) {
+        // The same way once more, up to the byte that is wrong.
+        var at = from
+        for _ in 0..good { at += if v[at] == '%' { 3 } else { 1 } }
+        fail not_text(at)
+    }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+// What the two digits behind a `%` say.
+fn byte_at(v: slice[u8], at: i64) -> option[u8] needs {} {
+    if at + 2 >= len(v) { return none }
+    match digit_of(v[at + 1]) {
+        some(high) => match digit_of(v[at + 2]) { some(low) => some(high << 4 | low), none => none },
+        none => none,
+    }
+}
+
+fn digit_of(b: u8) -> option[u8] needs {} {
+    if is_digit(b) { return some(b - '0') }
+    if b | 32 >= 'a' and b | 32 <= 'f' { some((b | 32) - 'a' + 10) } else { none }
+}
+
+// ---- Tests
+
+type case = struct { given: string, wants: string }
+
+fn joined(base: str, to: str) -> string needs { alloc } {
+    match catch joined_or(base, to) { ok(s) => s, err(e) => "{e}" }
+}
+
+fn joined_or(base: str, to: str) -> string fails url_err needs { alloc } { "{try join(try read(base), try read(to))}" }
+
+test "the examples of RFC 3986, 5.4" {
+    let base = "http://a/b/c/d;p?q"
+    let rows: vec[case] = [
+        case(given: "g:h", wants: "g:h"), case(given: "g", wants: "http://a/b/c/g"), case(given: "./g", wants: "http://a/b/c/g"),
+        case(given: "g/", wants: "http://a/b/c/g/"), case(given: "/g", wants: "http://a/g"), case(given: "//g", wants: "http://g"),
+        case(given: "?y", wants: "http://a/b/c/d;p?y"), case(given: "g?y", wants: "http://a/b/c/g?y"), case(given: "#s", wants: "http://a/b/c/d;p?q#s"),
+        case(given: "g#s", wants: "http://a/b/c/g#s"), case(given: "g?y#s", wants: "http://a/b/c/g?y#s"), case(given: ";x", wants: "http://a/b/c/;x"),
+        case(given: "g;x", wants: "http://a/b/c/g;x"), case(given: "g;x?y#s", wants: "http://a/b/c/g;x?y#s"), case(given: "", wants: "http://a/b/c/d;p?q"),
+        case(given: ".", wants: "http://a/b/c/"), case(given: "./", wants: "http://a/b/c/"), case(given: "..", wants: "http://a/b/"),
+        case(given: "../", wants: "http://a/b/"), case(given: "../g", wants: "http://a/b/g"), case(given: "../..", wants: "http://a/"),
+        case(given: "../../", wants: "http://a/"), case(given: "../../g", wants: "http://a/g"),
+        case(given: "../../../g", wants: "http://a/g"), case(given: "../../../../g", wants: "http://a/g"), case(given: "/./g", wants: "http://a/g"),
+        case(given: "/../g", wants: "http://a/g"), case(given: "g.", wants: "http://a/b/c/g."), case(given: ".g", wants: "http://a/b/c/.g"),
+        case(given: "g..", wants: "http://a/b/c/g.."), case(given: "..g", wants: "http://a/b/c/..g"), case(given: "./../g", wants: "http://a/b/g"),
+        case(given: "./g/.", wants: "http://a/b/c/g/"), case(given: "g/./h", wants: "http://a/b/c/g/h"), case(given: "g/../h", wants: "http://a/b/c/h"),
+        case(given: "g;x=1/./y", wants: "http://a/b/c/g;x=1/y"), case(given: "g;x=1/../y", wants: "http://a/b/c/y"),
+        case(given: "g?y/./x", wants: "http://a/b/c/g?y/./x"), case(given: "g?y/../x", wants: "http://a/b/c/g?y/../x"),
+        case(given: "g#s/./x", wants: "http://a/b/c/g#s/./x"), case(given: "g#s/../x", wants: "http://a/b/c/g#s/../x"),
+        // The RFC lets it stay `http:g`, and older readers take it for `http://a/b/c/g`. So it is refused.
+        case(given: "http:g", wants: "no_host"),
+    ]
+    for r in rows { assert joined(base, r.given) == r.wants }
+}
+
+test "joining keeps a path from becoming a host" {
+    assert joined("a:/b", "/..//evil.com") == "no_host" and joined("a:b/c", "../../d") == "a:/d"
+    assert joined("http://a", "g") == "http://a/g" and joined("http://a/b", "/..//evil.com") == "http://a//evil.com"
+    assert joined("/a", "b") == "relative" and joined("https://a/b", "//evil.com") == "https://evil.com"
+}
+
+test "what two readers could take for different addresses is refused" {
+    let rows: vec[case] = [
+        case(given: "http://good.com@evil.com/", wants: "user_name(7)"), case(given: "http://good.com:80@evil.com/", wants: "user_name(7)"),
+        case(given: "http://good.com%40evil.com/", wants: "bad_host(7)"), case(given: "//a@evil.com", wants: "user_name(2)"),
+        case(given: "http://evil.com\\@good.com/", wants: "misplaced(15)"), case(given: "http:\\\\evil.com", wants: "misplaced(5)"),
+        case(given: "/\\evil.com", wants: "misplaced(1)"), case(given: "http:evil.com", wants: "no_host"), case(given: "http:/evil.com", wants: "no_host"),
+        case(given: "http:///evil.com", wants: "no_host"), case(given: "http://", wants: "no_host"), case(given: "http://:80/", wants: "bad_host(7)"),
+        case(given: "http://a.com/\r\nHost: b", wants: "misplaced(13)"), case(given: "http://a.com/\tb", wants: "misplaced(13)"),
+        case(given: " http://a.com/", wants: "misplaced(0)"), case(given: "http://a.com/ ", wants: "misplaced(13)"), case(given: "http://a.com/\u{0}", wants: "misplaced(13)"),
+        case(given: "java\nscript:a", wants: "misplaced(4)"), case(given: "http://a\u{ff0f}b.com/", wants: "misplaced(8)"), case(given: "http://bücher.de/", wants: "misplaced(8)"),
+        case(given: "http://a.com/%", wants: "misplaced(13)"), case(given: "http://a.com/%4", wants: "misplaced(13)"), case(given: "http://a.com/%zz", wants: "misplaced(13)"),
+        case(given: "http://2130706433/", wants: "bad_host(7)"), case(given: "http://127.1/", wants: "bad_host(7)"), case(given: "http://0x7f.0.0.1/", wants: "bad_host(7)"),
+        case(given: "http://0x7F000001/", wants: "bad_host(7)"), case(given: "http://0177.0.0.1/", wants: "bad_host(7)"), case(given: "http://127.0.0.1./", wants: "bad_host(7)"),
+        case(given: "http://127.0.0.256/", wants: "bad_host(7)"), case(given: "http://1.2.3.4.5/", wants: "bad_host(7)"), case(given: "http://a.0x/", wants: "bad_host(7)"),
+        case(given: "http://a..b/", wants: "bad_host(7)"), case(given: "http://./", wants: "bad_host(7)"), case(given: "http://a,b/", wants: "bad_host(7)"),
+        case(given: "http://a.com:/", wants: "bad_port(13)"), case(given: "http://a.com:0/", wants: "bad_port(13)"), case(given: "http://a.com:080/", wants: "bad_port(13)"),
+        case(given: "http://a.com:65536/", wants: "bad_port(13)"), case(given: "http://a.com:80:80/", wants: "bad_port(13)"), case(given: "http://a.com:+80/", wants: "bad_port(13)"),
+        case(given: "http://[::1/", wants: "bad_host(7)"), case(given: "http://[::1]a/", wants: "bad_host(7)"), case(given: "http://[::1%25en0]/", wants: "bad_host(7)"),
+        case(given: "http://[1::2::3]/", wants: "bad_host(7)"), case(given: "http://[:::]/", wants: "bad_host(7)"), case(given: "http://[1:2:3:4:5:6:7::8]/", wants: "bad_host(7)"),
+        case(given: "http://[::127.1]/", wants: "bad_host(7)"), case(given: "http://[v1.a]/", wants: "bad_host(7)"), case(given: "http://a[b]/", wants: "bad_host(7)"),
+        case(given: "http://a.com/[", wants: "misplaced(13)"), case(given: "http://a.com/#a#b", wants: "misplaced(15)"),
+        case(given: ":a", wants: "misplaced(0)"), case(given: "1a:b", wants: "misplaced(0)"), case(given: "a_b:c", wants: "misplaced(1)"),
+    ]
+    for r in rows { assert "{catch read(r.given)}" == "err({r.wants})" }
+}
+
+test "the parts, and what a request needs of them" { parts_hold() catch e { assert "{e}" == "" } }
+
+fn parts_hold() fails url_err needs { alloc } {
+    let u = try read("HTTPS://Example.COM:8443/a%2Fb/%C3%BC/?q=1&q=%26&&r#Top")
+    assert "{u}" == "https://example.com:8443/a%2Fb/%C3%BC/?q=1&q=%26&&r#Top"
+    assert scheme(u) == "https" and host(u) == "example.com" and port(u) == some(8443) and fragment(u) == "Top" and user(u) == ""
+    assert authority(u) == "example.com:8443" and address(u) == some("example.com:8443") and path(u) == "/a%2Fb/%C3%BC/" and query(u) == "q=1&q=%26&&r"
+    assert target(u) == "/a%2Fb/%C3%BC/?q=1&q=%26&&r" and "{without_fragment(u)}#Top" == "{u}"
+    assert try segments(u) == ["a/b", "ü", ""] and "{try with_path(u, try segments(u))}" == "{u}"
+    let found = try pairs(u)
+    assert found == [pair(name: "q", value: "1"), pair(name: "q", value: "&"), pair(name: "r", value: "")]
+    let again = with_pairs(u, found)
+    assert "{again}" == "https://example.com:8443/a%2Fb/%C3%BC/?q=1&q=%26&r=#Top" and again == try read("{again}")
+    let none_left = with_pairs(u, [])
+    assert "{none_left}" == "https://example.com:8443/a%2Fb/%C3%BC/#Top" and none_left == try read("{none_left}")
+
+    let bare = try read("http://a.com?q")
+    assert target(bare) == "/?q" and address(bare) == some("a.com:80") and try segments(bare) == [] and "{try with_path(bare, ["b c", "d/e"])}" == "http://a.com/b%20c/d%2Fe?q"
+    assert address(try read("http://[::FFFF:127.0.0.1]")) == some("[::ffff:127.0.0.1]:80") and address(try read("ftp://a")) == none and host(try read("file:///a")) == ""
+    let base = try read_with_user("postgres://me:a%40b@db:5432/shop")
+    assert user(base) == "me:a%40b" and authority(base) == "db:5432" and host(base) == "db" and path(base) == "/shop"
+    assert path(try read("mailto:a@b.com")) == "a@b.com" and scheme(try read("a/b:c")) == "" and try segments(try read("a/b:c")) == ["a", "b:c"]
+}
+
+test "no part of a path leads up" { dots_hold() catch e { assert "{e}" == "" } }
+
+fn dots_hold() fails url_err needs { alloc } {
+    for p in ["/a/../b", "/%2e%2E/etc/passwd", "/a/.%2e", "/."] { assert catch segments(try read(p)) == err(dots) }
+    let u = try read("http://a")
+    assert catch with_path(u, [".."]) == err(dots) and catch with_path(try read("a:b"), ["", "evil.com"]) == err(no_host)
+    assert "{try with_path(u, ["", "b"])}" == "http://a//b"
+    assert catch segments(try read("/a/%ff")) == err(not_text(3)) and catch pairs(try read("?a=%c3%28")) == err(not_text(3)) and catch read_pairs("a=%") == err(misplaced(2))
+}
+
+test "one server is the scheme, the host and the port" { origins_hold() catch e { assert "{e}" == "" } }
+
+fn origins_hold() fails url_err needs { alloc } {
+    let home = try read("https://a.com/login")
+    for same in ["https://A.com", "https://a.com:443/x"] { assert same_origin(home, try read(same)) }
+    for other in ["http://a.com", "https://a.com:8443", "https://a.com.evil.com", "https://b.a.com", "//a.com", "/login"] { assert not same_origin(home, try read(other)) }
+    assert not same_origin(try read("file:///a"), try read("file:///a"))
+}
