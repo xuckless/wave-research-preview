@@ -1,0 +1,386 @@
+// Trial: a JSON text as one list of nodes, with places in it instead of a tree of values. The layout follows an idea of
+// yyjson. Measured beside `json` with the files of `experiments/formats`.
+import bits
+
+// One value of a document. Only the document gives one, and it stays the same value when others are added.
+pub type place = copy struct { at: u32 } derives eq
+
+pub type kind = copy enum { null, no, yes, number, text, made_text, list, object } derives eq, show
+
+// `at` is where a text or a number begins and `size` how long it is; of a list or an object it is the last one in it, and
+// how many. The first one stands behind it, or nothing. `next` is what follows in the same list, and a value stands behind
+// its name. So one is added without moving any.
+type node = copy struct { kind: kind, size: u32, at: u32, next: u32 }
+
+// `made` has the texts that had escapes, and those that were put in later.
+pub type doc = struct { src: string, made: string, nodes: vec[node] }
+
+const NOWHERE: u32 = 0xffff_ffff
+const EACH: u64 = 0x0101_0101_0101_0101
+
+// The first place from `at` on of a quote, a backslash or a control character, or the end.
+fn plain_end(v: slice[u8], at: i64) -> i64 needs {}
+    requires 0 <= at and at <= len(v)
+    ensures result >= at and result <= len(v)
+{
+    var i = at
+    while i + 8 <= len(v) {
+        // `binary.u64_at` written out, since it is not built in across pieces of C.
+        let b = v[i..i + 8]
+        let x = u64(b[0]) | u64(b[1]) << 8 | u64(b[2]) << 16 | u64(b[3]) << 24 | u64(b[4]) << 32 | u64(b[5]) << 40 | u64(b[6]) << 48 | u64(b[7]) << 56
+        let less = (x -% EACH * ' ') | ((x ^ EACH * '"') -% EACH) | ((x ^ EACH * '\\') -% EACH)
+        let hits = less & ~x & (EACH * 0x80)
+        if hits != 0 { return i + bits.trailing_zeros(hits) / 8 }
+        i += 8
+    }
+    while i < len(v) and v[i] >= ' ' and v[i] != '"' and v[i] != '\\' { i += 1 }
+    i
+}
+
+fn is_digit(c: u8) -> bool needs {} { c -% '0' < 10 }
+
+fn space_end(v: slice[u8], at: i64) -> i64 needs {}
+    requires at >= 0
+{
+    var i = at
+    while i < len(v) and v[i] <= ' ' and (v[i] == ' ' or v[i] == '\n' or v[i] == '\r' or v[i] == '\t') { i += 1 }
+    i
+}
+
+// Where the number ends, or 0 if there is none.
+fn number_end(v: slice[u8], at: i64) -> i64 needs {}
+    requires at >= 0
+{
+    var i = at
+    if i < len(v) and v[i] == '-' { i += 1 }
+    if i < len(v) and v[i] == '0' { i += 1 } else {
+        let from = i
+        while i < len(v) and is_digit(v[i]) { i += 1 }
+        if i == from { return 0 }
+    }
+    if i < len(v) and v[i] == '.' {
+        i += 1
+        let from = i
+        while i < len(v) and is_digit(v[i]) { i += 1 }
+        if i == from { return 0 }
+    }
+    if i < len(v) and (v[i] == 'e' or v[i] == 'E') {
+        i += 1
+        if i < len(v) and (v[i] == '+' or v[i] == '-') { i += 1 }
+        let from = i
+        while i < len(v) and is_digit(v[i]) { i += 1 }
+        if i == from { return 0 }
+    }
+    i
+}
+
+// The number of four hexadecimal digits, or -1.
+fn hex(v: slice[u8], at: i64) -> i64 needs {}
+    requires at >= 0 and at <= len(v)
+{
+    if at + 4 > len(v) { return -1 }
+    var n = 0
+    for c in v[at..at + 4] {
+        let d = if is_digit(c) { c - '0' } else if c >= 'a' and c <= 'f' { c - 'a' + 10 } else if c >= 'A' and c <= 'F' { c - 'A' + 10 } else { return -1 }
+        n = n << 4 | i64(d)
+    }
+    n
+}
+
+// Takes apart the text from `start` on whose first escape is at `first`. Gives the place of its last quote, or 0.
+fn unescape(src: str, start: i64, first: i64, made: mut string) -> i64 needs { alloc }
+    requires 0 <= start and start <= first and first <= len(src)
+{
+    let v = bytes(src)
+    var from = start
+    var i = first
+    while true {
+        append(mut made, src[from..i])
+        if i >= len(v) or v[i] < ' ' { return 0 }
+        if v[i] == '"' { return i }
+        if i + 1 >= len(v) { return 0 }
+        let c = v[i + 1]
+        i += 2
+        match c {
+            '"' => append(mut made, "\""),
+            '\\' => append(mut made, "\\"),
+            '/' => append(mut made, "/"),
+            'b' => append(mut made, "\u{8}"),
+            'f' => append(mut made, "\u{c}"),
+            'n' => append(mut made, "\n"),
+            'r' => append(mut made, "\r"),
+            't' => append(mut made, "\t"),
+            'u' => {
+                var code = hex(v, i)
+                if code < 0 { return 0 }
+                i += 4
+                if code >= 0xd800 and code < 0xdc00 and i + 6 <= len(v) and v[i] == '\\' and v[i + 1] == 'u' {
+                    let low = hex(v, i + 2)
+                    if low >= 0xdc00 and low < 0xe000 {
+                        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
+                        i += 6
+                    }
+                }
+                match string.from_code(u32(code)) {
+                    some(s) => append(mut made, s),
+                    none => return 0,
+                }
+            },
+            _ => return 0,
+        }
+        from = i
+        i = plain_end(v, i)
+    }
+}
+
+fn following(d: doc) -> u32 needs {} { trunc[u32](len(d.nodes) + 1) }
+
+// Reads the text whose first quote is before `at`. Gives the place behind it, or 0.
+fn add_text(d: mut doc, at: i64) -> i64 needs { alloc }
+    requires 1 <= at and at <= len(d.src) and d.src[at - 1] == '"'
+{
+    let end = plain_end(bytes(d.src), at)
+    if end < len(d.src) and d.src[end] == '"' {
+        push(mut d.nodes, node(kind: text, size: trunc[u32](end - at), at: trunc[u32](at), next: following(d)))
+        return end + 1
+    }
+    let begin = len(d.made)
+    let last = unescape(d.src, at, end, mut d.made)
+    if last == 0 { return 0 }
+    push(mut d.nodes, node(kind: made_text, size: trunc[u32](len(d.made) - begin), at: trunc[u32](begin), next: following(d)))
+    last + 1
+}
+
+fn is_word(v: slice[u8], at: i64, word: str) -> bool needs {}
+    requires at >= 0 and at <= len(v)
+{
+    at + len(word) <= len(v) and v[at..at + len(word)] == bytes(word)
+}
+
+// Whether all of it is one value. If not, a `json.reader` can say why.
+fn build(d: mut doc, deepest: i64) -> bool needs { alloc } {
+    let size = len(d.src)
+    if size >= i64(NOWHERE) { return false }
+    var i = if starts_with(d.src, "\u{feff}") { 3 } else { 0 }
+    var last: u32 = 0
+    var open = NOWHERE
+    var depth = 0
+    var count: u32 = 0
+    while true {
+        i = space_end(bytes(d.src), i)
+        if i >= size { return false }
+        let c = d.src[i]
+        if c == '"' {
+            i = add_text(mut d, i + 1)
+            if i == 0 { return false }
+        } else if c == '[' or c == '{' {
+            if depth >= deepest { return false }
+            depth += 1
+            // Until it is closed, `size` keeps how many the one around it has so far, and `next` which one that is.
+            push(mut d.nodes, node(kind: if c == '[' { list } else { object }, size: count, at: 0, next: open))
+            open = trunc[u32](len(d.nodes) - 1)
+            count = 0
+            i = space_end(bytes(d.src), i + 1)
+            if i >= size { return false }
+            if d.src[i] != (if c == '[' { ']' } else { '}' }) {
+                if c == '{' {
+                    i = add_name(mut d, i)
+                    if i == 0 { return false }
+                }
+                continue
+            }
+        } else if c == '-' or is_digit(c) {
+            let end = number_end(bytes(d.src), i)
+            if end == 0 { return false }
+            push(mut d.nodes, node(kind: number, size: trunc[u32](end - i), at: trunc[u32](i), next: following(d)))
+            i = end
+        } else {
+            let word = if c == 't' { "true" } else if c == 'f' { "false" } else { "null" }
+            if not is_word(bytes(d.src), i, word) { return false }
+            push(mut d.nodes, node(kind: if c == 't' { yes } else if c == 'f' { no } else { null }, size: 0, at: 0, next: following(d)))
+            i += len(word)
+        }
+        // What follows a value, or closes a list or an object that is empty.
+        var is_empty = len(d.nodes) > 0 and trunc[u32](len(d.nodes) - 1) == open
+        if not is_empty {
+            count += 1
+            last = trunc[u32](len(d.nodes) - 1)
+        }
+        while true {
+            if open == NOWHERE { return space_end(bytes(d.src), i) == size }
+            i = space_end(bytes(d.src), i)
+            if i >= size { return false }
+            let is_object = d.nodes[i64(open)].kind == object
+            let after = d.src[i]
+            i += 1
+            if after == ',' and not is_empty {
+                if is_object {
+                    i = add_name(mut d, space_end(bytes(d.src), i))
+                    if i == 0 { return false }
+                }
+                break
+            }
+            if after != (if is_object { '}' } else { ']' }) { return false }
+            is_empty = false
+            if is_object and count > 1 and not are_different(d, i64(open), count) { return false }
+            let before = d.nodes[i64(open)]
+            d.nodes[i64(open)].size = count
+            d.nodes[i64(open)].at = last
+            last = open
+            d.nodes[i64(open)].next = trunc[u32](len(d.nodes))
+            count = before.size + 1
+            open = before.next
+            depth -= 1
+        }
+    }
+}
+
+// A name with its colon. Gives the place behind, or 0.
+fn add_name(d: mut doc, at: i64) -> i64 needs { alloc }
+    requires at >= 0
+{
+    if at >= len(d.src) or d.src[at] != '"' { return 0 }
+    let end = add_text(mut d, at + 1)
+    if end == 0 { return 0 }
+    let i = space_end(bytes(d.src), end)
+    if i >= len(d.src) or d.src[i] != ':' { return 0 }
+    i + 1
+}
+
+fn written(d: doc, n: node) -> str from d needs {} {
+    let at = i64(n.at)
+    if n.kind == made_text { d.made[at..at + i64(n.size)] } else { d.src[at..at + i64(n.size)] }
+}
+
+const FEW: u32 = 16
+
+// Whether no name comes twice.
+fn are_different(d: doc, object: i64, count: u32) -> bool needs { alloc } {
+    if count > FEW {
+        var seen = map.new[string, bool]()
+        var i = object + 1
+        for _ in 0..count {
+            if contains(seen, written(d, d.nodes[i])) { return false }
+            insert(mut seen, copy written(d, d.nodes[i]), true)
+            i = i64(d.nodes[i + 1].next)
+        }
+        return true
+    }
+    var names = array.filled[node, 16](node(kind: null, size: 0, at: 0, next: 0))
+    var i = object + 1
+    for k in 0..i64(count) {
+        let n = d.nodes[i]
+        for j in 0..k {
+            if names[j].size == n.size and written(d, names[j]) == written(d, n) { return false }
+        }
+        names[k & 15] = n
+        i = i64(d.nodes[i + 1].next)
+    }
+    true
+}
+
+pub fn parse(text: move string) -> option[doc] needs { alloc } {
+    var d = doc(src: move text, made: "", nodes: [])
+    if build(mut d, 1000) { some(move d) } else { none }
+}
+
+pub fn size(d: doc) -> i64 needs {} { len(d.nodes) }
+
+pub fn root(d: doc) -> place needs {} { place(at: 0) }
+
+pub fn kind_of(d: doc, p: place) -> kind needs {} { d.nodes[i64(p.at)].kind }
+
+// The items of a list, or the values of an object. Of anything else there are none.
+pub iter fn items(d: doc, p: place) -> place needs {} {
+    let n = d.nodes[i64(p.at)]
+    if n.kind == list or n.kind == object {
+        let step: i64 = if n.kind == object { 2 } else { 1 }
+        var i = i64(p.at) + step
+        for _ in 0..n.size {
+            yield place(at: trunc[u32](i))
+            i = i64(d.nodes[i].next) + step - 1
+        }
+    }
+}
+
+pub fn member(d: doc, p: place, name: str) -> option[place] needs {} {
+    let n = d.nodes[i64(p.at)]
+    if n.kind != object { return none }
+    var i = i64(p.at) + 1
+    for _ in 0..n.size {
+        if i64(d.nodes[i].size) == len(name) and written(d, d.nodes[i]) == name { return some(place(at: trunc[u32](i + 1))) }
+        i = i64(d.nodes[i + 1].next)
+    }
+    none
+}
+
+// The text of a text, or the digits of a number.
+pub fn said(d: doc, p: place) -> str from d needs {} { written(d, d.nodes[i64(p.at)]) }
+
+// Puts a text in the place of what is there.
+pub fn set_text(d: mut doc, p: place, s: str) needs { alloc }
+    changes d
+{
+    let begin = trunc[u32](len(d.made))
+    append(mut d.made, s)
+    d.nodes[i64(p.at)] = node(kind: made_text, size: trunc[u32](len(s)), at: begin, next: d.nodes[i64(p.at)].next)
+}
+
+// As it was written, but with no space. Gives the place behind.
+pub fn show_at(d: doc, at: i64, out: mut string) -> i64 needs { alloc }
+    changes out
+{
+    let n = d.nodes[at]
+    match n.kind {
+        null => append(mut out, "null"),
+        no => append(mut out, "false"),
+        yes => append(mut out, "true"),
+        number => append(mut out, written(d, n)),
+        text | made_text => append(mut out, quoted(written(d, n))),
+        list | object => {
+            append(mut out, if n.kind == list { "[" } else { "\{" })
+            var i = at + 1
+            for k in 0..n.size {
+                if k > 0 { append(mut out, ",") }
+                if n.kind == object {
+                    append(mut out, quoted(written(d, d.nodes[i])))
+                    append(mut out, ":")
+                    i += 1
+                }
+                _ = show_at(d, i, mut out)
+                i = i64(d.nodes[i].next)
+            }
+            append(mut out, if n.kind == list { "]" } else { "}" })
+            return i64(n.next)
+        },
+    }
+    at + 1
+}
+
+fn quoted(s: str) -> string needs { alloc } {
+    var out = "\""
+    var done = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= ' ' and c != '"' and c != '\\' { continue }
+        append(mut out, s[done..i])
+        done = i + 1
+        match c {
+            '"' => append(mut out, "\\\""),
+            '\\' => append(mut out, "\\\\"),
+            '\n' => append(mut out, "\\n"),
+            '\r' => append(mut out, "\\r"),
+            '\t' => append(mut out, "\\t"),
+            8 => append(mut out, "\\b"),
+            12 => append(mut out, "\\f"),
+            _ => {
+                append(mut out, if c < 16 { "\\u000" } else { "\\u001" })
+                let digit = i64(c & 15)
+                append(mut out, "0123456789abcdef"[digit..digit + 1])
+            },
+        }
+    }
+    append(mut out, s[done..len(s)])
+    append(mut out, "\"")
+    out
+}

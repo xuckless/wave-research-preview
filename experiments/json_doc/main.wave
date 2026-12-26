@@ -1,0 +1,70 @@
+// main WHAT FILE ROUNDS: `values`, `write` and `walk` for the time they take, and `cases` for what is made of each text of a
+// file, where the length of each stands before it in eight bytes, of which the last four say nothing.
+import binary
+import doc
+import fs
+import term
+
+fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    data
+}
+
+fn one(data: slice[u8]) -> option[doc] needs { alloc } {
+    match string.from_bytes(data) { some(s) => doc.parse(move s), none => none }
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    let data = await read(args[2]) catch _ { return }
+    let rounds = unwrap_or(parse_i64(args[3]), 0)
+    var sum = 0
+    if args[1] == "cases" {
+        var at = 0
+        while at < len(data) {
+            let size = i64(binary.u32_at(data, at, little))
+            match one(data[at + 8..at + 8 + size]) {
+                some(d) => {
+                    var out = ""
+                    _ = doc.show_at(d, 0, mut out)
+                    term.print("ok({out})")
+                },
+                none => term.print("err"),
+            }
+            at += 8 + size
+        }
+        return
+    }
+    if args[1] == "walk" {
+        let d = match one(data) { some(d) => d, none => return }
+        for _ in 0..rounds {
+            let all_of = unwrap_or(doc.member(d, doc.root(d), "items"), doc.root(d))
+            for user in doc.items(d, all_of) {
+                match doc.member(d, user, "about") {
+                    some(p) => { sum += len(doc.said(d, p)) },
+                    none => { },
+                }
+            }
+        }
+        term.print("{sum}")
+        return
+    }
+    if args[1] == "write" {
+        let d = match one(data) { some(d) => d, none => return }
+        for _ in 0..rounds {
+            var out = ""
+            _ = doc.show_at(d, 0, mut out)
+            sum += len(out)
+        }
+        term.print("{sum}")
+        return
+    }
+    for _ in 0..rounds { sum += match one(data) { some(d) => doc.size(d), none => -1 } }
+    term.print("{sum}")
+}
