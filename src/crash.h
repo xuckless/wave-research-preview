@@ -20,7 +20,9 @@ static void wave_spell_name(wave_words *w, const char *name) { wave_spell(w, "`"
 
 /// The signals that say that a program went wrong, and what was to hear of each before.
 static struct { int which; const char *name; struct sigaction before; } wave_crashes[] = {
-  {SIGSEGV, "SIGSEGV"}, {SIGBUS, "SIGBUS"}, {SIGILL, "SIGILL"}, {SIGTRAP, "SIGTRAP"}, {SIGFPE, "SIGFPE"}, {SIGABRT, "SIGABRT"},
+  {.which = SIGSEGV, .name = "SIGSEGV"}, {.which = SIGBUS, .name = "SIGBUS"},
+  {.which = SIGILL, .name = "SIGILL"}, {.which = SIGTRAP, .name = "SIGTRAP"},
+  {.which = SIGFPE, .name = "SIGFPE"}, {.which = SIGABRT, .name = "SIGABRT"},
 };
 enum { CRASHES = sizeof wave_crashes / sizeof *wave_crashes };
 
