@@ -4,6 +4,7 @@ use super::*;
 
 mod fetched;
 mod promised;
+mod server;
 mod updated;
 
 const HERE: &str = "tests/packages";

@@ -4,6 +4,7 @@ mod callback;
 mod carry;
 mod ceiling;
 mod check;
+mod ci;
 mod clause;
 mod content;
 mod context;
@@ -75,6 +76,7 @@ const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--s
        wave outdated
        wave vendor
        wave accept
+       wave ci
        wave publish [--accept]
        wave explain CODE | MODULE
        wave fmt FILE
@@ -90,6 +92,7 @@ start in `main.wave`, `build --lib` takes the file with the package's name, and 
 accepts and names each effect. `update NAME` says what a newer version
 changes for this program and tries it; without NAME it brings `wave.lock` up to date with `wave.toml`. `outdated` lists newer versions.
 `vendor` copies what is locked into `vendor/`.
+`ci` looks at all that has to hold before work is merged, on a build server or here, and changes no file of the package.
 `accept` writes `spec.lock`, which says what the package promises to others, and `check` tells what differs from it. `publish`
 checks what others would get, says which version it has to be at least, and makes the tag in git without pushing it.
 `check --json` prints one record per line, and `--fix` first makes every change that needs no decision.
@@ -136,6 +139,7 @@ fn command() -> ExitCode {
         return told(done);
     }
     match words[..] {
+        ["ci"] => return ci::ci(),
         ["cache"] => return told(cache::shown().map_err(deps::Not::Said)),
         ["cache", "clean"] => return told(cache::clean().map_err(deps::Not::Said)),
         _ => {}

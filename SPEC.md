@@ -1351,6 +1351,7 @@ Maps iterate in insertion order and hash with a random seed that nothing can obs
 | `wave check` | Every check in this spec, without running Clang on the program. Without a file it checks the package: `main.wave`, the front, every file that these do not reach, each as a root of its own, and `examples/` |
 | `wave add`, `wave remove`, `wave update` | Change dependencies; new effects are shown before anything is accepted |
 | `wave accept` | Writes `spec.lock`, see The spec lock |
+| `wave ci` | All that has to hold before work is merged, see On a build server |
 | `wave outdated` | Lists newer versions of the dependencies, and those in use that their author withdrew |
 | `wave vendor`, `wave cache` | Copy the dependencies into the project; show or empty what is cached |
 | `wave publish` | Checks the package, works out its next version and makes the tag |
@@ -1457,10 +1458,12 @@ Everything that is fetched or can be made again is in one folder per user. A pro
 | `build` | The program or the library of the package cannot be built |
 | `promise` | There is a `spec.lock`, and the package promises something else than it says. `wave accept` makes that visible in the change |
 
-- **One run tells all.** A step that fails does not keep the others from running, but for those that need it. The end is one line for each step, and the exit code is 1 if one failed.
-- **On GitHub** each finding also stands at its line in the pull request. `wave ci` sees by `GITHUB_ACTIONS` where it is. Names and messages come from the change that is looked at, and GitHub takes some lines of the output as commands. So what is in a finding is escaped, and commands are switched off, with a word that nobody can guess, while anything else is printed.
+- **One run tells all.** A step that fails does not keep the others from running, but for those that need it: all but `layout` need the packages that `lock` finds, and the last three need programs that pass `check`. The end is one line for each step. One that did not run names the step that kept it from running, and counts as failed. The exit code is 1 if one failed, and 2 in a folder that is in no package.
+- **Little is no mistake.** A package without tests, without a `spec.lock`, or with neither `main.wave` nor a `pub extern fn` passes the steps that have nothing to look at, and the end says so.
+- **On GitHub** each finding also stands at its line in the pull request. `wave ci` sees by `GITHUB_ACTIONS` where it is. Names and messages come from the change that is looked at, and GitHub takes some lines of the output as commands. So what is in a finding is escaped, and commands are switched off, with a word that nobody can guess, while anything else is printed. All goes to one stream, since GitHub reads both and would not know which line came first. It shows only the first findings of a step, so errors come before remarks, and the log has all of them.
 - **The cache** is the folder that `WAVE_CACHE` names. It can be kept under any key, since a result that does not fit is only unused. One that a stranger's pull request may write must not be given to the protected branch.
-- **It needs** `wave`, Clang and git, and the network only for packages that are neither in the cache nor in `vendor/`. It needs no password or key, and none should be in reach of it, since C of a package may run in the tests.
+- **It needs** `wave`, Clang and git, and the network only for packages that are neither in the cache nor in `vendor/`, and for each other version that somebody in the program asks for, since `lock` works out anew which one is taken. It needs no password or key, and none should be in reach of it: the C of a package gets into the program that runs its tests, and has all the rights of the job there. What is escaped guards the log and not the machine.
+- **Not tested here** is what C does for the package. A test that calls C does not pass `check`, which never runs C.
 - **Not there yet:** an action that installs `wave`, and a workflow that `wave new` writes. Both wait for downloads that are ready to run.
 
 ### Upgrading
