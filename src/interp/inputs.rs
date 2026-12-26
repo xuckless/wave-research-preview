@@ -3,6 +3,7 @@
 use super::*;
 use crate::hir::Func;
 use crate::types::ShapeTy;
+use crate::unseen;
 
 /// Splitmix64: small, and the same on every machine.
 pub struct Rng(pub u64);
@@ -122,7 +123,7 @@ impl Interp<'_> {
                     '\r' => "\\r".into(),
                     '\t' => "\\t".into(),
                     '"' | '\\' | '{' => format!("\\{c}"),
-                    c => c.to_string(),
+                    c => unseen::harmless(&c.to_string()),
                 });
                 format!("\"{}\"", escaped.collect::<String>())
             }

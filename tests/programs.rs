@@ -2,6 +2,10 @@
 
 #[path = "../src/json.rs"]
 mod json;
+// What `json.rs` uses of it is less than there is.
+#[allow(dead_code)]
+#[path = "../src/unseen.rs"]
+mod unseen;
 #[path = "c/mod.rs"]
 mod c;
 #[path = "packages/mod.rs"]
@@ -634,6 +638,30 @@ fn both_parsers_agree() {
     report(wrong.collect());
 }
 
+/// Both parsers refuse each character that nobody sees, wherever it stands, and none is printed. Its neighbours are fine.
+#[test]
+fn what_nobody_sees_is_refused_by_number() {
+    const RANGES: &[(u32, u32)] = &[
+        (0xAD, 0xAD), (0x61C, 0x61C), (0x180E, 0x180E), (0x200B, 0x200B), (0x200E, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0xE0000, 0xE007F), (0xE0100, 0xE01EF),
+    ];
+    const FINE: &[u32] = &[0xAE, 0xE9, 0x200C, 0x200D, 0x2010, 0x2029, 0x202F, 0x2070, 0xFE00, 0xFE0F, 0xFFFD, 0x1F600];
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unseen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ends = RANGES.iter().flat_map(|r| [(r.0, true), (r.1, true)]).chain(FINE.iter().map(|c| (*c, false)));
+    let places = [("comment", "// a@b\nfn main() needs {} { }\n"), ("text", "fn main() needs {} { _ = \"a@b\" }\n"), ("raw", "fn main() needs {} { _ = r#\"a@b\"# }\n"), ("name", "fn a@b() needs {} { }\n")];
+    let all: Vec<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
+    all_of(&all, |(c, bad, place, text)| {
+        let (path, sign) = (dir.join(format!("{place}_{c:x}.wave")), char::from_u32(*c).unwrap());
+        std::fs::write(&path, text.replace('@', &sign.to_string())).unwrap();
+        let (python, _) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&path));
+        let (ok, said) = check(&path);
+        let (_, json) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(&path));
+        let hidden = !RANGES.iter().any(|r| (r.0..=r.1).contains(c)) || said.contains(&format!("U+{c:04X}")) && !(said + &json).contains(sign);
+        (ok == *bad || python == *bad || !hidden).then(|| format!("{place} with U+{c:04X}: {json}"))
+    });
+}
+
 /// Every error code that the source can report.
 fn codes() -> Vec<String> {
     let files = ["src", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
@@ -710,6 +738,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
     ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001\nnone\n", 0),
+    ("tests/run/seen_characters", &[], "نمی\u{200c}خواهم 👩\u{200d}💻 ❤\u{fe0f}\nanother\n", 0),
     ("tests/run/par_errors", &[], "big 30\nsmall 40\nsmall 40\nbig(78)\n", 0),
     ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
     ("tests/run/modules/modules", &[], "point(x: 3, tag: own)\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),

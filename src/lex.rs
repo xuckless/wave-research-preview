@@ -2,6 +2,7 @@
 
 use crate::ast::Span;
 use crate::diag::{Class, Diag, Edit};
+use crate::unseen;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -63,14 +64,13 @@ pub fn too_deep(at: Span) -> Diag {
     d
 }
 
-/// What turns the direction in which text is shown, so that a reader sees another program than the one that is compiled.
-pub const TURNS: &[char] = &['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'];
-
-fn turned(at: Span, c: char) -> Diag {
-    let c = u32::from(c);
-    let mut d = Diag::new("E0002", at, format!("the character U+{c:04X} is not seen, and changes the order in which the rest of the line is shown"));
-    d.hint(format!("write `\\u{{{c:04X}}}` in a text that needs it, and its number in a comment"));
-    d
+/// What is wrong with the first one in `src[from.start..from.end]`, and which it is. Places are counted from `from`.
+pub fn unseen(code: &'static str, src: &str, from: Span) -> Option<(Diag, char)> {
+    let text = &src[from.start..from.end];
+    let (i, c, why) = text.char_indices().find_map(|(i, c)| Some((i, c, unseen::why(c)?)))?;
+    let at = from.past(&text[..i]);
+    let d = Diag::new(code, Span { end: at.start + c.len_utf8(), ..at }, format!("the character U+{:04X} is not seen, and {why}", u32::from(c)));
+    Some((d, c))
 }
 
 /// The way out for text that is full of braces and quotes.
@@ -84,8 +84,9 @@ pub fn lex(src: &str, from: Span) -> Result<Vec<Token>, Diag> {
     let mut open: Vec<&str> = Vec::new();
     let mut at = from;
     let text = &src[..from.end];
-    if let Some((i, c)) = text[from.start..].char_indices().find(|(_, c)| !c.is_ascii() && TURNS.contains(c)) {
-        return Err(turned(here(from.past(&text[from.start..from.start + i]), c.len_utf8()), c));
+    if let Some((mut d, c)) = unseen("E0002", src, from) {
+        d.hint(format!("write `{}` in a text that needs it, and its number in a comment", unseen::number(c)));
+        return Err(d);
     }
     while at.start < text.len() {
         let rest = &text[at.start..];

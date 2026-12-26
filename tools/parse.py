@@ -22,7 +22,10 @@ CONT_BEFORE = CLAUSE | {"fails", "needs", "invariant", "derives", ".", "and", "o
 
 
 DEEP = 1000                                     # levels of what is a part of something else
-TURNS = re.compile("[\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]")  # these turn the direction in which text is shown
+# The first and the last of each range of characters that nobody sees.
+RANGES = [(0xAD, 0xAD), (0x61C, 0x61C), (0x180E, 0x180E), (0x200B, 0x200B), (0x200E, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x2066, 0x2069),
+          (0x206A, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0xE0000, 0xE007F), (0xE0100, 0xE01EF)]
+UNSEEN = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in RANGES) + "]")
 
 
 class SyntaxErr(Exception): pass
@@ -78,8 +81,8 @@ def number(s):
 
 def lex(src, base=1):
     toks, line, i, depth = [], base, 0, []
-    turn = TURNS.search(src)
-    if turn: raise SyntaxErr(f"line {base + src.count(chr(10), 0, turn.start())}: U+{ord(turn.group()):04X} turns the direction of text")
+    unseen = UNSEEN.search(src)
+    if unseen: raise SyntaxErr(f"line {base + src.count(chr(10), 0, unseen.start())}: U+{ord(unseen.group()):04X} is not seen")
     while i < len(src):
         m = TOK.match(src, i)
         if not m: raise SyntaxErr(f"line {line}: unexpected character {src[i]!r}")

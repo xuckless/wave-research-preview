@@ -1,0 +1,2 @@
+// E0002 a text that looks like another one is another one
+fn is_admin(name: str) -> bool needs {} { name == "ad​min" }

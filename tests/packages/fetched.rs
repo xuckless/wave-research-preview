@@ -282,7 +282,7 @@ fn hostile_repositories_are_refused() {
         ("reserved", "100644", "nul.wave", "", "a package cannot have a file"),
         ("backslash", "100644", "..\\more", "", "a package cannot have a file"),
         ("drive", "100644", "c:more", "", "a package cannot have a file"),
-        ("escape", "100644", "\u{1b}[2Jmore", "", "a package cannot have a file `\u{fffd}[2Jmore`"),
+        ("escape", "100644", "\u{1b}[2Jmore", "", "a package cannot have a file `\\u{1B}[2Jmore`"),
         ("large", "100644", "more", &large, "and a file of a package may have 16777216"),
         ("other_name", "100644", "wave.toml", "[package]\nname = \"even\"\nversion = \"1.0.0\"\ntoolchain = \"0.3\"\nneeds = []\n", "there is neither `even.wave`"),
         ("other_version", "100644", "wave.toml", "[package]\nname = \"odd\"\nversion = \"1.4.0\"\ntoolchain = \"0.3\"\nneeds = []\n", "it is version 1.4.0"),

@@ -44,6 +44,7 @@ mod source;
 mod store;
 mod trial;
 mod types;
+mod unseen;
 mod update;
 
 use diag::{Class, Diag};

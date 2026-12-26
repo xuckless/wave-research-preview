@@ -1,6 +1,7 @@
 //! What is in a package, and the one hash of it. SPEC.md defines both, so that every system comes to the same.
 
 use crate::sha256::sha256;
+use crate::unseen;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -29,9 +30,9 @@ pub fn sound(path: &str) -> Result<(), String> {
     if path.len() <= PATH && path.split('/').all(part) { Ok(()) } else { Err(format!("a package cannot have a file `{}`, since not every system could", harmless(path))) }
 }
 
-/// Text from somebody else as it can be printed: a terminal obeys some characters.
+/// Text from somebody else as it can be printed: on one line, and not without end.
 pub fn harmless(text: &str) -> String {
-    text.chars().take(4 * PATH).map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+    unseen::harmless(&text.chars().take(4 * PATH).collect::<String>()).replace('\n', "\\u{A}")
 }
 
 /// Counts what a package holds while it is read, and says when it is too much or names meet.

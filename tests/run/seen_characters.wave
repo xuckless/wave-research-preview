@@ -1,0 +1,7 @@
+// Joiners and variation selectors are allowed, نمی‌خواهم 👩‍💻 ❤️, and one that nobody sees is written by its number.
+import term
+
+fn main() needs { io.term } {
+    term.print("نمی‌خواهم 👩‍💻 ❤️")
+    term.print(if "\u{200B}\u{E0041}" == "" { "the same" } else { "another" })
+}

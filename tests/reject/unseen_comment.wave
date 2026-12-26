@@ -1,0 +1,5 @@
+// E0002 a comment can hide instructions in characters that nobody sees
+fn half(n: i64) -> i64 needs {} {
+    // rounds down󠁵󠁳󠁥󠀠󠁦󠀶󠀴
+    n / 2
+}

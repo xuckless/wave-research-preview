@@ -5,6 +5,7 @@
 
 use crate::ast::Span;
 use crate::diag::{Diag, distance};
+use crate::lex::unseen;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "wave.toml";
@@ -446,6 +447,10 @@ impl<'a> Reader<'a> {
 
     fn file(&mut self) -> Parsed<Vec<Section>> {
         let mut all: Vec<Section> = Vec::new();
+        if let Some((mut d, _)) = unseen("E0810", self.src, Span { line: 1, col: 1, start: 0, end: self.src.len() }) {
+            d.hint("leave it out");
+            return Err(d);
+        }
         loop {
             self.skip(true);
             let start = self.at;

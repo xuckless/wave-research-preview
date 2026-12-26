@@ -1,5 +1,6 @@
 //! JSON, as far as the tool reads and writes it: whole numbers only.
 
+use crate::unseen;
 use std::fmt::{Display, Formatter, Result as Fmt};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,7 +39,7 @@ impl Display for Json {
                 for c in s.chars() {
                     match ESCAPES.iter().find(|e| e.1 == c && c != '/') {
                         Some((short, _)) => write!(f, "\\{short}")?,
-                        None if c.is_control() => write!(f, "\\u{:04x}", u32::from(c))?,
+                        None if c.is_control() || unseen::why(c).is_some() => c.encode_utf16(&mut [0; 2]).iter().try_for_each(|half| write!(f, "\\u{half:04x}"))?,
                         None => write!(f, "{c}")?,
                     }
                 }

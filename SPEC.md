@@ -1183,7 +1183,7 @@ An `extern fn` without `pub` is for callbacks: C can call it only if it is passe
 
 - A file is a module and a directory with a manifest is a package. Importing runs no code. Imports have no cycles.
 - `import geo.shapes` reads `geo/shapes.wave`, see Programs of several files. A package is found from any file in it: it is the nearest folder above with a `wave.toml` that has a `[package]`.
-- A constant is a literal, an aggregate, or a call that is evaluated at compile time. The source is ASCII outside strings and comments, and direction-control characters are rejected.
+- A constant is a literal, an aggregate, or a call that is evaluated at compile time. The source is ASCII outside strings and comments, and characters that nobody sees are refused.
 - Dependencies are pinned by content hash. A manifest states minimum versions, and the build uses the smallest set that satisfies all of them. There is no solver, and a new release changes nothing until someone asks.
 - An unknown package name is an error. The tool never suggests a similar name or installs one, because agents invent names and attackers register them.
 - A build is a function of source, lockfile and target.
@@ -1546,7 +1546,15 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 
 A `string` is a text in quotes or a raw text, and `literal` includes both.
 
-A name has the letters `a` to `z` in both sizes, digits and `_`, and does not begin with a digit. Two names that look the same are therefore the same. Texts and comments hold any character except those that turn the direction in which text is shown, U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069: with them a reviewer sees another order than the compiler reads (`E0002`). A text that needs one says `\u{202E}`, and a comment names its number.
+A name has the letters `a` to `z` in both sizes, digits and `_`, and does not begin with a digit. Two names that look the same are therefore the same. Texts and comments hold any character except those that nobody sees (`E0002`, and `E0810` in a `wave.toml`). People review what agents write, and agents read these files: tag characters can hide instructions from the person who reviews them, and others show the rest of a line in another order than the compiler reads it.
+
+| Refused | What it does |
+|---|---|
+| U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+206F | Turns or changes the order in which text is shown |
+| U+00AD, U+180E, U+200B, U+2060 to U+2064, U+FEFF, U+FFF9 to U+FFFB | Makes two texts differ that look the same |
+| U+E0000 to U+E007F, the tag characters, and U+E0100 to U+E01EF | Holds text that nobody sees |
+
+U+200C, U+200D and U+FE00 to U+FE0F are allowed, since Persian, the scripts of India and emoji need them. A text that needs a refused one says `\u{202E}`, and a comment names its number. What `wave` itself prints shows such a character as its number.
 
 Blocks, brackets, operators, types and patterns nest at most 1,000 levels deep, counted together. A chain such as `a + b + c` has a level for each operator.
 
@@ -2022,6 +2030,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `made().size`, a part of a new linear value | The value was dropped, and nobody ended it | `E0402` |
 | `while more() catch _ { break } { }` inside another loop | Interpreted it left the outer loop, and compiled the inner one, after freeing what the round still used | `E0121` |
 | Characters that turn the direction of text, in a comment or a text | A reviewer read another program than the compiler | `E0002` |
+| Tag characters and others that nobody sees, in a comment or a text | An agent read instructions that the reviewer did not see | `E0002` |
 | Letters of any alphabet in names | Two names that look the same were two things | `E0002` |
 | `array[i64, 9223372036854775807]`, and other types that no machine has room for | `wave build` stopped with a "mistake in `wave`" | `E0104` |
 | `let a2 = pair(a1, a1)` and so on, each type twice the one before | `wave check` took time and memory without end | `E0104` |

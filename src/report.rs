@@ -4,8 +4,8 @@ use crate::ast::Span;
 use crate::defs::{self, Def};
 use crate::diag::{Class, Diag, Edit, Fix, applied};
 use crate::json::{Json, map, text};
-use crate::lex::TURNS;
 use crate::source::Source;
+use crate::unseen::harmless;
 
 /// The first letters of a code, and the part of the check that reports it. The rest is about contracts.
 const PHASES: &[(&str, &str)] = &[
@@ -17,27 +17,22 @@ const PHASES: &[(&str, &str)] = &[
 pub fn people(source: &Source, d: &Diag) {
     let (src, path) = (source.text.as_str(), source.path(d.at));
     let def = if d.def.is_empty() { String::new() } else { format!(" (in `{}`)", d.def) };
-    println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, d.message);
+    println!("{path}:{}:{}: {} {}{def}", d.at.line, d.at.col, d.code, harmless(&d.message));
     let (from, to) = lines(src, d.at.start, d.at.start);
-    let gap: String = src[from..d.at.start].chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+    let gap: String = harmless(&src[from..d.at.start]).chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
     if from < to {
-        println!("    | {}\n    | {gap}^", harmless(&src[from..to]));
+        println!("    | {}\n    | {gap}^", harmless(src[from..to].trim_end()));
     }
     for fix in &d.fixes {
-        println!("    fix: {}", fix.note);
+        println!("    fix: {}", harmless(&fix.note));
         for line in changed(src, &fix.edits).lines() {
             println!("    > {}", harmless(line));
         }
     }
     for (at, why) in &d.because {
         let (from, to) = lines(src, at.start, at.start);
-        println!("    {}:{}:{}: {why}\n    | {}", source.path(*at), at.line, at.col, harmless(&src[from..to]));
+        println!("    {}:{}:{}: {}\n    | {}", source.path(*at), at.line, at.col, harmless(why), harmless(src[from..to].trim_end()));
     }
-}
-
-/// Source as it can be printed. A file may come from anybody, and a terminal obeys some characters.
-fn harmless(line: &str) -> String {
-    line.chars().map(|c| if c.is_control() && c != '\t' || TURNS.contains(&c) { '\u{fffd}' } else { c }).collect()
 }
 
 /// Grows a range to whole lines, without the last line end.
