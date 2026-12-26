@@ -556,6 +556,9 @@ static inline void index_natural(int64_t i, int64_t len, wave_at at) {
   __builtin_assume(i >= 0);
   index_in(i, len, at);
 }
+/// The block of a list, map or pool, as `wave_free` takes it. It starts at `data` in each of them, also in a `ringbuf` whose
+/// first element lies elsewhere. Whoever frees a block or hands it over asks here.
+#define ROOM(L) (L).data, (L).cap, sizeof *(L).data
 /// Where the element with `i` before it is in a `ringbuf`: from `first` on, and from the start again after the last place.
 #define RING(R, I) ring_place((R).first, (R).cap, I)
 static inline int64_t ring_place(int64_t first, int64_t cap, int64_t i) { return i < cap - first ? first + i : i - (cap - first); }
