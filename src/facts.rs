@@ -12,7 +12,7 @@ use crate::hir::{Callee, Ex, ExKind, Func, Local, Program, St, StKind};
 use crate::json::{Json, list, map, text};
 use crate::report::anchor;
 use crate::source::{Source, apart};
-use crate::types::{Class, Ty, World, bind_args, covers, impl_module, int_range, is_float};
+use crate::types::{Class, Ty, World, bind_args, covers, impl_module, int_range, is_float, vouched};
 use std::collections::{HashMap, HashSet};
 
 /// Every kind of trap that a check can end in, in the order they are listed.
@@ -144,7 +144,14 @@ fn of_function(w: &World, p: &Program, defs: &[Def], def: &Def, f: &Func) -> Vec
     let path = |i: usize, last: Option<&str>| list(way(&steps, i).iter().map(|f| name_at(defs, f)).chain(last).map(text));
     let first_use = |effect: &str| first_use(&steps, effect);
 
-    let effects = f.sig.needs.iter().map(|e| map([("effect", text(e.as_str())), ("path", first_use(e).map_or(Json::Null, |(i, last)| path(i, last)))]));
+    fn of_c(e: &str) -> &str {
+        if vouched(e) { "ffi" } else { e }
+    }
+    let effects = f.sig.needs.iter().map(|e| {
+        let used = first_use(of_c(e));
+        let by = used.as_ref().filter(|_| vouched(e)).map(|(i, _)| ("vouched_by", text(w.source.project.packages[w.source.part(steps[*i].f.at).unwrap().package].name.as_str())));
+        Json::Map([("effect", text(of_c(e))), ("path", used.map_or(Json::Null, |(i, last)| path(i, last)))].into_iter().chain(by).map(|(k, v)| (k.to_string(), v)).collect())
+    });
     let mut traps: Vec<(String, Json)> = Vec::new();
     for trap in TRAPS {
         let hit = sites.iter().position(|s| s.iter().any(|s| s.trap == *trap));
@@ -384,6 +391,12 @@ fn way<'a>(steps: &[Step<'a>], i: usize) -> Vec<&'a Func> {
 pub fn path_to<'a>(w: &'a World, p: &'a Program, f: &'a Func, effect: &str) -> (Vec<&'a Func>, Option<String>) {
     let steps = reached(w, p, f);
     first_use(&steps, effect).map_or((vec![f], None), |(i, last)| (way(&steps, i), last.map(String::from)))
+}
+
+/// The calls that lead from `f` to each function of C that it may call.
+pub fn ways_to_c<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Vec<&'a Func>> {
+    let steps = reached(w, p, f);
+    steps.iter().enumerate().filter(|(_, s)| s.f.sig.kind == FnKind::C).map(|(i, _)| way(&steps, i)).collect()
 }
 
 /// Whether calling `f` may lead back to it.

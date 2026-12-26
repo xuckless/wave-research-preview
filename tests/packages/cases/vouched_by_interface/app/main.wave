@@ -1,0 +1,13 @@
+import roots
+
+interface work {
+    fn done(x: self) -> f64 needs {}
+}
+
+type job = struct { n: f64 }
+
+impl work for job {
+    fn done(x: job) -> f64 needs {} { roots.root(x.n) }
+}
+
+fn main() needs {} { _ = done(job(n: 1.0)) }

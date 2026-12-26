@@ -54,6 +54,8 @@ pub struct Locked {
     pub content: String,
     /// What its public functions need.
     pub effects: Vec<String>,
+    /// It answers for its C, so its signatures do not say `ffi`.
+    pub vouches: bool,
 }
 
 #[derive(Default)]
@@ -115,7 +117,7 @@ impl Store {
     pub fn text(&self) -> String {
         let row = |l: &Locked| {
             let effects: Vec<String> = l.effects.iter().map(|e| format!("\"{e}\"")).collect();
-            format!("\n[\"{}\"]\ngit = \"{}\"\nversion = \"{}\"\ncontent = \"{}\"\neffects = [{}]\n", l.label, l.git.text(), l.version, l.content, effects.join(", "))
+            format!("\n[\"{}\"]\ngit = \"{}\"\nversion = \"{}\"\ncontent = \"{}\"\neffects = [{}]\n{}", l.label, l.git.text(), l.version, l.content, effects.join(", "), if l.vouches { "vouches = true\n" } else { "" })
         };
         HEAD.to_string() + &self.locked.iter().map(row).collect::<String>()
     }
@@ -127,8 +129,9 @@ fn row(s: &Section) -> Option<Locked> {
     // It becomes the name of a folder.
     let plain = s.name.split_once('@').is_some_and(|(name, line)| crate::package::named(name).is_ok() && line.bytes().all(|b| b.is_ascii_digit() || b".-".contains(&b)));
     let effects: Vec<String> = s.list("effects")?.iter().map(|e| e.0.clone()).collect();
-    let right = plain && s.len() == 4 && effects.iter().all(|e| has(e).is_some());
-    Some(Locked { label: s.name.clone(), git: Address::read(text("git")?).ok()?, version: Version::read(text("version")?)?, content: content.into(), effects }).filter(|_| right)
+    let vouches = s.is_set("vouches");
+    let right = plain && s.len() == 4 + usize::from(vouches) && effects.iter().all(|e| has(e).is_some());
+    Some(Locked { label: s.name.clone(), git: Address::read(text("git")?).ok()?, version: Version::read(text("version")?)?, content: content.into(), effects, vouches }).filter(|_| right)
 }
 
 /// The shared folder with this content, if it is there and whole. A damaged one is thrown away.

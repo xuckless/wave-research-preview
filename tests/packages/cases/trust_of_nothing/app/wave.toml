@@ -1,0 +1,10 @@
+# E0810 whoever answers for nothing needs no trust
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["ffi"]
+trust = ["roots"]
+
+[deps]
+roots = { path = "../roots", needs = ["ffi"] }

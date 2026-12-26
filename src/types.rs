@@ -163,6 +163,17 @@ pub fn has(effect: &str) -> Option<Has> {
     EFFECTS.iter().filter(|(e, _)| covers(effect, e)).map(|e| e.1).min()
 }
 
+/// What a function needs that calls C for which a package answers. Nobody writes it: `reach.rs` puts it into signatures, and
+/// it does not go to the callers of a public function as an effect does. A type that says `ffi` allows both.
+pub const VOUCHED: &str = "ffi.vouched";
+/// The same where the C may be called from several threads at once.
+pub const THREADS: &str = "ffi.threads";
+
+/// Whether this stands for C that somebody answers for.
+pub fn vouched(need: &str) -> bool {
+    [VOUCHED, THREADS].contains(&need)
+}
+
 const LATER_MODULES: &[&str] = &["board"];
 pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
@@ -331,10 +342,25 @@ pub struct World {
     given: Table<String, Vec<String>>,
     /// What C is given in a `box` by some export of the first file, and lends back.
     pub objects: Vec<Ty>,
+    /// Through whom each function gets to C that a package answers for, itself first, by module and name.
+    pub reach: Table<(String, String), Vec<String>>,
 }
 
 pub fn unit() -> Ty {
     Ty::Named("unit".into(), Vec::new())
+}
+
+impl Ty {
+    /// The type as somebody would write it who gives this function away: with `ffi` for C that a package answers for.
+    pub fn said(&self) -> Ty {
+        match self {
+            Ty::Fn(f) if f.needs.iter().flatten().any(|n| vouched(n)) => {
+                let needs = f.needs.iter().flatten().map(|n| if vouched(n) { "ffi".into() } else { n.clone() }).collect();
+                Ty::Fn(Arc::new(FnTy { needs: Some(needs), ..(**f).clone() }))
+            }
+            _ => self.clone(),
+        }
+    }
 }
 
 impl std::fmt::Display for Ty {
@@ -369,7 +395,14 @@ impl std::fmt::Display for Ty {
                 }
                 match &t.needs {
                     Some(n) if n.is_empty() => write!(f, " needs {{}}"),
-                    Some(n) => write!(f, " needs {{ {} }}", n.join(", ")),
+                    // Whoever writes such a type writes `ffi`.
+                    Some(n) => {
+                        let mut shown: Vec<&str> = n.iter().filter(|n| !vouched(n)).map(|n| &**n).collect();
+                        if n.iter().any(|n| vouched(n)) && !shown.contains(&"ffi") {
+                            shown.push("ffi");
+                        }
+                        write!(f, " needs {{ {} }}", shown.join(", "))
+                    }
                     None => Ok(()),
                 }
             }

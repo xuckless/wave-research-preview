@@ -1,0 +1,3 @@
+import roots
+
+fn main() needs {} { _ = roots.root(4.0) }

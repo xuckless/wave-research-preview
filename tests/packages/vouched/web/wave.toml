@@ -1,0 +1,9 @@
+[package]
+name = "web"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+trust = ["calc"]
+
+[deps]
+calc = { path = "../calc", needs = ["alloc"] }

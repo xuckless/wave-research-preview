@@ -1,0 +1,6 @@
+# E0810 only a package answers for its C
+[c]
+library = "m"
+headers = ["math.h"]
+system = true
+vouches = true

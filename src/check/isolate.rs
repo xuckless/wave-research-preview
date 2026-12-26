@@ -53,10 +53,13 @@ impl Cx<'_> {
             let kept = self.diags.split_off(start);
             self.diags.extend(kept.into_iter().filter(|d| d.code != "E0701"));
         }
+        let mut parts = Vec::new();
+        call.walk(&mut |e| parts.push(e));
+        let leads = self.leads(&parts);
         needs.retain(|n| {
             let why = self.unfit(IN_ISOLATES, n);
             if let Some(why) = why {
-                self.say("E0715", f.value.at, format!("the work of an isolate needs {}, {why}", quoted(n)));
+                self.say("E0715", f.value.at, format!("the work of an isolate needs {}, {why}{}", quoted(n), if vouched(n) { &leads } else { "" }));
             }
             why.is_none()
         });

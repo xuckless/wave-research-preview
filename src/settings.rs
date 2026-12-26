@@ -19,12 +19,12 @@ const LATER: &[&str] = &["target"];
 /// Every section, and what each setting in it is. In `deps` each name is a package, whose own settings are those of `dep`.
 const SETTINGS: &[(&str, &[(&str, Kind)])] = &[
     ("package", &[
-        ("name", Kind::Text), ("version", Kind::Text), ("toolchain", Kind::Text), ("needs", Kind::List), ("public", Kind::List),
+        ("name", Kind::Text), ("version", Kind::Text), ("toolchain", Kind::Text), ("needs", Kind::List), ("public", Kind::List), ("trust", Kind::List),
         ("withdrawn", Kind::List), ("unsafe", Kind::Reasons),
     ]),
     ("deps", &[]),
     ("dep", &[("path", Kind::Text), ("git", Kind::Text), ("version", Kind::Text), ("needs", Kind::List)]),
-    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag)]),
+    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag), ("vouches", Kind::Flag), ("threads", Kind::Flag), ("abandon", Kind::Later)]),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,6 +35,8 @@ enum Kind {
     Table,
     /// A table with a text for each of the names that somebody chose.
     Reasons,
+    /// Known, and not built yet.
+    Later,
 }
 
 impl Kind {
@@ -45,6 +47,7 @@ impl Kind {
             Kind::Flag => "`true` or `false`",
             Kind::Table => "a table, such as `{ path = \"../one\", needs = [] }`",
             Kind::Reasons => "a table of texts, such as `{ \"1.4.2\" = \"writes outside of memory\" }`",
+            Kind::Later => "nothing yet",
         }
     }
 }
@@ -81,6 +84,18 @@ pub struct C {
     /// From `folder` on, in order.
     pub sources: Vec<(String, Span)>,
     pub system: bool,
+    pub vouched: Vouched,
+}
+
+/// How far a package answers for its C, so that whoever calls its public functions needs no `ffi`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Vouched {
+    /// Not at all.
+    No,
+    /// It does what the signatures around it say.
+    Calls,
+    /// The same from several threads at once, each with objects of its own.
+    Threads,
 }
 
 impl C {
@@ -178,6 +193,11 @@ impl Section {
         self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::Text(text) = &s.2 { Some((text.as_str(), s.3)) } else { None })
     }
 
+    /// Whether a setting is there and `true`.
+    pub fn is_set(&self, key: &str) -> bool {
+        self.settings.iter().any(|s| s.0 == key && matches!(s.2, Value::Flag(true)))
+    }
+
     pub fn len(&self) -> usize {
         self.settings.len()
     }
@@ -217,7 +237,9 @@ impl Section {
                     continue;
                 }
             };
-            if let (Kind::Reasons, Value::Table(table)) = (kind, value) {
+            if kind == Kind::Later {
+                diags.push(Diag::new("E0001", *at, format!("not in 0.3: `{key}`, by which a package would say that its C may be given up in the middle, as an isolate does")));
+            } else if let (Kind::Reasons, Value::Table(table)) = (kind, value) {
                 let other = table.settings.iter().filter(|s| s.2.kind() != Kind::Text);
                 diags.extend(other.map(|s| Diag::new("E0810", s.3, format!("each entry of `{key}` is {}, and this is {}", Kind::Text.told(), s.2.kind().told()))));
             } else if value.kind() != kind {
@@ -231,7 +253,18 @@ impl Section {
     fn c(&self, folder: &Path, file: (String, String), diags: &mut Vec<Diag>) -> Option<C> {
         let before = diags.len();
         let list = |key: &str| self.list(key).unwrap_or_default();
-        let system = self.settings.iter().any(|s| s.0 == "system" && matches!(s.2, Value::Flag(true)));
+        let system = self.is_set("system");
+        let vouched = match (self.is_set("vouches"), self.is_set("threads")) {
+            (false, false) => Vouched::No,
+            (true, false) => Vouched::Calls,
+            (true, true) => Vouched::Threads,
+            (false, true) => {
+                let mut d = Diag::new("E0810", self.at, "`threads` says more of C that the package answers for, and nothing says that it does".into());
+                d.owner("write `vouches = true` as well");
+                diags.push(d);
+                Vouched::No
+            }
+        };
         let library = match self.text("library") {
             Some((name, at)) => {
                 if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_+-.".contains(c)) {
@@ -268,7 +301,7 @@ impl Section {
         }
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         sources.dedup_by(|a, b| a.0 == b.0);
-        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system })
+        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system, vouched })
     }
 }
 

@@ -15,6 +15,7 @@ const IN_ITEMS: &[(&str, Fit)] = &[
     // All the rest of it.
     ("io", Err("so ask for that before the loop, and let the items use what came")),
     ("suspend", Err("which would hold up a whole core; tasks wait, so start them in a nursery")),
+    (THREADS, Ok(())),
     ("ffi", Err("and C may not be ready for several calls at the same time")),
 ];
 
@@ -51,10 +52,12 @@ impl Cx<'_> {
         let body = self.block(body, Some(&unit()));
         self.nurseries = nurseries;
         self.scopes.pop();
+        self.of_c(&body, first);
         let Frame { fails, needs, .. } = self.frames.pop().unwrap();
         for n in &needs {
             if let Some(why) = self.unfit(IN_ITEMS, n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n)))) {
-                self.say("E0712", at, format!("the body of this `par for` needs `{n}`, {why}"));
+                let (what, leads) = (quoted(n), if vouched(n) { self.leads(&body.exprs()) } else { String::new() });
+                self.say("E0712", at, format!("the body of this `par for` needs {what}, {why}{leads}"));
             }
             self.need(n, at, "the body of this `par for`");
         }
@@ -69,6 +72,22 @@ impl Cx<'_> {
         let ty = FnTy { pointer: false, mode: Mode::Read, params: params.iter().map(|i| (mode(i), self.locals[*i].ty.clone())).collect(), ret: unit(), fails, needs: Some(needs) };
         let kind = ExKind::Closure { captures: vec![], params, locals: (first, self.locals.len()), body };
         StKind::Par { seq, item: Ex { at, ty: Ty::Fn(Arc::new(ty)), kind } }
+    }
+
+    /// Several items may read what lies outside. C that may run on several threads wants an object of its own on each, and what
+    /// only reads it here may let C change it.
+    fn of_c(&mut self, body: &hir::Block, first: usize) {
+        let held = |ty: &Ty| self.w.inside(peel(ty)).iter().any(|n| n == "cptr");
+        let mut found: Vec<(usize, Span)> = Vec::new();
+        for e in body.exprs() {
+            if let ExKind::Local(i) = e.kind && i < first && held(&self.locals[i].ty) && !found.iter().any(|f| f.0 == i) {
+                found.push((i, e.at));
+            }
+        }
+        for (i, at) in found {
+            let name = self.locals[i].name.clone();
+            self.say("E0710", at, format!("`{name}` is from outside the `par for` and has something of C in it, which other items could use at the same time")).hint("make one in each item, or go over a list of them with `mut`");
+        }
     }
 
     pub(super) fn hidden(&mut self, ty: Ty, origin: Origin, at: Span) -> usize {

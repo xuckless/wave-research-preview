@@ -231,7 +231,9 @@ fn lock(work: &mut Work) -> (String, Vec<Finding>) {
         // Mostly it is the same as above.
         Err(refused) => if found.is_empty() { found.extend(Finding::of(Fault::Settings(refused))) },
     }
-    (format!("`{LOCK}` has {}", counted(fetched, "package")), found)
+    let trusted: Vec<String> = work.project.iter().flat_map(|p| &p.packages).filter(|p| p.trusted).map(|p| p.title()).collect();
+    let of_c = if trusted.is_empty() { String::new() } else { format!(", and trusts the C of {}", trusted.join(" and ")) };
+    (format!("`{LOCK}` has {}{of_c}", counted(fetched, "package")), found)
 }
 
 fn laid_out(work: &mut Work) -> (String, Vec<Finding>) {

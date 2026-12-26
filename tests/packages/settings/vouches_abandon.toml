@@ -1,0 +1,13 @@
+# E0001 to give C up in the middle is not built yet
+[package]
+name = "kit"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["ffi"]
+
+[c]
+library = "m"
+headers = ["math.h"]
+system = true
+vouches = true
+abandon = true

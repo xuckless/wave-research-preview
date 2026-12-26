@@ -1,0 +1,35 @@
+type calc_state = linear extern struct {}
+
+extern "c" fn calc_twice(n: c_int) -> c_int needs { ffi }
+extern "c" fn calc_new() -> cptr[calc_state] needs { ffi }
+extern "c" fn calc_add(to: cptr[calc_state], n: c_int) needs { ffi }
+extern "c" fn calc_sum(of: cptr[calc_state]) -> c_int needs { ffi }
+extern "c" fn calc_free(gone: move cptr[calc_state]) needs { ffi }
+extern "c" fn calc_name() -> cptr[c_char] needs { ffi }
+
+pub type counter = linear struct { state: cptr[calc_state] }
+
+pub fn twice(n: i64) -> i64 needs {} {
+    i64(calc_twice(c_int(n)))
+}
+
+pub fn new_counter() -> counter needs {} {
+    counter(state: calc_new())
+}
+
+pub fn count(c: mut counter, n: i64) needs {} {
+    calc_add(c.state, c_int(n))
+}
+
+pub fn sum_of(c: counter) -> i64 needs {} {
+    i64(calc_sum(c.state))
+}
+
+pub fn close(c: move counter) needs {} {
+    let counter(state) = move c
+    calc_free(move state)
+}
+
+pub fn name() -> string needs { alloc } {
+    unwrap_or(string.from_c(calc_name(), 100), "")
+}

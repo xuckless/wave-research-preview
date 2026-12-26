@@ -1,7 +1,7 @@
 //! What a newer version of a dependency would change for this program, before anything is changed.
 
 use crate::context;
-use crate::deps::{Consent, Not, Own, listed, quoted, replaced, solve, with_row};
+use crate::deps::{Consent, Not, Own, listed, new_trust, quoted, replaced, solve, with_row, with_trust};
 use crate::diag::Diag;
 use crate::git::{self, Address};
 use crate::package::{Manifest, Version};
@@ -44,12 +44,14 @@ pub fn update(name: &str, reach: Reach, consent: &Consent) -> Result<String, Not
     let after = Project::with(own.draft(settings(&needs))?, &store)?;
 
     let mut out = format!("{name} {now} -> {next}\n");
-    let have = Consent { given: true, allowed: needs.clone() };
+    let have = Consent { given: true, allowed: needs.clone(), trusted: vec![] };
     let new = have.lacks(&after.asks(at(&after)));
     let needs: Vec<String> = needs.iter().chain(&new).cloned().collect();
     // From here on as if they were allowed, to see what else there is.
     let after = Project::with(own.draft(settings(&needs))?, &store)?;
     out += &new.iter().map(|e| format!("  effects   {e} is new, and above the ceiling\n")).collect::<String>();
+    let trust = new_trust(&after);
+    out += &trust.iter().map(|p| format!("  C         `{p}` answers for C of its own, and wants to be trusted with that\n")).collect::<String>();
     if listed_needs.is_none() {
         out += "  it is brought along by another package, and gets a row of its own under `[deps]`\n";
     }
@@ -74,9 +76,8 @@ pub fn update(name: &str, reach: Reach, consent: &Consent) -> Result<String, Not
         out += &format!("the program does not check with it:\n{}", broken.iter().map(|w| format!("  {w}\n")).collect::<String>());
     }
 
-    let lacks = consent.lacks(&new);
-    if consent.given && lacks.is_empty() && broken.is_empty() {
-        own.write(&settings(&needs), store.locked)?;
+    if consent.covers(&new, &trust) && broken.is_empty() {
+        own.write(&with_trust(&own, settings(&needs), &trust), store.locked)?;
         return Ok(out + &format!("`{name}` is {next} now"));
     }
     out += "Nothing was changed. ";
@@ -84,9 +85,9 @@ pub fn update(name: &str, reach: Reach, consent: &Consent) -> Result<String, Not
         out += &format!("To repair the program for {next}, write that version into `wave.toml`, and what it needs, and let the owner run `wave update --accept`");
         return if consent.given { Err(Not::Said(out)) } else { Ok(out) };
     }
-    let allow = if new.is_empty() { String::new() } else { format!(" --allow {}", new.join(",")) };
+    let (missing, allow) = consent.asks(&new, &trust);
     let major = if reach == Reach::Major { " --major" } else { "" };
-    out += &format!("{}Only the owner of the program accepts this, with\n  wave update {name}{major} --accept{allow}", if consent.given { format!("Nobody has allowed {}. ", lacks.join(", ")) } else { String::new() });
+    out += &format!("{missing}Only the owner of the program accepts this, with\n  wave update {name}{major} --accept{allow}");
     if consent.given { Err(Not::Said(out)) } else { Ok(out) }
 }
 

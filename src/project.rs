@@ -1,9 +1,10 @@
 //! The packages that a program is made of: its own first, and then every one that it uses, itself or through another.
 
+use crate::ast::Span;
 use crate::diag::Diag;
 use crate::git::Address;
 use crate::package::{About, Dep, MAIN, Manifest, Version, file_of, joined};
-use crate::settings::{C, FILE, Refused};
+use crate::settings::{C, FILE, Refused, Vouched};
 use crate::store::{LOCK, Store, VENDOR};
 use crate::types::covers;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,8 @@ pub struct Package {
     /// It may do what all of them allow.
     pub ceilings: Vec<Ceiling>,
     pub c: Option<C>,
+    /// Whether the program says that it trusts the package with the C that this answers for.
+    pub trusted: bool,
     /// It has the modules of the library that are written in Wave, which are no files of this machine.
     pub library: bool,
 }
@@ -57,7 +60,7 @@ impl Default for Project {
 impl Package {
     /// A folder that no `wave.toml` calls a package.
     fn plain(folder: PathBuf) -> Package {
-        Package { label: String::new(), name: String::new(), version: None, real: real(&folder), folder, public: vec![], uses: vec![], ceilings: vec![], c: None, library: false }
+        Package { label: String::new(), name: String::new(), version: None, real: real(&folder), folder, public: vec![], uses: vec![], ceilings: vec![], c: None, trusted: false, library: false }
     }
 
     fn library() -> Package {
@@ -89,6 +92,11 @@ impl Package {
     /// What it says itself that it may do.
     pub fn own_ceiling(&self) -> Vec<String> {
         self.ceilings.iter().filter(|c| c.by == c.of).flat_map(|c| c.needs.clone()).collect()
+    }
+
+    /// How far it answers for its C.
+    pub fn vouched(&self) -> Vouched {
+        self.c.as_ref().map_or(Vouched::No, |c| c.vouched)
     }
 
     /// The first ceiling that does not allow `effect`.
@@ -260,7 +268,44 @@ impl Project {
     /// The package in `folder` with all that it uses.
     pub fn of(folder: PathBuf, manifest: Manifest) -> Result<Project, Refused> {
         let store = Store::beside(&folder)?;
-        Project::with(Found::new(folder, manifest, Came::Asked), &store)
+        let (file, about) = (manifest.file.clone(), manifest.about.as_ref().expect("it was read as a package"));
+        let (at, trust) = (about.at, about.trust.clone());
+        let project = Project::with(Found::new(folder, manifest, Came::Asked), &store)?;
+        match project.trust(&trust, at) {
+            None => Ok(project),
+            Some(d) => Err(Refused { path: file.0, text: file.1, diags: vec![d] }),
+        }
+    }
+
+    /// The packages that answer for C of their own, and that the program does not say it trusts.
+    pub fn untrusted(&self) -> Vec<&Package> {
+        self.packages.iter().skip(1).filter(|p| p.vouched() != Vouched::No && !p.trusted).collect()
+    }
+
+    /// What is wrong with whom the program trusts, all of it at once.
+    fn trust(&self, given: &[(String, Span)], at: Span) -> Option<Diag> {
+        if let Some((name, at)) = given.iter().find(|(name, _)| !self.packages.iter().skip(1).any(|p| p.name == *name && p.vouched() != Vouched::No)) {
+            let mut d = Diag::new("E0810", *at, format!("no package `{name}` in this program answers for C of its own, so there is nothing to trust it with"));
+            d.hint("leave it out");
+            return Some(d);
+        }
+        let asking = self.untrusted();
+        if asking.is_empty() {
+            return None;
+        }
+        // Whoever has it by another package may never have heard of it.
+        let told = |p: &&Package| {
+            let direct = self.packages[0].uses.iter().any(|u| self.packages[u.1].label == p.label);
+            let user = self.packages.iter().find(|q| q.uses.iter().any(|u| self.packages[u.1].label == p.label)).map_or("", |q| &q.name);
+            format!("`{}`{}", p.name, if direct { String::new() } else { format!(", which `{user}` brings along,") })
+        };
+        let names: Vec<String> = asking.iter().map(told).collect();
+        let (answer, it) = if names.len() == 1 { ("answers", "it") } else { ("answer", "them") };
+        let mut d = Diag::new("E0550", at, format!("{} {answer} for C that no signature shows, and this program does not say that it trusts {it}", names.join(" and ")));
+        let mut all: Vec<String> = given.iter().map(|g| &g.0).chain(asking.iter().map(|p| &p.name)).map(|n| format!("\"{n}\"")).collect();
+        all.dedup();
+        d.owner(format!("only the owner of the program may say so: write `trust = [{}]` under `[package]`", all.join(", ")));
+        Some(d)
     }
 
     /// The project of a package with what `store` has locked.
@@ -318,7 +363,8 @@ impl Project {
             found.extend(new);
             i += 1;
         }
-        let mut all: Vec<String> = found.iter().flat_map(|i| &self.packages[*i].ceilings).filter(|c| c.by == c.of).flat_map(|c| c.needs.clone()).collect();
+        let own = |p: &Package| p.own_ceiling().into_iter().filter(|n| n != "ffi" || p.vouched() == Vouched::No).collect::<Vec<_>>();
+        let mut all: Vec<String> = found.iter().flat_map(|i| own(&self.packages[*i])).collect();
         all.sort();
         all.dedup();
         let wider = |n: &String| all.iter().any(|m| m != n && covers(m, n));
@@ -486,10 +532,16 @@ fn packages(all: Vec<Found>) -> Vec<Package> {
             }
         }
     }
+    let trust = all[0].about().trust.clone();
     let parts = all.into_iter().zip(labels).zip(ceilings);
-    parts.map(|((f, label), ceilings)| {
+    parts.map(|((f, label), mut ceilings)| {
         let Some(about) = f.manifest.about else { unreachable!("each was read as a package") };
         let uses = f.manifest.deps.iter().map(|d| d.name.clone()).zip(f.uses).collect();
-        Package { label, name: about.name, version: Some(about.version), public: about.public, uses, ceilings, c: f.manifest.c, ..Package::plain(f.folder) }
+        // The C that it answers for is a matter of trust, and of no ceiling but its own.
+        if f.manifest.c.as_ref().is_some_and(|c| c.vouched != Vouched::No) {
+            ceilings.iter_mut().filter(|c| c.by != c.of).for_each(|c| c.needs.push("ffi".into()));
+        }
+        let trusted = trust.iter().any(|t| t.0 == about.name);
+        Package { label, name: about.name, version: Some(about.version), public: about.public, uses, ceilings, c: f.manifest.c, trusted, ..Package::plain(f.folder) }
     }).collect()
 }
