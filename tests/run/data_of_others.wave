@@ -1,0 +1,58 @@
+// What other projects test their own numbers and texts with: cases on which somebody was wrong once.
+
+// From tests/d2s_test.rs of ryu 1.0.23, Copyright 2018 Ulf Adams, Boost licence, and tests/test.rs of serde_json 1.0.157, MIT
+// licence (both in tests/LICENSES). The shortest text of each number, so it is read and written as the same.
+test "the shortest text of a number is read, and written again" {
+    for t in [
+        "0.3", "2.71828", "1.1e128", "1.1e-64", "2.718281828459045", "5e-324", "1.7976931348623157e308", "4.940656e-318", "1.18575755e-316", "2.989102097996e-312", "5.764607523034235e39", "1.152921504606847e40", "2.305843009213694e40",
+        "1.7800590868057611e-307", "2.8480945388892175e-306", "2.446494580089078e-296", "4.8929891601781557e-296", "2.900835519859558e-216",
+        "5.801671039719115e-216", "3.196104012172126e-27", "1.2345678901234567", "51.248178375505404", "-93.31137037688033", "-36.57399484275344",
+        "2.638344616030823e-256", "7.101215824554616e260", "-1.6727517818542075e58",
+    ] { assert "{unwrap_or(parse_f64(t), 0.0)}" == t }
+}
+
+fn same(a: str, b: str) -> bool needs {} {
+    match parse_f64(a) { some(x) => x == unwrap_or(parse_f64(b), x + 1.0), none => false }
+}
+
+test "two texts of one number" {
+    // It lies between them, and ryu writes the even one.
+    assert same("2.9802322387695312e-8", "2.9802322387695313e-8")
+    assert same("0.4e+5", "40000.0")
+    assert same("0.4e-001", "0.04")
+    assert same("0.00e-00", "0.0")
+    assert same("3.5E-2147483647", "0.0")
+    assert same("0.0100000000000000000001", "0.01")
+    assert same("0.0000000000000000000000000000000000000000000000000123e50", "1.23")
+    assert same("100e-777777777777777777777777777", "0.0")
+    assert same("1010101010101010101010101010101010101010", "10101010101010101010e20")
+    assert same("0.1010101010101010101010101010101010101010", "0.1010101010101010101")
+    assert same("0e1000000000000000000000000000000000000000000000", "0.0")
+    assert not same("1e1000", "1e1000")
+}
+
+// From tests/tests.rs of simdutf8 0.1.5, MIT licence (tests/LICENSES): what is wrong at the end or in the middle, behind so
+// many bytes that it lies on either side of a block of 16, 32 or 64.
+fn is_text(front: str, times: i64, last: slice[u8], more: str) -> bool needs { alloc } {
+    var v: vec[u8] = []
+    for _ in 0..times { append(mut v, bytes(front)) }
+    append(mut v, last)
+    append(mut v, bytes(more))
+    string.from_bytes(v) != none
+}
+
+test "text that is cut off or wrong is no text, wherever that is" {
+    for times in [0, 1, 2, 7, 8, 9, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+        for front in ["a", "ö", "😊"] {
+            assert is_text(front, times, [], front) and is_text(front, times, [0xF0, 0x9F, 0x98, 0x8A], front)
+            for whole in [true, false] {
+                let more: str = if whole { "" } else { front }
+                assert not is_text(front, times, [0xFF], more)
+                assert not is_text(front, times, [0xC3], more)
+                assert not is_text(front, times, [0xF0], more)
+                assert not is_text(front, times, [0xF0, 0x9F], more)
+                assert not is_text(front, times, [0xF0, 0x9F, 0x98], more)
+            }
+        }
+    }
+}
