@@ -232,7 +232,7 @@ impl Child {
 
     fn piece(&mut self, which: usize, count: usize) -> Value {
         self.last = which;
-        library::option(Some(Value::Variant("proc.piece".into(), which, vec![list(self.got[which].drain(..count).collect())])))
+        library::option(Some(Value::Variant("proc.piece".into(), which as u32, vec![list(self.got[which].drain(..count).collect())])))
     }
 
     /// Gives it as much of its input as fits. One that closed it wants no more, and that is no failure.
@@ -289,7 +289,7 @@ fn list(bytes: Vec<u8>) -> Value {
 }
 
 fn ending((how, with): (usize, i128)) -> Value {
-    Value::Variant("proc.ending".into(), how, vec![Value::Int(with, int_kind("i64"))])
+    Value::Variant("proc.ending".into(), how as u32, vec![Value::Int(with, int_kind("i64"))])
 }
 
 /// What a task waits for.
@@ -348,7 +348,7 @@ impl Interp<'_> {
                     Value::List(all) => all.iter().map(|b| if let Value::Int(b, _) = b { *b as u8 } else { unreachable!("a byte") }).collect(),
                     _ => unreachable!("a list"),
                 };
-                self.roles.push(Role { order, takes, ending: (*how, with), out: [bytes(out), bytes(error)] });
+                self.roles.push(Role { order, takes, ending: (*how as usize, with), out: [bytes(out), bytes(error)] });
                 Ok(Ok(Value::Unit))
             }
             "start" => {
@@ -417,7 +417,7 @@ impl Interp<'_> {
         let Value::Struct(_, parts) = self.own(v.clone()) else { unreachable!("a command") };
         let text = |v: &Value| self.text_of(v.clone());
         let stream = |v: &Value| match v {
-            Value::Variant(_, i, _) => [Stream::Nothing, Stream::Inherit, Stream::Pipe][*i],
+            Value::Variant(_, i, _) => [Stream::Nothing, Stream::Inherit, Stream::Pipe][*i as usize],
             _ => unreachable!("a `stream`"),
         };
         let [program, Value::List(args), Value::Variant(_, _, dir), Value::Bool(clean), Value::Map(env), Value::List(input), out, error, Value::Int(most, _)] = &parts[..] else { unreachable!("a command") };

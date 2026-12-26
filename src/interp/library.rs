@@ -824,7 +824,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             found.map(|mut found| {
                 found.sort();
                 found.dedup_by(|a, b| a.0 == b.0);
-                Value::List(found.into_iter().map(|(name, kind)| Value::Struct("fs.dir_entry".into(), vec![Value::Str(name), Value::Variant("fs.entry_kind".into(), kind, vec![])])).collect())
+                Value::List(found.into_iter().map(|(name, kind)| Value::Struct("fs.dir_entry".into(), vec![Value::Str(name), Value::Variant("fs.entry_kind".into(), kind as u32, vec![])])).collect())
             })
         }
         _ => unreachable!("fs.{name} is declared in std.wave but not written here"),

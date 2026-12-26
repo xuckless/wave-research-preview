@@ -1850,9 +1850,9 @@ impl<'a> Emit<'a> {
                 Some(format!("{{{}}}", if parts.is_empty() { "0".into() } else { parts.join(", ") }))
             }
             Value::Variant(_, i, vs) => {
-                let types = self.w.variants(ty).swap_remove(*i).3;
+                let types = self.w.variants(ty).swap_remove(*i as usize).3;
                 let parts = types.iter().zip(vs).map(|(t, v)| self.data_of(v, &self.plain(t))).collect::<Option<Vec<_>>>()?;
-                Some(self.variant_of(ty, *i, &parts))
+                Some(self.variant_of(ty, *i as usize, &parts))
             }
             Value::Numbers(n) => Some(format!("{{{{{}}}}}", n.0.map(|x| format!("UINT64_C({x})")).join(", "))),
             Value::Fn(name) => self.named(name, ty).filter(|_| matches!(ty, Ty::Fn(f) if f.pointer)),
