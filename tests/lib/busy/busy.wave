@@ -168,3 +168,17 @@ pub extern fn from_threads(n: i64) -> bool needs { alloc, ffi } {
     hook.close(move h)
     went_in == lines and lines > 0
 }
+
+extern "c" fn keeps[s](ask: fnptr(hook.id[s], i64) -> i64, with_: hook.id[s]) -> i64 needs { ffi }
+extern "c" fn asks_again() -> i64 needs { ffi }
+
+/// C keeps the hook, and may call it as long as nobody has its state. Then this traps while it has that itself.
+pub extern fn holds_state(n: i64) -> i64 fails busy_err needs { alloc, ffi } {
+    let h = hook.new(pile(lines: vec.new()), noted)
+    let first = keeps(noted, hook.id(h))
+    with p = hook.state(h) { assert len(p.lines) != n } else { }
+    hook.close(move h)
+    first
+}
+
+pub extern fn asks_kept() -> i64 needs { ffi } { asks_again() }
