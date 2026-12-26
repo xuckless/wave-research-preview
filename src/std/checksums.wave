@@ -88,7 +88,7 @@ pub fn sha_1(data: slice[u8]) -> array[u8, 20] needs {} { whole(begin_sha_1(), d
 // Broken: anybody can make two texts with the same MD5 at once, so it is only for old formats and protocols that ask for it.
 pub fn md_5(data: slice[u8]) -> array[u8, 16] needs {} { whole(begin_md_5(), data) }
 
-fn whole[n: int](h: hasher, data: slice[u8]) -> array[u8, n] needs {} {
+fn whole[n: int](h: hasher[n], data: slice[u8]) -> array[u8, n] needs {} {
     var all_of = h
     add(mut all_of, data)
     digest(all_of)
@@ -97,7 +97,8 @@ fn whole[n: int](h: hasher, data: slice[u8]) -> array[u8, n] needs {} {
 type kind = copy enum { md5, sha1, sha256, sha384, sha512 }
 
 // For what comes in pieces: `add` each to what one of the `begin` functions gives, and ask for its `digest`.
-pub type hasher = copy struct {
+// `n` is how many bytes that has.
+pub type hasher[n: int] = copy struct {
     kind: kind,
     // Numbers of 32 bits, but for the two long ones.
     sums: array[u64, 8],
@@ -106,44 +107,44 @@ pub type hasher = copy struct {
     total: i64,
 }
 
-// How each is put together: the bytes of a block, of its numbers and of the result, and which end of a number comes first.
-type shape = copy struct { block: i64, word: i64, size: i64, first: binary.endian }
+// How each is put together: the bytes of a block and of its numbers, and which end of a number comes first.
+type shape = copy struct { block: i64, word: i64, first: binary.endian }
 
 fn shape_of(k: kind) -> shape needs {} {
     match k {
-        md5 => shape(block: 64, word: 4, size: 16, first: little),
-        sha1 => shape(block: 64, word: 4, size: 20, first: big),
-        sha256 => shape(block: 64, word: 4, size: 32, first: big),
-        sha384 => shape(block: 128, word: 8, size: 48, first: big),
-        sha512 => shape(block: 128, word: 8, size: 64, first: big),
+        md5 => shape(block: 64, word: 4, first: little),
+        sha1 => shape(block: 64, word: 4, first: big),
+        sha256 => shape(block: 64, word: 4, first: big),
+        sha384 => shape(block: 128, word: 8, first: big),
+        sha512 => shape(block: 128, word: 8, first: big),
     }
 }
 
-fn begin(kind: kind, sums: array[u64, 8]) -> hasher needs {} { hasher(kind: kind, sums: sums, rest: array.filled(0), total: 0) }
+fn begin[n: int](kind: kind, sums: array[u64, 8]) -> hasher[n] needs {} { hasher(kind: kind, sums: sums, rest: array.filled(0), total: 0) }
 
-pub fn begin_md_5() -> hasher needs {} { begin(md5, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0, 0, 0, 0]) }
+pub fn begin_md_5() -> hasher[16] needs {} { begin(md5, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0, 0, 0, 0]) }
 
-pub fn begin_sha_1() -> hasher needs {} { begin(sha1, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0, 0, 0, 0]) }
+pub fn begin_sha_1() -> hasher[20] needs {} { begin(sha1, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0, 0, 0, 0]) }
 
-pub fn begin_sha_256() -> hasher needs {} {
+pub fn begin_sha_256() -> hasher[32] needs {} {
     begin(sha256, [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19])
 }
 
-pub fn begin_sha_384() -> hasher needs {} {
+pub fn begin_sha_384() -> hasher[48] needs {} {
     begin(sha384, [
         0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
         0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
     ])
 }
 
-pub fn begin_sha_512() -> hasher needs {} {
+pub fn begin_sha_512() -> hasher[64] needs {} {
     begin(sha512, [
         0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
         0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
     ])
 }
 
-pub fn add(h: mut hasher, data: slice[u8]) needs {}
+pub fn add[n: int](h: mut hasher[n], data: slice[u8]) needs {}
     changes h
 {
     let size = shape_of(h.kind).block
@@ -162,11 +163,9 @@ pub fn add(h: mut hasher, data: slice[u8]) needs {}
     for i in end..len(data) { h.rest[i - end] = data[i] }
 }
 
-// Of all that was added up to now, as so many bytes as this kind has: `digest[32](h)` for a SHA-256. It traps for any other
-// number. More may still follow.
-pub fn digest[n: int](h: hasher) -> array[u8, n] needs {} {
+// Of all that was added up to now. More may still follow.
+pub fn digest[n: int](h: hasher[n]) -> array[u8, n] needs {} {
     var out = array.filled[u8, n](0)
-    assert len(out) == size_of(h)
     let shape = shape_of(h.kind)
     var end = h
     // A one, as many zeros as fill a block, and the number of bits in as much room as two numbers have.
@@ -187,9 +186,6 @@ pub fn digest[n: int](h: hasher) -> array[u8, n] needs {} {
     out
 }
 
-// How many bytes its digest has.
-pub fn size_of(h: hasher) -> i64 needs {} { shape_of(h.kind).size }
-
 // ---- Who sent something
 
 // Only who has the key can make this for the data, or say whether it is right. Compare with `same_bytes`, since `==` takes
@@ -203,18 +199,18 @@ pub fn hmac_sha_512(key: slice[u8], data: slice[u8]) -> array[u8, 64] needs {} {
 // For old protocols, and for the numbers of six digits that change every half minute. What breaks a SHA-1 does not break this.
 pub fn hmac_sha_1(key: slice[u8], data: slice[u8]) -> array[u8, 20] needs {} { hmac(begin_sha_1(), key, data) }
 
-fn hmac[n: int](empty: hasher, key: slice[u8], data: slice[u8]) -> array[u8, n] needs {} {
+fn hmac[n: int](empty: hasher[n], key: slice[u8], data: slice[u8]) -> array[u8, n] needs {} {
     let size = shape_of(empty.kind).block
     var padded = array.filled[u8, 128](0)
     if len(key) > size {
-        let short: array[u8, n] = whole(empty, key)
+        let short = whole(empty, key)
         for i in 0..len(short) { padded[i] = short[i] }
     } else { for i in 0..len(key) { padded[i] = key[i] } }
     for i in 0..size { padded[i] = padded[i] ^ 0x36 }
     var h = empty
     add(mut h, padded[0..size])
     add(mut h, data)
-    let inner: array[u8, n] = digest(h)
+    let inner = digest(h)
     for i in 0..size { padded[i] = padded[i] ^ 0x36 ^ 0x5c }
     h = empty
     add(mut h, padded[0..size])
@@ -224,7 +220,7 @@ fn hmac[n: int](empty: hasher, key: slice[u8], data: slice[u8]) -> array[u8, n] 
 
 // ---- The work on whole blocks
 
-fn take_blocks(h: mut hasher, data: slice[u8]) needs {} {
+fn take_blocks[n: int](h: mut hasher[n], data: slice[u8]) needs {} {
     if len(data) == 0 { return }
     match h.kind {
         md5 => take_md_5(mut h.sums, data),
@@ -431,9 +427,9 @@ test "pieces cut anywhere give what the whole gives" {
         var s = begin_sha_256()
         add(mut s, all_of[0..cut])
         // Asking in between changes nothing.
-        _ = digest[32](s)
+        _ = digest(s)
         add(mut s, all_of[cut..len(all_of)])
-        assert digest[32](s) == sha_256(all_of)
+        assert digest(s) == sha_256(all_of)
         assert crc_32_on(crc_32(all_of[0..cut]), all_of[cut..len(all_of)]) == 0x1e016c3e
         assert adler_32_on(adler_32(all_of[0..cut]), all_of[cut..len(all_of)]) == 0x1eec379c
     }

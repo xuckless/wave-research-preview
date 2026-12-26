@@ -58,7 +58,7 @@ fn in_rows(data: slice[u8], how: str) -> string needs { alloc } {
     }
 }
 
-fn in_pieces(empty: checksums.hasher, data: slice[u8], size: i64) -> checksums.hasher needs {} {
+fn in_pieces[n: int](empty: checksums.hasher[n], data: slice[u8], size: i64) -> checksums.hasher[n] needs {} {
     var h = empty
     var at = 0
     while at < len(data) {
@@ -72,11 +72,11 @@ fn in_hashes(v: slice[u8], how: str) -> string needs { alloc } {
     let n = numbers_in(how)
     let key = v[0..min(n[1], len(v))]
     let out = [
-        encodings.to_hex(checksums.digest[16](in_pieces(checksums.begin_md_5(), v, n[0]))),
-        encodings.to_hex(checksums.digest[20](in_pieces(checksums.begin_sha_1(), v, n[0]))),
-        encodings.to_hex(checksums.digest[32](in_pieces(checksums.begin_sha_256(), v, n[0]))),
-        encodings.to_hex(checksums.digest[48](in_pieces(checksums.begin_sha_384(), v, n[0]))),
-        encodings.to_hex(checksums.digest[64](in_pieces(checksums.begin_sha_512(), v, n[0]))),
+        encodings.to_hex(checksums.digest(in_pieces(checksums.begin_md_5(), v, n[0]))),
+        encodings.to_hex(checksums.digest(in_pieces(checksums.begin_sha_1(), v, n[0]))),
+        encodings.to_hex(checksums.digest(in_pieces(checksums.begin_sha_256(), v, n[0]))),
+        encodings.to_hex(checksums.digest(in_pieces(checksums.begin_sha_384(), v, n[0]))),
+        encodings.to_hex(checksums.digest(in_pieces(checksums.begin_sha_512(), v, n[0]))),
         encodings.to_hex(checksums.hmac_sha_1(key, v)),
         encodings.to_hex(checksums.hmac_sha_256(key, v)),
         encodings.to_hex(checksums.hmac_sha_384(key, v)),
