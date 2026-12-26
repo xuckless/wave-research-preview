@@ -1336,7 +1336,7 @@ fn main() needs { alloc, io.term } {
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `deflate`, `zip`, `paths`, `lines` |
-| `os` | `fs`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
+| `os` | `fs`, `folders`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
 
@@ -1852,7 +1852,7 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 **What a path leads to.** These look at folders and change them. A failure leaves all as it was.
 
 - `facts(path)` gives a `fs.facts`: its `kind`, as in `list`, its `size` in bytes, and when it was `changed`, as a `clock.moment`. The size is 0 for whatever is no regular file. A link is told as a link, and `facts_behind` tells what it leads to.
-- `make_directory(path)` makes one folder. If anything is there, it is `exists`, and `not_found` without the folder around it.
+- `make_directory(path)` makes one folder. If anything is there, it is `exists`, and `not_found` without the folder around it. `folders.make` makes those as well, see Folders and what is in them.
 - `remove(path)` removes a file, or a link and not what it leads to. A folder is `is_a_directory`. `remove_directory(path)` removes an empty folder, and any other is `not_empty`. Nothing here removes what is in a folder.
 - `rename(from, to)` does it in one step, so nobody finds neither. A file replaces a file, and a folder an empty folder. Otherwise it is `is_a_directory`, `not_a_directory` or `not_empty`, as for `remove`. To another disk it is `io_failed(18)`: that takes a copy. A folder does not go into itself: `io_failed(22)`.
 - Systems disagree about paths that end in `/`, so here one always means a folder and never a link to one: `remove("link/")` is `not_a_directory`. To rename or remove a folder by a path that ends in `.` or `..` is `io_failed(22)`. One difference is left: a folder that is to replace a file inside of itself is `not_a_directory` on macOS and `io_failed(22)` on Linux and in a `test`.
@@ -1982,6 +1982,7 @@ pub fn main() needs { alloc, io.term } {
 | `deflate` | Packs and unpacks by DEFLATE, `bare` or inside of `zlib` or `gzip`: `pack` and `unpack` for all of it at once, a `packer` and an `unpacker` for one part at a time, see DEFLATE below | Grows with the length, whatever the data. An unpacker keeps up to 128 KB of what came out, and the part it was given. A packer takes about 1 MB |
 | `zip` | Archives: `list` with limits, and `unpack` or `open_entry`, `next` and `unpacked`; a `writer` with `add`, `add_folder` and `finish`, see Zip below | A list grows with its length, and a little more for sorting the names |
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
+| `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 
 **JSON.** A `json` is `null`, `truth`, `number`, `text`, `list` or `object`, and `"{v}"` writes it on one line.
@@ -2039,6 +2040,35 @@ fn main() needs { alloc, io.term } {
 - `folder("b.txt")` is `.`, which `fs` takes as it is. `ending(".profile")` is empty, and `ending("a.tar.gz")` is `.gz`.
 - **Patterns.** `matches(pattern, path)` asks for the whole path. `*` and `?` never stand for a `/`, a part that is `**` stands for any number of parts, and `a/**` is what lies in `a` without `a`. There is no wrong pattern: a `[` that nothing closes is itself.
 
+**Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
+
+```lang
+import folders
+import fs
+
+fn total(root: str) -> i64 fails folders_err needs { suspend, io.fs.read, alloc } {
+    var bytes = 0
+    var w = folders.new_walk(root)
+    while true {
+        match try await folders.next(mut w) {
+            some(e) => {
+                if e.path == "{root}/target" { folders.skip(mut w) }
+                if e.kind == regular { bytes += await fs.size(e.path) catch _ { 0 } }
+            },
+            none => { break },
+        }
+    }
+    bytes
+}
+```
+
+- **Order.** `next` gives a folder and then all that is in it, and names in the order of their bytes. The folder that the walk began with is not given, and begins each `path`. `skip` leaves out what is in the folder that `next` gave last.
+- **Links** are given as `symlink` and not followed, so every walk ends. Only one that the walk begins with is followed. Paths are looked up anew each time, so whoever swaps a folder for a link during the walk can lead it elsewhere. What a stranger may change is opened with `fs.open_under`.
+- **What changes meanwhile.** A folder is read when the walk gets to what is in it. If it is gone by then, or no folder any more, nothing of it comes, and that is no failure. A file may be gone when it is opened, which `fs` tells then.
+- **A folder that cannot be read** fails with a `folders_err`, which has its `path` and `why`. The next call goes on behind it. So does a folder whose path is longer than the system takes, which is 1,023 bytes on macOS and 4,095 on Linux.
+- **Any depth.** Nothing calls itself, so no tree fills the stack.
+- `make(path)` makes a folder and those around it that are missing. It is no failure if it is there, or if another program makes one meanwhile. Whatever else is in the way fails as `fs.make_directory` does, and what was made until then stays. It needs `io.fs.read` too, to see whether what is there is a folder.
+
 **Lines.** A `lines.reader` takes parts from anywhere, cut anywhere, and gives the same lines.
 
 ```lang
@@ -2078,7 +2108,7 @@ fn longest(path: str) -> i64 fails fs_err | lines_err needs { suspend, io.fs.rea
 | `bytes` | `same_bytes`, `find_bytes`, `bytes` | Pieces between longer separators: `find_bytes` in a loop |
 | `unicode/utf8` | `utf8`, `string.from_bytes`, `string.from_code` | The check of UTF-8 on lanes is to come, with lanes that can be told which is greater |
 | `strings` | `split`, `lines`, `words`, `trim`, `find`, `contains`, `replace_all`, `repeat`, `join`, `ascii_upper`, text in `{ }`, `text` | Letters outside of ASCII in the other size and without it are left out: they need tables that change with each version of Unicode |
-| `path`, `path/filepath` | `paths` | Going through all folders below one, which waits for more of `fs`. Paths of Windows |
+| `path`, `path/filepath` | `paths`, `folders` | Paths of Windows |
 | `bufio` | `lines`. `net.read` and `fs.read` give parts of any size, so nothing else needs a buffer around it | |
 | `strconv` | `parse_i64`, `parse_f64`, text in `{ }`, `numbers`, `text.quoted` | A number for a smaller type is `parse_i64` and a comparison. Exponents such as `1.5e+07` are left out until somebody needs them |
 | `maps` | `map` with `for`, `lookup`, `entry`, `remove`; `set`, `bitset`; `sorted_map` for keys in order | Two sets joined are `for x in b { _ = add(mut a, copy x) }` |

@@ -1,9 +1,10 @@
 // What `fs` says of paths of every kind: in a `test`, and in a real folder when `main` does the same.
+import folders
 import fs
 import term
 
 // What is done, to which path, and what is said. Each begins with a folder `d`, a folder `full` with a file `x`, and a file `f`.
-const attempts: array[string, 96] = [
+const attempts: array[string, 104] = [
     "make new done",
     "make new/ done",
     "make d/new// done",
@@ -18,6 +19,14 @@ const attempts: array[string, 96] = [
     "make none/../new not_found",
     "make f/new not_a_directory",
     "make new\u{0} io_failed(0)",
+    "build new/a//b/ done",
+    "build none/../new done",
+    "build d done",
+    "build full/. done",
+    "build f exists",
+    "build f/ exists",
+    "build full/x/new not_a_directory",
+    "build new/\u{0} io_failed(0)",
     "save new done",
     "save f done",
     "save ./d//new done",
@@ -121,6 +130,7 @@ fn append_to(path: str) fails fs_err needs { suspend, io.fs.write } {
 
 fn tried(does: str, path: str, to: str) fails fs_err needs { suspend, io.fs, alloc } {
     if does == "make" { try await fs.make_directory(path) }
+    if does == "build" { try await folders.make(path) }
     if does == "save" { try await save(path) }
     if does == "open" { try await open(path) }
     if does == "list" { _ = try await fs.list(path) }
